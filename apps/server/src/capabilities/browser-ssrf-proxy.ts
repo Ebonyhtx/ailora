@@ -71,6 +71,186 @@ export interface BrowserSsrfProxyOptions {
   readonly dnsLookup?: ProxyDnsLookup | undefined;
   readonly connectSocket?: ProxySocketConnector | undefined;
   readonly maxConnections?: number | undefined;
+  /**
+   * Optional host HTTP proxy URL (e.g. from HTTPS_PROXY/HTTP_PROXY) chained strictly AFTER
+   * `validateBrowserProxyTarget()` blocks private/loopback/link-local/metadata destinations.
+   */
+  readonly upstreamProxyUrl?: string | undefined;
+  /**
+   * Optional per-job egress host allowlist (exact hostname, `*.suffix`, or `*`).
+   * Applied strictly in addition to SSRF private-IP blocking.
+   */
+  readonly allowedHosts?: readonly string[] | undefined;
+}
+
+function stripIpv6Brackets(hostname: string): string {
+  const trimmed = hostname.trim();
+  return trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+}
+
+function formatHostPortForHttp(host: string, port: number): string {
+  const bare = stripIpv6Brackets(host);
+  return bare.includes(':') ? `[${bare}]:${port}` : `${bare}:${port}`;
+}
+
+function matchesAllowedEgressHost(hostname: string, allowlist: readonly string[]): boolean {
+  const normalized = stripIpv6Brackets(hostname).toLowerCase().replace(/\.$/, '');
+  if (!normalized) return false;
+  for (const rawEntry of allowlist) {
+    const entry = rawEntry.trim().toLowerCase().replace(/\.$/, '');
+    if (!entry) continue;
+    if (entry === '*') return true;
+    if (entry.startsWith('*.')) {
+      const suffix = entry.slice(2);
+      if (suffix && normalized.endsWith(`.${suffix}`) && normalized.length > suffix.length + 1) {
+        return true;
+      }
+      continue;
+    }
+    if (normalized === entry) return true;
+  }
+  return false;
+}
+
+/**
+ * Extracts a valid host HTTP proxy URL from standard proxy env vars (`HTTPS_PROXY`/`HTTP_PROXY`).
+ * Returns `undefined` if absent or malformed so callers cleanly default to direct DNS-pinned sockets.
+ */
+export function resolveHostHttpProxyUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const raw =
+    env['HTTPS_PROXY']?.trim() ||
+    env['https_proxy']?.trim() ||
+    env['HTTP_PROXY']?.trim() ||
+    env['http_proxy']?.trim();
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' || !parsed.hostname) return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function buildProxyAuthHeader(upstream: URL): string | undefined {
+  if (!upstream.username && !upstream.password) return undefined;
+  let user = upstream.username;
+  let pass = upstream.password;
+  try {
+    user = decodeURIComponent(user);
+  } catch {
+    // keep raw username if malformed percent-encoding
+  }
+  try {
+    pass = decodeURIComponent(pass);
+  } catch {
+    // keep raw password if malformed percent-encoding
+  }
+  return `Basic ${Buffer.from(`${user}:${pass}`, 'utf8').toString('base64')}`;
+}
+
+function connectViaUpstreamHttpProxy(
+  upstream: URL,
+  pinnedIp: string,
+  targetPort: number,
+  trackedSockets: Set<Duplex>,
+): Promise<Socket> {
+  const proxyHost = stripIpv6Brackets(upstream.hostname);
+  const proxyPort = upstream.port ? Number.parseInt(upstream.port, 10) : 80;
+  const formattedTarget = formatHostPortForHttp(pinnedIp, targetPort);
+  const authHeader = buildProxyAuthHeader(upstream);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const sock = netConnect({ host: proxyHost, port: proxyPort });
+    trackedSockets.add(sock);
+    const timer = setTimeout(() => {
+      trackedSockets.delete(sock);
+      sock.destroy(new Error('upstream_proxy_connect_timeout'));
+    }, CONNECT_TIMEOUT_MS);
+    timer.unref?.();
+
+    const detachHandshakeListeners = () => {
+      sock.off('error', onError);
+      sock.off('close', onClose);
+    };
+
+    const fail = (err: Error) => {
+      clearTimeout(timer);
+      detachHandshakeListeners();
+      trackedSockets.delete(sock);
+      sock.destroy();
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    };
+
+    const onError = (err: Error) => fail(err);
+    const onClose = () => {
+      if (!settled) fail(new Error('upstream_proxy_closed'));
+    };
+
+    sock.once('error', onError);
+    sock.once('close', onClose);
+
+    sock.once('connect', () => {
+      const lines = [
+        `CONNECT ${formattedTarget} HTTP/1.1`,
+        `Host: ${formattedTarget}`,
+        'Proxy-Connection: Keep-Alive',
+      ];
+      if (authHeader) lines.push(`Proxy-Authorization: ${authHeader}`);
+      sock.write(`${lines.join('\r\n')}\r\n\r\n`);
+
+      let headerBuf = Buffer.alloc(0);
+      const onData = (chunk: Buffer) => {
+        headerBuf = Buffer.concat([headerBuf, chunk]);
+        const idx = headerBuf.indexOf('\r\n\r\n');
+        if (idx === -1) {
+          if (headerBuf.length > 16_384) {
+            sock.off('data', onData);
+            fail(new Error('upstream_proxy_header_too_large'));
+          }
+          return;
+        }
+        sock.off('data', onData);
+        const headText = headerBuf.subarray(0, idx).toString('latin1');
+        const statusLine = headText.split('\r\n')[0] ?? '';
+        if (!/^HTTP\/1\.[01]\s+200\b/i.test(statusLine)) {
+          fail(new Error(`upstream_proxy_rejected: ${statusLine}`));
+          return;
+        }
+        clearTimeout(timer);
+        detachHandshakeListeners();
+        const leftover = headerBuf.subarray(idx + 4);
+        if (leftover.length > 0) {
+          sock.unshift(leftover);
+        }
+        if (!settled) {
+          settled = true;
+          resolve(sock);
+        }
+      };
+      sock.on('data', onData);
+    });
+  });
+}
+
+async function connectFirstPinnedViaUpstreamHttpProxy(
+  upstream: URL,
+  addresses: readonly ProxyResolvedAddress[],
+  targetPort: number,
+  trackedSockets: Set<Duplex>,
+): Promise<Socket> {
+  let lastError: unknown;
+  for (const addr of addresses) {
+    try {
+      return await connectViaUpstreamHttpProxy(upstream, addr.address, targetPort, trackedSockets);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('upstream_proxy_connect_failed');
 }
 
 export interface BrowserSsrfProxyHandle {
@@ -272,6 +452,19 @@ export async function startLocalBrowserSsrfProxy(
   let activeConnections = 0;
   const trackedSockets = new Set<Duplex>();
   const connectSocket = options.connectSocket ?? createDefaultConnectSocket(trackedSockets);
+  const allowedHosts =
+    options.allowedHosts && options.allowedHosts.length > 0 ? options.allowedHosts : undefined;
+  let parsedUpstream: URL | null = null;
+  if (options.upstreamProxyUrl) {
+    try {
+      const candidate = new URL(options.upstreamProxyUrl);
+      if (candidate.protocol === 'http:' && stripIpv6Brackets(candidate.hostname)) {
+        parsedUpstream = candidate;
+      }
+    } catch {
+      parsedUpstream = null;
+    }
+  }
 
   const reserveSlot = (): (() => void) | null => {
     if (activeConnections >= maxConnections) return null;
@@ -337,6 +530,12 @@ export async function startLocalBrowserSsrfProxy(
         return;
       }
       const port = targetUrl.port ? Number.parseInt(targetUrl.port, 10) : 80;
+      if (allowedHosts && !matchesAllowedEgressHost(targetUrl.hostname, allowedHosts)) {
+        denyHttp(res, 403, 'egress_host_denied');
+        req.resume();
+        releaseSlot();
+        return;
+      }
       const decision = await validateBrowserProxyTarget(targetUrl.hostname, port, dnsLookup);
       if (!decision.ok) {
         denyHttp(res, decision.status, decision.reason);
@@ -346,10 +545,52 @@ export async function startLocalBrowserSsrfProxy(
       }
       let upstream: Socket;
       let pinnedAddress: string;
+      let requestPort = port;
+      let requestPath = `${targetUrl.pathname}${targetUrl.search}`;
+      let extraProxyAuth: string | undefined;
       try {
-        const connected = await connectFirstPinned(decision.addresses, port, connectSocket);
-        upstream = connected.socket;
-        pinnedAddress = connected.address;
+        if (parsedUpstream) {
+          const upHost = stripIpv6Brackets(parsedUpstream.hostname);
+          const upPort = parsedUpstream.port ? Number.parseInt(parsedUpstream.port, 10) : 80;
+          const pinnedTarget = decision.addresses[0];
+          if (!pinnedTarget) throw new Error('no_pinned_address');
+          const upIpVersion = isIP(upHost);
+          upstream =
+            upIpVersion === 4 || upIpVersion === 6
+              ? await connectSocket(upHost, upIpVersion, upPort)
+              : await new Promise<Socket>((resolveUp, rejectUp) => {
+                  const sock = netConnect({ host: upHost, port: upPort });
+                  trackedSockets.add(sock);
+                  const timer = setTimeout(() => {
+                    trackedSockets.delete(sock);
+                    sock.destroy(new Error('upstream_proxy_connect_timeout'));
+                  }, CONNECT_TIMEOUT_MS);
+                  timer.unref?.();
+                  const onErr = (err: Error) => {
+                    clearTimeout(timer);
+                    trackedSockets.delete(sock);
+                    sock.destroy();
+                    rejectUp(err);
+                  };
+                  sock.once('error', onErr);
+                  sock.once('connect', () => {
+                    clearTimeout(timer);
+                    sock.off('error', onErr);
+                    resolveUp(sock);
+                  });
+                });
+          pinnedAddress = upHost;
+          requestPort = upPort;
+          // Forward ONLY the validated pinned IP (never the unpinned hostname or #fragment) so
+          // DNS-rebinding or split-horizon DNS in the upstream proxy cannot bypass SSRF checks.
+          const pinnedAuthority = formatHostPortForHttp(pinnedTarget.address, port);
+          requestPath = `http://${pinnedAuthority}${targetUrl.pathname}${targetUrl.search}`;
+          extraProxyAuth = buildProxyAuthHeader(parsedUpstream);
+        } else {
+          const connected = await connectFirstPinned(decision.addresses, port, connectSocket);
+          upstream = connected.socket;
+          pinnedAddress = connected.address;
+        }
       } catch {
         denyHttp(res, 502, 'connect_failed');
         req.resume();
@@ -385,13 +626,16 @@ export async function startLocalBrowserSsrfProxy(
       delete outHeaders['Host'];
       outHeaders['host'] = targetUrl.host;
       outHeaders['connection'] = 'close';
+      if (extraProxyAuth) {
+        outHeaders['proxy-authorization'] = extraProxyAuth;
+      }
 
       // Omit `agent` when passing `createConnection` so Node never opens an unpinned socket.
       const upstreamReq = httpRequest({
         host: pinnedAddress,
-        port,
+        port: requestPort,
         ...(req.method ? { method: req.method } : {}),
-        path: `${targetUrl.pathname}${targetUrl.search}`,
+        path: requestPath,
         headers: outHeaders,
         createConnection: () => upstream,
       });
@@ -489,6 +733,11 @@ export async function startLocalBrowserSsrfProxy(
         releaseSlot();
         return;
       }
+      if (allowedHosts && !matchesAllowedEgressHost(authority.host, allowedHosts)) {
+        denySocket(clientSocket, 403, 'Forbidden');
+        releaseSlot();
+        return;
+      }
       const decision = await validateBrowserProxyTarget(authority.host, authority.port, dnsLookup);
       if (clientSocket.destroyed) {
         releaseSlot();
@@ -500,12 +749,22 @@ export async function startLocalBrowserSsrfProxy(
         return;
       }
       try {
-        const connected = await connectFirstPinned(
-          decision.addresses,
-          authority.port,
-          connectSocket,
-        );
-        upstream = connected.socket;
+        if (parsedUpstream) {
+          // Tunnel directly to the validated pinned IP; TLS SNI still rides inside the tunnel.
+          upstream = await connectFirstPinnedViaUpstreamHttpProxy(
+            parsedUpstream,
+            decision.addresses,
+            authority.port,
+            trackedSockets,
+          );
+        } else {
+          const connected = await connectFirstPinned(
+            decision.addresses,
+            authority.port,
+            connectSocket,
+          );
+          upstream = connected.socket;
+        }
       } catch {
         if (!clientSocket.destroyed) denySocket(clientSocket, 502, 'Bad Gateway');
         releaseSlot();
@@ -600,6 +859,11 @@ export async function startLocalBrowserSsrfProxy(
         return;
       }
       const port = targetUrl.port ? Number.parseInt(targetUrl.port, 10) : 80;
+      if (allowedHosts && !matchesAllowedEgressHost(targetUrl.hostname, allowedHosts)) {
+        denySocket(clientSocket, 403, 'Forbidden');
+        releaseSlot();
+        return;
+      }
       const decision = await validateBrowserProxyTarget(targetUrl.hostname, port, dnsLookup);
       if (clientSocket.destroyed) {
         releaseSlot();
@@ -611,8 +875,17 @@ export async function startLocalBrowserSsrfProxy(
         return;
       }
       try {
-        const connected = await connectFirstPinned(decision.addresses, port, connectSocket);
-        upstream = connected.socket;
+        if (parsedUpstream) {
+          upstream = await connectFirstPinnedViaUpstreamHttpProxy(
+            parsedUpstream,
+            decision.addresses,
+            port,
+            trackedSockets,
+          );
+        } else {
+          const connected = await connectFirstPinned(decision.addresses, port, connectSocket);
+          upstream = connected.socket;
+        }
       } catch {
         if (!clientSocket.destroyed) denySocket(clientSocket, 502, 'Bad Gateway');
         releaseSlot();

@@ -1,0 +1,1391 @@
+/**
+ * Zero-Docker Local Workspace Execution Client (ADR-0096).
+ *
+ * Satisfies `SandboxClientLike` so workers and the clean-room evaluator can run builds,
+ * install open-source dependencies (`npm`, `pnpm`, `pip`, `git`, `vite`, `esbuild`, etc.),
+ * and execute tests directly inside `<dataDir>/tasks/<run-id>` without Docker.
+ *
+ * Security invariants (structural isolation, zero domain allowlists):
+ * - Same `ActionAuthorizer` + `ApprovalGate` + `ConnectorPolicyStore` authorization boundary.
+ * - Working directory & mount subdirs strictly confined via `prepareSandboxWorkspaceDir()`.
+ * - Child environment sanitized via `buildWorkerChildEnv()` (zero `AILORA_*` / vault secrets / API keys)
+ *   with isolated `<dataDir>/local-exec-home` & `<dataDir>/local-exec-cache`.
+ * - Build/egress network routed through an in-process DNS-pinned SSRF egress proxy blocking
+ *   private/loopback/link-local/metadata destinations before any upstream socket opens.
+ * - Cross-platform shell resolution (POSIX `/bin/sh` or Windows Git `sh.exe` / `cmd.exe` fallback)
+ *   and full OS process-tree cleanup on timeout, abort, kill, or server shutdown.
+ */
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
+import { delimiter, join, resolve } from 'node:path';
+import {
+  AiloraError,
+  BrokerExecInputSchema,
+  BrokerExecResponseSchema,
+  BrokerHealthResponseSchema,
+  BrokerJobKillResponseSchema,
+  BrokerJobListResponseSchema,
+  BrokerJobPollResponseSchema,
+  BrokerJobStartInputSchema,
+  BrokerJobStartResponseSchema,
+  BrokerJobWriteResponseSchema,
+  SandboxUseCaseSchema,
+  type BrokerExecInput,
+  type BrokerExecResponse,
+  type BrokerHealthResponse,
+  type BrokerJobKillResponse,
+  type BrokerJobListResponse,
+  type BrokerJobPollResponse,
+  type BrokerJobStartInput,
+  type BrokerJobStartResponse,
+  type BrokerJobStatus,
+  type BrokerJobWriteResponse,
+  type RiskTier,
+} from '@ailora/protocol';
+import {
+  ActionAuthorizer,
+  type ApprovalGate,
+  type ConnectorPolicyStore,
+  type PreapprovalStore,
+} from '../approval/index.js';
+import { buildWorkerChildEnv } from '../config/child-env.js';
+import { prepareSandboxWorkspaceDir, resolveSafeDataPath } from '../config/workspace-fs.js';
+import {
+  resolveHostHttpProxyUrl,
+  startLocalBrowserSsrfProxy,
+  type BrowserSsrfProxyHandle,
+} from './browser-ssrf-proxy.js';
+import type {
+  ExecSandboxApprovalContext,
+  SandboxAuthorizationReceipt,
+  SandboxClientLike,
+} from './sandbox-client.js';
+
+const MAX_STREAM_OUTPUT_BYTES = 256 * 1024;
+const MAX_PERSISTENT_OUTPUT_BYTES = 512 * 1024;
+const DEFAULT_MAX_CONCURRENT_JOBS = 4;
+const MAX_RETAINED_TERMINAL_JOBS = 64;
+
+const FORBIDDEN_SAFE_ENV_KEYS = new Set([
+  'path',
+  'home',
+  'userprofile',
+  'homedrive',
+  'homepath',
+  'appdata',
+  'localappdata',
+  'temp',
+  'tmp',
+  'tmpdir',
+  'xdg_cache_home',
+  'xdg_config_home',
+  'xdg_data_home',
+  'shell',
+  'comspec',
+  'bash_env',
+  'env',
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+  'no_proxy',
+  'npm_config_proxy',
+  'npm_config_https_proxy',
+  'npm_config_cache',
+  'npm_config_registry',
+  'npm_config_userconfig',
+  'pip_index_url',
+  'pip_extra_index_url',
+  'pip_cache_dir',
+  'node_options',
+  'node_tls_reject_unauthorized',
+  'node_extra_ca_certs',
+  'ssl_cert_file',
+  'git_ssh_command',
+  'git_askpass',
+  'ld_preload',
+  'ld_library_path',
+  'dyld_insert_libraries',
+  'dyld_library_path',
+  'pythonstartup',
+  'pythonpath',
+]);
+
+export interface LocalWorkspaceExecClientOptions {
+  readonly dataDir: string;
+  readonly approvalGate?: ApprovalGate | undefined;
+  readonly preapprovalStore?: PreapprovalStore | undefined;
+  readonly connectorPolicy?: ConnectorPolicyStore | undefined;
+  readonly baseEnv?: NodeJS.ProcessEnv | undefined;
+  readonly maxConcurrentJobs?: number | undefined;
+  readonly startProxy?: typeof startLocalBrowserSsrfProxy | undefined;
+  readonly now?: (() => number) | undefined;
+}
+
+interface ActivePersistentJob {
+  readonly jobId: string;
+  readonly runId: string;
+  readonly workspaceSubdir: string;
+  readonly approvalId: string;
+  readonly useCase: string;
+  readonly child: ChildProcess;
+  readonly jobProxy: BrowserSsrfProxyHandle | null;
+  readonly startedAt: string;
+  readonly expiresAt: string;
+  status: BrokerJobStatus;
+  exitCode: number | null;
+  endedAt: string | null;
+  outputChunks: Buffer[];
+  outputBytes: number;
+  outputTruncated: boolean;
+  ttlTimer: ReturnType<typeof setTimeout> | null;
+}
+
+function toPosixPath(p: string): string {
+  return process.platform === 'win32' ? p.replace(/\\/g, '/') : p;
+}
+
+function isWslShimPath(candidate: string): boolean {
+  const lower = candidate.toLowerCase();
+  return lower.includes('\\system32\\') || lower.includes('\\windowsapps\\');
+}
+
+function findWindowsPosixShell(env: NodeJS.ProcessEnv): string | null {
+  const programFiles = env['ProgramFiles'] || 'C:\\Program Files';
+  const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const fixedCandidates = [
+    join(programFiles, 'Git', 'bin', 'sh.exe'),
+    join(programFiles, 'Git', 'usr', 'bin', 'sh.exe'),
+    join(programFilesX86, 'Git', 'bin', 'sh.exe'),
+    join(programFilesX86, 'Git', 'usr', 'bin', 'sh.exe'),
+  ];
+  for (const candidate of fixedCandidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  const pathVal = env['PATH'] || env['Path'] || '';
+  for (const dir of pathVal.split(delimiter)) {
+    const trimmed = dir.trim();
+    if (!trimmed) continue;
+    for (const exe of ['sh.exe', 'bash.exe']) {
+      const candidate = join(trimmed, exe);
+      if (!isWslShimPath(candidate) && existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+function killProcessTree(child: ChildProcess): void {
+  const pid = child.pid;
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    try {
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {
+        // best-effort tree cleanup
+      });
+    } catch {
+      // ignore
+    }
+    try {
+      child.kill();
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGTERM');
+  } catch {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+  }
+  const hardTimer = setTimeout(() => {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      // already exited
+    }
+  }, 500);
+  hardTimer.unref?.();
+  child.once('exit', () => clearTimeout(hardTimer));
+}
+
+function waitForChildExit(child: ChildProcess, timeoutMs = 1_500): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolveExit) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off('exit', finish);
+      child.off('close', finish);
+      resolveExit();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    timer.unref?.();
+    child.once('exit', finish);
+    child.once('close', finish);
+  });
+}
+
+function mapContainerPathArg(
+  arg: string,
+  mounts: {
+    readonly scratchAbs: string;
+    readonly artifactAbs?: string | undefined;
+    readonly evidenceAbs?: string | undefined;
+  },
+  usePosixStyle: boolean,
+): string {
+  const mapPrefix = (prefix: string, hostRoot: string | undefined): string | null => {
+    if (!hostRoot) return null;
+    if (arg === prefix) return usePosixStyle ? toPosixPath(hostRoot) : hostRoot;
+    if (!arg.startsWith(`${prefix}/`)) return null;
+    const rel = arg.slice(prefix.length + 1);
+    const segments = rel.split('/');
+    if (segments.some((s) => s === '' || s === '.' || s === '..' || s.includes('\\'))) {
+      throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', `Unsafe container path argument: ${arg}`);
+    }
+    const resolved = resolve(hostRoot, ...segments);
+    return usePosixStyle ? toPosixPath(resolved) : resolved;
+  };
+  return (
+    mapPrefix('/evidence', mounts.evidenceAbs) ??
+    mapPrefix('/artifact', mounts.artifactAbs) ??
+    mapPrefix('/scratch', mounts.scratchAbs) ??
+    arg
+  );
+}
+
+export class LocalWorkspaceExecClient implements SandboxClientLike {
+  private readonly dataDir: string;
+  private readonly homeDir: string;
+  private readonly cacheDir: string;
+  private readonly baseEnv: NodeJS.ProcessEnv;
+  private readonly maxConcurrentJobs: number;
+  private readonly now: () => number;
+  private readonly startProxyFn: typeof startLocalBrowserSsrfProxy;
+  private readonly persistentJobs = new Map<string, ActivePersistentJob>();
+  private readonly activeOneShotChildren = new Set<ChildProcess>();
+  private activeOneShotCount = 0;
+  private pendingPersistentStarts = 0;
+  private cancelEpoch = 0;
+  private buildExecTail: Promise<void> = Promise.resolve();
+  private proxyHandle: BrowserSsrfProxyHandle | null = null;
+  private proxyStartPromise: Promise<BrowserSsrfProxyHandle> | null = null;
+  private disposed = false;
+  private cachedWinShell: string | null | undefined = undefined;
+
+  constructor(private readonly options: LocalWorkspaceExecClientOptions) {
+    this.dataDir = resolve(options.dataDir);
+    this.homeDir = join(this.dataDir, 'local-exec-home');
+    this.cacheDir = join(this.dataDir, 'local-exec-cache');
+    this.baseEnv = options.baseEnv ?? process.env;
+    this.maxConcurrentJobs = options.maxConcurrentJobs ?? DEFAULT_MAX_CONCURRENT_JOBS;
+    this.now = options.now ?? Date.now;
+    this.startProxyFn = options.startProxy ?? startLocalBrowserSsrfProxy;
+  }
+
+  private getWindowsPosixShell(): string | null {
+    if (process.platform !== 'win32') return null;
+    if (this.cachedWinShell === undefined) {
+      this.cachedWinShell = findWindowsPosixShell(this.baseEnv);
+    }
+    return this.cachedWinShell;
+  }
+
+  private async ensureSsrfProxy(): Promise<BrowserSsrfProxyHandle> {
+    if (this.disposed) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'Local workspace executor has shut down',
+      );
+    }
+    if (this.proxyHandle) return this.proxyHandle;
+    if (!this.proxyStartPromise) {
+      const upstreamProxyUrl = resolveHostHttpProxyUrl(this.baseEnv);
+      this.proxyStartPromise = this.startProxyFn({
+        host: '127.0.0.1',
+        port: 0,
+        ...(upstreamProxyUrl ? { upstreamProxyUrl } : {}),
+      })
+        .then((handle) => {
+          if (this.disposed) {
+            void handle.close().catch(() => undefined);
+            throw new AiloraError(
+              'ERR_SANDBOX_BROKER_UNAVAILABLE',
+              'Local workspace executor has shut down',
+            );
+          }
+          this.proxyHandle = handle;
+          return handle;
+        })
+        .finally(() => {
+          this.proxyStartPromise = null;
+        });
+    }
+    return this.proxyStartPromise;
+  }
+
+  async health(): Promise<BrokerHealthResponse> {
+    const runningPersistent = [...this.persistentJobs.values()].filter(
+      (j) => j.status === 'running' || j.status === 'starting',
+    ).length;
+    return BrokerHealthResponseSchema.parse({
+      status: this.disposed ? 'degraded' : 'ok',
+      execution_mode: 'local_process',
+      active_jobs: this.activeOneShotCount + runningPersistent,
+      max_concurrent_jobs: this.maxConcurrentJobs,
+      browser_active: false,
+      docker_ready: false,
+      sandbox_image_present: false,
+      degraded_reasons: [],
+      build_profile: {
+        enabled: true,
+        mode: 'public',
+        cache_dir: this.cacheDir,
+      },
+      package_profile: {
+        enabled: false,
+        registry_configured: false,
+        cache_dir: this.cacheDir,
+      },
+      browser_profile: {
+        enabled: false,
+        active: false,
+        refs: 0,
+        max_sessions: 1,
+        idle_reap_ms: 300_000,
+      },
+      egress_profile: {
+        enabled: true,
+        network_name: 'local-ssrf-proxy',
+        proxy_container: null,
+        proxy_running: this.proxyHandle !== null,
+        active_tokens: 0,
+      },
+    });
+  }
+
+  authorizeSandboxAction(request: {
+    readonly run_id: string;
+    readonly workspace_subdir: string;
+    readonly use_case: string;
+    readonly approval_id?: string | undefined;
+    readonly routine_id?: string | undefined;
+    readonly permission_mode?: 'auto' | 'ask' | undefined;
+    readonly risk_tier?: RiskTier | undefined;
+    readonly impact_summary?: string | undefined;
+    readonly script_preview?: string | undefined;
+    readonly actor?: string | undefined;
+    readonly approval_destination?: string | undefined;
+    readonly package_resolved?: boolean | undefined;
+  }): SandboxAuthorizationReceipt {
+    this.options.connectorPolicy?.assertNotDenied('sandbox');
+    if (!this.options.approvalGate) {
+      throw new AiloraError(
+        'ERR_APPROVAL_REQUIRED',
+        'ApprovalGate is required to authorize workspace execution',
+      );
+    }
+    const approvalDestination = request.approval_destination?.trim();
+    if (approvalDestination !== undefined && approvalDestination.length > 0) {
+      if (
+        request.use_case !== 'worker_package_install' ||
+        !/^package:[a-z0-9.+-]+:[A-Za-z0-9._-]+@[0-9a-f]{16,64}$/.test(approvalDestination)
+      ) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'approval_destination is only permitted for normalized package install identities',
+        );
+      }
+    }
+    const authorizer = new ActionAuthorizer({
+      approvalGate: this.options.approvalGate,
+      preapprovalStore: this.options.preapprovalStore,
+    });
+    const source = authorizer.authorize({
+      connector: 'sandbox',
+      destination: request.workspace_subdir,
+      use_case: request.use_case,
+      run_id: request.run_id,
+      risk_tier: request.risk_tier ?? 'medium',
+      ...(request.approval_id ? { approval_id: request.approval_id } : {}),
+      ...(request.routine_id ? { routine_id: request.routine_id } : {}),
+      ...(request.permission_mode ? { permission_mode: request.permission_mode } : {}),
+      ...(request.impact_summary ? { impact_summary: request.impact_summary } : {}),
+      ...(request.script_preview ? { script_preview: request.script_preview } : {}),
+      ...(approvalDestination && approvalDestination.length > 0
+        ? {
+            detail: {
+              package_identity: approvalDestination,
+              package_resolved: request.package_resolved === true,
+            },
+          }
+        : {}),
+      actor: request.actor ?? 'capabilities:local-exec-client',
+    });
+    const approvalId =
+      source.mode === 'approval'
+        ? source.approval.id
+        : source.mode === 'autonomy_grant'
+          ? `ag:${source.grant.id}`
+          : source.mode === 'policy_allow'
+            ? `policy:${source.action_key}`
+            : `auto:${source.action_key}`;
+    return {
+      approval_id: approvalId,
+      use_case: request.use_case,
+      destination: request.workspace_subdir,
+      run_id: request.run_id,
+    };
+  }
+
+  private assertValidReceipt(
+    receipt: SandboxAuthorizationReceipt,
+    runId: string,
+    workspaceSubdir: string,
+  ): void {
+    if (receipt.run_id !== runId || receipt.destination !== workspaceSubdir) {
+      throw new AiloraError('ERR_APPROVAL_MISMATCH', 'Sandbox receipt does not match request');
+    }
+    if (!receipt.approval_id || receipt.approval_id.trim().length === 0) {
+      throw new AiloraError('ERR_APPROVAL_REQUIRED', 'Sandbox receipt missing approval_id');
+    }
+    if (!SandboxUseCaseSchema.safeParse(receipt.use_case).success) {
+      throw new AiloraError('ERR_VALIDATION', `Invalid sandbox use_case "${receipt.use_case}"`);
+    }
+  }
+
+  private assertValidControlInput(input: {
+    readonly job_id: string;
+    readonly run_id: string;
+    readonly use_case: string;
+    readonly approval_id: string;
+  }): void {
+    if (!input.job_id.trim() || !input.run_id.trim()) {
+      throw new AiloraError('ERR_VALIDATION', 'Job control request requires job_id and run_id');
+    }
+    if (!input.approval_id || input.approval_id.trim().length === 0) {
+      throw new AiloraError('ERR_APPROVAL_REQUIRED', 'Job control request requires approval_id');
+    }
+    if (!SandboxUseCaseSchema.safeParse(input.use_case).success) {
+      throw new AiloraError('ERR_VALIDATION', `Invalid sandbox use_case "${input.use_case}"`);
+    }
+  }
+
+  private assertLocalFeaturesSupported(input: {
+    readonly plugin_mount?: unknown;
+    readonly network_profile?: 'none' | 'build' | 'egress' | 'package' | undefined;
+    readonly egress_allowlist?: readonly string[] | undefined;
+  }): void {
+    if (input.plugin_mount) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'plugin_mount requires container mount isolation (Docker sandbox-broker)',
+      );
+    }
+    const allowlist = input.egress_allowlist ?? [];
+    if (input.network_profile === 'egress' && allowlist.length === 0) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'network_profile "egress" requires a non-empty egress_allowlist',
+      );
+    }
+    if (
+      allowlist.length > 0 &&
+      input.network_profile !== 'build' &&
+      input.network_profile !== 'egress'
+    ) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'egress_allowlist is only permitted with network_profile "build" or "egress"',
+      );
+    }
+  }
+
+  private resolveMounts(input: {
+    readonly workspace_subdir: string;
+    readonly mounts?:
+      | {
+          readonly artifact_subdir?: string | undefined;
+          readonly evidence_subdir?: string | undefined;
+        }
+      | undefined;
+  }): {
+    readonly scratchAbs: string;
+    readonly artifactAbs?: string | undefined;
+    readonly evidenceAbs?: string | undefined;
+  } {
+    const scratchAbs = prepareSandboxWorkspaceDir(this.dataDir, input.workspace_subdir);
+    // Never call prepareSandboxWorkspaceDir on frozen artifact snapshots or evidence mounts:
+    // resolve safely within dataDir without mutating permissions or creating sibling dirs.
+    const artifactAbs = input.mounts?.artifact_subdir
+      ? resolveSafeDataPath(this.dataDir, input.mounts.artifact_subdir).absPath
+      : undefined;
+    let evidenceAbs: string | undefined;
+    if (input.mounts?.evidence_subdir) {
+      evidenceAbs = resolveSafeDataPath(this.dataDir, input.mounts.evidence_subdir).absPath;
+      mkdirSync(evidenceAbs, { recursive: true });
+    }
+    return { scratchAbs, artifactAbs, evidenceAbs };
+  }
+
+  private pruneTerminalPersistentJobs(): void {
+    const terminal: string[] = [];
+    for (const [id, job] of this.persistentJobs.entries()) {
+      if (job.status !== 'running' && job.status !== 'starting') {
+        terminal.push(id);
+      }
+    }
+    const excess = terminal.length - MAX_RETAINED_TERMINAL_JOBS;
+    if (excess <= 0) return;
+    for (let i = 0; i < excess; i += 1) {
+      const id = terminal[i];
+      if (id) this.persistentJobs.delete(id);
+    }
+  }
+
+  private resolveRunHomeDir(runId: string): string {
+    const safeSegment = runId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 96) || 'default';
+    return join(this.homeDir, safeSegment);
+  }
+
+  private async buildChildEnvironment(input: {
+    readonly runId: string;
+    readonly envSafe: Record<string, string>;
+    readonly networkProfile?: 'none' | 'build' | 'egress' | 'package' | undefined;
+    readonly egressAllowlist?: readonly string[] | undefined;
+    readonly mounts?:
+      | {
+          readonly scratchAbs: string;
+          readonly artifactAbs?: string | undefined;
+          readonly evidenceAbs?: string | undefined;
+        }
+      | undefined;
+    readonly usePosixMountPaths: boolean;
+  }): Promise<{
+    readonly env: NodeJS.ProcessEnv;
+    readonly jobProxy: BrowserSsrfProxyHandle | null;
+  }> {
+    const isWin = process.platform === 'win32';
+    // Isolate HOME per runId so .profile/.npmrc/.gitconfig written by one run can never poison
+    // subsequent runs while sharing only `<dataDir>/local-exec-cache` for package download caches.
+    const runHomeDir = this.resolveRunHomeDir(input.runId);
+    const tmpDir = join(this.cacheDir, 'tmp');
+    const appDataDir = join(runHomeDir, 'appdata');
+    const localAppDataDir = join(runHomeDir, 'localappdata');
+    mkdirSync(runHomeDir, { recursive: true });
+    mkdirSync(join(this.cacheDir, 'npm'), { recursive: true });
+    mkdirSync(join(this.cacheDir, 'pip'), { recursive: true });
+    mkdirSync(join(this.cacheDir, 'xdg'), { recursive: true });
+    mkdirSync(tmpDir, { recursive: true });
+    if (isWin) {
+      mkdirSync(appDataDir, { recursive: true });
+      mkdirSync(localAppDataDir, { recursive: true });
+    }
+
+    const baseChild = buildWorkerChildEnv(this.baseEnv);
+    // Never inherit real host Windows home/profile roots pointing at seal.key / ailora.db / vault.enc.
+    delete baseChild['HOMEDRIVE'];
+    delete baseChild['HOMEPATH'];
+    delete baseChild['APPDATA'];
+    delete baseChild['LOCALAPPDATA'];
+    delete baseChild['USERPROFILE'];
+    delete baseChild['TEMP'];
+    delete baseChild['TMP'];
+    delete baseChild['TMPDIR'];
+
+    const env: NodeJS.ProcessEnv = {
+      ...baseChild,
+      HOME: runHomeDir,
+      NPM_CONFIG_CACHE: join(this.cacheDir, 'npm'),
+      PIP_CACHE_DIR: join(this.cacheDir, 'pip'),
+      XDG_CACHE_HOME: join(this.cacheDir, 'xdg'),
+      XDG_CONFIG_HOME: join(runHomeDir, '.config'),
+      XDG_DATA_HOME: join(runHomeDir, '.local', 'share'),
+      TMPDIR: tmpDir,
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8',
+      CI: '1',
+    };
+    if (isWin) {
+      env['USERPROFILE'] = runHomeDir;
+      env['APPDATA'] = appDataDir;
+      env['LOCALAPPDATA'] = localAppDataDir;
+      env['TEMP'] = tmpDir;
+      env['TMP'] = tmpDir;
+      const driveMatch = /^([A-Za-z]:)(.*)$/.exec(runHomeDir);
+      if (driveMatch && driveMatch[1] && driveMatch[2]) {
+        env['HOMEDRIVE'] = driveMatch[1];
+        env['HOMEPATH'] = driveMatch[2];
+      }
+    } else {
+      env['npm_config_cache'] = join(this.cacheDir, 'npm');
+    }
+
+    const existingLower = isWin ? new Set(Object.keys(env).map((k) => k.toLowerCase())) : undefined;
+    for (const [key, value] of Object.entries(input.envSafe)) {
+      const lower = key.toLowerCase();
+      if (lower.startsWith('ailora_') || FORBIDDEN_SAFE_ENV_KEYS.has(lower)) continue;
+      if (existingLower?.has(lower)) continue;
+      env[key] = value;
+      existingLower?.add(lower);
+    }
+
+    if (input.mounts) {
+      const fmt = (p: string) => (input.usePosixMountPaths ? toPosixPath(p) : p);
+      env['AILORA_SCRATCH_DIR'] = fmt(input.mounts.scratchAbs);
+      if (input.mounts.artifactAbs) {
+        env['AILORA_ARTIFACT_DIR'] = fmt(input.mounts.artifactAbs);
+      }
+      if (input.mounts.evidenceAbs) {
+        env['AILORA_EVIDENCE_DIR'] = fmt(input.mounts.evidenceAbs);
+      }
+    }
+
+    const wantsNetwork =
+      input.networkProfile === 'build' ||
+      input.networkProfile === 'egress' ||
+      input.networkProfile === 'package';
+    let jobProxy: BrowserSsrfProxyHandle | null = null;
+    if (wantsNetwork) {
+      const narrowAllowlist =
+        input.egressAllowlist &&
+        input.egressAllowlist.length > 0 &&
+        !input.egressAllowlist.some((entry) => entry.trim() === '*')
+          ? input.egressAllowlist
+          : undefined;
+      let proxy: BrowserSsrfProxyHandle;
+      if (narrowAllowlist) {
+        const upstreamProxyUrl = resolveHostHttpProxyUrl(this.baseEnv);
+        jobProxy = await this.startProxyFn({
+          host: '127.0.0.1',
+          port: 0,
+          allowedHosts: narrowAllowlist,
+          ...(upstreamProxyUrl ? { upstreamProxyUrl } : {}),
+        });
+        proxy = jobProxy;
+      } else {
+        proxy = await this.ensureSsrfProxy();
+      }
+      const proxyUrl = `http://127.0.0.1:${proxy.port}`;
+      env['HTTP_PROXY'] = proxyUrl;
+      env['HTTPS_PROXY'] = proxyUrl;
+      env['NPM_CONFIG_PROXY'] = proxyUrl;
+      env['NPM_CONFIG_HTTPS_PROXY'] = proxyUrl;
+      // Keep NO_PROXY empty so loopback targets route through the SSRF proxy and fail closed.
+      env['NO_PROXY'] = '';
+      if (!isWin) {
+        env['http_proxy'] = proxyUrl;
+        env['https_proxy'] = proxyUrl;
+        env['npm_config_proxy'] = proxyUrl;
+        env['npm_config_https_proxy'] = proxyUrl;
+        env['no_proxy'] = '';
+      }
+    } else {
+      // Offline profile: point standard HTTP/HTTPS proxy clients to closed loopback port.
+      env['HTTP_PROXY'] = 'http://127.0.0.1:1';
+      env['HTTPS_PROXY'] = 'http://127.0.0.1:1';
+      env['NO_PROXY'] = '';
+      if (!isWin) {
+        env['http_proxy'] = 'http://127.0.0.1:1';
+        env['https_proxy'] = 'http://127.0.0.1:1';
+        env['no_proxy'] = '';
+      }
+    }
+    return { env, jobProxy };
+  }
+
+  private resolveSpawnSpec(
+    command: readonly string[],
+    mounts: {
+      readonly scratchAbs: string;
+      readonly artifactAbs?: string | undefined;
+      readonly evidenceAbs?: string | undefined;
+    },
+  ): {
+    readonly executable: string;
+    readonly args: string[];
+    readonly usePosixMountPaths: boolean;
+  } {
+    const first = command[0] ?? '';
+    const isPosixShellInvocation = first === '/bin/sh' || first === 'sh';
+    const normalizePosixShellArgs = (rawArgs: readonly string[]): string[] => {
+      // Rewrite login `-lc` -> non-login `-c` on BOTH POSIX and Windows Git Bash so `/etc/profile`
+      // and `$HOME/.profile` can never clobber proxy/NO_PROXY/HOME isolation or persist payloads.
+      // Also leave the raw `-c <script>` payload untouched so shell scripts starting with
+      // `/scratch/...` or containing `..` are not mangled by argument path mapping.
+      if ((rawArgs[0] === '-lc' || rawArgs[0] === '-c') && typeof rawArgs[1] === 'string') {
+        return [
+          '-c',
+          rawArgs[1],
+          ...rawArgs.slice(2).map((a) => mapContainerPathArg(a, mounts, true)),
+        ];
+      }
+      return rawArgs.map((a) => mapContainerPathArg(a, mounts, true));
+    };
+
+    if (process.platform !== 'win32') {
+      const mappedArgs = isPosixShellInvocation
+        ? normalizePosixShellArgs(command.slice(1))
+        : command.slice(1).map((a) => mapContainerPathArg(a, mounts, true));
+      return { executable: first, args: mappedArgs, usePosixMountPaths: true };
+    }
+
+    if (isPosixShellInvocation) {
+      const winSh = this.getWindowsPosixShell();
+      if (winSh) {
+        return {
+          executable: winSh,
+          args: normalizePosixShellArgs(command.slice(1)),
+          usePosixMountPaths: true,
+        };
+      }
+      // Fallback when Git Bash is absent on Windows: strip `umask 007` and run via cmd.exe.
+      if ((command[1] === '-lc' || command[1] === '-c') && typeof command[2] === 'string') {
+        const cleaned = command[2].replace(/^umask\s+\d+\r?\n/, '').trim();
+        return {
+          executable: this.baseEnv['ComSpec'] || this.baseEnv['COMSPEC'] || 'cmd.exe',
+          args: ['/d', '/s', '/c', cleaned],
+          usePosixMountPaths: false,
+        };
+      }
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'POSIX sh.exe (Git for Windows) is required to run shell script verification on Windows',
+      );
+    }
+
+    const mappedArgs = command.slice(1).map((a) => mapContainerPathArg(a, mounts, false));
+    return { executable: first, args: mappedArgs, usePosixMountPaths: false };
+  }
+
+  async execJob(
+    rawRequest: BrokerExecInput,
+    auth: ExecSandboxApprovalContext,
+    signal?: AbortSignal,
+  ): Promise<BrokerExecResponse> {
+    const input = BrokerExecInputSchema.parse(rawRequest);
+    const receipt = this.authorizeSandboxAction({
+      run_id: input.run_id,
+      workspace_subdir: input.workspace_subdir,
+      use_case: auth.use_case,
+      ...(auth.approval_id ? { approval_id: auth.approval_id } : {}),
+      ...(auth.routine_id ? { routine_id: auth.routine_id } : {}),
+      ...(auth.permission_mode ? { permission_mode: auth.permission_mode } : {}),
+      ...(auth.risk_tier ? { risk_tier: auth.risk_tier } : {}),
+      ...(auth.impact_summary ? { impact_summary: auth.impact_summary } : {}),
+      ...(auth.script_preview ? { script_preview: auth.script_preview } : {}),
+      ...(auth.actor ? { actor: auth.actor } : {}),
+      ...(auth.approval_destination ? { approval_destination: auth.approval_destination } : {}),
+      ...(auth.package_resolved !== undefined ? { package_resolved: auth.package_resolved } : {}),
+    });
+    return this.execJobWithReceipt(input, receipt, signal);
+  }
+
+  async execJobWithReceipt(
+    rawRequest: BrokerExecInput,
+    receipt: SandboxAuthorizationReceipt,
+    signal?: AbortSignal,
+  ): Promise<BrokerExecResponse> {
+    this.options.connectorPolicy?.assertNotDenied('sandbox');
+    const input = BrokerExecInputSchema.parse(rawRequest);
+    this.assertValidReceipt(receipt, input.run_id, input.workspace_subdir);
+    this.assertLocalFeaturesSupported(input);
+    const epoch = this.cancelEpoch;
+    const runOneShot = () => {
+      if (this.disposed || this.cancelEpoch !== epoch) {
+        throw new AiloraError(
+          'ERR_SANDBOX_BROKER_UNAVAILABLE',
+          'Local workspace execution cancelled by reset or shutdown',
+        );
+      }
+      return this.executeLocalOneShot(input, epoch, signal);
+    };
+    if (input.sandbox_profile === 'build') {
+      return this.withBuildExecSlot(signal, runOneShot);
+    }
+    return runOneShot();
+  }
+
+  private async executeLocalOneShot(
+    input: BrokerExecInput,
+    epoch: number,
+    signal?: AbortSignal,
+  ): Promise<BrokerExecResponse> {
+    if (this.disposed || this.cancelEpoch !== epoch) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'Local workspace executor has shut down or been cancelled',
+      );
+    }
+    if (this.activeOneShotCount >= this.maxConcurrentJobs) {
+      throw new AiloraError('ERR_RATE_LIMITED', 'Local workspace concurrency cap reached', {
+        httpStatus: 429,
+        retryable: true,
+      });
+    }
+
+    // Reserve concurrency slot synchronously BEFORE any async proxy startup (prevents TOCTOU burst).
+    this.activeOneShotCount += 1;
+    let jobProxy: BrowserSsrfProxyHandle | null = null;
+    try {
+      const mounts = this.resolveMounts(input);
+      const spawnSpec = this.resolveSpawnSpec(input.command, mounts);
+      const built = await this.buildChildEnvironment({
+        runId: input.run_id,
+        envSafe: input.env_safe ?? {},
+        networkProfile: input.network_profile,
+        egressAllowlist: input.egress_allowlist,
+        mounts,
+        usePosixMountPaths: spawnSpec.usePosixMountPaths,
+      });
+      jobProxy = built.jobProxy;
+      if (this.disposed || this.cancelEpoch !== epoch) {
+        throw new AiloraError(
+          'ERR_SANDBOX_BROKER_UNAVAILABLE',
+          'Local workspace executor has shut down or been cancelled',
+        );
+      }
+      if (signal?.aborted) {
+        throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+      }
+
+      const startMs = this.now();
+      return await new Promise<BrokerExecResponse>((resolveExec, rejectExec) => {
+        const child = spawn(spawnSpec.executable, spawnSpec.args, {
+          cwd: mounts.scratchAbs,
+          env: built.env,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          detached: process.platform !== 'win32',
+          windowsHide: true,
+        });
+        this.activeOneShotChildren.add(child);
+        child.stdin?.on('error', () => undefined);
+
+        const stdoutChunks: Buffer[] = [];
+        const stderrChunks: Buffer[] = [];
+        let stdoutBytes = 0;
+        let stderrBytes = 0;
+        let truncated = false;
+        let timedOut = false;
+        let settled = false;
+
+        const appendBounded = (chunks: Buffer[], chunk: Buffer, currentBytes: number): number => {
+          const remaining = MAX_STREAM_OUTPUT_BYTES - currentBytes;
+          if (remaining <= 0) {
+            truncated = true;
+            return currentBytes;
+          }
+          if (chunk.byteLength > remaining) {
+            chunks.push(chunk.subarray(0, remaining));
+            truncated = true;
+            return currentBytes + remaining;
+          }
+          chunks.push(chunk);
+          return currentBytes + chunk.byteLength;
+        };
+
+        child.stdout?.on('data', (chunk: Buffer) => {
+          stdoutBytes = appendBounded(stdoutChunks, chunk, stdoutBytes);
+        });
+        child.stderr?.on('data', (chunk: Buffer) => {
+          stderrBytes = appendBounded(stderrChunks, chunk, stderrBytes);
+        });
+
+        const timeoutMs = Math.min(Math.max(input.timeout_ms ?? 60_000, 1_000), 600_000);
+        const timer = setTimeout(() => {
+          timedOut = true;
+          killProcessTree(child);
+        }, timeoutMs);
+        timer.unref?.();
+
+        const onAbort = () => {
+          killProcessTree(child);
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+
+        const cleanupListeners = () => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+          this.activeOneShotChildren.delete(child);
+        };
+
+        child.once('error', (err) => {
+          if (settled) return;
+          settled = true;
+          cleanupListeners();
+          resolveExec(
+            BrokerExecResponseSchema.parse({
+              job_id: input.job_id,
+              exit_code: 127,
+              timed_out: false,
+              oom_killed: false,
+              stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+              stderr: `${Buffer.concat(stderrChunks).toString('utf8')}${stderrBytes > 0 ? '\n' : ''}${err.message}`,
+              truncated,
+              duration_ms: Math.max(0, this.now() - startMs),
+            }),
+          );
+        });
+
+        child.once('close', (code) => {
+          if (settled) return;
+          settled = true;
+          cleanupListeners();
+          if (signal?.aborted) {
+            rejectExec(
+              signal.reason ?? new DOMException('The operation was aborted.', 'AbortError'),
+            );
+            return;
+          }
+          resolveExec(
+            BrokerExecResponseSchema.parse({
+              job_id: input.job_id,
+              exit_code: timedOut ? null : (code ?? 1),
+              timed_out: timedOut,
+              oom_killed: false,
+              stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+              stderr: Buffer.concat(stderrChunks).toString('utf8'),
+              truncated,
+              duration_ms: Math.max(0, this.now() - startMs),
+            }),
+          );
+        });
+
+        if (input.stdin_text !== undefined) {
+          child.stdin?.end(input.stdin_text, 'utf8');
+        } else {
+          child.stdin?.end();
+        }
+      });
+    } finally {
+      this.activeOneShotCount = Math.max(0, this.activeOneShotCount - 1);
+      if (jobProxy) {
+        await jobProxy.close().catch(() => undefined);
+      }
+    }
+  }
+
+  private async withBuildExecSlot<T>(
+    signal: AbortSignal | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const abortError = (): unknown =>
+      signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+    if (signal?.aborted) throw abortError();
+
+    const prev = this.buildExecTail;
+    let releaseSlot!: () => void;
+    const gate = new Promise<void>((resolveGate) => {
+      releaseSlot = resolveGate;
+    });
+    this.buildExecTail = prev.then(
+      () => gate,
+      () => gate,
+    );
+
+    let slotAcquired = false;
+    let released = false;
+    const releaseOnce = (): void => {
+      if (released) return;
+      released = true;
+      releaseSlot();
+    };
+    try {
+      if (signal) {
+        await new Promise<void>((resolveWait, rejectWait) => {
+          let settled = false;
+          const onAbort = (): void => {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener('abort', onAbort);
+            rejectWait(abortError());
+          };
+          if (signal.aborted) {
+            settled = true;
+            rejectWait(abortError());
+            return;
+          }
+          signal.addEventListener('abort', onAbort, { once: true });
+          const onReady = () => {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener('abort', onAbort);
+            if (signal.aborted) rejectWait(abortError());
+            else {
+              slotAcquired = true;
+              resolveWait();
+            }
+          };
+          prev.then(onReady, onReady);
+        });
+      } else {
+        await prev;
+        slotAcquired = true;
+      }
+      return await fn();
+    } finally {
+      if (slotAcquired) {
+        releaseOnce();
+      } else {
+        void prev.then(releaseOnce, releaseOnce);
+      }
+    }
+  }
+
+  async startJob(
+    rawRequest: BrokerJobStartInput,
+    auth: ExecSandboxApprovalContext,
+    signal?: AbortSignal,
+  ): Promise<BrokerJobStartResponse> {
+    const input = BrokerJobStartInputSchema.parse(rawRequest);
+    const receipt = this.authorizeSandboxAction({
+      run_id: input.run_id,
+      workspace_subdir: input.workspace_subdir,
+      use_case: auth.use_case,
+      ...(auth.approval_id ? { approval_id: auth.approval_id } : {}),
+      ...(auth.routine_id ? { routine_id: auth.routine_id } : {}),
+      ...(auth.permission_mode ? { permission_mode: auth.permission_mode } : {}),
+      ...(auth.risk_tier ? { risk_tier: auth.risk_tier } : {}),
+      ...(auth.impact_summary ? { impact_summary: auth.impact_summary } : {}),
+      ...(auth.actor ? { actor: auth.actor } : {}),
+      ...(auth.approval_destination ? { approval_destination: auth.approval_destination } : {}),
+      ...(auth.package_resolved !== undefined ? { package_resolved: auth.package_resolved } : {}),
+    });
+    return this.startJobWithReceipt(input, receipt, signal);
+  }
+
+  async startJobWithReceipt(
+    rawInput: Omit<BrokerJobStartInput, 'use_case'>,
+    receipt: SandboxAuthorizationReceipt,
+    signal?: AbortSignal,
+  ): Promise<BrokerJobStartResponse> {
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+    }
+    this.options.connectorPolicy?.assertNotDenied('sandbox');
+    const input = BrokerJobStartInputSchema.parse(rawInput);
+    this.assertValidReceipt(receipt, input.run_id, input.workspace_subdir);
+    this.assertLocalFeaturesSupported(input);
+    if (this.disposed) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'Local workspace executor has shut down',
+      );
+    }
+    if (this.persistentJobs.has(input.job_id)) {
+      throw new AiloraError('ERR_CONFLICT', `Local job "${input.job_id}" already exists`);
+    }
+    const activePersistent = [...this.persistentJobs.values()].filter(
+      (j) => j.status === 'running' || j.status === 'starting',
+    ).length;
+    if (activePersistent + this.pendingPersistentStarts >= this.maxConcurrentJobs * 2) {
+      throw new AiloraError('ERR_RATE_LIMITED', 'Local persistent job concurrency cap reached', {
+        httpStatus: 429,
+        retryable: true,
+      });
+    }
+
+    const epoch = this.cancelEpoch;
+    this.pendingPersistentStarts += 1;
+    let jobProxy: BrowserSsrfProxyHandle | null = null;
+    try {
+      const mounts = this.resolveMounts(input);
+      const spawnSpec = this.resolveSpawnSpec(input.command, mounts);
+      const built = await this.buildChildEnvironment({
+        runId: input.run_id,
+        envSafe: input.env_safe ?? {},
+        networkProfile: input.network_profile,
+        egressAllowlist: input.egress_allowlist,
+        mounts,
+        usePosixMountPaths: spawnSpec.usePosixMountPaths,
+      });
+      jobProxy = built.jobProxy;
+      if (this.disposed || this.cancelEpoch !== epoch) {
+        throw new AiloraError(
+          'ERR_SANDBOX_BROKER_UNAVAILABLE',
+          'Local workspace executor has shut down or been cancelled',
+        );
+      }
+      if (signal?.aborted) {
+        throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+      }
+      if (this.persistentJobs.has(input.job_id)) {
+        throw new AiloraError('ERR_CONFLICT', `Local job "${input.job_id}" already exists`);
+      }
+
+      const child = spawn(spawnSpec.executable, spawnSpec.args, {
+        cwd: mounts.scratchAbs,
+        env: built.env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+        windowsHide: true,
+      });
+      child.stdin?.on('error', () => undefined);
+
+      const startedMs = this.now();
+      const ttlMs = Math.min(Math.max(input.ttl_ms ?? 300_000, 1_000), 1_800_000);
+      const startedAt = new Date(startedMs).toISOString();
+      const expiresAt = new Date(startedMs + ttlMs).toISOString();
+
+      const ownedProxy = jobProxy;
+      jobProxy = null;
+      const closeOwnedProxy = () => {
+        if (ownedProxy) {
+          void ownedProxy.close().catch(() => undefined);
+        }
+      };
+
+      const record: ActivePersistentJob = {
+        jobId: input.job_id,
+        runId: input.run_id,
+        workspaceSubdir: input.workspace_subdir,
+        approvalId: receipt.approval_id,
+        useCase: receipt.use_case,
+        child,
+        jobProxy: ownedProxy,
+        startedAt,
+        expiresAt,
+        status: 'running',
+        exitCode: null,
+        endedAt: null,
+        outputChunks: [],
+        outputBytes: 0,
+        outputTruncated: false,
+        ttlTimer: null,
+      };
+
+      const appendOutput = (chunk: Buffer) => {
+        const remaining = MAX_PERSISTENT_OUTPUT_BYTES - record.outputBytes;
+        if (remaining <= 0) {
+          record.outputTruncated = true;
+          return;
+        }
+        if (chunk.byteLength > remaining) {
+          record.outputChunks.push(chunk.subarray(0, remaining));
+          record.outputBytes += remaining;
+          record.outputTruncated = true;
+          return;
+        }
+        record.outputChunks.push(chunk);
+        record.outputBytes += chunk.byteLength;
+      };
+
+      child.stdout?.on('data', appendOutput);
+      child.stderr?.on('data', appendOutput);
+
+      child.once('error', (err) => {
+        appendOutput(Buffer.from(`\n${err.message}\n`, 'utf8'));
+        record.status = 'failed';
+        record.exitCode = 127;
+        record.endedAt = new Date(this.now()).toISOString();
+        if (record.ttlTimer) {
+          clearTimeout(record.ttlTimer);
+          record.ttlTimer = null;
+        }
+        closeOwnedProxy();
+        this.pruneTerminalPersistentJobs();
+      });
+
+      child.once('close', (code) => {
+        if (record.status === 'running' || record.status === 'starting') {
+          record.status = 'exited';
+        }
+        record.exitCode = code;
+        record.endedAt = new Date(this.now()).toISOString();
+        if (record.ttlTimer) {
+          clearTimeout(record.ttlTimer);
+          record.ttlTimer = null;
+        }
+        closeOwnedProxy();
+        this.pruneTerminalPersistentJobs();
+      });
+
+      record.ttlTimer = setTimeout(() => {
+        record.ttlTimer = null;
+        if (record.status === 'running' || record.status === 'starting') {
+          record.status = 'killed';
+          record.endedAt = new Date(this.now()).toISOString();
+          killProcessTree(child);
+        }
+        closeOwnedProxy();
+      }, ttlMs);
+      record.ttlTimer.unref?.();
+
+      this.persistentJobs.set(input.job_id, record);
+      this.pruneTerminalPersistentJobs();
+      return BrokerJobStartResponseSchema.parse({
+        job_id: record.jobId,
+        status: record.status,
+        started_at: record.startedAt,
+        expires_at: record.expiresAt,
+      });
+    } finally {
+      this.pendingPersistentStarts = Math.max(0, this.pendingPersistentStarts - 1);
+      if (jobProxy) {
+        await jobProxy.close().catch(() => undefined);
+      }
+    }
+  }
+
+  private getAuthorizedJob(input: {
+    readonly job_id: string;
+    readonly run_id: string;
+    readonly use_case: string;
+    readonly approval_id: string;
+  }): ActivePersistentJob {
+    this.assertValidControlInput(input);
+    const job = this.persistentJobs.get(input.job_id);
+    if (!job || job.runId !== input.run_id) {
+      throw new AiloraError('ERR_NOT_FOUND', `Local job "${input.job_id}" not found`);
+    }
+    if (job.approvalId !== input.approval_id || job.useCase !== input.use_case) {
+      throw new AiloraError(
+        'ERR_APPROVAL_MISMATCH',
+        `Job control credentials do not match local job "${input.job_id}"`,
+      );
+    }
+    return job;
+  }
+
+  async pollJob(input: {
+    readonly job_id: string;
+    readonly run_id: string;
+    readonly use_case: string;
+    readonly approval_id: string;
+  }): Promise<BrokerJobPollResponse> {
+    this.options.connectorPolicy?.assertNotDenied('sandbox');
+    const job = this.getAuthorizedJob(input);
+    const output = Buffer.concat(job.outputChunks).toString('utf8');
+    return BrokerJobPollResponseSchema.parse({
+      job_id: job.jobId,
+      status: job.status,
+      exit_code: job.exitCode,
+      output,
+      output_bytes: job.outputBytes,
+      output_truncated: job.outputTruncated,
+      ports: [],
+      started_at: job.startedAt,
+      ended_at: job.endedAt,
+      expires_at: job.expiresAt,
+    });
+  }
+
+  async writeJob(input: {
+    readonly job_id: string;
+    readonly run_id: string;
+    readonly use_case: string;
+    readonly approval_id: string;
+    readonly input_text: string;
+  }): Promise<BrokerJobWriteResponse> {
+    this.options.connectorPolicy?.assertNotDenied('sandbox');
+    const job = this.getAuthorizedJob(input);
+    if (job.status !== 'running' || !job.child.stdin || job.child.stdin.destroyed) {
+      throw new AiloraError('ERR_CONFLICT', `Local job "${input.job_id}" is not accepting input`);
+    }
+    const buf = Buffer.from(input.input_text, 'utf8');
+    job.child.stdin.write(buf);
+    return BrokerJobWriteResponseSchema.parse({
+      job_id: job.jobId,
+      written_bytes: buf.byteLength,
+    });
+  }
+
+  async killPersistentJob(input: {
+    readonly job_id: string;
+    readonly run_id: string;
+    readonly use_case: string;
+    readonly approval_id: string;
+  }): Promise<BrokerJobKillResponse> {
+    this.options.connectorPolicy?.assertNotDenied('sandbox');
+    const job = this.getAuthorizedJob(input);
+    if (job.ttlTimer) {
+      clearTimeout(job.ttlTimer);
+      job.ttlTimer = null;
+    }
+    const wasActive = job.status === 'running' || job.status === 'starting';
+    if (wasActive) {
+      job.status = 'killed';
+      job.endedAt = new Date(this.now()).toISOString();
+      killProcessTree(job.child);
+    }
+    if (job.jobProxy) {
+      await job.jobProxy.close().catch(() => undefined);
+    }
+    this.pruneTerminalPersistentJobs();
+    return BrokerJobKillResponseSchema.parse({
+      job_id: job.jobId,
+      killed: wasActive,
+      status: job.status,
+    });
+  }
+
+  async listPersistentJobs(input: {
+    readonly job_id: string;
+    readonly run_id: string;
+    readonly use_case: string;
+    readonly approval_id: string;
+  }): Promise<BrokerJobListResponse['jobs']> {
+    this.options.connectorPolicy?.assertNotDenied('sandbox');
+    this.assertValidControlInput(input);
+    const jobs = [...this.persistentJobs.values()]
+      .filter((j) => j.runId === input.run_id && j.useCase === input.use_case)
+      .map((j) => ({
+        job_id: j.jobId,
+        run_id: j.runId,
+        workspace_subdir: j.workspaceSubdir,
+        status: j.status,
+        started_at: j.startedAt,
+        expires_at: j.expiresAt,
+      }));
+    return BrokerJobListResponseSchema.parse({ jobs }).jobs;
+  }
+
+  /**
+   * Stops all active one-shot & persistent child processes without permanently disposing the
+   * executor. Called before factory reset and backup restore so file locks clear cleanly.
+   */
+  async cancelAllJobs(): Promise<void> {
+    this.cancelEpoch += 1;
+    const waitExits: Promise<void>[] = [];
+    const closeProxies: Promise<void>[] = [];
+    for (const child of [...this.activeOneShotChildren]) {
+      killProcessTree(child);
+      waitExits.push(waitForChildExit(child));
+    }
+    this.activeOneShotChildren.clear();
+    for (const job of this.persistentJobs.values()) {
+      if (job.ttlTimer) {
+        clearTimeout(job.ttlTimer);
+        job.ttlTimer = null;
+      }
+      if (job.status === 'running' || job.status === 'starting') {
+        job.status = 'killed';
+        job.endedAt = new Date(this.now()).toISOString();
+        killProcessTree(job.child);
+        waitExits.push(waitForChildExit(job.child));
+      }
+      if (job.jobProxy) {
+        closeProxies.push(job.jobProxy.close().catch(() => undefined));
+      }
+    }
+    this.persistentJobs.clear();
+    await Promise.all([...waitExits, ...closeProxies]);
+  }
+
+  async shutdown(): Promise<void> {
+    this.disposed = true;
+    await this.cancelAllJobs();
+    const proxy = this.proxyHandle;
+    this.proxyHandle = null;
+    if (proxy) {
+      await proxy.close().catch(() => undefined);
+    }
+  }
+}

@@ -7,6 +7,7 @@ import {
   isKnownArtifactKind,
   type AcceptanceEvidence,
   type HumanCheckpointDeclaration,
+  stripInlineMarkdownForPlainTitle,
   type RouteDecision,
   type WorkerAdapterKind,
 } from '@ailora/protocol';
@@ -76,7 +77,7 @@ export function parseBrief(run: RunRow): BriefJson {
 
 export function safeText(raw: unknown, max: number, fallback = ''): string {
   if (typeof raw !== 'string') return fallback;
-  const cleaned = projectModelText(raw).replace(/\s+/g, ' ').trim().slice(0, max);
+  const cleaned = stripInlineMarkdownForPlainTitle(projectModelText(raw)).slice(0, max);
   return cleaned || fallback;
 }
 

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { stripInlineMarkdownForPlainTitle } from '@ailora/protocol';
 import { AnimatedClock as Clock, AnimatedBadgeAlert as AlertCircle } from './motion/icons/index.js';
 
 import type { CopyBundle } from '../lib/i18n.js';
@@ -85,7 +86,7 @@ export function ActiveRunsBoard({
 
     return {
       id: run.id,
-      title: run.title,
+      title: stripInlineMarkdownForPlainTitle(run.title),
       subtitle: subtitleForRun(run, copy),
       status: kind,
       dataRunId: run.id,

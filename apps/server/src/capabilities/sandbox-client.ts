@@ -80,6 +80,88 @@ export interface SandboxAuthorizationReceipt {
 }
 
 /**
+ * Common structural execution contract implemented by both Docker `SandboxBrokerClient`
+ * and zero-Docker `LocalWorkspaceExecClient` (ADR-0096).
+ */
+export interface SandboxClientLike {
+  health(signal?: AbortSignal): Promise<BrokerHealthResponse>;
+  authorizeSandboxAction(request: {
+    readonly run_id: string;
+    readonly workspace_subdir: string;
+    readonly use_case: string;
+    readonly approval_id?: string | undefined;
+    readonly routine_id?: string | undefined;
+    readonly permission_mode?: 'auto' | 'ask' | undefined;
+    readonly risk_tier?: RiskTier | undefined;
+    readonly impact_summary?: string | undefined;
+    readonly script_preview?: string | undefined;
+    readonly actor?: string | undefined;
+    readonly approval_destination?: string | undefined;
+    readonly package_resolved?: boolean | undefined;
+  }): SandboxAuthorizationReceipt;
+  execJob(
+    rawRequest: BrokerExecInput,
+    auth: ExecSandboxApprovalContext,
+    signal?: AbortSignal,
+  ): Promise<BrokerExecResponse>;
+  execJobWithReceipt(
+    rawRequest: BrokerExecInput,
+    receipt: SandboxAuthorizationReceipt,
+    signal?: AbortSignal,
+  ): Promise<BrokerExecResponse>;
+  startJob(
+    rawRequest: BrokerJobStartInput,
+    auth: ExecSandboxApprovalContext,
+    signal?: AbortSignal,
+  ): Promise<BrokerJobStartResponse>;
+  startJobWithReceipt(
+    rawInput: Omit<BrokerJobStartInput, 'use_case'>,
+    receipt: SandboxAuthorizationReceipt,
+    signal?: AbortSignal,
+  ): Promise<BrokerJobStartResponse>;
+  pollJob(
+    input: {
+      readonly job_id: string;
+      readonly run_id: string;
+      readonly use_case: string;
+      readonly approval_id: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<BrokerJobPollResponse>;
+  writeJob(
+    input: {
+      readonly job_id: string;
+      readonly run_id: string;
+      readonly use_case: string;
+      readonly approval_id: string;
+      readonly input_text: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<BrokerJobWriteResponse>;
+  killPersistentJob(
+    input: {
+      readonly job_id: string;
+      readonly run_id: string;
+      readonly use_case: string;
+      readonly approval_id: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<BrokerJobKillResponse>;
+  listPersistentJobs(
+    input: {
+      readonly job_id: string;
+      readonly run_id: string;
+      readonly use_case: string;
+      readonly approval_id: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<BrokerJobListResponse['jobs']>;
+  acquireBrowser?(leaseOwner: string, signal?: AbortSignal): Promise<BrokerBrowserStateResponse>;
+  releaseBrowser?(leaseOwner: string, signal?: AbortSignal): Promise<BrokerBrowserStateResponse>;
+  shutdown?(): Promise<void>;
+}
+
+/**
  * Typed authenticated RPC client communicating exclusively with `sandbox-broker`
  * over the internal network bridge (`docs/03` Section 4, `ADR-0034`).
  *
@@ -87,7 +169,7 @@ export interface SandboxAuthorizationReceipt {
  * HMAC-SHA256 token bound to immutable request fields. The broker rejects missing,
  * tampered or expired tokens.
  */
-export class SandboxBrokerClient {
+export class SandboxBrokerClient implements SandboxClientLike {
   private readonly baseUrl: string;
   private readonly fetchFn: typeof fetch;
   private readonly now: () => number;

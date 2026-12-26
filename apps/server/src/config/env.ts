@@ -45,6 +45,7 @@ const EnvSchema = z.object({
   AILORA_SANDBOX_ENABLED: BooleanEnvSchema,
   AILORA_SANDBOX_BROKER_URL: z.string().url().optional(),
   AILORA_SANDBOX_IMAGE: z.string().min(1).max(200).optional(),
+  AILORA_LOCAL_EXEC_ENABLED: BooleanEnvSchema,
   LITESTREAM_METRICS_URL: z.string().url().optional(),
   AILORA_BROWSER_CDP_URL: z.string().url().optional(),
   AILORA_BROWSER_CDP_TOKEN: z.string().min(32).max(256).optional(),
@@ -62,6 +63,7 @@ const EnvSchema = z.object({
   AILORA_BUNDLE_PREVIEW_MODE: BundlePreviewModeSchema.default('auto'),
   AILORA_BUNDLE_PREVIEW_SECRET: z.string().optional(),
   AILORA_PUBLIC_ORIGIN: z.string().url().optional(),
+  AILORA_ALLOWED_ORIGINS: z.string().optional(),
   AILORA_ALLOW_PRIVATE_EGRESS_HOSTS: z.string().optional(),
   AILORA_PUBLIC_DIR: z.string().optional(),
   AILORA_RUNNER_ENABLED: BooleanEnvSchema,
@@ -88,6 +90,8 @@ export interface ServerConfig {
   readonly isLocalLoopback: boolean;
   /** True when Docker sandbox-broker isolation is active (`AILORA_SANDBOX_ENABLED` / broker URL). */
   readonly sandboxEnabled: boolean;
+  /** True when zero-Docker local workspace executor is enabled (default true when Docker broker is absent; ADR-0096). */
+  readonly localExecEnabled: boolean;
   readonly sandboxBrokerUrl: string | undefined;
   readonly sandboxImage: string;
   /** Optional Litestream Prometheus/JSON status endpoint for `litestream_lag_sec` (ADR-0068). */
@@ -110,8 +114,10 @@ export interface ServerConfig {
   readonly bundlePreviewMode: 'per_bundle' | 'opaque_fallback' | 'auto';
   /** Optional HMAC secret for opaque fallback tokens; derived from master key/random when absent. */
   readonly bundlePreviewSecret: string | undefined;
-  /** Origin of the main web app (used for bundle CSP `frame-ancestors`). */
+  /** Origin of the main web app (used for bundle CSP `frame-ancestors` and remote pairing). */
   readonly publicOrigin: string;
+  /** Explicit extra trusted browser origins (`AILORA_ALLOWED_ORIGINS`) for reverse-proxy/tunnel setups (ADR-0096). */
+  readonly allowedOrigins: readonly string[];
   readonly allowPrivateEgressHosts: readonly string[];
   readonly publicDir: string | undefined;
   /** ADR-0071: outbound runner pairing/WebSocket endpoints are opt-in (default off). */
@@ -199,6 +205,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     AILORA_SANDBOX_ENABLED: emptyToUndefined(rawEnv['AILORA_SANDBOX_ENABLED']),
     AILORA_SANDBOX_BROKER_URL: emptyToUndefined(rawEnv['AILORA_SANDBOX_BROKER_URL']),
     AILORA_SANDBOX_IMAGE: emptyToUndefined(rawEnv['AILORA_SANDBOX_IMAGE']),
+    AILORA_LOCAL_EXEC_ENABLED: emptyToUndefined(rawEnv['AILORA_LOCAL_EXEC_ENABLED']),
     LITESTREAM_METRICS_URL: emptyToUndefined(rawEnv['LITESTREAM_METRICS_URL']),
     AILORA_BROWSER_CDP_URL: emptyToUndefined(rawEnv['AILORA_BROWSER_CDP_URL']),
     AILORA_BROWSER_CDP_TOKEN: emptyToUndefined(rawEnv['AILORA_BROWSER_CDP_TOKEN']),
@@ -211,6 +218,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     AILORA_BUNDLE_PREVIEW_MODE: emptyToUndefined(rawEnv['AILORA_BUNDLE_PREVIEW_MODE']),
     AILORA_BUNDLE_PREVIEW_SECRET: emptyToUndefined(rawEnv['AILORA_BUNDLE_PREVIEW_SECRET']),
     AILORA_PUBLIC_ORIGIN: emptyToUndefined(rawEnv['AILORA_PUBLIC_ORIGIN']),
+    AILORA_ALLOWED_ORIGINS: emptyToUndefined(rawEnv['AILORA_ALLOWED_ORIGINS']),
     AILORA_ALLOW_PRIVATE_EGRESS_HOSTS: emptyToUndefined(
       rawEnv['AILORA_ALLOW_PRIVATE_EGRESS_HOSTS'],
     ),
@@ -253,6 +261,8 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     );
   }
   const sandboxEnabled = data.AILORA_SANDBOX_ENABLED ?? Boolean(data.AILORA_SANDBOX_BROKER_URL);
+  const localExecEnabled =
+    data.AILORA_LOCAL_EXEC_ENABLED ?? (!sandboxEnabled && data.NODE_ENV !== 'test');
 
   if (data.NODE_ENV === 'production') {
     // Non-loopback production always requires an explicit 32+ char master key; loopback local
@@ -309,6 +319,22 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     if (!a2aAllowedEndpoints.includes(normalized)) a2aAllowedEndpoints.push(normalized);
   }
 
+  const allowedOrigins: string[] = [];
+  for (const rawOrigin of (data.AILORA_ALLOWED_ORIGINS ?? '').split(',')) {
+    const trimmed = rawOrigin.trim();
+    if (!trimmed) continue;
+    const normalized = parseHttpOrigin(trimmed, 'AILORA_ALLOWED_ORIGINS');
+    if (!allowedOrigins.includes(normalized)) allowedOrigins.push(normalized);
+  }
+
+  const domainLower = data.AILORA_DOMAIN.toLowerCase();
+  const domainIsIpLiteral =
+    isIP(domainLower.replace(/^\[|\]$/g, '')) !== 0 || parseIpv4Int(domainLower) !== null;
+  const domainForbidsWildcardSubdomain =
+    domainIsIpLiteral ||
+    domainLower.endsWith('.ts.net') ||
+    domainLower.endsWith('.trycloudflare.com');
+
   let bundleOrigin: ParsedBundleOrigin | undefined;
   if (data.AILORA_BUNDLE_ORIGIN) {
     bundleOrigin = validateBundleBaseOriginForMain(data.AILORA_BUNDLE_ORIGIN, data.AILORA_DOMAIN);
@@ -325,7 +351,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     data.NODE_ENV === 'production' &&
     !isLocalLoopback &&
     data.AILORA_DOMAIN !== 'localhost' &&
-    !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(data.AILORA_DOMAIN) &&
+    !domainForbidsWildcardSubdomain &&
     data.AILORA_DOMAIN.includes('.')
   ) {
     try {
@@ -351,15 +377,16 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     );
   }
 
-  const useHttpLocalOrigin = data.NODE_ENV !== 'production' || isLocalLoopback;
+  const useHttpDefaultOrigin =
+    data.NODE_ENV !== 'production' || isLocalLoopback || domainIsIpLiteral;
   const formattedDomain =
     data.AILORA_DOMAIN.includes(':') && !data.AILORA_DOMAIN.startsWith('[')
       ? `[${data.AILORA_DOMAIN}]`
       : data.AILORA_DOMAIN;
-  const defaultHost = useHttpLocalOrigin
+  const defaultHost = useHttpDefaultOrigin
     ? `${formattedDomain}:${data.AILORA_PORT}`
     : formattedDomain;
-  const defaultScheme = useHttpLocalOrigin ? 'http' : 'https';
+  const defaultScheme = useHttpDefaultOrigin ? 'http' : 'https';
   const publicOrigin = explicitPublicOrigin ?? new URL(`${defaultScheme}://${defaultHost}`).origin;
   const publicOriginIsLoopback = isLoopbackHost(new URL(publicOrigin).hostname);
   if (
@@ -417,6 +444,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     domain: data.AILORA_DOMAIN,
     isLocalLoopback,
     sandboxEnabled,
+    localExecEnabled,
     sandboxBrokerUrl: data.AILORA_SANDBOX_BROKER_URL,
     sandboxImage: data.AILORA_SANDBOX_IMAGE ?? DEFAULT_SANDBOX_IMAGE,
     litestreamMetricsUrl: data.LITESTREAM_METRICS_URL,
@@ -431,6 +459,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     bundlePreviewMode: data.AILORA_BUNDLE_PREVIEW_MODE,
     bundlePreviewSecret: data.AILORA_BUNDLE_PREVIEW_SECRET,
     publicOrigin,
+    allowedOrigins,
     allowPrivateEgressHosts,
     publicDir: data.AILORA_PUBLIC_DIR ? resolve(data.AILORA_PUBLIC_DIR) : undefined,
     runnerEnabled: data.AILORA_RUNNER_ENABLED ?? false,

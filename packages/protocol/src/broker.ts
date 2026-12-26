@@ -608,9 +608,13 @@ export const BrokerEgressProfileSchema = z
   .strict();
 export type BrokerEgressProfile = z.infer<typeof BrokerEgressProfileSchema>;
 
+export const SandboxExecutionModeSchema = z.enum(['docker_container', 'local_process']);
+export type SandboxExecutionMode = z.infer<typeof SandboxExecutionModeSchema>;
+
 export const BrokerHealthResponseSchema = z
   .object({
     status: z.enum(['ok', 'degraded']),
+    execution_mode: SandboxExecutionModeSchema.optional(),
     active_jobs: z.number().int().nonnegative(),
     max_concurrent_jobs: z.number().int().positive(),
     browser_active: z.boolean(),
@@ -640,6 +644,7 @@ export const SandboxRuntimeStatusSchema = z
   .object({
     configured: z.boolean(),
     sandbox_ready: z.boolean(),
+    execution_mode: SandboxExecutionModeSchema.optional(),
     broker_status: SandboxBrokerStatusSchema,
     docker_ready: z.boolean().nullable(),
     sandbox_image_present: z.boolean().nullable(),

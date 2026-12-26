@@ -107,13 +107,30 @@ function execFileProbe(
 async function probePythonAndSherpaAsync(
   explicitPython?: string,
   execOverride?: VoiceProbeExecFn,
+  modelsDir?: string,
 ): Promise<VoiceRuntimeProbe> {
-  const env = buildWorkerChildEnv();
+  const env = {
+    ...buildWorkerChildEnv(),
+    PYTHONUTF8: '1',
+    PYTHONIOENCODING: 'utf-8',
+  };
+  const venvCandidates: string[] = [];
+  if (!explicitPython && modelsDir) {
+    const voiceRoot = dirname(modelsDir);
+    const venvBin =
+      process.platform === 'win32'
+        ? resolve(voiceRoot, 'venv', 'Scripts', 'python.exe')
+        : resolve(voiceRoot, 'venv', 'bin', 'python');
+    if (existsSync(venvBin)) {
+      venvCandidates.push(venvBin);
+    }
+  }
   const candidates = explicitPython
     ? [explicitPython]
-    : process.platform === 'win32'
-      ? ['python', 'py']
-      : ['python3', 'python'];
+    : [
+        ...venvCandidates,
+        ...(process.platform === 'win32' ? ['python', 'py'] : ['python3', 'python']),
+      ];
   const runProbe = (bin: string, args: readonly string[], timeoutMs: number) =>
     execOverride ? execOverride(bin, args) : execFileProbe(bin, args, env, timeoutMs);
 
@@ -257,7 +274,11 @@ export class VoiceSidecarManager {
     if (this.probeInFlight) {
       return this.probeInFlight;
     }
-    const run = probePythonAndSherpaAsync(this.options.pythonBin, this.options.probeExecOverride)
+    const run = probePythonAndSherpaAsync(
+      this.options.pythonBin,
+      this.options.probeExecOverride,
+      this.options.modelsDir,
+    )
       .then((value) => {
         const prev = this.cachedProbe?.value ?? null;
         this.cachedProbe = { value, at: Date.now() };
@@ -394,6 +415,8 @@ export class VoiceSidecarManager {
     const env = {
       ...buildWorkerChildEnv(),
       PYTHONUNBUFFERED: '1',
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8',
       AILORA_VOICE_MODELS_DIR: this.options.modelsDir,
     };
 

@@ -139,6 +139,12 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     const dryRunQuery = c.req.query('dry_run') === 'true';
     const contentType = (c.req.header('content-type') ?? '').toLowerCase();
 
+    const stopActiveSidecars = async () => {
+      await deps.localExecCancelAll?.().catch(() => undefined);
+      await deps.mcpCloseAll?.().catch(() => undefined);
+      await deps.voiceService?.unload().catch(() => undefined);
+    };
+
     if (
       contentType.includes('application/zip') ||
       contentType.includes('application/octet-stream')
@@ -146,6 +152,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       const scopesParam = c.req.query('scopes');
       const scopes = scopesParam ? parseBackupScopeList(scopesParam) : undefined;
       const arrBuf = await c.req.arrayBuffer();
+      if (!dryRunQuery) await stopActiveSidecars();
       const result = await planAndRestoreBackup(
         deps.db,
         workspaceDataDir,
@@ -161,7 +168,6 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         },
       );
       if (!dryRunQuery) {
-        await deps.mcpCloseAll?.().catch(() => undefined);
         deps.runnerRegistry?.revokeAllOnlineDevices();
         deps.gateway.reloadModelConfig();
         deps.wsHub.flushPendingEvents();
@@ -203,6 +209,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       }
       const passphrase = body.passphrase ?? process.env.AILORA_BACKUP_PASSPHRASE ?? '';
       const zipBuffer = decryptBackupEnvelope(envelopeRaw, passphrase);
+      if (!isDryRun) await stopActiveSidecars();
       const result = await planAndRestoreBackup(
         deps.db,
         workspaceDataDir,
@@ -218,7 +225,6 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         },
       );
       if (!isDryRun) {
-        await deps.mcpCloseAll?.().catch(() => undefined);
         deps.runnerRegistry?.revokeAllOnlineDevices();
         deps.gateway.reloadModelConfig();
         deps.wsHub.flushPendingEvents();
@@ -229,6 +235,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       if (!body.zip_b64) {
         throw new AiloraError('ERR_VALIDATION', 'zip_b64 is required for ZIP restore');
       }
+      if (!isDryRun) await stopActiveSidecars();
       const result = await planAndRestoreBackup(
         deps.db,
         workspaceDataDir,
@@ -244,7 +251,6 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         },
       );
       if (!isDryRun) {
-        await deps.mcpCloseAll?.().catch(() => undefined);
         deps.runnerRegistry?.revokeAllOnlineDevices();
         deps.gateway.reloadModelConfig();
         deps.wsHub.flushPendingEvents();
@@ -255,6 +261,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     if (!body.data) {
       throw new AiloraError('ERR_VALIDATION', 'Restore payload requires zip_b64 or data');
     }
+    if (!isDryRun) await stopActiveSidecars();
     const result = await planAndRestoreBackup(
       deps.db,
       workspaceDataDir,

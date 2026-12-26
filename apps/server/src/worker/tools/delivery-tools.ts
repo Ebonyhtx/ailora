@@ -5,6 +5,7 @@ import {
   AiloraError,
   AppIconSpecSchema,
   GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS,
+  stripInlineMarkdownForPlainTitle,
 } from '@ailora/protocol';
 import {
   authorizeGoalReversibleWrite,
@@ -123,7 +124,7 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
         // Phase 4/5 single projection boundary: update_plan inputs are model output, so
         // title/summary/criterion/reference strings are canonicalized before persistence.
         const cleanPlanText = (value: string): string =>
-          projectModelText(value, { stripXmlTags: true });
+          stripInlineMarkdownForPlainTitle(projectModelText(value, { stripXmlTags: true }));
         try {
           const res = applyWorkerPlanUpdate(ctx.db, {
             runId: spec.runId,

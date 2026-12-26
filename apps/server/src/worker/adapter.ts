@@ -19,7 +19,7 @@ import type {
   EmailConnector,
   GitHubConnector,
   HostHttpConnector,
-  SandboxBrokerClient,
+  SandboxClientLike,
 } from '../capabilities/index.js';
 import type { ModelGateway } from '../llm/index.js';
 
@@ -202,7 +202,7 @@ export interface WorkerExecutionContext {
   readonly onApprovalRequired?: ((request: WorkerApprovalRequest) => void) | undefined;
   readonly httpConnector?: HostHttpConnector | undefined;
   readonly githubConnector?: GitHubConnector | undefined;
-  readonly sandboxClient?: SandboxBrokerClient | undefined;
+  readonly sandboxClient?: SandboxClientLike | undefined;
   /**
    * Runtime sandbox readiness from the async broker probe (ADR-0066). When explicitly false,
    * sandbox-dependent tools are hidden; omitted preserves direct-call/test-harness behavior.

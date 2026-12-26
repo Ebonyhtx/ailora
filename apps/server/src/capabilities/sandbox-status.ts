@@ -1,5 +1,5 @@
 import type { SandboxRuntimeStatus } from '@ailora/protocol';
-import type { SandboxBrokerClient } from './sandbox-client.js';
+import type { SandboxClientLike } from './sandbox-client.js';
 
 export interface SandboxStatusProbeOptions {
   /** Non-blocking startup probe timeout; failures are cached and logged without delaying boot. */
@@ -164,7 +164,7 @@ export class SandboxStatusProbe {
   private refreshing: Promise<SandboxRuntimeStatus> | null = null;
 
   constructor(
-    private readonly client: SandboxBrokerClient | null | undefined,
+    private readonly client: SandboxClientLike | null | undefined,
     private readonly options: SandboxStatusProbeOptions = {},
   ) {
     this.snapshotValue = client
@@ -294,13 +294,17 @@ export class SandboxStatusProbe {
         const blockingReasons = health.degraded_reasons.filter(
           (reason) => !OPTIONAL_PACKAGE_OR_EGRESS_DEGRADED.has(reason),
         );
+        const executionMode = health.execution_mode ?? 'docker_container';
         const ready =
-          health.docker_ready === true &&
-          health.sandbox_image_present === true &&
-          blockingReasons.length === 0;
+          executionMode === 'local_process'
+            ? health.status === 'ok' && blockingReasons.length === 0
+            : health.docker_ready === true &&
+              health.sandbox_image_present === true &&
+              blockingReasons.length === 0;
         const next: SandboxRuntimeStatus = {
           configured: true,
           sandbox_ready: ready,
+          execution_mode: executionMode,
           broker_status: ready ? 'ready' : 'degraded',
           docker_ready: health.docker_ready,
           sandbox_image_present: health.sandbox_image_present,

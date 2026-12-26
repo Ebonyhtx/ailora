@@ -35,6 +35,8 @@ export interface BundlePreviewServiceOptions {
   readonly mode: BundlePreviewMode;
   readonly secret: string;
   readonly configuredMainOrigin?: string | undefined;
+  /** Explicit additional trusted frame-ancestors (e.g. loopback aliases on the same port). */
+  readonly configuredFrameAncestors?: readonly string[] | undefined;
   readonly now?: (() => number) | undefined;
 }
 
@@ -65,7 +67,7 @@ interface BundleRow {
 
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_TOKEN_LENGTH = 1024;
-const SAFE_ORIGIN_RE = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i;
+const SAFE_ORIGIN_RE = /^https?:\/\/(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d{1,5})?$/i;
 
 function encodeBase64Url(value: Buffer | string): string {
   return Buffer.from(value).toString('base64url');
@@ -188,6 +190,7 @@ export class BundlePreviewService {
   private readonly mode: BundlePreviewMode;
   private readonly secret: string;
   private readonly configuredMainOrigin: string | undefined;
+  private readonly configuredFrameAncestors: readonly string[];
   private readonly now: () => number;
 
   constructor(options: BundlePreviewServiceOptions) {
@@ -197,6 +200,16 @@ export class BundlePreviewService {
     this.mode = options.mode;
     this.secret = options.secret;
     this.configuredMainOrigin = options.configuredMainOrigin;
+    this.configuredFrameAncestors = (options.configuredFrameAncestors ?? [])
+      .map((origin) => origin.trim().replace(/\/+$/, ''))
+      .filter((origin) => {
+        if (!SAFE_ORIGIN_RE.test(origin)) return false;
+        try {
+          return new URL(origin).origin === origin;
+        } catch {
+          return false;
+        }
+      });
     this.now = options.now ?? Date.now;
   }
 
@@ -433,24 +446,28 @@ export class BundlePreviewService {
     });
   }
 
-  private primaryMainOriginForRequest(c: BundleRequestContext, override?: string): string {
-    let refererOrigin: string | undefined;
-    try {
-      const referer = c.req.header('referer');
-      if (referer) refererOrigin = new URL(referer).origin;
-    } catch {
-      refererOrigin = undefined;
-    }
-    return sanitizeOrigin(
-      override ?? this.configuredMainOrigin ?? refererOrigin ?? 'http://localhost',
-    );
+  private primaryMainOriginForRequest(_c: BundleRequestContext, override?: string): string {
+    // Never reflect untrusted Referer headers into CSP frame-ancestors.
+    return sanitizeOrigin(override ?? this.configuredMainOrigin ?? 'http://localhost');
   }
 
-  private primaryErrorHeaders(mainOrigin: string): Record<string, string> {
+  private primaryFrameAncestorsForRequest(
+    c: BundleRequestContext,
+    override?: string,
+  ): readonly string[] {
+    const primary = this.primaryMainOriginForRequest(c, override);
+    return [...new Set([primary, ...this.configuredFrameAncestors])];
+  }
+
+  private opaqueFrameAncestors(baseOrigin: string): readonly string[] {
+    return [...new Set([baseOrigin, ...this.configuredFrameAncestors])];
+  }
+
+  private primaryErrorHeaders(frameAncestors: string | readonly string[]): Record<string, string> {
     return {
       ...baseSecurityHeaders(),
       'cache-control': 'no-store',
-      'content-security-policy': buildPrimaryBundleCsp(mainOrigin),
+      'content-security-policy': buildPrimaryBundleCsp(frameAncestors),
       'cross-origin-resource-policy': 'same-origin',
       'cross-origin-opener-policy': 'same-origin',
     };
@@ -462,10 +479,10 @@ export class BundlePreviewService {
     mainOriginOverride?: string,
     extraHeaders?: Record<string, string>,
   ): Response {
-    const mainOrigin = this.primaryMainOriginForRequest(c, mainOriginOverride);
+    const ancestors = this.primaryFrameAncestorsForRequest(c, mainOriginOverride);
     return new Response(status === 405 ? 'Method Not Allowed' : 'Not Found', {
       status,
-      headers: { ...this.primaryErrorHeaders(mainOrigin), ...extraHeaders },
+      headers: { ...this.primaryErrorHeaders(ancestors), ...extraHeaders },
     });
   }
 
@@ -480,7 +497,7 @@ export class BundlePreviewService {
     const safeToken = safeFallbackTokenForCsp(token);
     const csp = buildOpaqueBundleCsp(
       `${origin}/bundle-preview/${safeToken}/`,
-      payload?.fo ?? origin,
+      this.opaqueFrameAncestors(payload?.fo ?? origin),
     );
     return new Response(status === 405 ? 'Method Not Allowed' : 'Not Found', {
       status,
@@ -552,6 +569,7 @@ export class BundlePreviewService {
     mainOriginOverride?: string,
   ): Response {
     const mainOrigin = this.primaryMainOriginForRequest(c, mainOriginOverride);
+    const frameAncestors = this.primaryFrameAncestorsForRequest(c, mainOriginOverride);
     if (this.mode === 'opaque_fallback') {
       return this.primaryErrorResponse(c, 404, mainOrigin);
     }
@@ -569,7 +587,7 @@ export class BundlePreviewService {
       return new Response(null, {
         status: 204,
         headers: {
-          ...this.primaryErrorHeaders(mainOrigin),
+          ...this.primaryErrorHeaders(frameAncestors),
           // CORS-readable marker probe: rejects misrouted/404 hosts instead of accepting any opaque response.
           'cross-origin-resource-policy': 'cross-origin',
           'access-control-allow-origin': '*',
@@ -596,7 +614,7 @@ export class BundlePreviewService {
       return this.primaryErrorResponse(c, 404, mainOrigin);
     }
     const isEntry = requested === loaded.manifest.entry;
-    const csp = buildPrimaryBundleCsp(mainOrigin);
+    const csp = buildPrimaryBundleCsp(frameAncestors);
     const headers = this.responseHeaders('primary', file.mime_type, requested, file.sha256, {
       isEntry,
       csp,
@@ -635,7 +653,7 @@ export class BundlePreviewService {
 
     const origin = this.originForRequest(c);
     const pathSource = `${origin}/bundle-preview/${safeFallbackTokenForCsp(token)}/`;
-    const csp = buildOpaqueBundleCsp(pathSource, payload.fo);
+    const csp = buildOpaqueBundleCsp(pathSource, this.opaqueFrameAncestors(payload.fo));
 
     if (requested === BUNDLE_OPAQUE_SHIM_FILENAME) {
       const bytes = Buffer.from(BUNDLE_OPAQUE_SHIM_SCRIPT, 'utf8');

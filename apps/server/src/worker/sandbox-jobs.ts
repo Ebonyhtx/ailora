@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError } from '@ailora/protocol';
-import type { SandboxBrokerClient } from '../capabilities/sandbox-client.js';
+import type { SandboxClientLike } from '../capabilities/sandbox-client.js';
 import { withImmediateTx } from '../db/index.js';
 
 export interface TerminateRunSandboxJobsResult {
@@ -43,7 +43,7 @@ export function reconcileMissingSandboxJob(db: DatabaseSync, runId: string, jobI
 export async function terminateActiveSandboxJobsForRun(input: {
   readonly db: DatabaseSync;
   readonly runId: string;
-  readonly sandboxClient?: SandboxBrokerClient | undefined;
+  readonly sandboxClient?: SandboxClientLike | undefined;
   readonly signal?: AbortSignal | undefined;
 }): Promise<TerminateRunSandboxJobsResult> {
   const rows = input.db

@@ -1392,8 +1392,8 @@ async function main() {
         const pairLinkInput = settingsDialog.getByLabel(/配对链接|Pairing link/);
         await pairLinkInput.waitFor({ state: 'visible', timeout: 5_000 });
         const pairLink = await pairLinkInput.inputValue();
-        if (!/[?&]pair=/.test(pairLink) || !/[?&]secret=/.test(pairLink)) {
-          throw new Error(`Pairing link missing pair/secret params: ${pairLink}`);
+        if (!/#pair=/.test(pairLink) || !/[#&]secret=/.test(pairLink)) {
+          throw new Error(`Pairing link missing fragment pair/secret params: ${pairLink}`);
         }
         await settingsDialog
           .getByRole('button', { name: /查看配对编号与口令|Show pairing ID/ })

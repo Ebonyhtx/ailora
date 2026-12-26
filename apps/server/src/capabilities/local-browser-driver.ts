@@ -7,11 +7,12 @@
  * DNS-pinned SSRF proxy (`browser-ssrf-proxy.ts`), serializes concurrent launches via
  * single-flight, and automatically reclaims both Chromium and the proxy after idle timeout.
  */
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
 import { buildBrowserChildEnv } from '../config/child-env.js';
 import {
+  resolveHostHttpProxyUrl,
   startLocalBrowserSsrfProxy,
   type BrowserSsrfProxyHandle,
   type BrowserSsrfProxyOptions,
@@ -122,6 +123,66 @@ export function resolveLocalBrowserExecutable(
   const pwPath = options.playwrightExecutablePath?.trim();
   if (pwPath && fileExists(pwPath)) {
     return { path: pwPath, source: 'playwright' };
+  }
+  // Also discover Playwright's `chromium_headless_shell-*` sibling binary (`npx playwright install chromium --only-shell`).
+  const findPlaywrightCacheRoot = (): string | null => {
+    const envCache = (options.env ?? process.env)['PLAYWRIGHT_BROWSERS_PATH']?.trim();
+    if (envCache && envCache !== '0' && existsSync(envCache)) return envCache;
+    if (!pwPath) return null;
+    let cursor = dirname(pwPath);
+    for (let depth = 0; depth < 8; depth += 1) {
+      const parent = dirname(cursor);
+      const base = cursor.slice(parent.length).replace(/^[/\\]+/, '');
+      if (base.startsWith('chromium-') || base.startsWith('chromium_headless_shell-')) {
+        return parent;
+      }
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+    return dirname(dirname(dirname(pwPath)));
+  };
+  const parseShellRevision = (name: string): number => {
+    const raw = name.slice('chromium_headless_shell-'.length);
+    const num = Number.parseInt(raw, 10);
+    return Number.isFinite(num) ? num : -1;
+  };
+  const cacheRoot = findPlaywrightCacheRoot();
+  if (cacheRoot) {
+    try {
+      if (existsSync(cacheRoot)) {
+        const shellDirs = readdirSync(cacheRoot)
+          .filter((name) => name.startsWith('chromium_headless_shell-'))
+          .sort((a, b) => parseShellRevision(b) - parseShellRevision(a));
+        const plat = options.platform ?? process.platform;
+        const relCandidates =
+          plat === 'win32'
+            ? [
+                'chrome-win/headless_shell.exe',
+                'chrome-headless-shell-win64/chrome-headless-shell.exe',
+              ]
+            : plat === 'darwin'
+              ? [
+                  'chrome-mac/headless_shell',
+                  'chrome-headless-shell-mac-arm64/chrome-headless-shell',
+                  'chrome-headless-shell-mac-x64/chrome-headless-shell',
+                ]
+              : [
+                  'chrome-linux/headless_shell',
+                  'chrome-headless-shell-linux64/chrome-headless-shell',
+                  'chrome-headless-shell-linux-arm64/chrome-headless-shell',
+                ];
+        for (const dir of shellDirs) {
+          for (const rel of relCandidates) {
+            const candidate = join(cacheRoot, dir, rel);
+            if (fileExists(candidate)) {
+              return { path: candidate, source: 'playwright' };
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore cache scan errors
+    }
   }
   for (const candidate of listSystemBrowserCandidates(options.platform, options.env)) {
     if (fileExists(candidate)) {
@@ -258,7 +319,12 @@ export class LocalPlaywrightBrowserDriver implements LocalBrowserDriver<LocalPla
       );
     }
     const startProxy = this.options.startProxy ?? startLocalBrowserSsrfProxy;
-    const proxy = await startProxy({ host: '127.0.0.1', port: 0 });
+    const upstreamProxyUrl = resolveHostHttpProxyUrl(this.options.env ?? process.env);
+    const proxy = await startProxy({
+      host: '127.0.0.1',
+      port: 0,
+      ...(upstreamProxyUrl ? { upstreamProxyUrl } : {}),
+    });
     if (this.disposed) {
       await proxy.close().catch(() => undefined);
       throw new AiloraError(
@@ -283,9 +349,17 @@ export class LocalPlaywrightBrowserDriver implements LocalBrowserDriver<LocalPla
       });
     } catch (err) {
       await proxy.close().catch(() => undefined);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const needsSandboxHint =
+        (this.options.platform ?? process.platform) === 'linux' &&
+        !this.options.noSandbox &&
+        /(?:no-sandbox|zygote|apparmor|userns|sandbox|root without)/i.test(rawMsg);
+      const hint = needsSandboxHint
+        ? ' (On Ubuntu 24.04 AppArmor or root VPS shells, run as a non-root user or set AILORA_BROWSER_NO_SANDBOX=true)'
+        : '';
       throw new AiloraError(
         'ERR_SANDBOX_BROKER_UNAVAILABLE',
-        `Failed to launch local headless browser (${discovered.path}): ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to launch local headless browser (${discovered.path}): ${rawMsg}${hint}`,
         { cause: err },
       );
     }

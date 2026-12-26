@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { stripInlineMarkdownForPlainTitle } from '@ailora/protocol';
 import { LoaderCircle as Loader2, Minus, Square } from 'lucide-react';
 import {
   AnimatedBadgeAlert as AlertCircle,
@@ -769,7 +770,7 @@ export function FootprintDetailDialog({
           <PlanStepIcon status={step.status} />
           <span className="min-w-0 flex-1 leading-snug pt-0.5">
             <span className={`block break-words ${isSelected ? 'font-medium' : ''}`}>
-              {step.title}
+              {stripInlineMarkdownForPlainTitle(step.title)}
             </span>
             <span
               className="mt-0.5 flex items-center gap-1.5 text-xs"
@@ -892,7 +893,9 @@ export function FootprintDetailDialog({
                   {formatDeskDate(run.updated_at, locale, timezone)}
                 </span>
               </div>
-              <h2 className="ailora-serif text-lg font-medium m-0 truncate">{run.title}</h2>
+              <h2 className="ailora-serif text-lg font-medium m-0 truncate">
+                {stripInlineMarkdownForPlainTitle(run.title)}
+              </h2>
             </div>
 
             <div className="flex items-center gap-2 flex-wrap justify-end shrink-0">

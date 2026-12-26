@@ -1081,7 +1081,7 @@ describe('Ailora v9.0 Web App', () => {
       { timeout: 5000 },
     );
     const pairingLink = within(settingsDlg).getByLabelText('配对链接') as HTMLInputElement;
-    expect(pairingLink.value).toContain('?pair=inv_qr_1');
+    expect(pairingLink.value).toContain('#pair=inv_qr_1');
     expect(pairingLink.value).toContain('&secret=sec_qr_1');
     fireEvent.click(within(settingsDlg).getByRole('button', { name: '查看配对编号与口令' }));
     expect(within(settingsDlg).getByText('配对编号')).toBeTruthy();

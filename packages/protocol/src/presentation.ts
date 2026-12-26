@@ -1,6 +1,37 @@
 import { z } from 'zod';
 
 /**
+ * Normalizes a plain-text UI/run/deliverable title by stripping inline Markdown syntax
+ * (`**bold**`, `__bold__`, `*italic*`, `` `code` ``, `~~strike~~`, `[label](url)`,
+ * leading heading/quote markers, and stray unclosed `**` left by truncation) without
+ * mangling normal filenames or snake_case identifiers (ADR-0096).
+ */
+export function stripInlineMarkdownForPlainTitle(raw: string | null | undefined): string {
+  if (!raw) return '';
+  let text = raw.replace(/\r\n?/g, ' ').replace(/\n+/g, ' ').trim();
+  // Images & links -> keep readable label text
+  text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1');
+  text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+  // Inline code spans -> keep inner text
+  text = text.replace(/`+([^`]+)`+/g, '$1');
+  // Paired bold / strike / italic with Unicode-aware word boundaries to protect CJK underscore
+  // filenames (测试_文件_名称), Python dunder names (__init__.py), snake_case, and math (2 * 3 * 4).
+  text = text.replace(/\*\*([^\s*](?:[^*\n]*[^\s*])?)\*\*/g, '$1');
+  text = text.replace(
+    /(?<![\p{L}\p{N}_.])__([^\s_](?:[^_\n]*[^\s_])?)__(?![\p{L}\p{N}_.])/gu,
+    '$1',
+  );
+  text = text.replace(/~~([^\s~](?:[^~\n]*[^\s~])?)~~/g, '$1');
+  text = text.replace(/(?<![\p{L}\p{N}*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\p{L}\p{N}*])/gu, '$1');
+  text = text.replace(/(?<![\p{L}\p{N}_.])_([^\s_](?:[^_\n]*[^\s_])?)_(?![\p{L}\p{N}_.])/gu, '$1');
+  // Strip stray unclosed ** / ~~ / backticks (e.g. from mid-span truncation); keep __ intact for dunder names
+  text = text.replace(/\*\*|~~|`/g, '');
+  // Strip leading Markdown heading / blockquote / bullet prefixes
+  text = text.replace(/^(?:#{1,6}\s+|>\s+|[-*+]\s+)+/, '');
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
  * Presentation surfaces (ADR-0069 Phase 2).
  *
  * `micro_card` is the existing self-contained inline HTML preview rendered inside a null-origin
@@ -197,14 +228,27 @@ function sanitizeCspPathSource(raw: string): string {
   }
 }
 
+function formatFrameAncestorsDirective(origins: string | readonly string[]): string {
+  const list = typeof origins === 'string' ? [origins] : origins;
+  const clean: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of list) {
+    const origin = sanitizeCspOrigin(raw);
+    if (origin && !seen.has(origin)) {
+      seen.add(origin);
+      clean.push(origin);
+    }
+  }
+  return clean.length > 0 ? ` frame-ancestors ${clean.join(' ')};` : '';
+}
+
 /**
  * CSP for the primary app bundle origin. `'self'` resolves to the isolated per-bundle origin
  * (iframe carries `allow-same-origin`), so relative ESM/fetch/WASM/assets work while external
- * network access stays blocked. `frame-ancestors` only permits the main Ailora origin.
+ * network access stays blocked. `frame-ancestors` only permits the configured Ailora origin(s).
  */
-export function buildPrimaryBundleCsp(mainOrigin: string): string {
-  const ancestor = sanitizeCspOrigin(mainOrigin);
-  const frameAncestors = ancestor ? ` frame-ancestors ${ancestor};` : '';
+export function buildPrimaryBundleCsp(mainOrigin: string | readonly string[]): string {
+  const frameAncestors = formatFrameAncestorsDirective(mainOrigin);
   return [
     "default-src 'none'",
     "script-src 'self' 'wasm-unsafe-eval'",
@@ -230,13 +274,15 @@ export function buildPrimaryBundleCsp(mainOrigin: string): string {
  * token, never used for /api auth), and Probe B verifies path-scoped CSP blocks /api/... and
  * non-entry prefixes.
  */
-export function buildOpaqueBundleCsp(bundlePathSource: string, mainOrigin: string): string {
+export function buildOpaqueBundleCsp(
+  bundlePathSource: string,
+  mainOrigin: string | readonly string[],
+): string {
   const source = sanitizeCspPathSource(bundlePathSource);
   if (!source) {
     throw new Error('Opaque bundle CSP requires a valid tokenized bundle path source');
   }
-  const ancestor = sanitizeCspOrigin(mainOrigin);
-  const frameAncestors = ancestor ? ` frame-ancestors ${ancestor};` : '';
+  const frameAncestors = formatFrameAncestorsDirective(mainOrigin);
   return [
     // CSP sandbox applies even when the tokenized fallback URL is opened as a top-level
     // document, preserving an opaque origin without relying on the iframe sandbox attribute.

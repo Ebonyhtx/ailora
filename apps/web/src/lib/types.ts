@@ -1487,6 +1487,9 @@ export interface PairingInvitePayload {
   readonly one_time_secret: string;
   readonly server_x25519_pub: string;
   readonly expires_at: string;
+  readonly public_origin?: string | undefined;
+  readonly pair_url?: string | undefined;
+  readonly desktop_pair_url?: string | undefined;
 }
 
 export interface CompanionVideoSetting {

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { lookup as dnsLookupSystem } from 'node:dns/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -124,10 +125,15 @@ export function evaluateMcpElicitation(
   };
 }
 
+function stripIpBrackets(host: string): string {
+  const trimmed = host.trim().toLowerCase();
+  return trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+}
+
 function hostnameMatchesAllowlist(hostname: string, allowlist: readonly string[]): boolean {
-  const host = hostname.toLowerCase();
+  const host = stripIpBrackets(hostname);
   return allowlist.some((allowed) => {
-    const clean = allowed.toLowerCase().trim();
+    const clean = stripIpBrackets(allowed);
     return host === clean || host.endsWith(`.${clean}`);
   });
 }
@@ -214,15 +220,74 @@ async function buildGuardedMcpRemoteSetup(
     );
   }
 
-  await validateOutboundUrl(entry.command_or_url, {
-    allowPrivateHosts: options.allowPrivateHosts,
-    dnsLookup: options.dnsLookup,
+  // Loopback HTTP MCP servers explicitly permitted by assertMcpRemoteUrlSecurity() are
+  // user-configured local services (e.g. http://127.0.0.1:3001/sse); pin that automatic
+  // allowance strictly to the exact scheme+host+port origin AND verified loopback IPs so a
+  // compromised local MCP server cannot redirect or pivot to other loopback ports (e.g. :8080)
+  // or non-loopback private/metadata IPs via DNS tricks.
+  const endpointHostNormalized = stripIpBrackets(endpointUrl.hostname);
+  const callerAllowPrivateSet = new Set(
+    (options.allowPrivateHosts ?? []).map((h) => stripIpBrackets(h)),
+  );
+  const isAutoLoopbackHttp =
+    endpointUrl.protocol === 'http:' &&
+    isLoopbackHost(endpointUrl.hostname) &&
+    !callerAllowPrivateSet.has(endpointHostNormalized);
+  const effectiveAllowPrivateHosts = isAutoLoopbackHttp
+    ? [...new Set([...(options.allowPrivateHosts ?? []), endpointHostNormalized])]
+    : options.allowPrivateHosts;
+
+  const assertLoopbackResolved = (
+    addresses: readonly { readonly address: string }[],
+    hostname: string,
+  ): void => {
+    if (!isAutoLoopbackHttp) return;
+    for (const addr of addresses) {
+      if (!isLoopbackHost(addr.address)) {
+        throw new AiloraError(
+          'ERR_SSRF_BLOCKED',
+          `Loopback MCP host "${hostname}" resolved to non-loopback address "${addr.address}"`,
+        );
+      }
+    }
+  };
+
+  // Wrap dnsLookup when auto-allowing a loopback HTTP MCP server so EVERY resolved address
+  // pinned by validateOutboundUrl / fetchWithSsrfGuard is verified loopback on the exact same
+  // DNS answer (eliminates double-lookup TOCTOU).
+  const baseDnsLookup: DnsLookupFn =
+    options.dnsLookup ??
+    (async (hostname: string) => {
+      const records = await dnsLookupSystem(hostname, { all: true, verbatim: true });
+      return records.map((r) => ({ address: r.address, family: r.family === 6 ? 6 : 4 }));
+    });
+  const effectiveDnsLookup: DnsLookupFn | undefined = isAutoLoopbackHttp
+    ? async (hostname: string) => {
+        const records = await baseDnsLookup(hostname);
+        assertLoopbackResolved(records, hostname);
+        return records;
+      }
+    : options.dnsLookup;
+
+  const validatedEndpoint = await validateOutboundUrl(entry.command_or_url, {
+    allowPrivateHosts: effectiveAllowPrivateHosts,
+    dnsLookup: effectiveDnsLookup,
   });
+  assertLoopbackResolved(
+    validatedEndpoint.resolvedAddresses ?? [{ address: validatedEndpoint.pinnedAddress }],
+    endpointUrl.hostname,
+  );
 
   const guardedFetch = async (urlInput: string | URL, init?: RequestInit): Promise<Response> => {
     const targetUrl = typeof urlInput === 'string' ? urlInput : urlInput.toString();
     const targetParsed = new URL(targetUrl);
     assertMcpRemoteUrlSecurity(targetParsed, endpointUrl);
+    if (isAutoLoopbackHttp && targetParsed.origin !== endpointUrl.origin) {
+      throw new AiloraError(
+        'ERR_SSRF_BLOCKED',
+        `Loopback MCP request origin "${targetParsed.origin}" does not match configured endpoint origin "${endpointUrl.origin}"`,
+      );
+    }
     const targetHost = targetParsed.hostname;
     if (!hostnameMatchesAllowlist(targetHost, entry.egress_allowlist)) {
       throw new AiloraError(
@@ -252,12 +317,22 @@ async function buildGuardedMcpRemoteSetup(
     }
 
     const { response } = await fetchWithSsrfGuard(targetUrl, {
-      allowPrivateHosts: options.allowPrivateHosts,
-      dnsLookup: options.dnsLookup,
+      allowPrivateHosts: effectiveAllowPrivateHosts,
+      dnsLookup: effectiveDnsLookup,
       transport: options.transportFetch,
       sensitiveHeaders: ['authorization', ...Object.keys(options.extraHeaders ?? {})],
       onRedirect: (nextTarget) => {
         assertMcpRemoteUrlSecurity(nextTarget.url, targetParsed);
+        if (isAutoLoopbackHttp && nextTarget.url.origin !== endpointUrl.origin) {
+          throw new AiloraError(
+            'ERR_SSRF_BLOCKED',
+            `Loopback MCP redirect origin "${nextTarget.url.origin}" does not match configured endpoint origin "${endpointUrl.origin}"`,
+          );
+        }
+        assertLoopbackResolved(
+          nextTarget.resolvedAddresses ?? [{ address: nextTarget.pinnedAddress }],
+          nextTarget.url.hostname,
+        );
         if (!hostnameMatchesAllowlist(nextTarget.url.hostname, entry.egress_allowlist)) {
           throw new AiloraError(
             'ERR_SSRF_BLOCKED',

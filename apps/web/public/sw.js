@@ -73,6 +73,7 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/bundle-preview/') ||
     url.pathname.startsWith('/api/') ||
     url.pathname === '/ws' ||
+    url.pathname.startsWith('/ws/') ||
     url.pathname === '/ws-worker.js' ||
     url.pathname === '/voice-pcm-worklet.js' ||
     url.pathname === '/sw.js' ||

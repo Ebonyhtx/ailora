@@ -53,7 +53,9 @@ class VoiceEngine:
         import sherpa_onnx  # type: ignore
 
         self.sherpa = sherpa_onnx
-        num_threads = max(1, min(4, os.cpu_count() or 2))
+        cpu_cnt = os.cpu_count() or 2
+        online_threads = max(1, min(2, cpu_cnt))
+        offline_threads = max(1, min(3, cpu_cnt))
 
         vad_path = self.models_dir / "silero-vad" / "silero_vad.onnx"
         if vad_path.is_file():
@@ -76,7 +78,7 @@ class VoiceEngine:
                 tokens=str(pf_tok),
                 encoder=str(pf_enc),
                 decoder=str(pf_dec),
-                num_threads=num_threads,
+                num_threads=online_threads,
                 sample_rate=SAMPLE_RATE,
                 feature_dim=80,
                 enable_endpoint_detection=True,
@@ -92,7 +94,7 @@ class VoiceEngine:
             self.offline_recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                 model=str(sv_model),
                 tokens=str(sv_tok),
-                num_threads=num_threads,
+                num_threads=offline_threads,
                 use_itn=True,
                 language="auto",
             )
@@ -280,6 +282,17 @@ class VoiceEngine:
 
 
 def main() -> int:
+    # Ensure UTF-8 NDJSON stdio on Windows regardless of legacy cp1252/gbk console codepages (ADR-0096).
+    try:
+        if hasattr(sys.stdin, "reconfigure"):
+            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
     models_dir_raw = os.environ.get("AILORA_VOICE_MODELS_DIR") or (
         sys.argv[1] if len(sys.argv) > 1 else ""
     )

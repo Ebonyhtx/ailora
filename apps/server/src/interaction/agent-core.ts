@@ -235,6 +235,9 @@ export function formatRuntimeCapabilitiesLine(
   // never advertise the legacy package_profile fallback to the model.
   const buildEnabled = sandboxStatus.build_profile?.enabled === true;
   if (buildEnabled && !egressUnavailable) {
+    if (sandboxStatus.execution_mode === 'local_process') {
+      return 'runtime_capabilities: sandbox=ready (local_process), build_network=enabled (zero-Docker local workspace executor with env isolation, SSRF egress proxy, and cache is ready; workers can probe toolchains, query live package versions, install build-time dependencies across languages via shell, and bundle/inline libraries into offline apps; app runtime still forbids CDN/external scripts)';
+    }
     return 'runtime_capabilities: sandbox=ready, build_network=enabled (isolated build sandbox with hardened egress proxy and cache is ready; workers can probe toolchains, query live package versions, install build-time dependencies across languages via shell, and bundle/inline libraries into offline apps; app runtime still forbids CDN/external scripts)';
   }
   if (!buildEnabled) {

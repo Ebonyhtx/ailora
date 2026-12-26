@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { stripInlineMarkdownForPlainTitle } from '@ailora/protocol';
 import { projectModelText } from '../llm/index.js';
 function boundedLevenshtein(a: string, b: string, maxDistance: number): number {
   if (Math.abs(a.length - b.length) > maxDistance) return maxDistance + 1;
@@ -97,7 +98,8 @@ export function cleanModelText(value: string | null | undefined): string {
 
 export function deriveDelegatedTitle(goal: string): string {
   const projected = projectModelText(goal, { stripXmlTags: true }).trim();
-  let text = projected.split(/\n|[。！？!?]/)[0]?.trim() ?? projected;
+  const firstLine = projected.split(/\n|[。！？!?]/)[0]?.trim() ?? projected;
+  let text = stripInlineMarkdownForPlainTitle(firstLine);
   // Strip machine identifiers and ID-only parentheticals so task titles stay human-readable.
   text = text.replace(
     /[（(][^（）()]*(?:\b(?:brd|lib|gol|rtn|run|msg|clm|req|crd)_[A-Za-z0-9_-]+)[^（）()]*[）)]/g,
@@ -114,9 +116,9 @@ export function deriveDelegatedTitle(goal: string): string {
   );
   text = text.split(/(?:并|，|,|；|;)/)[0]?.trim() ?? text;
   const quoted = /^[《「『"“](.+?)[》」』"”]/.exec(text);
-  if (quoted?.[1]) return quoted[1].slice(0, 64);
+  if (quoted?.[1]) return stripInlineMarkdownForPlainTitle(quoted[1]).slice(0, 64);
   text = text.replace(/^[《「『"“]|[》」』"”]$/g, '').trim();
-  return text.slice(0, 64) || '台下任务';
+  return stripInlineMarkdownForPlainTitle(text).slice(0, 64) || '台下任务';
 }
 
 export function inferDelegatedTaskKind(input: {

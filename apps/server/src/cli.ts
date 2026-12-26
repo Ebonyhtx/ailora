@@ -5,33 +5,47 @@
  * Boots Ailora cleanly on localhost with zero Docker dependencies, OS-standard data storage
  * separated from vault seal-key custody (ADR-0049), and on-demand local Playwright browsing.
  */
-import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isValidOriginHost, loadServerConfig } from './config/env.js';
+import { openAiloraDatabase, runMigrations } from './db/index.js';
+import { AuthAndPairingService } from './interaction/auth.js';
 import { startAiloraServer } from './main.js';
 import { resolveVaultSealKeyPath } from './vault/index.js';
 
 export interface ParsedCliOptions {
+  readonly command?: 'serve' | 'pair' | undefined;
   readonly port?: number | undefined;
   readonly host?: string | undefined;
   readonly dataDir?: string | undefined;
+  readonly origin?: string | undefined;
+  readonly ttlSeconds?: number | undefined;
   readonly open: boolean;
   readonly help: boolean;
   readonly version: boolean;
 }
 
 export function parseCliArgs(argv: readonly string[]): ParsedCliOptions {
+  let command: 'serve' | 'pair' = 'serve';
   let port: number | undefined;
   let host: string | undefined;
   let dataDir: string | undefined;
+  let origin: string | undefined;
+  let ttlSeconds: number | undefined;
   let open = false;
   let help = false;
   let version = false;
 
-  for (let i = 0; i < argv.length; i += 1) {
+  let startIdx = 0;
+  if (argv[0] === 'pair') {
+    command = 'pair';
+    startIdx = 1;
+  }
+
+  for (let i = startIdx; i < argv.length; i += 1) {
     const arg = argv[i];
     if (!arg || arg === '--') continue;
     if (arg === '--help' || arg === '-h') {
@@ -64,15 +78,51 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliOptions {
       if (!trimmed || trimmed.startsWith('-')) throw new Error('Missing value for --data-dir');
       dataDir = trimmed;
       i += 1;
+    } else if (arg === '--origin') {
+      const raw = argv[i + 1];
+      const trimmed = raw?.trim() ?? '';
+      if (!trimmed || trimmed.startsWith('-')) throw new Error('Missing value for --origin');
+      let parsedOrigin: URL;
+      try {
+        parsedOrigin = new URL(trimmed);
+      } catch {
+        throw new Error(`Invalid --origin URL: ${trimmed}`);
+      }
+      if (
+        (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') ||
+        !parsedOrigin.hostname ||
+        !isValidOriginHost(parsedOrigin.hostname) ||
+        parsedOrigin.username ||
+        parsedOrigin.password ||
+        (parsedOrigin.pathname && parsedOrigin.pathname !== '/') ||
+        parsedOrigin.search ||
+        parsedOrigin.hash
+      ) {
+        throw new Error(
+          `Invalid --origin (must be bare http:// or https:// origin without credentials/path/query/hash): ${trimmed}`,
+        );
+      }
+      origin = parsedOrigin.origin;
+      i += 1;
+    } else if (arg === '--ttl') {
+      const raw = argv[i + 1];
+      if (!raw || !/^\d{1,3}$/.test(raw)) throw new Error(`Invalid --ttl seconds: ${raw ?? ''}`);
+      const parsed = Number.parseInt(raw, 10);
+      if (parsed < 30 || parsed > 300) throw new Error('--ttl must be between 30 and 300 seconds');
+      ttlSeconds = parsed;
+      i += 1;
     } else {
       throw new Error(`Unknown option: ${arg}`);
     }
   }
 
   return {
+    ...(command !== 'serve' ? { command } : {}),
     ...(port !== undefined ? { port } : {}),
     ...(host !== undefined ? { host } : {}),
     ...(dataDir !== undefined ? { dataDir } : {}),
+    ...(origin !== undefined ? { origin } : {}),
+    ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
     open,
     help,
     version,
@@ -178,12 +228,18 @@ function readPackageVersion(): string {
 
 function usage(): string {
   return [
-    'Usage: ailora [options]',
+    'Usage: ailora [pair] [options]',
+    '',
+    'Commands:',
+    '  (default)             Start Ailora local server',
+    '  pair                  Generate a one-time QR code & pairing link for phone/browser/desktop',
     '',
     'Options:',
     '  -p, --port <port>     HTTP port to bind (default: 8080 or AILORA_PORT)',
     '  --host <host>         Bind host (default: 127.0.0.1 or AILORA_HOST)',
     '  --data-dir <path>     Data directory (default: OS user data dir or AILORA_DATA_DIR)',
+    '  --origin <url>        Public origin for `ailora pair` (default: AILORA_PUBLIC_ORIGIN)',
+    '  --ttl <seconds>       Invite expiry for `ailora pair` (30..300, default 180)',
     '  --open                Open Ailora in the default browser after startup',
     '  -v, --version         Print version and exit',
     '  -h, --help            Print this help message',
@@ -243,6 +299,83 @@ export function buildCliEffectiveEnv(
   };
 }
 
+function renderTerminalQrIfAvailable(payload: string): string | null {
+  try {
+    // Pass payload via stdin (never CLI argv) so one-time pairing secrets never appear in `ps`/`/proc/<pid>/cmdline`.
+    return execFileSync('qrencode', ['-t', 'ANSIUTF8', '-m', '1'], {
+      input: payload,
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'ignore'],
+      timeout: 3_000,
+      windowsHide: true,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves `dataDir` and `origin` for `ailora pair` WITHOUT calling `loadServerConfig()`,
+ * so pairing never requires reading `AILORA_MASTER_KEY` (keeping `/etc/ailora/ailora.env`
+ * strictly `0600 root:root` on Linux VPS deployments per ADR-0096).
+ */
+export function resolvePairCommandConfig(
+  opts: ParsedCliOptions,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): { readonly dataDir: string; readonly origin: string } {
+  const effectiveEnv = buildCliEffectiveEnv(opts, baseEnv, platform);
+  const dataDir = effectiveEnv['AILORA_DATA_DIR']!;
+  const port = effectiveEnv['AILORA_PORT'] || '8080';
+  let origin = opts.origin;
+  if (!origin) {
+    const envPublic = baseEnv['AILORA_PUBLIC_ORIGIN']?.trim();
+    if (envPublic) {
+      const parsed = new URL(envPublic);
+      if (
+        (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+        !parsed.hostname ||
+        !isValidOriginHost(parsed.hostname)
+      ) {
+        throw new Error(`Invalid AILORA_PUBLIC_ORIGIN: ${envPublic}`);
+      }
+      origin = parsed.origin;
+    } else {
+      const domain = effectiveEnv['AILORA_DOMAIN']?.trim() || 'localhost';
+      origin = `http://${domain}:${port}`;
+    }
+  }
+  return { dataDir, origin: origin.replace(/\/+$/, '') };
+}
+
+function runPairCommand(opts: ParsedCliOptions): void {
+  const { dataDir, origin } = resolvePairCommandConfig(opts);
+  mkdirSync(join(dataDir, 'data'), { recursive: true });
+  const db = openAiloraDatabase({ dbPath: join(dataDir, 'data', 'ailora.db') });
+  try {
+    runMigrations(db);
+    const auth = new AuthAndPairingService(db);
+    const invite = auth.createPairingInvite({ ttlSeconds: opts.ttlSeconds ?? 180 });
+    const fragment = `pair=${encodeURIComponent(invite.invite_id)}&secret=${encodeURIComponent(invite.one_time_secret)}`;
+    const pairUrl = `${origin}/#${fragment}`;
+    const desktopUrl = `ailora://pair#origin=${encodeURIComponent(origin)}&${fragment}`;
+    const qr = renderTerminalQrIfAvailable(pairUrl);
+    process.stdout.write('\n============================================================\n');
+    process.stdout.write('  Ailora Device Pairing (One-Time Invite)\n');
+    process.stdout.write('============================================================\n\n');
+    if (qr) {
+      process.stdout.write(`${qr}\n`);
+    }
+    process.stdout.write(`  Browser / Phone URL: ${pairUrl}\n`);
+    process.stdout.write(`  Desktop Deep Link:   ${desktopUrl}\n`);
+    process.stdout.write(`  Expires At:          ${invite.expires_at}\n`);
+    process.stdout.write(`  Manual Invite ID:    ${invite.invite_id}\n`);
+    process.stdout.write(`  Manual Secret:       ${invite.one_time_secret}\n\n`);
+  } finally {
+    db.close();
+  }
+}
+
 function runCli(): void {
   let opts: ParsedCliOptions;
   try {
@@ -261,6 +394,10 @@ function runCli(): void {
     process.stdout.write(`${readPackageVersion()}\n`);
     return;
   }
+  if (opts.command === 'pair') {
+    runPairCommand(opts);
+    return;
+  }
 
   const effectiveEnv = buildCliEffectiveEnv(opts);
   const config = loadServerConfig(effectiveEnv);
@@ -273,29 +410,13 @@ function runCli(): void {
       : 'local on-demand Playwright (in-process SSRF proxy)';
   const sandboxMode =
     config.sandboxEnabled && config.sandboxBrokerUrl
-      ? `sandbox-broker (${config.sandboxBrokerUrl})`
-      : 'disabled (zero-Docker local mode)';
+      ? `docker sandbox-broker (${config.sandboxBrokerUrl})`
+      : config.localExecEnabled
+        ? 'local workspace executor (env-isolated + SSRF egress proxy, zero-Docker)'
+        : 'disabled';
 
   const bindHostDisplay =
     config.host.includes(':') && !config.host.startsWith('[') ? `[${config.host}]` : config.host;
-
-  process.stdout.write(
-    [
-      '',
-      '============================================================',
-      `  Ailora is running at ${config.publicOrigin}`,
-      `  Bind:     http://${bindHostDisplay}:${config.port}`,
-      `  Data Dir: ${config.dataDir}`,
-      `  Browser:  ${browserMode}`,
-      `  Sandbox:  ${sandboxMode}`,
-      '============================================================',
-      '',
-    ].join('\n'),
-  );
-
-  if (opts.open) {
-    openLocalBrowserUrl(config.publicOrigin);
-  }
 
   let stopping = false;
   const shutdown = () => {
@@ -305,6 +426,33 @@ function runCli(): void {
   };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);
+
+  void handle.ready.then(
+    () => {
+      process.stdout.write(
+        [
+          '',
+          '============================================================',
+          `  Ailora is running at ${config.publicOrigin}`,
+          `  Bind:     http://${bindHostDisplay}:${config.port}`,
+          `  Data Dir: ${config.dataDir}`,
+          `  Browser:  ${browserMode}`,
+          `  Sandbox:  ${sandboxMode}`,
+          '============================================================',
+          '',
+        ].join('\n'),
+      );
+      if (opts.open) {
+        openLocalBrowserUrl(config.publicOrigin);
+      }
+    },
+    (err) => {
+      process.stderr.write(
+        `Failed to bind Ailora on http://${bindHostDisplay}:${config.port}: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
+      void handle.stop().finally(() => process.exit(1));
+    },
+  );
 }
 
 function safeRealpath(path: string): string {

@@ -26,7 +26,7 @@ import {
   type EmailConnector,
   type GitHubConnector,
   type HostHttpConnector,
-  type SandboxBrokerClient,
+  type SandboxClientLike,
 } from '../capabilities/index.js';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
 import {
@@ -153,7 +153,7 @@ export interface RunWorkerOptions {
   readonly preapprovalStore?: PreapprovalStore | undefined;
   readonly httpConnector?: HostHttpConnector | undefined;
   readonly githubConnector?: GitHubConnector | undefined;
-  readonly sandboxClient?: SandboxBrokerClient | null | undefined;
+  readonly sandboxClient?: SandboxClientLike | null | undefined;
   readonly sandboxImage?: string | undefined;
   /**
    * Live readiness getter; evaluated once per Run and frozen in run_context so repairs/resumes

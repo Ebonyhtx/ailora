@@ -98,7 +98,7 @@ export interface RunAcceptancePipelineInput {
   readonly workerRegistry?: import('../../worker/index.js').WorkerRegistry | undefined;
   readonly approvalGate?: import('../../approval/index.js').ApprovalGate | undefined;
   readonly sandboxClient?:
-    import('../../capabilities/index.js').SandboxBrokerClient | null | undefined;
+    import('../../capabilities/index.js').SandboxClientLike | null | undefined;
   readonly sandboxImage?: string | undefined;
   readonly onPresentation?: AcceptancePresentationCallback | undefined;
   readonly isRoutine: boolean;

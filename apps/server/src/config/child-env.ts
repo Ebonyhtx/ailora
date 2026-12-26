@@ -53,6 +53,24 @@ function filterChildEnv(
   allowlist: ReadonlySet<string>,
 ): Record<string, string> {
   const env: Record<string, string> = {};
+  if (process.platform === 'win32') {
+    const allowedLower = new Map<string, string>();
+    for (const key of allowlist) {
+      if (key.startsWith('AILORA_') || SENSITIVE_KEY_RE.test(key)) continue;
+      const lower = key.toLowerCase();
+      if (!allowedLower.has(lower)) allowedLower.set(lower, key);
+    }
+    const seenLower = new Set<string>();
+    for (const [rawKey, value] of Object.entries(source)) {
+      if (value === undefined) continue;
+      const lower = rawKey.toLowerCase();
+      const canonical = allowedLower.get(lower);
+      if (!canonical || seenLower.has(lower)) continue;
+      seenLower.add(lower);
+      env[canonical] = value;
+    }
+    return env;
+  }
   for (const key of allowlist) {
     if (key.startsWith('AILORA_')) continue;
     if (SENSITIVE_KEY_RE.test(key)) continue;

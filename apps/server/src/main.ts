@@ -36,10 +36,12 @@ import {
   GitHubConnector,
   HostHttpConnector,
   LocalPlaywrightBrowserDriver,
+  LocalWorkspaceExecClient,
   McpRuntimeManager,
   PlaywrightCdpBrowserEngine,
   purgeOrphanedElicitationSecrets,
   SandboxBrokerClient,
+  type SandboxClientLike,
   SandboxStatusProbe,
   VoiceService,
   createOutboundHttpGuard,
@@ -112,6 +114,8 @@ import {
 export interface BrainRuntimeHandle {
   readonly port: number;
   readonly host: string;
+  /** Resolves once the HTTP server socket binds successfully; rejects on bind failure. */
+  readonly ready: Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -437,7 +441,7 @@ export function startAiloraServer(
     approvalGate,
     preapprovalStore,
   });
-  const sandboxClient =
+  const dockerSandboxClient =
     config.sandboxEnabled && config.sandboxBrokerUrl && config.brokerSecret
       ? new SandboxBrokerClient({
           baseUrl: config.sandboxBrokerUrl,
@@ -447,6 +451,16 @@ export function startAiloraServer(
           connectorPolicy,
         })
       : null;
+  const localExecClient =
+    !dockerSandboxClient && config.localExecEnabled
+      ? new LocalWorkspaceExecClient({
+          dataDir: config.dataDir,
+          approvalGate,
+          preapprovalStore,
+          connectorPolicy,
+        })
+      : null;
+  const sandboxClient: SandboxClientLike | null = dockerSandboxClient ?? localExecClient;
   const sandboxStatusProbe = new SandboxStatusProbe(sandboxClient, {
     onLog: (level, fields, message) => {
       if (level === 'warn') logger.warn(fields, message);
@@ -484,8 +498,10 @@ export function startAiloraServer(
         // Outcome accounting is best-effort and never blocks MCP calls.
       }
     },
-    ...(sandboxClient ? { sandboxClient } : {}),
-    sandboxAvailable: () => sandboxStatusProbe.snapshot.sandbox_ready,
+    ...(dockerSandboxClient ? { sandboxClient: dockerSandboxClient } : {}),
+    sandboxAvailable: () =>
+      sandboxStatusProbe.snapshot.docker_ready === true &&
+      sandboxStatusProbe.snapshot.sandbox_ready,
   });
   try {
     purgeOrphanedElicitationSecrets({
@@ -521,8 +537,8 @@ export function startAiloraServer(
     preapprovalStore,
     connectorPolicy,
     managedEngine: managedBrowserEngine,
-    ...(useRemoteBrowserCdp && sandboxClient && config.browserBrokerManaged
-      ? { sandboxClient }
+    ...(useRemoteBrowserCdp && dockerSandboxClient && config.browserBrokerManaged
+      ? { sandboxClient: dockerSandboxClient }
       : {}),
     ...(config.browserCdpUrl ? { cdpUrl: config.browserCdpUrl } : {}),
     ...(config.browserCdpToken ? { cdpToken: config.browserCdpToken } : {}),
@@ -1120,6 +1136,20 @@ export function startAiloraServer(
     gateway,
     logger,
     secureCookies: config.publicOrigin.startsWith('https://'),
+    publicOrigin: config.publicOrigin,
+    allowedOrigins: [
+      ...new Set([
+        config.publicOrigin,
+        ...config.allowedOrigins,
+        ...(config.isLocalLoopback
+          ? [
+              `http://localhost:${config.port}`,
+              `http://127.0.0.1:${config.port}`,
+              `http://[::1]:${config.port}`,
+            ]
+          : []),
+      ]),
+    ],
     dataDir: config.dataDir,
     staticDir: resolvedStaticDir,
     scheduler,
@@ -1170,6 +1200,22 @@ export function startAiloraServer(
         .update(`ailora-bundle-preview:v1:${resolvedVaultKey.key}`, 'utf8')
         .digest('hex'),
     bundleMainOrigin: config.publicOrigin,
+    ...(() => {
+      const extraAncestors = [
+        ...new Set([
+          ...config.allowedOrigins,
+          ...(config.isLocalLoopback
+            ? [
+                `http://localhost:${config.port}`,
+                `http://127.0.0.1:${config.port}`,
+                `http://[::1]:${config.port}`,
+              ]
+            : []),
+        ]),
+      ];
+      return extraAncestors.length > 0 ? { bundleFrameAncestors: extraAncestors } : {};
+    })(),
+    ...(localExecClient ? { localExecCancelAll: () => localExecClient.cancelAllJobs() } : {}),
     voiceService,
   });
 
@@ -1178,6 +1224,23 @@ export function startAiloraServer(
     port: config.port,
     hostname: config.host,
   });
+  const serverReady = new Promise<void>((resolveReady, rejectReady) => {
+    if (server.listening) {
+      resolveReady();
+      return;
+    }
+    const onListening = () => {
+      server.off('error', onError);
+      resolveReady();
+    };
+    const onError = (err: Error) => {
+      server.off('listening', onListening);
+      rejectReady(err);
+    };
+    server.once('listening', onListening);
+    server.once('error', onError);
+  });
+  serverReady.catch(() => undefined);
   injectWebSocket(server);
 
   const runMaintenanceCycle = () => {
@@ -1399,6 +1462,7 @@ export function startAiloraServer(
   runtimeHandle = {
     host: config.host,
     port: config.port,
+    ready: serverReady,
     async stop() {
       await runnerRegistry.shutdown();
       sandboxStatusProbe.stop();
@@ -1409,6 +1473,7 @@ export function startAiloraServer(
       await browserSessionManager.shutdown();
       await mcpManager.shutdown();
       await voiceService.shutdown();
+      await localExecClient?.shutdown();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       vault.lock();
       redactor.clearSecrets();

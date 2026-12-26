@@ -25,7 +25,11 @@ import {
 } from './motion/icons/index.js';
 import { Tooltip } from './ui/Tooltip.js';
 import { ShredderButton } from './reactbits/Shredder.js';
-import type { PresenceState, ProgressState } from '@ailora/protocol';
+import {
+  stripInlineMarkdownForPlainTitle,
+  type PresenceState,
+  type ProgressState,
+} from '@ailora/protocol';
 import { formatWaitElapsed, formatLongPendingHint } from '../lib/request-queue.js';
 import { buildReminderEntries } from '../lib/attention-reminders.js';
 import { prefersReducedMotion } from '../lib/theme.js';
@@ -657,7 +661,9 @@ export function CompanionPanel({
                             )}
                           </span>
                           <span className="min-w-0 flex-1 space-y-0.5">
-                            <span className="block truncate font-medium text-xs">{rt.title}</span>
+                            <span className="block truncate font-medium text-xs">
+                              {stripInlineMarkdownForPlainTitle(rt.title)}
+                            </span>
                             <span
                               className="block text-xs leading-snug"
                               style={{ color: 'var(--ailora-text-secondary)' }}
@@ -844,7 +850,9 @@ export function CompanionPanel({
                                           aria-hidden="true"
                                         />
                                       ) : null}
-                                      <span className="truncate font-medium">{run.title}</span>
+                                      <span className="truncate font-medium">
+                                        {stripInlineMarkdownForPlainTitle(run.title)}
+                                      </span>
                                       {isWaiting ? (
                                         <span className="active-run-badge">
                                           {copy.common.companionWaitingBadge}
@@ -987,7 +995,9 @@ export function CompanionPanel({
                               className="min-w-0 flex-1 text-left border-0 bg-transparent p-0 cursor-pointer"
                               style={{ color: 'inherit', minHeight: 44 }}
                             >
-                              <span className="block break-words">{item.title}</span>
+                              <span className="block break-words">
+                                {stripInlineMarkdownForPlainTitle(item.title)}
+                              </span>
                             </button>
                           ) : linkedRequest ? (
                             <button
@@ -996,14 +1006,18 @@ export function CompanionPanel({
                               className="min-w-0 flex-1 text-left border-0 bg-transparent p-0 cursor-pointer"
                               style={{ color: 'inherit', minHeight: 44 }}
                             >
-                              <span className="block break-words">{item.title}</span>
+                              <span className="block break-words">
+                                {stripInlineMarkdownForPlainTitle(item.title)}
+                              </span>
                             </button>
                           ) : (
                             <span
                               className="min-w-0 flex-1 flex items-center"
                               style={{ minHeight: 44 }}
                             >
-                              <span className="block break-words">{item.title}</span>
+                              <span className="block break-words">
+                                {stripInlineMarkdownForPlainTitle(item.title)}
+                              </span>
                             </span>
                           )}
                           {onDismissReminder ? (
@@ -1084,7 +1098,9 @@ export function CompanionPanel({
                         }}
                       >
                         <span className="flex items-center justify-between gap-2">
-                          <span className="min-w-0 flex-1 truncate font-medium">{req.title}</span>
+                          <span className="min-w-0 flex-1 truncate font-medium">
+                            {stripInlineMarkdownForPlainTitle(req.title)}
+                          </span>
                           <span className="flex items-center gap-1.5 shrink-0">
                             <span
                               className="rounded-full px-2 py-0.5 text-xs font-medium"

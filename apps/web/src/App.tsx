@@ -1175,23 +1175,38 @@ export function App() {
   // Day-0 session probe + QR URL auto-prefill
   useEffect(() => {
     let active = true;
-    const params = new URLSearchParams(window.location.search);
-    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-    const pairId =
-      params.get('pair') ??
-      params.get('pair_id') ??
-      hashParams.get('pair') ??
-      hashParams.get('pair_id') ??
-      '';
-    const pairSecret =
-      params.get('secret') ??
-      params.get('pair_secret') ??
-      hashParams.get('secret') ??
-      hashParams.get('pair_secret') ??
-      '';
-    if (pairId || pairSecret) {
+    const consumePairingFromLocation = () => {
+      const params = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const pairId =
+        params.get('pair') ??
+        params.get('pair_id') ??
+        hashParams.get('pair') ??
+        hashParams.get('pair_id') ??
+        '';
+      const pairSecret =
+        params.get('secret') ??
+        params.get('pair_secret') ??
+        hashParams.get('secret') ??
+        hashParams.get('pair_secret') ??
+        '';
+      if (!pairId && !pairSecret) return;
       setPairPrefill({ inviteId: pairId, secret: pairSecret });
-    }
+      // Scrub one-time pairing secret from address bar/history immediately while preserving unrelated query params (ADR-0096).
+      try {
+        params.delete('pair');
+        params.delete('pair_id');
+        params.delete('secret');
+        params.delete('pair_secret');
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname || '/'}${nextSearch ? `?${nextSearch}` : ''}`;
+        window.history.replaceState({}, document.title, nextUrl);
+      } catch {
+        // ignore restricted history environments
+      }
+    };
+    consumePairingFromLocation();
+    window.addEventListener('hashchange', consumePairingFromLocation);
 
     void ailoraApi
       .getSessionStatus()
@@ -1222,6 +1237,7 @@ export function App() {
 
     return () => {
       active = false;
+      window.removeEventListener('hashchange', consumePairingFromLocation);
     };
   }, [hydrateDeskData]);
 

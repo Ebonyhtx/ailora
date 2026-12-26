@@ -32,6 +32,7 @@ import {
   isKnownArtifactKind,
   normalizeEmailRecipientList,
   normalizeOrigin,
+  stripInlineMarkdownForPlainTitle,
   wrapUntrustedExternalContent,
 } from '@ailora/protocol';
 import { getThemeColors } from '@ailora/design-tokens';
@@ -2050,8 +2051,10 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 ...(input.deliverables ? { deliverables: input.deliverables } : {}),
               });
           const runTitle =
-            cleanDelegateText(params.runTitle).replace(/\s+/g, ' ').slice(0, 120).trim() ||
-            deriveDelegatedTitle(goalText);
+            stripInlineMarkdownForPlainTitle(cleanDelegateText(params.runTitle))
+              .replace(/\s+/g, ' ')
+              .slice(0, 120)
+              .trim() || deriveDelegatedTitle(goalText);
           const briefLines = [goalText];
           if (normalizedConstraints.length > 0) {
             briefLines.push(

@@ -72,7 +72,21 @@ export function registerPublicAuthRoutes(app: Hono<HonoEnv>, deps: InteractionRo
     }
     const body = await parseJsonRequest(c, InviteCreateSchema);
     const invite = deps.auth.createPairingInvite({ ttlSeconds: body.ttl_seconds });
-    return c.json(invite, 201);
+    const origin = deps.publicOrigin?.replace(/\/+$/, '');
+    const pairFragment = `pair=${encodeURIComponent(invite.invite_id)}&secret=${encodeURIComponent(invite.one_time_secret)}`;
+    return c.json(
+      {
+        ...invite,
+        ...(origin
+          ? {
+              public_origin: origin,
+              pair_url: `${origin}/#${pairFragment}`,
+              desktop_pair_url: `ailora://pair#origin=${encodeURIComponent(origin)}&${pairFragment}`,
+            }
+          : {}),
+      },
+      201,
+    );
   });
 
   app.post('/api/pairing/redeem', async (c) => {

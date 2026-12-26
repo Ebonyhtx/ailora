@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { AiloraError } from '@ailora/protocol';
+import { AiloraError, stripInlineMarkdownForPlainTitle } from '@ailora/protocol';
 import { isBlockedFsPath, resolveSafeDataPath } from '../config/workspace-fs.js';
 const SKIP_WALK_DIRS = new Set(['node_modules', '.git', 'dist', 'vault', 'logs']);
 /** Keep verifier read-only tool previews small so context/cache tokens stay bounded. */
@@ -226,7 +226,7 @@ export function derivePublishedCollectionTitle(
   artifactTitle: string | undefined,
   artifactKind: string,
 ): string {
-  let explicit = artifactTitle?.trim() ?? '';
+  let explicit = stripInlineMarkdownForPlainTitle(artifactTitle);
   if (explicit && artifactKind === 'markdown') {
     // Models often copy the filename into artifact_title; keep the Collection title clean.
     const withoutExt = explicit.replace(/\.(?:md|markdown|txt)$/i, '').trim();
@@ -236,10 +236,7 @@ export function derivePublishedCollectionTitle(
   const fallback = path.split('/').at(-1) ?? path;
   if (artifactKind === 'markdown') {
     const firstHeading = /^\s{0,3}#\s+(.+?)\s*#*\s*$/m.exec(content.slice(0, 4_000));
-    const heading = firstHeading?.[1]
-      ?.replace(/[*_`~]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const heading = stripInlineMarkdownForPlainTitle(firstHeading?.[1]);
     if (heading) return heading.slice(0, 160);
   }
   return fallback.slice(0, 160);

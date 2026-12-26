@@ -14,6 +14,7 @@ import {
   type DeliveryIntent,
   type SandboxRuntimeStatus,
   type SystemNotice,
+  stripInlineMarkdownForPlainTitle,
   type TurnErrorState,
   type WorkerAdapterKind,
 } from '@ailora/protocol';
@@ -206,10 +207,11 @@ function isConversationalStopIntent(text: string): boolean {
 }
 
 function deriveConciseBranchTitle(seedText: string): string {
-  const clean = seedText
-    .replace(/^(?:我想让你帮我关注[:：\s]*|请帮我|帮我|Ailora[，,\s]*)/i, '')
-    .replace(/[\r\n]+/g, ' ')
-    .trim();
+  const clean = stripInlineMarkdownForPlainTitle(
+    seedText
+      .replace(/^(?:我想让你帮我关注[:：\s]*|请帮我|帮我|Ailora[，,\s]*)/i, '')
+      .replace(/[\r\n]+/g, ' '),
+  );
   if (!clean) return '新对话';
   return clean.length > 14 ? `${clean.slice(0, 14)}…` : clean;
 }

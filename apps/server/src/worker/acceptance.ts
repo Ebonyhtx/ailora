@@ -11,7 +11,7 @@ import {
 import { basename, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
-import type { SandboxBrokerClient, SandboxAuthorizationReceipt } from '../capabilities/index.js';
+import type { SandboxClientLike, SandboxAuthorizationReceipt } from '../capabilities/index.js';
 import { prepareSandboxWorkspaceDir, sandboxShellCommand } from '../config/workspace-fs.js';
 import { writeRunContextJson } from './run-state.js';
 import { spillLargeToolOutput } from './tool-contracts.js';
@@ -336,7 +336,7 @@ export async function runWorkspaceChecks(params: {
   readonly workspaceSubdir: string;
   readonly runId: string;
   readonly checks: readonly DeclaredWorkspaceCheck[];
-  readonly sandboxClient?: SandboxBrokerClient | undefined;
+  readonly sandboxClient?: SandboxClientLike | undefined;
   readonly sandboxAvailable?: boolean | undefined;
   readonly sandboxImage?: string | undefined;
   readonly timeoutMsPerCheck?: number | undefined;

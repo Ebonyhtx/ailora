@@ -80,10 +80,11 @@ export interface UseVoiceDictationReturn {
 
 const POLISHING_FAILSAFE_TIMEOUT_MS = 5_000;
 
-function buildVoiceWsUrl(): string {
+function buildVoiceWsUrl(ticket?: string): string {
   if (typeof window === 'undefined') return 'ws://localhost/ws/voice';
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${window.location.host}/ws/voice`;
+  const base = `${proto}//${window.location.host}/ws/voice`;
+  return ticket ? `${base}?ticket=${encodeURIComponent(ticket)}` : base;
 }
 
 function makeVoiceSessionId(): string {
@@ -358,11 +359,6 @@ export function useVoiceDictation({
     let captureFailed = false;
     const preReadyFrames: ArrayBuffer[] = [];
 
-    const ws = createWebSocket
-      ? createWebSocket(buildVoiceWsUrl())
-      : new WebSocket(buildVoiceWsUrl());
-    ws.binaryType = 'arraybuffer';
-    wsRef.current = ws;
     updateState('listening');
 
     const failSession = (kind: VoiceDictationErrorKind) => {
@@ -374,107 +370,120 @@ export function useVoiceDictation({
       onError(kind);
     };
 
-    ws.onopen = () => {
-      if (sessionSeqRef.current !== mySeq || wsRef.current !== ws) return;
-      try {
-        ws.send(
-          JSON.stringify({
-            type: 'start',
-            session_id: sessionId,
-            lang: locale,
-            sample_rate: 16_000,
-          }),
-        );
-      } catch {
-        failSession('VOICE_WS_FAILED');
-      }
-    };
-
-    ws.onmessage = (evt: MessageEvent) => {
-      if (sessionSeqRef.current !== mySeq || wsRef.current !== ws) return;
-      if (typeof evt.data !== 'string') return;
-      let raw: unknown;
-      try {
-        raw = JSON.parse(evt.data);
-      } catch {
-        return;
-      }
-      const parsed = VoiceWsServerFrameSchema.safeParse(raw);
-      if (!parsed.success) return;
-      const frame = parsed.data;
-      if ('session_id' in frame && frame.session_id && frame.session_id !== sessionId) {
-        return;
-      }
-
-      if (frame.kind === 'voice.ready') {
-        wsReady = true;
-        for (const chunk of preReadyFrames.splice(0)) {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(chunk);
-          }
+    const attachWebSocket = (ws: WebSocket) => {
+      if (sessionSeqRef.current !== mySeq || stoppingRef.current) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
         }
         return;
       }
-      if (frame.kind === 'voice.partial') {
-        applyUtteranceText(frame.utterance_id, frame.text, true);
-        return;
-      }
-      if (frame.kind === 'voice.final') {
-        if (frame.polishing) {
-          pendingPolishCountRef.current += 1;
+      ws.binaryType = 'arraybuffer';
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (sessionSeqRef.current !== mySeq || wsRef.current !== ws) return;
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'start',
+              session_id: sessionId,
+              lang: locale,
+              sample_rate: 16_000,
+            }),
+          );
+        } catch {
+          failSession('VOICE_WS_FAILED');
+        }
+      };
+
+      ws.onmessage = (evt: MessageEvent) => {
+        if (sessionSeqRef.current !== mySeq || wsRef.current !== ws) return;
+        if (typeof evt.data !== 'string') return;
+        let raw: unknown;
+        try {
+          raw = JSON.parse(evt.data);
+        } catch {
+          return;
+        }
+        const parsed = VoiceWsServerFrameSchema.safeParse(raw);
+        if (!parsed.success) return;
+        const frame = parsed.data;
+        if ('session_id' in frame && frame.session_id && frame.session_id !== sessionId) {
+          return;
+        }
+
+        if (frame.kind === 'voice.ready') {
+          wsReady = true;
+          for (const chunk of preReadyFrames.splice(0)) {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(chunk);
+            }
+          }
+          return;
+        }
+        if (frame.kind === 'voice.partial') {
           applyUtteranceText(frame.utterance_id, frame.text, true);
-          if (stoppingRef.current) {
-            updateState('polishing');
-          }
-        } else {
-          applyUtteranceText(frame.utterance_id, frame.text, false);
+          return;
         }
-        return;
-      }
-      if (frame.kind === 'voice.corrected') {
-        pendingPolishCountRef.current = Math.max(0, pendingPolishCountRef.current - 1);
-        if (frame.applied) {
-          applyUtteranceText(frame.utterance_id, frame.text, false);
-        } else {
-          utteranceAnchorsRef.current.delete(frame.utterance_id);
-          if (activeUtteranceIdRef.current === frame.utterance_id) {
-            activeUtteranceIdRef.current = null;
-            anchorRangeRef.current = null;
+        if (frame.kind === 'voice.final') {
+          if (frame.polishing) {
+            pendingPolishCountRef.current += 1;
+            applyUtteranceText(frame.utterance_id, frame.text, true);
+            if (stoppingRef.current) {
+              updateState('polishing');
+            }
+          } else {
+            applyUtteranceText(frame.utterance_id, frame.text, false);
+          }
+          return;
+        }
+        if (frame.kind === 'voice.corrected') {
+          pendingPolishCountRef.current = Math.max(0, pendingPolishCountRef.current - 1);
+          if (frame.applied) {
+            applyUtteranceText(frame.utterance_id, frame.text, false);
+          } else {
+            utteranceAnchorsRef.current.delete(frame.utterance_id);
+            if (activeUtteranceIdRef.current === frame.utterance_id) {
+              activeUtteranceIdRef.current = null;
+              anchorRangeRef.current = null;
+            }
+          }
+          return;
+        }
+        if (frame.kind === 'voice.ended') {
+          teardownTransport('none');
+          updateState('idle');
+          resetAnchor();
+          preSessionTextRef.current = null;
+          return;
+        }
+        if (frame.kind === 'voice.error') {
+          if (!frame.recoverable || !wsReady) {
+            failSession(frame.code);
+          } else {
+            onError(frame.code);
           }
         }
-        return;
-      }
-      if (frame.kind === 'voice.ended') {
+      };
+
+      ws.onerror = () => {
+        if (sessionSeqRef.current !== mySeq || wsRef.current !== ws) return;
+        failSession('VOICE_WS_FAILED');
+      };
+
+      ws.onclose = () => {
+        if (sessionSeqRef.current !== mySeq || wsRef.current !== ws) return;
+        const hadErrorBeforeReady = !wsReady && !stoppingRef.current && !captureFailed;
         teardownTransport('none');
         updateState('idle');
         resetAnchor();
         preSessionTextRef.current = null;
-        return;
-      }
-      if (frame.kind === 'voice.error') {
-        if (!frame.recoverable || !wsReady) {
-          failSession(frame.code);
-        } else {
-          onError(frame.code);
+        if (hadErrorBeforeReady) {
+          onError('VOICE_WS_FAILED');
         }
-      }
-    };
-
-    ws.onerror = () => {
-      if (sessionSeqRef.current !== mySeq || wsRef.current !== ws) return;
-      failSession('VOICE_WS_FAILED');
-    };
-
-    ws.onclose = () => {
-      if (sessionSeqRef.current !== mySeq || wsRef.current !== ws) return;
-      const hadErrorBeforeReady = !wsReady && !stoppingRef.current && !captureFailed;
-      teardownTransport('none');
-      updateState('idle');
-      resetAnchor();
-      preSessionTextRef.current = null;
-      if (hadErrorBeforeReady) {
-        onError('VOICE_WS_FAILED');
-      }
+      };
     };
 
     // Start microphone capture synchronously inside the click gesture so iOS Safari unlocks AudioContext!
@@ -483,21 +492,17 @@ export function useVoiceDictation({
     void startCapture({
       signal: captureAbort.signal,
       onPcmFrame: (pcmBuffer) => {
-        if (sessionSeqRef.current !== mySeq || wsRef.current !== ws || stoppingRef.current) return;
-        if (wsReady && ws.readyState === WebSocket.OPEN) {
-          ws.send(pcmBuffer);
+        if (sessionSeqRef.current !== mySeq || stoppingRef.current) return;
+        const activeWs = wsRef.current;
+        if (wsReady && activeWs && activeWs.readyState === WebSocket.OPEN) {
+          activeWs.send(pcmBuffer);
         } else if (preReadyFrames.length < 16) {
           preReadyFrames.push(pcmBuffer);
         }
       },
     })
       .then((handle) => {
-        if (
-          captureAbort.signal.aborted ||
-          sessionSeqRef.current !== mySeq ||
-          wsRef.current !== ws ||
-          stoppingRef.current
-        ) {
+        if (captureAbort.signal.aborted || sessionSeqRef.current !== mySeq || stoppingRef.current) {
           void handle.stop();
           return;
         }
@@ -510,6 +515,50 @@ export function useVoiceDictation({
           err instanceof VoiceCaptureError ? err.code : 'audio_capture_failed';
         failSession(code);
       });
+
+    if (createWebSocket) {
+      attachWebSocket(createWebSocket(buildVoiceWsUrl()));
+    } else if (typeof fetch === 'function') {
+      // Request a single-use WS ticket (matching `/ws` in ws-multiplexer) so Bearer/proxy clients work seamlessly.
+      void fetch('/api/ws-ticket', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+        signal: captureAbort.signal,
+      })
+        .then(async (res) => {
+          if (res.status === 401 || res.status === 403) {
+            return { authFailed: true as const, ticket: undefined };
+          }
+          if (!res.ok) return { authFailed: false as const, ticket: undefined };
+          const data = (await res.json()) as { ticket?: string };
+          return {
+            authFailed: false as const,
+            ticket:
+              typeof data.ticket === 'string' && data.ticket.length > 0 ? data.ticket : undefined,
+          };
+        })
+        .catch(() => ({ authFailed: false as const, ticket: undefined }))
+        .then((result) => {
+          if (sessionSeqRef.current !== mySeq || stoppingRef.current) return;
+          if (result.authFailed) {
+            failSession('VOICE_WS_FAILED');
+            return;
+          }
+          try {
+            attachWebSocket(new WebSocket(buildVoiceWsUrl(result.ticket)));
+          } catch {
+            failSession('VOICE_WS_FAILED');
+          }
+        });
+    } else {
+      try {
+        attachWebSocket(new WebSocket(buildVoiceWsUrl()));
+      } catch {
+        failSession('VOICE_WS_FAILED');
+      }
+    }
   }, [
     applyUtteranceText,
     createWebSocket,

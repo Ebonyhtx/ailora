@@ -1,5 +1,5 @@
 import { StrictMode, memo, useCallback, useRef, useState } from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ComposerIsland,
@@ -192,7 +192,50 @@ describe('ADR-0094 ComposerIsland zero-lag render isolation & anchored voice dic
     }
 
     const prevWs = globalThis.WebSocket;
+    const prevFetch = globalThis.fetch;
+    const prevAudioCtx = (window as unknown as { AudioContext?: unknown }).AudioContext;
+    const prevMediaDevices = navigator.mediaDevices;
+    const prevSecureCtxDesc = Object.getOwnPropertyDescriptor(window, 'isSecureContext');
+    Object.defineProperty(window, 'isSecureContext', {
+      configurable: true,
+      value: true,
+    });
     (globalThis as unknown as { WebSocket: unknown }).WebSocket = MockWebSocket;
+    (globalThis as unknown as { fetch: unknown }).fetch = vi.fn(async (input: unknown) => {
+      if (String(input).includes('/api/ws-ticket')) {
+        return { ok: true, json: async () => ({ ticket: 'voice-tkt-1' }) };
+      }
+      return { ok: false, json: async () => ({}) };
+    });
+    class MockAudioContext {
+      state = 'running';
+      sampleRate = 16_000;
+      destination = {};
+      resume = vi.fn(async () => undefined);
+      close = vi.fn(async () => {
+        this.state = 'closed';
+      });
+      createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }));
+      createGain = vi.fn(() => ({
+        gain: { value: 0 },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      createScriptProcessor = vi.fn(() => ({
+        onaudioprocess: null,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+    }
+    (window as unknown as { AudioContext: unknown }).AudioContext = MockAudioContext;
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn(async () => ({
+          getTracks: () => [{ stop: vi.fn() }],
+        })),
+      },
+    });
 
     try {
       function StrictHarness() {
@@ -285,15 +328,16 @@ describe('ADR-0094 ComposerIsland zero-lag render isolation & anchored voice dic
       // 3. Stale /ws/voice socket handler from cancelled ws1 MUST NOT clobber restarted ws2.
       const voiceBtn = screen.getByRole('button', { name: copy.composerVoice });
       fireEvent.click(voiceBtn); // start ws1
-      expect(createdSockets).toHaveLength(1);
+      await waitFor(() => expect(createdSockets).toHaveLength(1));
       // Composer stays minimal during listening: no redundant visible cancel banner inside the pill.
       expect(screen.queryByRole('button', { name: /取消听写|Cancel dictation/ })).toBeNull();
       const ws1 = createdSockets[0]!;
+      expect(ws1.url).toContain('ticket=voice-tkt-1');
       const savedWs1Close = ws1.onclose;
       fireEvent.keyDown(window, { key: 'Escape' }); // cancel ws1 via Escape
       expect(ws1.onclose).toBeNull();
       fireEvent.click(voiceBtn); // start ws2 immediately
-      expect(createdSockets).toHaveLength(2);
+      await waitFor(() => expect(createdSockets).toHaveLength(2));
       const ws2 = createdSockets[1]!;
       // Late onclose from ws1 MUST NOT wipe ws2's listening state.
       act(() => {
@@ -415,6 +459,17 @@ describe('ADR-0094 ComposerIsland zero-lag render isolation & anchored voice dic
       }
     } finally {
       (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWs;
+      (globalThis as unknown as { fetch: unknown }).fetch = prevFetch;
+      (window as unknown as { AudioContext?: unknown }).AudioContext = prevAudioCtx;
+      if (prevSecureCtxDesc) {
+        Object.defineProperty(window, 'isSecureContext', prevSecureCtxDesc);
+      } else {
+        delete (window as unknown as { isSecureContext?: unknown }).isSecureContext;
+      }
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: prevMediaDevices,
+      });
     }
   });
 });

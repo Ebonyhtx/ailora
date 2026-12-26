@@ -502,6 +502,10 @@ export function registerSystemRoutes(
     }
 
     deps.runnerRegistry?.revokeAllOnlineDevices();
+    // Stop active child processes BEFORE removing workspace/cache dirs (prevents Windows EBUSY).
+    await deps.localExecCancelAll?.().catch(() => undefined);
+    await deps.mcpCloseAll?.().catch(() => undefined);
+    await deps.voiceService?.unload().catch(() => undefined);
 
     for (const subdir of [
       'library',
@@ -512,6 +516,8 @@ export function registerSystemRoutes(
       'workspace',
       'cache',
       'logs',
+      'local-exec-home',
+      'local-exec-cache',
       ...workspaceDataRootsForReset(),
     ]) {
       const target = join(workspaceDataDir, subdir);

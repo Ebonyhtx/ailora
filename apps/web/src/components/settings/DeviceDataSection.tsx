@@ -234,22 +234,60 @@ export function DeviceDataSection({
     }
   }, [resetOpen, onPreviewReset]);
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    setNowMs(Date.now());
+    if (!latestInvite && !latestRunnerPairing) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 5_000);
+    return () => window.clearInterval(timer);
+  }, [latestInvite, latestRunnerPairing]);
+
   const pairUrl = latestInvite
-    ? `${window.location.origin}/?pair=${encodeURIComponent(latestInvite.invite_id)}&secret=${encodeURIComponent(latestInvite.one_time_secret)}`
+    ? (latestInvite.pair_url ??
+      `${window.location.origin}/#pair=${encodeURIComponent(latestInvite.invite_id)}&secret=${encodeURIComponent(latestInvite.one_time_secret)}`)
     : '';
   const activeDevices = devices.filter((d) => !d.revoked_at);
   const revokedDeviceCount = devices.length - activeDevices.length;
-  const inviteExpired = Boolean(latestInvite && Date.parse(latestInvite.expires_at) <= Date.now());
+  const inviteExpired = Boolean(latestInvite && Date.parse(latestInvite.expires_at) <= nowMs);
   const activeRunnerDevices = runnerDevices.filter((d) => !d.revoked_at);
   const runnerCodeExpired = Boolean(
-    latestRunnerPairing && Date.parse(latestRunnerPairing.expires_at) <= Date.now(),
+    latestRunnerPairing && Date.parse(latestRunnerPairing.expires_at) <= nowMs,
   );
   const copyText = (key: string, text: string) => {
-    void navigator.clipboard?.writeText(text);
-    setCopiedField(key);
-    window.setTimeout(() => {
-      setCopiedField((current) => (current === key ? null : current));
-    }, 1800);
+    const execFallbackCopy = (): boolean => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch {
+        return false;
+      }
+    };
+    const markCopied = () => {
+      setCopiedField(key);
+      window.setTimeout(() => {
+        setCopiedField((current) => (current === key ? null : current));
+      }, 1800);
+    };
+    if (navigator.clipboard?.writeText) {
+      markCopied();
+      void navigator.clipboard.writeText(text).catch(() => {
+        if (!execFallbackCopy()) {
+          setCopiedField((current) => (current === key ? null : current));
+        }
+      });
+      return;
+    }
+    if (execFallbackCopy()) {
+      markCopied();
+    }
   };
   const platformLabel = (platform: DeviceRecord['platform']) =>
     copy.settings.devices.platforms[platform];

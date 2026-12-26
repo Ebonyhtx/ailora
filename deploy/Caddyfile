@@ -18,7 +18,7 @@
 
   # WebSocket & SSE require zero proxy buffering
   @realtime {
-    path /ws /api/sync/* /api/threads/*/stream
+    path /ws /ws/* /api/sync/* /api/threads/*/stream /browser-bridge
   }
 
   handle @realtime {

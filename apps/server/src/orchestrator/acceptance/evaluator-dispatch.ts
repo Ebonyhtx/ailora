@@ -9,7 +9,7 @@ import {
   type VerificationDecision,
 } from '@ailora/protocol';
 import type { ApprovalGate } from '../../approval/index.js';
-import type { SandboxBrokerClient } from '../../capabilities/index.js';
+import type { SandboxClientLike } from '../../capabilities/index.js';
 import type { ModelGateway } from '../../llm/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
@@ -177,7 +177,7 @@ export async function runCleanRoomEvaluator(params: {
   readonly threadId: string;
   readonly traceId: string;
   readonly abortSignal: AbortSignal;
-  readonly sandboxClient?: SandboxBrokerClient | null | undefined;
+  readonly sandboxClient?: SandboxClientLike | null | undefined;
   readonly sandboxImage?: string | undefined;
   readonly browserPort?: BrowserSessionPort | undefined;
   readonly approvalGate?: ApprovalGate | undefined;

@@ -2277,27 +2277,64 @@ export class EvaluatorSession {
     return `/evidence/scripts/${name}`;
   }
 
+  private buildShellMountPathExpression(rawPath: string): string | null {
+    if (rawPath === '/artifact') return '"$a"';
+    if (rawPath.startsWith('/artifact/')) {
+      return `"$a"/${shellQuote(rawPath.slice('/artifact/'.length))}`;
+    }
+    if (rawPath === '/scratch') return '"$s"';
+    if (rawPath.startsWith('/scratch/')) {
+      return `"$s"/${shellQuote(rawPath.slice('/scratch/'.length))}`;
+    }
+    if (rawPath === '/evidence') return '"$e"';
+    if (rawPath.startsWith('/evidence/')) {
+      return `"$e"/${shellQuote(rawPath.slice('/evidence/'.length))}`;
+    }
+    return null;
+  }
+
+  private buildShellCwdExpression(containerCwd: string): string {
+    return this.buildShellMountPathExpression(containerCwd) ?? shellQuote(containerCwd);
+  }
+
+  private buildShellArgExpression(arg: string): string {
+    const direct = this.buildShellMountPathExpression(arg);
+    if (direct) return direct;
+    const eqIdx = arg.indexOf('=');
+    if (eqIdx > 0 && arg.startsWith('-')) {
+      const rhsExpr = this.buildShellMountPathExpression(arg.slice(eqIdx + 1));
+      if (rhsExpr) {
+        return `${shellQuote(arg.slice(0, eqIdx + 1))}${rhsExpr}`;
+      }
+    }
+    return shellQuote(arg);
+  }
+
   private buildExecScript(input: {
     readonly id: string;
     readonly argv: readonly string[];
     readonly cwd: string;
   }): string {
-    const cmd = input.argv.map((arg) => shellQuote(arg)).join(' ');
+    const cmd = input.argv.map((arg) => this.buildShellArgExpression(arg)).join(' ');
+    const cwdExpr = this.buildShellCwdExpression(input.cwd);
     return [
       '#!/bin/sh',
       'set +e',
       'umask 007',
       `id=${shellQuote(input.id)}`,
-      'd=/scratch/logs',
+      's="${AILORA_SCRATCH_DIR:-/scratch}"',
+      'e="${AILORA_EVIDENCE_DIR:-/evidence}"',
+      'a="${AILORA_ARTIFACT_DIR:-/artifact}"',
+      'd="$s/logs"',
       'mkdir -p "$d" || exit 96',
-      'e=/evidence/logs',
-      'mkdir -p "$e" || exit 96',
-      `cd ${shellQuote(input.cwd)} || { printf 'cwd_unavailable\\n' > "$e/$id.stderr.log"; printf '95\\n' > "$e/$id.exit_code"; exit 95; }`,
+      'el="$e/logs"',
+      'mkdir -p "$el" || exit 96',
+      `cd ${cwdExpr} || { printf 'cwd_unavailable\\n' > "$el/$id.stderr.log"; printf '95\\n' > "$el/$id.exit_code"; exit 95; }`,
       `${cmd} >"$d/$id.stdout.log" 2>"$d/$id.stderr.log"`,
       'rc=$?',
-      'cp "$d/$id.stdout.log" "$e/$id.stdout.log" 2>/dev/null || true',
-      'cp "$d/$id.stderr.log" "$e/$id.stderr.log" 2>/dev/null || true',
-      'printf \'%s\\n\' "$rc" > "$e/$id.exit_code"',
+      'cp "$d/$id.stdout.log" "$el/$id.stdout.log" 2>/dev/null || true',
+      'cp "$d/$id.stderr.log" "$el/$id.stderr.log" 2>/dev/null || true',
+      'printf \'%s\\n\' "$rc" > "$el/$id.exit_code"',
       'printf \'%s\\n\' "$rc"',
       'exit "$rc"',
       '',
@@ -2587,22 +2624,26 @@ export class EvaluatorSession {
     const timeoutMs = Math.min(Math.max(input.timeout_ms ?? 180_000, 1000), 900_000);
     const jobId = `vj_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     const jobEvidenceDir = join(this.evidenceDirAbs, 'jobs', jobId);
-    const cmd = input.argv.map((arg) => shellQuote(arg)).join(' ');
+    const cmd = input.argv.map((arg) => this.buildShellArgExpression(arg)).join(' ');
     const stdinRel =
       input.stdin !== undefined && !input.stdin.includes('\0')
         ? `jobs/${jobId}/stdin.txt`
         : undefined;
-    const stdinTarget = stdinRel ? `/evidence/${stdinRel}` : '/dev/null';
+    const stdinExpr = stdinRel ? `"$e"/${shellQuote(stdinRel)}` : '/dev/null';
+    const cwdExpr = this.buildShellCwdExpression(cwdCheck.cwd);
     const script = [
       '#!/bin/sh',
       'set +e',
       'umask 007',
-      `mkdir -p /evidence/jobs/${jobId} /scratch/jobs || exit 96`,
-      `ln -sfn /evidence/jobs/${jobId} /scratch/jobs/${jobId} 2>/dev/null || true`,
-      `cd ${shellQuote(cwdCheck.cwd)} || { printf 'cwd_unavailable\\n' > /evidence/jobs/${jobId}/stderr.log; printf '95\\n' > /evidence/jobs/${jobId}/exit_code; exit 95; }`,
-      `${cmd} < ${shellQuote(stdinTarget)} > /evidence/jobs/${jobId}/stdout.log 2> /evidence/jobs/${jobId}/stderr.log`,
+      's="${AILORA_SCRATCH_DIR:-/scratch}"',
+      'e="${AILORA_EVIDENCE_DIR:-/evidence}"',
+      'a="${AILORA_ARTIFACT_DIR:-/artifact}"',
+      `mkdir -p "$e/jobs/${jobId}" "$s/jobs" || exit 96`,
+      `ln -sfn "$e/jobs/${jobId}" "$s/jobs/${jobId}" 2>/dev/null || true`,
+      `cd ${cwdExpr} || { printf 'cwd_unavailable\\n' > "$e/jobs/${jobId}/stderr.log"; printf '95\\n' > "$e/jobs/${jobId}/exit_code"; exit 95; }`,
+      `${cmd} < ${stdinExpr} > "$e/jobs/${jobId}/stdout.log" 2> "$e/jobs/${jobId}/stderr.log"`,
       'rc=$?',
-      `printf '%s\\n' "$rc" > /evidence/jobs/${jobId}/exit_code`,
+      `printf '%s\\n' "$rc" > "$e/jobs/${jobId}/exit_code"`,
       'exit "$rc"',
       '',
     ].join('\n');

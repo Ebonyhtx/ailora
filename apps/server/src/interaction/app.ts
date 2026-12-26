@@ -104,6 +104,8 @@ export interface CreateInteractionAppDeps {
   readonly gateway: ModelGateway;
   readonly logger?: Logger | undefined;
   readonly secureCookies?: boolean | undefined;
+  /** Canonical public origin of this server (used for remote pairing URLs & QR codes). */
+  readonly publicOrigin?: string | undefined;
   readonly allowedOrigins?: readonly string[] | undefined;
   readonly dataDir?: string | undefined;
   readonly staticDir?: string | undefined;
@@ -236,6 +238,10 @@ export interface CreateInteractionAppDeps {
   readonly bundlePreviewMode?: BundlePreviewMode | undefined;
   readonly bundlePreviewSecret?: string | undefined;
   readonly bundleMainOrigin?: string | undefined;
+  /** Explicit additional trusted frame-ancestors (e.g. loopback aliases on the same port). */
+  readonly bundleFrameAncestors?: readonly string[] | undefined;
+  /** Stops active zero-Docker local exec jobs before reset/restore deletes data dirs. */
+  readonly localExecCancelAll?: (() => Promise<void>) | undefined;
   /** ADR-0095: optional local voice input sidecar service. */
   readonly voiceService?: VoiceInteractionService | undefined;
 }
@@ -273,6 +279,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     mode: deps.bundlePreviewMode ?? 'auto',
     secret: deps.bundlePreviewSecret ?? randomBytes(32).toString('hex'),
     ...(deps.bundleMainOrigin !== undefined ? { configuredMainOrigin: deps.bundleMainOrigin } : {}),
+    ...(deps.bundleFrameAncestors !== undefined
+      ? { configuredFrameAncestors: deps.bundleFrameAncestors }
+      : {}),
   });
 
   app.use('*', async (c, next) => {
