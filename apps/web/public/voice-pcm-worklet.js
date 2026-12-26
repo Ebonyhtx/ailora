@@ -12,6 +12,8 @@ class VoicePcmProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this._ratio = sampleRate / TARGET_SAMPLE_RATE;
+    this._acc = 0;
+    this._accWeight = 0;
     this._phase = 0;
     this._out = new Int16Array(CHUNK_SAMPLES);
     this._outIdx = 0;
@@ -31,6 +33,37 @@ class VoicePcmProcessor extends AudioWorkletProcessor {
         this._outIdx += 1;
         if (this._outIdx >= CHUNK_SAMPLES) {
           this._flush();
+        }
+      }
+      return true;
+    }
+
+    // Area-averaged decimation when downsampling (e.g. 48 kHz / 44.1 kHz -> 16 kHz)
+    // suppresses high-frequency aliasing on sibilants and mic noise across quantum boundaries.
+    if (this._ratio > 1) {
+      let remain = this._ratio - this._accWeight;
+      for (let i = 0; i < len; i += 1) {
+        const s = channel[i];
+        let left = 1;
+        while (left >= remain) {
+          this._acc += s * remain;
+          const avg = this._acc / this._ratio;
+          const clamped = Math.max(-1, Math.min(1, avg));
+          this._out[this._outIdx] =
+            clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+          this._outIdx += 1;
+          if (this._outIdx >= CHUNK_SAMPLES) {
+            this._flush();
+          }
+          left -= remain;
+          this._acc = 0;
+          this._accWeight = 0;
+          remain = this._ratio;
+        }
+        if (left > 0) {
+          this._acc += s * left;
+          this._accWeight += left;
+          remain -= left;
         }
       }
       return true;

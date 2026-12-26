@@ -66,6 +66,29 @@ export function downsampleFloat32ToPcm16(input: Float32Array, sourceRate: number
   }
   const outLen = Math.max(1, Math.floor(input.length / ratio));
   const out = new Int16Array(outLen);
+  if (ratio > 1) {
+    for (let i = 0; i < outLen; i += 1) {
+      const start = i * ratio;
+      const end = Math.min(input.length, (i + 1) * ratio);
+      const firstIdx = Math.floor(start);
+      const lastIdx = Math.min(input.length - 1, Math.floor(end));
+      let acc = 0;
+      let weight = 0;
+      for (let idx = firstIdx; idx <= lastIdx; idx += 1) {
+        const segStart = Math.max(start, idx);
+        const segEnd = Math.min(end, idx + 1);
+        const w = segEnd - segStart;
+        if (w > 0) {
+          acc += (input[idx] ?? 0) * w;
+          weight += w;
+        }
+      }
+      const avg = weight > 0 ? acc / weight : 0;
+      const clamped = Math.max(-1, Math.min(1, avg));
+      out[i] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+    }
+    return out;
+  }
   for (let i = 0; i < outLen; i += 1) {
     const pos = i * ratio;
     const idx = Math.floor(pos);

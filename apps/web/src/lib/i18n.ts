@@ -180,7 +180,6 @@ export interface CopyBundle {
   readonly voiceUnsupported: string;
   readonly voiceListening: string;
   readonly voicePolishing: string;
-  readonly voiceCancel: string;
   readonly voiceStopBtn: string;
   readonly voiceOpenSettings: string;
   readonly voiceModelsMissing: string;
@@ -555,7 +554,6 @@ const ZH: CopyBundle = {
   voiceUnsupported: '当前浏览器暂不支持本地语音录音。',
   voiceListening: '正在听写…',
   voicePolishing: '正在轻度润色…',
-  voiceCancel: '取消听写',
   voiceStopBtn: '停止听写',
   voiceOpenSettings: '前往设置',
   voiceModelsMissing: '本地语音模型尚未下载，请先到「设置 → 模型」完成下载。',
@@ -996,7 +994,6 @@ const EN: CopyBundle = {
   voiceUnsupported: 'Local voice capture is not supported in this browser.',
   voiceListening: 'Listening…',
   voicePolishing: 'Polishing…',
-  voiceCancel: 'Cancel dictation',
   voiceStopBtn: 'Stop dictation',
   voiceOpenSettings: 'Open Settings',
   voiceModelsMissing:

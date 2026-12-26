@@ -59,9 +59,9 @@ class VoiceEngine:
         if vad_path.is_file():
             vad_cfg = sherpa_onnx.VadModelConfig()
             vad_cfg.silero_vad.model = str(vad_path)
-            vad_cfg.silero_vad.threshold = 0.5
-            vad_cfg.silero_vad.min_silence_duration = 0.65
-            vad_cfg.silero_vad.min_speech_duration = 0.2
+            vad_cfg.silero_vad.threshold = 0.45
+            vad_cfg.silero_vad.min_silence_duration = 1.1
+            vad_cfg.silero_vad.min_speech_duration = 0.15
             vad_cfg.silero_vad.max_speech_duration = 30.0
             vad_cfg.sample_rate = SAMPLE_RATE
             vad_cfg.num_threads = 1

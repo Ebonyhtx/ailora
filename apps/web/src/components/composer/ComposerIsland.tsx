@@ -693,7 +693,6 @@ export const ComposerIsland = memo(
         onStageFiles={stageFiles}
         onRemoveAttachment={handleRemoveAttachment}
         onToggleVoice={voice.toggle}
-        onCancelVoice={voice.cancel}
         streaming={streaming}
         onStop={onStop}
         onSend={triggerSend}

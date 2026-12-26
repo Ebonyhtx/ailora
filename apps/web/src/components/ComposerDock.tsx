@@ -74,7 +74,6 @@ export interface ComposerDockProps {
   readonly onStageFiles: (files: FileList | readonly File[]) => void;
   readonly onRemoveAttachment: (libraryItemId: string) => void;
   readonly onToggleVoice: () => void;
-  readonly onCancelVoice?: (() => void) | undefined;
   readonly onSend: () => void;
   readonly onStop?: (() => void) | undefined;
   readonly onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -133,7 +132,6 @@ export function ComposerDock({
   onStageFiles,
   onRemoveAttachment,
   onToggleVoice,
-  onCancelVoice,
   onSend,
   onStop,
   onKeyDown,
@@ -579,25 +577,19 @@ export function ComposerDock({
             }
           }}
         >
-          {voiceState !== 'idle' ? (
-            <div
-              role="status"
-              aria-live="polite"
-              data-testid="composer-voice-status"
-              data-voice-state={voiceState}
-              className="composer-voice-bar"
-            >
-              <span className="composer-voice-indicator" aria-hidden="true" />
-              <span className="composer-voice-label">
-                {voiceState === 'polishing' ? copy.voicePolishing : copy.voiceListening}
-              </span>
-              {(voiceState === 'listening' || voiceState === 'polishing') && onCancelVoice ? (
-                <button type="button" onClick={onCancelVoice} className="composer-voice-cancel">
-                  {copy.voiceCancel}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
+          <span
+            role="status"
+            aria-live="polite"
+            data-testid="composer-voice-status"
+            data-voice-state={voiceState}
+            className="sr-only"
+          >
+            {voiceState === 'polishing'
+              ? copy.voicePolishing
+              : voiceState === 'listening'
+                ? copy.voiceListening
+                : ''}
+          </span>
 
           {replyQuote ? (
             <div className="composer-quote">

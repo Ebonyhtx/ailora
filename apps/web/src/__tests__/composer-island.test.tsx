@@ -286,9 +286,11 @@ describe('ADR-0094 ComposerIsland zero-lag render isolation & anchored voice dic
       const voiceBtn = screen.getByRole('button', { name: copy.composerVoice });
       fireEvent.click(voiceBtn); // start ws1
       expect(createdSockets).toHaveLength(1);
+      // Composer stays minimal during listening: no redundant visible cancel banner inside the pill.
+      expect(screen.queryByRole('button', { name: /取消听写|Cancel dictation/ })).toBeNull();
       const ws1 = createdSockets[0]!;
       const savedWs1Close = ws1.onclose;
-      fireEvent.click(screen.getByRole('button', { name: copy.voiceCancel })); // cancel ws1
+      fireEvent.keyDown(window, { key: 'Escape' }); // cancel ws1 via Escape
       expect(ws1.onclose).toBeNull();
       fireEvent.click(voiceBtn); // start ws2 immediately
       expect(createdSockets).toHaveLength(2);

@@ -51,15 +51,24 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
     vi.restoreAllMocks();
   });
 
-  it('downsamples 48 kHz mono Float32 audio cleanly to 16 kHz Int16LE PCM with safe clamping', () => {
+  it('downsamples 48 kHz mono Float32 audio cleanly to 16 kHz Int16LE PCM with anti-aliasing and safe clamping', () => {
     const samples48k = new Float32Array(4800);
-    for (let i = 0; i < samples48k.length; i += 1) {
-      samples48k[i] = i % 2 === 0 ? 1.5 : -1.5;
+    // First 3 samples saturated +1.5, next 3 saturated -1.5, rest alternating 24 kHz Nyquist noise.
+    samples48k[0] = 1.5;
+    samples48k[1] = 1.5;
+    samples48k[2] = 1.5;
+    samples48k[3] = -1.5;
+    samples48k[4] = -1.5;
+    samples48k[5] = -1.5;
+    for (let i = 6; i < samples48k.length; i += 1) {
+      samples48k[i] = i % 2 === 0 ? 0.9 : -0.9;
     }
     const pcm16 = downsampleFloat32ToPcm16(samples48k, 48_000);
     expect(pcm16.length).toBe(1600);
     expect(pcm16[0]).toBe(32767);
     expect(pcm16[1]).toBe(-32768);
+    // 24 kHz Nyquist energy is attenuated by 3-sample averaging instead of full-scale aliasing (~0.3 vs 0.9).
+    expect(Math.abs(pcm16[2]!)).toBeLessThan(12000);
   });
 
   it('runs partial -> final -> polishing -> corrected replacement, freezes on manual edit, supports Cancel rollback, and reports honest setup errors', async () => {
