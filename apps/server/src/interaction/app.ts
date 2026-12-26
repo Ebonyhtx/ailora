@@ -1,8 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, type BigIntStats } from 'node:fs';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { promisify } from 'node:util';
+import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib';
 import { Hono } from 'hono';
 import { createNodeWebSocket, type NodeWebSocket } from '@hono/node-ws';
 import type { Logger } from 'pino';
@@ -685,6 +688,26 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   if (deps.staticDir && existsSync(deps.staticDir)) {
     const rootDir = resolve(deps.staticDir);
+    const rootRealDir = realpathSync.native(rootDir);
+    const normalizePathForPrefix = (p: string): string =>
+      process.platform === 'win32' ? p.toLowerCase() : p;
+    const normalizedRootDir = normalizePathForPrefix(rootDir);
+    const normalizedRootPrefix = normalizedRootDir.endsWith(sep)
+      ? normalizedRootDir
+      : normalizedRootDir + sep;
+    const normalizedRootRealDir = normalizePathForPrefix(rootRealDir);
+    const normalizedRootRealPrefix = normalizedRootRealDir.endsWith(sep)
+      ? normalizedRootRealDir
+      : normalizedRootRealDir + sep;
+    const brotliCompressAsync = promisify(brotliCompress);
+    const gzipAsync = promisify(gzip);
+    const MIN_COMPRESS_BYTES = 1024;
+    const MAX_COMPRESS_BYTES = 16 * 1024 * 1024;
+    const MAX_SINGLE_CACHED_BYTES = 4 * 1024 * 1024;
+    const MAX_COMPRESSED_CACHE_BYTES = 16 * 1024 * 1024;
+    const MAX_COMPRESSED_CACHE_ENTRIES = 128;
+    const QVALUE_RE = /^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$/;
+
     const mimeByExt: Record<string, string> = {
       '.html': 'text/html; charset=utf-8',
       '.js': 'text/javascript; charset=utf-8',
@@ -701,8 +724,165 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       '.woff': 'font/woff',
       '.mp4': 'video/mp4',
     };
+    const compressibleExts = new Set([
+      '.html',
+      '.js',
+      '.mjs',
+      '.css',
+      '.json',
+      '.webmanifest',
+      '.svg',
+    ]);
 
-    app.get('*', (c, next) => {
+    const negotiateStaticEncoding = (acceptEncoding: string | undefined): 'br' | 'gzip' | null => {
+      if (!acceptEncoding) return null;
+      let brQ: number | undefined;
+      let gzipQ: number | undefined;
+      let identityQ: number | undefined;
+      let wildcardQ: number | undefined;
+      for (const rawPart of acceptEncoding.split(',')) {
+        const trimmed = rawPart.trim();
+        if (!trimmed) continue;
+        const segments = trimmed.split(';').map((seg) => seg.trim());
+        const rawCoding = segments[0]?.toLowerCase() ?? '';
+        if (!rawCoding) continue;
+        const coding = rawCoding === 'x-gzip' ? 'gzip' : rawCoding;
+        let q = 1;
+        let seenQ = false;
+        let invalid = false;
+        for (const param of segments.slice(1)) {
+          const eq = param.indexOf('=');
+          if (eq === -1) {
+            invalid = true;
+            break;
+          }
+          const key = param.slice(0, eq).trim().toLowerCase();
+          if (key !== 'q' || seenQ) {
+            invalid = true;
+            break;
+          }
+          seenQ = true;
+          const val = param.slice(eq + 1).trim();
+          if (!QVALUE_RE.test(val)) {
+            invalid = true;
+            break;
+          }
+          q = Number(val);
+        }
+        if (invalid) continue;
+        if (coding === 'br') {
+          brQ = brQ === undefined ? q : Math.max(brQ, q);
+        } else if (coding === 'gzip') {
+          gzipQ = gzipQ === undefined ? q : Math.max(gzipQ, q);
+        } else if (coding === 'identity') {
+          identityQ = identityQ === undefined ? q : Math.max(identityQ, q);
+        } else if (coding === '*') {
+          wildcardQ = wildcardQ === undefined ? q : Math.max(wildcardQ, q);
+        }
+      }
+      const effectiveBr = brQ ?? wildcardQ ?? 0;
+      const effectiveGzip = gzipQ ?? wildcardQ ?? 0;
+      const effectiveIdentity = identityQ ?? wildcardQ;
+      const bestCompressed = Math.max(effectiveBr, effectiveGzip);
+      if (bestCompressed <= 0) return null;
+      if (effectiveIdentity !== undefined && effectiveIdentity > bestCompressed) {
+        return null;
+      }
+      return effectiveBr >= effectiveGzip ? 'br' : 'gzip';
+    };
+
+    // `null` acts as a negative cache sentinel for incompressible files (`compressed >= raw`)
+    // so repeat requests skip zlib without consuming payload RAM.
+    const compressedCache = new Map<string, Buffer | null>();
+    let cachedBytesTotal = 0;
+    const inFlightCompressions = new Map<string, Promise<{ body: Buffer; compressed: boolean }>>();
+
+    const getCachedCompressed = (key: string): { hit: true; body: Buffer | null } | undefined => {
+      if (!compressedCache.has(key)) return undefined;
+      const hit = compressedCache.get(key) ?? null;
+      compressedCache.delete(key);
+      compressedCache.set(key, hit);
+      return { hit: true, body: hit };
+    };
+
+    const putCachedCompressed = (key: string, buf: Buffer | null): void => {
+      if (buf !== null && buf.byteLength > MAX_SINGLE_CACHED_BYTES) return;
+      const prev = compressedCache.get(key);
+      if (prev) {
+        cachedBytesTotal -= prev.byteLength;
+      }
+      if (compressedCache.has(key)) {
+        compressedCache.delete(key);
+      }
+      compressedCache.set(key, buf);
+      if (buf !== null) {
+        cachedBytesTotal += buf.byteLength;
+      }
+      while (
+        compressedCache.size > MAX_COMPRESSED_CACHE_ENTRIES ||
+        cachedBytesTotal > MAX_COMPRESSED_CACHE_BYTES
+      ) {
+        const oldestKey = compressedCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldest = compressedCache.get(oldestKey);
+        compressedCache.delete(oldestKey);
+        if (oldest) cachedBytesTotal -= oldest.byteLength;
+      }
+    };
+
+    const compressStaticFile = async (
+      filePath: string,
+      cacheIdentity: string,
+      mtimeNs: bigint,
+      expectedSize: number,
+      encoding: 'br' | 'gzip',
+    ): Promise<{ body: Buffer; compressed: boolean }> => {
+      const cacheKey = `${cacheIdentity}\0${mtimeNs}\0${expectedSize}\0${encoding}`;
+      const cached = getCachedCompressed(cacheKey);
+      if (cached) {
+        if (cached.body !== null) {
+          return { body: cached.body, compressed: true };
+        }
+        return { body: await readFile(filePath), compressed: false };
+      }
+
+      const existing = inFlightCompressions.get(cacheKey);
+      if (existing) return existing;
+
+      const promise = (async (): Promise<{ body: Buffer; compressed: boolean }> => {
+        const raw = await readFile(filePath);
+        if (raw.byteLength < MIN_COMPRESS_BYTES || raw.byteLength > MAX_COMPRESS_BYTES) {
+          return { body: raw, compressed: false };
+        }
+        const compressed =
+          encoding === 'br'
+            ? await brotliCompressAsync(raw, {
+                params: {
+                  [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+                  [zlibConstants.BROTLI_PARAM_QUALITY]: 5,
+                  [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
+                },
+              })
+            : await gzipAsync(raw, { level: 6 });
+        if (compressed.byteLength < raw.byteLength) {
+          if (raw.byteLength === expectedSize) {
+            putCachedCompressed(cacheKey, compressed);
+          }
+          return { body: compressed, compressed: true };
+        }
+        if (raw.byteLength === expectedSize) {
+          putCachedCompressed(cacheKey, null);
+        }
+        return { body: raw, compressed: false };
+      })().finally(() => {
+        inFlightCompressions.delete(cacheKey);
+      });
+
+      inFlightCompressions.set(cacheKey, promise);
+      return promise;
+    };
+
+    app.get('*', async (c, next) => {
       if (
         c.req.path.startsWith('/api/') ||
         c.req.path === '/ws' ||
@@ -717,32 +897,66 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
       const rel = c.req.path.replace(/^\/+/, '');
       const candidate = resolve(rootDir, rel || 'index.html');
-      if (candidate !== rootDir && !candidate.startsWith(rootDir + sep)) {
+      const normalizedCandidate = normalizePathForPrefix(candidate);
+      if (
+        normalizedCandidate !== normalizedRootDir &&
+        !normalizedCandidate.startsWith(normalizedRootPrefix)
+      ) {
         return c.text('Forbidden', 403);
       }
 
       let fileToServe = candidate;
-      if (!existsSync(fileToServe) || statSync(fileToServe).isDirectory()) {
+      let fileStat: BigIntStats | null = null;
+      try {
+        const st = await stat(fileToServe, { bigint: true });
+        if (st.isFile()) fileStat = st;
+      } catch {
+        fileStat = null;
+      }
+      if (!fileStat) {
         if (extname(c.req.path)) {
           return c.text('Not Found', 404);
         }
         const spaIndex = join(rootDir, 'index.html');
-        if (!existsSync(spaIndex)) {
+        try {
+          const st = await stat(spaIndex, { bigint: true });
+          if (!st.isFile()) return c.text('Not Found', 404);
+          fileToServe = spaIndex;
+          fileStat = st;
+        } catch {
           return c.text('Not Found', 404);
         }
-        fileToServe = spaIndex;
       }
 
-      const ext = extname(fileToServe).toLowerCase();
+      let realFilePath: string;
+      try {
+        realFilePath = await realpath(fileToServe);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          return c.text('Not Found', 404);
+        }
+        throw err;
+      }
+      const normalizedRealFile = normalizePathForPrefix(realFilePath);
+      if (
+        normalizedRealFile !== normalizedRootRealDir &&
+        !normalizedRealFile.startsWith(normalizedRootRealPrefix)
+      ) {
+        return c.text('Forbidden', 403);
+      }
+
+      const fileSize = Number(fileStat.size);
+      const ext = extname(realFilePath).toLowerCase();
       const mime = mimeByExt[ext] ?? 'application/octet-stream';
+      const isCompressible = compressibleExts.has(ext);
       const isIndexOrSw =
-        fileToServe.endsWith(`${sep}index.html`) ||
-        fileToServe.endsWith(`${sep}sw.js`) ||
-        fileToServe.endsWith(`${sep}ws-worker.js`) ||
-        fileToServe.endsWith(`${sep}voice-pcm-worklet.js`) ||
-        fileToServe.endsWith(`${sep}manifest.webmanifest`) ||
-        fileToServe.endsWith(`${sep}theme-init.js`);
-      const bytes = readFileSync(fileToServe);
+        normalizedRealFile.endsWith(`${sep}index.html`) ||
+        normalizedRealFile.endsWith(`${sep}sw.js`) ||
+        normalizedRealFile.endsWith(`${sep}ws-worker.js`) ||
+        normalizedRealFile.endsWith(`${sep}voice-pcm-worklet.js`) ||
+        normalizedRealFile.endsWith(`${sep}manifest.webmanifest`) ||
+        normalizedRealFile.endsWith(`${sep}theme-init.js`);
       const isHtmlDoc = ext === '.html';
       const bundleConnectSources = deps.bundleOrigin
         ? [
@@ -774,17 +988,54 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         "frame-ancestors 'none'",
       ].join('; ');
 
-      return new Response(bytes, {
-        status: 200,
-        headers: {
-          'content-type': mime,
-          'cache-control': isIndexOrSw
-            ? 'no-cache, no-store, must-revalidate'
-            : 'public, max-age=31536000, immutable',
-          'cross-origin-resource-policy': 'same-origin',
-          ...(isHtmlDoc ? { 'content-security-policy': mainAppCsp } : {}),
-        },
-      });
+      const headers: Record<string, string> = {
+        'content-type': mime,
+        'cache-control': isIndexOrSw
+          ? 'no-cache, no-store, must-revalidate'
+          : 'public, max-age=31536000, immutable',
+        'cross-origin-resource-policy': 'same-origin',
+        ...(isCompressible ? { vary: 'Accept-Encoding' } : {}),
+        ...(isHtmlDoc ? { 'content-security-policy': mainAppCsp } : {}),
+      };
+
+      const encoding =
+        isCompressible && fileSize >= MIN_COMPRESS_BYTES && fileSize <= MAX_COMPRESS_BYTES
+          ? negotiateStaticEncoding(c.req.header('accept-encoding'))
+          : null;
+
+      let body: Buffer;
+      try {
+        if (encoding) {
+          const cacheIdentity =
+            fileStat.ino !== 0n ? `${fileStat.dev}\0${fileStat.ino}` : normalizedRealFile;
+          const result = await compressStaticFile(
+            realFilePath,
+            cacheIdentity,
+            fileStat.mtimeNs,
+            fileSize,
+            encoding,
+          );
+          body = result.body;
+          if (result.compressed) {
+            headers['content-encoding'] = encoding;
+          }
+        } else {
+          body = await readFile(realFilePath);
+        }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === 'ENOENT' || code === 'EISDIR' || code === 'ENOTDIR') {
+          return c.text('Not Found', 404);
+        }
+        throw err;
+      }
+
+      headers['content-length'] = String(body.byteLength);
+      const bodyView =
+        body.buffer instanceof ArrayBuffer
+          ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+          : new Uint8Array(body);
+      return new Response(bodyView, { status: 200, headers });
     });
   }
 
