@@ -24,7 +24,13 @@ import { Separator } from './ui/separator.js';
 import { Switch } from './ui/Switch.js';
 import { TextureCardStyled } from './cult-ui/texture-card.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
-import type { LocaleCode, RoutineDetailPayload } from '../lib/types.js';
+import type { LocaleCode, RoutineDetailPayload, RunnerProfileCardRecord } from '../lib/types.js';
+
+export interface RoutineExecutionBackendPatch {
+  readonly worker_adapter: 'builtin' | 'acp' | 'a2a';
+  readonly target_agent: string | null;
+  readonly runner_device_id: string | null;
+}
 
 export interface CommitmentDetailDialogProps {
   readonly open: boolean;
@@ -35,9 +41,12 @@ export interface CommitmentDetailDialogProps {
   readonly copy: CopyBundle;
   readonly locale: LocaleCode;
   readonly timezone: string;
+  readonly externalProfiles?: readonly RunnerProfileCardRecord[] | undefined;
   readonly onClose: () => void;
   readonly onToggleEnabled: (routineId: string, enabled: boolean) => Promise<void>;
   readonly onChangePermission: (routineId: string, permissionMode: 'auto' | 'ask') => Promise<void>;
+  readonly onChangeExecutionBackend?:
+    ((routineId: string, patch: RoutineExecutionBackendPatch) => Promise<void>) | undefined;
   readonly onEditInChat: (seed: string) => void;
   readonly onTriggerNow: (routineId: string) => Promise<void>;
   readonly onDelete: (routineId: string) => Promise<void>;
@@ -53,9 +62,11 @@ export function CommitmentDetailDialog({
   copy,
   locale,
   timezone,
+  externalProfiles = [],
   onClose,
   onToggleEnabled,
   onChangePermission,
+  onChangeExecutionBackend,
   onEditInChat,
   onTriggerNow,
   onDelete,
@@ -108,6 +119,68 @@ export function CommitmentDetailDialog({
   const isEnabled = routine ? routine.enabled === 1 : false;
   const closedByGoal = routine?.closed_by_goal === true;
   const permissionMode = config?.permission_mode ?? routine?.permission_mode ?? 'auto';
+  const currentAdapter = config?.worker_adapter ?? routine?.worker_adapter ?? 'builtin';
+  const currentTargetAgent = config?.target_agent ?? routine?.target_agent ?? null;
+  const currentRunnerDeviceId = config?.runner_device_id ?? routine?.runner_device_id ?? null;
+  const encodeBackendChoice = (
+    adapter: string,
+    deviceId: string | null | undefined,
+    targetAgent: string | null | undefined,
+  ): string => {
+    if (adapter === 'builtin') return 'builtin';
+    return JSON.stringify([adapter, deviceId ?? '', targetAgent ?? '']);
+  };
+  const availableExternalOptions = externalProfiles
+    .filter((profile) => profile.runtime_kind === 'acp' || profile.runtime_kind === 'a2a')
+    .map((profile) => {
+      const value = encodeBackendChoice(
+        profile.runtime_kind,
+        profile.runtime_kind === 'acp' ? (profile.runner_device_id ?? '') : '',
+        profile.id,
+      );
+      const sourceTag =
+        profile.runtime_kind === 'acp'
+          ? profile.runner_device_name || copy.footprint.executionBackendAcpTag
+          : copy.footprint.executionBackendA2aTag;
+      const offlineTag = profile.online ? '' : copy.footprint.executionBackendOfflineSuffix;
+      return {
+        value,
+        label: `${profile.display_name} · ${sourceTag}${offlineTag}`,
+        online: profile.online,
+        adapter: profile.runtime_kind as 'acp' | 'a2a',
+        targetAgent: profile.id,
+        runnerDeviceId: profile.runtime_kind === 'acp' ? (profile.runner_device_id ?? null) : null,
+      };
+    });
+  const currentBackendValue = encodeBackendChoice(
+    currentAdapter,
+    currentRunnerDeviceId,
+    currentTargetAgent,
+  );
+  const selectedExternalOption = availableExternalOptions.find(
+    (opt) => opt.value === currentBackendValue,
+  );
+  const currentExternalMissing = currentAdapter !== 'builtin' && !selectedExternalOption;
+  const executionStatusBadge =
+    currentAdapter === 'builtin'
+      ? null
+      : currentExternalMissing
+        ? {
+            label: copy.footprint.executionBackendUnavailableBadge,
+            color: 'var(--ailora-text-muted)',
+            bg: 'var(--ailora-surface-subtle)',
+          }
+        : selectedExternalOption?.online
+          ? {
+              label: copy.footprint.executionBackendOnlineBadge,
+              color: 'var(--ailora-accent-sage)',
+              bg: 'var(--ailora-selection-bg)',
+            }
+          : {
+              label: copy.footprint.executionBackendOfflineBadge,
+              color: 'var(--ailora-text-muted)',
+              bg: 'var(--ailora-surface-subtle)',
+            };
   const cadenceLabel = routine ? formatCommitmentCadence(routine.cron_expr, locale) : '';
   const nextRunLabel = routine
     ? formatCommitmentNextRun(routine.next_run_at, isEnabled, locale, timezone)
@@ -316,7 +389,98 @@ export function CommitmentDetailDialog({
                   <AnimatedChevronRight size={16} weight="regular" />
                 </button>
               </div>
+              {config?.kind === 'agent' && onChangeExecutionBackend ? (
+                <>
+                  <Separator />
+                  <div
+                    className="flex flex-col items-stretch gap-2 px-4 py-3 text-sm font-medium"
+                    data-testid="commitment-execution-backend-row"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span>{copy.footprint.executionBackendLabel}</span>
+                      {executionStatusBadge ? (
+                        <span
+                          className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium shrink-0"
+                          data-testid="commitment-execution-status"
+                          style={{
+                            background: executionStatusBadge.bg,
+                            color: executionStatusBadge.color,
+                          }}
+                        >
+                          {executionStatusBadge.label}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="relative w-full">
+                      <select
+                        aria-label={copy.footprint.executionBackendLabel}
+                        value={currentBackendValue}
+                        disabled={busy === 'backend' || closedByGoal}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          let patch: RoutineExecutionBackendPatch;
+                          if (val === 'builtin') {
+                            patch = {
+                              worker_adapter: 'builtin',
+                              target_agent: null,
+                              runner_device_id: null,
+                            };
+                          } else {
+                            const found = availableExternalOptions.find((opt) => opt.value === val);
+                            if (!found) return;
+                            patch = {
+                              worker_adapter: found.adapter,
+                              target_agent: found.targetAgent,
+                              runner_device_id: found.runnerDeviceId,
+                            };
+                          }
+                          setBusy('backend');
+                          void onChangeExecutionBackend(routine.id, patch)
+                            .catch(() => undefined)
+                            .finally(() => setBusy(null));
+                        }}
+                        className="w-full min-h-[40px] appearance-none truncate overflow-hidden whitespace-nowrap text-xs rounded-full pl-3 pr-8 py-2 border cursor-pointer"
+                        style={{
+                          background: 'var(--ailora-surface-subtle)',
+                          borderColor: 'var(--ailora-border-strong)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        <option value="builtin">{copy.footprint.executionBackendBuiltin}</option>
+                        {currentExternalMissing ? (
+                          <option value={currentBackendValue}>
+                            {`${currentTargetAgent ?? currentAdapter.toUpperCase()}${copy.footprint.executionBackendUnavailableSuffix}`}
+                          </option>
+                        ) : null}
+                        {availableExternalOptions.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <span
+                        className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex"
+                        style={{ color: 'var(--ailora-text-muted)' }}
+                        aria-hidden="true"
+                      >
+                        <AnimatedChevronDown size={16} weight="regular" />
+                      </span>
+                    </div>
+                  </div>
+                </>
+              ) : null}
             </TextureCardStyled>
+
+            {config?.kind === 'agent' &&
+            onChangeExecutionBackend &&
+            availableExternalOptions.length === 0 ? (
+              <p
+                className="text-xs leading-relaxed m-0 px-1"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {copy.footprint.executionBackendHint}
+              </p>
+            ) : null}
 
             {closedByGoal ? (
               <p

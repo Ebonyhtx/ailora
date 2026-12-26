@@ -273,6 +273,10 @@ export function RoutineSetupSlipCard({
   highlightStyle,
 }: RoutineSetupSlipCardProps) {
   const offers = slip.autonomy_offers ?? [];
+  const externalExecutorLabel =
+    slip.worker_adapter === 'acp' || slip.worker_adapter === 'a2a'
+      ? `${slip.worker_adapter === 'acp' ? copy.footprint.executionBackendAcpTag : copy.footprint.executionBackendA2aTag}${slip.target_agent ? ` · ${slip.target_agent}` : ''}`
+      : null;
   if (offers.length > 0) {
     return (
       <SlipShell
@@ -285,6 +289,11 @@ export function RoutineSetupSlipCard({
         highlightStyle={highlightStyle}
         body={
           <div className="slip-trust-body" data-trust-offers="true">
+            {externalExecutorLabel ? (
+              <p className="slip-detail-label" data-testid="routine-setup-executor">
+                {`${copy.chat.routineSlipExecutorPrefix}${externalExecutorLabel}`}
+              </p>
+            ) : null}
             <div className="slip-trust-section">
               <div className="slip-detail-label">{copy.chat.trustScopeHeading}</div>
               <ul className="slip-trust-list">
@@ -383,7 +392,16 @@ export function RoutineSetupSlipCard({
       eyebrow={copy.chat.eyebrowScheduledTask}
       title={slip.title || copy.chat.routineSlipFallbackTitle}
       highlightStyle={highlightStyle}
-      body={<p className="slip-lead-text">{slip.prompt || copy.chat.routineSlipFallbackPrompt}</p>}
+      body={
+        <div className="space-y-1.5">
+          {externalExecutorLabel ? (
+            <p className="slip-detail-label" data-testid="routine-setup-executor">
+              {`${copy.chat.routineSlipExecutorPrefix}${externalExecutorLabel}`}
+            </p>
+          ) : null}
+          <p className="slip-lead-text">{slip.prompt || copy.chat.routineSlipFallbackPrompt}</p>
+        </div>
+      }
       footer={
         <>
           <button

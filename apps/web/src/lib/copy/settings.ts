@@ -479,6 +479,10 @@ export interface SettingsCopy {
     readonly runnerPairingCodeLabel: string;
     readonly runnerCopyCodeAria: string;
     readonly runnerCopyCodeBtn: string;
+    readonly runnerPairCommandLabel: string;
+    readonly runnerCopyCommandAria: string;
+    readonly runnerCopyCommandBtn: string;
+    readonly runnerWorkspacePlaceholder: string;
     readonly runnerCodeExpiresTemplate: string;
     readonly runnerPairingSteps: string;
     readonly runnerOnline: string;
@@ -490,6 +494,21 @@ export interface SettingsCopy {
     readonly runnerRemoveConfirmBtn: string;
     readonly runnerRemoveBtn: string;
     readonly runnerRemovedToast: string;
+    readonly runnerHostCliTitle: string;
+    readonly runnerHostCliDesc: string;
+    readonly runnerHostCliRefreshBtn: string;
+    readonly runnerHostCliLoading: string;
+    readonly runnerHostCliError: string;
+    readonly runnerHostCliStatusReady: string;
+    readonly runnerHostCliStatusNeedsBridge: string;
+    readonly runnerHostCliStatusMissing: string;
+    readonly runnerHostCliInstallPrefix: string;
+    readonly runnerHostCliBridgePrefix: string;
+    readonly runnerHostCliLoginPrefix: string;
+    readonly runnerHostCliCopyCmdBtn: string;
+    readonly runnerHostCliCopyCmdAriaTemplate: string;
+    readonly runnerA2aHeading: string;
+    readonly runnerWorkflowHint: string;
   };
 }
 
@@ -1069,9 +1088,13 @@ export const SETTINGS_ZH: SettingsCopy = {
     runnerPairingCodeLabel: '一次性配对码',
     runnerCopyCodeAria: '复制配对码',
     runnerCopyCodeBtn: '复制配对码',
+    runnerPairCommandLabel: '一键配对命令',
+    runnerCopyCommandAria: '复制配对命令',
+    runnerCopyCommandBtn: '复制命令',
+    runnerWorkspacePlaceholder: '<你的项目目录>',
     runnerCodeExpiresTemplate: '{time} 前有效',
     runnerPairingSteps:
-      '把配对码填入运行器配置的 pairing_code，再在运行器的电脑上执行 ailora-runner --config <配置文件>。配对码只能使用一次；过期后请重新生成。',
+      '先在目标电脑装好并登录对应 CLI，然后复制上方命令执行配对（也可手动编写配置后运行 ailora-runner --config）。配对码只能使用一次；过期后请重新生成。',
     runnerOnline: '在线',
     runnerOffline: '离线',
     runnerProfilesTemplate: '{count} 个代理配置',
@@ -1081,6 +1104,23 @@ export const SETTINGS_ZH: SettingsCopy = {
     runnerRemoveConfirmBtn: '确认移除',
     runnerRemoveBtn: '移除',
     runnerRemovedToast: '已移除该运行器，正在运行的任务会立即停止。',
+    runnerHostCliTitle: '本机已检测到的外部代理 CLI',
+    runnerHostCliDesc:
+      '仅检查本机可执行文件与版本，不会读取或上传任何登录凭据。登录请在目标电脑终端自行完成。',
+    runnerHostCliRefreshBtn: '重新检测',
+    runnerHostCliLoading: '正在检测本机 CLI…',
+    runnerHostCliError: '暂时无法检测本机 CLI，请稍后再试。',
+    runnerHostCliStatusReady: '已就绪',
+    runnerHostCliStatusNeedsBridge: '需装桥接',
+    runnerHostCliStatusMissing: '未安装',
+    runnerHostCliInstallPrefix: '安装：',
+    runnerHostCliBridgePrefix: '桥接：',
+    runnerHostCliLoginPrefix: '登录：',
+    runnerHostCliCopyCmdBtn: '复制',
+    runnerHostCliCopyCmdAriaTemplate: '复制 {name} 安装命令',
+    runnerA2aHeading: '远程 A2A 代理',
+    runnerWorkflowHint:
+      '接入后，可在对话中直接点名使用，或在「约定」详情里为定时任务指定执行方式。',
   },
 };
 
@@ -1675,9 +1715,13 @@ export const SETTINGS_EN: SettingsCopy = {
     runnerPairingCodeLabel: 'One-time pairing code',
     runnerCopyCodeAria: 'Copy pairing code',
     runnerCopyCodeBtn: 'Copy code',
+    runnerPairCommandLabel: 'One-command pairing',
+    runnerCopyCommandAria: 'Copy pairing command',
+    runnerCopyCommandBtn: 'Copy command',
+    runnerWorkspacePlaceholder: '<workspace-root>',
     runnerCodeExpiresTemplate: 'Valid until {time}',
     runnerPairingSteps:
-      'Put the pairing code into pairing_code in the runner config, then run ailora-runner --config <config file> on the runner computer. Each code works once; regenerate it after expiry.',
+      'Install and sign in to your CLI on the target machine, then run the pairing command above with your project folder (or use ailora-runner --config with a manual file). Each code works once; regenerate it after expiry.',
     runnerOnline: 'Online',
     runnerOffline: 'Offline',
     runnerProfilesTemplate: '{count} agent profiles',
@@ -1687,5 +1731,22 @@ export const SETTINGS_EN: SettingsCopy = {
     runnerRemoveConfirmBtn: 'Remove',
     runnerRemoveBtn: 'Remove',
     runnerRemovedToast: 'Runner removed; active tasks stop immediately.',
+    runnerHostCliTitle: 'Detected coding CLIs on this host',
+    runnerHostCliDesc:
+      'Checks executable presence and version only; never reads or uploads credentials. Sign in locally in your terminal.',
+    runnerHostCliRefreshBtn: 'Re-scan',
+    runnerHostCliLoading: 'Scanning host CLIs...',
+    runnerHostCliError: 'Could not scan host CLIs right now.',
+    runnerHostCliStatusReady: 'Ready',
+    runnerHostCliStatusNeedsBridge: 'Bridge needed',
+    runnerHostCliStatusMissing: 'Not installed',
+    runnerHostCliInstallPrefix: 'Install: ',
+    runnerHostCliBridgePrefix: 'Bridge: ',
+    runnerHostCliLoginPrefix: 'Sign in: ',
+    runnerHostCliCopyCmdBtn: 'Copy',
+    runnerHostCliCopyCmdAriaTemplate: 'Copy install command for {name}',
+    runnerA2aHeading: 'Remote A2A agents',
+    runnerWorkflowHint:
+      'Once connected, name an agent in chat or choose it under Execution backend on any scheduled agent routine.',
   },
 };

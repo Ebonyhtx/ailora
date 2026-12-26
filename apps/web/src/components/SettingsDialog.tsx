@@ -13,6 +13,7 @@ import type {
   BackupRestoreResult,
   BackupScope,
   BundledCatalogPayload,
+  DetectedExternalAgentRecord,
   DeviceRecord,
   LocaleCode,
   McpInspectPayload,
@@ -33,6 +34,7 @@ import type {
   ReasoningEffort,
   RunnerDeviceRecord,
   RunnerPairingCodePayload,
+  RunnerProfileCardRecord,
   UiPrefs,
   UsageBreakdownPayload,
   UsageRange,
@@ -116,6 +118,13 @@ export interface SettingsDialogProps {
   readonly onRefreshDevices?: (() => Promise<void>) | undefined;
   readonly runnerEnabled?: boolean | undefined;
   readonly runnerDevices?: readonly RunnerDeviceRecord[] | undefined;
+  readonly runnerPublicOrigin?: string | null | undefined;
+  readonly runnerAllowInsecureLoopback?: boolean | undefined;
+  readonly externalProfiles?: readonly RunnerProfileCardRecord[] | undefined;
+  readonly hostAgents?: readonly DetectedExternalAgentRecord[] | undefined;
+  readonly hostAgentsLoading?: boolean | undefined;
+  readonly hostAgentsError?: boolean | undefined;
+  readonly onRefreshHostAgents?: ((force?: boolean) => Promise<void>) | undefined;
   readonly latestRunnerPairing?: RunnerPairingCodePayload | null | undefined;
   readonly onCreateRunnerPairing?: (() => Promise<void>) | undefined;
   readonly onRevokeRunnerDevice?: ((id: string) => Promise<void>) | undefined;
@@ -322,6 +331,13 @@ export function SettingsDialog({
   onRefreshDevices,
   runnerEnabled = false,
   runnerDevices = [],
+  runnerPublicOrigin = null,
+  runnerAllowInsecureLoopback = false,
+  externalProfiles = [],
+  hostAgents,
+  hostAgentsLoading = false,
+  hostAgentsError = false,
+  onRefreshHostAgents,
   latestRunnerPairing = null,
   onCreateRunnerPairing,
   onRevokeRunnerDevice,
@@ -600,6 +616,13 @@ export function SettingsDialog({
           onRefreshDevices={onRefreshDevices}
           runnerEnabled={runnerEnabled}
           runnerDevices={runnerDevices}
+          runnerPublicOrigin={runnerPublicOrigin}
+          runnerAllowInsecureLoopback={runnerAllowInsecureLoopback}
+          externalProfiles={externalProfiles}
+          hostAgents={hostAgents}
+          hostAgentsLoading={hostAgentsLoading}
+          hostAgentsError={hostAgentsError}
+          onRefreshHostAgents={onRefreshHostAgents}
           latestRunnerPairing={latestRunnerPairing}
           onCreateRunnerPairing={onCreateRunnerPairing}
           onRevokeRunnerDevice={onRevokeRunnerDevice}

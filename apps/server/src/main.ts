@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { AiloraError, DEFAULT_VOICE_CONFIG, VoiceConfigSchema } from '@ailora/protocol';
-import { loadServerConfig, type ServerConfig } from './config/env.js';
+import { isLoopbackHost, loadServerConfig, type ServerConfig } from './config/env.js';
 import { configureOutboundProxy } from './config/network-proxy.js';
 import {
   prepareSandboxWorkspaceDir,
@@ -54,6 +54,7 @@ import {
   SystemTimerScheduler,
   RoutineScheduler,
   RunStore,
+  createCachedHostAgentDetector,
   createSqliteFallbackDeskBridge,
   enforceWatchdogFindings,
   inspectActiveRunsReadOnly,
@@ -1188,6 +1189,12 @@ export function startAiloraServer(
     },
     runnerEnabled: config.runnerEnabled,
     runnerRegistry,
+    allowInsecureLoopback:
+      config.publicOrigin.startsWith('http://') &&
+      isLoopbackHost(new URL(config.publicOrigin).hostname) &&
+      (config.nodeEnv !== 'production' || config.isLocalLoopback),
+    runtimeProfiles: () => workerRuntimeRegistry.listProfiles(),
+    detectHostAgents: createCachedHostAgentDetector(),
     onHeartbeatSettingsChanged: () => systemTimer.wake(),
     onDrain: () => {
       setImmediate(() => {

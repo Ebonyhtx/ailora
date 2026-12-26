@@ -40,9 +40,12 @@ import type {
   CharacterAvatarConfig,
   CompanionTab,
   ComposerContextRef,
+  DetectedExternalAgentRecord,
   DeviceRecord,
   RunnerDeviceRecord,
+  RunnerDevicesPayload,
   RunnerPairingCodePayload,
+  RunnerProfileCardRecord,
   GoalRecord,
   IdentityDocRecord,
   LibraryItemRecord,
@@ -279,9 +282,50 @@ export function App() {
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [runnerEnabled, setRunnerEnabled] = useState(false);
   const [runnerDevices, setRunnerDevices] = useState<RunnerDeviceRecord[]>([]);
+  const [runnerPublicOrigin, setRunnerPublicOrigin] = useState<string | null>(null);
+  const [runnerAllowInsecureLoopback, setRunnerAllowInsecureLoopback] = useState(false);
+  const [externalProfiles, setExternalProfiles] = useState<RunnerProfileCardRecord[]>([]);
+  const [hostAgents, setHostAgents] = useState<DetectedExternalAgentRecord[] | undefined>(
+    undefined,
+  );
+  const [hostAgentsLoading, setHostAgentsLoading] = useState(false);
+  const [hostAgentsError, setHostAgentsError] = useState(false);
+  const hostAgentsReqSeqRef = useRef(0);
   const [latestRunnerPairing, setLatestRunnerPairing] = useState<RunnerPairingCodePayload | null>(
     null,
   );
+
+  const applyRunnerDevicesPayload = useCallback((payload: RunnerDevicesPayload) => {
+    setRunnerEnabled(Boolean(payload.runner_enabled));
+    setRunnerDevices(Array.isArray(payload.items) ? [...payload.items] : []);
+    setRunnerPublicOrigin(
+      typeof payload.public_origin === 'string' && payload.public_origin.trim()
+        ? payload.public_origin
+        : null,
+    );
+    setRunnerAllowInsecureLoopback(payload.allow_insecure_loopback === true);
+    setExternalProfiles(
+      Array.isArray(payload.external_profiles) ? [...payload.external_profiles] : [],
+    );
+  }, []);
+
+  const handleRefreshHostAgents = useCallback(async (force = false) => {
+    const seq = ++hostAgentsReqSeqRef.current;
+    setHostAgentsLoading(true);
+    setHostAgentsError(false);
+    try {
+      const res = await ailoraApi.detectHostExternalAgents(force);
+      if (seq !== hostAgentsReqSeqRef.current) return;
+      setHostAgents(Array.isArray(res.items) ? [...res.items] : []);
+    } catch {
+      if (seq !== hostAgentsReqSeqRef.current) return;
+      setHostAgentsError(true);
+    } finally {
+      if (seq === hostAgentsReqSeqRef.current) {
+        setHostAgentsLoading(false);
+      }
+    }
+  }, []);
   const [latestInvite, setLatestInvite] = useState<PairingInvitePayload | null>(null);
   const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(null);
   const [modelConfigError, setModelConfigError] = useState<string | null>(null);
@@ -561,6 +605,10 @@ export function App() {
       setInspectRoutineError(null);
       setInspectRoutineLoading(true);
       void ailoraApi
+        .listRunnerDevices()
+        .then((r) => applyRunnerDevicesPayload(r))
+        .catch(() => undefined);
+      void ailoraApi
         .getRoutineDetail(routineId)
         .then((detail) => {
           if (seq === inspectRoutineSeqRef.current) setInspectRoutineDetail(detail);
@@ -636,10 +684,7 @@ export function App() {
         .catch(() => undefined);
       void ailoraApi
         .listRunnerDevices()
-        .then((r) => {
-          setRunnerEnabled(Boolean(r.runner_enabled));
-          setRunnerDevices(Array.isArray(r.items) ? [...r.items] : []);
-        })
+        .then((r) => applyRunnerDevicesPayload(r))
         .catch(() => undefined);
       void ailoraApi
         .getVaultCredentials()
@@ -1077,15 +1122,12 @@ export function App() {
       if (docsRes.status === 'fulfilled') setIdentityDocs(docsRes.value.items);
       if (devicesRes.status === 'fulfilled') setDevices(devicesRes.value.items);
       if (runnerDevicesRes.status === 'fulfilled') {
-        setRunnerEnabled(Boolean(runnerDevicesRes.value.runner_enabled));
-        setRunnerDevices(
-          Array.isArray(runnerDevicesRes.value.items) ? [...runnerDevicesRes.value.items] : [],
-        );
+        applyRunnerDevicesPayload(runnerDevicesRes.value);
       }
     } catch {
       // Non-blocking background hydration; individual panels refresh on open.
     }
-  }, []);
+  }, [applyRunnerDevicesPayload]);
 
   const applyCriticalDeskSnapshot = useCallback(
     async (
@@ -1308,10 +1350,7 @@ export function App() {
         if (docsRes.status === 'fulfilled') setIdentityDocs(docsRes.value.items);
         if (devicesRes.status === 'fulfilled') setDevices(devicesRes.value.items);
         if (runnerDevicesRes.status === 'fulfilled') {
-          setRunnerEnabled(Boolean(runnerDevicesRes.value.runner_enabled));
-          setRunnerDevices(
-            Array.isArray(runnerDevicesRes.value.items) ? [...runnerDevicesRes.value.items] : [],
-          );
+          applyRunnerDevicesPayload(runnerDevicesRes.value);
         }
         if (modelRes.status === 'fulfilled') {
           setModelConfig(modelRes.value);
@@ -3750,6 +3789,7 @@ export function App() {
                 copy={copy}
                 locale={locale}
                 timezone={userState.timezone}
+                externalProfiles={externalProfiles}
                 docked={isSplit}
                 allowDockSplit={isDesktopViewport}
                 goals={goals}
@@ -4269,12 +4309,18 @@ export function App() {
                 ]);
                 setDevices(res.items);
                 if (runnerRes) {
-                  setRunnerEnabled(Boolean(runnerRes.runner_enabled));
-                  setRunnerDevices(Array.isArray(runnerRes.items) ? [...runnerRes.items] : []);
+                  applyRunnerDevicesPayload(runnerRes);
                 }
               }}
               runnerEnabled={runnerEnabled}
               runnerDevices={runnerDevices}
+              runnerPublicOrigin={runnerPublicOrigin}
+              runnerAllowInsecureLoopback={runnerAllowInsecureLoopback}
+              externalProfiles={externalProfiles}
+              hostAgents={hostAgents}
+              hostAgentsLoading={hostAgentsLoading}
+              hostAgentsError={hostAgentsError}
+              onRefreshHostAgents={handleRefreshHostAgents}
               latestRunnerPairing={latestRunnerPairing}
               onCreateRunnerPairing={async () => {
                 const pairing = await ailoraApi.createRunnerPairingCode(300);
@@ -4283,8 +4329,7 @@ export function App() {
               onRevokeRunnerDevice={async (id) => {
                 await ailoraApi.revokeRunnerDevice(id);
                 const res = await ailoraApi.listRunnerDevices();
-                setRunnerEnabled(Boolean(res.runner_enabled));
-                setRunnerDevices(Array.isArray(res.items) ? [...res.items] : []);
+                applyRunnerDevicesPayload(res);
               }}
               onSaveModelConfig={async (payload) => {
                 const res = await ailoraApi.saveModelConfig(payload);
@@ -4831,6 +4876,7 @@ export function App() {
               copy={copy}
               locale={locale}
               timezone={userState.timezone}
+              externalProfiles={externalProfiles}
               onClose={closeInspectRoutine}
               onToggleEnabled={async (routineId, enabled) => {
                 await ailoraApi.updateRoutine(routineId, { enabled });
@@ -4849,6 +4895,22 @@ export function App() {
                 ]);
                 setInspectRoutineDetail(detail);
                 setRoutines(list.routines);
+              }}
+              onChangeExecutionBackend={async (routineId, patch) => {
+                try {
+                  await ailoraApi.updateRoutine(routineId, patch);
+                  const [detail, list] = await Promise.all([
+                    ailoraApi.getRoutineDetail(routineId),
+                    ailoraApi.listRoutines(),
+                  ]);
+                  if (inspectRoutineIdRef.current === routineId) {
+                    setInspectRoutineDetail(detail);
+                  }
+                  setRoutines(list.routines);
+                  showTransientNote(copy.footprint.executionBackendUpdatedToast);
+                } catch (err) {
+                  showTransientNote(formatLocalizedError(err, locale));
+                }
               }}
               onEditInChat={(seed) => {
                 seedComposerIdempotent(seed);

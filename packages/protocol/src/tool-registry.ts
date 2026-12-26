@@ -17,6 +17,7 @@ import { GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS } from './workspace.js';
 import { RECALL_RUN_LOGS_MAX_OUTPUT_BYTES, RecallRunLogsInputSchema } from './recall.js';
 import { EmailSendInputSchema, PlainEmailAddressSchema } from './email.js';
 import { formatAppDeliveryContractForMain } from './board-html.js';
+import { WorkerRuntimeKindSchema } from './worker-runtime.js';
 
 /**
  * Unified tool registry (`docs/adr/0034-toolchain-hardening-unified-registry-and-long-horizon-runtime.md`
@@ -387,11 +388,13 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   manage_commitment: conversationTool({
     name: 'manage_commitment',
     description:
-      'Create or pause/resume reminders (`delay_minutes`/`run_at_iso`/`cron_expr`) or scheduled tasks (`kind="agent"`) in 约定. Keep `permission_mode="auto"` for `kind="agent"` creation (shows confirmation slip; skip `present_question`). Set `track_in_watch=true` only if Watch tracking was asked.',
+      'Create or pause/resume reminders (`delay_minutes`/`run_at_iso`/`cron_expr`) or scheduled tasks (`kind="agent"`, optional `runtime_backend`/`target_agent`) in 约定. Keep `permission_mode="auto"` for `kind="agent"` creation (shows confirmation slip; skip `present_question`). Set `track_in_watch=true` only if Watch tracking was asked.',
     inputSchema: z.object({
       action: z.enum(['create_once', 'create_recurring', 'pause', 'resume']).default('create_once'),
       kind: z.enum(['reminder', 'agent']).default('reminder'),
       permission_mode: z.enum(['auto', 'ask']).default('auto'),
+      runtime_backend: WorkerRuntimeKindSchema.optional(),
+      target_agent: z.string().min(1).max(160).optional(),
       title: z.string().min(1).max(100).optional(),
       reminder_text: z.string().max(MAX_USER_REQUEST_CHARS).optional(),
       delay_minutes: z.number().min(0.25).max(10_080).optional(),

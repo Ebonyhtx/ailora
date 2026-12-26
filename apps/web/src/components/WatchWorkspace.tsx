@@ -49,6 +49,7 @@ import { isFinishedOneShot } from '../lib/routine-status.js';
 import { TimeField } from './ui/TimeField.js';
 import { ConfirmDialog } from './ui/ConfirmDialog.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
+import { KNOWN_EXTERNAL_AGENT_CLIS } from '@ailora/protocol';
 import type {
   ComposerContextRef,
   GoalDeleteImpact,
@@ -60,6 +61,7 @@ import type {
   GoalWorkspaceSnapshot,
   LocaleCode,
   RoutineRecord,
+  RunnerProfileCardRecord,
   RunRecord,
 } from '../lib/types.js';
 
@@ -85,6 +87,7 @@ export interface WatchWorkspaceProps {
   readonly goals: readonly GoalRecord[];
   readonly loading?: boolean | undefined;
   readonly routines?: readonly RoutineRecord[] | undefined;
+  readonly externalProfiles?: readonly RunnerProfileCardRecord[] | undefined;
   readonly runs?: readonly RunRecord[] | undefined;
   readonly focusGoal?:
     | {
@@ -154,6 +157,7 @@ export function WatchWorkspace({
   goals,
   loading = false,
   routines = [],
+  externalProfiles = [],
   runs,
   focusGoal,
   onFocusConsumed,
@@ -1739,11 +1743,12 @@ export function WatchWorkspace({
                                         {rt.title}
                                       </span>
                                       <span
-                                        className="shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium"
+                                        className="shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium border"
                                         style={{
                                           background: isEnabled
-                                            ? 'var(--ailora-surface-paper)'
-                                            : 'var(--ailora-surface-subtle)',
+                                            ? 'var(--ailora-surface-subtle)'
+                                            : 'var(--ailora-surface-paper)',
+                                          borderColor: 'var(--ailora-border-subtle)',
                                           color: isEnabled
                                             ? 'var(--ailora-text-secondary)'
                                             : 'var(--ailora-text-muted)',
@@ -1751,6 +1756,44 @@ export function WatchWorkspace({
                                       >
                                         {routineBadgeLabel(rt)}
                                       </span>
+                                      {rt.worker_adapter === 'acp' || rt.worker_adapter === 'a2a'
+                                        ? (() => {
+                                            const matchedProfile = externalProfiles.find(
+                                              (p) =>
+                                                p.runtime_kind === rt.worker_adapter &&
+                                                p.id === rt.target_agent &&
+                                                (!rt.runner_device_id ||
+                                                  p.runner_device_id === rt.runner_device_id),
+                                            );
+                                            const matchedCli = rt.target_agent
+                                              ? KNOWN_EXTERNAL_AGENT_CLIS.find(
+                                                  (c) => c.id === rt.target_agent,
+                                                )
+                                              : undefined;
+                                            const agentName =
+                                              matchedProfile?.display_name ??
+                                              matchedCli?.display_name ??
+                                              rt.target_agent ??
+                                              rt.worker_adapter.toUpperCase();
+                                            const badgeText =
+                                              agentName === rt.worker_adapter.toUpperCase()
+                                                ? agentName
+                                                : `${rt.worker_adapter.toUpperCase()} · ${agentName}`;
+                                            return (
+                                              <span
+                                                className="max-w-[10rem] truncate rounded-full px-1.5 py-0.5 text-xs font-medium border"
+                                                title={badgeText}
+                                                style={{
+                                                  background: 'var(--ailora-surface-subtle)',
+                                                  borderColor: 'var(--ailora-border-subtle)',
+                                                  color: 'var(--ailora-accent-sage)',
+                                                }}
+                                              >
+                                                {badgeText}
+                                              </span>
+                                            );
+                                          })()
+                                        : null}
                                     </span>
                                     <span
                                       className="block pl-[18px] text-xs"

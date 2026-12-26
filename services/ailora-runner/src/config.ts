@@ -160,6 +160,109 @@ export function runnerProfilesToCards(
   );
 }
 
+function normalizePathForCompare(p: string, platform: NodeJS.Platform): string {
+  const resolved = resolve(p);
+  return platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isPathWithinAnyWorkspace(
+  candidate: string,
+  allowedWorkspaces: readonly string[],
+  platform: NodeJS.Platform,
+): boolean {
+  const normCandidate = normalizePathForCompare(candidate, platform);
+  return allowedWorkspaces.some((workspace) => {
+    const normWs = normalizePathForCompare(workspace, platform);
+    if (normCandidate === normWs || normCandidate.startsWith(`${normWs}${sep}`)) return true;
+    try {
+      const realWs = normalizePathForCompare(realpathSync(workspace), platform);
+      return normCandidate === realWs || normCandidate.startsWith(`${realWs}${sep}`);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Canonicalizes a private runner file path by resolving symlinks on its nearest existing
+ * ancestor (plus the file itself when present) so alias paths like `/var/...` and
+ * `/private/var/...` resolve to the same canonical target before collision checks.
+ */
+export function canonicalizePrivateFilePath(filePath: string): string {
+  const resolvedPath = resolve(filePath);
+  let probe = dirname(resolvedPath);
+  while (!existsSync(probe)) {
+    const parent = dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  if (!existsSync(probe)) return resolvedPath;
+  const realProbe = realpathSync(probe);
+  return resolve(realProbe, relative(probe, resolvedPath));
+}
+
+export function areSamePrivateFilePath(
+  a: string,
+  b: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const canonA = canonicalizePrivateFilePath(a);
+  const canonB = canonicalizePrivateFilePath(b);
+  return platform === 'win32' ? canonA.toLowerCase() === canonB.toLowerCase() : canonA === canonB;
+}
+
+/**
+ * Ensures private runner files (`config_path` and `state_path`) stay strictly outside every
+ * agent-writable `allowed_workspaces` root (both lexically and after symlink resolution) and
+ * are never symlinks or non-regular files.
+ */
+export function assertPrivateRunnerFilePath(
+  filePath: string,
+  allowedWorkspaces: readonly string[],
+  label: 'state_path' | 'config_path',
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const resolvedPath = resolve(filePath);
+  if (isPathWithinAnyWorkspace(resolvedPath, allowedWorkspaces, platform)) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Runner ${label} must not be inside an allowed workspace`,
+    );
+  }
+  try {
+    const realTarget = canonicalizePrivateFilePath(resolvedPath);
+    if (isPathWithinAnyWorkspace(realTarget, allowedWorkspaces, platform)) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Runner ${label} resolves inside an allowed workspace`,
+      );
+    }
+  } catch (err) {
+    if (err instanceof AiloraError) throw err;
+    throw new AiloraError('ERR_VALIDATION', `Runner ${label} cannot be resolved safely`);
+  }
+  // lstat directly so dangling symlinks at filePath are refused instead of skipped.
+  try {
+    const stat = lstatSync(resolvedPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new AiloraError('ERR_VALIDATION', `Runner ${label} must be a regular file`);
+    }
+    const realFile = realpathSync(resolvedPath);
+    if (isPathWithinAnyWorkspace(realFile, allowedWorkspaces, platform)) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Runner ${label} resolves inside an allowed workspace`,
+      );
+    }
+  } catch (err) {
+    if (err instanceof AiloraError) throw err;
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new AiloraError('ERR_VALIDATION', `Runner ${label} cannot be inspected safely`);
+    }
+  }
+  return resolvedPath;
+}
+
 export function resolveRunnerConfig(
   raw: RunnerConfigFile,
   options: { readonly homeDir?: string | undefined; readonly cwd?: string | undefined } = {},
@@ -193,53 +296,13 @@ export function resolveRunnerConfig(
     }
     return { ...profile, canonicalWorkspace };
   });
-  const statePath =
+  const statePath = assertPrivateRunnerFilePath(
     parsed.state_path !== undefined
-      ? resolve(parsed.state_path)
-      : join(options.homeDir ?? homedir(), '.ailora-runner', 'state.json');
-  const withinWorkspace = (candidate: string): boolean =>
-    allowedWorkspaces.some(
-      (workspace) => candidate === workspace || candidate.startsWith(`${workspace}${sep}`),
-    );
-  if (withinWorkspace(statePath)) {
-    throw new AiloraError(
-      'ERR_VALIDATION',
-      'Runner state_path must not be inside an allowed workspace',
-    );
-  }
-  let probe = dirname(statePath);
-  while (!existsSync(probe)) {
-    const parent = dirname(probe);
-    if (parent === probe) break;
-    probe = parent;
-  }
-  if (existsSync(probe)) {
-    try {
-      const realProbe = realpathSync(probe);
-      const realState = resolve(realProbe, relative(probe, statePath));
-      if (withinWorkspace(realState)) {
-        throw new AiloraError(
-          'ERR_VALIDATION',
-          'Runner state_path resolves inside an allowed workspace',
-        );
-      }
-    } catch (err) {
-      if (err instanceof AiloraError) throw err;
-      throw new AiloraError('ERR_VALIDATION', 'Runner state_path cannot be resolved safely');
-    }
-  }
-  // lstat directly so dangling symlinks at state_path are refused instead of skipped.
-  try {
-    const stat = lstatSync(statePath);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw new AiloraError('ERR_VALIDATION', 'Runner state_path must be a regular file');
-    }
-  } catch (err) {
-    if (err instanceof AiloraError) throw err;
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      throw new AiloraError('ERR_VALIDATION', 'Runner state_path cannot be inspected safely');
-    }
-  }
+      ? parsed.state_path
+      : join(options.homeDir ?? homedir(), '.ailora-runner', 'state.json'),
+    allowedWorkspaces,
+    'state_path',
+  );
   if (parsed.reconnect_max_ms < parsed.reconnect_min_ms) {
     throw new AiloraError('ERR_VALIDATION', 'reconnect_max_ms must be >= reconnect_min_ms');
   }
@@ -268,6 +331,15 @@ export function loadRunnerConfigFile(
   if (!existsSync(configPath)) {
     throw new AiloraError('ERR_VALIDATION', `Runner config not found: ${configPath}`);
   }
+  try {
+    const stat = lstatSync(configPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new AiloraError('ERR_VALIDATION', 'Runner config_path must be a regular file');
+    }
+  } catch (err) {
+    if (err instanceof AiloraError) throw err;
+    throw new AiloraError('ERR_VALIDATION', 'Runner config_path cannot be inspected safely');
+  }
   let parsedRaw: unknown;
   try {
     parsedRaw = JSON.parse(readFileSync(configPath, 'utf8')) as unknown;
@@ -280,7 +352,9 @@ export function loadRunnerConfigFile(
       details: { issues: parsed.error.issues },
     });
   }
-  return resolveRunnerConfig(parsed.data, options);
+  const resolved = resolveRunnerConfig(parsed.data, options);
+  assertPrivateRunnerFilePath(configPath, resolved.allowedWorkspaces, 'config_path');
+  return resolved;
 }
 
 export function loadRunnerState(statePath: string): RunnerState | null {

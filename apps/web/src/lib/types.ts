@@ -184,6 +184,8 @@ export interface EphemeralSlipPayload {
   readonly use_case?: string | undefined;
   readonly cron_expr?: string | undefined;
   readonly routine_kind?: string | undefined;
+  readonly worker_adapter?: string | undefined;
+  readonly target_agent?: string | undefined;
   readonly risk_tier?: 'low' | 'medium' | 'high' | undefined;
   readonly scope?: 'once' | 'run' | 'always' | undefined;
   readonly expires_at?: string | undefined;
@@ -1352,6 +1354,29 @@ export interface RunnerProfileCardRecord {
   readonly default_workspace?: string | undefined;
   readonly version?: string | undefined;
   readonly health?: 'online' | 'offline' | 'degraded' | undefined;
+  readonly runner_device_id?: string | undefined;
+  readonly runner_device_name?: string | undefined;
+}
+
+export interface DetectedExternalAgentRecord {
+  readonly id: string;
+  readonly display_name: string;
+  readonly status: 'ready' | 'needs_bridge' | 'not_installed';
+  readonly acp_command: string | null;
+  readonly acp_args: readonly string[];
+  readonly base_command: string;
+  readonly base_installed: boolean;
+  readonly version: string | null;
+  readonly install_command: string;
+  readonly bridge_install_command: string | null;
+  readonly login_command: string;
+  readonly capabilities: readonly string[];
+  readonly tool_families: readonly string[];
+}
+
+export interface HostExternalAgentsPayload {
+  readonly detected_at: string;
+  readonly items: readonly DetectedExternalAgentRecord[];
 }
 
 export interface RunnerDeviceRecord {
@@ -1370,7 +1395,10 @@ export interface RunnerDeviceRecord {
 export interface RunnerDevicesPayload {
   readonly runner_enabled: boolean;
   readonly protocol_version: string;
+  readonly public_origin?: string | null | undefined;
+  readonly allow_insecure_loopback?: boolean | undefined;
   readonly items: readonly RunnerDeviceRecord[];
+  readonly external_profiles?: readonly RunnerProfileCardRecord[] | undefined;
 }
 
 export interface RunnerPairingCodePayload {
@@ -1897,6 +1925,10 @@ export interface RoutineRecord {
   readonly last_status?: string | null | undefined;
   readonly kind?: RoutineKind | undefined;
   readonly permission_mode?: 'auto' | 'ask' | undefined;
+  readonly worker_adapter?:
+    'builtin' | 'acp' | 'a2a' | 'codex' | 'claude_code' | 'http_agent' | undefined;
+  readonly target_agent?: string | null | undefined;
+  readonly runner_device_id?: string | null | undefined;
   readonly intent?: string | undefined;
   readonly source_text?: string | null | undefined;
   readonly source_message_id?: string | null | undefined;
@@ -1922,6 +1954,10 @@ export interface RoutineDetailPayload {
     readonly intent: string;
     readonly kind: RoutineKind;
     readonly permission_mode: 'auto' | 'ask';
+    readonly worker_adapter?:
+      'builtin' | 'acp' | 'a2a' | 'codex' | 'claude_code' | 'http_agent' | undefined;
+    readonly target_agent?: string | undefined;
+    readonly runner_device_id?: string | undefined;
     readonly one_shot: boolean;
     readonly time_zone?: string | undefined;
   };

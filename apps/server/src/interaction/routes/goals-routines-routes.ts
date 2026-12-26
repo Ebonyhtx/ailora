@@ -133,6 +133,9 @@ function decorateRoutineRow(raw: RoutineRouteRow): Record<string, unknown> {
     ...raw,
     kind: cfg.kind,
     permission_mode: cfg.permission_mode,
+    worker_adapter: cfg.worker_adapter,
+    target_agent: cfg.target_agent ?? null,
+    runner_device_id: cfg.runner_device_id ?? null,
     intent: cfg.intent,
     source_text: raw.source_text ?? null,
     source_message_id: raw.source_message_id ?? null,
@@ -739,6 +742,9 @@ const RoutineSetupParamsSchema = z
     autonomy_offers: z.array(AutonomyOfferSchema).max(4).optional(),
     expected_recipients: z.array(z.string().min(3).max(254)).max(50).optional(),
     expected_sites: z.array(z.string().min(1).max(253)).max(50).optional(),
+    worker_adapter: z.enum(['builtin', 'acp', 'a2a']).optional(),
+    target_agent: z.string().min(1).max(160).nullable().optional(),
+    runner_device_id: z.string().min(1).max(120).nullable().optional(),
     next_run_at: z.string().datetime({ offset: true }).optional(),
     remind_at: z.string().datetime({ offset: true }).optional(),
   })
@@ -1105,6 +1111,15 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
             ...(params.expected_sites && params.expected_sites.length > 0
               ? { expected_sites: params.expected_sites }
               : {}),
+            ...(params.worker_adapter ? { worker_adapter: params.worker_adapter } : {}),
+            ...(params.worker_adapter &&
+            params.worker_adapter !== 'builtin' &&
+            params.target_agent?.trim()
+              ? { target_agent: params.target_agent.trim() }
+              : {}),
+            ...(params.worker_adapter === 'acp' && params.runner_device_id?.trim()
+              ? { runner_device_id: params.runner_device_id.trim() }
+              : {}),
           },
         });
         if (!created.ok) throw new AiloraError('ERR_VALIDATION', created.error);
@@ -1296,6 +1311,9 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
           source_text: z.string().max(MAX_USER_REQUEST_CHARS).optional(),
           source_message_id: z.string().min(1).max(128).optional(),
           permission_mode: z.enum(['auto', 'ask']).optional(),
+          worker_adapter: z.enum(['builtin', 'acp', 'a2a']).optional(),
+          target_agent: z.string().min(1).max(160).nullable().optional(),
+          runner_device_id: z.string().min(1).max(120).nullable().optional(),
           misfire_policy: z.enum(['skip', 'run_once']).optional(),
           delay_minutes: z.number().min(0.25).max(10080).optional(),
           goal_id: z.string().min(1).max(128).nullable().optional(),
@@ -1317,9 +1335,38 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
         ? new Date(Date.now() + body.delay_minutes * 60_000).toISOString()
         : undefined;
     const rawSopId = body.sop_id ?? null;
+    const requestedAdapter = body.worker_adapter ?? 'builtin';
+    const hasNonNullTargetAgent =
+      typeof body.target_agent === 'string' && body.target_agent.trim().length > 0;
+    const hasNonNullRunnerDevice =
+      typeof body.runner_device_id === 'string' && body.runner_device_id.trim().length > 0;
+    if (requestedAdapter === 'builtin' && (hasNonNullTargetAgent || hasNonNullRunnerDevice)) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'target_agent and runner_device_id require worker_adapter "acp" or "a2a".',
+      );
+    }
+    if (requestedAdapter !== 'acp' && hasNonNullRunnerDevice) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'runner_device_id is supported only when worker_adapter is "acp".',
+      );
+    }
+    if (requestedAdapter !== 'builtin' && body.kind && body.kind !== 'agent') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'External execution backends (acp/a2a) are supported only for agent routines.',
+      );
+    }
+    if (requestedAdapter !== 'builtin' && rawSopId && rawSopId !== 'sop.agent.task') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Built-in SOP routines cannot use an external execution backend.',
+      );
+    }
     const resolvedKind =
       body.kind ??
-      (rawSopId === 'sop.agent.task'
+      (requestedAdapter !== 'builtin' || rawSopId === 'sop.agent.task'
         ? 'agent'
         : rawSopId?.startsWith('sop.reminder')
           ? 'reminder'
@@ -1328,6 +1375,10 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
       resolvedKind === 'agent' || rawSopId === 'sop.agent.task'
         ? null
         : (rawSopId ?? 'sop.reminder.deliver');
+    const resolvedTargetAgent =
+      requestedAdapter !== 'builtin' ? body.target_agent?.trim() || undefined : undefined;
+    const resolvedRunnerDeviceId =
+      requestedAdapter === 'acp' ? body.runner_device_id?.trim() || undefined : undefined;
     const createdResult = createRoutineWithWatchGoal(deps.db, {
       threadId,
       title: body.title,
@@ -1342,6 +1393,9 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
       config: {
         kind: resolvedKind,
         permission_mode: body.permission_mode ?? 'auto',
+        worker_adapter: requestedAdapter,
+        ...(resolvedTargetAgent ? { target_agent: resolvedTargetAgent } : {}),
+        ...(resolvedRunnerDeviceId ? { runner_device_id: resolvedRunnerDeviceId } : {}),
         intent: body.intent ?? body.title,
         one_shot: isOneShot,
         time_zone: tz,
@@ -1365,6 +1419,9 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
           title: z.string().min(1).max(100).optional(),
           intent: z.string().min(1).max(MAX_USER_REQUEST_CHARS).optional(),
           goal_id: z.string().min(1).max(128).nullable().optional(),
+          worker_adapter: z.enum(['builtin', 'acp', 'a2a']).optional(),
+          target_agent: z.string().min(1).max(160).nullable().optional(),
+          runner_device_id: z.string().min(1).max(120).nullable().optional(),
         })
         .strict()
         .refine(
@@ -1373,7 +1430,10 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
             val.permission_mode !== undefined ||
             val.title !== undefined ||
             val.intent !== undefined ||
-            val.goal_id !== undefined,
+            val.goal_id !== undefined ||
+            val.worker_adapter !== undefined ||
+            val.target_agent !== undefined ||
+            val.runner_device_id !== undefined,
           { message: 'At least one updatable field is required' },
         ),
     );
@@ -1414,11 +1474,76 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
           }
         }
       }
-      const nextCfg = {
+      const backendTouched =
+        body.worker_adapter !== undefined ||
+        body.target_agent !== undefined ||
+        body.runner_device_id !== undefined;
+      const isHistoricalAdapter =
+        parsedConfig.worker_adapter === 'codex' ||
+        parsedConfig.worker_adapter === 'claude_code' ||
+        parsedConfig.worker_adapter === 'http_agent';
+      if (backendTouched && isHistoricalAdapter && body.worker_adapter === undefined) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'Historical routine adapter is read-only; specify worker_adapter ("builtin", "acp", or "a2a") to update it.',
+        );
+      }
+      const nextAdapter = body.worker_adapter ?? parsedConfig.worker_adapter;
+      const patchHasTargetAgent =
+        typeof body.target_agent === 'string' && body.target_agent.trim().length > 0;
+      const patchHasRunnerDevice =
+        typeof body.runner_device_id === 'string' && body.runner_device_id.trim().length > 0;
+      if (backendTouched) {
+        if (nextAdapter !== 'builtin' && parsedConfig.kind !== 'agent') {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            'External execution backends (acp/a2a) are supported only for agent routines.',
+          );
+        }
+        if (nextAdapter === 'builtin' && (patchHasTargetAgent || patchHasRunnerDevice)) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            'target_agent and runner_device_id require worker_adapter "acp" or "a2a".',
+          );
+        }
+        if (nextAdapter !== 'acp' && patchHasRunnerDevice) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            'runner_device_id is supported only when worker_adapter is "acp".',
+          );
+        }
+      }
+      const adapterSwitched =
+        body.worker_adapter !== undefined && body.worker_adapter !== parsedConfig.worker_adapter;
+      const targetChanged =
+        body.target_agent !== undefined &&
+        (body.target_agent?.trim() || undefined) !== parsedConfig.target_agent;
+      const nextTargetAgent =
+        nextAdapter === 'builtin'
+          ? undefined
+          : body.target_agent !== undefined
+            ? body.target_agent?.trim() || undefined
+            : adapterSwitched
+              ? undefined
+              : parsedConfig.target_agent;
+      const nextRunnerDeviceId =
+        nextAdapter !== 'acp'
+          ? undefined
+          : body.runner_device_id !== undefined
+            ? body.runner_device_id?.trim() || undefined
+            : adapterSwitched || targetChanged
+              ? undefined
+              : parsedConfig.runner_device_id;
+      const nextCfg: Record<string, unknown> = {
         ...parsedConfig,
         ...(body.permission_mode !== undefined ? { permission_mode: body.permission_mode } : {}),
         ...(body.intent !== undefined ? { intent: body.intent } : {}),
+        worker_adapter: nextAdapter,
       };
+      if (nextTargetAgent) nextCfg['target_agent'] = nextTargetAgent;
+      else delete nextCfg['target_agent'];
+      if (nextRunnerDeviceId) nextCfg['runner_device_id'] = nextRunnerDeviceId;
+      else delete nextCfg['runner_device_id'];
       const nextResumeEnabled =
         body.enabled === false && existing.paused_by === 'goal_lifecycle'
           ? 0

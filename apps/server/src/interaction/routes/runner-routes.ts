@@ -1,14 +1,18 @@
 import type { Hono } from 'hono';
 import {
   AiloraError,
+  AgentProfileCardSchema,
+  HostExternalAgentsResponseSchema,
   RUNNER_PROTOCOL_VERSION,
   RunnerDevicePublicSchema,
   RunnerPairingCodeCreatedSchema,
   RunnerPairingCodeCreateSchema,
   RunnerPairingRedeemRequestSchema,
   RunnerPairingRedeemResponseSchema,
+  type AgentProfileCard,
   type RunnerDevicePublic,
 } from '@ailora/protocol';
+import { createCachedHostAgentDetector } from '../../orchestrator/host-agent-detect.js';
 import {
   appendAuditLog,
   authenticateRunnerToken,
@@ -178,7 +182,18 @@ export function registerRunnerRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     );
   });
 
-  app.get('/api/runner/devices', (c) => {
+  const defaultDetectHostAgents = createCachedHostAgentDetector();
+
+  app.get('/api/runner/host-agents', async (c) => {
+    requireRunnerEnabled(deps);
+    const forceRefresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true';
+    const detector = deps.detectHostAgents ?? defaultDetectHostAgents;
+    const result = await detector({ forceRefresh });
+    c.header('cache-control', 'no-store');
+    return c.json(HostExternalAgentsResponseSchema.parse(result));
+  });
+
+  app.get('/api/runner/devices', async (c) => {
     const registry = deps.runnerRegistry;
     const online = new Set(registry ? registry.onlineDeviceIds() : []);
     const items: RunnerDevicePublic[] = listRunnerDevices(deps.db).map((device) =>
@@ -187,10 +202,52 @@ export function registerRunnerRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         online: online.has(device.id),
       }),
     );
+    const acpProfiles: AgentProfileCard[] = [];
+    for (const device of items) {
+      if (device.revoked_at) continue;
+      for (const profile of device.profiles) {
+        if (profile.runtime_kind !== 'acp') continue;
+        acpProfiles.push(
+          AgentProfileCardSchema.parse({
+            ...profile,
+            runner_device_id: device.id,
+            runner_device_name: device.display_name,
+            online: device.online && profile.online,
+            health: device.online ? (profile.health ?? 'online') : 'offline',
+            allowed_workspaces: device.allowed_workspaces,
+          }),
+        );
+      }
+    }
+    const a2aProfiles: AgentProfileCard[] = [];
+    if (deps.runtimeProfiles) {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const allProfiles = await Promise.race([
+          Promise.resolve(deps.runtimeProfiles()),
+          new Promise<readonly AgentProfileCard[]>((resolveTimeout) => {
+            timer = setTimeout(() => resolveTimeout([]), 2500);
+            timer.unref?.();
+          }),
+        ]);
+        for (const profile of allProfiles) {
+          if (profile.runtime_kind !== 'a2a') continue;
+          a2aProfiles.push(AgentProfileCardSchema.parse(profile));
+        }
+      } catch {
+        // Unreachable A2A endpoints simply contribute no profiles.
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    c.header('cache-control', 'no-store');
     return c.json({
       runner_enabled: deps.runnerEnabled === true,
       protocol_version: RUNNER_PROTOCOL_VERSION,
+      public_origin: deps.publicOrigin ?? deps.bundleMainOrigin ?? null,
+      allow_insecure_loopback: deps.allowInsecureLoopback === true,
       items,
+      external_profiles: [...acpProfiles, ...a2aProfiles],
     });
   });
 

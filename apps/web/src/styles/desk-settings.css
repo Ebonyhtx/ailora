@@ -1252,6 +1252,10 @@
     background: var(--ailora-surface-subtle);
     color: var(--ailora-accent-indigo);
   }
+  .device-list-icon[data-status='offline'] {
+    background: var(--ailora-surface-subtle);
+    color: var(--ailora-text-muted);
+  }
   .device-list-main {
     min-width: 0;
     flex: 1;
@@ -1284,6 +1288,10 @@
     font-size: var(--ailora-text-xs);
     font-weight: 500;
     white-space: nowrap;
+  }
+  .device-list-badge[data-status='offline'] {
+    background: var(--ailora-surface-subtle);
+    color: var(--ailora-text-muted);
   }
   .device-list-meta {
     display: flex;
@@ -1324,7 +1332,15 @@
       flex-wrap: wrap;
     }
     .device-list-row {
+      align-items: flex-start;
       flex-wrap: wrap;
+    }
+    .device-list-main {
+      flex: 1 1 calc(100% - var(--ailora-space-48) - var(--ailora-space-16));
+    }
+    .device-list-remove,
+    .device-list-current-note {
+      margin-left: auto;
     }
     .device-list-confirm {
       width: 100%;

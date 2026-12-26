@@ -117,6 +117,17 @@ export interface FootprintCopy {
   readonly permissionsLabel: string;
   readonly permissionAuto: string;
   readonly permissionAsk: string;
+  readonly executionBackendLabel: string;
+  readonly executionBackendBuiltin: string;
+  readonly executionBackendAcpTag: string;
+  readonly executionBackendA2aTag: string;
+  readonly executionBackendOfflineSuffix: string;
+  readonly executionBackendUnavailableSuffix: string;
+  readonly executionBackendOnlineBadge: string;
+  readonly executionBackendOfflineBadge: string;
+  readonly executionBackendUnavailableBadge: string;
+  readonly executionBackendHint: string;
+  readonly executionBackendUpdatedToast: string;
   readonly permissionSummaryPrefix: string;
   readonly permissionSummaryAuto: (count: number) => string;
   readonly permissionSummaryAsked: (count: number) => string;
@@ -266,6 +277,17 @@ export const FOOTPRINT_ZH: FootprintCopy = {
   permissionsLabel: '权限',
   permissionAuto: '按时自动执行',
   permissionAsk: '涉及动作先请示',
+  executionBackendLabel: '执行方式',
+  executionBackendBuiltin: 'Ailora 内置执行器（默认）',
+  executionBackendAcpTag: '本地运行器',
+  executionBackendA2aTag: '远程 A2A',
+  executionBackendOfflineSuffix: '（离线）',
+  executionBackendUnavailableSuffix: '（未连接）',
+  executionBackendOnlineBadge: '在线',
+  executionBackendOfflineBadge: '离线',
+  executionBackendUnavailableBadge: '未连接',
+  executionBackendHint: '可在「设置 → 设备与备份 → 外部代理」接入更多代理。',
+  executionBackendUpdatedToast: '已更新执行方式。',
   permissionSummaryPrefix: '这件事里：',
   permissionSummaryAuto: (count) => `自己处理 ${count} 项`,
   permissionSummaryAsked: (count) => `问过你 ${count} 次`,
@@ -417,6 +439,17 @@ export const FOOTPRINT_EN: FootprintCopy = {
   permissionsLabel: 'Permissions',
   permissionAuto: 'Run quietly',
   permissionAsk: 'Ask first',
+  executionBackendLabel: 'Execution backend',
+  executionBackendBuiltin: 'Ailora built-in worker (default)',
+  executionBackendAcpTag: 'Local runner',
+  executionBackendA2aTag: 'Remote A2A',
+  executionBackendOfflineSuffix: ' (offline)',
+  executionBackendUnavailableSuffix: ' (unavailable)',
+  executionBackendOnlineBadge: 'Online',
+  executionBackendOfflineBadge: 'Offline',
+  executionBackendUnavailableBadge: 'Unavailable',
+  executionBackendHint: 'Connect more agents in Settings -> Devices & Backup -> External agents.',
+  executionBackendUpdatedToast: 'Execution backend updated.',
   permissionSummaryPrefix: 'In this task: ',
   permissionSummaryAuto: (count) => `handled ${count} on its own`,
   permissionSummaryAsked: (count) => `asked you ${count} times`,

@@ -80,6 +80,7 @@ export interface ChatCopy {
   readonly eyebrowScheduledTask: string;
   readonly routineSlipFallbackTitle: string;
   readonly routineSlipFallbackPrompt: string;
+  readonly routineSlipExecutorPrefix: string;
   readonly decisionAllowAuto: string;
   readonly decisionAskFirst: string;
   readonly trustEyebrow: string;
@@ -485,6 +486,7 @@ export const CHAT_ZH: ChatCopy = {
   eyebrowScheduledTask: '约定',
   routineSlipFallbackTitle: '一件定时的事',
   routineSlipFallbackPrompt: '要允许它按时自己办，还是每次先问你？',
+  routineSlipExecutorPrefix: '执行方式：',
   decisionAllowAuto: '允许并创建',
   decisionAskFirst: '只创建，每次先问我',
   trustEyebrow: '托付',
@@ -905,6 +907,7 @@ export const CHAT_EN: ChatCopy = {
   eyebrowScheduledTask: 'Scheduled task',
   routineSlipFallbackTitle: 'A scheduled task',
   routineSlipFallbackPrompt: 'Allow this task to run quietly on schedule, or ask first?',
+  routineSlipExecutorPrefix: 'Execution backend: ',
   decisionAllowAuto: 'Allow and create',
   decisionAskFirst: 'Create, ask me first',
   trustEyebrow: 'Hand it over',

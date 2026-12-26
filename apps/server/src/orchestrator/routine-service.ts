@@ -17,6 +17,8 @@ export const RoutineConfigSchema = z
     kind: z.enum(['sop', 'reminder', 'agent']).default('sop'),
     permission_mode: z.enum(['auto', 'ask']).default('auto'),
     worker_adapter: WorkerAdapterKindSchema.default('builtin'),
+    target_agent: z.string().min(1).max(160).optional(),
+    runner_device_id: z.string().min(1).max(120).optional(),
     one_shot: z.boolean().default(false),
     target_thread_id: z.string().min(1).optional(),
     remind_at: z.string().datetime({ offset: true }).optional(),

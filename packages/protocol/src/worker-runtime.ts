@@ -570,3 +570,189 @@ export const RunnerDevicePublicSchema = z
   })
   .strict();
 export type RunnerDevicePublic = z.infer<typeof RunnerDevicePublicSchema>;
+
+/**
+ * ADR-0099 canonical catalog of ACP-capable external coding CLIs for credential-free
+ * discovery (`ailora-runner detect` / `pair` and read-only `GET /api/runner/host-agents`).
+ */
+export interface KnownExternalAgentCliSpec {
+  readonly id: string;
+  readonly display_name: string;
+  /** Ordered ACP executable candidates (first found on PATH wins). */
+  readonly acp_commands: readonly string[];
+  /** Default arguments appended when invoking the ACP executable over stdio. */
+  readonly acp_args: readonly string[];
+  /** Base interactive CLI executable checked when the ACP bridge is separate. */
+  readonly base_command: string;
+  /** Official CLI install guidance shown to users when not installed. */
+  readonly install_command: string;
+  /** Official ACP bridge install command when base CLI exists without an ACP adapter. */
+  readonly bridge_install_command: string | null;
+  /** Local terminal sign-in command (Ailora never reads or uploads credentials). */
+  readonly login_command: string;
+  readonly capabilities: readonly string[];
+  readonly tool_families: readonly string[];
+}
+
+export const KNOWN_EXTERNAL_AGENT_CLIS: readonly KnownExternalAgentCliSpec[] = [
+  {
+    id: 'claude-code',
+    display_name: 'Claude Code',
+    acp_commands: ['claude-agent-acp', 'claude-code-acp'],
+    acp_args: [],
+    base_command: 'claude',
+    install_command: 'npm install -g @anthropic-ai/claude-code',
+    bridge_install_command: 'npm install -g @agentclientprotocol/claude-agent-acp',
+    login_command: 'claude',
+    capabilities: ['code', 'files', 'documents', 'research'],
+    tool_families: ['files', 'shell'],
+  },
+  {
+    id: 'codex',
+    display_name: 'Codex CLI',
+    acp_commands: ['codex-acp'],
+    acp_args: [],
+    base_command: 'codex',
+    install_command: 'npm install -g @openai/codex',
+    bridge_install_command: 'npm install -g @zed-industries/codex-acp',
+    login_command: 'codex login',
+    capabilities: ['code', 'files', 'documents'],
+    tool_families: ['files', 'shell'],
+  },
+  {
+    id: 'gemini',
+    display_name: 'Gemini CLI',
+    acp_commands: ['gemini'],
+    acp_args: ['--experimental-acp'],
+    base_command: 'gemini',
+    install_command: 'npm install -g @google/gemini-cli',
+    bridge_install_command: null,
+    login_command: 'gemini',
+    capabilities: ['code', 'files', 'documents', 'research'],
+    tool_families: ['files', 'shell'],
+  },
+  {
+    id: 'opencode',
+    display_name: 'OpenCode',
+    acp_commands: ['opencode'],
+    acp_args: ['acp'],
+    base_command: 'opencode',
+    install_command: 'npm install -g opencode-ai',
+    bridge_install_command: null,
+    login_command: 'opencode auth login',
+    capabilities: ['code', 'files', 'documents'],
+    tool_families: ['files', 'shell'],
+  },
+  {
+    id: 'agy',
+    display_name: 'AGY CLI',
+    acp_commands: ['agy'],
+    acp_args: ['acp'],
+    base_command: 'agy',
+    install_command: 'agy --version',
+    bridge_install_command: null,
+    login_command: 'agy login',
+    capabilities: ['code', 'files', 'documents', 'research'],
+    tool_families: ['files', 'shell'],
+  },
+] as const;
+
+export const DetectedExternalAgentStatusSchema = z.enum(['ready', 'needs_bridge', 'not_installed']);
+export type DetectedExternalAgentStatus = z.infer<typeof DetectedExternalAgentStatusSchema>;
+
+export const DetectedExternalAgentSchema = z
+  .object({
+    id: ProfileIdSchema,
+    display_name: z.string().min(1).max(160),
+    status: DetectedExternalAgentStatusSchema,
+    acp_command: z.string().min(1).max(160).nullable(),
+    acp_args: z.array(z.string().max(160)).max(16).default([]),
+    base_command: z.string().min(1).max(160),
+    base_installed: z.boolean(),
+    version: z.string().max(120).nullable(),
+    install_command: z.string().min(1).max(300),
+    bridge_install_command: z.string().min(1).max(300).nullable(),
+    login_command: z.string().min(1).max(200),
+    capabilities: z.array(z.string().min(1).max(64)).max(32).default([]),
+    tool_families: z.array(z.string().min(1).max(64)).max(32).default([]),
+  })
+  .strict();
+export type DetectedExternalAgent = z.infer<typeof DetectedExternalAgentSchema>;
+
+export const HostExternalAgentsResponseSchema = z
+  .object({
+    detected_at: z.string().min(1).max(64),
+    items: z.array(DetectedExternalAgentSchema).max(32),
+  })
+  .strict();
+export type HostExternalAgentsResponse = z.infer<typeof HostExternalAgentsResponseSchema>;
+
+function stripShellControlChars(value: string): string {
+  let out = '';
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    if (code < 32 || code === 127) continue;
+    out += ch;
+  }
+  return out;
+}
+
+function escapeDoubleQuotedShellArg(value: string): string {
+  const cleaned = stripShellControlChars(value).trim();
+  // Strip trailing backslashes so the closing double quote can never be escaped on POSIX/Windows.
+  const withoutTrailingSlash = cleaned.replace(/\\+$/, '');
+  return withoutTrailingSlash
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\$/g, '\\$')
+    .replace(/`/g, '\\`');
+}
+
+/**
+ * Formats a ready-to-run `ailora-runner pair` command for Settings UI copy.
+ * Converts http(s) origins to ws(s) cleanly, double-quotes arguments to protect IPv6
+ * literals (`[::1]`) and workspace paths across shells, strips control characters, and
+ * adds `--allow-insecure-loopback` only for explicit loopback HTTP deployments.
+ */
+export function buildRunnerPairCommand(input: {
+  readonly publicOrigin: string;
+  readonly pairingCode: string;
+  readonly allowInsecureLoopback?: boolean | undefined;
+  readonly workspacePlaceholder?: string | undefined;
+}): string {
+  const rawOrigin = stripShellControlChars(input.publicOrigin).trim().replace(/\/+$/, '');
+  const code = stripShellControlChars(input.pairingCode).trim();
+  const workspace =
+    stripShellControlChars(input.workspacePlaceholder ?? '<workspace-root>').trim() ||
+    '<workspace-root>';
+  let serverArg = 'wss://ailora.example';
+  let needsLoopbackFlag = false;
+  try {
+    const parsed = new URL(rawOrigin);
+    if (!parsed.username && !parsed.password) {
+      if (parsed.protocol === 'https:') {
+        serverArg = `wss://${parsed.host}`;
+      } else if (parsed.protocol === 'http:') {
+        serverArg = `ws://${parsed.host}`;
+        needsLoopbackFlag = input.allowInsecureLoopback === true;
+      } else if (parsed.protocol === 'ws:') {
+        serverArg = `ws://${parsed.host}`;
+        needsLoopbackFlag = input.allowInsecureLoopback === true;
+      } else if (parsed.protocol === 'wss:') {
+        serverArg = `wss://${parsed.host}`;
+      }
+    }
+  } catch {
+    // Unparseable origins fall back to safe placeholder instead of injecting raw text.
+  }
+  const parts = [
+    'ailora-runner pair',
+    `--server "${escapeDoubleQuotedShellArg(serverArg)}"`,
+    `--code "${escapeDoubleQuotedShellArg(code)}"`,
+    `--workspace "${escapeDoubleQuotedShellArg(workspace)}"`,
+  ];
+  if (needsLoopbackFlag) {
+    parts.push('--allow-insecure-loopback');
+  }
+  return parts.join(' ');
+}

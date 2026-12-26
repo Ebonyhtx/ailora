@@ -21,6 +21,7 @@ import type {
   ApprovalPolicyState,
   AttentionCapsulePayload,
   BackupPreviewPayload,
+  HostExternalAgentsPayload,
   RunnerDevicesPayload,
   RunnerPairingCodePayload,
   BackupRestoreResult,
@@ -228,6 +229,10 @@ export const ailoraApi = {
 
   listRunnerDevices(): Promise<RunnerDevicesPayload> {
     return requestJson('/api/runner/devices');
+  },
+
+  detectHostExternalAgents(refresh = false): Promise<HostExternalAgentsPayload> {
+    return requestJson(`/api/runner/host-agents${refresh ? '?refresh=1' : ''}`);
   },
 
   createRunnerPairingCode(ttlSeconds = 300): Promise<RunnerPairingCodePayload> {
@@ -1467,6 +1472,9 @@ export const ailoraApi = {
     intent?: string | undefined;
     goal_id?: string | null | undefined;
     thread_id?: string | undefined;
+    worker_adapter?: 'builtin' | 'acp' | 'a2a' | undefined;
+    target_agent?: string | null | undefined;
+    runner_device_id?: string | null | undefined;
   }): Promise<RoutineRecord> {
     return requestJson('/api/routines', {
       method: 'POST',
@@ -1478,6 +1486,11 @@ export const ailoraApi = {
         ...(input.intent ? { intent: input.intent } : {}),
         ...(input.goal_id ? { goal_id: input.goal_id } : {}),
         ...(input.thread_id ? { thread_id: input.thread_id } : {}),
+        ...(input.worker_adapter ? { worker_adapter: input.worker_adapter } : {}),
+        ...(input.target_agent !== undefined ? { target_agent: input.target_agent } : {}),
+        ...(input.runner_device_id !== undefined
+          ? { runner_device_id: input.runner_device_id }
+          : {}),
       }),
     });
   },
@@ -1489,6 +1502,9 @@ export const ailoraApi = {
       permission_mode?: 'auto' | 'ask' | undefined;
       title?: string | undefined;
       goal_id?: string | null | undefined;
+      worker_adapter?: 'builtin' | 'acp' | 'a2a' | undefined;
+      target_agent?: string | null | undefined;
+      runner_device_id?: string | null | undefined;
     },
   ): Promise<RoutineRecord> {
     return requestJson(`/api/routines/${encodeURIComponent(id)}`, {

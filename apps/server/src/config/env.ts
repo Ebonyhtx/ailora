@@ -120,7 +120,7 @@ export interface ServerConfig {
   readonly allowedOrigins: readonly string[];
   readonly allowPrivateEgressHosts: readonly string[];
   readonly publicDir: string | undefined;
-  /** ADR-0071: outbound runner pairing/WebSocket endpoints are opt-in (default off). */
+  /** ADR-0071/ADR-0099: outbound runner support (auto-enabled on safe transports unless explicitly set). */
   readonly runnerEnabled: boolean;
   /** ADR-0071: explicit HTTPS-only allowlist for A2A endpoints (empty = A2A disabled). */
   readonly a2aAllowedEndpoints: readonly string[];
@@ -389,17 +389,17 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
   const defaultScheme = useHttpDefaultOrigin ? 'http' : 'https';
   const publicOrigin = explicitPublicOrigin ?? new URL(`${defaultScheme}://${defaultHost}`).origin;
   const publicOriginIsLoopback = isLoopbackHost(new URL(publicOrigin).hostname);
-  if (
-    data.AILORA_RUNNER_ENABLED === true &&
-    data.NODE_ENV === 'production' &&
-    !publicOrigin.startsWith('https://') &&
-    !(isLocalLoopback && publicOriginIsLoopback)
-  ) {
+  const runnerTransportSafe =
+    publicOrigin.startsWith('https://') ||
+    data.NODE_ENV !== 'production' ||
+    (isLocalLoopback && publicOriginIsLoopback);
+  if (data.AILORA_RUNNER_ENABLED === true && !runnerTransportSafe) {
     throw new AiloraError(
       'ERR_VALIDATION',
       'AILORA_RUNNER_ENABLED requires an https public origin in production (wss only)',
     );
   }
+  const runnerEnabled = data.AILORA_RUNNER_ENABLED ?? runnerTransportSafe;
   if (
     bundleOrigin &&
     isBundleHostNamespace(new URL(publicOrigin).hostname.toLowerCase(), bundleOrigin.hostname)
@@ -462,7 +462,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     allowedOrigins,
     allowPrivateEgressHosts,
     publicDir: data.AILORA_PUBLIC_DIR ? resolve(data.AILORA_PUBLIC_DIR) : undefined,
-    runnerEnabled: data.AILORA_RUNNER_ENABLED ?? false,
+    runnerEnabled,
     a2aAllowedEndpoints,
     voicePythonBin: emptyToUndefined(data.AILORA_VOICE_PYTHON_BIN),
     voiceSidecarCmd: emptyToUndefined(data.AILORA_VOICE_SIDECAR_CMD),

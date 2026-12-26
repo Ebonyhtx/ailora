@@ -12,9 +12,11 @@ import {
   AiloraError,
   BrowserBridgeHelloSchema,
   safeJsonParse,
+  type AgentProfileCard,
   type DiskHealth,
   type EmailTestConnectionInput,
   type EmailTestConnectionResult,
+  type HostExternalAgentsResponse,
   type LitestreamHealth,
   type McpOAuthStartResponse,
   type BundlePreviewMode,
@@ -236,9 +238,20 @@ export interface CreateInteractionAppDeps {
   readonly onRunCancelled?: ((runId: string, reason?: string) => void) | undefined;
   /** Quiesces retained persistent sandbox jobs for runs being cancelled/redone before reuse. */
   readonly quiesceRunSandboxJobs?: QuiesceRunSandboxJobsFn | undefined;
-  /** ADR-0071: outbound runner support is opt-in and disabled by default. */
+  /** ADR-0071/ADR-0099: outbound runner support (auto-enabled on safe transports unless disabled). */
   readonly runnerEnabled?: boolean | undefined;
   readonly runnerRegistry?: RunnerRegistry | undefined;
+  /** True only for local loopback http:// deployments where runner ws:// loopback is allowed. */
+  readonly allowInsecureLoopback?: boolean | undefined;
+  /** Unified external runtime profile provider (ACP runners + configured A2A agents). */
+  readonly runtimeProfiles?:
+    (() => Promise<readonly AgentProfileCard[]> | readonly AgentProfileCard[]) | undefined;
+  /** ADR-0099: read-only credential-free CLI detector for the Ailora host. */
+  readonly detectHostAgents?:
+    | ((options?: {
+        readonly forceRefresh?: boolean | undefined;
+      }) => Promise<HostExternalAgentsResponse>)
+    | undefined;
   readonly onHeartbeatSettingsChanged?: (() => void) | undefined;
   readonly progress?: ThreadProgressCoordinator | undefined;
   readonly pluginFetchArchive?:

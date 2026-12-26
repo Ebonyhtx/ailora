@@ -515,14 +515,39 @@ function selectRunner(
       reason: 'dispatch_owner',
     };
   }
-  if (preDevice && preProfile) {
-    const choice = options.registry
-      .listChoices()
-      .find((c) => c.deviceId === preDevice && c.profile.id === preProfile);
+  if (preDevice) {
+    const deviceChoices = options.registry.listChoices().filter((c) => c.deviceId === preDevice);
+    let choice: AcpRunnerChoice | undefined;
+    if (preProfile) {
+      choice = deviceChoices.find((c) => c.profile.id === preProfile);
+    } else if (targetAgent) {
+      const lowered = targetAgent.toLowerCase();
+      const matches = deviceChoices.filter(
+        (c) =>
+          c.profile.id === targetAgent ||
+          c.profile.id.toLowerCase() === lowered ||
+          c.profile.display_name.toLowerCase() === lowered,
+      );
+      if (matches.length > 1) {
+        throw new AiloraError(
+          'ERR_AGENT_NOT_FOUND',
+          `Agent "${targetAgent}" matches multiple profiles on runner device "${preDevice}"`,
+        );
+      }
+      choice = matches[0];
+    } else {
+      choice = [...deviceChoices].sort((a, b) => a.profile.id.localeCompare(b.profile.id))[0];
+    }
     if (!choice) {
       throw new AiloraError(
         'ERR_AGENT_NOT_FOUND',
         'The selected runner agent is no longer paired or available',
+      );
+    }
+    if (!choice.online) {
+      throw new AiloraError(
+        'ERR_RUNNER_UNAVAILABLE',
+        `Selected runner device "${choice.deviceName}" is currently offline`,
       );
     }
     let requestedWorkspace: string | undefined;

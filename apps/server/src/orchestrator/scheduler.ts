@@ -363,9 +363,11 @@ export class RoutineScheduler {
         },
         input_refs: [],
         worker_label: isAgentTask
-          ? (WORKER_ADAPTER_LABELS[
+          ? ((cfg.worker_adapter !== 'builtin' ? cfg.target_agent : undefined) ??
+            WORKER_ADAPTER_LABELS[
               (cfg.worker_adapter as keyof typeof WORKER_ADAPTER_LABELS) ?? 'builtin'
-            ] ?? 'Ailora')
+            ] ??
+            'Ailora')
           : flowId
             ? '例行整理'
             : 'Ailora',
@@ -402,6 +404,18 @@ export class RoutineScheduler {
             ? {
                 permission_mode: cfg.permission_mode ?? 'auto',
                 worker_adapter: cfg.worker_adapter ?? 'builtin',
+                ...(cfg.worker_adapter === 'acp' || cfg.worker_adapter === 'a2a'
+                  ? { runtime_backend: cfg.worker_adapter }
+                  : {}),
+                ...(cfg.worker_adapter !== 'builtin' && cfg.target_agent
+                  ? { target_agent: cfg.target_agent }
+                  : {}),
+                ...(cfg.worker_adapter === 'acp' && cfg.runner_device_id
+                  ? { runner_device_id: cfg.runner_device_id }
+                  : {}),
+                ...(cfg.worker_adapter === 'acp' && cfg.target_agent
+                  ? { runner_profile_id: cfg.target_agent }
+                  : {}),
               }
             : {}),
           ...(goalId ? { goal_id: goalId } : {}),

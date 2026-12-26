@@ -970,6 +970,24 @@ export class MainTurnRouter {
       } catch {
         runtimeSandboxStatus = undefined;
       }
+      let externalProfiles: readonly AgentProfileCard[] | undefined;
+      if (this.runtimeProfiles) {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          const all = await Promise.race([
+            Promise.resolve(this.runtimeProfiles()),
+            new Promise<readonly AgentProfileCard[]>((resolveTimeout) => {
+              timer = setTimeout(() => resolveTimeout([]), 1200);
+              timer.unref?.();
+            }),
+          ]);
+          externalProfiles = all.filter((profile) => profile.runtime_kind !== 'builtin');
+        } catch {
+          externalProfiles = undefined;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
       const loadCurrentContext = () =>
         loadTurnAgentContext(
           this.db,
@@ -984,6 +1002,7 @@ export class MainTurnRouter {
           routeMeta.inferred.contextWindow,
           toolDefinitionsText,
           runtimeSandboxStatus,
+          externalProfiles,
         );
       let context = loadCurrentContext();
       let compactionAttempts = 0;

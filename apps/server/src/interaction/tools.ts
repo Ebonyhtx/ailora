@@ -3662,6 +3662,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           .default('create_once'),
         kind: z.enum(['reminder', 'agent']).default('reminder'),
         permission_mode: z.enum(['auto', 'ask']).default('auto'),
+        runtime_backend: z.enum(['builtin', 'acp', 'a2a']).optional(),
+        target_agent: z.string().min(1).max(160).optional(),
         title: z.string().min(1).max(100).optional(),
         reminder_text: z.string().max(MAX_USER_REQUEST_CHARS).optional(),
         delay_minutes: z.number().min(0.25).max(10_080).optional(),
@@ -3679,6 +3681,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         action = 'create_once',
         kind = 'reminder',
         permission_mode = 'auto',
+        runtime_backend,
+        target_agent,
         title,
         reminder_text,
         delay_minutes,
@@ -3781,6 +3785,90 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         const sourceMessageId = ctx.sourceMessageId ?? null;
         const resolvedKind = kind === 'agent' ? 'agent' : 'reminder';
         const resolvedSopId = resolvedKind === 'agent' ? null : 'sop.reminder.deliver';
+        const requestedBackend = runtime_backend;
+        const requestedTarget = target_agent?.trim() || undefined;
+        let routineWorkerAdapter: 'builtin' | 'acp' | 'a2a' = 'builtin';
+        let routineTargetAgent: string | undefined;
+        let routineRunnerDeviceId: string | undefined;
+        let routineTargetOffline = false;
+        if (requestedBackend === 'builtin' && requestedTarget) {
+          return {
+            ok: false,
+            error_code: 'ERR_VALIDATION',
+            error: 'target_agent cannot be set when runtime_backend is "builtin".',
+          };
+        }
+        if ((requestedBackend && requestedBackend !== 'builtin') || requestedTarget) {
+          if (resolvedKind !== 'agent') {
+            return {
+              ok: false,
+              error_code: 'ERR_VALIDATION',
+              error:
+                'External execution backends (acp/a2a) can only be bound to scheduled agent tasks (`kind="agent"`), not plain reminders.',
+            };
+          }
+          const onlineSelection = await resolveDelegateRuntimeSelection(ctx, {
+            worker_profile: requestedBackend ?? 'builtin',
+            ...(requestedBackend ? { runtime_backend: requestedBackend } : {}),
+            ...(requestedTarget ? { target_agent: requestedTarget } : {}),
+          });
+          if (onlineSelection.ok) {
+            routineWorkerAdapter = onlineSelection.selection.backend;
+            routineTargetAgent =
+              routineWorkerAdapter !== 'builtin'
+                ? (onlineSelection.selection.target_agent ?? undefined)
+                : undefined;
+            routineRunnerDeviceId =
+              routineWorkerAdapter === 'acp'
+                ? (onlineSelection.selection.runner_device_id ?? undefined)
+                : undefined;
+          } else {
+            // For scheduled commitments, also allow binding to a currently offline paired ACP
+            // profile when it matches unambiguously, while failing closed on unknown/ambiguous targets.
+            let allProfiles: readonly AgentProfileCard[] = [];
+            try {
+              allProfiles = ctx.runtimeProfiles ? await ctx.runtimeProfiles() : [];
+            } catch {
+              allProfiles = [];
+            }
+            const candidates = allProfiles.filter((profile) => {
+              if (profile.runtime_kind === 'builtin') return false;
+              if (requestedBackend && profile.runtime_kind !== requestedBackend) return false;
+              if (!requestedTarget) return true;
+              const lowered = requestedTarget.toLowerCase();
+              return (
+                profile.id === requestedTarget ||
+                profile.id.toLowerCase() === lowered ||
+                profile.display_name.toLowerCase() === lowered
+              );
+            });
+            const distinctTargets = new Set(
+              candidates.map((p) => `${p.runtime_kind}:${p.runner_device_id ?? ''}:${p.id}`),
+            );
+            if (candidates.length === 0) {
+              return {
+                ok: false,
+                error_code: onlineSelection.error_code,
+                error: onlineSelection.error,
+              };
+            }
+            if (distinctTargets.size > 1) {
+              return {
+                ok: false,
+                error_code: 'ERR_AGENT_NOT_FOUND',
+                error: requestedTarget
+                  ? `Agent "${requestedTarget}" matches multiple external profiles across devices or backends; specify a unique agent first.`
+                  : 'Multiple offline external agent profiles exist; name the specific target_agent to bind to this commitment.',
+              };
+            }
+            const chosen = candidates[0]!;
+            routineWorkerAdapter = chosen.runtime_kind === 'a2a' ? 'a2a' : 'acp';
+            routineTargetAgent = chosen.id;
+            routineRunnerDeviceId =
+              routineWorkerAdapter === 'acp' ? (chosen.runner_device_id ?? undefined) : undefined;
+            routineTargetOffline = !chosen.online;
+          }
+        }
         if (goal_id) {
           const ownedGoal = ctx.db
             .prepare('SELECT id, thread_id, status FROM goals WHERE id = ?')
@@ -3830,10 +3918,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           const msgId = `msg_${randomUUID()}`;
           const cardId = `crd_${randomUUID().slice(0, 12)}`;
           const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+          const executorLabel =
+            routineWorkerAdapter !== 'builtin'
+              ? `外部代理「${routineTargetAgent ?? routineWorkerAdapter.toUpperCase()}」`
+              : 'Ailora';
           const promptText =
             input.mode === 'once'
-              ? `到点后由 Ailora 自动办理「${cleanTitle}」吗？`
-              : `按「${describeCronScheduleZh(input.cron_expr)}」自动办理「${cleanTitle}」吗？`;
+              ? `到点后由 ${executorLabel} 自动办理「${cleanTitle}」吗？`
+              : `按「${describeCronScheduleZh(input.cron_expr)}」由 ${executorLabel} 自动办理「${cleanTitle}」吗？`;
           let pendingGoalId: string | null = null;
           let offerGoalTitle: string | null = null;
           let offerGoalId: string | null = null;
@@ -3878,6 +3970,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             expires_at: expiresAt,
             routine_kind: resolvedKind,
             cron_expr: input.cron_expr,
+            ...(routineWorkerAdapter !== 'builtin'
+              ? {
+                  worker_adapter: routineWorkerAdapter,
+                  ...(routineTargetAgent ? { target_agent: routineTargetAgent } : {}),
+                }
+              : {}),
             ...(autonomyOffers.length > 0 ? { autonomy_offers: autonomyOffers } : {}),
           };
           const setupParams = {
@@ -3900,6 +3998,13 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               : {}),
             ...(normalizedExpectedSites.length > 0
               ? { expected_sites: normalizedExpectedSites }
+              : {}),
+            ...(routineWorkerAdapter !== 'builtin'
+              ? {
+                  worker_adapter: routineWorkerAdapter,
+                  ...(routineTargetAgent ? { target_agent: routineTargetAgent } : {}),
+                  ...(routineRunnerDeviceId ? { runner_device_id: routineRunnerDeviceId } : {}),
+                }
               : {}),
             ...(input.next_run_at ? { next_run_at: input.next_run_at } : {}),
             ...(input.remind_at ? { remind_at: input.remind_at } : {}),
@@ -3976,6 +4081,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             title: cleanTitle,
             kind: resolvedKind,
             cron_expr: input.cron_expr,
+            worker_adapter: routineWorkerAdapter,
+            ...(routineTargetAgent ? { target_agent: routineTargetAgent } : {}),
+            ...(routineTargetOffline ? { target_agent_currently_offline: true } : {}),
             goal_id: goal_id ?? null,
             will_create_goal: willCreatePendingGoal,
             pending_goal: willCreatePendingGoal
@@ -4012,6 +4120,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             config: {
               kind: resolvedKind,
               permission_mode,
+              worker_adapter: routineWorkerAdapter,
+              ...(routineTargetAgent ? { target_agent: routineTargetAgent } : {}),
+              ...(routineRunnerDeviceId ? { runner_device_id: routineRunnerDeviceId } : {}),
               one_shot: true,
               intent: intentText,
               target_thread_id: ctx.threadId,
@@ -4046,6 +4157,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             cron_expr: created.cron_expr,
             next_run_at: created.next_run_at,
             time_zone: tz,
+            worker_adapter: routineWorkerAdapter,
+            ...(routineTargetAgent ? { target_agent: routineTargetAgent } : {}),
+            ...(routineTargetOffline ? { target_agent_currently_offline: true } : {}),
           };
         }
 
@@ -4082,6 +4196,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           config: {
             kind: resolvedKind,
             permission_mode,
+            worker_adapter: routineWorkerAdapter,
+            ...(routineTargetAgent ? { target_agent: routineTargetAgent } : {}),
+            ...(routineRunnerDeviceId ? { runner_device_id: routineRunnerDeviceId } : {}),
             one_shot: false,
             intent: intentText,
             target_thread_id: ctx.threadId,
@@ -4119,6 +4236,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           cron_expr: created.cron_expr,
           next_run_at: created.next_run_at,
           time_zone: tz,
+          worker_adapter: routineWorkerAdapter,
+          ...(routineTargetAgent ? { target_agent: routineTargetAgent } : {}),
+          ...(routineTargetOffline ? { target_agent_currently_offline: true } : {}),
         };
       },
     }),

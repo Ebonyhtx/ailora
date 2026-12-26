@@ -55,3 +55,4 @@ export * from './brief-revisions.js';
 export * from './system-timer.js';
 export * from './app-actions-service.js';
 export * from './runner-registry.js';
+export * from './host-agent-detect.js';
