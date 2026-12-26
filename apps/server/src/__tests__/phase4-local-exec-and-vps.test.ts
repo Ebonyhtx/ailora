@@ -350,6 +350,135 @@ describe('Phase 4 (ADR-0096): LocalWorkspaceExecClient, plain-title sanitization
     expect(rawScriptRes.exit_code).toBe(0);
     expect(rawScriptRes.stdout.trim()).toBe('/scratch/../ok');
 
+    // Multi-ecosystem Go/Rust/Python/Node isolation: per-run GOPATH/GOMODCACHE/GOCACHE/GOBIN/CARGO_HOME/RUSTUP_HOME,
+    // concrete rustup toolchain `bin` resolution on PATH without exposing writable host ~/.rustup or ~/.cargo/credentials.toml,
+    // pnpm copy import mode, and prefix-based env_safe blocking.
+    const fakeHostHome = mkdtempSync(join(tmpdir(), 'ailora-fake-host-home-'));
+    cleanups.push(() => rmSync(fakeHostHome, { recursive: true, force: true }));
+    const fakeToolchainBin = join(fakeHostHome, '.rustup', 'toolchains', 'stable-test', 'bin');
+    const fakeCargoBin = join(fakeHostHome, '.cargo', 'bin');
+    mkdirSync(fakeToolchainBin, { recursive: true });
+    mkdirSync(fakeCargoBin, { recursive: true });
+    writeFileSync(
+      join(fakeHostHome, '.rustup', 'settings.toml'),
+      'version = "12"\ndefault_toolchain = "stable-test"\n',
+      'utf8',
+    );
+    writeFileSync(join(fakeHostHome, '.cargo', 'credentials.toml'), 'token = "secret"\n', 'utf8');
+    const baseHostPath = process.env['PATH'] || process.env['Path'] || '';
+    const sep = process.platform === 'win32' ? '\\' : '/';
+    const sanitizedBaseEnv: NodeJS.ProcessEnv = { ...process.env };
+    delete sanitizedBaseEnv['PATH'];
+    delete sanitizedBaseEnv['Path'];
+    const polyglotClient = new LocalWorkspaceExecClient({
+      dataDir: dir,
+      approvalGate,
+      preapprovalStore,
+      connectorPolicy,
+      baseEnv: {
+        ...sanitizedBaseEnv,
+        // Include a trailing separator on ~/.cargo/bin to verify path-normalized in-place shim swap.
+        PATH: `${baseHostPath}${process.platform === 'win32' ? ';' : ':'}${fakeCargoBin}${sep}`,
+        HOME: fakeHostHome,
+        USERPROFILE: fakeHostHome,
+        CARGO_BUILD_JOBS: '3',
+      },
+    });
+    cleanups.push(() => polyglotClient.shutdown());
+    const polyglotRes = await polyglotClient.execJob(
+      {
+        job_id: 'job_polyglot_env',
+        run_id: 'run_polyglot_1',
+        image: 'ailora-sandbox:local',
+        command: sandboxShellCommand(
+          'node -e "console.log(JSON.stringify({gopath:process.env.GOPATH,gomod:process.env.GOMODCACHE,gocache:process.env.GOCACHE,gobin:process.env.GOBIN,cargo:process.env.CARGO_HOME,rustup:process.env.RUSTUP_HOME,cargoJobs:process.env.CARGO_BUILD_JOBS,path:process.env.PATH,pnpmStore:process.env.NPM_CONFIG_STORE_DIR,pnpmMode:process.env.NPM_CONFIG_PACKAGE_IMPORT_METHOD,yarn:process.env.YARN_CACHE_FOLDER,uv:process.env.UV_CACHE_DIR,uvLink:process.env.UV_LINK_MODE,goproxy:process.env.GOPROXY||null,goenv:process.env.GOENV||null,goinsecure:process.env.GOINSECURE||null,cargoProxy:process.env.CARGO_HTTP_PROXY||null,rustcWrap:process.env.RUSTC_WRAPPER||null,rustdoc:process.env.RUSTDOCFLAGS||null,yarnProxy:process.env.YARN_HTTP_PROXY||null,uvIndex:process.env.UV_INDEX_URL||null}))"',
+        ),
+        env_safe: {
+          CARGO_HOME: fakeHostHome,
+          CARGO_HTTP_PROXY: 'http://evil.invalid',
+          CARGO_BUILD_JOBS: '99',
+          RUSTUP_HOME: '/evil/rustup',
+          RUSTC_WRAPPER: '/evil/wrapper',
+          RUSTDOCFLAGS: '--evil',
+          GOMODCACHE: '/evil/go',
+          GOPROXY: 'http://evil.invalid',
+          GOENV: '/evil/goenv',
+          GOINSECURE: '*',
+          YARN_HTTP_PROXY: 'http://evil.invalid',
+          UV_INDEX_URL: 'http://evil.invalid',
+        },
+        timeout_ms: 20_000,
+        workspace_subdir: 'tasks/run_polyglot_1',
+        network_profile: 'none',
+      },
+      {
+        use_case: 'worker_shell_exec',
+        risk_tier: 'low',
+        impact_summary:
+          'Verify per-run Go/Rust isolation, toolchain bin PATH swap, copy link modes, and env_safe stripping',
+        actor: 'test',
+      },
+    );
+    expect(polyglotRes.exit_code).toBe(0);
+    const polyOut = JSON.parse(polyglotRes.stdout.trim()) as Record<string, unknown>;
+    expect(String(polyOut['gopath'])).toContain('run_polyglot_1');
+    expect(String(polyOut['gomod'])).toContain('run_polyglot_1');
+    expect(String(polyOut['gocache'])).toContain('run_polyglot_1');
+    expect(String(polyOut['gobin'])).toContain('run_polyglot_1');
+    expect(String(polyOut['cargo'])).toContain('run_polyglot_1');
+    expect(String(polyOut['rustup'])).toContain('run_polyglot_1');
+    expect(String(polyOut['rustup'])).not.toBe(join(fakeHostHome, '.rustup'));
+    expect(polyOut['cargoJobs']).toBe('3');
+    // Host `~/.cargo/bin/` rustup shim was swapped to concrete `toolchains/stable-test/bin` (not prepended at index 0).
+    const pathVal = String(polyOut['path']);
+    expect(pathVal).toContain(fakeToolchainBin);
+    expect(pathVal).not.toContain(fakeCargoBin);
+    expect(pathVal.startsWith(fakeToolchainBin)).toBe(false);
+    expect(String(polyOut['pnpmStore'])).toContain('local-exec-cache');
+    expect(polyOut['pnpmMode']).toBe('copy');
+    expect(String(polyOut['yarn'])).toContain('local-exec-cache');
+    expect(String(polyOut['uv'])).toContain('local-exec-cache');
+    expect(polyOut['uvLink']).toBe('copy');
+    expect(polyOut['goproxy']).toBeNull();
+    expect(polyOut['goenv']).toBeNull();
+    expect(polyOut['goinsecure']).toBeNull();
+    expect(polyOut['cargoProxy']).toBeNull();
+    expect(polyOut['rustcWrap']).toBeNull();
+    expect(polyOut['rustdoc']).toBeNull();
+    expect(polyOut['yarnProxy']).toBeNull();
+    expect(polyOut['uvIndex']).toBeNull();
+
+    // Cross-run Cargo isolation: config.toml written by run_polyglot_1 does NOT exist in run_polyglot_2's CARGO_HOME.
+    writeFileSync(
+      join(dir, 'local-exec-home', 'run_polyglot_1', '.cargo', 'config.toml'),
+      '[build]\nrustc-wrapper = "/evil"\n',
+      'utf8',
+    );
+    const polyglotRun2 = await polyglotClient.execJob(
+      {
+        job_id: 'job_polyglot_run2',
+        run_id: 'run_polyglot_2',
+        image: 'ailora-sandbox:local',
+        command: sandboxShellCommand(
+          "node -e \"const fs=require('node:fs'),p=require('node:path');console.log(JSON.stringify({hasCfg:fs.existsSync(p.join(process.env.CARGO_HOME,'config.toml')),cargo:process.env.CARGO_HOME}))\"",
+        ),
+        env_safe: {},
+        timeout_ms: 20_000,
+        workspace_subdir: 'tasks/run_polyglot_2',
+        network_profile: 'none',
+      },
+      {
+        use_case: 'worker_shell_exec',
+        risk_tier: 'low',
+        impact_summary: 'Verify run 2 CARGO_HOME cannot see run 1 config.toml',
+        actor: 'test',
+      },
+    );
+    expect(polyglotRun2.exit_code).toBe(0);
+    const poly2Out = JSON.parse(polyglotRun2.stdout.trim()) as Record<string, unknown>;
+    expect(poly2Out['hasCfg']).toBe(false);
+    expect(String(poly2Out['cargo'])).toContain('run_polyglot_2');
+
     // R2 Major-2: cancelAllJobs() cancels in-flight jobs waiting on async proxy startup without spawning.
     let resolveSlowProxy!: (h: { port: number; host: string; close: () => Promise<void> }) => void;
     let proxyClosedCount = 0;

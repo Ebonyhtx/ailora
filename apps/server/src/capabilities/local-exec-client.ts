@@ -16,7 +16,15 @@
  *   and full OS process-tree cleanup on timeout, abort, kill, or server shutdown.
  */
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import {
+  accessSync,
+  constants as fsConstants,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+} from 'node:fs';
+import { cpus, totalmem } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import {
   AiloraError,
@@ -88,18 +96,32 @@ const FORBIDDEN_SAFE_ENV_KEYS = new Set([
   'https_proxy',
   'all_proxy',
   'no_proxy',
-  'npm_config_proxy',
-  'npm_config_https_proxy',
-  'npm_config_cache',
-  'npm_config_registry',
-  'npm_config_userconfig',
-  'pip_index_url',
-  'pip_extra_index_url',
-  'pip_cache_dir',
+  'gopath',
+  'gomodcache',
+  'gocache',
+  'gobin',
+  'goproxy',
+  'goenv',
+  'gosumdb',
+  'gonoproxy',
+  'gonosumdb',
+  'goprivate',
+  'goflags',
+  'gotoolchain',
+  'goinsecure',
+  'gocacheprog',
+  'rustc',
+  'rustc_wrapper',
+  'rustc_workspace_wrapper',
+  'rustflags',
+  'rustdocflags',
   'node_options',
   'node_tls_reject_unauthorized',
   'node_extra_ca_certs',
   'ssl_cert_file',
+  'ssl_cert_dir',
+  'requests_ca_bundle',
+  'curl_ca_bundle',
   'git_ssh_command',
   'git_askpass',
   'ld_preload',
@@ -109,6 +131,23 @@ const FORBIDDEN_SAFE_ENV_KEYS = new Set([
   'pythonstartup',
   'pythonpath',
 ]);
+
+const FORBIDDEN_SAFE_ENV_PREFIXES = [
+  'ailora_',
+  'cargo_',
+  'rustup_',
+  'npm_config_',
+  'pnpm_',
+  'yarn_',
+  'pip_',
+  'uv_',
+] as const;
+
+function isForbiddenSafeEnvKey(rawKey: string): boolean {
+  const lower = rawKey.toLowerCase();
+  if (FORBIDDEN_SAFE_ENV_KEYS.has(lower)) return true;
+  return FORBIDDEN_SAFE_ENV_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
 
 export interface LocalWorkspaceExecClientOptions {
   readonly dataDir: string;
@@ -173,6 +212,148 @@ function findWindowsPosixShell(env: NodeJS.ProcessEnv): string | null {
     }
   }
   return null;
+}
+
+function isDirectoryReadOnlyForCurrentUser(dirPath: string): boolean {
+  try {
+    if (!statSync(dirPath).isDirectory()) return false;
+    accessSync(dirPath, fsConstants.W_OK);
+    return false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === 'EACCES' || code === 'EPERM' || code === 'EROFS';
+  }
+}
+
+/**
+ * Resolves a host Rust toolchain WITHOUT exposing a writable host `~/.rustup` directory as
+ * child `RUSTUP_HOME`:
+ * 1. If `RUSTUP_HOME` is explicitly set AND verified non-writable (e.g. root-owned `/opt/rustup`),
+ *    it may be forwarded read-only.
+ * 2. Otherwise, reads `<hostRustupHome>/settings.toml` (`default_toolchain = "..."`) and returns
+ *    the concrete toolchain `bin` directory (`<hostRustupHome>/toolchains/<tc>/bin`) so direct
+ *    `rustc`/`cargo` binaries can be invoked without `rustup` shims mutating host `~/.rustup`.
+ */
+function resolveHostRustToolchain(baseEnv: NodeJS.ProcessEnv): {
+  readonly readOnlyRustupHome?: string | undefined;
+  readonly toolchainBinDir?: string | undefined;
+} {
+  const explicit = baseEnv['RUSTUP_HOME']?.trim();
+  const hostHome =
+    process.platform === 'win32'
+      ? baseEnv['USERPROFILE']?.trim() || baseEnv['HOME']?.trim()
+      : baseEnv['HOME']?.trim();
+  const candidateHome =
+    explicit && existsSync(explicit) ? explicit : hostHome ? join(hostHome, '.rustup') : undefined;
+  if (!candidateHome) return {};
+
+  const readOnlyRustupHome =
+    explicit && existsSync(explicit) && isDirectoryReadOnlyForCurrentUser(explicit)
+      ? explicit
+      : undefined;
+
+  const settingsPath = join(candidateHome, 'settings.toml');
+  if (!existsSync(settingsPath)) {
+    return readOnlyRustupHome ? { readOnlyRustupHome } : {};
+  }
+  try {
+    const text = readFileSync(settingsPath, 'utf8');
+    const match = /^\s*default_toolchain\s*=\s*"([A-Za-z0-9._-]+)"/m.exec(text);
+    const tcName = match?.[1];
+    if (tcName && tcName !== '.' && !tcName.includes('..')) {
+      const binDir = join(candidateHome, 'toolchains', tcName, 'bin');
+      if (existsSync(binDir)) {
+        return {
+          ...(readOnlyRustupHome ? { readOnlyRustupHome } : {}),
+          toolchainBinDir: binDir,
+        };
+      }
+    }
+  } catch {
+    // Ignore unreadable settings.toml
+  }
+  return readOnlyRustupHome ? { readOnlyRustupHome } : {};
+}
+
+function resolveChildToolchainPath(
+  currentPath: string | undefined,
+  baseEnv: NodeJS.ProcessEnv,
+  rustToolchainBinDir?: string | undefined,
+): string | undefined {
+  const isWin = process.platform === 'win32';
+  const hostHome = isWin
+    ? baseEnv['USERPROFILE']?.trim() || baseEnv['HOME']?.trim()
+    : baseEnv['HOME']?.trim();
+  const normalizePathKey = (dir: string): string => {
+    const resolved = resolve(dir);
+    return isWin ? resolved.toLowerCase() : resolved;
+  };
+  const hostCargoBinKeys = new Set<string>();
+  if (hostHome) {
+    hostCargoBinKeys.add(normalizePathKey(join(hostHome, '.cargo', 'bin')));
+  }
+  const explicitCargoHome = baseEnv['CARGO_HOME']?.trim();
+  if (explicitCargoHome) {
+    hostCargoBinKeys.add(normalizePathKey(join(explicitCargoHome, 'bin')));
+  }
+
+  const rawParts = (currentPath ?? '')
+    .split(delimiter)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+
+  const normalizedParts: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (dir: string) => {
+    const key = normalizePathKey(dir);
+    if (seen.has(key)) return;
+    seen.add(key);
+    normalizedParts.push(dir);
+  };
+
+  for (const part of rawParts) {
+    const key = normalizePathKey(part);
+    // When a concrete rustup toolchain `bin` dir was resolved, swap out host `~/.cargo/bin`
+    // (or `$CARGO_HOME/bin`) rustup proxy shims in-place so `cargo`/`rustc` invoke the real
+    // toolchain directly while `RUSTUP_HOME` stays isolated per run (zero mutation of host `~/.rustup`).
+    if (rustToolchainBinDir && hostCargoBinKeys.has(key)) {
+      pushUnique(rustToolchainBinDir);
+      continue;
+    }
+    pushUnique(part);
+  }
+
+  const appendCandidates: string[] = [];
+  if (isWin) {
+    const programFiles = baseEnv['ProgramFiles'] || baseEnv['PROGRAMFILES'] || 'C:\\Program Files';
+    appendCandidates.push(join(programFiles, 'Go', 'bin'));
+  } else {
+    appendCandidates.push('/usr/local/go/bin');
+  }
+  if (rustToolchainBinDir) {
+    appendCandidates.push(rustToolchainBinDir);
+  }
+  for (const dir of appendCandidates) {
+    if (existsSync(dir)) {
+      pushUnique(dir);
+    }
+  }
+  return normalizedParts.length > 0 ? normalizedParts.join(delimiter) : currentPath;
+}
+
+function resolveDefaultCargoBuildJobs(baseEnv: NodeJS.ProcessEnv): string | undefined {
+  const explicit = baseEnv['CARGO_BUILD_JOBS']?.trim();
+  if (explicit && /^\d{1,2}$/.test(explicit)) {
+    const parsed = Number.parseInt(explicit, 10);
+    if (parsed >= 1 && parsed <= 64) return String(parsed);
+  }
+  // Automatically cap Rust parallel compilation on <= 8 GiB hosts (9 GiB threshold accounts for
+  // VM RAM rounding) so 4C8G VPS instances avoid OOM alongside voice models and browser processes.
+  if (totalmem() <= 9 * 1024 * 1024 * 1024) {
+    const hostCpus = Math.max(1, cpus().length);
+    return String(Math.min(2, hostCpus));
+  }
+  return undefined;
 }
 
 function killProcessTree(child: ChildProcess): void {
@@ -573,15 +754,33 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     readonly jobProxy: BrowserSsrfProxyHandle | null;
   }> {
     const isWin = process.platform === 'win32';
-    // Isolate HOME per runId so .profile/.npmrc/.gitconfig written by one run can never poison
-    // subsequent runs while sharing only `<dataDir>/local-exec-cache` for package download caches.
+    // Isolate HOME, Go (GOPATH/GOMODCACHE/GOCACHE/GOBIN), and Rust (CARGO_HOME/RUSTUP_HOME)
+    // strictly per runId so .profile, .cargo/config.toml, unpacked crates/modules, and compiled
+    // .a artifacts from Run A can NEVER poison Run B. Share only content-addressed download caches
+    // (npm, pnpm with copy import mode, yarn, pip, uv) under `<dataDir>/local-exec-cache`.
     const runHomeDir = this.resolveRunHomeDir(input.runId);
-    const tmpDir = join(this.cacheDir, 'tmp');
+    const runBinDir = join(runHomeDir, 'bin');
+    const runGoRoot = join(runHomeDir, 'go');
+    const runGoModCache = join(runGoRoot, 'pkg', 'mod');
+    const runGoBuildCache = join(runHomeDir, '.cache', 'go-build');
+    const runCargoHome = join(runHomeDir, '.cargo');
+    const runRustupHome = join(runHomeDir, '.rustup');
+    const tmpDir = join(runHomeDir, 'tmp');
+    const pnpmStoreDir = join(this.cacheDir, 'pnpm-store');
+    const yarnCacheDir = join(this.cacheDir, 'yarn');
+    const uvCacheDir = join(this.cacheDir, 'uv');
     const appDataDir = join(runHomeDir, 'appdata');
     const localAppDataDir = join(runHomeDir, 'localappdata');
-    mkdirSync(runHomeDir, { recursive: true });
+    mkdirSync(runBinDir, { recursive: true });
+    mkdirSync(runGoModCache, { recursive: true });
+    mkdirSync(runGoBuildCache, { recursive: true });
+    mkdirSync(runCargoHome, { recursive: true });
+    mkdirSync(runRustupHome, { recursive: true });
     mkdirSync(join(this.cacheDir, 'npm'), { recursive: true });
+    mkdirSync(pnpmStoreDir, { recursive: true });
+    mkdirSync(yarnCacheDir, { recursive: true });
     mkdirSync(join(this.cacheDir, 'pip'), { recursive: true });
+    mkdirSync(uvCacheDir, { recursive: true });
     mkdirSync(join(this.cacheDir, 'xdg'), { recursive: true });
     mkdirSync(tmpDir, { recursive: true });
     if (isWin) {
@@ -600,11 +799,39 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     delete baseChild['TMP'];
     delete baseChild['TMPDIR'];
 
+    const hostRust = resolveHostRustToolchain(this.baseEnv);
+    const augmentedPath = resolveChildToolchainPath(
+      baseChild['PATH'],
+      this.baseEnv,
+      hostRust.toolchainBinDir,
+    );
+    if (augmentedPath) {
+      baseChild['PATH'] = augmentedPath;
+    }
+
+    const cargoJobs = resolveDefaultCargoBuildJobs(this.baseEnv);
+
     const env: NodeJS.ProcessEnv = {
       ...baseChild,
       HOME: runHomeDir,
       NPM_CONFIG_CACHE: join(this.cacheDir, 'npm'),
+      NPM_CONFIG_STORE_DIR: pnpmStoreDir,
+      PNPM_STORE_DIR: pnpmStoreDir,
+      // Force copy import mode so editing node_modules or .venv in one run cannot mutate shared store inodes.
+      PNPM_PACKAGE_IMPORT_METHOD: 'copy',
+      NPM_CONFIG_PACKAGE_IMPORT_METHOD: 'copy',
+      YARN_CACHE_FOLDER: yarnCacheDir,
       PIP_CACHE_DIR: join(this.cacheDir, 'pip'),
+      UV_CACHE_DIR: uvCacheDir,
+      UV_LINK_MODE: 'copy',
+      GOPATH: runGoRoot,
+      GOMODCACHE: runGoModCache,
+      GOCACHE: runGoBuildCache,
+      GOBIN: runBinDir,
+      // Strictly per-run CARGO_HOME (never exposes host ~/.cargo/credentials.toml or cross-run config.toml).
+      CARGO_HOME: runCargoHome,
+      RUSTUP_HOME: hostRust.readOnlyRustupHome ?? runRustupHome,
+      ...(cargoJobs ? { CARGO_BUILD_JOBS: cargoJobs } : {}),
       XDG_CACHE_HOME: join(this.cacheDir, 'xdg'),
       XDG_CONFIG_HOME: join(runHomeDir, '.config'),
       XDG_DATA_HOME: join(runHomeDir, '.local', 'share'),
@@ -626,12 +853,14 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       }
     } else {
       env['npm_config_cache'] = join(this.cacheDir, 'npm');
+      env['npm_config_store_dir'] = pnpmStoreDir;
+      env['npm_config_package_import_method'] = 'copy';
     }
 
     const existingLower = isWin ? new Set(Object.keys(env).map((k) => k.toLowerCase())) : undefined;
     for (const [key, value] of Object.entries(input.envSafe)) {
+      if (isForbiddenSafeEnvKey(key)) continue;
       const lower = key.toLowerCase();
-      if (lower.startsWith('ailora_') || FORBIDDEN_SAFE_ENV_KEYS.has(lower)) continue;
       if (existingLower?.has(lower)) continue;
       env[key] = value;
       existingLower?.add(lower);

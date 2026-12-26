@@ -14,6 +14,7 @@ ENV_FILE="${AILORA_ENV_FILE:-/etc/ailora/ailora.env}"
 SERVICE_USER="${AILORA_USER:-ailora}"
 PORT="${AILORA_PORT:-8080}"
 REPO_URL="${AILORA_REPO_URL:-https://github.com/Ebonyhtx/ailora.git}"
+INSTALL_DEV_TOOLCHAINS="${AILORA_INSTALL_DEV_TOOLCHAINS:-true}"
 
 if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
   echo "Please run as root (e.g. sudo bash deploy/install-vps.sh)." >&2
@@ -25,37 +26,118 @@ if ! [[ "${PORT}" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
   exit 1
 fi
 
-echo "==> [1/6] Checking system packages (git, curl, python3-venv, qrencode)..."
+is_protected_home_path() {
+  case "$1" in
+    /home|/home/*|/root|/root/*|/run/user|/run/user/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+APP_REAL="$(realpath -m "${APP_DIR}")"
+DATA_REAL="$(realpath -m "${DATA_DIR}")"
+if is_protected_home_path "${APP_REAL}"; then
+  echo "AILORA_INSTALL_DIR (${APP_DIR}) cannot live under /home, /root, or /run/user because ailora.service sets ProtectHome=true." >&2
+  exit 1
+fi
+if is_protected_home_path "${DATA_REAL}"; then
+  echo "AILORA_DATA_DIR (${DATA_DIR}) cannot live under /home, /root, or /run/user because ailora.service sets ProtectHome=true." >&2
+  exit 1
+fi
+
+echo "==> [1/6] Checking system packages (git, curl, python3-venv, qrencode, dev toolchains)..."
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq ca-certificates curl git python3 python3-venv qrencode >/dev/null
+  apt-get install -y -qq ca-certificates curl git python3 python3-venv python3-pip qrencode >/dev/null
+  if [[ "${INSTALL_DEV_TOOLCHAINS}" == "true" ]]; then
+    echo "==> Installing out-of-the-box Go, Rust, C/C++ build tools & ffmpeg..."
+    apt-get install -y -qq build-essential pkg-config golang-go rustc cargo ffmpeg >/dev/null
+  fi
 fi
 
-if ! command -v node >/dev/null 2>&1 || [[ "$(node -p 'Number(process.versions.node.split(".")[0])')" -lt 24 ]]; then
-  echo "==> Installing Node.js 24 LTS..."
+# Prefer system /usr/bin/node when already >=24; never let a /home, /root, or symlinked nvm binary
+# slip into ailora.service (ProtectHome=true would fail with 203/EXEC).
+NODE_BIN=""
+for candidate in /usr/bin/node /usr/local/bin/node "$(command -v node 2>/dev/null || true)"; do
+  [[ -n "${candidate}" && -x "${candidate}" ]] || continue
+  CAND_REAL="$(realpath -m "${candidate}")"
+  if is_protected_home_path "${CAND_REAL}"; then
+    continue
+  fi
+  if [[ "$("${candidate}" -p 'Number(process.versions.node.split(".")[0])' 2>/dev/null || echo 0)" -ge 24 ]]; then
+    NODE_BIN="${candidate}"
+    break
+  fi
+done
+if [[ -z "${NODE_BIN}" ]]; then
+  echo "==> Installing system Node.js 24 LTS (/usr/bin/node)..."
   curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
   apt-get install -y -qq nodejs >/dev/null
+  NODE_BIN="/usr/bin/node"
 fi
 
-if ! command -v pnpm >/dev/null 2>&1; then
-  corepack enable
-  corepack prepare pnpm@10.33.2 --activate
+NODE_DIR="$(dirname "${NODE_BIN}")"
+NPM_BIN="${NODE_DIR}/npm"
+SYS_PATH="${NODE_DIR}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+SERVICE_PATH="/usr/local/go/bin:${SYS_PATH}"
+
+# Install pnpm as a self-contained global package via system npm (replacing any runtime-downloading
+# corepack shim or /home-scoped pnpm that breaks offline local-exec jobs under ProtectHome=true).
+PNPM_BIN="$(PATH="${SYS_PATH}" command -v pnpm 2>/dev/null || true)"
+NEED_PNPM_INSTALL=false
+if [[ -z "${PNPM_BIN}" ]]; then
+  NEED_PNPM_INSTALL=true
+else
+  PNPM_REAL="$(realpath -m "${PNPM_BIN}")"
+  if is_protected_home_path "${PNPM_REAL}" || [[ "${PNPM_REAL}" == *corepack* ]] || grep -qi 'corepack' "${PNPM_BIN}" 2>/dev/null; then
+    NEED_PNPM_INSTALL=true
+  elif [[ "$(PATH="${SYS_PATH}" "${PNPM_BIN}" --version 2>/dev/null || true)" != "10.33.2" ]]; then
+    NEED_PNPM_INSTALL=true
+  fi
+fi
+if [[ "${NEED_PNPM_INSTALL}" == "true" ]]; then
+  if [[ -n "${PNPM_BIN}" ]]; then
+    PATH="${SYS_PATH}" corepack disable --install-directory "$(dirname "${PNPM_BIN}")" pnpm 2>/dev/null || true
+  fi
+  PATH="${SYS_PATH}" corepack disable pnpm 2>/dev/null || true
+  # Scrub caller HOME / NPM_CONFIG_PREFIX / .npmrc (e.g. under `sudo -E`) so global pnpm never
+  # lands inside a user home directory hidden by ProtectHome=true.
+  env -u NPM_CONFIG_PREFIX -u npm_config_prefix -u NPM_CONFIG_USERCONFIG -u npm_config_userconfig \
+    -u NPM_CONFIG_GLOBALCONFIG -u npm_config_globalconfig \
+    HOME=/root NPM_CONFIG_USERCONFIG=/dev/null PATH="${SYS_PATH}" \
+    "${NPM_BIN}" install -g --force pnpm@10.33.2 >/dev/null
+  PNPM_AFTER="$(PATH="${SYS_PATH}" command -v pnpm 2>/dev/null || true)"
+  if [[ -z "${PNPM_AFTER}" ]] || is_protected_home_path "$(realpath -m "${PNPM_AFTER}")"; then
+    echo "Failed to install system-accessible pnpm@10.33.2 outside /home or /root." >&2
+    exit 1
+  fi
 fi
 
 echo "==> [2/6] Creating dedicated non-root user (${SERVICE_USER}) & directories..."
 if ! id -u "${SERVICE_USER}" >/dev/null 2>&1; then
   useradd --system --create-home --shell /usr/sbin/nologin "${SERVICE_USER}"
 fi
-ENV_DIR="$(dirname "${ENV_FILE}")"
+ENV_DIR="$(realpath -m "$(dirname "${ENV_FILE}")")"
 install -d -o "${SERVICE_USER}" -g "${SERVICE_USER}" -m 755 "${APP_DIR}"
-install -d -o "${SERVICE_USER}" -g "${SERVICE_USER}" -m 750 "${DATA_DIR}"
-install -d -o root -g root -m 700 "${ENV_DIR}"
+install -d -o "${SERVICE_USER}" -g "${SERVICE_USER}" -m 750 "${DATA_DIR}" "${DATA_DIR}/playwright"
+if is_protected_home_path "${ENV_DIR}"; then
+  mkdir -p "${ENV_DIR}"
+else
+  case "${ENV_DIR}" in
+    /|/etc|/etc/default|/etc/sysconfig|/usr|/usr/local|/usr/local/etc|/var|/var/lib|/var/tmp|/opt|/tmp|/run)
+      # Shared system directory: never tighten directory mode with chmod 700.
+      mkdir -p "${ENV_DIR}"
+      ;;
+    *)
+      install -d -o root -g root -m 700 "${ENV_DIR}"
+      ;;
+  esac
+fi
 
 echo "==> [3/6] Syncing & building Ailora in ${APP_DIR}..."
 if [[ -d "${APP_DIR}/.git" ]]; then
   chown -R "${SERVICE_USER}:${SERVICE_USER}" "${APP_DIR}"
-  su -s /bin/bash "${SERVICE_USER}" -- -c 'git -C "$1" fetch --depth 1 origin main && git -C "$1" reset --hard origin/main' _ "${APP_DIR}"
+  su -s /bin/bash "${SERVICE_USER}" -- -c 'export PATH="$1"; git -C "$2" fetch --depth 1 origin main && git -C "$2" reset --hard origin/main' _ "${SYS_PATH}" "${APP_DIR}"
 elif [[ -f "./package.json" ]] && grep -q '"name": "ailora"' ./package.json; then
   SRC_REAL="$(readlink -f .)"
   DST_REAL="$(readlink -f "${APP_DIR}")"
@@ -63,30 +145,30 @@ elif [[ -f "./package.json" ]] && grep -q '"name": "ailora"' ./package.json; the
     cp -a . "${APP_DIR}/"
   fi
 else
-  su -s /bin/bash "${SERVICE_USER}" -- -c 'git clone --depth 1 "$1" "$2"' _ "${REPO_URL}" "${APP_DIR}"
+  su -s /bin/bash "${SERVICE_USER}" -- -c 'export PATH="$1"; git clone --depth 1 "$2" "$3"' _ "${SYS_PATH}" "${REPO_URL}" "${APP_DIR}"
 fi
 
 chown -R "${SERVICE_USER}:${SERVICE_USER}" "${APP_DIR}" "${DATA_DIR}"
-su -s /bin/bash "${SERVICE_USER}" -- -c 'cd "$1" && pnpm install --frozen-lockfile && pnpm build' _ "${APP_DIR}"
+su -s /bin/bash "${SERVICE_USER}" -- -c 'export PATH="$1"; cd "$2" && pnpm install --frozen-lockfile && pnpm build' _ "${SYS_PATH}" "${APP_DIR}"
 
 echo "==> [4/6] Setting up PEP-668-safe local voice venv (${DATA_DIR}/voice/venv)..."
 VOICE_VENV="${DATA_DIR}/voice/venv"
 if [[ ! -x "${VOICE_VENV}/bin/python" ]]; then
-  su -s /bin/bash "${SERVICE_USER}" -- -c 'mkdir -p "$1/voice" && python3 -m venv "$2"' _ "${DATA_DIR}" "${VOICE_VENV}"
+  su -s /bin/bash "${SERVICE_USER}" -- -c 'export PATH="$1"; mkdir -p "$2/voice" && python3 -m venv "$3"' _ "${SYS_PATH}" "${DATA_DIR}" "${VOICE_VENV}"
 fi
-su -s /bin/bash "${SERVICE_USER}" -- -c '"$1/bin/pip" install -q --upgrade pip sherpa-onnx' _ "${VOICE_VENV}"
+su -s /bin/bash "${SERVICE_USER}" -- -c 'export PATH="$1"; "$2/bin/pip" install -q --upgrade pip sherpa-onnx' _ "${SYS_PATH}" "${VOICE_VENV}"
 
 echo "==> [5/6] Writing hardened environment config (${ENV_FILE})..."
 TS_ORIGIN=""
 if command -v tailscale >/dev/null 2>&1; then
-  TS_DNS="$(tailscale status --json 2>/dev/null | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8'));const n=(d.Self&&d.Self.DNSName||'').replace(/\.$/,'');if(n)process.stdout.write(n);" 2>/dev/null || true)"
+  TS_DNS="$(tailscale status --json 2>/dev/null | "${NODE_BIN}" -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8'));const n=(d.Self&&d.Self.DNSName||'').replace(/\.$/,'');if(n)process.stdout.write(n);" 2>/dev/null || true)"
   if [[ -n "${TS_DNS}" ]]; then
     TS_ORIGIN="https://${TS_DNS}"
   fi
 fi
 
 if [[ ! -f "${ENV_FILE}" ]]; then
-  MASTER_KEY="$(openssl rand -hex 32 2>/dev/null || node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")"
+  MASTER_KEY="$(openssl rand -hex 32 2>/dev/null || "${NODE_BIN}" -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")"
   # Create with 0600 root:root BEFORE writing secrets: systemd reads EnvironmentFile as root
   # before dropping to User=${SERVICE_USER}, so untrusted local-exec child processes can never
   # read AILORA_MASTER_KEY from disk (ADR-0096).
@@ -106,6 +188,10 @@ if [[ ! -f "${ENV_FILE}" ]]; then
       echo "AILORA_PUBLIC_ORIGIN=${TS_ORIGIN}"
     fi
   } > "${ENV_FILE}"
+else
+  # Enforce 0600 root:root even on Day-2 re-runs of legacy installs.
+  chown root:root "${ENV_FILE}"
+  chmod 600 "${ENV_FILE}"
 fi
 
 echo "==> [6/6] Installing & starting systemd service (ailora.service)..."
@@ -120,12 +206,21 @@ Type=simple
 User=${SERVICE_USER}
 Group=${SERVICE_USER}
 WorkingDirectory=${APP_DIR}
+RuntimeDirectory=ailora
+RuntimeDirectoryMode=0700
+Environment="HOME=/run/ailora"
+Environment="PLAYWRIGHT_BROWSERS_PATH=${DATA_DIR}/playwright"
+Environment="PATH=${SERVICE_PATH}"
 EnvironmentFile=${ENV_FILE}
-ExecStart=$(command -v node) ${APP_DIR}/apps/server/dist/cli.js
+ExecStart=${NODE_BIN} ${APP_DIR}/apps/server/dist/cli.js
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
 PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=${DATA_DIR}
+InaccessiblePaths=-/etc/hysteria -/etc/xray -/etc/v2ray -/etc/sing-box -/etc/clash -/usr/local/etc/xray
 
 [Install]
 WantedBy=multi-user.target
@@ -153,5 +248,5 @@ echo "  Data dir:     ${DATA_DIR}"
 echo "  Config file:  ${ENV_FILE} (0600 root:root)"
 echo ""
 echo "  Next: print a one-time QR code & pairing link (no secret env needed):"
-echo "    sudo -u ${SERVICE_USER} node ${APP_DIR}/apps/server/dist/cli.js pair --data-dir ${DATA_DIR} --origin ${PAIR_ORIGIN}"
+echo "    sudo -u ${SERVICE_USER} ${NODE_BIN} ${APP_DIR}/apps/server/dist/cli.js pair --data-dir ${DATA_DIR} --origin ${PAIR_ORIGIN}"
 echo "============================================================"

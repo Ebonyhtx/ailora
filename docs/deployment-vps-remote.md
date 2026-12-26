@@ -36,10 +36,11 @@ cd /tmp/ailora-src
 sudo bash deploy/install-vps.sh
 ```
 What `deploy/install-vps.sh` configures automatically:
-- Creates a dedicated non-root `ailora` user and installs Node.js 24 + pnpm + `qrencode`.
-- Builds Ailora into `/usr/local/share/ailora` with **zero Docker** (`LocalWorkspaceExecClient` enabled so Ailora can run `npm` / `pip` / `vite` / `esbuild` / `git` inside isolated task workspaces).
-- Creates a PEP-668-safe Python virtual environment at `/var/lib/ailora/voice/venv` with `sherpa-onnx` pre-installed (automatically discovered by Ailora).
+- Creates a dedicated non-root `ailora` user and installs Node.js 24, self-contained global `pnpm`, Python 3 (`python3-venv` + `python3-pip`), Go (`golang-go`), Rust (`rustc` + `cargo`), C/C++ build tools (`build-essential` + `pkg-config`), `ffmpeg`, and `qrencode` (set `AILORA_INSTALL_DEV_TOOLCHAINS=false` to skip Go/Rust/C/ffmpeg on minimal disks).
+- Builds Ailora into `/usr/local/share/ailora` with **zero Docker** (`LocalWorkspaceExecClient` enabled with per-run isolated `HOME`/Go/Rust/tmp state, shared download caches under `/var/lib/ailora/local-exec-cache` with pnpm & uv copy link modes, and automatic 4C8G `CARGO_BUILD_JOBS<=2` memory guard).
+- Creates a PEP-668-safe Python virtual environment at `/var/lib/ailora/voice/venv` with `sherpa-onnx` pre-installed (automatically discovered by Ailora) and `/var/lib/ailora/playwright` for persistent Playwright browsers.
 - Generates a 64-hex `AILORA_MASTER_KEY` (`chmod 600 root:root`, read by `systemd` before dropping privileges so local-exec jobs cannot read it) in `/etc/ailora/ailora.env` and auto-sets `AILORA_PUBLIC_ORIGIN=https://<your-vps>.ts.net`.
+- Hardens `ailora.service` with `ProtectSystem=strict`, `ProtectHome=true`, `RuntimeDirectory=ailora` (`HOME=/run/ailora`, `PLAYWRIGHT_BROWSERS_PATH=/var/lib/ailora/playwright`), `ReadWritePaths=/var/lib/ailora`, and `InaccessiblePaths` hiding standard proxy config directories (`/etc/hysteria`, `/etc/xray`, `/usr/local/etc/xray`, `/etc/sing-box`, `/etc/clash`, `/etc/v2ray`) from `ailora` at the kernel mount-namespace level without modifying your proxy services.
 - Starts (or restarts on upgrade) `ailora.service` on `127.0.0.1:8080` and runs `tailscale serve --bg http://127.0.0.1:8080`.
 
 *(Coexistence with existing proxy services on your HK VPS: Ailora binds only `127.0.0.1:8080`. If port `8080` is occupied by a proxy panel, run with `AILORA_PORT=8787 sudo -E bash deploy/install-vps.sh`. Tailscale uses UDP 41641 / WireGuard and does not conflict with Clash / Xray / sing-box.)*
