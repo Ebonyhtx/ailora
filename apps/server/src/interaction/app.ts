@@ -4,8 +4,6 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { promisify } from 'node:util';
-import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib';
 import { Hono } from 'hono';
 import { createNodeWebSocket, type NodeWebSocket } from '@hono/node-ws';
 import type { Logger } from 'pino';
@@ -63,6 +61,15 @@ import {
   type InteractionRouteDeps,
 } from './routes/shared.js';
 import { registerProtectedAuthRoutes, registerPublicAuthRoutes } from './routes/auth-routes.js';
+import { registerDeskBootstrapRoutes } from './routes/desk-bootstrap-routes.js';
+import {
+  appendVaryHeader,
+  bufferToBodyView,
+  compressTextBuffer,
+  MAX_COMPRESS_BYTES,
+  MIN_COMPRESS_BYTES,
+  negotiateHttpEncoding,
+} from './http-compression.js';
 import {
   registerPublicRunnerRoutes,
   registerRunnerRoutes,
@@ -380,8 +387,115 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     });
   });
 
+  // ADR-0097: Safe read-only Brotli/Gzip compression for `/api/*` JSON responses.
+  // Explicitly excludes auth/pairing/ticket/vault/backup/email/capability-token routes
+  // as defense-in-depth against compression side channels (BREACH).
+  const isCompressionExcludedApiPath = (rawPath: string): boolean => {
+    const p = rawPath.toLowerCase().replace(/\/+$/, '') || '/';
+    return (
+      p === '/api/auth' ||
+      p.startsWith('/api/auth/') ||
+      p === '/api/pairing' ||
+      p.startsWith('/api/pairing/') ||
+      p === '/api/ws-ticket' ||
+      p.startsWith('/api/ws-ticket/') ||
+      p === '/api/vault' ||
+      p.startsWith('/api/vault/') ||
+      p === '/api/personal-vault' ||
+      p.startsWith('/api/personal-vault/') ||
+      p === '/api/backup' ||
+      p.startsWith('/api/backup/') ||
+      p === '/api/email-accounts' ||
+      p.startsWith('/api/email-accounts/') ||
+      p === '/api/models/credentials' ||
+      p.startsWith('/api/models/credentials/') ||
+      p === '/api/models/vault' ||
+      p.startsWith('/api/models/vault/') ||
+      p === '/api/runner/pairing' ||
+      p.startsWith('/api/runner/pairing/') ||
+      p === '/api/bundle-preview' ||
+      p.startsWith('/api/bundle-preview/') ||
+      (p.startsWith('/api/library/') && p.endsWith('/bundle-preview'))
+    );
+  };
+
+  app.use('/api/*', async (c, next) => {
+    await next();
+    const method = c.req.method;
+    if (method !== 'GET' && method !== 'HEAD') return;
+    if (c.res.status !== 200) return;
+    if (c.res.headers.has('content-encoding')) return;
+    if (c.res.headers.has('content-disposition')) return;
+    const cacheControl = (c.res.headers.get('cache-control') ?? '').toLowerCase();
+    if (cacheControl.includes('no-transform')) return;
+    if (isCompressionExcludedApiPath(c.req.path)) return;
+    const contentType = c.res.headers.get('content-type') ?? '';
+    const mediaType = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+    if (mediaType !== 'application/json') return;
+
+    const varyValue = appendVaryHeader(c.res.headers.get('vary'), 'Accept-Encoding');
+    const encoding = negotiateHttpEncoding(c.req.header('accept-encoding'));
+    if (!encoding) {
+      c.res.headers.set('vary', varyValue);
+      return;
+    }
+
+    const declaredLengthRaw = c.res.headers.get('content-length');
+    if (declaredLengthRaw !== null) {
+      const declaredLength = Number(declaredLengthRaw);
+      if (
+        Number.isFinite(declaredLength) &&
+        (declaredLength < MIN_COMPRESS_BYTES || declaredLength > MAX_COMPRESS_BYTES)
+      ) {
+        c.res.headers.set('vary', varyValue);
+        return;
+      }
+    }
+
+    if (c.res.body === null) {
+      c.res.headers.set('vary', varyValue);
+      return;
+    }
+
+    const raw = Buffer.from(await c.res.arrayBuffer());
+    const headers = new Headers(c.res.headers);
+    headers.set('vary', varyValue);
+    if (raw.byteLength < MIN_COMPRESS_BYTES || raw.byteLength > MAX_COMPRESS_BYTES) {
+      headers.set('content-length', String(raw.byteLength));
+      c.res = new Response(method === 'HEAD' ? null : bufferToBodyView(raw), {
+        status: c.res.status,
+        headers,
+      });
+      return;
+    }
+
+    const compressed = await compressTextBuffer(raw, encoding, { brotliQuality: 4, gzipLevel: 6 });
+    if (compressed.byteLength < raw.byteLength) {
+      headers.set('content-encoding', encoding);
+      headers.set('content-length', String(compressed.byteLength));
+      headers.delete('accept-ranges');
+      const etag = headers.get('etag');
+      if (etag && !etag.startsWith('W/')) {
+        headers.delete('etag');
+      }
+      c.res = new Response(method === 'HEAD' ? null : bufferToBodyView(compressed), {
+        status: c.res.status,
+        headers,
+      });
+      return;
+    }
+
+    headers.set('content-length', String(raw.byteLength));
+    c.res = new Response(method === 'HEAD' ? null : bufferToBodyView(raw), {
+      status: c.res.status,
+      headers,
+    });
+  });
+
   // Unauthenticated session state probe (prevents noisy Day-0 401 bursts before pairing)
   registerPublicAuthRoutes(app, routeDeps);
+  // ADR-0097: Single-RTT read-only Desk bootstrap (fail-closed identically to /api/auth/session)
+  registerDeskBootstrapRoutes(app, routeDeps);
   // ADR-0071 public one-time runner pairing redemption (high-entropy code is the credential).
   registerPublicRunnerRoutes(app, routeDeps);
 
@@ -699,14 +813,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const normalizedRootRealPrefix = normalizedRootRealDir.endsWith(sep)
       ? normalizedRootRealDir
       : normalizedRootRealDir + sep;
-    const brotliCompressAsync = promisify(brotliCompress);
-    const gzipAsync = promisify(gzip);
-    const MIN_COMPRESS_BYTES = 1024;
-    const MAX_COMPRESS_BYTES = 16 * 1024 * 1024;
     const MAX_SINGLE_CACHED_BYTES = 4 * 1024 * 1024;
     const MAX_COMPRESSED_CACHE_BYTES = 16 * 1024 * 1024;
     const MAX_COMPRESSED_CACHE_ENTRIES = 128;
-    const QVALUE_RE = /^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$/;
 
     const mimeByExt: Record<string, string> = {
       '.html': 'text/html; charset=utf-8',
@@ -733,63 +842,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       '.webmanifest',
       '.svg',
     ]);
-
-    const negotiateStaticEncoding = (acceptEncoding: string | undefined): 'br' | 'gzip' | null => {
-      if (!acceptEncoding) return null;
-      let brQ: number | undefined;
-      let gzipQ: number | undefined;
-      let identityQ: number | undefined;
-      let wildcardQ: number | undefined;
-      for (const rawPart of acceptEncoding.split(',')) {
-        const trimmed = rawPart.trim();
-        if (!trimmed) continue;
-        const segments = trimmed.split(';').map((seg) => seg.trim());
-        const rawCoding = segments[0]?.toLowerCase() ?? '';
-        if (!rawCoding) continue;
-        const coding = rawCoding === 'x-gzip' ? 'gzip' : rawCoding;
-        let q = 1;
-        let seenQ = false;
-        let invalid = false;
-        for (const param of segments.slice(1)) {
-          const eq = param.indexOf('=');
-          if (eq === -1) {
-            invalid = true;
-            break;
-          }
-          const key = param.slice(0, eq).trim().toLowerCase();
-          if (key !== 'q' || seenQ) {
-            invalid = true;
-            break;
-          }
-          seenQ = true;
-          const val = param.slice(eq + 1).trim();
-          if (!QVALUE_RE.test(val)) {
-            invalid = true;
-            break;
-          }
-          q = Number(val);
-        }
-        if (invalid) continue;
-        if (coding === 'br') {
-          brQ = brQ === undefined ? q : Math.max(brQ, q);
-        } else if (coding === 'gzip') {
-          gzipQ = gzipQ === undefined ? q : Math.max(gzipQ, q);
-        } else if (coding === 'identity') {
-          identityQ = identityQ === undefined ? q : Math.max(identityQ, q);
-        } else if (coding === '*') {
-          wildcardQ = wildcardQ === undefined ? q : Math.max(wildcardQ, q);
-        }
-      }
-      const effectiveBr = brQ ?? wildcardQ ?? 0;
-      const effectiveGzip = gzipQ ?? wildcardQ ?? 0;
-      const effectiveIdentity = identityQ ?? wildcardQ;
-      const bestCompressed = Math.max(effectiveBr, effectiveGzip);
-      if (bestCompressed <= 0) return null;
-      if (effectiveIdentity !== undefined && effectiveIdentity > bestCompressed) {
-        return null;
-      }
-      return effectiveBr >= effectiveGzip ? 'br' : 'gzip';
-    };
 
     // `null` acts as a negative cache sentinel for incompressible files (`compressed >= raw`)
     // so repeat requests skip zlib without consuming payload RAM.
@@ -854,16 +906,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         if (raw.byteLength < MIN_COMPRESS_BYTES || raw.byteLength > MAX_COMPRESS_BYTES) {
           return { body: raw, compressed: false };
         }
-        const compressed =
-          encoding === 'br'
-            ? await brotliCompressAsync(raw, {
-                params: {
-                  [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
-                  [zlibConstants.BROTLI_PARAM_QUALITY]: 5,
-                  [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
-                },
-              })
-            : await gzipAsync(raw, { level: 6 });
+        const compressed = await compressTextBuffer(raw, encoding, {
+          brotliQuality: 5,
+          gzipLevel: 6,
+        });
         if (compressed.byteLength < raw.byteLength) {
           if (raw.byteLength === expectedSize) {
             putCachedCompressed(cacheKey, compressed);
@@ -1000,7 +1046,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
       const encoding =
         isCompressible && fileSize >= MIN_COMPRESS_BYTES && fileSize <= MAX_COMPRESS_BYTES
-          ? negotiateStaticEncoding(c.req.header('accept-encoding'))
+          ? negotiateHttpEncoding(c.req.header('accept-encoding'))
           : null;
 
       let body: Buffer;
@@ -1031,11 +1077,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       }
 
       headers['content-length'] = String(body.byteLength);
-      const bodyView =
-        body.buffer instanceof ArrayBuffer
-          ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
-          : new Uint8Array(body);
-      return new Response(bodyView, { status: 200, headers });
+      return new Response(bufferToBodyView(body), { status: 200, headers });
     });
   }
 

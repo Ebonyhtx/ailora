@@ -32,11 +32,10 @@ import {
 } from '../../orchestrator/index.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
-export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
-  app.get('/api/runs', (c) => {
-    const rows = deps.db
-      .prepare(
-        `SELECT r.*,
+export function readRunsPayload(deps: InteractionRouteDeps) {
+  const rows = deps.db
+    .prepare(
+      `SELECT r.*,
               COALESCE(
                 (SELECT rs.name FROM run_steps rs WHERE rs.run_id = r.id AND rs.status = 'running' ORDER BY rs.step_index DESC LIMIT 1),
                 (SELECT rs.name FROM run_steps rs WHERE rs.run_id = r.id ORDER BY rs.step_index DESC LIMIT 1)
@@ -51,39 +50,42 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
        WHERE r.parent_run_id IS NULL AND r.agent_role <> 'verifier'
        ORDER BY r.created_at DESC
        LIMIT 100`,
-      )
-      .all() as Array<Record<string, unknown> & { id: string }>;
-    const items = rows.map((row) => {
-      const projection =
-        typeof row['id'] === 'string' ? projectRunFootprint(deps.db, row['id']) : null;
-      const {
-        brief_latest_revision_version: briefLatestRevisionVersion,
-        brief_latest_acked_at: briefLatestAckedAt,
-        task_paused_reason: taskPausedReason,
-        ...rest
-      } = row;
-      const briefVersion = Number(rest['brief_version'] ?? 1);
-      const latestRevisionVersion =
-        typeof briefLatestRevisionVersion === 'number' ? briefLatestRevisionVersion : briefVersion;
-      const pausedReason =
-        rest['status'] === 'paused' && typeof taskPausedReason === 'string'
-          ? taskPausedReason
-          : null;
-      return {
-        ...rest,
-        brief_version: briefVersion,
-        brief_pending_ack:
-          latestRevisionVersion > 1 &&
-          (briefLatestAckedAt === null || briefLatestAckedAt === undefined),
-        has_plan: projection?.has_plan ?? false,
-        plan: projection?.plan ?? null,
-        worker: projection?.worker ?? null,
-        workers: projection?.workers ?? [],
-        acceptance_status: projection?.acceptance_status ?? row['acceptance_status'] ?? 'unknown',
-        paused_reason: pausedReason,
-      };
-    });
-    return c.json({ items });
+    )
+    .all() as Array<Record<string, unknown> & { id: string }>;
+  const items = rows.map((row) => {
+    const projection =
+      typeof row['id'] === 'string' ? projectRunFootprint(deps.db, row['id']) : null;
+    const {
+      brief_latest_revision_version: briefLatestRevisionVersion,
+      brief_latest_acked_at: briefLatestAckedAt,
+      task_paused_reason: taskPausedReason,
+      ...rest
+    } = row;
+    const briefVersion = Number(rest['brief_version'] ?? 1);
+    const latestRevisionVersion =
+      typeof briefLatestRevisionVersion === 'number' ? briefLatestRevisionVersion : briefVersion;
+    const pausedReason =
+      rest['status'] === 'paused' && typeof taskPausedReason === 'string' ? taskPausedReason : null;
+    return {
+      ...rest,
+      brief_version: briefVersion,
+      brief_pending_ack:
+        latestRevisionVersion > 1 &&
+        (briefLatestAckedAt === null || briefLatestAckedAt === undefined),
+      has_plan: projection?.has_plan ?? false,
+      plan: projection?.plan ?? null,
+      worker: projection?.worker ?? null,
+      workers: projection?.workers ?? [],
+      acceptance_status: projection?.acceptance_status ?? row['acceptance_status'] ?? 'unknown',
+      paused_reason: pausedReason,
+    };
+  });
+  return { items };
+}
+
+export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
+  app.get('/api/runs', (c) => {
+    return c.json(readRunsPayload(deps));
   });
 
   app.get('/api/runs/:id', (c) => {

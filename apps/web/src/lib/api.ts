@@ -142,6 +142,39 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
   return parsed as T;
 }
 
+export type DeskBootstrapPayload =
+  | {
+      readonly paired: false;
+      readonly can_bootstrap: boolean;
+    }
+  | {
+      readonly paired: true;
+      readonly can_bootstrap: false;
+      readonly device_id: string;
+      readonly platform: string;
+      readonly settings: {
+        user_state: UserStateRecord;
+        theme_id: string;
+        ui_prefs?: UiPrefs;
+        runtime?: SettingsRuntimeState;
+      };
+      readonly character: CharacterViewState;
+      readonly threads: { items: ThreadRecord[] };
+      readonly active_thread_id: string;
+      readonly messages: {
+        items: MessageRecord[];
+        next_cursor: string | null;
+        active_stream?: ActiveStreamSnapshot | null | undefined;
+      };
+      readonly runs: { items: RunRecord[] };
+      readonly requests: { items: RequestEntry[] };
+      readonly attention_capsule: AttentionCapsulePayload;
+      readonly model_config: ModelConfigState | null;
+      readonly model_config_error: string | null;
+      readonly browser_sessions: { items: BrowserSessionRecord[] };
+      readonly sync_next_seq: number;
+    };
+
 export const ailoraApi = {
   healthz(): Promise<{ ok: boolean; brain: string; active_runs: number }> {
     return requestJson('/healthz');
@@ -154,6 +187,11 @@ export const ailoraApi = {
     platform?: string | undefined;
   }> {
     return requestJson('/api/auth/session');
+  },
+
+  getDeskBootstrap(threadId?: string): Promise<DeskBootstrapPayload> {
+    const qs = threadId ? `?thread_id=${encodeURIComponent(threadId)}` : '';
+    return requestJson(`/api/desk/bootstrap${qs}`);
   },
 
   createPairingInvite(ttlSeconds = 180): Promise<PairingInvitePayload> {

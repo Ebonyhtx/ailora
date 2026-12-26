@@ -66,44 +66,48 @@ const UiPrefsSchema = z.object({
   show_receipt_entry: z.boolean().default(false),
 });
 
+export function readSettingsPayload(deps: InteractionRouteDeps) {
+  const state = deps.db
+    .prepare('SELECT timezone, locale, memory_paused FROM user_state WHERE id = 1')
+    .get();
+  const themeMeta = deps.db
+    .prepare("SELECT value FROM system_meta WHERE key = 'theme_id'")
+    .get() as { value: string } | undefined;
+  const prefsRow = deps.db
+    .prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'")
+    .get() as { value: string } | undefined;
+  const uiPrefs = prefsRow
+    ? (() => {
+        try {
+          return UiPrefsSchema.parse(JSON.parse(prefsRow.value));
+        } catch {
+          return UiPrefsSchema.parse({});
+        }
+      })()
+    : UiPrefsSchema.parse({});
+  const runtime: SandboxRuntimeStatus = deps.sandboxStatus?.() ?? {
+    configured: deps.sandboxReady === true,
+    sandbox_ready: deps.sandboxReady === true,
+    broker_status: deps.sandboxReady === true ? 'ready' : 'not_configured',
+    docker_ready: null,
+    sandbox_image_present: null,
+    degraded_reasons: [],
+    package_profile: null,
+    build_profile: null,
+    last_checked_at: null,
+  };
+  return {
+    user_state: state,
+    theme_id: themeMeta?.value ?? 'cotton-paper',
+    ui_prefs: uiPrefs,
+    runtime,
+  };
+}
+
 export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   const workspaceDataDir = deps.workspaceDataDir;
   app.get('/api/settings', (c) => {
-    const state = deps.db
-      .prepare('SELECT timezone, locale, memory_paused FROM user_state WHERE id = 1')
-      .get();
-    const themeMeta = deps.db
-      .prepare("SELECT value FROM system_meta WHERE key = 'theme_id'")
-      .get() as { value: string } | undefined;
-    const prefsRow = deps.db
-      .prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'")
-      .get() as { value: string } | undefined;
-    const uiPrefs = prefsRow
-      ? (() => {
-          try {
-            return UiPrefsSchema.parse(JSON.parse(prefsRow.value));
-          } catch {
-            return UiPrefsSchema.parse({});
-          }
-        })()
-      : UiPrefsSchema.parse({});
-    const runtime: SandboxRuntimeStatus = deps.sandboxStatus?.() ?? {
-      configured: deps.sandboxReady === true,
-      sandbox_ready: deps.sandboxReady === true,
-      broker_status: deps.sandboxReady === true ? 'ready' : 'not_configured',
-      docker_ready: null,
-      sandbox_image_present: null,
-      degraded_reasons: [],
-      package_profile: null,
-      build_profile: null,
-      last_checked_at: null,
-    };
-    return c.json({
-      user_state: state,
-      theme_id: themeMeta?.value ?? 'cotton-paper',
-      ui_prefs: uiPrefs,
-      runtime,
-    });
+    return c.json(readSettingsPayload(deps));
   });
 
   app.patch('/api/settings', async (c) => {

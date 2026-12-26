@@ -28,6 +28,7 @@ import {
 } from './lib/theme.js';
 import { AiloraMotionProvider } from './lib/motion-runtime.js';
 import type {
+  ActiveStreamSnapshot,
   ApiProtocol,
   AutonomyGrantView,
   PermissionActivityView,
@@ -864,11 +865,25 @@ export function App() {
   }, [handleOpenSettings, openCollectionFile]);
 
   const loadMessagesForThread = useCallback(
-    async (threadId: string, options?: { readonly clearStreamOnSettled?: boolean | undefined }) => {
+    async (
+      threadId: string,
+      options?: {
+        readonly clearStreamOnSettled?: boolean | undefined;
+        readonly prefetched?:
+          | {
+              readonly items: MessageRecord[];
+              readonly next_cursor: string | null;
+              readonly active_stream?: ActiveStreamSnapshot | null | undefined;
+            }
+          | undefined;
+      },
+    ) => {
       const fetchSeq = ++messagesFetchSeqRef.current;
       try {
         const [res, queuedOutbox] = await Promise.all([
-          ailoraApi.listMessages(threadId),
+          options?.prefetched
+            ? Promise.resolve(options.prefetched)
+            : ailoraApi.listMessages(threadId),
           outboxRef.current?.list().catch(() => []) ?? Promise.resolve([]),
         ]);
         if (fetchSeq !== messagesFetchSeqRef.current || activeThreadIdRef.current !== threadId) {
@@ -1021,9 +1036,165 @@ export function App() {
     [],
   );
 
-  const hydrateDeskData = useCallback(
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const hydrateSecondaryDeskData = useCallback(async () => {
+    try {
+      const [
+        routinesRes,
+        goalsRes,
+        boardsRes,
+        libraryRes,
+        trashRes,
+        docsRes,
+        devicesRes,
+        runnerDevicesRes,
+      ] = await Promise.allSettled([
+        ailoraApi.listRoutines(),
+        ailoraApi.listGoals(),
+        ailoraApi.listBoards(),
+        ailoraApi.listLibrary(),
+        ailoraApi.listLibraryTrash(),
+        ailoraApi.listIdentityDocs(),
+        ailoraApi.listDevices(),
+        ailoraApi.listRunnerDevices(),
+      ]);
+
+      if (!isMountedRef.current) return;
+      if (routinesRes.status === 'fulfilled') setRoutines(routinesRes.value.routines);
+      if (goalsRes.status === 'fulfilled') setGoals(goalsRes.value.items);
+      if (boardsRes.status === 'fulfilled') setBoards(boardsRes.value.items);
+      if (libraryRes.status === 'fulfilled') setLibraryItems(libraryRes.value.items);
+      if (trashRes.status === 'fulfilled' && Array.isArray(trashRes.value?.boards)) {
+        setLibraryTrash(trashRes.value);
+      }
+      if (docsRes.status === 'fulfilled') setIdentityDocs(docsRes.value.items);
+      if (devicesRes.status === 'fulfilled') setDevices(devicesRes.value.items);
+      if (runnerDevicesRes.status === 'fulfilled') {
+        setRunnerEnabled(Boolean(runnerDevicesRes.value.runner_enabled));
+        setRunnerDevices(
+          Array.isArray(runnerDevicesRes.value.items) ? [...runnerDevicesRes.value.items] : [],
+        );
+      }
+    } catch {
+      // Non-blocking background hydration; individual panels refresh on open.
+    }
+  }, []);
+
+  const applyCriticalDeskSnapshot = useCallback(
+    async (
+      snapshot: Extract<import('./lib/api.js').DeskBootstrapPayload, { paired: true }>,
+      explicitThreadId?: string,
+    ) => {
+      if (snapshot.settings?.user_state) {
+        let nextUserState = snapshot.settings.user_state;
+        try {
+          const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          if (nextUserState.timezone === 'UTC' && browserTz && browserTz !== 'UTC') {
+            nextUserState = { ...nextUserState, timezone: browserTz };
+            void ailoraApi.patchSettings({ timezone: browserTz }).catch(() => undefined);
+          }
+        } catch {
+          // ignore
+        }
+        setUserState(nextUserState);
+        if (snapshot.settings.ui_prefs) {
+          setUiPrefs((prev) => ({ ...prev, ...snapshot.settings.ui_prefs }));
+        }
+        try {
+          if (!window.localStorage.getItem(THEME_PREF_STORAGE_KEY) && snapshot.settings.theme_id) {
+            setThemePref(snapshot.settings.theme_id as ThemePreference);
+          }
+        } catch {
+          // Storage blocked
+        }
+      }
+
+      if (snapshot.character?.character) {
+        setDisplayName(snapshot.character.character.display_name || 'Ailora');
+        setAvatarConfig(snapshot.character.character.avatar);
+        setLiveVideoEnabled(Boolean(snapshot.character.character.avatar?.video_companion_enabled));
+        if (snapshot.character.character.avatar?.preset_id) {
+          setPresetId(snapshot.character.character.avatar.preset_id);
+        }
+      }
+
+      const list = snapshot.threads?.items ?? [];
+      setThreads(list);
+      let resolvedThreadId = explicitThreadId ?? activeThreadIdRef.current;
+      const exists = list.some((t) => t.id === resolvedThreadId);
+      if (!exists) {
+        resolvedThreadId =
+          (snapshot.active_thread_id && list.some((t) => t.id === snapshot.active_thread_id)
+            ? snapshot.active_thread_id
+            : undefined) ??
+          list.find((t) => t.kind === 'main')?.id ??
+          list[0]?.id ??
+          'thread_main';
+      }
+      activeThreadIdRef.current = resolvedThreadId;
+      setActiveThreadId(resolvedThreadId);
+
+      setRuns(snapshot.runs?.items ?? []);
+      setRequests(snapshot.requests?.items ?? []);
+      if (snapshot.attention_capsule) {
+        const capsule = snapshot.attention_capsule;
+        setCapsuleItems(Array.isArray(capsule.capsule_items) ? capsule.capsule_items : []);
+        setDigestItems(Array.isArray(capsule.digest_items) ? capsule.digest_items : []);
+        if (!snapshot.settings?.user_state && capsule.user_state) {
+          setUserState(capsule.user_state);
+        }
+      }
+
+      if (snapshot.model_config) {
+        setModelConfig(snapshot.model_config);
+        setModelConfigError(null);
+        const configuredHandles = snapshot.model_config.configured_handles ?? [];
+        const hasConfiguredModel =
+          snapshot.model_config.providers_v2?.providers?.some(
+            (provider) =>
+              provider.enabled !== false && configuredHandles.includes(provider.credentialHandle),
+          ) ?? false;
+        if (hasConfiguredModel) {
+          if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.removeItem('ailora_onboarding_model_pending');
+          }
+          setAuthStatus((prev) => (prev === 'onboarding_model' ? 'paired' : prev));
+        }
+      } else if (snapshot.model_config_error === 'ERR_MODEL_CONFIG_CORRUPT') {
+        setModelConfig(null);
+        setModelConfigError(snapshot.model_config_error);
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.removeItem('ailora_onboarding_model_pending');
+        }
+        setAuthStatus((prev) => (prev === 'onboarding_model' ? 'paired' : prev));
+      }
+
+      if (typeof snapshot.sync_next_seq === 'number' && Number.isFinite(snapshot.sync_next_seq)) {
+        sinceSeqRef.current = snapshot.sync_next_seq;
+        wsMuxRef.current?.updateSinceSeq(snapshot.sync_next_seq);
+      }
+      setBrowserSessions(snapshot.browser_sessions?.items ?? []);
+
+      if (snapshot.active_thread_id === resolvedThreadId && snapshot.messages) {
+        await loadMessagesForThread(resolvedThreadId, { prefetched: snapshot.messages });
+      } else {
+        await loadMessagesForThread(resolvedThreadId);
+      }
+    },
+    [loadMessagesForThread],
+  );
+
+  const hydrateDeskDataLegacy = useCallback(
     async (explicitThreadId?: string) => {
       try {
+        const initialThreadId = explicitThreadId ?? activeThreadIdRef.current;
         const [
           settingsRes,
           charRes,
@@ -1041,6 +1212,8 @@ export function App() {
           runnerDevicesRes,
           modelRes,
           eventsRes,
+          browserRes,
+          initialMessagesRes,
         ] = await Promise.allSettled([
           ailoraApi.getSettings(),
           ailoraApi.getCharacter(),
@@ -1058,8 +1231,13 @@ export function App() {
           ailoraApi.listRunnerDevices(),
           ailoraApi.getModelConfig(),
           ailoraApi.getSyncEvents(0),
+          ailoraApi.listBrowserSessions(),
+          ailoraApi.listMessages(initialThreadId),
         ]);
 
+        if (!isMountedRef.current) return;
+        const hasSettingsUserState =
+          settingsRes.status === 'fulfilled' && Boolean(settingsRes.value.user_state);
         if (settingsRes.status === 'fulfilled' && settingsRes.value.user_state) {
           let nextUserState = settingsRes.value.user_state;
           // Auto-sync browser timezone once if server defaulted to UTC
@@ -1105,6 +1283,7 @@ export function App() {
           if (!exists) {
             resolvedThreadId =
               list.find((t) => t.kind === 'main')?.id ?? list[0]?.id ?? 'thread_main';
+            activeThreadIdRef.current = resolvedThreadId;
             setActiveThreadId(resolvedThreadId);
           }
         }
@@ -1115,7 +1294,9 @@ export function App() {
           const capsule = attentionRes.value;
           setCapsuleItems(Array.isArray(capsule.capsule_items) ? capsule.capsule_items : []);
           setDigestItems(Array.isArray(capsule.digest_items) ? capsule.digest_items : []);
-          if (capsule.user_state) setUserState(capsule.user_state);
+          if (!hasSettingsUserState && capsule.user_state) {
+            setUserState(capsule.user_state);
+          }
         }
         if (routinesRes.status === 'fulfilled') setRoutines(routinesRes.value.routines);
         if (goalsRes.status === 'fulfilled') setGoals(goalsRes.value.items);
@@ -1160,16 +1341,73 @@ export function App() {
         }
         if (eventsRes.status === 'fulfilled') {
           sinceSeqRef.current = eventsRes.value.next_seq;
+          wsMuxRef.current?.updateSinceSeq(eventsRes.value.next_seq);
         }
-        const browserRes = await ailoraApi.listBrowserSessions().catch(() => null);
-        if (browserRes) setBrowserSessions(browserRes.items);
+        if (browserRes.status === 'fulfilled') {
+          setBrowserSessions(browserRes.value.items);
+        }
 
-        await loadMessagesForThread(resolvedThreadId);
+        if (resolvedThreadId === initialThreadId && initialMessagesRes.status === 'fulfilled') {
+          await loadMessagesForThread(resolvedThreadId, { prefetched: initialMessagesRes.value });
+        } else {
+          await loadMessagesForThread(resolvedThreadId);
+        }
       } finally {
-        setDeskHydrated(true);
+        if (isMountedRef.current) setDeskHydrated(true);
       }
     },
     [loadMessagesForThread],
+  );
+
+  const isValidDeskBootstrap = useCallback(
+    (value: unknown): value is import('./lib/api.js').DeskBootstrapPayload => {
+      if (!value || typeof value !== 'object') return false;
+      const obj = value as Record<string, unknown>;
+      if (typeof obj['paired'] !== 'boolean') return false;
+      if (obj['paired'] === false) return typeof obj['can_bootstrap'] === 'boolean';
+      return (
+        typeof obj['active_thread_id'] === 'string' && typeof obj['sync_next_seq'] === 'number'
+      );
+    },
+    [],
+  );
+
+  const hydrateDeskData = useCallback(
+    async (explicitThreadId?: string) => {
+      try {
+        const targetThreadId = explicitThreadId ?? activeThreadIdRef.current;
+        const boot = await ailoraApi.getDeskBootstrap(targetThreadId);
+        if (!isMountedRef.current) return;
+        if (!isValidDeskBootstrap(boot)) {
+          await hydrateDeskDataLegacy(explicitThreadId);
+          return;
+        }
+        if (!boot.paired) {
+          setCanBootstrap(boot.can_bootstrap);
+          setCurrentDeviceId(null);
+          setDeskHydrated(false);
+          setAuthStatus('unpaired');
+          return;
+        }
+        await applyCriticalDeskSnapshot(boot, explicitThreadId);
+        if (!isMountedRef.current) return;
+        setDeskHydrated(true);
+        void hydrateSecondaryDeskData();
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        if (err instanceof ApiRequestError && (err.status === 404 || err.status === 405)) {
+          await hydrateDeskDataLegacy(explicitThreadId);
+          return;
+        }
+        setDeskHydrated(true);
+      }
+    },
+    [
+      applyCriticalDeskSnapshot,
+      hydrateDeskDataLegacy,
+      hydrateSecondaryDeskData,
+      isValidDeskBootstrap,
+    ],
   );
 
   // Day-0 session probe + QR URL auto-prefill
@@ -1208,9 +1446,9 @@ export function App() {
     consumePairingFromLocation();
     window.addEventListener('hashchange', consumePairingFromLocation);
 
-    void ailoraApi
-      .getSessionStatus()
-      .then(async (session) => {
+    const runLegacySessionBootstrap = async () => {
+      try {
+        const session = await ailoraApi.getSessionStatus();
         if (!active) return;
         setCanBootstrap(session.can_bootstrap);
         setCurrentDeviceId(session.device_id ?? null);
@@ -1222,14 +1460,53 @@ export function App() {
           const pendingOnboardingModel =
             Boolean(pendingId) && (!session.device_id || pendingId === session.device_id);
           setAuthStatus(pendingOnboardingModel ? 'onboarding_model' : 'paired');
-          await hydrateDeskData();
+          await hydrateDeskDataLegacy();
         } else {
           setDeskHydrated(false);
           setAuthStatus('unpaired');
         }
-      })
-      .catch(() => {
+      } catch {
         if (!active) return;
+        setCanBootstrap(true);
+        setDeskHydrated(false);
+        setAuthStatus('unpaired');
+      }
+    };
+
+    void ailoraApi
+      .getDeskBootstrap()
+      .then(async (boot) => {
+        if (!active) return;
+        if (!isValidDeskBootstrap(boot)) {
+          await runLegacySessionBootstrap();
+          return;
+        }
+        setCanBootstrap(boot.can_bootstrap);
+        if (boot.paired) {
+          setCurrentDeviceId(boot.device_id ?? null);
+          const pendingId =
+            typeof sessionStorage !== 'undefined'
+              ? sessionStorage.getItem('ailora_onboarding_model_pending')
+              : null;
+          const pendingOnboardingModel =
+            Boolean(pendingId) && (!boot.device_id || pendingId === boot.device_id);
+          setAuthStatus(pendingOnboardingModel ? 'onboarding_model' : 'paired');
+          await applyCriticalDeskSnapshot(boot);
+          if (!active) return;
+          setDeskHydrated(true);
+          void hydrateSecondaryDeskData();
+        } else {
+          setCurrentDeviceId(null);
+          setDeskHydrated(false);
+          setAuthStatus('unpaired');
+        }
+      })
+      .catch(async (err) => {
+        if (!active) return;
+        if (err instanceof ApiRequestError && (err.status === 404 || err.status === 405)) {
+          await runLegacySessionBootstrap();
+          return;
+        }
         setCanBootstrap(true);
         setDeskHydrated(false);
         setAuthStatus('unpaired');
@@ -1239,7 +1516,12 @@ export function App() {
       active = false;
       window.removeEventListener('hashchange', consumePairingFromLocation);
     };
-  }, [hydrateDeskData]);
+  }, [
+    applyCriticalDeskSnapshot,
+    hydrateDeskDataLegacy,
+    hydrateSecondaryDeskData,
+    isValidDeskBootstrap,
+  ]);
 
   // Flush IndexedDB outbox when back online
   const flushOutbox = useCallback(async () => {

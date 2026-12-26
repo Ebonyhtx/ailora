@@ -1767,6 +1767,18 @@ async function main() {
         const openFixturePage = async (messages, viewport, setupRoutes) => {
           const fixturePage = await page.context().newPage();
           await fixturePage.setViewportSize(viewport);
+          await fixturePage.route(/\/api\/desk\/bootstrap/, async (route) => {
+            const upstream = await route.fetch();
+            const payload = await upstream.json();
+            if (payload && typeof payload === 'object' && payload.paired === true) {
+              payload.messages = { items: messages, next_cursor: null, active_stream: null };
+            }
+            await route.fulfill({
+              status: upstream.status(),
+              contentType: 'application/json',
+              body: JSON.stringify(payload),
+            });
+          });
           await fixturePage.route(/\/api\/threads\/[^/]+\/messages/, async (route) => {
             await route.fulfill({
               status: 200,

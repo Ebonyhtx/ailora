@@ -61,6 +61,13 @@ export class RealtimeWsHub {
     return this.clients.size;
   }
 
+  /** Returns the current monotonic `event_log` high-water sequence number in O(1). */
+  getLatestSeq(): number {
+    const row = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM event_log').get() as
+      { max_seq: number } | undefined;
+    return row?.max_seq ?? 0;
+  }
+
   /**
    * Replays events strictly after `sinceSeq`, enforcing 410 `ERR_SYNC_CURSOR_EXPIRED` when
    * client cursor predates the 30-day delta window or retained `event_log` floor.
@@ -86,6 +93,12 @@ export class RealtimeWsHub {
           'ERR_SYNC_CURSOR_EXPIRED',
           `Sync cursor ${sinceSeq} predates retained event floor (${bounds.min_seq}); full snapshot resync required`,
         );
+      }
+
+      // If the client is already at the exact high-water head, zero events were missed even if
+      // the instance was idle for >30 days (avoids infinite 4410 loop after fresh bootstrap).
+      if (bounds.max_seq !== null && sinceSeq === bounds.max_seq) {
+        return [];
       }
 
       const cursorRow = this.db

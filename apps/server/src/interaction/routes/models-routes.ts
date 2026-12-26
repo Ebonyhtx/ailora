@@ -155,6 +155,24 @@ function personalVaultRowToItem(row: PersonalVaultRow): Record<string, unknown> 
 const PERSONAL_VAULT_SELECT =
   'SELECT id, name, site_url, origin, username, credential_handle, notes, created_at, updated_at FROM personal_vault_items';
 
+function assertModelConfigReadableFor(deps: InteractionRouteDeps): void {
+  const configError = deps.gateway.getModelConfigError();
+  if (!configError) return;
+  throw new AiloraError(configError.code, configError.message, {
+    details: { recovery: 'restore_config_snapshot_or_save_model_config' },
+  });
+}
+
+export function readModelConfigPayload(deps: InteractionRouteDeps) {
+  assertModelConfigReadableFor(deps);
+  const vaultStatus = deps.gateway.getVaultStatus();
+  return {
+    vault_unlocked: vaultStatus.vault_unlocked,
+    configured_handles: vaultStatus.configured_handles,
+    providers_v2: deps.gateway.getProvidersV2Config(),
+  };
+}
+
 export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   const ensureVaultUnlocked = () => {
     if (deps.gateway.getVaultStatus().vault_unlocked) return;
@@ -167,23 +185,8 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     deps.gateway.unlockOrInitializeVault(deps.ensureVaultMasterKey());
   };
 
-  const assertModelConfigReadable = () => {
-    const configError = deps.gateway.getModelConfigError();
-    if (!configError) return;
-    throw new AiloraError(configError.code, configError.message, {
-      details: { recovery: 'restore_config_snapshot_or_save_model_config' },
-    });
-  };
-
-  const modelConfigPayload = () => {
-    assertModelConfigReadable();
-    const vaultStatus = deps.gateway.getVaultStatus();
-    return {
-      vault_unlocked: vaultStatus.vault_unlocked,
-      configured_handles: vaultStatus.configured_handles,
-      providers_v2: deps.gateway.getProvidersV2Config(),
-    };
-  };
+  const assertModelConfigReadable = () => assertModelConfigReadableFor(deps);
+  const modelConfigPayload = () => readModelConfigPayload(deps);
 
   app.get('/api/models/config', (c) => {
     return c.json(modelConfigPayload());

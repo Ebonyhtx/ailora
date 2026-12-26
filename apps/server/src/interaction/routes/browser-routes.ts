@@ -5,13 +5,17 @@ import { AiloraError, BrowserActionRequestSchema, BrowserProviderSchema } from '
 import { resolveSafeDataPath } from '../library-fs.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
+export function readBrowserSessionsPayload(deps: InteractionRouteDeps, activeOnly = false) {
+  if (!deps.browserSessionManager) return { items: [] };
+  return { items: deps.browserSessionManager.listSessions(activeOnly) };
+}
+
 export function registerBrowserRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   const workspaceDataDir = deps.workspaceDataDir;
   app.get('/api/browser/sessions', (c) => {
-    if (!deps.browserSessionManager) return c.json({ items: [] });
     const activeRaw = c.req.query('active');
     const activeOnly = activeRaw === '1' || activeRaw === 'true';
-    return c.json({ items: deps.browserSessionManager.listSessions(activeOnly) });
+    return c.json(readBrowserSessionsPayload(deps, activeOnly));
   });
 
   app.post('/api/browser/sessions', async (c) => {

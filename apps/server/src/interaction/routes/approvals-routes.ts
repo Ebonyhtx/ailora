@@ -90,6 +90,276 @@ function approvalDetailFromContext(
   return parsed.success ? parsed.data : undefined;
 }
 
+export function readRequestsPayload(deps: InteractionRouteDeps) {
+  const nowMs = Date.now();
+  const approvalRows = deps.db
+    .prepare(
+      `SELECT a.*, m.thread_id
+       FROM approvals a
+       LEFT JOIN messages m ON m.id = a.card_message_id
+       ORDER BY a.created_at DESC
+       LIMIT 100`,
+    )
+    .all() as Array<{
+    id: string;
+    run_id: string;
+    card_message_id: string;
+    thread_id: string | null;
+    connector: string;
+    destination: string;
+    use_case: string;
+    impact_summary: string;
+    risk_tier: 'low' | 'medium' | 'high';
+    scope: 'once' | 'run' | 'always';
+    status: 'pending' | 'approved' | 'denied' | 'expired';
+    expires_at: string | null;
+    created_at: string;
+    dismissed_at?: string | null;
+    checkpoint_id?: string | null;
+    reissued_from_approval_id?: string | null;
+    context_json?: string | null;
+  }>;
+
+  const structuredCards = deps.db
+    .prepare(
+      `SELECT c.*, t.id AS active_thread_id
+       FROM interaction_cards c
+       LEFT JOIN threads t ON t.id = c.thread_id
+       ORDER BY c.created_at DESC
+       LIMIT 100`,
+    )
+    .all() as Array<{
+    id: string;
+    thread_id: string;
+    message_id: string;
+    run_id: string | null;
+    approval_id: string | null;
+    card_kind: string;
+    title: string | null;
+    questions_json: string;
+    status: 'pending' | 'answered' | 'dismissed' | 'expired';
+    blocks_presence: number;
+    expires_at: string | null;
+    created_at: string;
+    active_thread_id: string | null;
+  }>;
+
+  const cardRows = deps.db
+    .prepare(
+      `SELECT m.id, m.thread_id, m.content_json, m.created_at
+       FROM messages m
+       JOIN threads t ON t.id = m.thread_id
+       WHERE m.role = 'card'
+       ORDER BY m.created_at DESC
+       LIMIT 100`,
+    )
+    .all() as Array<{
+    id: string;
+    thread_id: string;
+    content_json: string;
+    created_at: string;
+  }>;
+
+  const approvalMsgIds = new Set(approvalRows.map((a) => a.card_message_id));
+  const structuredMsgIds = new Set(structuredCards.map((sc) => sc.message_id));
+  const checkpointRows = deps.db
+    .prepare('SELECT * FROM human_checkpoints ORDER BY created_at DESC, rowid DESC LIMIT 100')
+    .all() as unknown as Array<import('../../approval/index.js').HumanCheckpointRow>;
+  const checkpointMsgIds = new Set(checkpointRows.map((row) => row.card_message_id));
+
+  const unified: Array<Record<string, unknown>> = approvalRows.map((a) => {
+    const effectiveStatus =
+      a.status === 'pending' && a.expires_at && Date.parse(a.expires_at) <= nowMs
+        ? 'expired'
+        : a.status;
+    const actionDetail = approvalDetailFromContext(a.context_json ?? null);
+    const projected = projectApprovalActionSummary({
+      connector: a.connector,
+      destination: formatApprovalDestinationLabel(a.use_case, a.destination, 'zh'),
+      use_case: a.use_case,
+      impact_summary: a.impact_summary,
+      risk_tier: a.risk_tier,
+      scope: a.scope,
+      expires_at: a.expires_at,
+      ...(actionDetail ? { detail: actionDetail } : {}),
+    });
+    const provenance = projectApprovalProvenance(actionDetail);
+    const approvalOffers = parseApprovalOffers(a.context_json ?? null);
+    return {
+      id: a.id,
+      source_kind: 'approval',
+      title: a.impact_summary,
+      subtitle: `${friendlyConnectorLabel(a.connector)} · ${formatApprovalDestinationLabel(a.use_case, a.destination, 'zh')}`,
+      action_summary: projected.action_summary,
+      risk_reason: projected.risk_reason,
+      ...provenance,
+      status: effectiveStatus,
+      thread_id: a.thread_id ?? 'thread_main',
+      message_id: a.card_message_id,
+      approval_id: a.id,
+      run_id: a.run_id,
+      connector: a.connector,
+      destination: formatApprovalDestinationLabel(a.use_case, a.destination, 'zh'),
+      use_case: a.use_case,
+      scope: a.scope,
+      risk_tier: a.risk_tier,
+      expires_at: a.expires_at,
+      dismissed_at: a.dismissed_at ?? null,
+      checkpoint_id: a.checkpoint_id ?? null,
+      reissued_from_approval_id: a.reissued_from_approval_id ?? null,
+      ...(approvalOffers ? { autonomy_offers: approvalOffers } : {}),
+      is_jumpable: effectiveStatus === 'pending' && !a.dismissed_at && Boolean(a.thread_id),
+      created_at: a.created_at,
+    };
+  });
+
+  for (const row of checkpointRows) {
+    const rec = rowToCheckpointRecord(row);
+    unified.push({
+      id: rec.id,
+      source_kind: 'checkpoint',
+      checkpoint_id: rec.id,
+      checkpoint_kind: rec.kind,
+      title: rec.title,
+      subtitle: rec.prompt,
+      status: rec.status,
+      thread_id: rec.thread_id,
+      message_id: row.card_message_id,
+      run_id: rec.run_id,
+      expires_at: null,
+      decided_at: rec.decided_at ?? null,
+      created_at: rec.created_at,
+      evidence: rec.evidence,
+      spend: rec.spend ?? null,
+      merged_payment: Boolean(parsePaymentRequestJson(row.payment_request_json)),
+      is_jumpable: rec.status === 'pending' && Boolean(rec.thread_id),
+    });
+  }
+
+  for (const sc of structuredCards) {
+    if (sc.approval_id && approvalRows.some((a) => a.id === sc.approval_id)) continue;
+    // Personality proposal cards are represented by the richer proposal entry below.
+    if (sc.card_kind === 'proposal') continue;
+    const effectiveStatus =
+      sc.status === 'pending' && sc.expires_at && Date.parse(sc.expires_at) <= nowMs
+        ? 'expired'
+        : sc.status;
+    let subtitle = '';
+    try {
+      const qs = JSON.parse(sc.questions_json) as Array<{ prompt?: string }>;
+      subtitle = qs[0]?.prompt ?? '';
+    } catch {
+      // ignore
+    }
+    unified.push({
+      id: sc.message_id,
+      card_id: sc.id,
+      source_kind: 'card',
+      card_kind: sc.card_kind,
+      title: sc.title || subtitle || '轻声确认',
+      subtitle,
+      status: effectiveStatus,
+      thread_id: sc.thread_id,
+      message_id: sc.message_id,
+      expires_at: sc.expires_at,
+      is_jumpable:
+        effectiveStatus === 'pending' &&
+        Boolean(sc.active_thread_id) &&
+        (!sc.expires_at || Date.parse(sc.expires_at) > nowMs),
+      created_at: sc.created_at,
+    });
+  }
+
+  for (const msg of cardRows) {
+    if (
+      approvalMsgIds.has(msg.id) ||
+      structuredMsgIds.has(msg.id) ||
+      checkpointMsgIds.has(msg.id)
+    ) {
+      continue;
+    }
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(msg.content_json) as Record<string, unknown>;
+    } catch {
+      // Ignore unparseable card payload
+    }
+    if (parsed['kind'] === 'checkpoint') continue;
+    const rawStatus = typeof parsed['status'] === 'string' ? parsed['status'] : 'pending';
+    const expiresAt = typeof parsed['expires_at'] === 'string' ? parsed['expires_at'] : null;
+    const effectiveStatus =
+      rawStatus === 'pending' && expiresAt && Date.parse(expiresAt) <= nowMs
+        ? 'expired'
+        : rawStatus === 'resolved'
+          ? 'answered'
+          : rawStatus;
+
+    unified.push({
+      id: msg.id,
+      source_kind: 'card',
+      title:
+        (typeof parsed['title'] === 'string' && parsed['title']) ||
+        (typeof parsed['prompt'] === 'string' && parsed['prompt']) ||
+        '轻声确认',
+      subtitle: typeof parsed['prompt'] === 'string' ? parsed['prompt'] : '',
+      status: effectiveStatus,
+      thread_id: msg.thread_id,
+      message_id: msg.id,
+      expires_at: expiresAt,
+      is_jumpable: effectiveStatus === 'pending',
+      created_at: msg.created_at,
+    });
+  }
+
+  const proposalRows = deps.db
+    .prepare(
+      `SELECT p.id, p.thread_id, p.run_id, p.doc_key, p.reason_md, p.status,
+              p.decided_at, p.created_at, p.card_id, p.card_message_id, t.title AS thread_title
+       FROM personality_proposals p
+       LEFT JOIN threads t ON t.id = p.thread_id
+       ORDER BY p.created_at DESC
+       LIMIT 100`,
+    )
+    .all() as Array<{
+    id: string;
+    thread_id: string | null;
+    run_id: string | null;
+    doc_key: 'IDENTITY.md' | 'SOUL.md' | 'USER.md';
+    reason_md: string;
+    status: 'pending' | 'approved' | 'rejected' | 'stale';
+    decided_at: string | null;
+    created_at: string;
+    card_id?: string | null | undefined;
+    card_message_id?: string | null | undefined;
+    thread_title: string | null;
+  }>;
+
+  for (const p of proposalRows) {
+    const docLabel = p.doc_key === 'SOUL.md' ? '心性' : p.doc_key === 'USER.md' ? '关于你' : '自述';
+    const reasonFirstLine = p.reason_md.trim().split(/\n/)[0]?.trim() ?? '';
+    unified.push({
+      id: p.id,
+      source_kind: 'proposal',
+      proposal_kind: 'personality',
+      doc_key: p.doc_key,
+      title: `关于「${docLabel}」的一处修改提议`,
+      subtitle: reasonFirstLine || `提议修改 ${p.doc_key}`,
+      status: p.status,
+      thread_id: p.thread_id ?? 'thread_main',
+      message_id: p.card_message_id ?? '',
+      expires_at: null,
+      decided_at: p.decided_at,
+      is_jumpable: p.status === 'pending' && Boolean(p.thread_id),
+      created_at: p.created_at,
+    });
+  }
+
+  unified.sort((a, b) =>
+    String(b['created_at'] ?? '').localeCompare(String(a['created_at'] ?? '')),
+  );
+  return { items: unified };
+}
+
 export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   app.get('/api/approvals', (c) => {
     const rows = deps.db
@@ -109,274 +379,7 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
   });
 
   app.get('/api/requests', (c) => {
-    const nowMs = Date.now();
-    const approvalRows = deps.db
-      .prepare(
-        `SELECT a.*, m.thread_id
-       FROM approvals a
-       LEFT JOIN messages m ON m.id = a.card_message_id
-       ORDER BY a.created_at DESC
-       LIMIT 100`,
-      )
-      .all() as Array<{
-      id: string;
-      run_id: string;
-      card_message_id: string;
-      thread_id: string | null;
-      connector: string;
-      destination: string;
-      use_case: string;
-      impact_summary: string;
-      risk_tier: 'low' | 'medium' | 'high';
-      scope: 'once' | 'run' | 'always';
-      status: 'pending' | 'approved' | 'denied' | 'expired';
-      expires_at: string | null;
-      created_at: string;
-      dismissed_at?: string | null;
-      checkpoint_id?: string | null;
-      reissued_from_approval_id?: string | null;
-      context_json?: string | null;
-    }>;
-
-    const structuredCards = deps.db
-      .prepare(
-        `SELECT c.*, t.id AS active_thread_id
-       FROM interaction_cards c
-       LEFT JOIN threads t ON t.id = c.thread_id
-       ORDER BY c.created_at DESC
-       LIMIT 100`,
-      )
-      .all() as Array<{
-      id: string;
-      thread_id: string;
-      message_id: string;
-      run_id: string | null;
-      approval_id: string | null;
-      card_kind: string;
-      title: string | null;
-      questions_json: string;
-      status: 'pending' | 'answered' | 'dismissed' | 'expired';
-      blocks_presence: number;
-      expires_at: string | null;
-      created_at: string;
-      active_thread_id: string | null;
-    }>;
-
-    const cardRows = deps.db
-      .prepare(
-        `SELECT m.id, m.thread_id, m.content_json, m.created_at
-       FROM messages m
-       JOIN threads t ON t.id = m.thread_id
-       WHERE m.role = 'card'
-       ORDER BY m.created_at DESC
-       LIMIT 100`,
-      )
-      .all() as Array<{
-      id: string;
-      thread_id: string;
-      content_json: string;
-      created_at: string;
-    }>;
-
-    const approvalMsgIds = new Set(approvalRows.map((a) => a.card_message_id));
-    const structuredMsgIds = new Set(structuredCards.map((sc) => sc.message_id));
-    const checkpointRows = deps.db
-      .prepare('SELECT * FROM human_checkpoints ORDER BY created_at DESC, rowid DESC LIMIT 100')
-      .all() as unknown as Array<import('../../approval/index.js').HumanCheckpointRow>;
-    const checkpointMsgIds = new Set(checkpointRows.map((row) => row.card_message_id));
-
-    const unified: Array<Record<string, unknown>> = approvalRows.map((a) => {
-      const effectiveStatus =
-        a.status === 'pending' && a.expires_at && Date.parse(a.expires_at) <= nowMs
-          ? 'expired'
-          : a.status;
-      const actionDetail = approvalDetailFromContext(a.context_json ?? null);
-      const projected = projectApprovalActionSummary({
-        connector: a.connector,
-        destination: formatApprovalDestinationLabel(a.use_case, a.destination, 'zh'),
-        use_case: a.use_case,
-        impact_summary: a.impact_summary,
-        risk_tier: a.risk_tier,
-        scope: a.scope,
-        expires_at: a.expires_at,
-        ...(actionDetail ? { detail: actionDetail } : {}),
-      });
-      const provenance = projectApprovalProvenance(actionDetail);
-      const approvalOffers = parseApprovalOffers(a.context_json ?? null);
-      return {
-        id: a.id,
-        source_kind: 'approval',
-        title: a.impact_summary,
-        subtitle: `${friendlyConnectorLabel(a.connector)} · ${formatApprovalDestinationLabel(a.use_case, a.destination, 'zh')}`,
-        action_summary: projected.action_summary,
-        risk_reason: projected.risk_reason,
-        ...provenance,
-        status: effectiveStatus,
-        thread_id: a.thread_id ?? 'thread_main',
-        message_id: a.card_message_id,
-        approval_id: a.id,
-        run_id: a.run_id,
-        connector: a.connector,
-        destination: formatApprovalDestinationLabel(a.use_case, a.destination, 'zh'),
-        use_case: a.use_case,
-        scope: a.scope,
-        risk_tier: a.risk_tier,
-        expires_at: a.expires_at,
-        dismissed_at: a.dismissed_at ?? null,
-        checkpoint_id: a.checkpoint_id ?? null,
-        reissued_from_approval_id: a.reissued_from_approval_id ?? null,
-        ...(approvalOffers ? { autonomy_offers: approvalOffers } : {}),
-        is_jumpable: effectiveStatus === 'pending' && !a.dismissed_at && Boolean(a.thread_id),
-        created_at: a.created_at,
-      };
-    });
-
-    for (const row of checkpointRows) {
-      const rec = rowToCheckpointRecord(row);
-      unified.push({
-        id: rec.id,
-        source_kind: 'checkpoint',
-        checkpoint_id: rec.id,
-        checkpoint_kind: rec.kind,
-        title: rec.title,
-        subtitle: rec.prompt,
-        status: rec.status,
-        thread_id: rec.thread_id,
-        message_id: row.card_message_id,
-        run_id: rec.run_id,
-        expires_at: null,
-        decided_at: rec.decided_at ?? null,
-        created_at: rec.created_at,
-        evidence: rec.evidence,
-        spend: rec.spend ?? null,
-        merged_payment: Boolean(parsePaymentRequestJson(row.payment_request_json)),
-        is_jumpable: rec.status === 'pending' && Boolean(rec.thread_id),
-      });
-    }
-
-    for (const sc of structuredCards) {
-      if (sc.approval_id && approvalRows.some((a) => a.id === sc.approval_id)) continue;
-      // Personality proposal cards are represented by the richer proposal entry below.
-      if (sc.card_kind === 'proposal') continue;
-      const effectiveStatus =
-        sc.status === 'pending' && sc.expires_at && Date.parse(sc.expires_at) <= nowMs
-          ? 'expired'
-          : sc.status;
-      let subtitle = '';
-      try {
-        const qs = JSON.parse(sc.questions_json) as Array<{ prompt?: string }>;
-        subtitle = qs[0]?.prompt ?? '';
-      } catch {
-        // ignore
-      }
-      unified.push({
-        id: sc.message_id,
-        card_id: sc.id,
-        source_kind: 'card',
-        card_kind: sc.card_kind,
-        title: sc.title || subtitle || '轻声确认',
-        subtitle,
-        status: effectiveStatus,
-        thread_id: sc.thread_id,
-        message_id: sc.message_id,
-        expires_at: sc.expires_at,
-        is_jumpable:
-          effectiveStatus === 'pending' &&
-          Boolean(sc.active_thread_id) &&
-          (!sc.expires_at || Date.parse(sc.expires_at) > nowMs),
-        created_at: sc.created_at,
-      });
-    }
-
-    for (const msg of cardRows) {
-      if (
-        approvalMsgIds.has(msg.id) ||
-        structuredMsgIds.has(msg.id) ||
-        checkpointMsgIds.has(msg.id)
-      ) {
-        continue;
-      }
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = JSON.parse(msg.content_json) as Record<string, unknown>;
-      } catch {
-        // Ignore unparseable card payload
-      }
-      if (parsed['kind'] === 'checkpoint') continue;
-      const rawStatus = typeof parsed['status'] === 'string' ? parsed['status'] : 'pending';
-      const expiresAt = typeof parsed['expires_at'] === 'string' ? parsed['expires_at'] : null;
-      const effectiveStatus =
-        rawStatus === 'pending' && expiresAt && Date.parse(expiresAt) <= nowMs
-          ? 'expired'
-          : rawStatus === 'resolved'
-            ? 'answered'
-            : rawStatus;
-
-      unified.push({
-        id: msg.id,
-        source_kind: 'card',
-        title:
-          (typeof parsed['title'] === 'string' && parsed['title']) ||
-          (typeof parsed['prompt'] === 'string' && parsed['prompt']) ||
-          '轻声确认',
-        subtitle: typeof parsed['prompt'] === 'string' ? parsed['prompt'] : '',
-        status: effectiveStatus,
-        thread_id: msg.thread_id,
-        message_id: msg.id,
-        expires_at: expiresAt,
-        is_jumpable: effectiveStatus === 'pending',
-        created_at: msg.created_at,
-      });
-    }
-
-    const proposalRows = deps.db
-      .prepare(
-        `SELECT p.id, p.thread_id, p.run_id, p.doc_key, p.reason_md, p.status,
-              p.decided_at, p.created_at, p.card_id, p.card_message_id, t.title AS thread_title
-       FROM personality_proposals p
-       LEFT JOIN threads t ON t.id = p.thread_id
-       ORDER BY p.created_at DESC
-       LIMIT 100`,
-      )
-      .all() as Array<{
-      id: string;
-      thread_id: string | null;
-      run_id: string | null;
-      doc_key: 'IDENTITY.md' | 'SOUL.md' | 'USER.md';
-      reason_md: string;
-      status: 'pending' | 'approved' | 'rejected' | 'stale';
-      decided_at: string | null;
-      created_at: string;
-      card_id?: string | null | undefined;
-      card_message_id?: string | null | undefined;
-      thread_title: string | null;
-    }>;
-
-    for (const p of proposalRows) {
-      const docLabel =
-        p.doc_key === 'SOUL.md' ? '心性' : p.doc_key === 'USER.md' ? '关于你' : '自述';
-      const reasonFirstLine = p.reason_md.trim().split(/\n/)[0]?.trim() ?? '';
-      unified.push({
-        id: p.id,
-        source_kind: 'proposal',
-        proposal_kind: 'personality',
-        doc_key: p.doc_key,
-        title: `关于「${docLabel}」的一处修改提议`,
-        subtitle: reasonFirstLine || `提议修改 ${p.doc_key}`,
-        status: p.status,
-        thread_id: p.thread_id ?? 'thread_main',
-        message_id: p.card_message_id ?? '',
-        expires_at: null,
-        decided_at: p.decided_at,
-        is_jumpable: p.status === 'pending' && Boolean(p.thread_id),
-        created_at: p.created_at,
-      });
-    }
-
-    unified.sort((a, b) =>
-      String(b['created_at'] ?? '').localeCompare(String(a['created_at'] ?? '')),
-    );
-    return c.json({ items: unified });
+    return c.json(readRequestsPayload(deps));
   });
 
   app.get('/api/requests/:id', (c) => {

@@ -64,20 +64,67 @@ const PostMessageSchema = z
   })
   .strict();
 
-export function registerThreadsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
-  app.get('/api/threads', (c) => {
-    const includeArchived = c.req.query('include_archived') === '1';
-    const includeWorkspace = c.req.query('include_workspace') === '1';
-    const clauses: string[] = [];
-    if (!includeArchived) clauses.push('archived_at IS NULL');
-    if (!includeWorkspace) clauses.push("kind <> 'workspace'");
-    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const sql = `SELECT * FROM threads
+export function readThreadsPayload(
+  deps: InteractionRouteDeps,
+  options?: { readonly includeArchived?: boolean; readonly includeWorkspace?: boolean },
+): { readonly items: Array<Record<string, unknown>> } {
+  const includeArchived = options?.includeArchived === true;
+  const includeWorkspace = options?.includeWorkspace === true;
+  const clauses: string[] = [];
+  if (!includeArchived) clauses.push('archived_at IS NULL');
+  if (!includeWorkspace) clauses.push("kind <> 'workspace'");
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const sql = `SELECT * FROM threads
        ${where}
        ORDER BY CASE kind WHEN 'main' THEN 0 WHEN 'branch' THEN 1 ELSE 2 END,
                 ${includeArchived ? '(archived_at IS NOT NULL) ASC,' : ''} pinned DESC, updated_at DESC`;
-    const rows = deps.db.prepare(sql).all();
-    return c.json({ items: rows });
+  const rows = deps.db.prepare(sql).all() as Array<Record<string, unknown>>;
+  return { items: rows };
+}
+
+export function readThreadMessagesPayload(
+  deps: InteractionRouteDeps,
+  threadId: string,
+  query?: { readonly cursor?: string | undefined; readonly limit?: string | number | undefined },
+) {
+  const threadRow = deps.db.prepare('SELECT id FROM threads WHERE id = ?').get(threadId) as
+    { id: string } | undefined;
+  if (!threadRow) {
+    throw new AiloraError('ERR_NOT_FOUND', `Thread "${threadId}" not found`);
+  }
+  const parsedQuery = CursorPageQuerySchema.parse({
+    cursor: query?.cursor,
+    limit: query?.limit,
+  });
+  const cursorRowId = parsedQuery.cursor ? Number.parseInt(parsedQuery.cursor, 10) : null;
+  const sql =
+    cursorRowId && Number.isFinite(cursorRowId)
+      ? `SELECT rowid AS _cursor, * FROM messages WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT ?`
+      : `SELECT rowid AS _cursor, * FROM messages WHERE thread_id = ? ORDER BY rowid DESC LIMIT ?`;
+
+  const rows = (
+    cursorRowId && Number.isFinite(cursorRowId)
+      ? deps.db.prepare(sql).all(threadId, cursorRowId, parsedQuery.limit)
+      : deps.db.prepare(sql).all(threadId, parsedQuery.limit)
+  ) as Array<{ _cursor: number } & Record<string, unknown>>;
+
+  const last = rows.at(-1);
+  const items = [...rows].reverse();
+  return {
+    items,
+    next_cursor: rows.length === parsedQuery.limit && last ? String(last._cursor) : null,
+    active_stream: deps.router.getActiveStreamSnapshot(threadId),
+  };
+}
+
+export function registerThreadsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
+  app.get('/api/threads', (c) => {
+    return c.json(
+      readThreadsPayload(deps, {
+        includeArchived: c.req.query('include_archived') === '1',
+        includeWorkspace: c.req.query('include_workspace') === '1',
+      }),
+    );
   });
 
   app.post('/api/threads', async (c) => {
@@ -320,35 +367,12 @@ export function registerThreadsRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
   });
 
   app.get('/api/threads/:id/messages', (c) => {
-    const id = c.req.param('id');
-    const threadRow = deps.db.prepare('SELECT id FROM threads WHERE id = ?').get(id) as
-      { id: string } | undefined;
-    if (!threadRow) {
-      throw new AiloraError('ERR_NOT_FOUND', `Thread "${id}" not found`);
-    }
-    const parsedQuery = CursorPageQuerySchema.parse({
-      cursor: c.req.query('cursor'),
-      limit: c.req.query('limit'),
-    });
-    const cursorRowId = parsedQuery.cursor ? Number.parseInt(parsedQuery.cursor, 10) : null;
-    const sql =
-      cursorRowId && Number.isFinite(cursorRowId)
-        ? `SELECT rowid AS _cursor, * FROM messages WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT ?`
-        : `SELECT rowid AS _cursor, * FROM messages WHERE thread_id = ? ORDER BY rowid DESC LIMIT ?`;
-
-    const rows = (
-      cursorRowId && Number.isFinite(cursorRowId)
-        ? deps.db.prepare(sql).all(id, cursorRowId, parsedQuery.limit)
-        : deps.db.prepare(sql).all(id, parsedQuery.limit)
-    ) as Array<{ _cursor: number } & Record<string, unknown>>;
-
-    const last = rows.at(-1);
-    const items = [...rows].reverse();
-    return c.json({
-      items,
-      next_cursor: rows.length === parsedQuery.limit && last ? String(last._cursor) : null,
-      active_stream: deps.router.getActiveStreamSnapshot(id),
-    });
+    return c.json(
+      readThreadMessagesPayload(deps, c.req.param('id'), {
+        cursor: c.req.query('cursor'),
+        limit: c.req.query('limit'),
+      }),
+    );
   });
 
   app.post('/api/threads/:id/messages', async (c) => {

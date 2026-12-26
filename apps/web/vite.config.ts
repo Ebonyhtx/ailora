@@ -10,6 +10,29 @@ const WEB_ROOT = fileURLToPath(new URL('.', import.meta.url));
 
 const CRITICAL_FONT_PREFIXES = ['inter-latin-', 'newsreader-latin-', 'jetbrains-mono-latin-'];
 
+function inlineThemeInitPlugin(): Plugin {
+  return {
+    name: 'ailora-inline-theme-init',
+    apply: 'build',
+    transformIndexHtml(html) {
+      const themeInitPath = resolve(WEB_ROOT, 'public/theme-init.js');
+      if (!existsSync(themeInitPath)) {
+        throw new Error('ailora-inline-theme-init: public/theme-init.js is missing');
+      }
+      const scriptTag = '<script src="/theme-init.js"></script>';
+      if (!html.includes(scriptTag)) {
+        throw new Error(
+          `ailora-inline-theme-init: expected ${scriptTag} placeholder in index.html`,
+        );
+      }
+      const rawScript = readFileSync(themeInitPath, 'utf8')
+        .replace(/<\/script/gi, '<\\/script')
+        .replace(/<!--/g, '<\\!--');
+      return html.replace(scriptTag, () => `<script>${rawScript.trim()}</script>`);
+    },
+  };
+}
+
 function swPrecachePlugin(): Plugin {
   return {
     name: 'ailora-sw-precache',
@@ -25,7 +48,6 @@ function swPrecachePlugin(): Plugin {
       const urls = new Set<string>([
         '/',
         '/manifest.webmanifest',
-        '/theme-init.js',
         '/assets/brand/ailora-icon-64.png',
         '/assets/brand/ailora-icon-256.png',
         '/assets/brand/ailora-icon-512.png',
@@ -79,7 +101,7 @@ function swPrecachePlugin(): Plugin {
 const apiTarget = `http://127.0.0.1:${process.env['AILORA_PORT'] ?? '8080'}`;
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), swPrecachePlugin()],
+  plugins: [react(), tailwindcss(), inlineThemeInitPlugin(), swPrecachePlugin()],
   resolve: {
     alias: {
       '@': resolve(WEB_ROOT, 'src'),
