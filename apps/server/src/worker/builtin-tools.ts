@@ -147,6 +147,7 @@ export function createBuiltinWorkerTools(
     pendingApproval: null,
     pendingCheckpoint: null,
     pendingPaymentReconfirm: null,
+    pendingBrowserTakeover: null,
     activeSkillScope: restoredActiveSkillScope,
     sandboxScopeCleanupFailed: restoredScopeCleanupFailed,
     toolCalls: 0,
@@ -264,11 +265,20 @@ export function createBuiltinWorkerTools(
     }
     const originalExecute = toolEntry.execute.bind(toolEntry);
     const invokeGuarded = async (...args: unknown[]): Promise<unknown> => {
-      if (state.pendingApproval || state.pendingCheckpoint || state.pendingPaymentReconfirm) {
+      if (
+        state.pendingApproval ||
+        state.pendingCheckpoint ||
+        state.pendingPaymentReconfirm ||
+        state.pendingBrowserTakeover
+      ) {
         return {
           ok: false,
           skipped: true,
-          ...(state.pendingApproval ? { needs_approval: true } : { awaiting_checkpoint: true }),
+          ...(state.pendingApproval
+            ? { needs_approval: true }
+            : state.pendingBrowserTakeover
+              ? { needs_takeover: true, session_id: state.pendingBrowserTakeover.session_id }
+              : { awaiting_checkpoint: true }),
           error: 'Waiting for the user before continuing.',
         };
       }

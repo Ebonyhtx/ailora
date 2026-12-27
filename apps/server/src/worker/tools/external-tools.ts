@@ -33,6 +33,7 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
     policyDenialFromError,
     policyDenialFromCaught,
     suspendForApproval,
+    suspendForBrowserTakeover,
     handleSpendOrCheckpointError,
     startStep,
     endStep,
@@ -532,7 +533,7 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
 
     browser: tool({
       description:
-        'Browse public web pages through the managed BrowserSessionManager (navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close), list non-secret saved personal credential metadata (list_credentials returns id/name/origin only), fill a saved personal credential into the exact-origin managed page (fill_credential with session_id, credential_item_id and origin — never pass or expect a secret; requires a fresh confirmation and is unavailable for extension tabs), open the live session card, or verify a local HTML deliverable.',
+        'Browse public web pages via the managed native Chrome BrowserSessionManager (navigate/snapshot/click/type/press_key/select_option/hover/scroll/back/wait/tabs/screenshot/takeover/close), inspect granted local Chrome extension tabs (list_extension_tabs, or open with provider="extension-tab" and tab_id), list/fill saved personal credentials on exact-origin managed pages (list_credentials/fill_credential — never pass secrets), or verify a local HTML deliverable (smoke_test_html). Prefer targeting interactive elements by `ref` from `aria_snapshot` (e.g. `e12`, `f1e3`) rather than guessing CSS selectors; if a ref becomes stale, call `snapshot` to refresh.',
       inputSchema: z.object({
         action: z.enum([
           'inspect_url',
@@ -541,21 +542,36 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
           'snapshot',
           'click',
           'type',
+          'press_key',
+          'select_option',
+          'hover',
           'list_credentials',
           'fill_credential',
+          'list_extension_tabs',
           'scroll',
+          'back',
+          'wait',
+          'tabs',
           'screenshot',
           'takeover',
-          'handback',
           'close',
         ]),
         url: z.string().url().optional(),
         html_path: z.string().optional(),
         session_id: z.string().optional(),
+        provider: z.enum(['server-headless', 'extension-tab']).optional(),
+        tab_id: z.string().max(128).optional(),
         credential_item_id: z.string().max(128).optional(),
         origin: z.string().max(256).optional(),
+        ref: z.string().max(64).optional(),
         selector: z.string().max(500).optional(),
         text: z.string().max(4000).optional(),
+        key: z.string().max(64).optional(),
+        value: z.string().max(500).optional(),
+        submit: z.boolean().optional(),
+        wait_ms: z.number().int().min(100).max(10_000).optional(),
+        tab_action: z.enum(['list', 'switch', 'close', 'new']).optional(),
+        tab_index: z.number().int().min(0).max(64).optional(),
         direction: z.enum(['up', 'down', 'top', 'bottom']).optional(),
         approval_id: z.string().optional(),
         preapproval_id: z.string().optional(),
@@ -565,10 +581,19 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
         url,
         html_path,
         session_id,
+        provider,
+        tab_id,
         credential_item_id,
         origin,
+        ref,
         selector,
         text,
+        key,
+        value,
+        submit,
+        wait_ms,
+        tab_action,
+        tab_index,
         direction,
         approval_id,
         preapproval_id,
@@ -646,6 +671,23 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
         if (!ctx.browserSessionManager) {
           return { ok: false, error: 'Browser runtime is not attached in this worker.' };
         }
+        if (action === 'list_extension_tabs') {
+          const tabs = ctx.browserSessionManager.listExtensionTabs?.() ?? [];
+          const safeItems = tabs.map((tab) => ({
+            ...tab,
+            title: wrapUntrustedExternalContent(`${tab.origin}#tab_title`, tab.title, {
+              maxContentChars: 240,
+            }),
+          }));
+          return {
+            ok: true,
+            items: safeItems,
+            note:
+              safeItems.length > 0
+                ? 'Pass provider="extension-tab" and tab_id="<tab_id>" to operate an explicitly granted local Chrome tab.'
+                : 'No local Chrome tabs are currently granted. Ask the user to pair and grant a tab from the Browser workspace if residential IP or local login is required.',
+          };
+        }
         if (action === 'list_credentials') {
           const rows = ctx.db
             .prepare(
@@ -704,27 +746,66 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
           'snapshot',
           'click',
           'type',
+          'press_key',
+          'select_option',
+          'hover',
           'scroll',
+          'back',
+          'wait',
+          'tabs',
           'screenshot',
           'takeover',
-          'handback',
           'close',
         ];
         if (!isFillCredential && !brokerActions.includes(brokerActionRaw as BrowserActionName)) {
           return { ok: false, error: `Unsupported browser action "${action}".` };
         }
         const brokerAction = brokerActionRaw as BrowserActionName;
-        if (!session_id && !url) {
-          return { ok: false, error: 'A browser session_id or url is required.' };
+        const isExtensionOpen = provider === 'extension-tab' && Boolean(tab_id);
+        if (isExtensionOpen && !session_id) {
+          const matchedGrant = (ctx.browserSessionManager.listExtensionTabs?.() ?? []).find(
+            (g) => g.tab_id === tab_id,
+          );
+          let grantHost = '';
+          if (matchedGrant?.origin) {
+            try {
+              grantHost = new URL(matchedGrant.origin).hostname.toLowerCase();
+            } catch {
+              grantHost = '';
+            }
+          }
+          const skillDenied = checkActiveSkill('browser', grantHost || undefined);
+          if (skillDenied) return { ok: false, skill_scope_denied: true, error: skillDenied };
+        }
+        if (!session_id && !url && !isExtensionOpen) {
+          return {
+            ok: false,
+            error: 'A browser session_id, url, or (provider="extension-tab" + tab_id) is required.',
+          };
         }
         if (!session_id && url && isPrivateOrLocalHostname(url)) {
           return { ok: false, error: 'Browser access to private/local URLs is blocked.' };
         }
+        const wrapTabsForModel = (
+          tabs:
+            readonly { index: number; url: string; title: string; active: boolean }[] | undefined,
+        ) =>
+          tabs?.map((tab) => ({
+            index: tab.index,
+            active: tab.active,
+            url: wrapUntrustedExternalContent(`tab:${tab.index}#url`, tab.url, {
+              maxContentChars: 500,
+            }),
+            title: wrapUntrustedExternalContent(`tab:${tab.index}#title`, tab.title, {
+              maxContentChars: 240,
+            }),
+          }));
         const sid = startStep(
           `正在浏览网页 ${url ?? session_id ?? ''}`,
           'worker.browser',
           url ? `打开：${url}` : `动作：${action}`,
         );
+        let targetSessionId = session_id;
         try {
           if (isFillCredential) {
             if (typeof ctx.browserSessionManager.fillCredential !== 'function') {
@@ -775,6 +856,14 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
               },
               { session_id: session_id!, action },
             );
+            if (res.needs_takeover) {
+              suspendForBrowserTakeover({
+                session_id: session_id!,
+                reason: res.reason ?? 'takeover_required',
+                ...(res.session.site ? { site: res.session.site } : {}),
+                ...(res.url ? { url: res.url } : {}),
+              });
+            }
             return {
               ok: res.ok,
               session_id: session_id!,
@@ -784,11 +873,12 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
               ...(res.error ? { error: res.error } : {}),
             };
           }
-          let targetSessionId = session_id;
           if (!targetSessionId) {
             const opened = await ctx.browserSessionManager.openSession({
               runId: spec.runId,
               threadId: spec.threadId,
+              ...(provider ? { provider } : {}),
+              ...(tab_id ? { tabId: tab_id } : {}),
               ...(url ? { url } : {}),
               ...(effectiveOriginChannel ? { originChannel: effectiveOriginChannel } : {}),
               ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
@@ -800,6 +890,8 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
               action: 'snapshot',
               caller_run_id: spec.runId,
               ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
+              ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
+              ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
             });
             const ok = snap.ok && !snap.needs_takeover;
             const snapTitle = snap.title
@@ -809,6 +901,7 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
                   { maxContentChars: 300 },
                 )
               : undefined;
+            const safeSnapTabs = wrapTabsForModel(snap.tabs);
             endStep(
               sid,
               `浏览网页：${snap.session.site || targetSessionId}`,
@@ -824,14 +917,31 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
               },
               { url, action },
             );
+            if (snap.needs_takeover) {
+              suspendForBrowserTakeover({
+                session_id: targetSessionId,
+                reason: snap.reason ?? 'takeover_required',
+                ...(snap.session.site ? { site: snap.session.site } : {}),
+                ...(snap.url ? { url: snap.url } : {}),
+              });
+            }
             return {
               ok: snap.ok,
               session_id: targetSessionId,
               state: snap.session.state,
               url: snap.url,
               ...(snapTitle !== undefined ? { title: snapTitle } : {}),
+              ...(snap.aria_snapshot ? { aria_snapshot: snap.aria_snapshot } : {}),
+              ...(safeSnapTabs ? { tabs: safeSnapTabs } : {}),
               text: snap.text,
-              ...(snap.needs_takeover ? { needs_takeover: true, reason: snap.reason } : {}),
+              ...(snap.needs_takeover
+                ? {
+                    needs_takeover: true,
+                    reason: snap.reason,
+                    next_action:
+                      'This page requires human takeover (login/CAPTCHA). Stop calling browser actions and report blocked_needs_user so the user can take over in the live view and hand it back to resume automatically.',
+                  }
+                : {}),
               ...(snap.error ? { error: snap.error } : {}),
             };
           }
@@ -841,8 +951,15 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
             caller_run_id: spec.runId,
             ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
             ...(url ? { url } : {}),
+            ...(ref ? { ref } : {}),
             ...(selector ? { selector } : {}),
-            ...(text ? { text } : {}),
+            ...(text !== undefined ? { text } : {}),
+            ...(key ? { key } : {}),
+            ...(value !== undefined ? { value } : {}),
+            ...(submit !== undefined ? { submit } : {}),
+            ...(wait_ms !== undefined ? { wait_ms } : {}),
+            ...(tab_action ? { tab_action } : {}),
+            ...(tab_index !== undefined ? { tab_index } : {}),
             ...(direction ? { direction } : {}),
             ...(approval_id ? { approval_id } : {}),
             ...(preapproval_id ? { preapproval_id } : {}),
@@ -855,6 +972,7 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
                 maxContentChars: 300,
               })
             : undefined;
+          const safeResTabs = wrapTabsForModel(res.tabs);
           endStep(
             sid,
             `浏览网页：${res.session.site || targetSessionId}`,
@@ -871,15 +989,32 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
             },
             { session_id: targetSessionId, action },
           );
+          if (res.needs_takeover) {
+            suspendForBrowserTakeover({
+              session_id: targetSessionId,
+              reason: res.reason ?? 'takeover_required',
+              ...(res.session.site ? { site: res.session.site } : {}),
+              ...(res.url ? { url: res.url } : {}),
+            });
+          }
           return {
             ok: res.ok,
             session_id: targetSessionId,
             state: res.session.state,
             url: res.url,
             ...(resTitle !== undefined ? { title: resTitle } : {}),
+            ...(res.aria_snapshot ? { aria_snapshot: res.aria_snapshot } : {}),
+            ...(safeResTabs ? { tabs: safeResTabs } : {}),
             text: res.text,
             ...(res.screenshot_path ? { screenshot_path: res.screenshot_path } : {}),
-            ...(res.needs_takeover ? { needs_takeover: true, reason: res.reason } : {}),
+            ...(res.needs_takeover
+              ? {
+                  needs_takeover: true,
+                  reason: res.reason,
+                  next_action:
+                    'This page requires human takeover (login/CAPTCHA). Stop calling browser actions and report blocked_needs_user so the user can take over in the live view and hand it back to resume automatically.',
+                }
+              : {}),
             ...(res.hard_stop ? { hard_stop: true, reason: 'rate_limited' } : {}),
             ...(res.error ? { error: res.error } : {}),
           };
@@ -897,7 +1032,7 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
           });
           endStep(
             sid,
-            `浏览网页 ${url ?? session_id ?? ''}`,
+            `浏览网页 ${url ?? targetSessionId ?? ''}`,
             'worker.browser',
             false,
             spendSuspended || approvalRequest
@@ -905,7 +1040,7 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
               : policyDenial
                 ? String(policyDenial['agent_feedback'] ?? policyDenial['error'] ?? '')
                 : '浏览器操作失败，请查看任务记录。',
-            { session_id, action, code },
+            { session_id: targetSessionId, action, code },
             { url, action },
           );
           if (spendSuspended) return spendSuspended;
@@ -913,6 +1048,13 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
             return suspendForApproval(approvalRequest as WorkerApprovalRequest);
           }
           if (policyDenial) return policyDenial;
+          if (code === 'ERR_BROWSER_TAKEOVER_REQUIRED' && targetSessionId) {
+            return suspendForBrowserTakeover({
+              session_id: targetSessionId,
+              reason: 'takeover_required',
+              ...(url ? { url } : {}),
+            });
+          }
           return {
             ok: false,
             error: msg,

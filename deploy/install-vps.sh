@@ -44,14 +44,44 @@ if is_protected_home_path "${DATA_REAL}"; then
   exit 1
 fi
 
-echo "==> [1/6] Checking system packages (git, curl, python3-venv, qrencode, dev toolchains)..."
+echo "==> [1/6] Checking system packages (git, curl, python3-venv, qrencode, CJK fonts, native Chrome, dev toolchains)..."
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq ca-certificates curl git python3 python3-venv python3-pip qrencode >/dev/null
+  apt-get install -y -qq ca-certificates curl gnupg git python3 python3-venv python3-pip qrencode fonts-noto-cjk >/dev/null
   if [[ "${INSTALL_DEV_TOOLCHAINS}" == "true" ]]; then
     echo "==> Installing out-of-the-box Go, Rust, C/C++ build tools & ffmpeg..."
     apt-get install -y -qq build-essential pkg-config golang-go rustc cargo ffmpeg >/dev/null
+  fi
+  if [[ "$(dpkg --print-architecture 2>/dev/null || uname -m)" == "amd64" ]]; then
+    if ! command -v google-chrome-stable >/dev/null 2>&1; then
+      echo "==> Installing official Google Chrome Stable for native browser automation (ADR-0104)..."
+      install -d -m 755 /etc/apt/keyrings
+      curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | gpg --yes --dearmor -o /etc/apt/keyrings/google-chrome.gpg
+      chmod 644 /etc/apt/keyrings/google-chrome.gpg
+      echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/google-chrome.list
+      apt-get update -qq
+      apt-get install -y -qq google-chrome-stable >/dev/null
+    fi
+  elif ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+    echo "==> Installing system Chromium fallback on non-amd64 architecture (ADR-0104)..."
+    apt-get install -y -qq chromium >/dev/null 2>&1 || apt-get install -y -qq chromium-browser >/dev/null 2>&1 || true
+  fi
+  # On Ubuntu 24.04+ (AppArmor 4.0) with unprivileged userns restrictions, install an unconfined
+  # userns profile for official Chrome ONLY if the distro does not already ship /etc/apparmor.d/chrome.
+  if [[ -x /opt/google/chrome/chrome && -f /etc/apparmor.d/abi/4.0 && ! -f /etc/apparmor.d/chrome ]] && command -v apparmor_parser >/dev/null 2>&1; then
+    cat > /etc/apparmor.d/ailora-google-chrome <<'AAPROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile ailora-google-chrome /opt/google/chrome/chrome flags=(unconfined) {
+  userns,
+  include if exists <local/ailora-google-chrome>
+}
+AAPROFILE
+    if ! apparmor_parser -r /etc/apparmor.d/ailora-google-chrome 2>/dev/null; then
+      rm -f /etc/apparmor.d/ailora-google-chrome
+    fi
   fi
 fi
 

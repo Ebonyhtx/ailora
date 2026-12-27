@@ -83,7 +83,10 @@ import {
   registerRunnerWebSocketRoutes,
 } from './routes/runner-routes.js';
 import { registerAttentionRoutes } from './routes/attention-routes.js';
-import { registerBrowserRoutes } from './routes/browser-routes.js';
+import {
+  registerBrowserLiveWebSocketRoutes,
+  registerBrowserRoutes,
+} from './routes/browser-routes.js';
 import { registerPermissionsRoutes } from './routes/permissions-routes.js';
 import { registerSystemRoutes } from './routes/system-routes.js';
 import { registerRunsRoutes } from './routes/runs-routes.js';
@@ -656,6 +659,13 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     app,
     routeDeps,
     upgradeWebSocket as unknown as Parameters<typeof registerVoiceRoutes>[2],
+  );
+
+  // ADR-0104 authenticated live browser screencast & interactive takeover WebSocket (/ws/browser/:id).
+  registerBrowserLiveWebSocketRoutes(
+    app,
+    routeDeps,
+    upgradeWebSocket as unknown as Parameters<typeof registerBrowserLiveWebSocketRoutes>[2],
   );
 
   // Pre-upgrade WebSocket authentication & cursor validation (rejects ?token= cleanly with 401/403)

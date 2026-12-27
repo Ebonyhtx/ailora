@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
-import { Mail, Pin, PinOff } from 'lucide-react';
+import { Globe, Mail, Pin, PinOff } from 'lucide-react';
 import { Tooltip } from './ui/Tooltip.js';
 import { Button } from './ui/button.js';
 import { ConfirmDialog } from './ui/ConfirmDialog.js';
@@ -59,6 +59,9 @@ export interface TopCompanionBarProps {
   readonly onOpenCollection: () => void;
   readonly onOpenMailbox?: (() => void) | undefined;
   readonly mailboxUnreadCount?: number | undefined;
+  readonly onOpenBrowser?: (() => void) | undefined;
+  readonly browserActiveCount?: number | undefined;
+  readonly browserNeedsTakeover?: boolean | undefined;
   readonly onOpenBoard: (boardId: string) => void;
   readonly onWhisperCreateApp: () => void;
   readonly onOpenSearch: () => void;
@@ -93,6 +96,9 @@ export function TopCompanionBar({
   onOpenCollection,
   onOpenMailbox,
   mailboxUnreadCount = 0,
+  onOpenBrowser,
+  browserActiveCount = 0,
+  browserNeedsTakeover = false,
   onOpenBoard,
   onWhisperCreateApp,
   onOpenSearch,
@@ -112,7 +118,11 @@ export function TopCompanionBar({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [archivedDeleteId, setArchivedDeleteId] = useState<string | null>(null);
   const [branchActionError, setBranchActionError] = useState<string | null>(null);
+  const [ribbonOverflows, setRibbonOverflows] = useState(false);
+  const [ribbonOverflowLeft, setRibbonOverflowLeft] = useState(false);
+  const [ribbonOverflowRight, setRibbonOverflowRight] = useState(false);
   const anchorContainerRef = useRef<HTMLDivElement | null>(null);
+  const ribbonTrackRef = useRef<HTMLDivElement | null>(null);
   const motion = useAiloraMotion();
   const companionMagnet = useMagnetic<HTMLButtonElement>();
   const ribbonState = resolveRibbonState({ presence, progress });
@@ -212,6 +222,63 @@ export function TopCompanionBar({
     }
   }, [branchMenuOpen, effectiveRibbonOpen]);
 
+  const hasMailboxBtn = Boolean(onOpenMailbox);
+  const hasBrowserBtn = Boolean(onOpenBrowser);
+
+  useEffect(() => {
+    if (!effectiveRibbonOpen) return;
+    const track = ribbonTrackRef.current;
+    if (!track) return;
+    const updateScrollEdges = () => {
+      const overflows = track.scrollWidth > track.clientWidth + 1;
+      setRibbonOverflows(overflows);
+      setRibbonOverflowLeft(overflows && track.scrollLeft > 2);
+      setRibbonOverflowRight(
+        overflows && track.scrollLeft + track.clientWidth < track.scrollWidth - 2,
+      );
+    };
+    const centerActiveAndMeasure = () => {
+      const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
+      const activeBtn = track.querySelector<HTMLElement>('[aria-pressed="true"]');
+      if (maxScroll > 0 && activeBtn) {
+        const btnRect = activeBtn.getBoundingClientRect();
+        const trackRect = track.getBoundingClientRect();
+        const btnLeftInTrack = btnRect.left - trackRect.left + track.scrollLeft;
+        const targetLeft = Math.max(
+          0,
+          Math.min(maxScroll, btnLeftInTrack - (track.clientWidth - btnRect.width) / 2),
+        );
+        track.scrollLeft = targetLeft;
+      } else if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+        activeBtn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+      }
+      updateScrollEdges();
+    };
+    centerActiveAndMeasure();
+    track.addEventListener('scroll', updateScrollEdges, { passive: true });
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(centerActiveAndMeasure);
+      ro.observe(track);
+      return () => {
+        track.removeEventListener('scroll', updateScrollEdges);
+        ro.disconnect();
+      };
+    }
+    window.addEventListener('resize', centerActiveAndMeasure);
+    return () => {
+      track.removeEventListener('scroll', updateScrollEdges);
+      window.removeEventListener('resize', centerActiveAndMeasure);
+    };
+  }, [
+    activeBoardId,
+    companionPanelOpen,
+    effectiveRibbonOpen,
+    hasBrowserBtn,
+    hasMailboxBtn,
+    pinnedBoards.length,
+    workspaceView,
+  ]);
+
   return (
     <>
       <div
@@ -282,20 +349,21 @@ export function TopCompanionBar({
             aria-hidden={!effectiveRibbonOpen}
             inert={!effectiveRibbonOpen}
           >
-            <div className="bookmark-ribbon-track">
+            <div
+              ref={ribbonTrackRef}
+              className="bookmark-ribbon-track"
+              data-overflows={ribbonOverflows ? 'true' : 'false'}
+              data-overflow-left={ribbonOverflowLeft ? 'true' : 'false'}
+              data-overflow-right={ribbonOverflowRight ? 'true' : 'false'}
+            >
               {workspaceView !== 'dialogue' && !companionPanelOpen ? (
                 <Tooltip label={displayName || 'Ailora'}>
                   <button
                     type="button"
                     onClick={onClickCompanion}
                     aria-label={companionAriaLabel}
-
                     className="icon-btn ribbon-mini-portrait p-0 overflow-hidden shrink-0"
                     style={{
-                      width: 44,
-                      height: 44,
-                      minWidth: 44,
-                      minHeight: 44,
                       background: 'var(--ailora-surface-paper)',
                       border: '1px solid var(--ailora-border-subtle)',
                     }}
@@ -421,6 +489,49 @@ export function TopCompanionBar({
                         aria-hidden="true"
                         className="absolute top-2 right-2 h-1.5 w-1.5 rounded-full"
                         style={{ background: 'var(--ailora-accent-seal)' }}
+                      />
+                    ) : null}
+                  </button>
+                </Tooltip>
+              ) : null}
+
+              {onOpenBrowser ? (
+                <Tooltip label={copy.ribbonBrowser}>
+                  <button
+                    type="button"
+                    className="icon-btn ribbon-nav-btn relative"
+                    aria-label={
+                      browserNeedsTakeover
+                        ? `${copy.ribbonBrowser}${copy.browserWorkspace.ribbonNeedsTakeoverSuffix}`
+                        : browserActiveCount > 0
+                          ? `${copy.ribbonBrowser}${copy.browserWorkspace.ribbonActiveSuffix(browserActiveCount)}`
+                          : copy.ribbonBrowser
+                    }
+                    aria-pressed={workspaceView === 'browser'}
+                    onClick={() => {
+                      setBranchMenuOpen(false);
+                      onOpenBrowser();
+                    }}
+                  >
+                    {workspaceView === 'browser' ? (
+                      <m.span
+                        layoutId="ribbon-nav-indicator"
+                        className="ribbon-nav-indicator"
+                        aria-hidden="true"
+                        transition={motion.spring}
+                      />
+                    ) : null}
+                    <Globe size={21} strokeWidth={1.9} aria-hidden="true" />
+                    {(browserNeedsTakeover || browserActiveCount > 0) &&
+                    workspaceView !== 'browser' ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-2 right-2 h-1.5 w-1.5 rounded-full"
+                        style={{
+                          background: browserNeedsTakeover
+                            ? 'var(--ailora-accent-seal)'
+                            : 'var(--ailora-accent-sage)',
+                        }}
                       />
                     ) : null}
                   </button>

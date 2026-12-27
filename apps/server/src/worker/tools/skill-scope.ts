@@ -38,6 +38,13 @@ export interface PendingPaymentReconfirmState {
   readonly previous_approval_id?: string | null | undefined;
 }
 
+export interface PendingBrowserTakeoverState {
+  readonly session_id: string;
+  readonly reason: string;
+  readonly site?: string | undefined;
+  readonly url?: string | undefined;
+}
+
 export interface WorkerToolsSessionState {
   readonly readHashes: Map<string, string>;
   readonly writtenPaths: Set<string>;
@@ -49,6 +56,7 @@ export interface WorkerToolsSessionState {
   pendingApproval: WorkerApprovalRequest | null;
   pendingCheckpoint: PendingCheckpointState | null;
   pendingPaymentReconfirm: PendingPaymentReconfirmState | null;
+  pendingBrowserTakeover: PendingBrowserTakeoverState | null;
   activeSkillScope: SkillAccessScope | null;
   /** Fail-closed latch when a scope change could not quiesce prior persistent sandbox jobs. */
   sandboxScopeCleanupFailed: boolean;

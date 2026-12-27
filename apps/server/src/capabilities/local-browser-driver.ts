@@ -55,6 +55,7 @@ export interface LocalBrowserDiscoveryOptions {
 export interface LocalBrowserDiscoveryResult {
   readonly path: string;
   readonly source: 'explicit' | 'playwright' | 'system';
+  readonly isHeadlessShell?: boolean | undefined;
 }
 
 /** Pure-FS candidate list of standard system Chrome/Edge/Chromium/Brave binaries (no shell exec). */
@@ -90,19 +91,22 @@ export function listSystemBrowserCandidates(
     ];
   }
   return [
-    '/usr/bin/google-chrome',
     '/usr/bin/google-chrome-stable',
+    '/usr/bin/google-chrome',
+    '/opt/google/chrome/chrome',
+    '/usr/bin/microsoft-edge-stable',
+    '/usr/bin/microsoft-edge',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
-    '/usr/bin/microsoft-edge',
-    '/usr/bin/microsoft-edge-stable',
     '/snap/bin/chromium',
   ];
 }
 
 /**
  * Resolves a local Chromium-compatible binary purely via filesystem checks (no `which`/`where`).
- * Priority: explicit `AILORA_BROWSER_EXECUTABLE` -> Playwright-managed Chromium -> system browser.
+ * Priority (ADR-0104): explicit `AILORA_BROWSER_EXECUTABLE` -> native system Google Chrome /
+ * Edge / Chromium (avoids headless-shell TLS/Client-Hints mismatches) -> Playwright full Chromium
+ * -> Playwright `chromium_headless_shell` as last resort.
  * If `explicitExecutablePath` is configured but missing on disk, fails closed rather than silently
  * falling back to an unexpected binary.
  */
@@ -118,15 +122,29 @@ export function resolveLocalBrowserExecutable(
         `Configured AILORA_BROWSER_EXECUTABLE does not exist: ${explicit}`,
       );
     }
-    return { path: explicit, source: 'explicit' };
+    return {
+      path: explicit,
+      source: 'explicit',
+      isHeadlessShell: /headless_shell|headless-shell/i.test(explicit),
+    };
+  }
+  for (const candidate of listSystemBrowserCandidates(options.platform, options.env)) {
+    if (fileExists(candidate)) {
+      return { path: candidate, source: 'system', isHeadlessShell: false };
+    }
   }
   const pwPath = options.playwrightExecutablePath?.trim();
   if (pwPath && fileExists(pwPath)) {
-    return { path: pwPath, source: 'playwright' };
+    return {
+      path: pwPath,
+      source: 'playwright',
+      isHeadlessShell: /headless_shell|headless-shell/i.test(pwPath),
+    };
   }
-  // Also discover Playwright's `chromium_headless_shell-*` sibling binary (`npx playwright install chromium --only-shell`).
+  // Last resort: discover Playwright's `chromium_headless_shell-*` sibling binary (`npx playwright install chromium --only-shell`).
   const findPlaywrightCacheRoot = (): string | null => {
     const envCache = (options.env ?? process.env)['PLAYWRIGHT_BROWSERS_PATH']?.trim();
+    // Directory probe for readdirSync uses real existsSync; candidate binaries still go through injected fileExists.
     if (envCache && envCache !== '0' && existsSync(envCache)) return envCache;
     if (!pwPath) return null;
     let cursor = dirname(pwPath);
@@ -175,7 +193,7 @@ export function resolveLocalBrowserExecutable(
           for (const rel of relCandidates) {
             const candidate = join(cacheRoot, dir, rel);
             if (fileExists(candidate)) {
-              return { path: candidate, source: 'playwright' };
+              return { path: candidate, source: 'playwright', isHeadlessShell: true };
             }
           }
         }
@@ -184,14 +202,9 @@ export function resolveLocalBrowserExecutable(
       // ignore cache scan errors
     }
   }
-  for (const candidate of listSystemBrowserCandidates(options.platform, options.env)) {
-    if (fileExists(candidate)) {
-      return { path: candidate, source: 'system' };
-    }
-  }
   throw new AiloraError(
     'ERR_SANDBOX_BROKER_UNAVAILABLE',
-    'No local Chromium/Chrome/Edge browser found. Install Chrome or Edge, run "npx playwright install chromium", or set AILORA_BROWSER_EXECUTABLE / AILORA_BROWSER_CDP_URL.',
+    'No local Chromium/Chrome/Edge browser found. Install Google Chrome, run "npx playwright install chromium", or set AILORA_BROWSER_EXECUTABLE / AILORA_BROWSER_CDP_URL.',
   );
 }
 
@@ -340,6 +353,7 @@ export class LocalPlaywrightBrowserDriver implements LocalBrowserDriver<LocalPla
         headless: true,
         executablePath: discovered.path,
         chromiumSandbox: !(this.options.noSandbox === true),
+        ...(discovered.isHeadlessShell ? {} : { ignoreDefaultArgs: ['--enable-automation'] }),
         env,
         proxy: {
           server: `http://127.0.0.1:${proxy.port}`,

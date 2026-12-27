@@ -270,13 +270,13 @@ describe('ADR-0092 in-process browser SSRF proxy', () => {
 });
 
 describe('ADR-0092 local Playwright browser driver & zero-Docker server', () => {
-  it('discovers executables purely via filesystem checks and fails closed on missing explicit path', () => {
+  it('discovers executables purely via filesystem checks, preferring native system Chrome, and fails closed on missing explicit path', () => {
     expect(
       resolveLocalBrowserExecutable({
         explicitExecutablePath: '/custom/chrome',
         fileExists: (p) => p === '/custom/chrome',
       }),
-    ).toEqual({ path: '/custom/chrome', source: 'explicit' });
+    ).toEqual({ path: '/custom/chrome', source: 'explicit', isHeadlessShell: false });
 
     // Explicit missing path must NOT silently fall back to system/Playwright binaries.
     expect(() =>
@@ -287,13 +287,27 @@ describe('ADR-0092 local Playwright browser driver & zero-Docker server', () => 
       }),
     ).toThrow(/Configured AILORA_BROWSER_EXECUTABLE does not exist/);
 
+    // ADR-0104: native system Google Chrome takes priority over Playwright's bundled Chromium.
     expect(
       resolveLocalBrowserExecutable({
         playwrightExecutablePath: '/pw/chrome',
         platform: 'linux',
-        fileExists: (p) => p === '/pw/chrome' || p === '/usr/bin/google-chrome',
+        fileExists: (p) => p === '/pw/chrome' || p === '/usr/bin/google-chrome-stable',
       }),
-    ).toEqual({ path: '/pw/chrome', source: 'playwright' });
+    ).toEqual({
+      path: '/usr/bin/google-chrome-stable',
+      source: 'system',
+      isHeadlessShell: false,
+    });
+
+    // Falls back to Playwright full Chromium when no system native Chrome/Edge is installed.
+    expect(
+      resolveLocalBrowserExecutable({
+        playwrightExecutablePath: '/pw/chrome',
+        platform: 'linux',
+        fileExists: (p) => p === '/pw/chrome',
+      }),
+    ).toEqual({ path: '/pw/chrome', source: 'playwright', isHeadlessShell: false });
 
     expect(
       resolveLocalBrowserExecutable({
@@ -303,6 +317,7 @@ describe('ADR-0092 local Playwright browser driver & zero-Docker server', () => 
     ).toEqual({
       path: '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
       source: 'system',
+      isHeadlessShell: false,
     });
 
     const winCandidates = listSystemBrowserCandidates('win32', {

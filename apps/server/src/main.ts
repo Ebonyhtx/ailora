@@ -557,8 +557,30 @@ export function startAiloraServer(
     ...(config.browserCdpUrl ? { cdpUrl: config.browserCdpUrl } : {}),
     ...(config.browserCdpToken ? { cdpToken: config.browserCdpToken } : {}),
     browserEnabled: config.browserEnabled,
-    resolveCredentialSecret: (handle) => vault.getSecret(handle),
+    resolveCredentialSecret: (handle) => vault.getSecretForNamespace(handle, 'personal'),
     registerSecret: (secret) => redactor.registerSecret(secret),
+    saveBrowserSiteSecret: (handle, plaintext) => {
+      if (!vault.isUnlocked) {
+        throw new Error('Vault is locked');
+      }
+      vault.setSecret(handle, plaintext, { namespace: 'browser' });
+    },
+    loadBrowserSiteSecret: (handle) => {
+      if (!vault.isUnlocked) return null;
+      try {
+        return vault.getSecretForNamespace(handle, 'browser');
+      } catch {
+        return null;
+      }
+    },
+    deleteBrowserSiteSecret: (handle) => {
+      if (!vault.isUnlocked) return;
+      try {
+        vault.deleteSecretForNamespace(handle, 'browser');
+      } catch {
+        // Ignore missing handle during cleanup.
+      }
+    },
     liveCards: createBrowserCardCallbacks(db, () => wsHub.flushPendingEvents()),
   });
   const emailConnector = new EmailConnector({
@@ -566,7 +588,7 @@ export function startAiloraServer(
     resolveSecret: (handle) => {
       if (!vault.isUnlocked) return null;
       try {
-        return vault.getSecret(handle) ?? null;
+        return vault.getSecretForNamespace(handle, 'email') ?? null;
       } catch {
         return null;
       }

@@ -345,6 +345,8 @@ export function registerSystemRoutes(
       emailAccountHandles = [];
       emailAccountsRemoved = 0;
     }
+    await deps.browserSessionManager?.resetForDayZero?.().catch(() => undefined);
+
     if (deps.gateway.getVaultStatus().vault_unlocked) {
       for (const handle of emailAccountHandles) {
         try {
@@ -352,6 +354,20 @@ export function registerSystemRoutes(
         } catch {
           // A missing handle is already cleared; reset continues.
         }
+      }
+      deps.gateway.clearBrowserSiteCredentials();
+      try {
+        for (const row of deps.db
+          .prepare('SELECT vault_handle FROM browser_site_states')
+          .all() as Array<{ vault_handle: string }>) {
+          try {
+            deps.gateway.deleteCredential(row.vault_handle, { namespace: 'browser' });
+          } catch {
+            // Already cleared by clearBrowserSiteCredentials().
+          }
+        }
+      } catch {
+        // Ignore if table is unavailable.
       }
     }
 
@@ -410,6 +426,11 @@ export function registerSystemRoutes(
       DELETE FROM outbound_emails;
       DELETE FROM inbound_emails;
       DELETE FROM email_accounts;
+      DELETE FROM browser_session_events;
+      DELETE FROM browser_sessions;
+      DELETE FROM browser_tab_grants;
+      DELETE FROM browser_bridge_tokens;
+      DELETE FROM browser_site_states;
       DELETE FROM approval_preapprovals;
       DELETE FROM approval_elicitation_context;
       DELETE FROM connector_policies;

@@ -327,12 +327,37 @@ export class BrowserExtensionBridge {
     }
   }
 
+  listConnectedGrants(): readonly {
+    readonly id: string;
+    readonly token_id: string;
+    readonly tab_id: string;
+    readonly origin: string;
+    readonly title: string;
+    readonly granted_at: string;
+    readonly connected: boolean;
+  }[] {
+    return this.listActiveGrants().map((grant) => ({
+      id: grant.id,
+      token_id: grant.token_id,
+      tab_id: grant.tab_id,
+      origin: grant.origin,
+      title: grant.title,
+      granted_at: grant.granted_at,
+      connected: this.connections.has(grant.token_id),
+    }));
+  }
+
   async dispatchAction(input: {
     readonly tabId: string;
     readonly action: BrowserActionName;
     readonly url?: string | undefined;
+    readonly ref?: string | undefined;
     readonly selector?: string | undefined;
     readonly text?: string | undefined;
+    readonly key?: string | undefined;
+    readonly value?: string | undefined;
+    readonly submit?: boolean | undefined;
+    readonly wait_ms?: number | undefined;
     readonly direction?: 'up' | 'down' | 'top' | 'bottom' | undefined;
     readonly timeoutMs?: number | undefined;
   }): Promise<Record<string, unknown>> {
@@ -369,8 +394,13 @@ export class BrowserExtensionBridge {
         action: input.action,
         tab_id: input.tabId,
         ...(input.url ? { url: input.url } : {}),
+        ...(input.ref ? { ref: input.ref } : {}),
         ...(input.selector ? { selector: input.selector } : {}),
         ...(input.text ? { text: input.text } : {}),
+        ...(input.key ? { key: input.key } : {}),
+        ...(input.value !== undefined ? { value: input.value } : {}),
+        ...(input.submit !== undefined ? { submit: input.submit } : {}),
+        ...(input.wait_ms !== undefined ? { wait_ms: input.wait_ms } : {}),
         ...(input.direction ? { direction: input.direction } : {}),
       });
     });

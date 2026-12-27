@@ -9,6 +9,7 @@ import {
   BrowserFillCredentialRequestSchema,
   BrowserHtmlVerificationResultSchema,
   BrowserSessionRecordSchema,
+  BrowserSiteStateRecordSchema,
   isBlockedIpAddress,
   isInternalEgressHostname,
   normalizeOrigin,
@@ -23,11 +24,14 @@ import {
   type BrowserFillCredentialRequest,
   type BrowserHtmlVerificationInput,
   type BrowserHtmlVerificationResult,
+  type BrowserLiveClientFrame,
   type BrowserProvider,
   type BrowserSessionOpenInput,
   type BrowserSessionRecord,
+  type BrowserSiteStateRecord,
   type BrowserSnapshot,
   type BrowserSessionPort,
+  type BrowserTabInfo,
   wrapUntrustedExternalContent,
 } from '@ailora/protocol';
 import {
@@ -48,6 +52,8 @@ import {
   PlaywrightCdpBrowserEngine,
   validateBrowserRequestUrl,
   type BrowserHtmlEngineVerification,
+  type BrowserLiveFrameListener,
+  type BrowserTargetSpec,
   type ManagedBrowserEngine,
 } from '../capabilities/index.js';
 import type { SandboxBrokerClient } from '../capabilities/index.js';
@@ -114,6 +120,10 @@ export interface BrowserSessionManagerOptions {
   readonly resolveCredentialSecret?: ((handle: string) => string) | undefined;
   /** Defense-in-depth registration of a filled secret with the logger redactor. */
   readonly registerSecret?: ((secret: string) => void) | undefined;
+  /** Host-side Vault callbacks isolated to the `browser` namespace for encrypted site login states (ADR-0065 / ADR-0104). */
+  readonly saveBrowserSiteSecret?: ((handle: string, plaintext: string) => void) | undefined;
+  readonly loadBrowserSiteSecret?: ((handle: string) => string | null) | undefined;
+  readonly deleteBrowserSiteSecret?: ((handle: string) => void) | undefined;
   /** Optional override for DNS-resolved browser URL validation (defaults to validateBrowserRequestUrl in production). */
   readonly validateRequestUrl?: ((url: string) => Promise<void>) | undefined;
 }
@@ -149,10 +159,25 @@ function parseSnapshot(raw: string): BrowserSnapshot | null {
     if (!parsed || typeof parsed !== 'object') return null;
     const obj = parsed as Record<string, unknown>;
     if (typeof obj['url'] !== 'string' || typeof obj['title'] !== 'string') return null;
+    const rawTabs = Array.isArray(obj['tabs']) ? obj['tabs'] : undefined;
+    const tabs: BrowserTabInfo[] | undefined = rawTabs
+      ? rawTabs
+          .filter((item): item is Record<string, unknown> =>
+            Boolean(item && typeof item === 'object'),
+          )
+          .map((item, idx) => ({
+            index: typeof item['index'] === 'number' ? item['index'] : idx,
+            url: typeof item['url'] === 'string' ? item['url'] : '',
+            title: typeof item['title'] === 'string' ? item['title'] : '',
+            active: item['active'] === true,
+          }))
+      : undefined;
     return {
       url: obj['url'],
       title: obj['title'],
       text: typeof obj['text'] === 'string' ? obj['text'] : '',
+      ...(typeof obj['aria_snapshot'] === 'string' ? { aria_snapshot: obj['aria_snapshot'] } : {}),
+      ...(tabs && tabs.length > 0 ? { tabs } : {}),
       is_login_page: obj['is_login_page'] === true,
       has_captcha: obj['has_captcha'] === true,
       looks_like_payment: obj['looks_like_payment'] === true,
@@ -231,6 +256,101 @@ function originMatchesAllowedDomains(rawUrl: string, allowed: readonly string[])
 }
 
 const MAX_SNAPSHOT_TEXT_CHARS = 12_000;
+const MAX_ARIA_SNAPSHOT_UNTRUSTED_CHARS = 24_000;
+const MAX_SITE_STORAGE_STATE_BYTES = 512 * 1024;
+const SITE_STATE_DEFAULT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+interface BrowserSiteStateRow {
+  id: string;
+  origin: string;
+  site_label: string;
+  vault_handle: string;
+  cookie_count: number;
+  expires_at: string | null;
+  last_used_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function rowToSiteState(row: BrowserSiteStateRow): BrowserSiteStateRecord {
+  return BrowserSiteStateRecordSchema.parse({
+    id: row.id,
+    origin: row.origin,
+    site_label: row.site_label,
+    cookie_count: row.cookie_count,
+    expires_at: row.expires_at,
+    last_used_at: row.last_used_at,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  });
+}
+
+function isIpLiteralHost(host: string): boolean {
+  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':');
+}
+
+function isGenericSecondLevelCcTld(bareDomain: string): boolean {
+  const labels = bareDomain.split('.');
+  return (
+    labels.length === 2 &&
+    labels[1]!.length === 2 &&
+    /^(?:co|com|org|net|gov|edu|ac|ne|or|go|gr|lg|mil)$/.test(labels[0]!)
+  );
+}
+
+/**
+ * RFC 6265 strict cookie applicability check for `targetHost`:
+ * - Host-only cookies (no leading `.`) match ONLY exact `targetHost`.
+ * - Explicit domain cookies (leading `.`) match `targetHost` or a parent domain of `targetHost`
+ *   (NEVER child subdomains like `admin.example.com` when saving `example.com`, and NEVER IP literals
+ *   or 2-label ccTLD public suffixes).
+ */
+function cookieDomainMatchesHost(cookieDomain: string, targetHost: string): boolean {
+  const raw = cookieDomain.trim().toLowerCase();
+  const normalizedTarget = targetHost.trim().toLowerCase().replace(/^\.+/, '');
+  if (!raw || !normalizedTarget) return false;
+  if (!raw.startsWith('.')) {
+    return raw === normalizedTarget;
+  }
+  const bare = raw.slice(1);
+  if (!bare || bare.startsWith('.')) return false;
+  if (bare === normalizedTarget) return true;
+  if (isIpLiteralHost(normalizedTarget) || isIpLiteralHost(bare)) return false;
+  if (!bare.includes('.') || isGenericSecondLevelCcTld(bare)) return false;
+  return normalizedTarget.endsWith(`.${bare}`);
+}
+
+function filterStorageStateForOrigin(
+  rawState: unknown,
+  targetOrigin: string,
+): {
+  readonly state: { readonly cookies: unknown[]; readonly origins: unknown[] };
+  readonly cookieCount: number;
+} {
+  const parsedOrigin = new URL(targetOrigin);
+  const targetHost = parsedOrigin.hostname.toLowerCase();
+  const isHttpOnly = parsedOrigin.protocol === 'http:';
+  const obj = rawState && typeof rawState === 'object' ? (rawState as Record<string, unknown>) : {};
+  const rawCookies = Array.isArray(obj['cookies']) ? obj['cookies'] : [];
+  const cookies = rawCookies.filter((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const rec = entry as Record<string, unknown>;
+    if (isHttpOnly && rec['secure'] === true) return false;
+    const domain = rec['domain'];
+    return typeof domain === 'string' && cookieDomainMatchesHost(domain, targetHost);
+  });
+  const rawOrigins = Array.isArray(obj['origins']) ? obj['origins'] : [];
+  // RFC 6454: localStorage is strictly origin-scoped (exact scheme + host + port equality).
+  const origins = rawOrigins.filter((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const origin = (entry as Record<string, unknown>)['origin'];
+    return typeof origin === 'string' && origin === targetOrigin;
+  });
+  return {
+    state: { cookies, origins },
+    cookieCount: cookies.length,
+  };
+}
 
 function sanitizeVerificationRunId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
@@ -244,6 +364,13 @@ function ensureUntrustedText(snapshot: BrowserSnapshot): BrowserSnapshot {
     text: wrapUntrustedExternalContent(snapshot.url, snapshot.text, {
       maxContentChars: MAX_SNAPSHOT_TEXT_CHARS,
     }),
+    ...(snapshot.aria_snapshot !== undefined
+      ? {
+          aria_snapshot: wrapUntrustedExternalContent(snapshot.url, snapshot.aria_snapshot, {
+            maxContentChars: MAX_ARIA_SNAPSHOT_UNTRUSTED_CHARS,
+          }),
+        }
+      : {}),
   };
 }
 
@@ -615,6 +742,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       url: string;
       title: string;
       site: string;
+      allowed_domains_json: string;
       control_actor: 'agent' | 'user';
       card_id: string | null;
       card_message_id: string | null;
@@ -712,10 +840,16 @@ export class BrowserSessionManager implements BrowserSessionPort {
       }
       origin = grant.origin;
     }
+    const standaloneUserSession = input.actor === 'user' && !input.runId;
     const allowedDomains = (input.allowedDomains ?? [])
       .map((entry) => normalizeAllowedOrigin(entry))
       .filter((entry): entry is string => entry !== null);
-    if (provider !== 'extension-tab' && allowedDomains.length === 0 && input.url) {
+    if (
+      provider !== 'extension-tab' &&
+      !standaloneUserSession &&
+      allowedDomains.length === 0 &&
+      input.url
+    ) {
       const initialOrigin = originFromUrl(input.url);
       if (initialOrigin) allowedDomains.push(initialOrigin);
     }
@@ -727,6 +861,12 @@ export class BrowserSessionManager implements BrowserSessionPort {
     }
     const sessionId = `brs_${randomUUID().slice(0, 12)}`;
     const leaseOwner = `browser:${sessionId}`;
+    const runIdOrNull = input.runId?.trim() ? input.runId.trim() : null;
+    const effectiveOriginChannel = this.resolveEffectiveOriginChannel(
+      input.originChannel,
+      runIdOrNull ?? undefined,
+    );
+    const initialControlActor: 'agent' | 'user' = standaloneUserSession ? 'user' : 'agent';
     this.options.db
       .prepare(
         `INSERT INTO browser_sessions (
@@ -734,45 +874,67 @@ export class BrowserSessionManager implements BrowserSessionPort {
            allowed_domains_json, profile_key, control_actor, tab_id, lease_owner, card_id, card_message_id,
            last_screenshot_path, last_snapshot_json, last_action_json,
            created_at, last_activity_at, ended_at, end_reason, updated_at
-         ) VALUES (?, ?, ?, ?, 'starting', NULL, 'about:blank', ?, ?, ?, ?, 'agent', ?, ?, NULL, NULL, NULL, '{}', '{}', ?, ?, NULL, NULL, ?)`,
+         ) VALUES (?, ?, ?, ?, 'starting', NULL, 'about:blank', ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '{}', '{}', ?, ?, NULL, NULL, ?)`,
       )
       .run(
         sessionId,
-        input.runId,
+        runIdOrNull,
         input.threadId ?? null,
         provider,
         provider === 'extension-tab' ? origin : '',
         provider === 'extension-tab' ? siteFromUrl(origin) : '',
         JSON.stringify(allowedDomains),
         input.profileKey ?? null,
+        initialControlActor,
         tabId,
         leaseOwner,
         nowIso,
         nowIso,
         nowIso,
       );
-    this.recordEvent(sessionId, 'system', 'open', null, true, { provider }, nowIso);
+    this.recordEvent(
+      sessionId,
+      standaloneUserSession ? 'user' : 'system',
+      'open',
+      null,
+      true,
+      { provider },
+      nowIso,
+    );
 
     const useLocalDriver = !this.options.cdpUrl?.trim() && this.engine.supportsLocalLaunch === true;
+    let restoredSiteStateId: string | undefined;
     try {
       if (provider !== 'extension-tab') {
         if (!useLocalDriver && this.options.sandboxClient) {
           await this.options.sandboxClient.acquireBrowser(leaseOwner);
         }
+        // ADR-0065 / ADR-0104: inject Vault-encrypted site login state when available,
+        // NEVER for untrusted inbound_email tainted runs.
+        const seedOrigin =
+          (input.url ? originFromUrl(input.url) : null) ??
+          (input.profileKey ? normalizeAllowedOrigin(input.profileKey) : null);
+        const loadedState =
+          seedOrigin && effectiveOriginChannel !== 'inbound_email'
+            ? this.loadSiteStorageStateForOrigin(seedOrigin, nowMs)
+            : undefined;
+        restoredSiteStateId = loadedState?.id;
+        const restoredStorageState = loadedState?.state;
         await this.engine.open({
           sessionId,
-          runId: input.runId,
+          runId: runIdOrNull ?? `user_${sessionId}`,
           dataDir: this.options.dataDir,
           cdpUrl: this.options.cdpUrl ?? '',
           ...(this.options.cdpToken ? { cdpToken: this.options.cdpToken } : {}),
           ...(input.profileKey ? { profileKey: input.profileKey } : {}),
           ...(allowedDomains.length > 0 ? { allowedDomains } : {}),
+          ...(restoredStorageState ? { storageState: restoredStorageState } : {}),
           validateRequestUrl: this.options.validateRequestUrl ?? validateBrowserRequestUrl,
           onDownload: (download) => {
             const dlIso = new Date(this.nowMs()).toISOString();
             this.recordEvent(
               sessionId,
-              'agent',
+              standaloneUserSession ? 'user' : 'agent',
               'download',
               this.getRow(sessionId)?.url ?? null,
               true,
@@ -781,16 +943,27 @@ export class BrowserSessionManager implements BrowserSessionPort {
             );
           },
         });
+        if (standaloneUserSession) {
+          this.engine.setGuardMode?.(sessionId, 'unguarded');
+        }
       }
       let row = this.updateSessionRow(
         sessionId,
         {
-          state: 'agent_control',
-          ...(provider === 'extension-tab' ? { title: origin, site: siteFromUrl(origin) } : {}),
+          state: standaloneUserSession ? 'user_takeover' : 'agent_control',
+          control_actor: initialControlActor,
+          ...(provider === 'extension-tab'
+            ? { url: origin, title: origin, site: siteFromUrl(origin) }
+            : {}),
         },
         nowIso,
       );
-      if (input.threadId && this.options.liveCards && this.liveCardAllowedForRun(input.runId)) {
+      if (
+        input.threadId &&
+        runIdOrNull &&
+        this.options.liveCards &&
+        this.liveCardAllowedForRun(runIdOrNull)
+      ) {
         const created = this.options.liveCards.create({
           session: rowToSession(row),
           threadId: input.threadId,
@@ -803,21 +976,23 @@ export class BrowserSessionManager implements BrowserSessionPort {
       }
       const session = this.emitUpdate(row, 'open', { provider, policy }, nowIso);
       if (input.url) {
-        const effectiveOriginChannel = this.resolveEffectiveOriginChannel(
-          input.originChannel,
-          input.runId,
-        );
         const navResult = await this.performAction({
           session_id: sessionId,
           action: 'navigate',
           url: input.url,
-          caller_run_id: input.runId,
+          ...(runIdOrNull ? { caller_run_id: runIdOrNull } : {}),
           ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
           ...(input.routineId ? { routine_id: input.routineId } : {}),
           ...(input.permissionMode ? { permission_mode: input.permissionMode } : {}),
           ...(input.actor ? { actor: input.actor } : {}),
         });
+        if (restoredSiteStateId && navResult.ok) {
+          this.touchSiteStateLastUsed(restoredSiteStateId, nowIso);
+        }
         return navResult.session;
+      }
+      if (restoredSiteStateId) {
+        this.touchSiteStateLastUsed(restoredSiteStateId, nowIso);
       }
       return session;
     } catch (err) {
@@ -845,7 +1020,11 @@ export class BrowserSessionManager implements BrowserSessionPort {
     }
   }
 
-  private async assertUrlAllowed(session: BrowserSessionRow, rawUrl: string): Promise<string> {
+  private async assertUrlAllowed(
+    session: BrowserSessionRow,
+    rawUrl: string,
+    actor: 'agent' | 'user' = 'agent',
+  ): Promise<string> {
     if (isPrivateOrLocalUrl(rawUrl)) {
       throw new AiloraError(
         'ERR_SSRF_BLOCKED',
@@ -855,18 +1034,26 @@ export class BrowserSessionManager implements BrowserSessionPort {
     const url = new URL(rawUrl);
     const origin = originFromUrl(url.toString());
     const allowed = parseStringArray(session.allowed_domains_json);
-    if (!origin || !originMatchesAllowedDomains(url.toString(), allowed)) {
+    const userUnrestricted =
+      actor === 'user' && (session.state === 'user_takeover' || allowed.length === 0);
+    if (!userUnrestricted && (!origin || !originMatchesAllowedDomains(url.toString(), allowed))) {
       throw new AiloraError(
         'ERR_SSRF_BLOCKED',
         `Browser navigation to "${origin ?? url.hostname.toLowerCase()}" is outside allowed_domains`,
         { details: { origin, allowed_domains: allowed } },
       );
     }
-    const dnsValidator =
-      this.options.validateRequestUrl ??
-      (!this.options.managedEngine ? validateBrowserRequestUrl : undefined);
+    const dnsValidator = this.options.validateRequestUrl ?? validateBrowserRequestUrl;
     if (dnsValidator) {
       await dnsValidator(url.toString());
+    }
+    if (userUnrestricted && origin && !allowed.includes(origin) && session.run_id) {
+      const nextAllowed = [...allowed, origin].slice(0, 24);
+      this.updateSessionRow(
+        session.id,
+        { allowed_domains_json: JSON.stringify(nextAllowed) },
+        new Date(this.nowMs()).toISOString(),
+      );
     }
     return url.toString();
   }
@@ -896,7 +1083,10 @@ export class BrowserSessionManager implements BrowserSessionPort {
     const row = this.requireRow(sessionId);
     let pauseReason: string | null = null;
     let state = row.state;
-    if (safeSnapshot.has_captcha) {
+    if (row.state === 'user_takeover') {
+      state = 'user_takeover';
+      pauseReason = null;
+    } else if (safeSnapshot.has_captcha) {
       state = 'paused';
       pauseReason = 'captcha';
     } else if (safeSnapshot.is_login_page && options?.pauseOnLogin !== false) {
@@ -1058,8 +1248,12 @@ export class BrowserSessionManager implements BrowserSessionPort {
 
   private currentSiteOrigin(session: BrowserSessionRow): string {
     const origin = originFromUrl(session.url);
-    if (!origin || origin === 'about:blank') return '';
-    return origin;
+    if (origin && origin !== 'about:blank') return origin;
+    if (session.provider === 'extension-tab') {
+      const siteOrigin = originFromUrl(session.site);
+      if (siteOrigin && siteOrigin !== 'about:blank') return siteOrigin;
+    }
+    return '';
   }
 
   private async verifyPaymentApproval(
@@ -1269,6 +1463,8 @@ export class BrowserSessionManager implements BrowserSessionPort {
     options?: {
       readonly allowedEffects?: readonly BrowserStructuredEffect[] | undefined;
       readonly unguarded?: boolean | undefined;
+      readonly actor?: 'agent' | 'user' | undefined;
+      readonly originChannel?: string | undefined;
     },
   ): Promise<{
     result: BrowserActionResult;
@@ -1277,31 +1473,44 @@ export class BrowserSessionManager implements BrowserSessionPort {
     blocked?: boolean;
   }> {
     const sessionId = session.id;
+    const actor = options?.actor ?? 'agent';
     let snapshot: BrowserSnapshot | null = null;
     let extra: Partial<BrowserActionResult> = {};
     let effects: readonly BrowserStructuredEffect[] | undefined;
     let blocked = false;
+    const guardOpts = options?.unguarded
+      ? { unguarded: true }
+      : options?.allowedEffects
+        ? { allowed_effects: options.allowedEffects }
+        : undefined;
+    const targetSpec: BrowserTargetSpec | undefined =
+      input.ref || input.selector
+        ? {
+            ...(input.ref ? { ref: input.ref } : {}),
+            ...(input.selector ? { selector: input.selector } : {}),
+          }
+        : undefined;
     switch (input.action) {
       case 'navigate': {
         if (!input.url) throw new AiloraError('ERR_VALIDATION', 'navigate requires url');
-        const safeUrl = await this.assertUrlAllowed(session, input.url);
+        const safeUrl = await this.assertUrlAllowed(session, input.url, actor);
         try {
           const nav = await this.engine.navigate(sessionId, safeUrl);
           if (nav.url && nav.url !== 'about:blank') {
-            await this.assertUrlAllowed(session, nav.url);
+            await this.assertUrlAllowed(session, nav.url, actor);
           }
           snapshot = nav.snapshot;
           extra = { url: nav.url, title: nav.title };
         } catch (err) {
           if (err instanceof AiloraError && err.code === 'ERR_SSRF_BLOCKED') {
-            const blocked = this.updateSessionRow(
+            const blockedRow = this.updateSessionRow(
               sessionId,
               { state: 'paused', pause_reason: 'navigation_blocked' },
               nowIso,
             );
             this.recordEvent(
               sessionId,
-              'agent',
+              actor,
               'navigate',
               safeUrl,
               false,
@@ -1309,7 +1518,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
               nowIso,
             );
             const updated = this.emitUpdate(
-              blocked,
+              blockedRow,
               'navigation_blocked',
               { pause_reason: 'navigation_blocked' },
               nowIso,
@@ -1333,7 +1542,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
             );
             this.recordEvent(
               sessionId,
-              'agent',
+              actor,
               'navigate',
               safeUrl,
               false,
@@ -1360,35 +1569,276 @@ export class BrowserSessionManager implements BrowserSessionPort {
         snapshot = await this.engine.snapshot(sessionId);
         break;
       case 'click': {
-        if (!input.selector) throw new AiloraError('ERR_VALIDATION', 'click requires selector');
-        snapshot = await this.engine.click(sessionId, input.selector, {
-          ...(options?.unguarded
-            ? { unguarded: true }
-            : options?.allowedEffects
-              ? { allowed_effects: options.allowedEffects }
-              : {}),
-        });
+        if (!targetSpec) {
+          throw new AiloraError('ERR_VALIDATION', 'click requires ref or selector');
+        }
+        const clickArg = input.ref ? targetSpec : input.selector!;
+        snapshot = await this.engine.click(sessionId, clickArg, guardOpts);
         const report = this.engine.consumeActionEffects?.(sessionId);
         effects = report?.effects ?? ['unknown'];
         blocked = report ? report.blocked : true;
         break;
       }
       case 'type': {
-        snapshot = await this.engine.type(sessionId, input.text ?? '', input.selector, {
-          ...(options?.unguarded
-            ? { unguarded: true }
-            : options?.allowedEffects
-              ? { allowed_effects: options.allowedEffects }
-              : {}),
+        const typeTarget = input.ref ? targetSpec : input.selector;
+        snapshot = await this.engine.type(sessionId, input.text ?? '', typeTarget, {
+          ...guardOpts,
+          ...(input.submit !== undefined ? { submit: input.submit } : {}),
         });
         const report = this.engine.consumeActionEffects?.(sessionId);
         effects = report?.effects ?? ['unknown'];
         blocked = report ? report.blocked : true;
         break;
       }
+      case 'press_key': {
+        if (!input.key) throw new AiloraError('ERR_VALIDATION', 'press_key requires key');
+        if (typeof this.engine.pressKey !== 'function') {
+          throw new AiloraError('ERR_VALIDATION', 'press_key is not supported by this engine');
+        }
+        snapshot = await this.engine.pressKey(sessionId, input.key, guardOpts);
+        const report = this.engine.consumeActionEffects?.(sessionId);
+        effects = report?.effects ?? ['unknown'];
+        blocked = report ? report.blocked : true;
+        break;
+      }
+      case 'select_option': {
+        if (!targetSpec || input.value === undefined) {
+          throw new AiloraError('ERR_VALIDATION', 'select_option requires ref/selector and value');
+        }
+        if (typeof this.engine.selectOption !== 'function') {
+          throw new AiloraError('ERR_VALIDATION', 'select_option is not supported by this engine');
+        }
+        snapshot = await this.engine.selectOption(sessionId, targetSpec, input.value, guardOpts);
+        const report = this.engine.consumeActionEffects?.(sessionId);
+        effects = report?.effects ?? ['unknown'];
+        blocked = report ? report.blocked : true;
+        break;
+      }
+      case 'hover': {
+        if (!targetSpec) throw new AiloraError('ERR_VALIDATION', 'hover requires ref or selector');
+        if (typeof this.engine.hover !== 'function') {
+          throw new AiloraError('ERR_VALIDATION', 'hover is not supported by this engine');
+        }
+        snapshot = await this.engine.hover(sessionId, targetSpec);
+        break;
+      }
       case 'scroll':
         snapshot = await this.engine.scroll(sessionId, input.direction ?? 'down');
         break;
+      case 'back': {
+        if (typeof this.engine.goBack !== 'function') {
+          throw new AiloraError('ERR_VALIDATION', 'back is not supported by this engine');
+        }
+        try {
+          snapshot = await this.engine.goBack(sessionId);
+        } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_SSRF_BLOCKED') {
+            const blockedRow = this.updateSessionRow(
+              sessionId,
+              { state: 'paused', pause_reason: 'navigation_blocked' },
+              nowIso,
+            );
+            this.recordEvent(
+              sessionId,
+              actor,
+              'back',
+              session.url,
+              false,
+              { blocked: true, error: err.message },
+              nowIso,
+            );
+            const updated = this.emitUpdate(
+              blockedRow,
+              'navigation_blocked',
+              { pause_reason: 'navigation_blocked' },
+              nowIso,
+            );
+            return {
+              result: {
+                ok: false,
+                session: updated,
+                needs_takeover: true,
+                reason: 'navigation_blocked',
+                error: err.message,
+              },
+              pauseReason: 'navigation_blocked',
+            };
+          }
+          if (err instanceof AiloraError && err.code === 'ERR_CONNECTOR_RATE_LIMITED') {
+            const stopped = this.updateSessionRow(
+              sessionId,
+              { state: 'paused', pause_reason: 'rate_limited' },
+              nowIso,
+            );
+            this.recordEvent(
+              sessionId,
+              actor,
+              'back',
+              session.url,
+              false,
+              { hard_stop: true, reason: 'rate_limited' },
+              nowIso,
+            );
+            const updated = this.emitUpdate(stopped, 'rate_limited', { hard_stop: true }, nowIso);
+            return {
+              result: {
+                ok: false,
+                session: updated,
+                hard_stop: true,
+                reason: 'rate_limited',
+                error: err.message,
+              },
+              pauseReason: 'rate_limited',
+            };
+          }
+          throw err;
+        }
+        if (actor === 'agent' && snapshot.url && snapshot.url !== 'about:blank') {
+          try {
+            await this.assertUrlAllowed(session, snapshot.url, actor);
+            const destOrigin = originFromUrl(snapshot.url);
+            if (destOrigin) {
+              const backAuthReq = this.buildSiteBrowserAuthorizationRequest({
+                session,
+                request: input,
+                useCase: 'browser_navigate',
+                origin: destOrigin,
+                effects: ['read_only'],
+                impactSummary: `查看 ${destOrigin.replace(/^https?:\/\//, '')} 的页面`,
+                ...(options?.originChannel ? { originChannel: options.originChannel } : {}),
+              });
+              if (backAuthReq) {
+                await this.requireAuthorizer().authorize(backAuthReq);
+              }
+            }
+          } catch (destErr) {
+            await this.engine.goForward?.(sessionId).catch(() => undefined);
+            throw destErr;
+          }
+        }
+        break;
+      }
+      case 'wait': {
+        const waitMs = input.wait_ms ?? 1000;
+        if (typeof this.engine.wait === 'function') {
+          snapshot = await this.engine.wait(sessionId, waitMs);
+        } else {
+          await new Promise<void>((resolve) => setTimeout(resolve, Math.min(waitMs, 10_000)));
+          snapshot = await this.engine.snapshot(sessionId);
+        }
+        break;
+      }
+      case 'tabs': {
+        const tabAction = input.tab_action ?? 'list';
+        if (tabAction === 'list') {
+          snapshot = await this.engine.snapshot(sessionId);
+        } else if (tabAction === 'switch') {
+          if (input.tab_index === undefined) {
+            throw new AiloraError('ERR_VALIDATION', 'tabs(switch) requires tab_index');
+          }
+          if (typeof this.engine.switchTab !== 'function') {
+            throw new AiloraError('ERR_VALIDATION', 'Multi-tab switching is not supported');
+          }
+          snapshot = await this.engine.switchTab(sessionId, input.tab_index);
+        } else if (tabAction === 'close') {
+          if (input.tab_index === undefined) {
+            throw new AiloraError('ERR_VALIDATION', 'tabs(close) requires tab_index');
+          }
+          if (typeof this.engine.closeTab !== 'function') {
+            throw new AiloraError('ERR_VALIDATION', 'Multi-tab closing is not supported');
+          }
+          snapshot = await this.engine.closeTab(sessionId, input.tab_index);
+        } else if (tabAction === 'new') {
+          if (typeof this.engine.openTab !== 'function') {
+            throw new AiloraError('ERR_VALIDATION', 'Opening new tabs is not supported');
+          }
+          const safeUrl = input.url
+            ? await this.assertUrlAllowed(session, input.url, actor)
+            : undefined;
+          try {
+            snapshot = await this.engine.openTab(sessionId, safeUrl);
+            if (snapshot.url && snapshot.url !== 'about:blank') {
+              await this.assertUrlAllowed(session, snapshot.url, actor);
+            }
+          } catch (err) {
+            if (err instanceof AiloraError && err.code === 'ERR_SSRF_BLOCKED') {
+              // Close the offending redirected tab if another tab remains open so subsequent
+              // snapshots cannot read the unallowed origin.
+              if (
+                typeof this.engine.listTabs === 'function' &&
+                typeof this.engine.closeTab === 'function'
+              ) {
+                const openTabs = await this.engine.listTabs(sessionId).catch(() => []);
+                const activeIdx = openTabs.findIndex((t) => t.active);
+                if (openTabs.length > 1 && activeIdx >= 0) {
+                  await this.engine.closeTab(sessionId, activeIdx).catch(() => undefined);
+                }
+              }
+              const blockedRow = this.updateSessionRow(
+                sessionId,
+                { state: 'paused', pause_reason: 'navigation_blocked' },
+                nowIso,
+              );
+              this.recordEvent(
+                sessionId,
+                actor,
+                'tabs',
+                safeUrl ?? session.url,
+                false,
+                { blocked: true, error: err.message },
+                nowIso,
+              );
+              const updated = this.emitUpdate(
+                blockedRow,
+                'navigation_blocked',
+                { pause_reason: 'navigation_blocked' },
+                nowIso,
+              );
+              return {
+                result: {
+                  ok: false,
+                  session: updated,
+                  needs_takeover: true,
+                  reason: 'navigation_blocked',
+                  error: err.message,
+                },
+                pauseReason: 'navigation_blocked',
+              };
+            }
+            if (err instanceof AiloraError && err.code === 'ERR_CONNECTOR_RATE_LIMITED') {
+              const stopped = this.updateSessionRow(
+                sessionId,
+                { state: 'paused', pause_reason: 'rate_limited' },
+                nowIso,
+              );
+              this.recordEvent(
+                sessionId,
+                actor,
+                'tabs',
+                safeUrl ?? session.url,
+                false,
+                { hard_stop: true, reason: 'rate_limited' },
+                nowIso,
+              );
+              const updated = this.emitUpdate(stopped, 'rate_limited', { hard_stop: true }, nowIso);
+              return {
+                result: {
+                  ok: false,
+                  session: updated,
+                  hard_stop: true,
+                  reason: 'rate_limited',
+                  error: err.message,
+                },
+                pauseReason: 'rate_limited',
+              };
+            }
+            throw err;
+          }
+        } else {
+          throw new AiloraError('ERR_VALIDATION', `Unsupported tab_action "${tabAction}"`);
+        }
+        break;
+      }
       case 'screenshot': {
         const shot = await this.engine.screenshot(sessionId);
         const relPath = this.saveScreenshot(session, shot.data, nowIso);
@@ -1432,6 +1882,8 @@ export class BrowserSessionManager implements BrowserSessionPort {
         url: safeSnapshot.url,
         title: safeSnapshot.title,
         text: safeSnapshot.text,
+        ...(safeSnapshot.aria_snapshot ? { aria_snapshot: safeSnapshot.aria_snapshot } : {}),
+        ...(safeSnapshot.tabs ? { tabs: safeSnapshot.tabs } : {}),
         ...(applied.pausedReason ? { needs_takeover: true, reason: applied.pausedReason } : {}),
       },
       pauseReason: applied.pausedReason,
@@ -1518,6 +1970,11 @@ export class BrowserSessionManager implements BrowserSessionPort {
             .catch(() => undefined);
         }
       }
+    } else if (row.tab_id) {
+      // Best-effort indicator cleanup on the granted Chrome extension tab.
+      await this.bridge
+        .dispatchAction({ tabId: row.tab_id, action: 'close' })
+        .catch(() => undefined);
     }
     const closed = this.updateSessionRow(
       sessionId,
@@ -1554,6 +2011,22 @@ export class BrowserSessionManager implements BrowserSessionPort {
       ),
     );
     await this.engine.dispose?.().catch(() => undefined);
+  }
+
+  /** Closes active sessions and revokes active extension bridge connections for Day-0 reset. */
+  async resetForDayZero(): Promise<void> {
+    await Promise.all(
+      this.listSessions(true).map((session) =>
+        this.closeSession(session.id, 'system_reset', 'system').catch(() => undefined),
+      ),
+    );
+    for (const token of this.bridge.listActiveTokens()) {
+      try {
+        this.bridge.revokeToken(token.id, 'system_reset');
+      } catch {
+        // Best-effort disconnect during Day-0 reset.
+      }
+    }
   }
 
   /**
@@ -1909,6 +2382,11 @@ export class BrowserSessionManager implements BrowserSessionPort {
       );
     }
     if (input.action === 'takeover') {
+      if (row.provider === 'extension-tab' && row.tab_id) {
+        await this.bridge
+          .dispatchAction({ tabId: row.tab_id, action: 'takeover' })
+          .catch(() => undefined);
+      }
       const updated = this.updateSessionRow(
         row.id,
         { state: 'user_takeover', control_actor: 'user' },
@@ -1920,6 +2398,12 @@ export class BrowserSessionManager implements BrowserSessionPort {
       return { ok: true, session, needs_takeover: true };
     }
     if (input.action === 'handback') {
+      if (actor !== 'user') {
+        throw new AiloraError(
+          'ERR_AUTH_FORBIDDEN',
+          'Only explicit user action can hand back control of a browser session',
+        );
+      }
       if (row.pause_reason === 'rate_limited') {
         throw new AiloraError(
           'ERR_CONNECTOR_RATE_LIMITED',
@@ -1927,12 +2411,32 @@ export class BrowserSessionManager implements BrowserSessionPort {
           { retryable: false, httpStatus: 429 },
         );
       }
+      if (row.run_id === null) {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          'Standalone user browser sessions have no agent run to hand back to',
+        );
+      }
       if (row.provider === 'extension-tab') {
         const result = await this.bridge.dispatchAction({
           tabId: row.tab_id ?? '',
-          action: 'snapshot',
+          action: 'handback',
         });
+        if (typeof result['url'] !== 'string' || !result['url'].trim()) {
+          throw new AiloraError(
+            'ERR_BROWSER_BRIDGE_UNAVAILABLE',
+            'Extension handback did not return a verified tab URL',
+          );
+        }
         const snapshot = this.snapshotFromBridgeResult(row, result);
+        if (snapshot.url && snapshot.url !== 'about:blank') {
+          await this.assertUrlAllowed(row, snapshot.url, 'agent');
+        }
+        this.updateSessionRow(
+          row.id,
+          { state: 'agent_control', control_actor: 'agent', pause_reason: null },
+          nowIso,
+        );
         const applied = this.applySnapshot(row.id, snapshot, nowIso);
         const safeSnapshot =
           parseSnapshot(applied.row.last_snapshot_json) ??
@@ -1969,9 +2473,25 @@ export class BrowserSessionManager implements BrowserSessionPort {
         this.recordEvent(row.id, 'user', 'handback', safeSnapshot.url, true, {}, nowIso);
         const session = this.emitUpdate(ready, 'handback', {}, nowIso);
         const safe = parseSnapshot(ready.last_snapshot_json) ?? safeSnapshot;
-        return { ok: true, session, url: safe.url, title: safe.title, text: safe.text };
+        return {
+          ok: true,
+          session,
+          url: safe.url,
+          title: safe.title,
+          text: safe.text,
+          ...(safe.aria_snapshot ? { aria_snapshot: safe.aria_snapshot } : {}),
+        };
       }
       const snapshot = await this.engine.handback(row.id);
+      if (snapshot.url && snapshot.url !== 'about:blank') {
+        await this.assertUrlAllowed(row, snapshot.url, 'agent');
+      }
+      this.engine.setGuardMode?.(row.id, 'guarded');
+      this.updateSessionRow(
+        row.id,
+        { state: 'agent_control', control_actor: 'agent', pause_reason: null },
+        nowIso,
+      );
       const applied = this.applySnapshot(row.id, snapshot, nowIso);
       const safeSnapshot =
         parseSnapshot(applied.row.last_snapshot_json) ??
@@ -2000,6 +2520,16 @@ export class BrowserSessionManager implements BrowserSessionPort {
           error: 'Page still needs user takeover after handback',
         };
       }
+      let savedLoginOrigin: string | undefined;
+      let saveLoginError: string | undefined;
+      if (input.remember_login === true) {
+        try {
+          const saved = await this.saveSiteLoginState(row.id, 'user');
+          savedLoginOrigin = saved.origin;
+        } catch (err) {
+          saveLoginError = err instanceof Error ? err.message : 'Unable to save site login state';
+        }
+      }
       const ready = this.updateSessionRow(
         row.id,
         { state: 'agent_control', control_actor: 'agent', pause_reason: null },
@@ -2009,7 +2539,17 @@ export class BrowserSessionManager implements BrowserSessionPort {
       this.recordEvent(row.id, 'user', 'handback', safeSnapshot.url, true, {}, nowIso);
       const session = this.emitUpdate(ready, 'handback', {}, nowIso);
       const safe = parseSnapshot(ready.last_snapshot_json) ?? safeSnapshot;
-      return { ok: true, session, url: safe.url, title: safe.title, text: safe.text };
+      return {
+        ok: true,
+        session,
+        url: safe.url,
+        title: safe.title,
+        text: safe.text,
+        ...(safe.aria_snapshot ? { aria_snapshot: safe.aria_snapshot } : {}),
+        ...(safe.tabs ? { tabs: safe.tabs } : {}),
+        ...(savedLoginOrigin ? { saved_login_origin: savedLoginOrigin } : {}),
+        ...(saveLoginError ? { save_login_error: saveLoginError } : {}),
+      };
     }
 
     const policy = this.options.connectorPolicy.assertNotDenied('browser');
@@ -2036,13 +2576,41 @@ export class BrowserSessionManager implements BrowserSessionPort {
     let validatedNavigateUrl: string | undefined;
     if (input.action === 'navigate') {
       if (!input.url) throw new AiloraError('ERR_VALIDATION', 'navigate requires url');
-      validatedNavigateUrl = await this.assertUrlAllowed(row, input.url);
+      validatedNavigateUrl = await this.assertUrlAllowed(row, input.url, actor);
+    } else if (input.action === 'tabs' && input.tab_action === 'new' && input.url) {
+      validatedNavigateUrl = await this.assertUrlAllowed(row, input.url, actor);
+    } else if (
+      actor === 'agent' &&
+      input.action === 'tabs' &&
+      (input.tab_action === 'switch' || input.tab_action === 'close') &&
+      input.tab_index !== undefined &&
+      typeof this.engine.listTabs === 'function'
+    ) {
+      const currentTabs = await this.engine.listTabs(row.id);
+      let destUrl: string | undefined;
+      if (input.tab_action === 'switch') {
+        destUrl = currentTabs[input.tab_index]?.url;
+      } else {
+        const closing = currentTabs[input.tab_index];
+        if (closing?.active) {
+          const remaining = currentTabs.filter((_, idx) => idx !== input.tab_index);
+          const nextTab = remaining[Math.min(input.tab_index, Math.max(0, remaining.length - 1))];
+          destUrl = nextTab?.url;
+        }
+      }
+      if (destUrl && destUrl !== 'about:blank') {
+        validatedNavigateUrl = await this.assertUrlAllowed(row, destUrl, actor);
+      }
     }
     const snapshot = parseSnapshot(row.last_snapshot_json);
     const destination = siteFromUrl(row.url) || row.site || 'browser';
-    const isPaymentInteraction =
-      (input.action === 'click' || input.action === 'type') &&
-      snapshot?.looks_like_payment === true;
+    const isDomInteraction =
+      input.action === 'click' ||
+      input.action === 'type' ||
+      input.action === 'press_key' ||
+      input.action === 'select_option' ||
+      (input.action === 'hover' && row.provider === 'extension-tab');
+    const isPaymentInteraction = isDomInteraction && snapshot?.looks_like_payment === true;
     let readOnlyDeferred:
       | {
           readonly source: AuthorizedActionSource | undefined;
@@ -2051,24 +2619,35 @@ export class BrowserSessionManager implements BrowserSessionPort {
       | undefined;
     if (isPaymentInteraction) {
       await this.verifyPaymentApproval(row, input, destination, actor);
-    } else if (actor === 'agent') {
+    } else if (actor === 'agent' && !isDomInteraction) {
+      // For managed `back`, destination origin is only known after history navigation and is
+      // authorized inside `performManagedAction` (with automatic `goForward` rollback on denial).
+      // For `extension-tab` `back`, the tab is origin-confined so authorize its granted origin up front.
       const readOnlyUseCase =
-        input.action === 'navigate'
+        input.action === 'navigate' ||
+        (input.action === 'back' && row.provider === 'extension-tab') ||
+        (input.action === 'tabs' &&
+          (input.tab_action === 'new' ||
+            input.tab_action === 'switch' ||
+            input.tab_action === 'close'))
           ? 'browser_navigate'
-          : input.action === 'snapshot'
+          : input.action === 'snapshot' || input.action === 'wait' || input.action === 'tabs'
             ? 'browser_snapshot'
-            : input.action === 'scroll'
+            : input.action === 'scroll' || input.action === 'hover'
               ? 'browser_scroll'
               : input.action === 'screenshot'
                 ? 'browser_screenshot'
                 : null;
       if (readOnlyUseCase) {
-        const origin =
-          input.action === 'navigate'
-            ? validatedNavigateUrl
-              ? originFromUrl(validatedNavigateUrl)
-              : null
-            : this.currentSiteOrigin(row);
+        const origin = validatedNavigateUrl
+          ? originFromUrl(validatedNavigateUrl)
+          : this.currentSiteOrigin(row);
+        if (row.provider === 'extension-tab' && (!origin || origin === 'about:blank')) {
+          throw new AiloraError(
+            'ERR_POLICY_DENIED',
+            'Extension tab origin could not be determined safely',
+          );
+        }
         if (origin && origin !== 'about:blank') {
           const request = this.buildSiteBrowserAuthorizationRequest({
             session: row,
@@ -2087,14 +2666,11 @@ export class BrowserSessionManager implements BrowserSessionPort {
         }
       }
     }
-    if (
-      (input.action === 'click' || input.action === 'type') &&
-      !isPaymentInteraction &&
-      actor === 'agent'
-    ) {
+    if (isDomInteraction && !isPaymentInteraction && actor === 'agent') {
       const origin = this.currentSiteOrigin(row) || destination;
       const effectOrigin = normalizeOrigin(origin, { assumeHttps: true }) ?? origin;
-      const action: 'click' | 'type' = input.action;
+      const action: 'click' | 'type' =
+        input.action === 'click' || input.action === 'select_option' ? 'click' : 'type';
       const useCase: 'browser_click' | 'browser_type' =
         action === 'click' ? 'browser_click' : 'browser_type';
       if (row.provider === 'extension-tab') {
@@ -2214,12 +2790,11 @@ export class BrowserSessionManager implements BrowserSessionPort {
       return result;
     }
     const unguarded = isPaymentInteraction || actor === 'user';
-    const { result } = await this.performManagedAction(
-      row,
-      input,
-      nowIso,
-      unguarded ? { unguarded: true } : undefined,
-    );
+    const { result } = await this.performManagedAction(row, input, nowIso, {
+      ...(unguarded ? { unguarded: true } : {}),
+      actor,
+      ...(effectiveOriginChannel ? { originChannel: effectiveOriginChannel } : {}),
+    });
     if (result.ok && readOnlyDeferred) {
       this.finalizeDeferredSiteAuthorization(
         readOnlyDeferred.source,
@@ -2249,6 +2824,435 @@ export class BrowserSessionManager implements BrowserSessionPort {
     );
   }
 
+  listExtensionTabs(): ReadonlyArray<{
+    readonly tab_id: string;
+    readonly origin: string;
+    readonly title: string;
+    readonly token_id: string;
+    readonly connected: boolean;
+  }> {
+    return this.bridge.listConnectedGrants().map((grant) => ({
+      tab_id: grant.tab_id,
+      origin: grant.origin,
+      title: grant.title,
+      token_id: grant.token_id,
+      connected: grant.connected,
+    }));
+  }
+
+  /** Lists non-secret metadata for active Vault-encrypted site login states (ADR-0065 / ADR-0104). */
+  listSiteStates(nowMs = this.nowMs()): readonly BrowserSiteStateRecord[] {
+    const nowIso = new Date(nowMs).toISOString();
+    const rows = this.options.db
+      .prepare(
+        `SELECT * FROM browser_site_states
+         WHERE expires_at IS NULL OR expires_at > ?
+         ORDER BY COALESCE(last_used_at, updated_at) DESC, id DESC`,
+      )
+      .all(nowIso) as unknown as BrowserSiteStateRow[];
+    return rows.map(rowToSiteState);
+  }
+
+  hasSavedSiteState(origin: string, nowMs = this.nowMs()): boolean {
+    const normalized = normalizeAllowedOrigin(origin);
+    if (!normalized) return false;
+    const nowIso = new Date(nowMs).toISOString();
+    const row = this.options.db
+      .prepare(
+        `SELECT id FROM browser_site_states
+         WHERE origin = ? AND (expires_at IS NULL OR expires_at > ?)`,
+      )
+      .get(normalized, nowIso) as { id: string } | undefined;
+    return Boolean(row);
+  }
+
+  private loadSiteStorageStateForOrigin(
+    origin: string,
+    nowMs: number,
+  ): { readonly id: string; readonly state: unknown } | undefined {
+    if (!this.options.loadBrowserSiteSecret) return undefined;
+    const normalized = normalizeAllowedOrigin(origin);
+    if (!normalized) return undefined;
+    const nowIso = new Date(nowMs).toISOString();
+    const row = this.options.db
+      .prepare(
+        `SELECT * FROM browser_site_states
+         WHERE origin = ? AND (expires_at IS NULL OR expires_at > ?)`,
+      )
+      .get(normalized, nowIso) as BrowserSiteStateRow | undefined;
+    if (!row) return undefined;
+    try {
+      const serialized = this.options.loadBrowserSiteSecret(row.vault_handle);
+      if (!serialized) return undefined;
+      return { id: row.id, state: JSON.parse(serialized) as unknown };
+    } catch {
+      return undefined;
+    }
+  }
+
+  private touchSiteStateLastUsed(id: string, nowIso: string): void {
+    try {
+      this.options.db
+        .prepare('UPDATE browser_site_states SET last_used_at = ?, updated_at = ? WHERE id = ?')
+        .run(nowIso, nowIso, id);
+    } catch {
+      // Best-effort metadata timestamp update.
+    }
+  }
+
+  /**
+   * Explicitly persists the current managed session's origin-filtered Playwright `storageState`
+   * inside SealedVault under the isolated `browser` namespace (ADR-0065 / ADR-0104).
+   * Extension tabs and agent-initiated calls are strictly rejected.
+   */
+  async saveSiteLoginState(
+    sessionId: string,
+    actor: 'user' = 'user',
+    ttlMs = SITE_STATE_DEFAULT_TTL_MS,
+  ): Promise<BrowserSiteStateRecord> {
+    if (actor !== 'user') {
+      throw new AiloraError(
+        'ERR_AUTH_FORBIDDEN',
+        'Only explicit user action can save site login state',
+      );
+    }
+    if (!this.options.saveBrowserSiteSecret) {
+      throw new AiloraError(
+        'ERR_VAULT_LOCKED',
+        'Vault is not configured to store encrypted browser login states',
+      );
+    }
+    const row = this.requireRow(sessionId);
+    if (row.provider === 'extension-tab') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Extension tabs never export cookies or storageState (ADR-0065)',
+      );
+    }
+    if (row.state === 'closed') {
+      throw new AiloraError('ERR_CONFLICT', `Browser session "${sessionId}" is already closed`);
+    }
+    const liveSnap = await this.engine.snapshot(sessionId);
+    const targetOrigin = originFromUrl(liveSnap.url);
+    if (!targetOrigin || isPrivateOrLocalUrl(liveSnap.url)) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Navigate to a public https:// or http:// website before saving login state',
+      );
+    }
+    if (typeof this.engine.exportStorageState !== 'function') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'This browser runtime does not support storageState export',
+      );
+    }
+    const rawState = await this.engine.exportStorageState(sessionId, targetOrigin);
+    const filtered = filterStorageStateForOrigin(rawState, targetOrigin);
+    const localStorageItems = filtered.state.origins.reduce<number>((acc, entry) => {
+      const list = (entry as { readonly localStorage?: unknown }).localStorage;
+      return acc + (Array.isArray(list) ? list.length : 0);
+    }, 0);
+    if (filtered.cookieCount === 0 && localStorageItems === 0) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'No sign-in cookies or site storage were found on this page yet; sign in first before saving',
+      );
+    }
+    const serialized = JSON.stringify(filtered.state);
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_SITE_STORAGE_STATE_BYTES) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Site login state exceeds the 512 KiB encrypted storage limit',
+      );
+    }
+    const nowMs = this.nowMs();
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresAt = new Date(
+      nowMs + Math.max(60_000, Math.min(ttlMs, 90 * 86_400_000)),
+    ).toISOString();
+    const existing = this.options.db
+      .prepare('SELECT * FROM browser_site_states WHERE origin = ?')
+      .get(targetOrigin) as BrowserSiteStateRow | undefined;
+    const id = existing?.id ?? `bstate_${randomUUID().slice(0, 12)}`;
+    const vaultHandle = existing?.vault_handle ?? `cred://browser_state_${id}`;
+    const siteLabel = new URL(targetOrigin).hostname;
+    this.options.saveBrowserSiteSecret(vaultHandle, serialized);
+    withImmediateTx(this.options.db, () => {
+      if (existing) {
+        this.options.db
+          .prepare(
+            `UPDATE browser_site_states
+             SET site_label = ?, cookie_count = ?, expires_at = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(siteLabel, filtered.cookieCount, expiresAt, nowIso, id);
+      } else {
+        this.options.db
+          .prepare(
+            `INSERT INTO browser_site_states (
+               id, origin, site_label, vault_handle, cookie_count, expires_at, last_used_at, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+          )
+          .run(
+            id,
+            targetOrigin,
+            siteLabel,
+            vaultHandle,
+            filtered.cookieCount,
+            expiresAt,
+            nowIso,
+            nowIso,
+          );
+      }
+      appendAuditLog(this.options.db, {
+        actor: 'browser:user',
+        plane: 'orchestrator',
+        action: 'browser.site_state.saved',
+        targetRef: id,
+        metadata: {
+          origin: targetOrigin,
+          cookie_count: filtered.cookieCount,
+          expires_at: expiresAt,
+        },
+        timestamp: nowIso,
+      });
+    });
+    const savedRow = this.options.db
+      .prepare('SELECT * FROM browser_site_states WHERE id = ?')
+      .get(id) as unknown as BrowserSiteStateRow;
+    return rowToSiteState(savedRow);
+  }
+
+  deleteSiteState(id: string, actor = 'user'): boolean {
+    const existing = this.options.db
+      .prepare('SELECT * FROM browser_site_states WHERE id = ?')
+      .get(id) as BrowserSiteStateRow | undefined;
+    if (!existing) return false;
+    const nowIso = new Date(this.nowMs()).toISOString();
+    withImmediateTx(this.options.db, () => {
+      this.options.db.prepare('DELETE FROM browser_site_states WHERE id = ?').run(id);
+      appendAuditLog(this.options.db, {
+        actor,
+        plane: 'orchestrator',
+        action: 'browser.site_state.revoked',
+        targetRef: id,
+        metadata: { origin: existing.origin },
+        timestamp: nowIso,
+      });
+    });
+    try {
+      this.options.deleteBrowserSiteSecret?.(existing.vault_handle);
+    } catch {
+      // Best-effort vault cleanup after DB row commit.
+    }
+    return true;
+  }
+
+  /** Returns live state payload (session, tabs, viewport, saved-login indicator) for `/ws/browser/:id`. */
+  async getLiveState(sessionId: string): Promise<{
+    readonly session: BrowserSessionRecord;
+    readonly tabs: readonly BrowserTabInfo[];
+    readonly viewport: { readonly width: number; readonly height: number };
+    readonly has_saved_login: boolean;
+  }> {
+    const row = this.requireRow(sessionId);
+    const rawTabs =
+      row.provider !== 'extension-tab' &&
+      row.state !== 'closed' &&
+      typeof this.engine.listTabs === 'function'
+        ? await this.engine.listTabs(sessionId).catch(() => [])
+        : [];
+    const secrets = this.sessionSecrets.get(sessionId);
+    const tabs =
+      secrets && secrets.size > 0
+        ? (this.redactSessionSnapshot(sessionId, {
+            url: row.url,
+            title: row.title,
+            text: '',
+            is_login_page: false,
+            has_captcha: false,
+            looks_like_payment: false,
+            tabs: [...rawTabs],
+          }).tabs ?? rawTabs)
+        : rawTabs;
+    const viewport =
+      typeof this.engine.getViewportSize === 'function'
+        ? this.engine.getViewportSize(sessionId)
+        : { width: 1280, height: 800 };
+    const currentOrigin = originFromUrl(row.url);
+    return {
+      session: rowToSession(row),
+      tabs,
+      viewport,
+      has_saved_login: currentOrigin ? this.hasSavedSiteState(currentOrigin) : false,
+    };
+  }
+
+  async subscribeLiveFrames(
+    sessionId: string,
+    listener: BrowserLiveFrameListener,
+  ): Promise<() => void> {
+    const row = this.requireRow(sessionId);
+    if (row.state === 'closed') {
+      throw new AiloraError('ERR_CONFLICT', `Browser session "${sessionId}" is already closed`);
+    }
+    if (row.provider === 'extension-tab') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Live screencast is available for managed browser sessions only',
+      );
+    }
+    if (typeof this.engine.subscribeLiveFrames !== 'function') {
+      return () => undefined;
+    }
+    return await this.engine.subscribeLiveFrames(sessionId, listener);
+  }
+
+  /**
+   * Handles authenticated user live-view input over `/ws/browser/:id`.
+   * Strictly refuses any control input unless `state === 'user_takeover'`.
+   * Typed text/keys are forwarded directly to the page in memory—never persisted or logged.
+   */
+  async handleLiveClientFrame(
+    sessionId: string,
+    frame: BrowserLiveClientFrame,
+  ): Promise<{ readonly stateChanged: boolean }> {
+    const row = this.requireRow(sessionId);
+    if (row.state === 'closed') {
+      throw new AiloraError('ERR_CONFLICT', `Browser session "${sessionId}" is already closed`);
+    }
+    if (row.state !== 'user_takeover') {
+      throw new AiloraError(
+        'ERR_BROWSER_TAKEOVER_REQUIRED',
+        'Switch to takeover mode before interacting with the remote browser',
+      );
+    }
+    if (row.provider === 'extension-tab') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Direct live input is available for managed browser sessions only',
+      );
+    }
+    const nowIso = new Date(this.nowMs()).toISOString();
+    if (frame.type === 'nav') {
+      if (frame.action === 'goto') {
+        const raw = frame.url?.trim() ?? '';
+        if (!raw) throw new AiloraError('ERR_VALIDATION', 'URL is required');
+        const normalizedUrl = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+        await this.performAction({
+          session_id: sessionId,
+          action: 'navigate',
+          url: normalizedUrl,
+          actor: 'user',
+        });
+        return { stateChanged: true };
+      }
+      if (frame.action === 'back') {
+        await this.performAction({ session_id: sessionId, action: 'back', actor: 'user' });
+        return { stateChanged: true };
+      }
+      if (frame.action === 'forward' && typeof this.engine.goForward === 'function') {
+        try {
+          const snap = await this.engine.goForward(sessionId);
+          const applied = this.applySnapshot(sessionId, snap, nowIso);
+          this.emitUpdate(applied.row, 'forward', {}, nowIso);
+          return { stateChanged: true };
+        } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_CONNECTOR_RATE_LIMITED') {
+            const stopped = this.updateSessionRow(
+              sessionId,
+              { state: 'paused', pause_reason: 'rate_limited' },
+              nowIso,
+            );
+            this.recordEvent(
+              sessionId,
+              'user',
+              'forward',
+              row.url,
+              false,
+              { hard_stop: true, reason: 'rate_limited' },
+              nowIso,
+            );
+            this.emitUpdate(stopped, 'rate_limited', { hard_stop: true }, nowIso);
+            return { stateChanged: true };
+          }
+          throw err;
+        }
+      }
+      if (frame.action === 'reload' && typeof this.engine.reload === 'function') {
+        try {
+          const snap = await this.engine.reload(sessionId);
+          const applied = this.applySnapshot(sessionId, snap, nowIso);
+          this.emitUpdate(applied.row, 'reload', {}, nowIso);
+          return { stateChanged: true };
+        } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_CONNECTOR_RATE_LIMITED') {
+            const stopped = this.updateSessionRow(
+              sessionId,
+              { state: 'paused', pause_reason: 'rate_limited' },
+              nowIso,
+            );
+            this.recordEvent(
+              sessionId,
+              'user',
+              'reload',
+              row.url,
+              false,
+              { hard_stop: true, reason: 'rate_limited' },
+              nowIso,
+            );
+            this.emitUpdate(stopped, 'rate_limited', { hard_stop: true }, nowIso);
+            return { stateChanged: true };
+          }
+          throw err;
+        }
+      }
+      return { stateChanged: false };
+    }
+    if (frame.type === 'tab') {
+      if (frame.action === 'switch' && frame.index !== undefined) {
+        await this.performAction({
+          session_id: sessionId,
+          action: 'tabs',
+          tab_action: 'switch',
+          tab_index: frame.index,
+          actor: 'user',
+        });
+        return { stateChanged: true };
+      }
+      if (frame.action === 'close' && frame.index !== undefined) {
+        await this.performAction({
+          session_id: sessionId,
+          action: 'tabs',
+          tab_action: 'close',
+          tab_index: frame.index,
+          actor: 'user',
+        });
+        return { stateChanged: true };
+      }
+      if (frame.action === 'new') {
+        const raw = frame.url?.trim();
+        const normalizedUrl = raw
+          ? /^https?:\/\//i.test(raw)
+            ? raw
+            : `https://${raw}`
+          : undefined;
+        await this.performAction({
+          session_id: sessionId,
+          action: 'tabs',
+          tab_action: 'new',
+          ...(normalizedUrl ? { url: normalizedUrl } : {}),
+          actor: 'user',
+        });
+        return { stateChanged: true };
+      }
+      return { stateChanged: false };
+    }
+    if (frame.type === 'ping') return { stateChanged: false };
+    await this.engine.dispatchLiveInput?.(sessionId, frame);
+    return { stateChanged: false };
+  }
+
   private snapshotFromBridgeResult(
     session: BrowserSessionRow,
     raw: Record<string, unknown>,
@@ -2257,6 +3261,9 @@ export class BrowserSessionManager implements BrowserSessionPort {
       url: typeof raw['url'] === 'string' && raw['url'] ? raw['url'] : session.url,
       title: typeof raw['title'] === 'string' ? raw['title'] : session.title,
       text: typeof raw['text'] === 'string' ? raw['text'] : '',
+      ...(typeof raw['aria_snapshot'] === 'string' && raw['aria_snapshot'].trim()
+        ? { aria_snapshot: raw['aria_snapshot'] }
+        : {}),
       is_login_page: raw['is_login_page'] === true,
       has_captcha: raw['has_captcha'] === true,
       looks_like_payment: raw['looks_like_payment'] === true,
@@ -2280,8 +3287,13 @@ export class BrowserSessionManager implements BrowserSessionPort {
         tabId: session.tab_id ?? '',
         action: input.action,
         ...(input.url ? { url: input.url } : {}),
+        ...(input.ref ? { ref: input.ref } : {}),
         ...(input.selector ? { selector: input.selector } : {}),
-        ...(input.text ? { text: input.text } : {}),
+        ...(input.text !== undefined ? { text: input.text } : {}),
+        ...(input.key ? { key: input.key } : {}),
+        ...(input.value !== undefined ? { value: input.value } : {}),
+        ...(input.submit !== undefined ? { submit: input.submit } : {}),
+        ...(input.wait_ms !== undefined ? { wait_ms: input.wait_ms } : {}),
         ...(input.direction ? { direction: input.direction } : {}),
       });
     } catch (err) {
@@ -2325,6 +3337,9 @@ export class BrowserSessionManager implements BrowserSessionPort {
       };
     }
     const snapshot = this.snapshotFromBridgeResult(session, raw);
+    if (snapshot.url && snapshot.url !== 'about:blank') {
+      await this.assertUrlAllowed(session, snapshot.url, 'agent');
+    }
     const applied = this.applySnapshot(session.id, snapshot, nowIso);
     const safeSnapshot =
       parseSnapshot(applied.row.last_snapshot_json) ??
@@ -2343,6 +3358,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       url: safe.url,
       title: safe.title,
       text: safe.text,
+      ...(safe.aria_snapshot ? { aria_snapshot: safe.aria_snapshot } : {}),
       ...(applied.pausedReason ? { needs_takeover: true, reason: applied.pausedReason } : {}),
     };
   }

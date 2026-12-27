@@ -22,6 +22,90 @@ export interface CopyBundle {
   readonly ribbonWatch: string;
   readonly ribbonCollection: string;
   readonly ribbonMailbox: string;
+  readonly ribbonBrowser: string;
+  readonly browserWorkspace: {
+    readonly title: string;
+    readonly subtitle: string;
+    readonly urlPlaceholder: string;
+    readonly openUrlBtn: string;
+    readonly openingUrl: string;
+    readonly tabSessions: string;
+    readonly tabLogins: string;
+    readonly tabLocalChrome: string;
+    readonly emptyTitle: string;
+    readonly emptyBody: string;
+    readonly liveConnecting: string;
+    readonly liveDisconnectedBanner: string;
+    readonly liveReconnectBtn: string;
+    readonly liveWatchHint: string;
+    readonly liveTakeoverBanner: string;
+    readonly livePauseBanner: string;
+    readonly liveClosedNote: string;
+    readonly liveNoFrameYet: string;
+    readonly liveExtensionBanner: string;
+    readonly liveExtensionPlaceholder: string;
+    readonly liveDisconnectedError: string;
+    readonly liveReconnectingError: string;
+    readonly liveTakeoverError: string;
+    readonly liveBlockedError: string;
+    readonly liveRateLimitError: string;
+    readonly liveGenericError: string;
+    readonly tabsBarLabel: string;
+    readonly backLabel: string;
+    readonly forwardLabel: string;
+    readonly reloadLabel: string;
+    readonly addressLabel: string;
+    readonly goBtn: string;
+    readonly newTabLabel: string;
+    readonly closeTabLabel: string;
+    readonly sendTextPlaceholder: string;
+    readonly sendTextBtn: string;
+    readonly keyEnter: string;
+    readonly keyBackspace: string;
+    readonly scrollUp: string;
+    readonly scrollDown: string;
+    readonly rememberLoginCheckbox: string;
+    readonly saveLoginBtn: string;
+    readonly updateLoginBtn: string;
+    readonly savedLoginBadge: string;
+    readonly loginSavedToast: string;
+    readonly resumedToast: string;
+    readonly closeBrowserBtn: string;
+    readonly openInWorkspaceBtn: string;
+    readonly loginsHeading: string;
+    readonly loginsDesc: string;
+    readonly loginsEmpty: string;
+    readonly loginsOpenBtn: string;
+    readonly loginsForgetBtn: string;
+    readonly loginsConfirmTitle: string;
+    readonly loginsConfirmBody: (site: string) => string;
+    readonly loginsCookieCount: (count: number) => string;
+    readonly loginsExpiresAt: (date: string) => string;
+    readonly localChromeHeading: string;
+    readonly localChromeDesc: string;
+    readonly generatePairBtn: string;
+    readonly pairCodeReady: string;
+    readonly pairCodeMasked: (tail: string) => string;
+    readonly pairRawDetailsLabel: string;
+    readonly copyPairBundleBtn: string;
+    readonly copiedPairBundle: string;
+    readonly pairStepsTitle: string;
+    readonly pairStep1: string;
+    readonly pairStep2: string;
+    readonly pairStep3: string;
+    readonly connectedBadge: string;
+    readonly offlineBadge: string;
+    readonly grantedTabsHeading: string;
+    readonly grantedTabsEmpty: string;
+    readonly openExtensionTabBtn: string;
+    readonly revokeTokenBtn: string;
+    readonly revokeOfflineTokenBtn: string;
+    readonly providerCloud: string;
+    readonly providerLocalChrome: string;
+    readonly youControl: string;
+    readonly ribbonNeedsTakeoverSuffix: string;
+    readonly ribbonActiveSuffix: (count: number) => string;
+  };
   readonly ribbonAddApp: string;
   readonly mailbox: {
     readonly title: string;
@@ -414,6 +498,96 @@ const ZH: CopyBundle = {
   ribbonWatch: '关注',
   ribbonCollection: '收藏',
   ribbonMailbox: '信箱',
+  ribbonBrowser: '浏览',
+  browserWorkspace: {
+    title: '浏览器',
+    subtitle: '随时看清云端浏览器画面，需要登录或验证时接手操作，完事交回继续。',
+    urlPlaceholder: '输入网址，如 github.com',
+    openUrlBtn: '打开网页',
+    openingUrl: '正在打开…',
+    tabSessions: '浏览会话',
+    tabLogins: '已记住的登录',
+    tabLocalChrome: '本机 Chrome',
+    emptyTitle: '云端浏览器待命中',
+    emptyBody:
+      '在上方输入网址就能直接打开，提前登好常用账号并记住登录态；Ailora 浏览网页时也会在这里实时显示。',
+    liveConnecting: '正在连上实时画面…',
+    liveDisconnectedBanner: '实时画面已断开，当前显示最近快照。',
+    liveReconnectBtn: '重新连接',
+    liveWatchHint: '正在观看实时画面，点「接管」即可直接点击和输入。',
+    liveTakeoverBanner: '你正在控制此页面 · 可直接点击、滚动，或在下方输入中文发送',
+    livePauseBanner: '此页面需要你登录或完成验证，点「接管」亲自处理后交回即可继续。',
+    liveClosedNote: '本次浏览已结束。',
+    liveNoFrameYet: '等待页面渲染画面…',
+    liveExtensionBanner:
+      '当前绑定的是你电脑 Chrome 里已授权的标签页；请直接在本机 Chrome 窗口查看或操作。',
+    liveExtensionPlaceholder:
+      '实时画面仅用于云端浏览器；本机 Chrome 标签请直接在 Chrome 窗口查看。',
+    liveDisconnectedError: '实时画面已断开，请点「重新连接」后再试。',
+    liveReconnectingError: '实时画面正在连接，请稍候再试。',
+    liveTakeoverError: '请先点「接管」再操作页面。',
+    liveBlockedError: '出于安全保护，不能访问本机或内网地址。',
+    liveRateLimitError: '操作过快，请稍后再试。',
+    liveGenericError: '页面操作未能完成，请重试。',
+    tabsBarLabel: '浏览器标签页',
+    backLabel: '后退',
+    forwardLabel: '前进',
+    reloadLabel: '刷新',
+    addressLabel: '网址',
+    goBtn: '前往',
+    newTabLabel: '新建标签页',
+    closeTabLabel: '关闭标签页',
+    sendTextPlaceholder: '输入中文或验证码，回车发送',
+    sendTextBtn: '填入',
+    keyEnter: '回车',
+    keyBackspace: '退格',
+    scrollUp: '上滑',
+    scrollDown: '下滑',
+    rememberLoginCheckbox: '交回时记住这个网站的登录态',
+    saveLoginBtn: '记住此站登录态',
+    updateLoginBtn: '更新此站登录态',
+    savedLoginBadge: '已记住登录态',
+    loginSavedToast: '已加密记住这个网站的登录态',
+    resumedToast: '已交回控制权，正在继续原任务',
+    closeBrowserBtn: '关闭浏览器',
+    openInWorkspaceBtn: '在完整窗口查看',
+    loginsHeading: '已记住的网站登录',
+    loginsDesc: '只保存你明确同意记住的站点登录态，按网站独立加密存放，可随时一键清除。',
+    loginsEmpty: '还没有记住任何网站的登录态。打开网页登录后点「记住此站登录态」即可。',
+    loginsOpenBtn: '打开',
+    loginsForgetBtn: '清除',
+    loginsConfirmTitle: '清除已记住的登录态',
+    loginsConfirmBody: (site: string) =>
+      `确定清除 ${site} 的已保存登录态吗？清除后下次访问该站点需要重新登录。`,
+    loginsCookieCount: (count: number) => (count > 0 ? `${count} 项登录凭证` : '已保存站点状态'),
+    loginsExpiresAt: (date: string) => `有效期至 ${date}`,
+    localChromeHeading: '连接你电脑上的原生 Chrome',
+    localChromeDesc:
+      '遇到需要家宽网络或你本机已登录的网站，可以把当前电脑 Chrome 里你手动授权的单个标签页借给 Ailora 使用。',
+    generatePairBtn: '生成一次配对码',
+    pairCodeReady: '配对信息已生成（24 小时内有效）',
+    pairCodeMasked: (tail: string) =>
+      `配对信息已就绪（尾号 …${tail}），点上方按钮一键复制后粘贴到扩展侧栏即可连接。`,
+    pairRawDetailsLabel: '查看原始配对信息',
+    copyPairBundleBtn: '一键复制配对信息',
+    copiedPairBundle: '已复制，去 Chrome 扩展侧栏粘贴点「连接」即可',
+    pairStepsTitle: '三步连上本机 Chrome',
+    pairStep1: '1. 在电脑 Chrome 打开扩展管理页，开启开发者模式并加载 Ailora 扩展文件夹。',
+    pairStep2: '2. 点上方「一键复制配对信息」，在 Chrome 扩展侧栏粘贴进配对框并点「连接」。',
+    pairStep3: '3. 切到你想共享的网页标签，点「让 Ailora 使用此标签页」即可，随时可收回。',
+    connectedBadge: '已连接',
+    offlineBadge: '未连接',
+    grantedTabsHeading: '已授权的本机标签页',
+    grantedTabsEmpty: '还没有授权的本机标签页。连上扩展后在想要共享的网页点授权即可。',
+    openExtensionTabBtn: '接管此标签',
+    revokeTokenBtn: '断开撤销',
+    revokeOfflineTokenBtn: '撤销配对码',
+    providerCloud: '云端浏览器',
+    providerLocalChrome: '本机 Chrome 标签',
+    youControl: '你在控制',
+    ribbonNeedsTakeoverSuffix: '（等待你接管）',
+    ribbonActiveSuffix: (count: number) => `（${count} 个活跃会话）`,
+  },
   ribbonAddApp: '新建应用',
   mailbox: {
     title: '信箱',
@@ -893,6 +1067,106 @@ const EN: CopyBundle = {
   ribbonWatch: 'Watch',
   ribbonCollection: 'Collection',
   ribbonMailbox: 'Mailbox',
+  ribbonBrowser: 'Browse',
+  browserWorkspace: {
+    title: 'Browser',
+    subtitle:
+      'Watch the cloud browser live, take over anytime for sign-in or checks, and hand it back seamlessly.',
+    urlPlaceholder: 'Enter URL, e.g. github.com',
+    openUrlBtn: 'Open site',
+    openingUrl: 'Opening...',
+    tabSessions: 'Sessions',
+    tabLogins: 'Saved logins',
+    tabLocalChrome: 'Local Chrome',
+    emptyTitle: 'Cloud browser ready',
+    emptyBody:
+      'Enter any public URL above to open your native cloud Chrome and sign in ahead of time. Active browsing runs also stream live here.',
+    liveConnecting: 'Connecting live view...',
+    liveDisconnectedBanner: 'Live view disconnected. Showing the latest snapshot.',
+    liveReconnectBtn: 'Reconnect',
+    liveWatchHint: 'Watching live stream. Click Take over to interact directly.',
+    liveTakeoverBanner: 'You control this page - click, scroll, or send text below',
+    livePauseBanner:
+      'This page needs sign-in or verification. Take over, complete it, and hand back to continue.',
+    liveClosedNote: 'This browser session has ended.',
+    liveNoFrameYet: 'Waiting for page frame...',
+    liveExtensionBanner:
+      'Bound to a granted tab in your local Chrome window. View or interact directly in Chrome.',
+    liveExtensionPlaceholder:
+      'Live streaming applies to the cloud browser; view granted local tabs directly in Chrome.',
+    liveDisconnectedError: 'Live view is disconnected. Click Reconnect and try again.',
+    liveReconnectingError: 'Live view is connecting. Please try again in a moment.',
+    liveTakeoverError: 'Take over the session before interacting with the page.',
+    liveBlockedError: 'Navigation to local or private network addresses is blocked.',
+    liveRateLimitError: 'Too many actions at once. Please slow down slightly.',
+    liveGenericError: 'Could not complete that browser action. Please try again.',
+    tabsBarLabel: 'Browser tabs',
+    backLabel: 'Back',
+    forwardLabel: 'Forward',
+    reloadLabel: 'Reload',
+    addressLabel: 'Address',
+    goBtn: 'Go',
+    newTabLabel: 'New tab',
+    closeTabLabel: 'Close tab',
+    sendTextPlaceholder: 'Type text or code, press Enter',
+    sendTextBtn: 'Insert',
+    keyEnter: 'Enter',
+    keyBackspace: 'Backspace',
+    scrollUp: 'Scroll up',
+    scrollDown: 'Scroll down',
+    rememberLoginCheckbox: 'Remember sign-in for this site on handback',
+    saveLoginBtn: 'Remember site login',
+    updateLoginBtn: 'Update site login',
+    savedLoginBadge: 'Login remembered',
+    loginSavedToast: 'Encrypted site sign-in saved',
+    resumedToast: 'Handed back - resuming the task',
+    closeBrowserBtn: 'Close browser',
+    openInWorkspaceBtn: 'Open full workspace',
+    loginsHeading: 'Saved site logins',
+    loginsDesc: 'Only saved when you explicitly opt in. Encrypted per site and removable anytime.',
+    loginsEmpty: 'No saved site logins yet. Sign into a site and click Remember site login.',
+    loginsOpenBtn: 'Open',
+    loginsForgetBtn: 'Remove',
+    loginsConfirmTitle: 'Remove saved site login',
+    loginsConfirmBody: (site: string) =>
+      `Remove saved login state for ${site}? You will need to sign in again next time.`,
+    loginsCookieCount: (count: number) =>
+      count === 1
+        ? '1 saved sign-in item'
+        : count > 1
+          ? `${count} saved sign-in items`
+          : 'Site state saved',
+    loginsExpiresAt: (date: string) => `Expires ${date}`,
+    localChromeHeading: 'Connect your local Chrome',
+    localChromeDesc:
+      'When a site requires your home network or an already signed-in local tab, grant a single tab from your computer Chrome.',
+    generatePairBtn: 'Generate pairing code',
+    pairCodeReady: 'Pairing details ready (valid for 24 hours)',
+    pairCodeMasked: (tail: string) =>
+      `Pairing bundle ready (ending ...${tail}). Copy above and paste into the extension side panel.`,
+    pairRawDetailsLabel: 'Show raw pairing details',
+    copyPairBundleBtn: 'Copy pairing bundle',
+    copiedPairBundle: 'Copied - paste into the Chrome extension side panel and click Connect',
+    pairStepsTitle: 'Connect in 3 steps',
+    pairStep1:
+      '1. Open chrome://extensions, turn on Developer mode, and load the Ailora extension folder.',
+    pairStep2:
+      '2. Copy the pairing bundle above, paste it into the extension side panel, and click Connect.',
+    pairStep3: '3. Open the tab you want to share and click Grant this tab. Revoke anytime.',
+    connectedBadge: 'Connected',
+    offlineBadge: 'Offline',
+    grantedTabsHeading: 'Granted local tabs',
+    grantedTabsEmpty:
+      'No local tabs granted yet. Connect the extension and grant a tab to share it.',
+    openExtensionTabBtn: 'Open tab',
+    revokeTokenBtn: 'Revoke',
+    revokeOfflineTokenBtn: 'Revoke code',
+    providerCloud: 'Cloud browser',
+    providerLocalChrome: 'Local Chrome tab',
+    youControl: 'You control',
+    ribbonNeedsTakeoverSuffix: ' (needs takeover)',
+    ribbonActiveSuffix: (count: number) => ` (${count} active)`,
+  },
   ribbonAddApp: 'Create App',
   mailbox: {
     title: 'Mailbox',

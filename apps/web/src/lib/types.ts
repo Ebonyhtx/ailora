@@ -28,7 +28,7 @@ export type {
 };
 
 export type LocaleCode = 'zh-CN' | 'en-US';
-export type WorkspaceView = 'dialogue' | 'watch' | 'collection' | 'mailbox';
+export type WorkspaceView = 'dialogue' | 'watch' | 'collection' | 'mailbox' | 'browser';
 export type CompanionTab = 'tracks' | 'requests' | 'personality' | 'browser';
 export type ThreadViewFilter = 'active' | 'archived';
 
@@ -285,6 +285,56 @@ export interface BrowserSessionRecord {
   readonly ended_at: string | null;
   readonly end_reason: string | null;
   readonly updated_at: string;
+}
+
+export interface BrowserTabInfo {
+  readonly index: number;
+  readonly url: string;
+  readonly title: string;
+  readonly active: boolean;
+}
+
+export interface BrowserSiteStateRecord {
+  readonly id: string;
+  readonly origin: string;
+  readonly site_label: string;
+  readonly cookie_count: number;
+  readonly expires_at: string | null;
+  readonly last_used_at: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+export interface BrowserBridgeGrantRecord {
+  readonly id: string;
+  readonly token_id: string;
+  readonly tab_id: string;
+  readonly origin: string;
+  readonly title: string;
+  readonly granted_at: string;
+  readonly connected: boolean;
+}
+
+export interface BrowserBridgeTokenRecord {
+  readonly id: string;
+  readonly label: string;
+  readonly expires_at: string;
+  readonly last_used_at: string | null;
+  readonly created_at: string;
+  readonly connected: boolean;
+}
+
+export interface BrowserBridgeStatusPayload {
+  readonly grants: readonly BrowserBridgeGrantRecord[];
+  readonly tokens: readonly BrowserBridgeTokenRecord[];
+}
+
+export interface BrowserBridgePairResponse {
+  readonly id: string;
+  readonly label: string;
+  readonly token: string;
+  readonly expires_at: string;
+  readonly ws_path: '/browser-bridge';
 }
 
 export interface BrowserSessionEventRecord {

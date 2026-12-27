@@ -8,6 +8,11 @@ let socket = null;
 let connectedToken = null;
 let tokenRevokeResolver = null;
 
+// MV3 best practice: ensure clicking the toolbar action icon opens the Side Panel directly.
+if (chrome.sidePanel && typeof chrome.sidePanel.setPanelBehavior === 'function') {
+  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
+}
+
 async function loadConfig() {
   const stored = await chrome.storage.local.get(['bridgeUrl', 'pairingToken']);
   return {
@@ -67,13 +72,17 @@ function safeSend(frame) {
   }
 }
 
-async function showIndicator(tabId, active) {
+async function showIndicator(tabId, active, expectedOrigin) {
   try {
     await chrome.action.setBadgeText({ tabId, text: active ? 'A' : '' });
     await chrome.action.setBadgeBackgroundColor({ tabId, color: '#b54a32' });
+    if (!expectedOrigin) {
+      return;
+    }
     await chrome.scripting.executeScript({
       target: { tabId },
-      func: (on) => {
+      func: (on, origin) => {
+        if (origin && window.location.origin !== origin) return;
         const id = '__ailora_bridge_indicator__';
         let node = document.getElementById(id);
         if (!on) {
@@ -99,11 +108,31 @@ async function showIndicator(tabId, active) {
           document.documentElement.appendChild(node);
         }
       },
-      args: [active],
+      args: [active, expectedOrigin],
     });
   } catch {
     // Indicator is best-effort on restricted pages.
   }
+}
+
+async function assertTabMatchesGrantedOrigin(tabIdNum, grantedOrigin) {
+  const tab = await chrome.tabs.get(tabIdNum);
+  if (!tab || typeof tab.url !== 'string' || !tab.url) {
+    throw new Error('Granted tab URL is unavailable');
+  }
+  let currentOrigin = '';
+  try {
+    const parsed = new URL(tab.url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      currentOrigin = parsed.origin;
+    }
+  } catch {
+    currentOrigin = '';
+  }
+  if (!currentOrigin || currentOrigin !== grantedOrigin) {
+    throw new Error(`Tab origin changed outside granted origin (${grantedOrigin})`);
+  }
+  return tab;
 }
 
 async function executeAction(tabId, frame) {
@@ -112,40 +141,168 @@ async function executeAction(tabId, frame) {
   if (!Number.isInteger(tabIdNum) || tabIdNum < 0) {
     throw new Error('Invalid tab id');
   }
+  const tabKey = String(tabIdNum);
+  const grantedOrigins = await loadGrantedOrigins();
+  const grantedOrigin = grantedOrigins[tabKey];
   const { action } = frame;
+  if (!grantedOrigin) {
+    if (action === 'close') {
+      await showIndicator(tabIdNum, false);
+      return { ok: true };
+    }
+    throw new Error('Tab is not explicitly granted to Ailora');
+  }
+  if (action === 'close' || action === 'takeover') {
+    let stillSameOrigin = false;
+    try {
+      await assertTabMatchesGrantedOrigin(tabIdNum, grantedOrigin);
+      stillSameOrigin = true;
+    } catch {
+      stillSameOrigin = false;
+    }
+    await showIndicator(tabIdNum, false, stillSameOrigin ? grantedOrigin : undefined);
+    if (action === 'close' || !stillSameOrigin) {
+      return { ok: true };
+    }
+    return snapshotTab(tabIdNum, grantedOrigin);
+  }
+  await assertTabMatchesGrantedOrigin(tabIdNum, grantedOrigin);
   if (action === 'navigate') {
     if (!frame.url) throw new Error('Missing URL');
-    await chrome.tabs.update(tabIdNum, { url: frame.url });
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(frame.url);
+    } catch {
+      throw new Error('Invalid navigation URL');
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      throw new Error('Only http/https navigation URLs are permitted');
+    }
+    if (parsedUrl.origin !== grantedOrigin) {
+      throw new Error(`Navigation outside granted origin (${grantedOrigin}) is blocked`);
+    }
+    await chrome.tabs.update(tabIdNum, { url: parsedUrl.toString() });
     await waitForTabComplete(tabIdNum, 20000);
-    return snapshotTab(tabIdNum);
+    const snap = await snapshotTab(tabIdNum, grantedOrigin);
+    await showIndicator(tabIdNum, true, grantedOrigin);
+    return snap;
   }
+  if (action === 'handback') {
+    await showIndicator(tabIdNum, true, grantedOrigin);
+    return snapshotTab(tabIdNum, grantedOrigin);
+  }
+  await showIndicator(tabIdNum, true, grantedOrigin);
   if (action === 'screenshot') {
-    const dataUrl = await chrome.tabs.captureVisibleTab(undefined, { format: 'png' });
+    const freshTab = await assertTabMatchesGrantedOrigin(tabIdNum, grantedOrigin);
+    if (freshTab.active !== true) {
+      throw new Error('Screenshot refused: the granted tab is not currently active');
+    }
+    const dataUrl = await chrome.tabs.captureVisibleTab(freshTab.windowId, { format: 'png' });
     const base64 = dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : dataUrl;
     return { screenshot_b64: base64 };
   }
-  if (action === 'snapshot') return snapshotTab(tabIdNum);
+  if (action === 'snapshot') return snapshotTab(tabIdNum, grantedOrigin);
+  if (action === 'back') {
+    const backRes = await runInTab(
+      tabIdNum,
+      (expectedOrigin) => {
+        if (expectedOrigin && window.location.origin !== expectedOrigin) {
+          return { origin_mismatch: true };
+        }
+        window.history.back();
+        return { ok: true };
+      },
+      [grantedOrigin],
+      grantedOrigin,
+    );
+    if (backRes.error) throw new Error(backRes.error);
+    await new Promise((r) => setTimeout(r, 400));
+    return snapshotTab(tabIdNum, grantedOrigin);
+  }
+  if (action === 'wait') {
+    const ms = Math.min(Math.max(Number(frame.wait_ms) || 1000, 100), 10000);
+    await new Promise((r) => setTimeout(r, ms));
+    return snapshotTab(tabIdNum, grantedOrigin);
+  }
   if (action === 'click') {
     const result = await runInTab(
       tabIdNum,
-      (selector) => {
-        const el = selector ? document.querySelector(selector) : null;
-        if (!el) return { error: 'Element not found' };
+      (ref, selector, expectedOrigin) => {
+        if (expectedOrigin && window.location.origin !== expectedOrigin) {
+          return { origin_mismatch: true };
+        }
+        const reg = globalThis.__ailoraRefs;
+        const refEl = ref && reg instanceof Map ? reg.get(ref) : null;
+        const el = ref
+          ? refEl && refEl.isConnected
+            ? refEl
+            : null
+          : selector
+            ? document.querySelector(selector)
+            : null;
+        if (!el) {
+          return {
+            error: ref
+              ? `Element ref "${ref}" not found or stale; run snapshot first.`
+              : 'Element not found',
+          };
+        }
+        el.scrollIntoView?.({ block: 'center', inline: 'center' });
         el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
         el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
         el.click();
         return { clicked: true };
       },
-      [frame.selector || ''],
+      [frame.ref || '', frame.selector || '', grantedOrigin],
+      grantedOrigin,
     );
     if (result.error) throw new Error(result.error);
-    return snapshotTab(tabIdNum);
+    return snapshotTab(tabIdNum, grantedOrigin);
+  }
+  if (action === 'hover') {
+    const result = await runInTab(
+      tabIdNum,
+      (ref, selector, expectedOrigin) => {
+        if (expectedOrigin && window.location.origin !== expectedOrigin) {
+          return { origin_mismatch: true };
+        }
+        const reg = globalThis.__ailoraRefs;
+        const refEl = ref && reg instanceof Map ? reg.get(ref) : null;
+        const el = ref
+          ? refEl && refEl.isConnected
+            ? refEl
+            : null
+          : selector
+            ? document.querySelector(selector)
+            : null;
+        if (!el) return { error: ref ? `Element ref "${ref}" not found` : 'Element not found' };
+        el.scrollIntoView?.({ block: 'center', inline: 'center' });
+        el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+        return { hovered: true };
+      },
+      [frame.ref || '', frame.selector || '', grantedOrigin],
+      grantedOrigin,
+    );
+    if (result.error) throw new Error(result.error);
+    return snapshotTab(tabIdNum, grantedOrigin);
   }
   if (action === 'type') {
     const result = await runInTab(
       tabIdNum,
-      (text, selector) => {
-        const el = selector ? document.querySelector(selector) : document.activeElement;
+      (text, ref, selector, submit, expectedOrigin) => {
+        if (expectedOrigin && window.location.origin !== expectedOrigin) {
+          return { origin_mismatch: true };
+        }
+        const reg = globalThis.__ailoraRefs;
+        const refEl = ref && reg instanceof Map ? reg.get(ref) : null;
+        const el = ref
+          ? refEl && refEl.isConnected
+            ? refEl
+            : null
+          : selector
+            ? document.querySelector(selector)
+            : document.activeElement;
         if (
           !el ||
           !(
@@ -158,35 +315,110 @@ async function executeAction(tabId, frame) {
         }
         if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
           el.focus();
-          el.value = text;
+          const proto = Object.getPrototypeOf(el);
+          const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+          if (desc && typeof desc.set === 'function') desc.set.call(el, text);
+          else el.value = text;
           el.dispatchEvent(new Event('input', { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
         } else {
+          el.focus();
           el.textContent = text;
           el.dispatchEvent(new InputEvent('input', { bubbles: true }));
         }
+        if (submit) {
+          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+          el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+          if (el.form && typeof el.form.requestSubmit === 'function') {
+            el.form.requestSubmit();
+          }
+        }
         return { typed: true };
       },
-      [frame.text || '', frame.selector || ''],
+      [
+        frame.text || '',
+        frame.ref || '',
+        frame.selector || '',
+        frame.submit === true,
+        grantedOrigin,
+      ],
+      grantedOrigin,
     );
     if (result.error) throw new Error(result.error);
-    return snapshotTab(tabIdNum);
+    return snapshotTab(tabIdNum, grantedOrigin);
+  }
+  if (action === 'press_key') {
+    const key = frame.key || 'Enter';
+    await runInTab(
+      tabIdNum,
+      (k, expectedOrigin) => {
+        if (expectedOrigin && window.location.origin !== expectedOrigin) {
+          return { origin_mismatch: true };
+        }
+        const target = document.activeElement || document.body;
+        target.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+        target.dispatchEvent(new KeyboardEvent('keypress', { key: k, bubbles: true }));
+        target.dispatchEvent(new KeyboardEvent('keyup', { key: k, bubbles: true }));
+        if (k === 'Enter' && target instanceof HTMLInputElement && target.form) {
+          target.form.requestSubmit?.();
+        }
+        return { pressed: k };
+      },
+      [key, grantedOrigin],
+      grantedOrigin,
+    );
+    return snapshotTab(tabIdNum, grantedOrigin);
+  }
+  if (action === 'select_option') {
+    const result = await runInTab(
+      tabIdNum,
+      (ref, selector, value, expectedOrigin) => {
+        if (expectedOrigin && window.location.origin !== expectedOrigin) {
+          return { origin_mismatch: true };
+        }
+        const reg = globalThis.__ailoraRefs;
+        const refEl = ref && reg instanceof Map ? reg.get(ref) : null;
+        const el = ref
+          ? refEl && refEl.isConnected
+            ? refEl
+            : null
+          : selector
+            ? document.querySelector(selector)
+            : null;
+        if (!(el instanceof HTMLSelectElement)) {
+          return { error: 'Target is not a <select> element' };
+        }
+        const match = Array.from(el.options).find(
+          (opt) => opt.value === value || opt.text.trim() === value,
+        );
+        if (!match) return { error: `Option "${value}" not found` };
+        el.value = match.value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return { selected: match.value };
+      },
+      [frame.ref || '', frame.selector || '', frame.value || '', grantedOrigin],
+      grantedOrigin,
+    );
+    if (result.error) throw new Error(result.error);
+    return snapshotTab(tabIdNum, grantedOrigin);
   }
   if (action === 'scroll') {
     await runInTab(
       tabIdNum,
-      (direction) => {
+      (direction, expectedOrigin) => {
+        if (expectedOrigin && window.location.origin !== expectedOrigin) {
+          return { origin_mismatch: true };
+        }
         if (direction === 'top') window.scrollTo(0, 0);
         else if (direction === 'bottom') window.scrollTo(0, document.body.scrollHeight);
         else window.scrollBy(0, direction === 'up' ? -500 : 500);
+        return { scrolled: true };
       },
-      [frame.direction || 'down'],
+      [frame.direction || 'down', grantedOrigin],
+      grantedOrigin,
     );
-    return snapshotTab(tabIdNum);
-  }
-  if (action === 'close' || action === 'handback' || action === 'takeover') {
-    await showIndicator(tabIdNum, action === 'takeover');
-    return snapshotTab(tabIdNum);
+    return snapshotTab(tabIdNum, grantedOrigin);
   }
   throw new Error(`Unsupported action ${action}`);
 }
@@ -208,53 +440,151 @@ function waitForTabComplete(tabId, timeoutMs) {
   });
 }
 
-async function runInTab(tabId, func, args) {
+async function runInTab(tabId, func, args, expectedOrigin) {
   const results = await chrome.scripting.executeScript({
     target: { tabId },
     func,
     args,
   });
-  return results && results[0] ? results[0].result || {} : {};
+  const res = results && results[0] ? results[0].result || {} : {};
+  if (res && res.origin_mismatch) {
+    throw new Error(`Tab origin changed outside granted origin (${expectedOrigin || 'unknown'})`);
+  }
+  return res;
 }
 
-async function snapshotTab(tabId) {
-  const tab = await chrome.tabs.get(tabId);
-  const result = await runInTab(tabId, () => {
-    const text = (document.body?.innerText || '').slice(0, 12000);
-    const paymentPattern =
-      /(?:place\s+order|pay\s+now|complete\s+purchase|buy\s+now|确认支付|立即支付|去结算|提交订单|付款)/i;
-    const paymentUrl = /(?:^|\/)(?:checkout|payment|pay|billing|order\/confirm|cart)(?:\/|$|\?)/i;
-    const url = location.href;
-    const title = document.title || '';
-    const looksLikePayment =
-      paymentUrl.test(new URL(url).pathname) ||
-      paymentPattern.test(text) ||
-      paymentPattern.test(title);
-    const amountMatch = /(?:\$|USD\s*)(\d+(?:,\d{3})*(?:\.\d{1,2})?)/i.exec(
-      `${title} ${text.slice(0, 4000)}`,
-    );
-    const amount = amountMatch ? Number(amountMatch[1].replaceAll(',', '')) : undefined;
-    return {
-      url,
-      title,
-      text,
-      is_login_page:
-        /(?:^|\/)(?:login|signin|sign-in|auth|sso)(?:\/|$|\?)/i.test(url) ||
-        !!document.querySelector('input[type="password"]'),
-      has_captcha:
-        !!document.querySelector(
-          'iframe[src*="captcha" i], .captcha, #captcha, [data-captcha], [class*="captcha" i]',
-        ) || /captcha|验证码|安全验证|人机验证/i.test(title + text.slice(0, 2000)),
-      looks_like_payment: looksLikePayment,
-      payment_merchant: looksLikePayment
-        ? (title.trim() || new URL(url).hostname).slice(0, 120)
-        : undefined,
-      payment_amount_usd: amount,
-    };
-  }, []);
+async function snapshotTab(tabId, expectedOrigin) {
+  const tab = expectedOrigin
+    ? await assertTabMatchesGrantedOrigin(tabId, expectedOrigin)
+    : await chrome.tabs.get(tabId);
+  const result = await runInTab(
+    tabId,
+    (originGuard) => {
+      if (originGuard && window.location.origin !== originGuard) {
+        return { origin_mismatch: true };
+      }
+      const text = (document.body?.innerText || '').slice(0, 12000);
+      // Store ephemeral refs in an isolated-world Map so untrusted page scripts cannot tamper with refs.
+      const refRegistry = new Map();
+      globalThis.__ailoraRefs = refRegistry;
+      const interactiveSel = [
+        'a[href]',
+        'button',
+        'input:not([type="hidden"])',
+        'textarea',
+        'select',
+        '[role="button"]',
+        '[role="link"]',
+        '[role="textbox"]',
+        '[role="combobox"]',
+        '[role="checkbox"]',
+        '[role="radio"]',
+        '[role="tab"]',
+        '[contenteditable="true"]',
+      ].join(', ');
+      const ariaLines = [];
+      let refCounter = 0;
+      const candidates = document.querySelectorAll(interactiveSel);
+      for (const el of candidates) {
+        if (refCounter >= 240) break;
+        if (el.id === '__ailora_bridge_indicator__') continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        const style = window.getComputedStyle(el);
+        if (style.visibility === 'hidden' || style.display === 'none') continue;
+        const ref = `e${++refCounter}`;
+        refRegistry.set(ref, el);
+        const tag = el.tagName.toLowerCase();
+        const role =
+          el.getAttribute('role') ||
+          (tag === 'a'
+            ? 'link'
+            : tag === 'button'
+              ? 'button'
+              : tag === 'select'
+                ? 'combobox'
+                : tag === 'textarea'
+                  ? 'textbox'
+                  : tag === 'input'
+                    ? el.type === 'checkbox'
+                      ? 'checkbox'
+                      : el.type === 'radio'
+                        ? 'radio'
+                        : el.type === 'submit' || el.type === 'button' || el.type === 'reset'
+                          ? 'button'
+                          : 'textbox'
+                    : 'generic');
+        // Per WAI-ARIA accname: NEVER read live user-entered values from password/text inputs.
+        const buttonInputValue =
+          el instanceof HTMLInputElement &&
+          (el.type === 'button' || el.type === 'submit' || el.type === 'reset')
+            ? el.value
+            : '';
+        const rawName =
+          el.getAttribute('aria-label') ||
+          el.getAttribute('placeholder') ||
+          (el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent : '') ||
+          el.textContent ||
+          buttonInputValue ||
+          '';
+        const label = rawName.replace(/\s+/g, ' ').trim().slice(0, 80);
+        const safeLabel = label.replace(/"/g, '\\"');
+        ariaLines.push(`- ${role}${safeLabel ? ` "${safeLabel}"` : ''} [ref=${ref}]`);
+      }
+      const ariaSnapshot = ariaLines.length > 0 ? ariaLines.join('\n') : undefined;
+      const paymentPattern =
+        /(?:place\s+order|pay\s+now|complete\s+purchase|buy\s+now|确认支付|立即支付|去结算|提交订单|付款)/i;
+      const paymentUrl = /(?:^|\/)(?:checkout|payment|pay|billing|order\/confirm|cart)(?:\/|$|\?)/i;
+      const url = location.href;
+      const title = document.title || '';
+      const looksLikePayment =
+        paymentUrl.test(new URL(url).pathname) ||
+        paymentPattern.test(text) ||
+        paymentPattern.test(title);
+      const amountMatch = /(?:\$|USD\s*)(\d+(?:,\d{3})*(?:\.\d{1,2})?)/i.exec(
+        `${title} ${text.slice(0, 4000)}`,
+      );
+      const amount = amountMatch ? Number(amountMatch[1].replaceAll(',', '')) : undefined;
+      return {
+        url,
+        title,
+        text,
+        ...(ariaSnapshot ? { aria_snapshot: ariaSnapshot } : {}),
+        is_login_page:
+          /(?:^|\/)(?:login|signin|sign-in|auth|sso)(?:\/|$|\?)/i.test(url) ||
+          !!document.querySelector('input[type="password"]'),
+        has_captcha:
+          !!document.querySelector(
+            'iframe[src*="captcha" i], .captcha, #captcha, [data-captcha], [class*="captcha" i]',
+          ) || /captcha|验证码|安全验证|人机验证/i.test(title + text.slice(0, 2000)),
+        looks_like_payment: looksLikePayment,
+        payment_merchant: looksLikePayment
+          ? (title.trim() || new URL(url).hostname).slice(0, 120)
+          : undefined,
+        payment_amount_usd: amount,
+      };
+    },
+    [expectedOrigin || ''],
+    expectedOrigin,
+  );
+  const finalUrl = (result && result.url) || tab.url || '';
+  if (expectedOrigin) {
+    let actualOrigin = '';
+    try {
+      const parsed = new URL(finalUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        actualOrigin = parsed.origin;
+      }
+    } catch {
+      actualOrigin = '';
+    }
+    if (!actualOrigin || actualOrigin !== expectedOrigin) {
+      throw new Error(`Tab origin changed outside granted origin (${expectedOrigin})`);
+    }
+  }
   return {
     ...result,
-    url: (result && result.url) || tab.url || '',
+    url: finalUrl,
     title: (result && result.title) || tab.title || '',
   };
 }
@@ -305,7 +635,6 @@ function connect() {
           if (frame.type === 'action') {
             try {
               const result = await executeAction(frame.tab_id, frame);
-              await showIndicator(Number(frame.tab_id), true);
               safeSend({
                 type: 'action_result',
                 request_id: frame.request_id,
@@ -398,7 +727,7 @@ async function grantCurrentTab() {
     origin,
     title: tab.title || origin,
   });
-  await showIndicator(tab.id, true);
+  await showIndicator(tab.id, true, origin);
   return { ok: true, tabId: tabKey, origin, title: tab.title || origin };
 }
 
@@ -409,8 +738,11 @@ async function revokeCurrentTab() {
   const tabKey = String(tab.id);
   safeSend({ type: 'revoke_tab', tab_id: tabKey });
   const grantedOrigins = await loadGrantedOrigins();
+  const previousOrigin = grantedOrigins[tabKey];
+  // Remove the DOM indicator while host permissions are still active.
+  await showIndicator(tab.id, false, previousOrigin);
   const candidates = new Set();
-  if (grantedOrigins[tabKey]) candidates.add(grantedOrigins[tabKey]);
+  if (previousOrigin) candidates.add(previousOrigin);
   delete grantedOrigins[tabKey];
   if (typeof tab.url === 'string') {
     try {
@@ -423,7 +755,6 @@ async function revokeCurrentTab() {
   await saveGrantedOrigins(grantedOrigins);
   const remaining = new Set(Object.values(grantedOrigins));
   await removeOriginPermissions([...candidates].filter((origin) => !remaining.has(origin)));
-  await showIndicator(tab.id, false);
   return { ok: true };
 }
 
@@ -431,6 +762,7 @@ async function cleanupClosedTab(tabKey) {
   const grantedOrigins = await loadGrantedOrigins();
   const origin = grantedOrigins[tabKey];
   if (!origin) return;
+  safeSend({ type: 'revoke_tab', tab_id: tabKey });
   delete grantedOrigins[tabKey];
   await saveGrantedOrigins(grantedOrigins);
   if (!Object.values(grantedOrigins).includes(origin)) {

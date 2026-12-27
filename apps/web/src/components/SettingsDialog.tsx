@@ -14,6 +14,7 @@ import type {
   BackupScope,
   BundledCatalogPayload,
   DetectedExternalAgentRecord,
+  BrowserSiteStateRecord,
   DeviceRecord,
   LocaleCode,
   McpInspectPayload,
@@ -100,6 +101,8 @@ export interface SettingsDialogProps {
   readonly catalog?: BundledCatalogPayload | null | undefined;
   readonly vaultCredentials?: VaultCredentialsPayload | null | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
+  readonly browserSiteStates?: readonly BrowserSiteStateRecord[] | undefined;
+  readonly onDeleteBrowserSiteState?: ((id: string) => Promise<void>) | undefined;
   readonly emailAccounts?: EmailAccountPayload | null | undefined;
   readonly inboundEmails?: readonly InboundEmailView[] | undefined;
   readonly inboundEmailsLoading?: boolean | undefined;
@@ -322,6 +325,8 @@ export function SettingsDialog({
   modelConfigError = null,
   catalog = null,
   personalVault = null,
+  browserSiteStates = [],
+  onDeleteBrowserSiteState,
   emailAccounts = null,
   inboundEmails,
   inboundEmailsLoading = false,
@@ -578,6 +583,8 @@ export function SettingsDialog({
           authorizations={authorizations}
           recentPermissionActivity={recentPermissionActivity}
           personalVault={personalVault}
+          browserSiteStates={browserSiteStates}
+          onDeleteBrowserSiteState={onDeleteBrowserSiteState}
           emailAccounts={emailAccounts}
           inboundEmails={inboundEmails}
           inboundEmailsLoading={inboundEmailsLoading}

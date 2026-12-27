@@ -288,6 +288,7 @@ function createHarness() {
     preapprovalStore,
     connectorPolicy,
     managedEngine: engine,
+    validateRequestUrl: async () => undefined,
     sandboxClient,
     bridge,
     liveCards: createBrowserCardCallbacks(db, () => wsHub.flushPendingEvents()),

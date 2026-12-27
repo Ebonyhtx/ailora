@@ -2379,8 +2379,16 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         messages,
         tools,
         maxSteps: 6,
-        // `finish` is terminal: no extra model turn is needed just to acknowledge its result.
+        // `finish` is terminal; human-interruption states (browser takeover, approval, checkpoint)
+        // also halt the step loop immediately so the worker yields without wasting an extra turn.
         stopWhenToolNames: ['finish'],
+        stopWhen: () =>
+          Boolean(
+            state.pendingBrowserTakeover ||
+            state.pendingApproval ||
+            state.pendingCheckpoint ||
+            state.pendingPaymentReconfirm,
+          ),
         abortSignal: ctx.abortSignal,
       });
 
@@ -2457,6 +2465,31 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             ...(pending.merge_payment ? { merge_payment: true } : {}),
             ...(pending.spend_fingerprint ? { spend_fingerprint: pending.spend_fingerprint } : {}),
           },
+        };
+      }
+      if (state.pendingBrowserTakeover) {
+        const pending = state.pendingBrowserTakeover;
+        saveLoopState(ctx.db, spec.runId, { round, step_index: stepIndex });
+        recordCheckpointRow(
+          ctx,
+          spec.runId,
+          stepIndex,
+          JSON.stringify({
+            round,
+            awaiting: 'browser_takeover',
+            browser_session_id: pending.session_id,
+            reason: pending.reason,
+            ...(pending.site ? { site: pending.site } : {}),
+            ...(pending.url ? { url: pending.url } : {}),
+          }),
+          'awaiting_user',
+        );
+        return {
+          status: 'interrupted',
+          summary: `任务「${spec.title}」停在网页操作，等你接管完成后点「还给 Ailora」就会自动继续。`,
+          artifacts: state.deliverables,
+          acceptancePassed: false,
+          interruption: { awaiting: 'browser_takeover', ...pending },
         };
       }
       if (state.pendingApproval) {

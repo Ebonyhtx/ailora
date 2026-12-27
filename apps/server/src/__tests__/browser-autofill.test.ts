@@ -190,6 +190,7 @@ function setup(options?: {
     preapprovalStore,
     connectorPolicy,
     managedEngine: engine,
+    validateRequestUrl: async () => undefined,
     now: () => clock.now,
     ...(options?.withoutResolver
       ? {}
@@ -588,6 +589,7 @@ describe('ADR-0064 personal vault origin model and managed-CDP credential fill',
       const handback = await h.manager.performAction({
         session_id: session.id,
         action: 'handback',
+        actor: 'user',
       });
       expect(handback.ok).toBe(true);
       const snapshot = await h.manager.performAction({

@@ -472,6 +472,57 @@ export function persistCheckpointBlockedHandoff(
   return handoff;
 }
 
+export function persistBrowserTakeoverBlockedHandoff(
+  db: DatabaseSync,
+  run: RunRow,
+  sessionId: string,
+): SubagentHandoff {
+  const handoffId = resolveHandoffId(db, run.id);
+  const routeDecision = loadRouteDecision(run, []);
+  const brief = parseBrief(run);
+  const rootRunId = getRootRunIdSafe(db, run.id);
+  const taskState = getOrCreateTaskState(db, rootRunId);
+  const handoff = buildStructuredHandoff({
+    db,
+    run,
+    handoffId,
+    agentRole: 'worker',
+    status: 'blocked_needs_user',
+    routeDecision,
+    brief,
+    criteria: [],
+    workspaceSubdir: `tasks/${run.id}`,
+    artifacts: [],
+    acceptanceEvidence: [],
+    failure: failureObject({
+      failureClass: 'needs_user_decision',
+      safeKey: 'needs_user_decision',
+      hint: 'ask_user',
+    }),
+    checkpointRefs: [sessionId],
+    taskState,
+    presentationContext: {
+      title: runtimeSafeTitle(run),
+      deliverableTitles: [],
+      hasDeliverables: false,
+      isInteractiveApp: false,
+      userSafeNotes: [],
+    },
+  });
+  const nowIso = new Date().toISOString();
+  persistStructuredHandoffRow(db, handoff, {
+    runId: run.id,
+    parentRunId: run.parent_run_id,
+    threadId: run.thread_id,
+    goal: runtimeSafeTitle(run),
+    status: 'blocked_needs_user',
+    acceptance: 'failed',
+    summaryMd: '等待用户在实时画面中接管浏览器并交回后继续。',
+    nowIso,
+  });
+  return handoff;
+}
+
 function getRootRunIdSafe(db: DatabaseSync, runId: string): string {
   let cursor = runId;
   const seen = new Set<string>();

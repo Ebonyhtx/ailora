@@ -1,0 +1,922 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { BrowserLiveStage } from '../components/BrowserLiveStage.js';
+import { BrowserWorkspace } from '../components/BrowserWorkspace.js';
+import { BrowserSessionDialog } from '../components/BrowserSessionDialog.js';
+import { TopCompanionBar } from '../components/TopCompanionBar.js';
+import { SecuritySection } from '../components/settings/SecuritySection.js';
+import { getCopy } from '../lib/i18n.js';
+import type { BrowserSessionRecord } from '../lib/types.js';
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const copy = getCopy('zh-CN');
+
+function makeSession(overrides: Partial<BrowserSessionRecord> = {}): BrowserSessionRecord {
+  return {
+    id: 'brs_test_live',
+    run_id: null,
+    thread_id: null,
+    provider: 'server-headless',
+    state: 'user_takeover',
+    pause_reason: null,
+    url: 'https://github.com/Ebonyhtx/ailora',
+    title: 'Ailora Repo',
+    site: 'https://github.com',
+    allowed_domains: [],
+    profile_key: null,
+    control_actor: 'user',
+    tab_id: null,
+    card_id: null,
+    card_message_id: null,
+    last_screenshot_path: null,
+    created_at: '2026-12-28T00:00:00.000Z',
+    last_activity_at: '2026-12-28T00:00:00.000Z',
+    ended_at: null,
+    end_reason: null,
+    updated_at: '2026-12-28T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+class MockLiveWebSocket {
+  static OPEN = 1;
+  static instances: MockLiveWebSocket[] = [];
+  readonly url: string;
+  readyState = MockLiveWebSocket.OPEN;
+  sent: Array<Record<string, unknown>> = [];
+  closed = false;
+  private listeners = new Map<string, Set<(evt: unknown) => void>>();
+
+  constructor(url: string) {
+    this.url = url;
+    MockLiveWebSocket.instances.push(this);
+  }
+
+  addEventListener(type: string, fn: (evt: unknown) => void): void {
+    const set = this.listeners.get(type) ?? new Set();
+    set.add(fn);
+    this.listeners.set(type, set);
+  }
+
+  emit(type: string, evt: unknown = {}): void {
+    for (const fn of this.listeners.get(type) ?? []) {
+      fn(evt);
+    }
+  }
+
+  send(data: string): void {
+    this.sent.push(JSON.parse(data) as Record<string, unknown>);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.readyState = 3;
+  }
+}
+
+describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI', () => {
+  it('renders empty state and launches a standalone cloud Chrome session from URL bar', async () => {
+    const onOpenUrl = vi.fn().mockResolvedValue(true);
+    render(
+      <BrowserWorkspace
+        copy={copy}
+        locale="zh-CN"
+        docked={false}
+        sessions={[]}
+        selectedSessionId={null}
+        siteStates={[]}
+        bridgeStatus={{ grants: [], tokens: [] }}
+        busy={false}
+        onSelectSession={vi.fn()}
+        onOpenUrl={onOpenUrl}
+        onOpenExtensionTab={vi.fn().mockResolvedValue(true)}
+        onSessionAction={vi.fn().mockResolvedValue(undefined)}
+        onSaveLogin={vi.fn().mockResolvedValue(undefined)}
+        onDeleteSiteState={vi.fn().mockResolvedValue(undefined)}
+        onCreateBridgePair={vi.fn().mockResolvedValue(null)}
+        onRevokeBridgeToken={vi.fn().mockResolvedValue(undefined)}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    expect(screen.getByTestId('browser-workspace-empty')).toBeTruthy();
+    const input = screen.getByPlaceholderText(copy.browserWorkspace.urlPlaceholder);
+    fireEvent.change(input, { target: { value: 'github.com' } });
+    fireEvent.submit(input.closest('form')!);
+    await waitFor(() => expect(onOpenUrl).toHaveBeenCalledWith('github.com'));
+  });
+
+  it('switches across live stage, saved site logins, and local Chrome pairing tabs', async () => {
+    const onSaveLogin = vi.fn().mockResolvedValue(undefined);
+    const onDeleteSiteState = vi.fn().mockResolvedValue(undefined);
+    const onCreateBridgePair = vi.fn().mockResolvedValue({
+      id: 'btok_1',
+      label: 'Local Chrome',
+      token: 'brg_sample_one_time_pairing_token_1234',
+      expires_at: '2026-12-29T00:00:00.000Z',
+      ws_path: '/browser-bridge' as const,
+    });
+    const onRevokeBridgeToken = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const onOpenExtensionTab = vi.fn().mockResolvedValue(true);
+
+    const onRefresh = vi.fn().mockResolvedValue(undefined);
+    render(
+      <BrowserWorkspace
+        copy={copy}
+        locale="zh-CN"
+        docked={false}
+        sessions={[makeSession()]}
+        selectedSessionId="brs_test_live"
+        siteStates={[
+          {
+            id: 'bstate_gh',
+            origin: 'https://github.com',
+            site_label: 'github.com',
+            cookie_count: 5,
+            expires_at: '2027-01-27T00:00:00.000Z',
+            last_used_at: null,
+            created_at: '2026-12-28T00:00:00.000Z',
+            updated_at: '2026-12-28T00:00:00.000Z',
+          },
+        ]}
+        bridgeStatus={{
+          tokens: [
+            {
+              id: 'btok_1',
+              label: 'Local Chrome',
+              expires_at: '2026-12-29T00:00:00.000Z',
+              last_used_at: null,
+              created_at: '2026-12-28T00:00:00.000Z',
+              connected: true,
+            },
+          ],
+          grants: [
+            {
+              id: 'btab_1',
+              token_id: 'btok_1',
+              tab_id: '42',
+              origin: 'https://mail.example.com',
+              title: 'Inbox Tab',
+              granted_at: '2026-12-28T00:00:00.000Z',
+              connected: true,
+            },
+          ],
+        }}
+        busy={false}
+        onSelectSession={vi.fn()}
+        onOpenUrl={vi.fn().mockResolvedValue(true)}
+        onOpenExtensionTab={onOpenExtensionTab}
+        onSessionAction={vi.fn().mockResolvedValue(undefined)}
+        onSaveLogin={onSaveLogin}
+        onDeleteSiteState={onDeleteSiteState}
+        onCreateBridgePair={onCreateBridgePair}
+        onRevokeBridgeToken={onRevokeBridgeToken}
+        onRefresh={onRefresh}
+      />,
+    );
+
+    expect(screen.getByTestId('browser-live-stage')).toBeTruthy();
+    expect(screen.getByTestId('browser-saved-login-badge')).toBeTruthy();
+    // Active session button exposes aria-current="true" inside role="tabpanel".
+    const sessionsTab = screen.getByTestId('browser-subtab-sessions');
+    const loginsTab = screen.getByTestId('browser-subtab-logins');
+    const localTab = screen.getByTestId('browser-subtab-local');
+    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(sessionsTab.id);
+    expect(
+      screen.getByRole('button', { name: /Ailora Repo.*云端浏览器/ }).getAttribute('aria-current'),
+    ).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: copy.browserWorkspace.updateLoginBtn }));
+    await waitFor(() => expect(onSaveLogin).toHaveBeenCalledWith('brs_test_live'));
+
+    // Full tablist keyboard navigation: ArrowRight, End, Home, ArrowLeft + roving focus transfer.
+    sessionsTab.focus();
+    fireEvent.keyDown(sessionsTab, { key: 'ArrowRight' });
+    expect(screen.getByTestId('browser-site-states-panel')).toBeTruthy();
+    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(loginsTab.id);
+    expect(document.activeElement).toBe(loginsTab);
+    fireEvent.keyDown(loginsTab, { key: 'End' });
+    expect(screen.getByTestId('browser-local-chrome-panel')).toBeTruthy();
+    expect(document.activeElement).toBe(localTab);
+    fireEvent.keyDown(localTab, { key: 'Home' });
+    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(sessionsTab.id);
+    expect(document.activeElement).toBe(sessionsTab);
+    fireEvent.keyDown(sessionsTab, { key: 'ArrowLeft' });
+    expect(screen.getByTestId('browser-local-chrome-panel')).toBeTruthy();
+    expect(document.activeElement).toBe(localTab);
+    fireEvent.keyDown(localTab, { key: 'ArrowLeft' });
+    expect(screen.getByTestId('browser-site-states-panel')).toBeTruthy();
+    expect(document.activeElement).toBe(loginsTab);
+    expect(screen.getByText('github.com')).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: `${copy.browserWorkspace.loginsForgetBtn}: github.com`,
+      }),
+    );
+    await waitFor(() => expect(onDeleteSiteState).toHaveBeenCalledWith('bstate_gh'));
+
+    fireEvent.click(screen.getByTestId('browser-subtab-local'));
+    expect(screen.getByTestId('browser-local-chrome-panel')).toBeTruthy();
+    await waitFor(() => expect(onRefresh).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: copy.browserWorkspace.generatePairBtn }));
+    await waitFor(() => expect(screen.getByTestId('browser-pair-bundle-card')).toBeTruthy());
+    // Raw pairing fallback inside <details> must be a valid JSON bundle matching sidepanel.js.
+    const rawFallback = screen
+      .getByTestId('browser-pair-bundle-card')
+      .querySelector('details div')?.textContent;
+    expect(rawFallback).toBeTruthy();
+    const parsedBundle = JSON.parse(rawFallback!) as { ws_url: string; token: string };
+    expect(parsedBundle.token).toBe('brg_sample_one_time_pairing_token_1234');
+    expect(parsedBundle.ws_url).toMatch(/^wss?:\/\/.+\/browser-bridge$/);
+    // Failed revocation (returns false) MUST keep the pairing card visible;
+    // stale revocation for btok_1 finishing after generating btok_2 MUST NOT clear btok_2;
+    // matching revocation clears it cleanly.
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: `${copy.browserWorkspace.revokeTokenBtn}: Local Chrome`,
+      }),
+    );
+    await waitFor(() => expect(onRevokeBridgeToken).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('browser-pair-bundle-card')).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: `${copy.browserWorkspace.revokeTokenBtn}: Local Chrome`,
+      }),
+    );
+    await waitFor(() => expect(onRevokeBridgeToken).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId('browser-pair-bundle-card')).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: `${copy.browserWorkspace.openExtensionTabBtn}: Inbox Tab`,
+      }),
+    );
+    await waitFor(() => expect(onOpenExtensionTab).toHaveBeenCalledWith('42'));
+  });
+
+  it('handles live WS frames, letterbox coordinate mapping, Shift/Space/Escape keys, session switches & extension-tab copy', async () => {
+    MockLiveWebSocket.instances = [];
+    vi.stubGlobal('WebSocket', MockLiveWebSocket);
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+
+    const { rerender } = render(
+      <BrowserLiveStage
+        session={makeSession({ id: 'brs_ws_1', state: 'user_takeover' })}
+        copy={copy}
+        onAction={vi.fn()}
+      />,
+    );
+
+    const ws = MockLiveWebSocket.instances[0]!;
+    ws.emit('open');
+    // Invalid base64 is ignored; valid base64 renders cleanly.
+    ws.emit('message', {
+      data: JSON.stringify({
+        type: 'frame',
+        data_b64: 'javascript:alert(1)',
+        mime_type: 'image/jpeg',
+        viewport_width: 1280,
+        viewport_height: 800,
+      }),
+    });
+    expect(screen.queryByRole('img')).toBeNull();
+
+    ws.emit('message', {
+      data: JSON.stringify({
+        type: 'frame',
+        data_b64: '/9j/4AAQSkZJRg==',
+        mime_type: 'image/jpeg',
+        viewport_width: 1280,
+        viewport_height: 800,
+      }),
+    });
+    await waitFor(() => {
+      const img = screen.getByRole('img') as HTMLImageElement;
+      expect(img.src).toContain('data:image/jpeg;base64,/9j/4AAQSkZJRg==');
+    });
+
+    // Simulate a wide 760x340 letterboxed stage (rendered 1280x800 frame is 544x340 centered at x offset 108px).
+    const stage = screen.getByRole('application');
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 760,
+      bottom: 340,
+      width: 760,
+      height: 340,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 760 });
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 340 });
+    Object.defineProperty(stage, 'clientLeft', { configurable: true, value: 0 });
+    Object.defineProperty(stage, 'clientTop', { configurable: true, value: 0 });
+
+    // Click + release inside empty left letterbox gutter (x=40 < 108) must NOT forward ANY mouse event.
+    fireEvent.pointerDown(stage, { clientX: 40, clientY: 170, button: 0, pointerId: 1 });
+    fireEvent.pointerUp(stage, { clientX: 40, clientY: 170, button: 0, pointerId: 1 });
+    expect(ws.sent.filter((m) => m['type'] === 'mouse')).toHaveLength(0);
+
+    // Drag starting at center (640, 400) and releasing outside left edge clamps to x=0 (not center).
+    fireEvent.pointerDown(stage, { clientX: 380, clientY: 170, button: 0, pointerId: 2 });
+    fireEvent.pointerUp(stage, { clientX: -50, clientY: 170, button: 0, pointerId: 2 });
+    const dragMsgs = ws.sent.filter((m) => m['type'] === 'mouse');
+    expect(dragMsgs[0]).toMatchObject({ event: 'down', x: 640, y: 400, button: 'left' });
+    expect(dragMsgs[1]).toMatchObject({ event: 'up', x: 0, y: 400, button: 'left' });
+
+    // PointerCancel releases held mouse button cleanly.
+    fireEvent.pointerDown(stage, { clientX: 380, clientY: 170, button: 0, pointerId: 3 });
+    fireEvent.pointerCancel(stage, { pointerId: 3 });
+    expect(ws.sent.filter((m) => m['type'] === 'mouse')).toHaveLength(4);
+
+    // Wheel with deltaMode=1 (lines) scales by 40 and clamps to [-5000, 5000].
+    stage.dispatchEvent(
+      new WheelEvent('wheel', {
+        clientX: 380,
+        clientY: 170,
+        deltaX: -200,
+        deltaY: 3,
+        deltaMode: 1,
+        cancelable: true,
+      }),
+    );
+    expect(ws.sent.filter((m) => m['type'] === 'wheel')).toEqual([
+      { type: 'wheel', x: 640, y: 400, delta_x: -5000, delta_y: 120 },
+    ]);
+
+    // Ctrl+Shift+Z, Space, Shift+Space preserve modifiers; Escape blurs stage; Tab is not intercepted.
+    stage.focus();
+    fireEvent.keyDown(stage, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(stage, { key: ' ', code: 'Space' });
+    fireEvent.keyDown(stage, { key: ' ', code: 'Space', shiftKey: true });
+    fireEvent.keyDown(stage, { key: 'Tab', code: 'Tab' });
+    fireEvent.keyDown(stage, { key: 'Escape', code: 'Escape' });
+    expect(document.activeElement).not.toBe(stage);
+    const keyMsgs = ws.sent.filter((m) => m['type'] === 'key');
+    expect(keyMsgs).toEqual([
+      { type: 'key', event: 'press', key: 'Control+Shift+z' },
+      { type: 'key', event: 'press', key: 'Space' },
+      { type: 'key', event: 'press', key: 'Shift+Space' },
+    ]);
+
+    // WS error localizes into alert banner, clears on state update, and renders toolbar tabs cleanly.
+    ws.emit('message', {
+      data: JSON.stringify({ type: 'error', code: 'ERR_SSRF_BLOCKED' }),
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain(
+        copy.browserWorkspace.liveBlockedError,
+      );
+    });
+    ws.emit('message', {
+      data: JSON.stringify({
+        type: 'state',
+        has_saved_login: true,
+        tabs: [
+          { index: 0, url: 'https://github.com/Ebonyhtx/ailora', title: 'Ailora', active: true },
+          { index: 1, url: 'https://github.com/issues', title: 'Issues', active: false },
+        ],
+      }),
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByTestId('browser-saved-login-badge')).toBeTruthy();
+    });
+    expect(screen.getByRole('toolbar', { name: copy.browserWorkspace.tabsBarLabel })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: `${copy.browserWorkspace.closeTabLabel}: Issues` }),
+    ).toBeTruthy();
+
+    // Typing into IME text draft + submitting forwards insert_text and clears draft;
+    // isComposing=true suppresses raw stage keyDown events.
+    const imeInput = screen.getByPlaceholderText(
+      copy.browserWorkspace.sendTextPlaceholder,
+    ) as HTMLInputElement;
+    fireEvent.change(imeInput, { target: { value: '验证码 654321' } });
+    fireEvent.submit(imeInput.closest('form')!);
+    expect(ws.sent).toContainEqual({ type: 'insert_text', text: '验证码 654321' });
+    expect(imeInput.value).toBe('');
+    fireEvent.change(imeInput, { target: { value: 'unsent draft' } });
+    const keysBeforeCompose = ws.sent.filter((m) => m['type'] === 'key').length;
+    stage.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        code: 'Enter',
+        isComposing: true,
+        bubbles: true,
+      }),
+    );
+    expect(ws.sent.filter((m) => m['type'] === 'key')).toHaveLength(keysBeforeCompose);
+
+    // Fatal WS close sets disconnected banner + error, stops reconnects, and Reconnect button retries cleanly.
+    const countBeforeFatalClose = MockLiveWebSocket.instances.length;
+    ws.emit('close', { code: 4004 });
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain(
+        copy.browserWorkspace.liveDisconnectedError,
+      );
+      expect(screen.getByRole('status').textContent).toContain(
+        copy.browserWorkspace.liveDisconnectedBanner,
+      );
+    });
+    expect(MockLiveWebSocket.instances.length).toBe(countBeforeFatalClose);
+    fireEvent.click(screen.getByRole('button', { name: copy.browserWorkspace.liveReconnectBtn }));
+    expect(MockLiveWebSocket.instances.length).toBe(countBeforeFatalClose + 1);
+
+    // Switching session.id right after manual Reconnect MUST open only 1 WS (no double connect).
+    const countBeforeSwitchAfterRetry = MockLiveWebSocket.instances.length;
+    rerender(
+      <BrowserLiveStage
+        session={makeSession({
+          id: 'brs_after_retry_single_ws',
+          state: 'agent_control',
+        })}
+        copy={copy}
+        onAction={vi.fn()}
+      />,
+    );
+    expect(MockLiveWebSocket.instances.length).toBe(countBeforeSwitchAfterRetry + 1);
+    const liveUnavailWs = MockLiveWebSocket.instances[MockLiveWebSocket.instances.length - 1]!;
+    liveUnavailWs.emit('open');
+    // ERR_BROWSER_LIVE_UNAVAILABLE on an OPEN WS must flip liveStatus to disconnected + render Reconnect.
+    liveUnavailWs.emit('message', {
+      data: JSON.stringify({ type: 'error', code: 'ERR_BROWSER_LIVE_UNAVAILABLE' }),
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('status').textContent).toContain(
+        copy.browserWorkspace.liveDisconnectedBanner,
+      );
+      expect(
+        screen.getByRole('button', { name: copy.browserWorkspace.liveReconnectBtn }),
+      ).toBeTruthy();
+    });
+
+    // Watch-mode (`agent_control`) fatal WS close MUST show liveDisconnectedBanner (never stuck liveConnecting).
+    rerender(
+      <BrowserLiveStage
+        session={makeSession({
+          id: 'brs_watch_fatal',
+          state: 'agent_control',
+        })}
+        copy={copy}
+        onAction={vi.fn()}
+      />,
+    );
+    const watchWs = MockLiveWebSocket.instances[MockLiveWebSocket.instances.length - 1]!;
+    watchWs.emit('close', { code: 1011 });
+    await waitFor(() => {
+      const statusText = screen.getByRole('status').textContent ?? '';
+      expect(statusText).toContain(copy.browserWorkspace.liveDisconnectedBanner);
+      expect(statusText).not.toContain(copy.browserWorkspace.liveConnecting);
+    });
+
+    // Transitioning to `closed` clears any stale liveError alert cleanly.
+    rerender(
+      <BrowserLiveStage
+        session={makeSession({
+          id: 'brs_watch_fatal',
+          state: 'closed',
+        })}
+        copy={copy}
+        onAction={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // Switching session.id to a session with the SAME URL while address bar is focused/edited still resets urlDraft.
+    rerender(
+      <BrowserLiveStage
+        session={makeSession({
+          id: 'brs_same_url_a',
+          url: 'https://example.org/shared',
+          state: 'user_takeover',
+        })}
+        copy={copy}
+        onAction={vi.fn()}
+      />,
+    );
+    const urlInput = screen.getByPlaceholderText(
+      copy.browserWorkspace.urlPlaceholder,
+    ) as HTMLInputElement;
+    fireEvent.focus(urlInput);
+    fireEvent.change(urlInput, { target: { value: 'https://edited-in-progress.example' } });
+    rerender(
+      <BrowserLiveStage
+        session={makeSession({
+          id: 'brs_same_url_b',
+          url: 'https://example.org/shared',
+          state: 'user_takeover',
+        })}
+        copy={copy}
+        onAction={vi.fn()}
+      />,
+    );
+    expect(urlInput.value).toBe('https://example.org/shared');
+    const ws2 = MockLiveWebSocket.instances[MockLiveWebSocket.instances.length - 1]!;
+    expect(
+      (screen.getByPlaceholderText(copy.browserWorkspace.sendTextPlaceholder) as HTMLInputElement)
+        .value,
+    ).toBe('');
+
+    // Switching to extension-tab closes the managed WS cleanly, renders local copy,
+    // and NEVER renders savedLoginBadge even when savedOrigins contains the tab's origin.
+    rerender(
+      <BrowserLiveStage
+        session={makeSession({
+          id: 'brs_ext_2',
+          provider: 'extension-tab',
+          state: 'agent_control',
+          url: 'https://github.com/Ebonyhtx/ailora',
+        })}
+        copy={copy}
+        savedOrigins={new Set(['https://github.com'])}
+        onAction={vi.fn()}
+      />,
+    );
+    expect(ws2.closed).toBe(true);
+    expect(screen.queryByTestId('browser-saved-login-badge')).toBeNull();
+    expect(screen.getByText(copy.browserWorkspace.liveExtensionBanner)).toBeTruthy();
+
+    // Unconditional releasePointerCapture on pointerUp even after isTakeover flips false.
+    rerender(
+      <BrowserLiveStage
+        session={makeSession({
+          id: 'brs_cap_test',
+          state: 'user_takeover',
+        })}
+        copy={copy}
+        onAction={vi.fn()}
+      />,
+    );
+    const capStage = screen.getByRole('application');
+    const releaseSpy = vi.fn();
+    Object.defineProperty(capStage, 'hasPointerCapture', {
+      configurable: true,
+      value: () => true,
+    });
+    Object.defineProperty(capStage, 'releasePointerCapture', {
+      configurable: true,
+      value: releaseSpy,
+    });
+    rerender(
+      <BrowserLiveStage
+        session={makeSession({
+          id: 'brs_cap_test',
+          state: 'agent_control',
+        })}
+        copy={copy}
+        onAction={vi.fn()}
+      />,
+    );
+    fireEvent.pointerUp(capStage, { pointerId: 7 });
+    expect(releaseSpy).toHaveBeenCalledWith(7);
+  });
+
+  it('passes remember_login & savedOrigins inside BrowserSessionDialog, confirms deletion in SecuritySection, and exposes accessible ribbon status', async () => {
+    const onAction = vi.fn();
+    const onOpenWorkspace = vi.fn();
+    const onClose = vi.fn();
+    const { rerender: rerenderDialog } = render(
+      <BrowserSessionDialog
+        session={makeSession({ run_id: 'run_task_1', state: 'user_takeover' })}
+        copy={copy}
+        savedOrigins={new Set(['https://github.com'])}
+        onClose={onClose}
+        onAction={onAction}
+        onOpenWorkspace={onOpenWorkspace}
+      />,
+    );
+
+    expect(screen.getByTestId('browser-saved-login-badge')).toBeTruthy();
+    const rememberCheckbox = screen.getByLabelText(
+      copy.browserWorkspace.rememberLoginCheckbox,
+    ) as HTMLInputElement;
+    fireEvent.click(rememberCheckbox);
+    expect(rememberCheckbox.checked).toBe(true);
+    // Navigating to a different origin must reset rememberLoginOnHandback to false.
+    rerenderDialog(
+      <BrowserSessionDialog
+        session={makeSession({
+          run_id: 'run_task_1',
+          state: 'user_takeover',
+          url: 'https://other-site.example/login',
+          site: 'https://other-site.example',
+        })}
+        copy={copy}
+        savedOrigins={new Set(['https://github.com'])}
+        onClose={onClose}
+        onAction={onAction}
+        onOpenWorkspace={onOpenWorkspace}
+      />,
+    );
+    expect(
+      (screen.getByLabelText(copy.browserWorkspace.rememberLoginCheckbox) as HTMLInputElement)
+        .checked,
+    ).toBe(false);
+    // Toggling isTakeover off and back on also resets rememberLoginOnHandback.
+    fireEvent.click(screen.getByLabelText(copy.browserWorkspace.rememberLoginCheckbox));
+    expect(
+      (screen.getByLabelText(copy.browserWorkspace.rememberLoginCheckbox) as HTMLInputElement)
+        .checked,
+    ).toBe(true);
+    rerenderDialog(
+      <BrowserSessionDialog
+        session={makeSession({
+          run_id: 'run_task_1',
+          state: 'agent_control',
+          url: 'https://other-site.example/login',
+          site: 'https://other-site.example',
+        })}
+        copy={copy}
+        savedOrigins={new Set(['https://github.com'])}
+        onClose={onClose}
+        onAction={onAction}
+        onOpenWorkspace={onOpenWorkspace}
+      />,
+    );
+    rerenderDialog(
+      <BrowserSessionDialog
+        session={makeSession({
+          run_id: 'run_task_1',
+          state: 'user_takeover',
+          url: 'https://other-site.example/login',
+          site: 'https://other-site.example',
+        })}
+        copy={copy}
+        savedOrigins={new Set(['https://github.com'])}
+        onClose={onClose}
+        onAction={onAction}
+        onOpenWorkspace={onOpenWorkspace}
+      />,
+    );
+    expect(
+      (screen.getByLabelText(copy.browserWorkspace.rememberLoginCheckbox) as HTMLInputElement)
+        .checked,
+    ).toBe(false);
+    fireEvent.click(screen.getByLabelText(copy.browserWorkspace.rememberLoginCheckbox));
+    fireEvent.click(screen.getByRole('button', { name: copy.browserHandback }));
+    expect(onAction).toHaveBeenCalledWith('brs_test_live', 'handback', { remember_login: true });
+    fireEvent.click(screen.getByRole('button', { name: copy.browserWorkspace.openInWorkspaceBtn }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onOpenWorkspace).toHaveBeenCalledWith('brs_test_live');
+
+    // Concurrent deletion of two sites keeps per-ID disabled states independently.
+    const resolvers = new Map<string, () => void>();
+    const onDeleteSite = vi.fn(
+      (id: string) =>
+        new Promise<void>((resolve) => {
+          resolvers.set(id, resolve);
+        }),
+    );
+    render(
+      <SecuritySection
+        locale="zh-CN"
+        browserSiteStates={[
+          {
+            id: 'bstate_1',
+            origin: 'https://linear.app',
+            site_label: 'linear.app',
+            cookie_count: 3,
+            expires_at: null,
+            last_used_at: null,
+            created_at: '2026-12-28T00:00:00.000Z',
+            updated_at: '2026-12-28T00:00:00.000Z',
+          },
+          {
+            id: 'bstate_2',
+            origin: 'https://notion.so',
+            site_label: 'notion.so',
+            cookie_count: 2,
+            expires_at: null,
+            last_used_at: null,
+            created_at: '2026-12-28T00:00:00.000Z',
+            updated_at: '2026-12-28T00:00:00.000Z',
+          },
+        ]}
+        onDeleteBrowserSiteState={onDeleteSite}
+        onNotify={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('settings-browser-site-states')).toBeTruthy();
+    const btn1 = screen.getByRole('button', {
+      name: `${copy.browserWorkspace.loginsForgetBtn}: linear.app`,
+    }) as HTMLButtonElement;
+    const btn2 = screen.getByRole('button', {
+      name: `${copy.browserWorkspace.loginsForgetBtn}: notion.so`,
+    }) as HTMLButtonElement;
+    fireEvent.click(btn1);
+    expect(screen.getByText(copy.browserWorkspace.loginsConfirmTitle)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: copy.browserWorkspace.loginsForgetBtn }));
+    expect(btn1.disabled).toBe(true);
+    expect(btn2.disabled).toBe(false);
+
+    fireEvent.click(btn2);
+    fireEvent.click(screen.getByRole('button', { name: copy.browserWorkspace.loginsForgetBtn }));
+    expect(btn1.disabled).toBe(true);
+    expect(btn2.disabled).toBe(true);
+
+    // Resolving bstate_1 re-enables ONLY btn1 while btn2 remains disabled.
+    resolvers.get('bstate_1')?.();
+    await waitFor(() => expect(btn1.disabled).toBe(false));
+    expect(btn2.disabled).toBe(true);
+    resolvers.get('bstate_2')?.();
+    await waitFor(() => expect(btn2.disabled).toBe(false));
+
+    // TopCompanionBar exposes browser takeover urgency to assistive tech + en-US copy uses ASCII punctuation & proper singular/plural.
+    const enCopy = getCopy('en-US');
+    expect(enCopy.browserWorkspace.pairCodeMasked('abcd12')).toContain('...abcd12');
+    expect(enCopy.browserWorkspace.loginsCookieCount(1)).toBe('1 saved sign-in item');
+    expect(enCopy.browserWorkspace.loginsCookieCount(2)).toBe('2 saved sign-in items');
+
+    render(
+      <TopCompanionBar
+        copy={copy}
+        displayName="Ailora"
+        presence="idle"
+        progress="idle"
+        liveVideoEnabled={false}
+        ribbonOpen={true}
+        companionPanelOpen={false}
+        workspaceView="dialogue"
+        activeBoardId={null}
+        threads={[]}
+        activeThreadId="thread_main"
+        pinnedBoards={[]}
+        onClickCompanion={vi.fn()}
+        onFoldRibbon={vi.fn()}
+        onClickDialogueIcon={vi.fn()}
+        onOpenWatch={vi.fn()}
+        onOpenCollection={vi.fn()}
+        onOpenMailbox={vi.fn()}
+        onOpenBrowser={vi.fn()}
+        browserActiveCount={1}
+        browserNeedsTakeover={true}
+        onOpenBoard={vi.fn()}
+        onWhisperCreateApp={vi.fn()}
+        onOpenSearch={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onSelectThread={vi.fn()}
+        onCreateBranch={vi.fn().mockResolvedValue(undefined)}
+        onRenameBranch={vi.fn().mockResolvedValue(undefined)}
+        onTogglePinBranch={vi.fn().mockResolvedValue(undefined)}
+        onToggleArchiveBranch={vi.fn().mockResolvedValue(undefined)}
+        onDeleteBranch={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(
+      screen.getByRole('button', {
+        name: `${copy.ribbonBrowser}${copy.browserWorkspace.ribbonNeedsTakeoverSuffix}`,
+      }),
+    ).toBeTruthy();
+  });
+
+  it('coalesces wheel events per rAF, cancels on unmount, reports sendLiveOrReport errors, and stops after max reconnects', async () => {
+    MockLiveWebSocket.instances = [];
+    vi.stubGlobal('WebSocket', MockLiveWebSocket);
+
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const cancelSpy = vi.fn((id: number) => {
+      rafQueue.delete(id);
+    });
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(cancelSpy);
+    const flushRaf = () => {
+      const pending = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of pending) cb(16);
+    };
+
+    const { unmount } = render(
+      <BrowserLiveStage
+        session={makeSession({ id: 'brs_raf_wheel', state: 'user_takeover' })}
+        copy={copy}
+        onAction={vi.fn()}
+      />,
+    );
+
+    const ws = MockLiveWebSocket.instances[0]!;
+    // While connecting (readyState = 0), sendLiveOrReport surfaces liveReconnectingError;
+    // once open, successful send clears the stale liveError.
+    ws.readyState = 0;
+    fireEvent.click(screen.getByRole('button', { name: copy.browserWorkspace.keyEnter }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain(
+        copy.browserWorkspace.liveReconnectingError,
+      );
+    });
+    ws.readyState = MockLiveWebSocket.OPEN;
+    ws.emit('open');
+    fireEvent.click(screen.getByRole('button', { name: copy.browserWorkspace.keyEnter }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+
+    const stage = screen.getByRole('application');
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 640,
+      bottom: 400,
+      width: 640,
+      height: 400,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 640 });
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 400 });
+    Object.defineProperty(stage, 'clientLeft', { configurable: true, value: 0 });
+    Object.defineProperty(stage, 'clientTop', { configurable: true, value: 0 });
+
+    // Dispatch 3 rapid wheel events -> 0 sent before rAF, 1 coalesced clamped frame after flushRaf().
+    stage.dispatchEvent(
+      new WheelEvent('wheel', {
+        clientX: 320,
+        clientY: 200,
+        deltaX: 0,
+        deltaY: 2,
+        deltaMode: 1,
+        cancelable: true,
+      }),
+    );
+    stage.dispatchEvent(
+      new WheelEvent('wheel', {
+        clientX: 320,
+        clientY: 200,
+        deltaX: -50,
+        deltaY: 3,
+        deltaMode: 1,
+        cancelable: true,
+      }),
+    );
+    stage.dispatchEvent(
+      new WheelEvent('wheel', {
+        clientX: 320,
+        clientY: 200,
+        deltaX: -200,
+        deltaY: 200,
+        deltaMode: 1,
+        cancelable: true,
+      }),
+    );
+    expect(ws.sent.filter((m) => m['type'] === 'wheel')).toHaveLength(0);
+    flushRaf();
+    expect(ws.sent.filter((m) => m['type'] === 'wheel')).toEqual([
+      { type: 'wheel', x: 640, y: 400, delta_x: -5000, delta_y: 5000 },
+    ]);
+
+    // Queue another wheel and unmount before rAF -> cancelAnimationFrame must cancel it cleanly.
+    stage.dispatchEvent(
+      new WheelEvent('wheel', {
+        clientX: 320,
+        clientY: 200,
+        deltaX: 0,
+        deltaY: 50,
+        deltaMode: 0,
+        cancelable: true,
+      }),
+    );
+    unmount();
+    expect(cancelSpy).toHaveBeenCalled();
+    flushRaf();
+    expect(ws.sent.filter((m) => m['type'] === 'wheel')).toHaveLength(1);
+
+    // Exhausting MAX_WS_RECONNECT_ATTEMPTS (6) stops reconnecting and surfaces disconnected banner.
+    vi.useFakeTimers();
+    try {
+      MockLiveWebSocket.instances = [];
+      render(
+        <BrowserLiveStage
+          session={makeSession({ id: 'brs_exhaust', state: 'agent_control' })}
+          copy={copy}
+          onAction={vi.fn()}
+        />,
+      );
+      for (let i = 0; i <= 6; i += 1) {
+        const cur = MockLiveWebSocket.instances[MockLiveWebSocket.instances.length - 1]!;
+        act(() => {
+          cur.emit('close', { code: 1006 });
+          vi.runOnlyPendingTimers();
+        });
+      }
+      expect(MockLiveWebSocket.instances).toHaveLength(7);
+      expect(screen.getByRole('status').textContent).toContain(
+        copy.browserWorkspace.liveDisconnectedBanner,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

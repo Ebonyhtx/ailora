@@ -32,12 +32,13 @@ import type {
   EmailTestConnectionResult,
   InboundEmailView,
   LocaleCode,
+  BrowserSiteStateRecord,
   PermissionActivityView,
   PersonalVaultItem,
   PersonalVaultPayload,
 } from '../../lib/types.js';
 import { SettingsConfirmDialog } from './SettingsConfirmDialog.js';
-import { pickLocaleText } from '../../lib/i18n.js';
+import { getCopy, pickLocaleText } from '../../lib/i18n.js';
 
 export interface SecuritySectionProps {
   readonly locale: LocaleCode;
@@ -45,6 +46,8 @@ export interface SecuritySectionProps {
   readonly authorizations?: readonly AutonomyGrantView[] | undefined;
   readonly recentPermissionActivity?: readonly PermissionActivityView[] | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
+  readonly browserSiteStates?: readonly BrowserSiteStateRecord[] | undefined;
+  readonly onDeleteBrowserSiteState?: ((id: string) => Promise<void>) | undefined;
   readonly emailAccounts?: EmailAccountPayload | null | undefined;
   readonly inboundEmails?: readonly InboundEmailView[] | undefined;
   readonly inboundEmailsLoading?: boolean | undefined;
@@ -178,6 +181,8 @@ export function SecuritySection({
   authorizations = [],
   recentPermissionActivity = [],
   personalVault,
+  browserSiteStates = [],
+  onDeleteBrowserSiteState,
   emailAccounts,
   inboundEmails = [],
   inboundEmailsLoading = false,
@@ -195,6 +200,7 @@ export function SecuritySection({
   onNotify,
 }: SecuritySectionProps) {
   const copy = getSettingsCopy(locale);
+  const browserCopy = getCopy(locale).browserWorkspace;
   const [pendingDelete, setPendingDelete] = useState<{
     readonly kind: 'vault';
     readonly id: string;
@@ -212,6 +218,11 @@ export function SecuritySection({
   const [pendingWeb, setPendingWeb] = useState(false);
   const [webConfirmNext, setWebConfirmNext] = useState<boolean | null>(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [pendingDeleteBrowserSite, setPendingDeleteBrowserSite] =
+    useState<BrowserSiteStateRecord | null>(null);
+  const [deletingBrowserSiteIds, setDeletingBrowserSiteIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [pendingRevoke, setPendingRevoke] = useState<AutonomyGrantView | null>(null);
   const [emailView, setEmailView] = useState<EmailViewMode>('list');
   const [emailProvider, setEmailProvider] = useState<EmailProviderKind>('smtp');
@@ -1800,6 +1811,85 @@ export function SecuritySection({
           </form>
         )}
       </section>
+
+      <section className="settings-card" data-testid="settings-browser-site-states">
+        <div className="settings-card-head">
+          <div>
+            <h4 className="settings-card-title">{browserCopy.loginsHeading}</h4>
+            <p className="settings-card-desc">{browserCopy.loginsDesc}</p>
+          </div>
+        </div>
+        {browserSiteStates.length === 0 ? (
+          <p className="settings-empty-note">{browserCopy.loginsEmpty}</p>
+        ) : (
+          <ul className="settings-list">
+            {browserSiteStates.map((site) => (
+              <li key={site.id} className="settings-list-row">
+                <div className="settings-row-main">
+                  <div className="settings-row-title">{site.site_label}</div>
+                  <div className="settings-row-desc">
+                    {site.origin} · {browserCopy.loginsCookieCount(site.cookie_count)}
+                    {(() => {
+                      if (!site.expires_at) return '';
+                      const dt = new Date(site.expires_at);
+                      if (Number.isNaN(dt.getTime())) return '';
+                      return ` · ${browserCopy.loginsExpiresAt(
+                        new Intl.DateTimeFormat(locale, {
+                          month: 'short',
+                          day: 'numeric',
+                        }).format(dt),
+                      )}`;
+                    })()}
+                  </div>
+                </div>
+                {onDeleteBrowserSiteState ? (
+                  <button
+                    type="button"
+                    aria-label={`${browserCopy.loginsForgetBtn}: ${site.site_label}`}
+                    disabled={deletingBrowserSiteIds.has(site.id)}
+                    className="settings-btn settings-btn-quiet"
+                    onClick={() => setPendingDeleteBrowserSite(site)}
+                  >
+                    {browserCopy.loginsForgetBtn}
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <SettingsConfirmDialog
+        open={pendingDeleteBrowserSite !== null}
+        title={browserCopy.loginsConfirmTitle}
+        body={
+          pendingDeleteBrowserSite
+            ? browserCopy.loginsConfirmBody(pendingDeleteBrowserSite.site_label)
+            : ''
+        }
+        confirmLabel={browserCopy.loginsForgetBtn}
+        cancelLabel={copy.cancelAction}
+        onCancel={() => setPendingDeleteBrowserSite(null)}
+        onConfirm={() => {
+          const target = pendingDeleteBrowserSite;
+          setPendingDeleteBrowserSite(null);
+          if (!target || !onDeleteBrowserSiteState) return;
+          setDeletingBrowserSiteIds((prev) => {
+            const next = new Set(prev);
+            next.add(target.id);
+            return next;
+          });
+          void onDeleteBrowserSiteState(target.id)
+            .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
+            .finally(() =>
+              setDeletingBrowserSiteIds((prev) => {
+                const next = new Set(prev);
+                next.delete(target.id);
+                return next;
+              }),
+            );
+        }}
+      />
 
       <SettingsConfirmDialog
         open={resetConfirmOpen}

@@ -12,8 +12,10 @@ import {
   type BrowserArtifactVerificationResult,
   type BrowserBundleVerificationInput,
   type BrowserDownload,
+  type BrowserLiveClientFrame,
   type BrowserSnapshot,
   type BrowserStructuredEffect,
+  type BrowserTabInfo,
 } from '@ailora/protocol';
 import { guessMimeType } from '../config/workspace-fs.js';
 import { validateOutboundUrl } from '../vault/index.js';
@@ -57,6 +59,29 @@ export async function validateBrowserRequestUrl(rawUrl: string): Promise<void> {
   await validateOutboundUrl(httpEquivalentUrl);
 }
 
+type PlaywrightScreencastFrame = {
+  readonly data: Buffer;
+  readonly timestamp: number;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+};
+
+type PlaywrightScreencast = {
+  start(options?: {
+    readonly onFrame?:
+      ((frame: PlaywrightScreencastFrame) => Promise<unknown> | unknown) | undefined;
+    readonly quality?: number | undefined;
+    readonly fps?: number | undefined;
+    readonly size?: { readonly width: number; readonly height: number } | undefined;
+  }): Promise<unknown>;
+  stop(): Promise<void>;
+  showActions?(options?: {
+    readonly cursor?: 'none' | 'pointer' | undefined;
+    readonly duration?: number | undefined;
+  }): Promise<unknown>;
+  hideActions?(): Promise<void>;
+};
+
 type PlaywrightPage = {
   goto(
     url: string,
@@ -70,17 +95,62 @@ type PlaywrightPage = {
   title(): Promise<string>;
   content(): Promise<string>;
   innerText(selector?: string): Promise<string>;
+  ariaSnapshot?(options?: {
+    readonly mode?: 'ai' | 'default' | undefined;
+    readonly depth?: number | undefined;
+    readonly boxes?: boolean | undefined;
+  }): Promise<string>;
+  getByRef?(ref: string): PlaywrightLocator;
   locator(selector: string): PlaywrightLocator;
-  keyboard: { press(key: string): Promise<void>; insertText(text: string): Promise<void> };
-  mouse: { wheel(deltaX: number, deltaY: number): Promise<void> };
+  keyboard: {
+    press(key: string): Promise<void>;
+    insertText(text: string): Promise<void>;
+    down?(key: string): Promise<void>;
+    up?(key: string): Promise<void>;
+  };
+  mouse: {
+    wheel(deltaX: number, deltaY: number): Promise<void>;
+    move?(x: number, y: number): Promise<void>;
+    down?(options?: {
+      readonly button?: 'left' | 'middle' | 'right' | undefined;
+      readonly clickCount?: number | undefined;
+    }): Promise<void>;
+    up?(options?: {
+      readonly button?: 'left' | 'middle' | 'right' | undefined;
+      readonly clickCount?: number | undefined;
+    }): Promise<void>;
+    click?(
+      x: number,
+      y: number,
+      options?: {
+        readonly button?: 'left' | 'middle' | 'right' | undefined;
+        readonly clickCount?: number | undefined;
+      },
+    ): Promise<void>;
+    dblclick?(
+      x: number,
+      y: number,
+      options?: { readonly button?: 'left' | 'middle' | 'right' | undefined },
+    ): Promise<void>;
+  };
   evaluate<R, Arg = undefined>(fn: (arg: Arg) => R | Promise<R>, arg?: Arg): Promise<R>;
   screenshot(options?: {
     readonly type?: 'png' | 'jpeg';
+    readonly quality?: number;
     readonly fullPage?: boolean;
     readonly timeout?: number;
   }): Promise<Buffer>;
   waitForSelector(selector: string, options?: { readonly timeout?: number }): Promise<unknown>;
-  reload(options?: { readonly timeout?: number }): Promise<unknown>;
+  reload(options?: { readonly waitUntil?: string; readonly timeout?: number }): Promise<unknown>;
+  goBack?(options?: { readonly waitUntil?: string; readonly timeout?: number }): Promise<unknown>;
+  goForward?(options?: {
+    readonly waitUntil?: string;
+    readonly timeout?: number;
+  }): Promise<unknown>;
+  bringToFront?(): Promise<void>;
+  isClosed?(): boolean;
+  viewportSize?(): { readonly width: number; readonly height: number } | null;
+  readonly screencast?: PlaywrightScreencast | undefined;
   on(event: 'download', listener: (download: PlaywrightDownload) => void): void;
   on(event: 'pageerror', listener: (error: Error) => void): void;
   on(event: 'console', listener: (message: PlaywrightConsoleMessage) => void): void;
@@ -92,6 +162,7 @@ type PlaywrightPage = {
   on(event: 'response', listener: (response: { url(): string; status(): number }) => void): void;
   on(event: 'filechooser', listener: (chooser: { cancel(): Promise<void> }) => void): void;
   on(event: 'popup', listener: (page: PlaywrightPage) => void): void;
+  on(event: 'close', listener: () => void): void;
   setDefaultTimeout(timeout: number): void;
   close(): Promise<void>;
 };
@@ -103,6 +174,11 @@ interface PlaywrightLocator {
   fill(value: string, options?: { readonly timeout?: number }): Promise<void>;
   type(value: string): Promise<void>;
   press(key: string, options?: { readonly timeout?: number }): Promise<void>;
+  selectOption?(
+    values: string | { readonly label: string },
+    options?: { readonly timeout?: number },
+  ): Promise<string[]>;
+  hover?(options?: { readonly timeout?: number }): Promise<void>;
   isVisible?(): Promise<boolean>;
   innerText?(): Promise<string>;
   textContent?(): Promise<string | null>;
@@ -143,6 +219,7 @@ type PlaywrightWebSocketRouteHandler = (route: PlaywrightWebSocketRoute) => Prom
 type PlaywrightCdpSession = {
   send(method: string, params?: Record<string, unknown>): Promise<unknown>;
   on(event: string, listener: (params: unknown) => void): void;
+  off?(event: string, listener: (params: unknown) => void): void;
   detach?(): Promise<void>;
 };
 
@@ -152,6 +229,8 @@ type PlaywrightContext = {
   newCDPSession?(page: PlaywrightPage): Promise<PlaywrightCdpSession>;
   route?(url: string, handler: PlaywrightRouteHandler): Promise<void>;
   routeWebSocket?(url: string, handler: PlaywrightWebSocketRouteHandler): Promise<void>;
+  storageState?(): Promise<unknown>;
+  cookies?(urls?: string | readonly string[]): Promise<readonly unknown[]>;
   on?(event: 'page', listener: (page: PlaywrightPage) => void): void;
 };
 
@@ -223,6 +302,21 @@ async function settleWithin(promise: Promise<unknown>, timeoutMs: number): Promi
  * Production uses `PlaywrightCdpBrowserEngine` connected to the isolated `ailora-browser`
  * sidecar; tests can inject a deterministic fake implementing this interface.
  */
+export interface BrowserTargetSpec {
+  readonly ref?: string | undefined;
+  readonly selector?: string | undefined;
+}
+
+export interface BrowserLiveFrame {
+  readonly data: Buffer;
+  readonly mimeType: 'image/jpeg' | 'image/png';
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly timestamp: number;
+}
+
+export type BrowserLiveFrameListener = (frame: BrowserLiveFrame) => void;
+
 export interface ManagedBrowserEngine {
   /** True when the engine can acquire an on-demand local headless browser without a remote CDP URL (ADR-0092). */
   readonly supportsLocalLaunch?: boolean | undefined;
@@ -235,6 +329,8 @@ export interface ManagedBrowserEngine {
     readonly cdpToken?: string | undefined;
     readonly profileKey?: string | undefined;
     readonly allowedDomains?: readonly string[] | undefined;
+    /** Optional Playwright storageState payload injected from Vault for remembered origins (ADR-0104). */
+    readonly storageState?: unknown;
     readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
     readonly onConnected?: (() => void) | undefined;
     /** Optional per-request network SSRF guard invoked on every live browser HTTP(S) request. */
@@ -244,15 +340,42 @@ export interface ManagedBrowserEngine {
   snapshot(sessionId: string): Promise<BrowserSnapshot>;
   click(
     sessionId: string,
-    selector: string,
+    target: string | BrowserTargetSpec,
     options?: BrowserActionGuardOptions,
   ): Promise<BrowserSnapshot>;
   type(
     sessionId: string,
     text: string,
-    selector?: string,
+    target?: string | BrowserTargetSpec,
+    options?: BrowserActionGuardOptions & { readonly submit?: boolean | undefined },
+  ): Promise<BrowserSnapshot>;
+  pressKey?(
+    sessionId: string,
+    key: string,
     options?: BrowserActionGuardOptions,
   ): Promise<BrowserSnapshot>;
+  selectOption?(
+    sessionId: string,
+    target: string | BrowserTargetSpec,
+    value: string,
+    options?: BrowserActionGuardOptions,
+  ): Promise<BrowserSnapshot>;
+  hover?(sessionId: string, target: string | BrowserTargetSpec): Promise<BrowserSnapshot>;
+  goBack?(sessionId: string): Promise<BrowserSnapshot>;
+  goForward?(sessionId: string): Promise<BrowserSnapshot>;
+  reload?(sessionId: string): Promise<BrowserSnapshot>;
+  wait?(sessionId: string, waitMs: number): Promise<BrowserSnapshot>;
+  listTabs?(sessionId: string): Promise<readonly BrowserTabInfo[]>;
+  switchTab?(sessionId: string, index: number): Promise<BrowserSnapshot>;
+  closeTab?(sessionId: string, index: number): Promise<BrowserSnapshot>;
+  openTab?(sessionId: string, url?: string): Promise<BrowserSnapshot>;
+  /** Subscribes to reference-counted live JPEG frames (0 FPS when zero listeners remain). */
+  subscribeLiveFrames?(sessionId: string, listener: BrowserLiveFrameListener): Promise<() => void>;
+  /** Dispatches authenticated live-takeover user input (mouse/wheel/keyboard/IME insertText). */
+  dispatchLiveInput?(sessionId: string, frame: BrowserLiveClientFrame): Promise<void>;
+  getViewportSize?(sessionId: string): { readonly width: number; readonly height: number };
+  /** Extracts raw Playwright storageState for explicit Vault encryption (ADR-0065 / ADR-0104). */
+  exportStorageState?(sessionId: string, targetOrigin?: string): Promise<unknown>;
   /**
    * Switches whether session-level external effects are blocked while no explicit action
    * guard is active. Managed sessions start in `guarded`; user takeover sets `unguarded`.
@@ -300,16 +423,24 @@ interface ActionGuardState {
 }
 
 interface ActivePageSession {
+  readonly sessionId: string;
   readonly browser: PlaywrightBrowser;
   readonly releaseBrowser: () => Promise<void>;
   readonly context: PlaywrightContext;
-  readonly page: PlaywrightPage;
+  page: PlaywrightPage;
+  readonly pages: PlaywrightPage[];
+  activePageIndex: number;
   readonly runId: string;
   readonly dataDir: string;
   readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
-  readonly cdp: PlaywrightCdpSession | null;
+  cdp: PlaywrightCdpSession | null;
+  readonly cdpByPage: WeakMap<PlaywrightPage, PlaywrightCdpSession>;
   supportsStructuredGuards: boolean;
   readonly knownPages: WeakSet<PlaywrightPage>;
+  readonly attachedPages: WeakSet<PlaywrightPage>;
+  readonly deferredContextPages: Set<PlaywrightPage>;
+  readonly pendingAttachPages: Set<PlaywrightPage>;
+  pendingExplicitNewTabs: number;
   guardMode: BrowserEffectGuardMode;
   actionGuard: ActionGuardState | null;
   lastActionEffects: BrowserActionEffectReport | null;
@@ -320,7 +451,17 @@ interface ActivePageSession {
    * from an earlier click). They were already blocked; the next guarded action asks as unknown.
    */
   readonly pendingUnattributedEffects: Set<BrowserStructuredEffect>;
+  readonly liveListeners: Set<BrowserLiveFrameListener>;
+  liveStopper: (() => Promise<void>) | null;
+  liveOpChain: Promise<void>;
+  liveStreamGen: number;
+  lastLiveFrame: BrowserLiveFrame | null;
+  liveRefreshTimer: ReturnType<typeof setTimeout> | null;
 }
+
+const MAX_ARIA_SNAPSHOT_CHARS = 24_000;
+const MAX_BROWSER_TABS = 16;
+const DEFAULT_VIEWPORT = { width: 1280, height: 800 } as const;
 
 const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const ALL_STRUCTURED_EFFECTS: readonly BrowserStructuredEffect[] = [
@@ -595,6 +736,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     readonly cdpToken?: string | undefined;
     readonly profileKey?: string | undefined;
     readonly allowedDomains?: readonly string[] | undefined;
+    readonly storageState?: unknown;
     readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
     readonly onConnected?: (() => void) | undefined;
     readonly validateRequestUrl?: ((url: string) => Promise<void>) | undefined;
@@ -636,7 +778,8 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     try {
       context = await browser.newContext({
         acceptDownloads: true,
-        viewport: { width: 1280, height: 800 },
+        viewport: { width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height },
+        ...(input.storageState ? { storageState: input.storageState } : {}),
       });
       const page = await context.newPage();
       page.setDefaultTimeout(15_000);
@@ -653,15 +796,21 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       let routeBoundaryReady = false;
       let webSocketBoundaryReady = false;
       let popupBoundaryReady = false;
+      const cdpByPage = new WeakMap<PlaywrightPage, PlaywrightCdpSession>();
+      if (cdp) cdpByPage.set(page, cdp);
       const active: ActivePageSession = {
+        sessionId: input.sessionId,
         browser,
         releaseBrowser,
         context,
         page,
+        pages: [page],
+        activePageIndex: 0,
         runId: input.runId,
         dataDir: input.dataDir,
         ...(input.onDownload ? { onDownload: input.onDownload } : {}),
         cdp,
+        cdpByPage,
         supportsStructuredGuards: false,
         guardMode: 'guarded',
         actionGuard: null,
@@ -669,39 +818,25 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         blockedNavigationUrls: new Map(),
         pendingUnattributedEffects: new Set(),
         knownPages: new WeakSet<PlaywrightPage>([page]),
+        attachedPages: new WeakSet<PlaywrightPage>([page]),
+        deferredContextPages: new Set(),
+        pendingAttachPages: new Set(),
+        pendingExplicitNewTabs: 0,
+        liveListeners: new Set(),
+        liveStopper: null,
+        liveOpChain: Promise.resolve(),
+        liveStreamGen: 0,
+        lastLiveFrame: null,
+        liveRefreshTimer: null,
       };
-      if (cdp) {
-        cdp.on('Page.frameRequestedNavigation', (params) => {
-          if (!params || typeof params !== 'object') return;
-          const { reason, url } = params as { readonly reason?: unknown; readonly url?: unknown };
-          if (typeof reason !== 'string') return;
-          this.handleNavigationEvent(
-            active,
-            reason,
-            typeof url === 'string' ? url : '',
-            'requested',
-          );
-        });
-        cdp.on('Page.frameScheduledNavigation', (params) => {
-          if (!params || typeof params !== 'object') return;
-          const { reason, url } = params as { readonly reason?: unknown; readonly url?: unknown };
-          if (typeof reason !== 'string') return;
-          this.handleNavigationEvent(
-            active,
-            reason,
-            typeof url === 'string' ? url : '',
-            'scheduled',
-          );
-        });
-      }
+      this.attachPageListeners(active, page, cdp);
       // Popup/new pages are an external effect channel that does not appear on the primary
       // page's CDP session or as a non-safe request. Any new page is recorded as unknown and
-      // closed unless the active guard explicitly allows unknown (fresh once confirmation).
+      // closed unless the active guard explicitly allows unknown (human takeover or fresh once).
       const onNewPage = (newPage: PlaywrightPage): void => {
-        this.handlePopupPage(active, newPage);
+        this.handlePopupPage(active, newPage, false);
       };
       try {
-        page.on('popup', onNewPage);
         if (typeof context.on === 'function') {
           context.on('page', onNewPage);
           popupBoundaryReady = true;
@@ -709,20 +844,6 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       } catch {
         popupBoundaryReady = false;
       }
-      page.on('filechooser', (chooser) => {
-        const allowed = this.recordHostEffect(active, 'upload');
-        if (!allowed) {
-          void chooser.cancel().catch(() => undefined);
-        }
-      });
-      page.on('download', (download) => {
-        const allowed = this.recordHostEffect(active, 'download');
-        if (!allowed) {
-          void download.cancel().catch(() => undefined);
-          return;
-        }
-        void this.handleDownload(input.sessionId, download);
-      });
       const requestValidator = input.validateRequestUrl ?? validateBrowserRequestUrl;
       if (typeof context.route === 'function') {
         try {
@@ -813,15 +934,174 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     active.guardMode = mode;
     active.actionGuard = null;
     active.blockedNavigationUrls.clear();
+    if (active.liveListeners.size > 0) {
+      if (mode === 'guarded') {
+        void active.page.screencast
+          ?.showActions?.({ cursor: 'pointer', duration: 600 })
+          .catch(() => undefined);
+      } else {
+        void active.page.screencast?.hideActions?.().catch(() => undefined);
+      }
+    }
   }
 
-  private handlePopupPage(active: ActivePageSession, page: PlaywrightPage): void {
+  private attachPageListeners(
+    active: ActivePageSession,
+    page: PlaywrightPage,
+    cdp: PlaywrightCdpSession | null,
+  ): void {
+    if (cdp) {
+      cdp.on('Page.frameRequestedNavigation', (params) => {
+        if (!params || typeof params !== 'object') return;
+        const { reason, url } = params as { readonly reason?: unknown; readonly url?: unknown };
+        if (typeof reason !== 'string') return;
+        this.handleNavigationEvent(
+          active,
+          cdp,
+          reason,
+          typeof url === 'string' ? url : '',
+          'requested',
+        );
+      });
+      cdp.on('Page.frameScheduledNavigation', (params) => {
+        if (!params || typeof params !== 'object') return;
+        const { reason, url } = params as { readonly reason?: unknown; readonly url?: unknown };
+        if (typeof reason !== 'string') return;
+        this.handleNavigationEvent(
+          active,
+          cdp,
+          reason,
+          typeof url === 'string' ? url : '',
+          'scheduled',
+        );
+      });
+    }
+    page.on('popup', (newPage) => {
+      this.handlePopupPage(active, newPage, true);
+    });
+    page.on('filechooser', (chooser) => {
+      const allowed = this.recordHostEffect(active, 'upload');
+      if (!allowed) {
+        void chooser.cancel().catch(() => undefined);
+      }
+    });
+    page.on('download', (download) => {
+      const allowed = this.recordHostEffect(active, 'download');
+      if (!allowed) {
+        void download.cancel().catch(() => undefined);
+        return;
+      }
+      void this.handleDownload(active.sessionId, download);
+    });
+    page.on('close', () => {
+      const idx = active.pages.indexOf(page);
+      if (idx === -1) return;
+      active.pages.splice(idx, 1);
+      if (active.pages.length === 0) {
+        void this.stopLiveStream(active);
+        return;
+      }
+      if (page !== active.page) {
+        active.activePageIndex = Math.max(0, active.pages.indexOf(active.page));
+        return;
+      }
+      const nextIndex = Math.min(active.activePageIndex, active.pages.length - 1);
+      active.activePageIndex = nextIndex;
+      const nextPage = active.pages[nextIndex]!;
+      active.page = nextPage;
+      active.cdp = active.cdpByPage.get(nextPage) ?? null;
+      if (active.liveListeners.size > 0) {
+        void this.restartLiveStreamOnActivePage(active).catch(() => undefined);
+      }
+    });
+  }
+
+  private async attachExtraPage(
+    active: ActivePageSession,
+    page: PlaywrightPage,
+    activate = true,
+  ): Promise<void> {
+    if (typeof page.url !== 'function' || typeof page.title !== 'function' || page.isClosed?.()) {
+      return;
+    }
+    page.setDefaultTimeout?.(15_000);
+    let cdp = active.cdpByPage.get(page) ?? null;
+    if (!active.attachedPages.has(page)) {
+      active.attachedPages.add(page);
+      if (!cdp && typeof active.context.newCDPSession === 'function') {
+        try {
+          const session = await active.context.newCDPSession(page);
+          await session.send('Page.enable');
+          cdp = session;
+          active.cdpByPage.set(page, cdp);
+        } catch {
+          cdp = null;
+        }
+      }
+      if (page.isClosed?.() || !this.sessions.has(active.sessionId)) {
+        return;
+      }
+      this.attachPageListeners(active, page, cdp);
+    }
+    if (page.isClosed?.() || !this.sessions.has(active.sessionId)) {
+      return;
+    }
+    if (!active.pages.includes(page)) {
+      if (active.pages.filter((p) => !p.isClosed?.()).length >= MAX_BROWSER_TABS) {
+        void page.close().catch(() => undefined);
+        return;
+      }
+      active.pages.push(page);
+    }
+    if (activate) {
+      active.activePageIndex = active.pages.indexOf(page);
+      active.page = page;
+      active.cdp = cdp;
+      await page.bringToFront?.().catch(() => undefined);
+      if (active.liveListeners.size > 0) {
+        await this.restartLiveStreamOnActivePage(active).catch(() => undefined);
+      }
+    }
+  }
+
+  private handlePopupPage(
+    active: ActivePageSession,
+    page: PlaywrightPage,
+    fromPopupEvent: boolean,
+  ): void {
     if (active.knownPages.has(page)) return;
+    if (!fromPopupEvent && active.pendingExplicitNewTabs > 0) {
+      // Explicit openTab() is awaiting context.newPage(), which emits context 'page' before
+      // resolving. Buffer the page until openTab() claims its own page; any other concurrent
+      // pages are replayed through popup enforcement once openTab() settles.
+      active.deferredContextPages.add(page);
+      return;
+    }
+    active.deferredContextPages.delete(page);
     active.knownPages.add(page);
+    const openPages = active.pages.filter((p) => !p.isClosed?.());
+    if (
+      openPages.length + active.pendingAttachPages.size + active.pendingExplicitNewTabs >=
+      MAX_BROWSER_TABS
+    ) {
+      void page.close().catch(() => undefined);
+      return;
+    }
     const allowed = this.recordHostEffect(active, 'unknown');
     if (!allowed) {
       void page.close().catch(() => undefined);
+      return;
     }
+    // Reserve the tab slot synchronously while CDP attachment runs so popup bursts cannot
+    // race past MAX_BROWSER_TABS before active.pages is updated.
+    active.pendingAttachPages.add(page);
+    // Auto-focus popups during interactive user takeover; keep agent-controlled popups in tabs[]
+    // so the current action's post-click snapshot remains deterministic on the originating page.
+    void this.attachExtraPage(active, page, active.guardMode === 'unguarded')
+      .catch(() => undefined)
+      .finally(() => {
+        active.pendingAttachPages.delete(page);
+      });
   }
 
   private recordHostEffect(
@@ -852,6 +1132,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
 
   private handleNavigationEvent(
     active: ActivePageSession,
+    pageCdp: PlaywrightCdpSession,
     reason: string,
     url: string,
     phase: 'requested' | 'scheduled',
@@ -865,7 +1146,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     if (blocked && active.guardMode === 'guarded') {
       if (url) active.blockedNavigationUrls.set(url, Date.now());
       if (phase === 'scheduled') {
-        void active.cdp?.send('Page.stopLoading').catch(() => undefined);
+        void pageCdp.send('Page.stopLoading').catch(() => undefined);
       }
     }
   }
@@ -929,6 +1210,31 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     };
   }
 
+  private async collectTabs(active: ActivePageSession): Promise<BrowserTabInfo[]> {
+    const pagesList = Array.isArray(active.pages) ? active.pages : [];
+    const openPages = pagesList.filter((p) => p && typeof p.url === 'function' && !p.isClosed?.());
+    if (
+      openPages.length === 0 &&
+      active.page &&
+      typeof active.page.url === 'function' &&
+      !active.page.isClosed?.()
+    ) {
+      openPages.push(active.page);
+    }
+    const tabs: BrowserTabInfo[] = [];
+    for (let index = 0; index < openPages.length; index += 1) {
+      const tabPage = openPages[index]!;
+      const title = await tabPage.title().catch(() => '');
+      tabs.push({
+        index,
+        url: tabPage.url(),
+        title,
+        active: tabPage === active.page,
+      });
+    }
+    return tabs;
+  }
+
   async snapshot(sessionId: string): Promise<BrowserSnapshot> {
     const active = this.requireSession(sessionId);
     const page = active.page;
@@ -936,6 +1242,21 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     const title = await page.title();
     const html = await page.content();
     const text = extractSemanticDom(html, url);
+    let ariaSnapshot: string | undefined;
+    if (typeof page.ariaSnapshot === 'function') {
+      try {
+        const rawAria = await page.ariaSnapshot({ mode: 'ai' });
+        if (typeof rawAria === 'string' && rawAria.trim().length > 0) {
+          ariaSnapshot =
+            rawAria.length > MAX_ARIA_SNAPSHOT_CHARS
+              ? `${rawAria.slice(0, MAX_ARIA_SNAPSHOT_CHARS)}\n# ... truncated (${rawAria.length} chars total)`
+              : rawAria;
+        }
+      } catch {
+        // Fallback cleanly to extractSemanticDom when ariaSnapshot is unsupported or page is navigating.
+      }
+    }
+    const tabs = await this.collectTabs(active);
     const visibleText = (await page.innerText('body').catch(() => '')) || '';
     const passwordInputs = await page
       .locator('input[type="password"]')
@@ -964,6 +1285,8 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       url,
       title,
       text,
+      ...(ariaSnapshot ? { aria_snapshot: ariaSnapshot } : {}),
+      ...(tabs.length > 0 ? { tabs } : {}),
       is_login_page:
         LOGIN_PATH_RE.test(url) ||
         passwordInputs > 0 ||
@@ -998,7 +1321,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     const allowedEffects = options?.allowed_effects ?? [];
     const explicitUnguarded = options?.unguarded === true;
     const bypassUnknown = allowedEffects.includes('unknown');
-    if (!explicitUnguarded && !active.supportsStructuredGuards) {
+    if (!explicitUnguarded && (!active.supportsStructuredGuards || active.cdp === null)) {
       active.lastActionEffects = { effects: ['unknown'], blocked: true };
       return (await this.snapshot(sessionId)) as T;
     }
@@ -1057,14 +1380,56 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     }
   }
 
+  private normalizeTarget(target: string | BrowserTargetSpec | undefined): BrowserTargetSpec {
+    if (!target) return {};
+    if (typeof target === 'string') return { selector: target };
+    return target;
+  }
+
+  private resolveTargetLocator(page: PlaywrightPage, spec: BrowserTargetSpec): PlaywrightLocator {
+    const ref = spec.ref?.trim();
+    if (ref) {
+      if (typeof page.getByRef !== 'function') {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `ARIA ref "${ref}" is not supported by this browser page; supply a selector instead`,
+        );
+      }
+      return page.getByRef(ref);
+    }
+    const selector = spec.selector?.trim();
+    if (!selector) {
+      throw new AiloraError('ERR_VALIDATION', 'A target ref or selector is required');
+    }
+    return page.locator(selector);
+  }
+
+  private wrapTargetError(err: unknown, spec: BrowserTargetSpec): never {
+    if (err instanceof AiloraError) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (spec.ref) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Element ref "${spec.ref}" was not found or became stale (${msg.slice(0, 160)}). Call browser(action="snapshot") to get fresh refs.`,
+        { cause: err },
+      );
+    }
+    throw err;
+  }
+
   async click(
     sessionId: string,
-    selector: string,
+    target: string | BrowserTargetSpec,
     options?: BrowserActionGuardOptions,
   ): Promise<BrowserSnapshot> {
     const active = this.requireSession(sessionId);
+    const spec = this.normalizeTarget(target);
     return await this.runGuardedAction(sessionId, active, options, async () => {
-      await active.page.locator(selector).click({ timeout: 10_000 });
+      try {
+        await this.resolveTargetLocator(active.page, spec).click({ timeout: 10_000 });
+      } catch (err) {
+        this.wrapTargetError(err, spec);
+      }
       return this.snapshot(sessionId);
     });
   }
@@ -1072,19 +1437,554 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
   async type(
     sessionId: string,
     text: string,
-    selector?: string,
+    target?: string | BrowserTargetSpec,
+    options?: BrowserActionGuardOptions & { readonly submit?: boolean | undefined },
+  ): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    const spec = this.normalizeTarget(target);
+    return await this.runGuardedAction(sessionId, active, options, async () => {
+      if (spec.ref || spec.selector) {
+        try {
+          const locator = this.resolveTargetLocator(active.page, spec);
+          await locator.fill(text, { timeout: 10_000 });
+        } catch (err) {
+          this.wrapTargetError(err, spec);
+        }
+      } else {
+        await active.page.keyboard.insertText(text);
+      }
+      if (options?.submit) {
+        await active.page.keyboard.press('Enter');
+      }
+      return this.snapshot(sessionId);
+    });
+  }
+
+  async pressKey(
+    sessionId: string,
+    key: string,
     options?: BrowserActionGuardOptions,
   ): Promise<BrowserSnapshot> {
     const active = this.requireSession(sessionId);
     return await this.runGuardedAction(sessionId, active, options, async () => {
-      if (selector) {
-        const locator = active.page.locator(selector);
-        await locator.fill(text);
-      } else {
-        await active.page.keyboard.insertText(text);
+      await active.page.keyboard.press(key);
+      return this.snapshot(sessionId);
+    });
+  }
+
+  async selectOption(
+    sessionId: string,
+    target: string | BrowserTargetSpec,
+    value: string,
+    options?: BrowserActionGuardOptions,
+  ): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    const spec = this.normalizeTarget(target);
+    return await this.runGuardedAction(sessionId, active, options, async () => {
+      const locator = this.resolveTargetLocator(active.page, spec);
+      if (typeof locator.selectOption !== 'function') {
+        throw new AiloraError('ERR_VALIDATION', 'select_option is not supported by this engine');
+      }
+      try {
+        const picked = await locator.selectOption(value, { timeout: 5_000 }).catch(async () => {
+          return await locator.selectOption!({ label: value }, { timeout: 5_000 });
+        });
+        if (!picked || picked.length === 0) {
+          throw new Error(`No option matched "${value}"`);
+        }
+      } catch (err) {
+        this.wrapTargetError(err, spec);
       }
       return this.snapshot(sessionId);
     });
+  }
+
+  async hover(sessionId: string, target: string | BrowserTargetSpec): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    const spec = this.normalizeTarget(target);
+    const locator = this.resolveTargetLocator(active.page, spec);
+    if (typeof locator.hover !== 'function') {
+      throw new AiloraError('ERR_VALIDATION', 'hover is not supported by this engine');
+    }
+    try {
+      await locator.hover({ timeout: 10_000 });
+    } catch (err) {
+      this.wrapTargetError(err, spec);
+    }
+    return this.snapshot(sessionId);
+  }
+
+  async goBack(sessionId: string): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    if (typeof active.page.goBack === 'function') {
+      const response = await active.page
+        .goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 })
+        .catch(() => null);
+      const status =
+        response &&
+        typeof response === 'object' &&
+        typeof (response as { status?: unknown }).status === 'function'
+          ? (response as { status: () => number }).status()
+          : 200;
+      if (status === 429) {
+        throw new AiloraError(
+          'ERR_CONNECTOR_RATE_LIMITED',
+          `Browser hard-stopped on HTTP 429 at ${active.page.url()}; no retry/bypass is permitted`,
+          { retryable: false, httpStatus: 429, details: { status: 429, hard_stop: true } },
+        );
+      }
+    }
+    return this.snapshot(sessionId);
+  }
+
+  async goForward(sessionId: string): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    if (typeof active.page.goForward === 'function') {
+      const response = await active.page
+        .goForward({ waitUntil: 'domcontentloaded', timeout: 15_000 })
+        .catch(() => null);
+      if (response && typeof response === 'object' && 'status' in response) {
+        const status =
+          typeof (response as { status?: unknown }).status === 'function'
+            ? (response as { status: () => number }).status()
+            : 200;
+        if (status === 429) {
+          throw new AiloraError(
+            'ERR_CONNECTOR_RATE_LIMITED',
+            `Browser hard-stopped on HTTP 429 at ${active.page.url()}; no retry/bypass is permitted`,
+            { retryable: false, httpStatus: 429, details: { status: 429, hard_stop: true } },
+          );
+        }
+      }
+    }
+    return this.snapshot(sessionId);
+  }
+
+  async reload(sessionId: string): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    const response = await active.page
+      .reload({ waitUntil: 'domcontentloaded', timeout: 20_000 })
+      .catch(() => null);
+    if (response && typeof response === 'object' && 'status' in response) {
+      const status =
+        typeof (response as { status?: unknown }).status === 'function'
+          ? (response as { status: () => number }).status()
+          : 200;
+      if (status === 429) {
+        throw new AiloraError(
+          'ERR_CONNECTOR_RATE_LIMITED',
+          `Browser hard-stopped on HTTP 429 at ${active.page.url()}; no retry/bypass is permitted`,
+          { retryable: false, httpStatus: 429, details: { status: 429, hard_stop: true } },
+        );
+      }
+    }
+    return this.snapshot(sessionId);
+  }
+
+  async wait(sessionId: string, waitMs: number): Promise<BrowserSnapshot> {
+    this.requireSession(sessionId);
+    const clamped = Math.min(Math.max(Math.round(waitMs), 100), 10_000);
+    await new Promise<void>((resolve) => setTimeout(resolve, clamped));
+    return this.snapshot(sessionId);
+  }
+
+  async listTabs(sessionId: string): Promise<readonly BrowserTabInfo[]> {
+    const active = this.requireSession(sessionId);
+    return this.collectTabs(active);
+  }
+
+  async switchTab(sessionId: string, index: number): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    const openPages = active.pages.filter((p) => !p.isClosed?.());
+    if (index < 0 || index >= openPages.length) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Tab index ${index} is out of range (0..${Math.max(0, openPages.length - 1)})`,
+      );
+    }
+    const targetPage = openPages[index]!;
+    active.activePageIndex = active.pages.indexOf(targetPage);
+    active.page = targetPage;
+    active.cdp = active.cdpByPage.get(targetPage) ?? null;
+    await targetPage.bringToFront?.().catch(() => undefined);
+    if (active.liveListeners.size > 0) {
+      await this.restartLiveStreamOnActivePage(active).catch(() => undefined);
+    }
+    return this.snapshot(sessionId);
+  }
+
+  async closeTab(sessionId: string, index: number): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    const openPages = active.pages.filter((p) => !p.isClosed?.());
+    if (openPages.length <= 1) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Cannot close the last remaining browser tab; close the session instead',
+      );
+    }
+    if (index < 0 || index >= openPages.length) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Tab index ${index} is out of range (0..${Math.max(0, openPages.length - 1)})`,
+      );
+    }
+    const targetPage = openPages[index]!;
+    const closingActive = targetPage === active.page;
+    const idxInAll = active.pages.indexOf(targetPage);
+    if (idxInAll >= 0) active.pages.splice(idxInAll, 1);
+    await targetPage.close().catch(() => undefined);
+    const remaining = active.pages.filter((p) => !p.isClosed?.());
+    if (remaining.length === 0) {
+      active.activePageIndex = 0;
+      await this.stopLiveStream(active).catch(() => undefined);
+      throw new AiloraError('ERR_CONFLICT', 'All tabs in this browser session have closed');
+    }
+    if (closingActive) {
+      const nextPage = remaining[Math.min(index, remaining.length - 1)]!;
+      active.activePageIndex = active.pages.indexOf(nextPage);
+      active.page = nextPage;
+      active.cdp = active.cdpByPage.get(nextPage) ?? null;
+      await nextPage.bringToFront?.().catch(() => undefined);
+      if (active.liveListeners.size > 0) {
+        await this.restartLiveStreamOnActivePage(active).catch(() => undefined);
+      }
+    } else {
+      active.activePageIndex = Math.max(0, active.pages.indexOf(active.page));
+    }
+    return this.snapshot(sessionId);
+  }
+
+  async openTab(sessionId: string, url?: string): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    const openPages = active.pages.filter((p) => !p.isClosed?.());
+    if (
+      openPages.length + active.pendingAttachPages.size + active.pendingExplicitNewTabs >=
+      MAX_BROWSER_TABS
+    ) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Cannot open more than ${MAX_BROWSER_TABS} browser tabs in one session`,
+      );
+    }
+    active.pendingExplicitNewTabs += 1;
+    let newPage: PlaywrightPage;
+    try {
+      newPage = await active.context.newPage();
+      active.deferredContextPages.delete(newPage);
+      active.knownPages.add(newPage);
+      active.pendingAttachPages.add(newPage);
+    } finally {
+      active.pendingExplicitNewTabs = Math.max(0, active.pendingExplicitNewTabs - 1);
+      if (active.pendingExplicitNewTabs === 0 && active.deferredContextPages.size > 0) {
+        const remainingDeferred = [...active.deferredContextPages];
+        active.deferredContextPages.clear();
+        for (const deferredPage of remainingDeferred) {
+          this.handlePopupPage(active, deferredPage, false);
+        }
+      }
+    }
+    try {
+      await this.attachExtraPage(active, newPage);
+    } finally {
+      active.pendingAttachPages.delete(newPage);
+    }
+    if (newPage.isClosed?.() || !active.pages.includes(newPage)) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Cannot open more than ${MAX_BROWSER_TABS} browser tabs in one session`,
+      );
+    }
+    if (url) {
+      const response = await newPage.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+      if ((response?.status() ?? 200) === 429) {
+        throw new AiloraError(
+          'ERR_CONNECTOR_RATE_LIMITED',
+          `Browser hard-stopped on HTTP 429 at ${newPage.url()}; no retry/bypass is permitted`,
+          { retryable: false, httpStatus: 429, details: { status: 429, hard_stop: true } },
+        );
+      }
+    }
+    return this.snapshot(sessionId);
+  }
+
+  getViewportSize(sessionId: string): { readonly width: number; readonly height: number } {
+    const active = this.sessions.get(sessionId);
+    const size = active?.page.viewportSize?.();
+    if (size && size.width > 0 && size.height > 0) return size;
+    return { width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height };
+  }
+
+  private emitLiveFrame(active: ActivePageSession, frame: BrowserLiveFrame): void {
+    active.lastLiveFrame = frame;
+    for (const listener of active.liveListeners) {
+      try {
+        listener(frame);
+      } catch {
+        // Isolate misbehaving subscriber from other viewers.
+      }
+    }
+  }
+
+  private async captureAndEmitSingleLiveFrame(active: ActivePageSession): Promise<void> {
+    if (active.liveListeners.size === 0 || active.page.isClosed?.()) return;
+    try {
+      const data = await active.page.screenshot({ type: 'jpeg', quality: 72, timeout: 4_000 });
+      const size = active.page.viewportSize?.() ?? DEFAULT_VIEWPORT;
+      this.emitLiveFrame(active, {
+        data,
+        mimeType: 'image/jpeg',
+        viewportWidth: size.width,
+        viewportHeight: size.height,
+        timestamp: Date.now(),
+      });
+    } catch {
+      // Ignore transient capture errors while page is navigating.
+    }
+  }
+
+  private scheduleLiveFramePulse(active: ActivePageSession): void {
+    if (active.liveListeners.size === 0 || active.liveRefreshTimer !== null) return;
+    active.liveRefreshTimer = setTimeout(() => {
+      active.liveRefreshTimer = null;
+      void this.captureAndEmitSingleLiveFrame(active);
+    }, 120);
+    active.liveRefreshTimer.unref?.();
+  }
+
+  private enqueueLiveOp(active: ActivePageSession, op: () => Promise<void>): Promise<void> {
+    const next = active.liveOpChain.then(op, op);
+    active.liveOpChain = next.catch(() => undefined);
+    return next;
+  }
+
+  private async stopLiveStreamLocked(active: ActivePageSession): Promise<void> {
+    active.liveStreamGen += 1;
+    if (active.liveRefreshTimer !== null) {
+      clearTimeout(active.liveRefreshTimer);
+      active.liveRefreshTimer = null;
+    }
+    const stopper = active.liveStopper;
+    active.liveStopper = null;
+    if (stopper) {
+      await stopper().catch(() => undefined);
+    }
+  }
+
+  private async stopLiveStream(active: ActivePageSession): Promise<void> {
+    await this.enqueueLiveOp(active, () => this.stopLiveStreamLocked(active));
+  }
+
+  private async startLiveStreamLocked(active: ActivePageSession): Promise<void> {
+    if (active.liveStopper || active.liveListeners.size === 0) return;
+    const gen = ++active.liveStreamGen;
+    const targetPage = active.page;
+    const isStale = () =>
+      active.liveStreamGen !== gen ||
+      active.liveListeners.size === 0 ||
+      active.page !== targetPage ||
+      !this.sessions.has(active.sessionId) ||
+      Boolean(targetPage.isClosed?.());
+    const size = targetPage.viewportSize?.() ?? DEFAULT_VIEWPORT;
+    // Always push an immediate frame so static pages render instantaneously on connect.
+    await this.captureAndEmitSingleLiveFrame(active);
+    if (isStale()) return;
+
+    if (targetPage.screencast && typeof targetPage.screencast.start === 'function') {
+      try {
+        if (active.guardMode === 'guarded') {
+          await targetPage.screencast
+            .showActions?.({ cursor: 'pointer', duration: 600 })
+            .catch(() => undefined);
+        }
+        if (isStale()) {
+          await targetPage.screencast.hideActions?.().catch(() => undefined);
+          return;
+        }
+        await targetPage.screencast.start({
+          quality: 72,
+          fps: 8,
+          size: { width: size.width, height: size.height },
+          onFrame: (frame) => {
+            if (isStale()) return;
+            this.emitLiveFrame(active, {
+              data: frame.data,
+              mimeType: 'image/jpeg',
+              viewportWidth: frame.viewportWidth || size.width,
+              viewportHeight: frame.viewportHeight || size.height,
+              timestamp: frame.timestamp || Date.now(),
+            });
+          },
+        });
+        const stopper = async () => {
+          await targetPage.screencast?.hideActions?.().catch(() => undefined);
+          await targetPage.screencast?.stop().catch(() => undefined);
+        };
+        if (isStale()) {
+          await stopper().catch(() => undefined);
+          return;
+        }
+        active.liveStopper = stopper;
+        return;
+      } catch {
+        // Fall through to raw CDP screencast fallback.
+      }
+    }
+
+    if (isStale()) return;
+    const cdp = active.cdp;
+    if (cdp) {
+      const onFrame = (params: unknown): void => {
+        if (!params || typeof params !== 'object') return;
+        const p = params as {
+          readonly data?: unknown;
+          readonly sessionId?: unknown;
+          readonly metadata?: {
+            readonly deviceWidth?: unknown;
+            readonly deviceHeight?: unknown;
+            readonly timestamp?: unknown;
+          };
+        };
+        if (typeof p.sessionId === 'number') {
+          void cdp
+            .send('Page.screencastFrameAck', { sessionId: p.sessionId })
+            .catch(() => undefined);
+        }
+        if (isStale()) return;
+        if (typeof p.data !== 'string' || !p.data) return;
+        const vw =
+          typeof p.metadata?.deviceWidth === 'number' && p.metadata.deviceWidth > 0
+            ? p.metadata.deviceWidth
+            : size.width;
+        const vh =
+          typeof p.metadata?.deviceHeight === 'number' && p.metadata.deviceHeight > 0
+            ? p.metadata.deviceHeight
+            : size.height;
+        this.emitLiveFrame(active, {
+          data: Buffer.from(p.data, 'base64'),
+          mimeType: 'image/jpeg',
+          viewportWidth: vw,
+          viewportHeight: vh,
+          timestamp: Date.now(),
+        });
+      };
+      try {
+        cdp.on('Page.screencastFrame', onFrame);
+        await cdp.send('Page.startScreencast', {
+          format: 'jpeg',
+          quality: 72,
+          maxWidth: size.width,
+          maxHeight: size.height,
+          everyNthFrame: 2,
+        });
+        const stopper = async () => {
+          cdp.off?.('Page.screencastFrame', onFrame);
+          await cdp.send('Page.stopScreencast').catch(() => undefined);
+        };
+        if (isStale()) {
+          await stopper().catch(() => undefined);
+          return;
+        }
+        active.liveStopper = stopper;
+      } catch {
+        cdp.off?.('Page.screencastFrame', onFrame);
+        // Keep single-shot capture fallback if screencast is unsupported (e.g. test fakes).
+      }
+    }
+  }
+
+  private async restartLiveStreamOnActivePage(active: ActivePageSession): Promise<void> {
+    await this.enqueueLiveOp(active, async () => {
+      await this.stopLiveStreamLocked(active);
+      if (active.liveListeners.size > 0) {
+        await this.startLiveStreamLocked(active);
+      }
+    });
+  }
+
+  async subscribeLiveFrames(
+    sessionId: string,
+    listener: BrowserLiveFrameListener,
+  ): Promise<() => void> {
+    const active = this.requireSession(sessionId);
+    active.liveListeners.add(listener);
+    if (active.lastLiveFrame) {
+      try {
+        listener(active.lastLiveFrame);
+      } catch {
+        // ignore listener failure
+      }
+    }
+    await this.enqueueLiveOp(active, () => this.startLiveStreamLocked(active));
+    let unsubscribed = false;
+    return () => {
+      if (unsubscribed) return;
+      unsubscribed = true;
+      active.liveListeners.delete(listener);
+      if (active.liveListeners.size === 0) {
+        void this.stopLiveStream(active);
+      }
+    };
+  }
+
+  async dispatchLiveInput(sessionId: string, frame: BrowserLiveClientFrame): Promise<void> {
+    const active = this.requireSession(sessionId);
+    const page = active.page;
+    switch (frame.type) {
+      case 'mouse': {
+        const button = frame.button ?? 'left';
+        const clickCount = frame.click_count ?? 1;
+        if (frame.event === 'move') {
+          await page.mouse.move?.(frame.x, frame.y);
+        } else if (frame.event === 'down') {
+          await page.mouse.move?.(frame.x, frame.y);
+          await page.mouse.down?.({ button, clickCount });
+        } else if (frame.event === 'up') {
+          await page.mouse.move?.(frame.x, frame.y);
+          await page.mouse.up?.({ button, clickCount });
+        } else if (frame.event === 'dblclick') {
+          await page.mouse.dblclick?.(frame.x, frame.y, { button });
+        } else {
+          await page.mouse.click?.(frame.x, frame.y, { button, clickCount });
+        }
+        this.scheduleLiveFramePulse(active);
+        return;
+      }
+      case 'wheel': {
+        await page.mouse.move?.(frame.x, frame.y);
+        await page.mouse.wheel(frame.delta_x, frame.delta_y);
+        this.scheduleLiveFramePulse(active);
+        return;
+      }
+      case 'key': {
+        if (frame.event === 'down') {
+          await page.keyboard.down?.(frame.key);
+        } else if (frame.event === 'up') {
+          await page.keyboard.up?.(frame.key);
+        } else {
+          await page.keyboard.press(frame.key);
+        }
+        this.scheduleLiveFramePulse(active);
+        return;
+      }
+      case 'insert_text': {
+        // Direct CDP Input.insertText via Playwright handles CJK IME composition & pasted text cleanly.
+        await page.keyboard.insertText(frame.text);
+        this.scheduleLiveFramePulse(active);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  async exportStorageState(sessionId: string): Promise<unknown> {
+    const active = this.requireSession(sessionId);
+    if (typeof active.context.storageState !== 'function') {
+      return { cookies: [], origins: [] };
+    }
+    // Return full context storageState (preserving valid non-root Path=/... cookies) and rely
+    // on BrowserSessionManager.filterStorageStateForOrigin for strict RFC 6265/6454 origin scoping.
+    return await active.context.storageState();
   }
 
   private assertFillPageOrigin(page: PlaywrightPage, origin: string): void {
@@ -1233,9 +2133,9 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
 
   async handback(sessionId: string): Promise<BrowserSnapshot> {
     const active = this.requireSession(sessionId);
-    active.guardMode = 'guarded';
     active.actionGuard = null;
-    // On handback the agent re-reads the page state rather than trusting cached snapshot.
+    // On handback the agent re-reads the page state rather than trusting cached snapshot;
+    // guardMode is restored by BrowserSessionManager only after URL policy validation succeeds.
     return this.snapshot(sessionId);
   }
 
@@ -1243,6 +2143,8 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     const active = this.sessions.get(sessionId);
     if (!active) return;
     this.sessions.delete(sessionId);
+    active.liveListeners.clear();
+    await this.stopLiveStream(active).catch(() => undefined);
     await active.context.close().catch(() => undefined);
     await active.releaseBrowser().catch(() => undefined);
   }

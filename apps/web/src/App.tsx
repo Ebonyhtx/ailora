@@ -1,4 +1,5 @@
 import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import type {
   DeclarativeAnswerPayload,
   DeclarativeAnswerRecord,
@@ -35,7 +36,9 @@ import type {
   ApprovalPolicyState,
   BackupPreviewPayload,
   BoardRecord,
+  BrowserBridgeStatusPayload,
   BrowserSessionRecord,
+  BrowserSiteStateRecord,
   BundledCatalogPayload,
   CharacterAvatarConfig,
   CompanionTab,
@@ -117,6 +120,11 @@ const CollectionWorkspace = lazy(() =>
 const MailboxWorkspace = lazy(() =>
   import('./components/MailboxWorkspace.js').then((module) => ({
     default: module.MailboxWorkspace,
+  })),
+);
+const BrowserWorkspace = lazy(() =>
+  import('./components/BrowserWorkspace.js').then((module) => ({
+    default: module.BrowserWorkspace,
   })),
 );
 const CommitmentDetailDialog = lazy(() =>
@@ -222,10 +230,6 @@ export function App() {
     if (typeof window === 'undefined') return true;
     return window.innerWidth >= 1024;
   });
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return window.innerWidth <= 640;
-  });
   const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
   const [selectedLibraryItemId, setSelectedLibraryItemId] = useState<string | null>(null);
   const [filesTreeRequest, setFilesTreeRequest] = useState<{
@@ -279,6 +283,11 @@ export function App() {
   const [capsuleItems, setCapsuleItems] = useState<CapsuleItemRecord[]>([]);
   const [digestItems, setDigestItems] = useState<CapsuleItemRecord[]>([]);
   const [browserSessions, setBrowserSessions] = useState<BrowserSessionRecord[]>([]);
+  const [selectedBrowserSessionId, setSelectedBrowserSessionId] = useState<string | null>(null);
+  const [browserSiteStates, setBrowserSiteStates] = useState<BrowserSiteStateRecord[]>([]);
+  const [browserBridgeStatus, setBrowserBridgeStatus] = useState<BrowserBridgeStatusPayload | null>(
+    null,
+  );
   const [identityDocs, setIdentityDocs] = useState<IdentityDocRecord[]>([]);
   const [goals, setGoals] = useState<GoalRecord[]>([]);
   const [boards, setBoards] = useState<BoardRecord[]>([]);
@@ -478,6 +487,17 @@ export function App() {
     null,
   );
   const [browserSessionBusy, setBrowserSessionBusy] = useState(false);
+  const [browserSavingLogin, setBrowserSavingLogin] = useState(false);
+  const browserBusyCountRef = useRef(0);
+  const inspectBrowserSeqRef = useRef(0);
+  const beginBrowserBusy = useCallback(() => {
+    browserBusyCountRef.current += 1;
+    setBrowserSessionBusy(true);
+  }, []);
+  const endBrowserBusy = useCallback(() => {
+    browserBusyCountRef.current = Math.max(0, browserBusyCountRef.current - 1);
+    setBrowserSessionBusy(browserBusyCountRef.current > 0);
+  }, []);
 
   // Composer island isolation (ADR-0094) & transient notices
   const [composerListening, setComposerListening] = useState(false);
@@ -815,6 +835,10 @@ export function App() {
           setPermissionActivity(Array.isArray(a?.recent_activity) ? a.recent_activity : []);
         })
         .catch(() => undefined);
+      void ailoraApi
+        .listBrowserSiteStates()
+        .then((res) => setBrowserSiteStates(Array.isArray(res?.items) ? res.items : []))
+        .catch(() => undefined);
       setUsageLoading(true);
       void ailoraApi
         .getUsageBreakdown(usageRange)
@@ -901,7 +925,6 @@ export function App() {
     const updateViewport = () => {
       const desktop = window.innerWidth >= 1024;
       setIsDesktopViewport(desktop);
-      setIsMobileViewport(window.innerWidth <= 640);
       if (!desktop) {
         setSplitDocked(false);
       }
@@ -1519,7 +1542,7 @@ export function App() {
           wsMuxRef.current?.updateSinceSeq(eventsRes.value.next_seq);
         }
         if (browserRes.status === 'fulfilled') {
-          setBrowserSessions(browserRes.value.items);
+          setBrowserSessions(Array.isArray(browserRes.value?.items) ? browserRes.value.items : []);
         }
 
         if (resolvedThreadId === initialThreadId && initialMessagesRes.status === 'fulfilled') {
@@ -1889,9 +1912,10 @@ export function App() {
           void ailoraApi
             .listBrowserSessions()
             .then((r) => {
-              setBrowserSessions(r.items);
+              const items = Array.isArray(r?.items) ? r.items : [];
+              setBrowserSessions(items);
               setInspectBrowserSession((prev) =>
-                prev ? (r.items.find((item) => item.id === prev.id) ?? prev) : prev,
+                prev ? (items.find((item) => item.id === prev.id) ?? prev) : prev,
               );
             })
             .catch(() => undefined);
@@ -3431,28 +3455,158 @@ export function App() {
 
   const refreshBrowserSessions = useCallback(async () => {
     const result = await ailoraApi.listBrowserSessions().catch(() => null);
-    if (!result) return;
+    if (!result || !Array.isArray(result.items)) return;
     setBrowserSessions(result.items);
     setInspectBrowserSession((prev) =>
       prev ? (result.items.find((item) => item.id === prev.id) ?? prev) : prev,
     );
   }, []);
 
-  const handleInspectBrowserSession = useCallback((sessionId: string) => {
-    void ailoraApi
-      .getBrowserSession(sessionId)
-      .then((detail) => setInspectBrowserSession(detail.session))
-      .catch(() => undefined);
+  const refreshBrowserSiteStates = useCallback(async () => {
+    try {
+      const res = await ailoraApi.listBrowserSiteStates();
+      setBrowserSiteStates(Array.isArray(res?.items) ? res.items : []);
+    } catch {
+      // ignore transient errors
+    }
   }, []);
 
+  const closeInspectBrowserSession = useCallback(() => {
+    inspectBrowserSeqRef.current += 1;
+    setInspectBrowserSession(null);
+  }, []);
+
+  const handleInspectBrowserSession = useCallback(
+    (sessionId: string) => {
+      const seq = ++inspectBrowserSeqRef.current;
+      void refreshBrowserSiteStates();
+      void ailoraApi
+        .getBrowserSession(sessionId)
+        .then((detail) => {
+          if (inspectBrowserSeqRef.current === seq) {
+            setInspectBrowserSession(detail.session);
+          }
+        })
+        .catch(() => undefined);
+    },
+    [refreshBrowserSiteStates],
+  );
+
+  const browserSavedOrigins = useMemo(
+    () => new Set(browserSiteStates.map((item) => item.origin)),
+    [browserSiteStates],
+  );
+
+  const refreshBrowserBridgeStatus = useCallback(async () => {
+    try {
+      const res = await ailoraApi.getBrowserBridgeStatus();
+      setBrowserBridgeStatus(res);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  const refreshBrowserWorkspace = useCallback(async () => {
+    await Promise.all([
+      refreshBrowserSessions(),
+      refreshBrowserSiteStates(),
+      refreshBrowserBridgeStatus(),
+    ]);
+  }, [refreshBrowserBridgeStatus, refreshBrowserSessions, refreshBrowserSiteStates]);
+
+  const handleOpenBrowserUrl = useCallback(
+    async (url: string): Promise<boolean> => {
+      beginBrowserBusy();
+      try {
+        const res = await ailoraApi.openBrowserSession({ url });
+        setBrowserSessions((prev) => [
+          res.session,
+          ...prev.filter((item) => item.id !== res.session.id),
+        ]);
+        setSelectedBrowserSessionId(res.session.id);
+        await refreshBrowserWorkspace();
+        return true;
+      } catch (err) {
+        showTransientNote(formatLocalizedError(err, locale));
+        return false;
+      } finally {
+        endBrowserBusy();
+      }
+    },
+    [beginBrowserBusy, endBrowserBusy, locale, refreshBrowserWorkspace, showTransientNote],
+  );
+
+  const handleOpenExtensionTabSession = useCallback(
+    async (tabId: string): Promise<boolean> => {
+      beginBrowserBusy();
+      try {
+        const res = await ailoraApi.openBrowserSession({
+          provider: 'extension-tab',
+          tab_id: tabId,
+        });
+        setBrowserSessions((prev) => [
+          res.session,
+          ...prev.filter((item) => item.id !== res.session.id),
+        ]);
+        setSelectedBrowserSessionId(res.session.id);
+        await refreshBrowserWorkspace();
+        return true;
+      } catch (err) {
+        showTransientNote(formatLocalizedError(err, locale));
+        return false;
+      } finally {
+        endBrowserBusy();
+      }
+    },
+    [beginBrowserBusy, endBrowserBusy, locale, refreshBrowserWorkspace, showTransientNote],
+  );
+
+  const handleSaveBrowserSiteLogin = useCallback(
+    async (sessionId: string) => {
+      setBrowserSavingLogin(true);
+      try {
+        await ailoraApi.saveBrowserSiteLogin(sessionId);
+        await refreshBrowserSiteStates();
+        showTransientNote(copy.browserWorkspace.loginSavedToast);
+      } catch (err) {
+        showTransientNote(formatLocalizedError(err, locale));
+      } finally {
+        setBrowserSavingLogin(false);
+      }
+    },
+    [copy.browserWorkspace.loginSavedToast, locale, refreshBrowserSiteStates, showTransientNote],
+  );
+
+  const handleDeleteBrowserSiteState = useCallback(
+    async (id: string) => {
+      try {
+        await ailoraApi.deleteBrowserSiteState(id);
+        await refreshBrowserSiteStates();
+      } catch (err) {
+        showTransientNote(formatLocalizedError(err, locale));
+      }
+    },
+    [locale, refreshBrowserSiteStates, showTransientNote],
+  );
+
   const handleBrowserSessionAction = useCallback(
-    async (sessionId: string, action: 'takeover' | 'handback' | 'stop') => {
-      setBrowserSessionBusy(true);
+    async (
+      sessionId: string,
+      action: 'takeover' | 'handback' | 'stop',
+      options?: { readonly remember_login?: boolean | undefined },
+    ) => {
+      beginBrowserBusy();
       try {
         if (action === 'stop') {
           await ailoraApi.stopBrowserSession(sessionId);
         } else {
-          await ailoraApi.browserSessionControl(sessionId, action);
+          const controlRes = await ailoraApi.browserSessionControl(sessionId, action, options);
+          if (controlRes.saved_login_origin) {
+            void refreshBrowserSiteStates();
+          }
+          if (controlRes.resumed_run) {
+            showTransientNote(copy.browserWorkspace.resumedToast);
+          }
         }
         const detail = await ailoraApi.getBrowserSession(sessionId).catch(() => null);
         if (detail) {
@@ -3468,10 +3622,19 @@ export function App() {
       } catch (err) {
         showTransientNote(formatLocalizedError(err, locale));
       } finally {
-        setBrowserSessionBusy(false);
+        endBrowserBusy();
       }
     },
-    [loadMessagesForThread, locale, refreshBrowserSessions, showTransientNote],
+    [
+      beginBrowserBusy,
+      copy.browserWorkspace.resumedToast,
+      endBrowserBusy,
+      loadMessagesForThread,
+      locale,
+      refreshBrowserSessions,
+      refreshBrowserSiteStates,
+      showTransientNote,
+    ],
   );
 
   // Jump from CompanionPanel Requests tab -> dialogue message
@@ -3784,6 +3947,17 @@ export function App() {
             void refreshMailbox();
           }}
           mailboxUnreadCount={mailboxData?.summary.unhandled_count ?? 0}
+          onOpenBrowser={() => {
+            setSplitDocked(false);
+            setActiveBoardId(null);
+            setSelectedLibraryItemId(null);
+            runCalmViewTransition(() => setWorkspaceView('browser'));
+            void refreshBrowserWorkspace();
+          }}
+          browserActiveCount={browserSessions.filter((s) => s.state !== 'closed').length}
+          browserNeedsTakeover={browserSessions.some(
+            (s) => s.state === 'paused' || s.state === 'user_takeover',
+          )}
           onOpenBoard={(boardId) => {
             setSelectedLibraryItemId(null);
             setActiveBoardId(boardId);
@@ -3855,7 +4029,7 @@ export function App() {
           onOpenReceipt={
             showReceiptEntry ? (messageId) => setReceiptMessageId(messageId) : undefined
           }
-          showBrowserTab={isMobileViewport}
+          showBrowserTab={false}
           browserSessions={browserSessions}
           onChangeTab={setCompanionTab}
           onClose={() =>
@@ -4098,6 +4272,55 @@ export function App() {
                   runCalmViewTransition(() => setWorkspaceView('dialogue'));
                   handleSelectThread(res.thread_id);
                 }}
+              />
+            </SurfaceBoundary>
+          ) : null}
+
+          {workspaceView === 'browser' ? (
+            <SurfaceBoundary
+              loadingLabel={copy.surfaceLoadingLabel}
+              errorLabel={copy.surfaceLoadFailed}
+              reloadLabel={copy.surfaceReloadBtn}
+            >
+              <BrowserWorkspace
+                copy={copy}
+                locale={locale}
+                docked={isSplit}
+                sessions={browserSessions}
+                selectedSessionId={selectedBrowserSessionId}
+                siteStates={browserSiteStates}
+                bridgeStatus={browserBridgeStatus}
+                busy={browserSessionBusy}
+                onSelectSession={setSelectedBrowserSessionId}
+                onOpenUrl={handleOpenBrowserUrl}
+                onOpenExtensionTab={handleOpenExtensionTabSession}
+                onSessionAction={handleBrowserSessionAction}
+                onSaveLogin={handleSaveBrowserSiteLogin}
+                onDeleteSiteState={handleDeleteBrowserSiteState}
+                onCreateBridgePair={async () => {
+                  try {
+                    const pair = await ailoraApi.createBrowserBridgePair(
+                      copy.browserWorkspace.tabLocalChrome,
+                    );
+                    await refreshBrowserBridgeStatus();
+                    return pair;
+                  } catch (err) {
+                    showTransientNote(formatLocalizedError(err, locale));
+                    return null;
+                  }
+                }}
+                onRevokeBridgeToken={async (id) => {
+                  try {
+                    await ailoraApi.revokeBrowserBridgeToken(id);
+                    await refreshBrowserBridgeStatus();
+                    return true;
+                  } catch (err) {
+                    showTransientNote(formatLocalizedError(err, locale));
+                    return false;
+                  }
+                }}
+                onRefresh={refreshBrowserWorkspace}
+                onRefreshBridge={refreshBrowserBridgeStatus}
               />
             </SurfaceBoundary>
           ) : null}
@@ -4442,6 +4665,54 @@ export function App() {
           </SurfaceBoundary>
         ) : null}
 
+        {/* Workspace-visible transient notice when ComposerIsland is unmounted */}
+        {!showDialoguePane && transientNote ? (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="workspace-transient-note"
+            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 rounded-2xl px-4 py-2 text-xs max-w-[min(520px,calc(100vw-32px))]"
+            style={{
+              background: 'var(--ailora-surface-elevated)',
+              border: '1px solid var(--ailora-border-strong)',
+              color: 'var(--ailora-text-primary)',
+              boxShadow: 'var(--ailora-shadow-lifted)',
+            }}
+          >
+            <span className="min-w-0 break-words">{transientNote}</span>
+            {transientAction ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const act = transientAction;
+                  setTransientNote(null);
+                  setTransientAction(null);
+                  act.onAction();
+                }}
+                className="ailora-hit rounded-lg px-2.5 py-1 text-xs font-medium border-0 cursor-pointer shrink-0"
+                style={{
+                  background: 'var(--ailora-accent-seal)',
+                  color: 'var(--ailora-accent-seal-ink)',
+                }}
+              >
+                {transientAction.label}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              aria-label={copy.closeLabel}
+              onClick={() => {
+                setTransientNote(null);
+                setTransientAction(null);
+              }}
+              className="ailora-hit inline-flex items-center justify-center rounded-lg border-0 bg-transparent p-1 cursor-pointer shrink-0"
+              style={{ color: 'var(--ailora-text-muted)' }}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+
         {/* Quiet Settings Modal */}
         {settingsOpen ? (
           <SurfaceBoundary
@@ -4474,6 +4745,11 @@ export function App() {
               catalog={bundledCatalog}
               vaultCredentials={vaultCredentials}
               personalVault={personalVault}
+              browserSiteStates={browserSiteStates}
+              onDeleteBrowserSiteState={async (id) => {
+                await ailoraApi.deleteBrowserSiteState(id);
+                await refreshBrowserSiteStates();
+              }}
               emailAccounts={emailAccounts}
               inboundEmails={inboundEmails}
               inboundEmailsLoading={inboundEmailsLoading}
@@ -4960,8 +5236,11 @@ export function App() {
                 closeInspectRoutine();
                 setInspectRequestDetail(null);
                 setInspectRequestLoading(false);
-                setInspectBrowserSession(null);
+                closeInspectBrowserSession();
                 setBrowserSessions([]);
+                setBrowserSiteStates([]);
+                setBrowserBridgeStatus(null);
+                setSelectedBrowserSessionId(null);
                 setActiveBoardId(null);
                 setSelectedLibraryItemId(null);
                 setWorkspaceView('dialogue');
@@ -5138,9 +5417,22 @@ export function App() {
               session={inspectBrowserSession}
               copy={copy}
               busy={browserSessionBusy}
-              onClose={() => setInspectBrowserSession(null)}
-              onAction={(sessionId, action) => {
-                void handleBrowserSessionAction(sessionId, action);
+              savingLogin={browserSavingLogin}
+              savedOrigins={browserSavedOrigins}
+              onClose={closeInspectBrowserSession}
+              onAction={(sessionId, action, options) => {
+                void handleBrowserSessionAction(sessionId, action, options);
+              }}
+              onSaveLogin={(sessionId) => {
+                void handleSaveBrowserSiteLogin(sessionId);
+              }}
+              onOpenWorkspace={(sessionId) => {
+                setSelectedBrowserSessionId(sessionId);
+                setSplitDocked(false);
+                setActiveBoardId(null);
+                setSelectedLibraryItemId(null);
+                runCalmViewTransition(() => setWorkspaceView('browser'));
+                void refreshBrowserWorkspace();
               }}
             />
           </SurfaceBoundary>

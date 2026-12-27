@@ -27,8 +27,12 @@ import type {
   BackupRestoreResult,
   BackupScope,
   BoardRecord,
+  BrowserBridgePairResponse,
+  BrowserBridgeStatusPayload,
+  BrowserProviderKind,
   BrowserSessionEventRecord,
   BrowserSessionRecord,
+  BrowserSiteStateRecord,
   BundlePreviewDescriptorRecord,
   BuiltInSopId,
   BuiltInSopSummary,
@@ -605,6 +609,17 @@ export const ailoraApi = {
     return requestJson(`/api/browser/sessions${activeOnly ? '?active=1' : ''}`);
   },
 
+  openBrowserSession(input: {
+    url?: string | undefined;
+    provider?: BrowserProviderKind | undefined;
+    tab_id?: string | undefined;
+  }): Promise<{ session: BrowserSessionRecord }> {
+    return requestJson('/api/browser/sessions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
   getBrowserSession(id: string): Promise<{
     session: BrowserSessionRecord;
     events: BrowserSessionEventRecord[];
@@ -615,14 +630,54 @@ export const ailoraApi = {
   browserSessionControl(
     id: string,
     action: 'takeover' | 'handback',
-  ): Promise<{ ok: boolean; session: BrowserSessionRecord }> {
+    options?: { readonly remember_login?: boolean | undefined },
+  ): Promise<{
+    ok: boolean;
+    session: BrowserSessionRecord;
+    resumed_run?: boolean | undefined;
+    saved_login_origin?: string | undefined;
+  }> {
     return requestJson(`/api/browser/sessions/${encodeURIComponent(id)}/${action}`, {
       method: 'POST',
+      ...(options ? { body: JSON.stringify(options) } : {}),
     });
   },
 
   stopBrowserSession(id: string): Promise<{ session: BrowserSessionRecord }> {
     return requestJson(`/api/browser/sessions/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+    });
+  },
+
+  saveBrowserSiteLogin(sessionId: string): Promise<{ item: BrowserSiteStateRecord }> {
+    return requestJson(`/api/browser/sessions/${encodeURIComponent(sessionId)}/save-login`, {
+      method: 'POST',
+    });
+  },
+
+  listBrowserSiteStates(): Promise<{ items: BrowserSiteStateRecord[] }> {
+    return requestJson('/api/browser/site-states');
+  },
+
+  deleteBrowserSiteState(id: string): Promise<{ ok: boolean }> {
+    return requestJson(`/api/browser/site-states/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getBrowserBridgeStatus(): Promise<BrowserBridgeStatusPayload> {
+    return requestJson('/api/browser/bridge/status');
+  },
+
+  createBrowserBridgePair(label?: string): Promise<BrowserBridgePairResponse> {
+    return requestJson('/api/browser/bridge/pair', {
+      method: 'POST',
+      body: JSON.stringify(label ? { label } : {}),
+    });
+  },
+
+  revokeBrowserBridgeToken(id: string): Promise<{ ok: boolean }> {
+    return requestJson(`/api/browser/bridge/tokens/${encodeURIComponent(id)}/revoke`, {
       method: 'POST',
     });
   },

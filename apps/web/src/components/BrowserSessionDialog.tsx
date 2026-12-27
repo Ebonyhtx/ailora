@@ -1,41 +1,40 @@
-import { Square } from 'lucide-react';
-import {
-  AnimatedCompass as Compass,
-  AnimatedHand as Hand,
-  AnimatedPlay as Play,
-  AnimatedX as X,
-} from './motion/icons/index.js';
+import { AnimatedX as X } from './motion/icons/index.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type { BrowserSessionRecord } from '../lib/types.js';
+import { BrowserLiveStage } from './BrowserLiveStage.js';
 
 export interface BrowserSessionDialogProps {
   readonly session: BrowserSessionRecord | null;
   readonly copy: CopyBundle;
   readonly busy?: boolean | undefined;
+  readonly savingLogin?: boolean | undefined;
+  readonly savedOrigins?: ReadonlySet<string> | undefined;
   readonly onClose: () => void;
-  readonly onAction: (sessionId: string, action: 'takeover' | 'handback' | 'stop') => void;
-}
-
-function sessionStateLabel(session: BrowserSessionRecord, copy: CopyBundle): string {
-  if (session.state === 'closed') return copy.browserEnded;
-  if (session.state === 'user_takeover') return copy.browserWaiting;
-  if (session.state === 'paused') {
-    return session.pause_reason === 'rate_limited' ? copy.browserPaused : copy.browserWaiting;
-  }
-  return copy.browserBrowsing;
+  readonly onAction: (
+    sessionId: string,
+    action: 'takeover' | 'handback' | 'stop',
+    options?: { readonly remember_login?: boolean | undefined },
+  ) => void;
+  readonly onSaveLogin?: ((sessionId: string) => void) | undefined;
+  readonly onOpenWorkspace?: ((sessionId: string) => void) | undefined;
 }
 
 /**
- * Clean detail view for a browser session opened from a live card or the mobile-only 浏览 tab.
- * Closing this dialog never stops the session; only the explicit 停止 button ends it.
+ * Clean live detail dialog for a browser session opened from an inline chat slip card.
+ * Reuses `BrowserLiveStage` for real-time screencast + interactive takeover and offers a 1-click
+ * jump to the full-width `浏览` workspace. Closing never stops the session.
  */
 export function BrowserSessionDialog({
   session,
   copy,
   busy = false,
+  savingLogin = false,
+  savedOrigins,
   onClose,
   onAction,
+  onSaveLogin,
+  onOpenWorkspace,
 }: BrowserSessionDialogProps) {
   const {
     ref,
@@ -61,16 +60,6 @@ export function BrowserSessionDialog({
             style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
           >
             <div className="min-w-0 space-y-1">
-              <span
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
-                style={{
-                  background: 'var(--ailora-surface-subtle)',
-                  color: 'var(--ailora-text-secondary)',
-                }}
-              >
-                <Compass size={16} aria-hidden="true" />
-                {sessionStateLabel(session, copy)}
-              </span>
               <h2 className="ailora-serif text-lg font-medium m-0 break-words">{title}</h2>
               <p className="m-0 text-xs truncate" style={{ color: 'var(--ailora-text-muted)' }}>
                 {session.site || session.url}
@@ -86,81 +75,26 @@ export function BrowserSessionDialog({
             </button>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 ailora-scroll space-y-4">
-            {session.last_screenshot_path ? (
-              <img
-                src={`/api/browser/sessions/${encodeURIComponent(session.id)}/screenshot?t=${encodeURIComponent(session.updated_at)}`}
-                alt={title}
-                width={1280}
-                height={800}
-                loading="lazy"
-                decoding="async"
-                className="w-full rounded-2xl border"
-                style={{ borderColor: 'var(--ailora-border-subtle)' }}
-              />
-            ) : (
-              <div
-                className="rounded-2xl px-4 py-8 text-xs text-center"
-                style={{
-                  background: 'var(--ailora-surface-elevated)',
-                  color: 'var(--ailora-text-muted)',
-                }}
-              >
-                {session.url}
-              </div>
-            )}
-            {session.pause_reason ? (
-              <p className="m-0 text-xs" style={{ color: 'var(--ailora-accent-seal)' }}>
-                {session.pause_reason === 'rate_limited' ? copy.browserPaused : copy.browserWaiting}
-              </p>
-            ) : null}
-            <div className="flex flex-wrap items-center gap-2">
-              {session.state === 'closed' ? null : session.state === 'user_takeover' ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer border-0 inline-flex items-center gap-1.5"
-                  style={{
-                    background: 'var(--ailora-accent-seal)',
-                    color: 'var(--ailora-accent-seal-ink)',
-                  }}
-                  onClick={() => onAction(session.id, 'handback')}
-                >
-                  <Play size={16} aria-hidden="true" />
-                  {copy.browserHandback}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={busy}
-                  className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer border-0 inline-flex items-center gap-1.5"
-                  style={{
-                    background: 'var(--ailora-accent-seal)',
-                    color: 'var(--ailora-accent-seal-ink)',
-                  }}
-                  onClick={() => onAction(session.id, 'takeover')}
-                >
-                  <Hand size={16} aria-hidden="true" />
-                  {copy.browserTakeover}
-                </button>
-              )}
-              {session.state === 'closed' ? null : (
-                <button
-                  type="button"
-                  disabled={busy}
-                  className="ailora-hit rounded-xl px-4 py-2 text-sm cursor-pointer inline-flex items-center gap-1.5"
-                  style={{
-                    background: 'transparent',
-                    border: '1px solid var(--ailora-border-subtle)',
-                    color: 'var(--ailora-text-secondary)',
-                  }}
-                  onClick={() => onAction(session.id, 'stop')}
-                >
-                  <Square size={16} aria-hidden="true" />
-                  {copy.browserStop}
-                </button>
-              )}
-            </div>
+          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 ailora-scroll">
+            <BrowserLiveStage
+              session={session}
+              copy={copy}
+              busy={busy}
+              savingLogin={savingLogin}
+              savedOrigins={savedOrigins}
+              compact
+              onAction={onAction}
+              onSaveLogin={onSaveLogin}
+              onOpenWorkspace={
+                onOpenWorkspace
+                  ? () => {
+                      const sid = session.id;
+                      onClose();
+                      onOpenWorkspace(sid);
+                    }
+                  : undefined
+              }
+            />
           </div>
         </div>
       ) : null}

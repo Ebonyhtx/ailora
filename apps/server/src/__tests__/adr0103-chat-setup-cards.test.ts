@@ -118,7 +118,7 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
     const migDir = mkdtempSync(join(tmpdir(), 'ailora-mig-0005-'));
     tempDirs.push(migDir);
     const preUpgradeFiles = readdirSync(MIGRATIONS_DIR)
-      .filter((name) => /^\d{4}_.+\.sql$/.test(name) && !name.startsWith('0005_'))
+      .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name < '0005_')
       .sort();
     for (const name of preUpgradeFiles) {
       copyFileSync(join(MIGRATIONS_DIR, name), join(migDir, name));

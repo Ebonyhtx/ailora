@@ -282,18 +282,20 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     const KNOWN_MODEL_ALIASES = new Set(['openai', 'anthropic', 'google', 'custom', 'media_gen']);
     return c.json({
       vault_unlocked: status.vault_unlocked,
-      items: status.configured_handles.map((handle) => {
-        const alias = handle.replace(/^cred:\/\//, '');
-        const isModel =
-          handle.startsWith('cred://prof_') ||
-          KNOWN_MODEL_ALIASES.has(alias) ||
-          studioHandles.has(handle);
-        return {
-          handle,
-          alias,
-          kind: isModel ? ('model' as const) : ('custom' as const),
-        };
-      }),
+      items: status.configured_handles
+        .filter((handle) => !handle.startsWith('cred://browser_state_'))
+        .map((handle) => {
+          const alias = handle.replace(/^cred:\/\//, '');
+          const isModel =
+            handle.startsWith('cred://prof_') ||
+            KNOWN_MODEL_ALIASES.has(alias) ||
+            studioHandles.has(handle);
+          return {
+            handle,
+            alias,
+            kind: isModel ? ('model' as const) : ('custom' as const),
+          };
+        }),
     });
   });
 

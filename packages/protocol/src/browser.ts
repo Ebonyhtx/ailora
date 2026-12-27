@@ -22,13 +22,29 @@ export const BrowserActionNameSchema = z.enum([
   'snapshot',
   'click',
   'type',
+  'press_key',
+  'select_option',
+  'hover',
   'scroll',
+  'back',
+  'wait',
+  'tabs',
   'screenshot',
   'takeover',
   'handback',
   'close',
 ]);
 export type BrowserActionName = z.infer<typeof BrowserActionNameSchema>;
+
+export const BrowserTabInfoSchema = z
+  .object({
+    index: z.number().int().nonnegative(),
+    url: z.string(),
+    title: z.string(),
+    active: z.boolean(),
+  })
+  .strict();
+export type BrowserTabInfo = z.infer<typeof BrowserTabInfoSchema>;
 
 /**
  * Structured browser effects reported by the managed engine for a click/type action
@@ -58,8 +74,16 @@ export const BrowserActionRequestSchema = z
     session_id: z.string().min(1).max(128),
     action: BrowserActionNameSchema,
     url: z.string().url().optional(),
+    ref: z.string().min(1).max(64).optional(),
     selector: z.string().min(1).max(500).optional(),
     text: z.string().max(4000).optional(),
+    key: z.string().min(1).max(64).optional(),
+    value: z.string().max(500).optional(),
+    submit: z.boolean().optional(),
+    wait_ms: z.number().int().min(100).max(10_000).optional(),
+    tab_action: z.enum(['list', 'switch', 'close', 'new']).optional(),
+    tab_index: z.number().int().min(0).max(64).optional(),
+    remember_login: z.boolean().optional(),
     direction: z.enum(['up', 'down', 'top', 'bottom']).optional(),
     approval_id: z.string().min(1).max(128).optional(),
     preapproval_id: z.string().min(1).max(128).optional(),
@@ -93,6 +117,8 @@ export const BrowserSnapshotSchema = z
     url: z.string(),
     title: z.string(),
     text: z.string(),
+    aria_snapshot: z.string().optional(),
+    tabs: z.array(BrowserTabInfoSchema).max(64).optional(),
     is_login_page: z.boolean().default(false),
     has_captcha: z.boolean().default(false),
     looks_like_payment: z.boolean().default(false),
@@ -282,6 +308,18 @@ export function redactBrowserSnapshotSecret(
     url: scrubUrl(snapshot.url),
     title: scrubText(snapshot.title),
     text: scrubText(snapshot.text),
+    ...(snapshot.aria_snapshot !== undefined
+      ? { aria_snapshot: scrubText(snapshot.aria_snapshot) }
+      : {}),
+    ...(snapshot.tabs !== undefined
+      ? {
+          tabs: snapshot.tabs.map((tab) => ({
+            ...tab,
+            url: scrubUrl(tab.url),
+            title: scrubText(tab.title),
+          })),
+        }
+      : {}),
     ...(snapshot.payment_merchant !== undefined
       ? { payment_merchant: scrubText(snapshot.payment_merchant) }
       : {}),
@@ -331,6 +369,10 @@ export interface BrowserActionResult {
   readonly url?: string | undefined;
   readonly title?: string | undefined;
   readonly text?: string | undefined;
+  readonly aria_snapshot?: string | undefined;
+  readonly tabs?: readonly BrowserTabInfo[] | undefined;
+  readonly saved_login_origin?: string | undefined;
+  readonly save_login_error?: string | undefined;
   readonly screenshot_b64?: string | undefined;
   readonly screenshot_path?: string | undefined;
   readonly needs_takeover?: boolean | undefined;
@@ -342,7 +384,7 @@ export interface BrowserActionResult {
 }
 
 export interface BrowserSessionOpenInput {
-  readonly runId: string;
+  readonly runId?: string | null | undefined;
   readonly threadId?: string | undefined;
   readonly provider?: BrowserProvider | undefined;
   readonly allowedDomains?: readonly string[] | undefined;
@@ -356,6 +398,121 @@ export interface BrowserSessionOpenInput {
   /** UI/user-initiated open navigates as the human; agent worker opens stay agent-scoped. */
   readonly actor?: 'agent' | 'user' | undefined;
 }
+
+export const BrowserSiteStateRecordSchema = z
+  .object({
+    id: z.string().min(1).max(128),
+    origin: z.string().min(1).max(256),
+    site_label: z.string().min(1).max(160),
+    cookie_count: z.number().int().nonnegative(),
+    expires_at: z.string().nullable(),
+    last_used_at: z.string().nullable(),
+    created_at: z.string(),
+    updated_at: z.string(),
+  })
+  .strict();
+export type BrowserSiteStateRecord = z.infer<typeof BrowserSiteStateRecordSchema>;
+
+export const BrowserLiveClientFrameSchema = z.discriminatedUnion('type', [
+  z
+    .object({
+      type: z.literal('mouse'),
+      event: z.enum(['move', 'down', 'up', 'click', 'dblclick']),
+      x: z.number().finite().min(0).max(4096),
+      y: z.number().finite().min(0).max(4096),
+      button: z.enum(['left', 'middle', 'right']).optional(),
+      modifiers: z.number().int().min(0).max(15).optional(),
+      click_count: z.number().int().min(1).max(3).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('wheel'),
+      x: z.number().finite().min(0).max(4096),
+      y: z.number().finite().min(0).max(4096),
+      delta_x: z.number().finite().min(-5000).max(5000),
+      delta_y: z.number().finite().min(-5000).max(5000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('key'),
+      event: z.enum(['down', 'up', 'press']),
+      key: z.string().min(1).max(64),
+      code: z.string().max(64).optional(),
+      text: z.string().max(64).optional(),
+      modifiers: z.number().int().min(0).max(15).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('insert_text'),
+      text: z.string().min(1).max(4000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('nav'),
+      action: z.enum(['goto', 'back', 'forward', 'reload']),
+      url: z.string().max(2048).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('tab'),
+      action: z.enum(['switch', 'close', 'new']),
+      index: z.number().int().min(0).max(64).optional(),
+      url: z.string().max(2048).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('ping'),
+    })
+    .strict(),
+]);
+export type BrowserLiveClientFrame = z.infer<typeof BrowserLiveClientFrameSchema>;
+
+export const BrowserLiveServerFrameSchema = z.discriminatedUnion('type', [
+  z
+    .object({
+      type: z.literal('state'),
+      session: BrowserSessionRecordSchema,
+      tabs: z.array(BrowserTabInfoSchema).max(64),
+      viewport: z
+        .object({
+          width: z.number().int().positive(),
+          height: z.number().int().positive(),
+        })
+        .strict(),
+      has_saved_login: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('frame'),
+      data_b64: z.string().min(1),
+      mime_type: z.enum(['image/jpeg', 'image/png']),
+      viewport_width: z.number().int().positive(),
+      viewport_height: z.number().int().positive(),
+      ts: z.number().int().nonnegative(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('error'),
+      code: z.string().min(1).max(128),
+      message: z.string().min(1).max(500),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('pong'),
+      ts: z.number().int().nonnegative(),
+    })
+    .strict(),
+]);
+export type BrowserLiveServerFrame = z.infer<typeof BrowserLiveServerFrameSchema>;
 
 export const BrowserHtmlVerificationResultSchema = z
   .object({
@@ -498,6 +655,13 @@ export interface BrowserSessionPort {
       readonly origin_channel?: string | undefined;
     },
   ): Promise<BrowserActionResult>;
+  listExtensionTabs?(): ReadonlyArray<{
+    readonly tab_id: string;
+    readonly origin: string;
+    readonly title: string;
+    readonly token_id: string;
+    readonly connected: boolean;
+  }>;
 }
 
 export const BrowserBridgePairResponseSchema = z
@@ -584,8 +748,13 @@ export const BrowserBridgeServerFrameSchema = z.discriminatedUnion('type', [
       action: BrowserActionNameSchema,
       tab_id: z.string().min(1).max(128),
       url: z.string().optional(),
+      ref: z.string().optional(),
       selector: z.string().optional(),
       text: z.string().optional(),
+      key: z.string().optional(),
+      value: z.string().optional(),
+      submit: z.boolean().optional(),
+      wait_ms: z.number().int().min(100).max(10_000).optional(),
       direction: z.enum(['up', 'down', 'top', 'bottom']).optional(),
     })
     .strict(),

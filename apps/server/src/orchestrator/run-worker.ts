@@ -62,11 +62,13 @@ import {
   ACCEPTANCE_BUDGET_RESUME_DELIVERABLES_KEY,
   ACCEPTANCE_PENDING_GATE_DELIVERABLES_KEY,
   persistApprovalBlockedHandoff,
+  persistBrowserTakeoverBlockedHandoff,
   persistCheckpointBlockedHandoff,
   recordToolDispatchedVerifierDecision,
   runAcceptancePipeline,
   type AcceptancePresentationCallback,
 } from './acceptance/index.js';
+import { enqueueSteer } from './signal-bus.js';
 import { normalizeRunAgentRole } from './agent-roles.js';
 import { ConcurrentRunPool } from './pool.js';
 import type { RuntimeProgressCallback } from './progress-events.js';
@@ -1015,7 +1017,9 @@ export class RunWorker {
         return true;
       };
 
-      const denyNonRootHumanInterruption = (kind: 'checkpoint' | 'payment_reconfirm'): boolean => {
+      const denyNonRootHumanInterruption = (
+        kind: 'checkpoint' | 'payment_reconfirm' | 'browser_takeover',
+      ): boolean => {
         if (!activeRun.parent_run_id && normalizeRunAgentRole(activeRun.agent_role) === 'worker') {
           return false;
         }
@@ -1228,6 +1232,96 @@ export class RunWorker {
         return true;
       };
 
+      const handleBrowserTakeoverInterruption = async (
+        info: Extract<
+          NonNullable<WorkerRunResult['interruption']>,
+          { awaiting: 'browser_takeover' }
+        >,
+      ): Promise<boolean> => {
+        if (denyNonRootHumanInterruption('browser_takeover')) return true;
+        const outcome = withImmediateTx(this.db, () => {
+          const browserRow = this.db
+            .prepare('SELECT state, url FROM browser_sessions WHERE id = ?')
+            .get(info.session_id) as { state: string; url: string } | undefined;
+          const nowIso = new Date().toISOString();
+          if (browserRow?.state === 'agent_control') {
+            // Fast-handback race: the user already finished takeover and handed control back
+            // before the worker finished yielding. Stay runnable and steer to inspect the page.
+            let safeOrigin = '';
+            try {
+              const parsed = browserRow.url ? new URL(browserRow.url) : null;
+              if (parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:')) {
+                safeOrigin = parsed.origin;
+              }
+            } catch {
+              safeOrigin = '';
+            }
+            this.store.requeueRunningForResume(run.id, {
+              reason: 'browser_takeover_already_handed_back',
+              currentRound: roundsSeen,
+              leaseOwner: 'resume_pending',
+              leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+              nextStep: 'resume_worker',
+              checkpointState: {
+                browser_handback: {
+                  session_id: info.session_id,
+                  ...(safeOrigin ? { origin: safeOrigin } : {}),
+                  handed_back_at: nowIso,
+                },
+              },
+              nowIso,
+            });
+            enqueueSteer(this.db, {
+              runId: run.id,
+              threadId: activeRun.thread_id,
+              instruction: `用户已完成浏览器接管并归还控制权（会话 ${info.session_id}${safeOrigin ? `，站点：${safeOrigin}` : ''}）。请调用 browser(action="snapshot", session_id="${info.session_id}") 检查最新页面状态并继续原任务。`,
+              via: 'browser_takeover_handback',
+              nowIso,
+            });
+            return 'resumed' as const;
+          }
+          if (browserRow?.state === 'closed') {
+            this.store.transitionRun(run.id, 'failed', {
+              reason: 'browser_session_closed_before_takeover',
+              acceptanceStatus: 'not_applicable',
+              nowIso,
+            });
+            return 'closed' as const;
+          }
+          persistBrowserTakeoverBlockedHandoff(this.db, activeRun, info.session_id);
+          this.store.transitionRun(run.id, 'awaiting_user', {
+            reason: 'worker_awaiting_browser_takeover',
+            currentRound: roundsSeen,
+            nextStep: 'awaiting_user',
+            checkpointState: {
+              awaiting: 'browser_takeover',
+              browser_session_id: info.session_id,
+              reason: info.reason,
+              ...(info.site ? { site: info.site } : {}),
+              ...(info.url ? { url: info.url } : {}),
+            },
+            nowIso,
+          });
+          return 'awaiting' as const;
+        });
+        if (outcome === 'resumed') {
+          this.emitRunProgress(activeRun, 'working', 'browser_takeover_resumed');
+          this.onEventsFlushed?.();
+          setImmediate(() => {
+            void this.drainQueuedRuns().catch(() => undefined);
+          });
+          return true;
+        }
+        if (outcome === 'closed') {
+          this.emitRunProgress(activeRun, 'needs_attention', 'run_failed', { terminal: true });
+          this.onEventsFlushed?.();
+          return true;
+        }
+        this.emitRunProgress(activeRun, 'awaiting_user', 'browser_takeover_required');
+        this.onEventsFlushed?.();
+        return true;
+      };
+
       const handleHumanInterruption = async (): Promise<boolean> => {
         if (!(res.status === 'interrupted' && res.interruption)) return false;
         if (res.interruption.awaiting === 'approval') {
@@ -1238,6 +1332,9 @@ export class RunWorker {
         }
         if (res.interruption.awaiting === 'payment_reconfirm') {
           return handlePaymentReconfirmInterruption(res.interruption);
+        }
+        if (res.interruption.awaiting === 'browser_takeover') {
+          return handleBrowserTakeoverInterruption(res.interruption);
         }
         return false;
       };

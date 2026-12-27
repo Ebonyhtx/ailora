@@ -150,6 +150,8 @@ export interface GenerateChatRequest {
   readonly maxSteps?: number | undefined;
   /** Stop the multi-step tool loop right after any of these tools executes (e.g. `finish`). */
   readonly stopWhenToolNames?: readonly string[] | undefined;
+  /** Optional custom predicate checked after each tool step to halt further model turns immediately. */
+  readonly stopWhen?: (() => boolean) | undefined;
   readonly onStepFinish?: ((step: { readonly toolNames: readonly string[] }) => void) | undefined;
   readonly onToolExecutionStart?:
     | ((info: {
@@ -486,6 +488,12 @@ export class ModelGateway {
     return getBundledCatalogView();
   }
 
+  private listVisibleVaultHandles(): readonly string[] {
+    return this.options.vault
+      .listHandles()
+      .filter((handle) => this.options.vault.getNamespace(handle) !== 'browser');
+  }
+
   getVaultStatus(): {
     readonly vault_unlocked: boolean;
     readonly configured_handles: readonly string[];
@@ -495,8 +503,26 @@ export class ModelGateway {
     }
     return {
       vault_unlocked: true,
-      configured_handles: this.options.vault.listHandles(),
+      configured_handles: this.listVisibleVaultHandles(),
     };
+  }
+
+  clearBrowserSiteCredentials(): number {
+    if (!this.options.vault.isUnlocked) return 0;
+    const handles = this.options.vault
+      .listHandles()
+      .filter((handle) => this.options.vault.getNamespace(handle) === 'browser');
+    let removed = 0;
+    for (const handle of handles) {
+      try {
+        if (this.options.vault.deleteSecretForNamespace(handle, 'browser')) {
+          removed += 1;
+        }
+      } catch {
+        // Best-effort cleanup during Day-0 reset.
+      }
+    }
+    return removed;
   }
 
   isTierReady(tier: Exclude<ModelTier, 'embedding'>): boolean {
@@ -615,7 +641,7 @@ export class ModelGateway {
       targetRef: validatedHandle,
       metadata: { configured: true },
     });
-    return this.options.vault.listHandles();
+    return this.listVisibleVaultHandles();
   }
 
   /**
@@ -1623,6 +1649,10 @@ export class ModelGateway {
                   lastStep?.toolCalls?.some((call) => stopToolNames.has(call.toolName)),
                 );
               });
+            }
+            if (req.stopWhen) {
+              const predicate = req.stopWhen;
+              stopConditions.push(() => Boolean(predicate()));
             }
             if (repairGuard) {
               stopConditions.push(({ steps }) => {

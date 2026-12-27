@@ -317,6 +317,84 @@ export class RunStore {
     });
   }
 
+  /**
+   * Re-queues an already-running run in place for immediate worker resume (for example,
+   * when a user completes browser takeover & handback before the worker finishes yielding
+   * into `awaiting_user`). Avoids an illegal `running -> running` state transition.
+   */
+  requeueRunningForResume(
+    runId: string,
+    options: {
+      readonly leaseOwner: string;
+      readonly leaseExpiresAt: string;
+      readonly currentRound?: number | undefined;
+      readonly checkpointState?: Record<string, unknown> | undefined;
+      readonly nextStep?: string | null | undefined;
+      readonly reason?: string | undefined;
+      readonly nowIso?: string | undefined;
+    },
+  ): RunRow {
+    const nowIso = options.nowIso ?? new Date().toISOString();
+    return withImmediateTxIfNeeded(this.db, () => {
+      const current = this.requireRun(runId);
+      if (current.status !== 'running') {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          `requeueRunningForResume requires status "running", got "${current.status}"`,
+        );
+      }
+      const nextRound = options.currentRound ?? current.current_round;
+      this.db
+        .prepare(
+          `UPDATE runs
+           SET current_round = ?, lease_owner = ?, lease_expires_at = ?, updated_at = ?
+           WHERE id = ? AND status = 'running'`,
+        )
+        .run(nextRound, options.leaseOwner, options.leaseExpiresAt, nowIso, runId);
+
+      if (options.checkpointState !== undefined) {
+        const parentRow = this.db
+          .prepare(
+            `SELECT checkpoint_id, step_index FROM run_checkpoints
+             WHERE run_id = ? ORDER BY rowid DESC LIMIT 1`,
+          )
+          .get(runId) as { checkpoint_id: string; step_index: number } | undefined;
+
+        this.db
+          .prepare(
+            `INSERT INTO run_checkpoints (
+               checkpoint_id, run_id, parent_id, step_index, durability, state_json, next_step, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            `chk_${randomUUID()}`,
+            runId,
+            parentRow?.checkpoint_id ?? null,
+            nextRound,
+            current.durability,
+            JSON.stringify(options.checkpointState),
+            options.nextStep ?? null,
+            nowIso,
+          );
+      }
+
+      appendEventLog(this.db, {
+        eventType: 'run.updated',
+        entityType: 'run',
+        entityId: runId,
+        payload: {
+          run_id: runId,
+          status: 'running',
+          current_round: nextRound,
+          ...(options.reason !== undefined ? { reason: options.reason } : {}),
+        },
+        createdAt: nowIso,
+      });
+
+      return this.requireRun(runId);
+    });
+  }
+
   transitionRun(
     runId: string,
     toStatus: RunStatus,

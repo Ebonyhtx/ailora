@@ -1239,6 +1239,16 @@
     max-height: min(520px, 84dvh);
   }
 
+  .ailora-dialog.ailora-dialog-browser {
+    width: min(860px, calc(100vw - 24px));
+    max-height: min(820px, 90dvh);
+  }
+  dialog.ailora-dialog.ailora-dialog-browser[open] {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
   /* Quiet editorial callout inside Self / Soul / Memory document view */
   .editorial-callout {
     margin: 0 0 var(--ailora-space-24);

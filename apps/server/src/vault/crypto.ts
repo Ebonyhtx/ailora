@@ -61,6 +61,7 @@ export const CredentialNamespaceSchema = z.enum([
   'email',
   'mcp',
   'connector',
+  'browser',
   'general',
 ]);
 export type CredentialNamespace = z.infer<typeof CredentialNamespaceSchema>;
@@ -72,6 +73,7 @@ export function inferDefaultCredentialNamespace(handle: string): CredentialNames
   if (lower.startsWith('cred://pvault_')) return 'personal';
   if (lower.startsWith('cred://email_')) return 'email';
   if (lower.startsWith('cred://ext_agent_')) return 'connector';
+  if (lower.startsWith('cred://browser_state_')) return 'browser';
   if (lower.startsWith('cred://mcp-oauth-') || lower.startsWith('cred://mcp-elicitation-')) {
     return 'mcp';
   }
@@ -272,8 +274,10 @@ export class SealedVault {
       this.namespaces = new Map(Object.entries(payloadJson.namespaces ?? {}));
       this.unlocked = true;
 
-      for (const value of this.secrets.values()) {
-        this.observer?.registerSecret(value);
+      for (const [handle, value] of this.secrets.entries()) {
+        if (this.getNamespace(handle) !== 'browser') {
+          this.observer?.registerSecret(value);
+        }
       }
     } finally {
       kek.fill(0);
@@ -351,15 +355,26 @@ export class SealedVault {
         allowUnboundNew: true,
       });
       this.namespaces.set(validatedHandle, options.namespace);
-    } else if (!this.namespaces.has(validatedHandle)) {
-      this.namespaces.set(validatedHandle, inferDefaultCredentialNamespace(validatedHandle));
+    } else {
+      const existingOrInferred = this.getNamespace(validatedHandle);
+      if (existingOrInferred === 'browser') {
+        throw new AiloraError(
+          'ERR_AUTH_FORBIDDEN',
+          `Secret handle "${validatedHandle}" belongs to the isolated "browser" namespace`,
+        );
+      }
+      if (!this.namespaces.has(validatedHandle)) {
+        this.namespaces.set(validatedHandle, existingOrInferred);
+      }
     }
     this.secrets.set(validatedHandle, plaintext);
-    this.observer?.registerSecret(plaintext);
+    if (this.getNamespace(validatedHandle) !== 'browser') {
+      this.observer?.registerSecret(plaintext);
+    }
     this.persistCurrentPayload();
   }
 
-  getSecret(handle: string): string {
+  private readSecretUnchecked(handle: string): string {
     const validatedHandle = CredentialHandleSchema.parse(handle);
     if (!this.isUnlocked || !this.dek) {
       throw new AiloraError('ERR_VAULT_LOCKED', 'Vault is locked');
@@ -374,12 +389,23 @@ export class SealedVault {
     return secret;
   }
 
-  getSecretForNamespace(handle: string, expected: CredentialNamespace): string {
-    this.assertHandleUsableInNamespace(handle, expected);
-    return this.getSecret(handle);
+  getSecret(handle: string): string {
+    const validatedHandle = CredentialHandleSchema.parse(handle);
+    if (this.getNamespace(validatedHandle) === 'browser') {
+      throw new AiloraError(
+        'ERR_AUTH_FORBIDDEN',
+        `Secret handle "${validatedHandle}" belongs to the isolated "browser" namespace`,
+      );
+    }
+    return this.readSecretUnchecked(validatedHandle);
   }
 
-  deleteSecret(handle: string): boolean {
+  getSecretForNamespace(handle: string, expected: CredentialNamespace): string {
+    this.assertHandleUsableInNamespace(handle, expected);
+    return this.readSecretUnchecked(handle);
+  }
+
+  private deleteSecretUnchecked(handle: string): boolean {
     const validatedHandle = CredentialHandleSchema.parse(handle);
     if (!this.isUnlocked || !this.dek) {
       throw new AiloraError('ERR_VAULT_LOCKED', 'Vault is locked');
@@ -392,9 +418,20 @@ export class SealedVault {
     return existed;
   }
 
+  deleteSecret(handle: string): boolean {
+    const validatedHandle = CredentialHandleSchema.parse(handle);
+    if (this.getNamespace(validatedHandle) === 'browser') {
+      throw new AiloraError(
+        'ERR_AUTH_FORBIDDEN',
+        `Secret handle "${validatedHandle}" belongs to the isolated "browser" namespace`,
+      );
+    }
+    return this.deleteSecretUnchecked(validatedHandle);
+  }
+
   deleteSecretForNamespace(handle: string, expected: CredentialNamespace): boolean {
     this.assertHandleUsableInNamespace(handle, expected, { allowUnboundNew: true });
-    return this.deleteSecret(handle);
+    return this.deleteSecretUnchecked(handle);
   }
 
   listHandles(): readonly string[] {

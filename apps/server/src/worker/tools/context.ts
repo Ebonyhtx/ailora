@@ -13,6 +13,7 @@ import { assertWorkerSkillAuthorized } from '../skill-catalog.js';
 import { createWorkspaceSnapshot, findPreMutationSnapshot } from '../workspace-snapshots.js';
 import {
   buildWorkerPolicyDenialResult,
+  type PendingBrowserTakeoverState,
   type PendingCheckpointState,
   type PendingPaymentReconfirmState,
   type WorkerToolsSessionState,
@@ -69,6 +70,9 @@ export interface WorkerToolsContext {
   readonly suspendForCheckpoint: (pending: PendingCheckpointState) => Record<string, unknown>;
   readonly suspendForPaymentReconfirm: (
     pending: PendingPaymentReconfirmState,
+  ) => Record<string, unknown>;
+  readonly suspendForBrowserTakeover: (
+    pending: PendingBrowserTakeoverState,
   ) => Record<string, unknown>;
   readonly handleSpendOrCheckpointError: (err: unknown) => Record<string, unknown> | null;
   readonly authorizeOrSetApproval: (request: {
@@ -347,6 +351,19 @@ export function createWorkerToolsContext(input: {
     };
   };
 
+  const suspendForBrowserTakeover = (
+    pending: PendingBrowserTakeoverState,
+  ): Record<string, unknown> => {
+    if (!state.pendingBrowserTakeover) state.pendingBrowserTakeover = pending;
+    return {
+      ok: false,
+      needs_takeover: true,
+      session_id: pending.session_id,
+      reason: pending.reason,
+      error: `Waiting for user takeover on browser session "${pending.session_id}" (${pending.reason}).`,
+    };
+  };
+
   const handleSpendOrCheckpointError = (err: unknown): Record<string, unknown> | null => {
     if (!(err instanceof AiloraError)) return null;
     if (err.code === 'ERR_HUMAN_CHECKPOINT_REQUIRED') {
@@ -571,6 +588,7 @@ export function createWorkerToolsContext(input: {
     suspendForApproval,
     suspendForCheckpoint,
     suspendForPaymentReconfirm,
+    suspendForBrowserTakeover,
     handleSpendOrCheckpointError,
     authorizeOrSetApproval,
     persistReadHashes,

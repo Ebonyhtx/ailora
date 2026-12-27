@@ -48,7 +48,7 @@ async function init() {
     void refreshTabInfo();
   });
   setInterval(() => {
-    void refreshStatus();
+    void refreshStatus().catch(() => undefined);
   }, 3000);
 }
 
@@ -61,6 +61,22 @@ document.getElementById('save').addEventListener('click', async () => {
 });
 
 document.getElementById('connect').addEventListener('click', async () => {
+  // Support pasting a 1-click pairing bundle JSON (`{"ws_url":"...","token":"brg_..."}`) into either field.
+  for (const candidate of [pairingTokenInput.value.trim(), bridgeUrlInput.value.trim()]) {
+    if (!candidate.startsWith('{')) continue;
+    try {
+      const parsed = JSON.parse(candidate);
+      if (typeof parsed.ws_url === 'string' && parsed.ws_url) {
+        bridgeUrlInput.value = parsed.ws_url.trim();
+      }
+      if (typeof parsed.token === 'string' && parsed.token) {
+        pairingTokenInput.value = parsed.token.trim();
+      }
+      break;
+    } catch {
+      // Keep literal value when not valid JSON.
+    }
+  }
   await chrome.storage.local.set({
     bridgeUrl: bridgeUrlInput.value.trim(),
     pairingToken: pairingTokenInput.value.trim(),

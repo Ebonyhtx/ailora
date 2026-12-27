@@ -295,6 +295,13 @@ export interface WorkerRunResult {
         readonly payment_request: WorkerApprovalRequest;
         readonly previous_approval_id?: string | null | undefined;
       }
+    | {
+        readonly awaiting: 'browser_takeover';
+        readonly session_id: string;
+        readonly reason: string;
+        readonly site?: string | undefined;
+        readonly url?: string | undefined;
+      }
     | undefined;
 }
 
