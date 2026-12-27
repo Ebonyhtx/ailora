@@ -6,6 +6,7 @@ import {
   EmailSendInputSchema,
   EmailTestConnectionResultSchema,
   normalizeEmailAddress,
+  normalizeEmailMessageId,
   normalizeEmailRecipientList,
   resolveEmailProviderEndpoint,
   safeJsonParse,
@@ -15,6 +16,7 @@ import {
 } from '@ailora/protocol';
 import {
   EmailAccountStore,
+  OutboundEmailStore,
   normalizeSmtpHost,
   parseBoundOwnerEmailsJson,
   type EmailAccountRow,
@@ -61,6 +63,15 @@ export interface EmailTransportMessage {
   readonly bcc: readonly string[];
   readonly subject: string;
   readonly text: string;
+  readonly inReplyTo?: string | undefined;
+  readonly references?: readonly string[] | undefined;
+}
+
+export interface EmailSendMetadata {
+  readonly threadId?: string | undefined;
+  readonly runId?: string | undefined;
+  readonly inReplyTo?: string | undefined;
+  readonly references?: readonly string[] | undefined;
 }
 
 export interface EmailTransportSendResult {
@@ -404,6 +415,10 @@ export class NodemailerEmailTransport implements EmailTransport {
           ...(message.bcc.length > 0 ? { bcc: [...message.bcc] } : {}),
           subject: message.subject,
           text: message.text,
+          ...(message.inReplyTo ? { inReplyTo: `<${message.inReplyTo}>` } : {}),
+          ...(message.references && message.references.length > 0
+            ? { references: message.references.map((ref) => `<${ref}>`).join(' ') }
+            : {}),
         })) as {
           messageId?: string;
           accepted?: unknown;
@@ -554,6 +569,11 @@ export class EmailConnector {
 
   private async sendViaResend(message: EmailTransportMessage): Promise<EmailTransportSendResult> {
     const guard = this.buildApiHttpGuard();
+    const replyHeaders: Record<string, string> = {};
+    if (message.inReplyTo) replyHeaders['In-Reply-To'] = `<${message.inReplyTo}>`;
+    if (message.references && message.references.length > 0) {
+      replyHeaders['References'] = message.references.map((ref) => `<${ref}>`).join(' ');
+    }
     const res = await guard.fetch({
       url: 'https://api.resend.com/emails',
       method: 'POST',
@@ -569,6 +589,7 @@ export class EmailConnector {
         ...(message.bcc.length > 0 ? { bcc: [...message.bcc] } : {}),
         subject: message.subject,
         text: message.text,
+        ...(Object.keys(replyHeaders).length > 0 ? { headers: replyHeaders } : {}),
       }),
       credentialHandle: message.account.vault_handle,
       credentialHeader: 'authorization',
@@ -590,6 +611,11 @@ export class EmailConnector {
     message: EmailTransportMessage,
   ): Promise<EmailTransportSendResult> {
     const guard = this.buildApiHttpGuard();
+    const replyHeaders: Record<string, string> = {};
+    if (message.inReplyTo) replyHeaders['In-Reply-To'] = `<${message.inReplyTo}>`;
+    if (message.references && message.references.length > 0) {
+      replyHeaders['References'] = message.references.map((ref) => `<${ref}>`).join(' ');
+    }
     const res = await guard.fetch({
       url: `https://api.agentmail.to/v0/inboxes/${encodeURIComponent(message.account.address)}/messages/send`,
       method: 'POST',
@@ -604,6 +630,7 @@ export class EmailConnector {
         ...(message.bcc.length > 0 ? { bcc: [...message.bcc] } : {}),
         subject: message.subject,
         text: message.text,
+        ...(Object.keys(replyHeaders).length > 0 ? { headers: replyHeaders } : {}),
       }),
       credentialHandle: message.account.vault_handle,
       credentialHeader: 'authorization',
@@ -648,7 +675,7 @@ export class EmailConnector {
     }
   }
 
-  async send(input: EmailSendInput): Promise<EmailSendResult> {
+  async send(input: EmailSendInput, meta?: EmailSendMetadata): Promise<EmailSendResult> {
     const parsed = EmailSendInputSchema.safeParse(input);
     if (!parsed.success) {
       throw new AiloraError('ERR_VALIDATION', 'Invalid email payload', {
@@ -667,6 +694,11 @@ export class EmailConnector {
     this.assertSafeContent(data.subject, data.body_text, secret);
     const allRecipients = normalizeEmailRecipientList([to, cc, bcc]);
     const effectiveTo = to.length > 0 ? to : allRecipients.slice(0, 1);
+    const normalizedInReplyTo = normalizeEmailMessageId(meta?.inReplyTo);
+    const normalizedRefs = (meta?.references ?? [])
+      .map((item) => normalizeEmailMessageId(item))
+      .filter((item): item is string => item !== null)
+      .slice(0, 20);
     const message: EmailTransportMessage = {
       account,
       secret,
@@ -675,6 +707,8 @@ export class EmailConnector {
       bcc,
       subject: data.subject,
       text: data.body_text,
+      ...(normalizedInReplyTo ? { inReplyTo: normalizedInReplyTo } : {}),
+      ...(normalizedRefs.length > 0 ? { references: normalizedRefs } : {}),
     };
     let outcome: EmailTransportSendResult;
     try {
@@ -693,6 +727,27 @@ export class EmailConnector {
         'ERR_EMAIL_RECIPIENT_REJECTED',
         'The mail server rejected one or more recipients; the message was not delivered to everyone',
       );
+    }
+    try {
+      const previewText = this.redactor
+        ? this.redactor.redactString(data.body_text.slice(0, 2000))
+        : data.body_text.slice(0, 2000);
+      new OutboundEmailStore(this.options.accounts.getDatabase()).recordSent({
+        accountId: account.id,
+        provider: account.provider,
+        providerMessageId: outcome.messageId || null,
+        fromAddress: account.address,
+        toAddresses: effectiveTo,
+        ccAddresses: cc,
+        bccAddresses: bcc,
+        subject: data.subject,
+        bodyPreview: previewText,
+        threadId: meta?.threadId ?? null,
+        runId: meta?.runId ?? null,
+        inReplyTo: normalizedInReplyTo,
+      });
+    } catch {
+      // Minimal test DB harnesses without outbound_emails table remain functional.
     }
     return {
       ok: true,

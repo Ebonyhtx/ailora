@@ -134,6 +134,15 @@ function handleSecondaryPath(path: string): Response | null {
   if (path === '/api/identity/files') return jsonResponse({ items: [] });
   if (path === '/api/devices') return jsonResponse({ items: [] });
   if (path === '/api/runner/devices') return jsonResponse({ runner_enabled: false, items: [] });
+  if (path === '/api/mailbox') {
+    return jsonResponse({
+      vault_unlocked: true,
+      accounts: [],
+      inbound: [],
+      outbound: [],
+      summary: { active_address: null, inbound_count: 0, outbound_count: 0, unhandled_count: 0 },
+    });
+  }
   return null;
 }
 

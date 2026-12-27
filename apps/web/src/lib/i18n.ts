@@ -21,7 +21,50 @@ export interface CopyBundle {
   readonly ribbonDialogue: string;
   readonly ribbonWatch: string;
   readonly ribbonCollection: string;
+  readonly ribbonMailbox: string;
   readonly ribbonAddApp: string;
+  readonly mailbox: {
+    readonly title: string;
+    readonly subtitle: string;
+    readonly tabInbox: string;
+    readonly tabSent: string;
+    readonly copyAddressBtn: string;
+    readonly copiedAddressToast: string;
+    readonly openSettingsBtn: string;
+    readonly refreshBtn: string;
+    readonly setupInChatBtn: string;
+    readonly setupInChatWhisper: string;
+    readonly emptyUnconfiguredTitle: string;
+    readonly emptyUnconfiguredDesc: string;
+    readonly emptyInbox: string;
+    readonly emptySent: string;
+    readonly noSubject: string;
+    readonly emptyBody: string;
+    readonly fromLabel: string;
+    readonly toLabel: string;
+    readonly ccLabel: string;
+    readonly authCheckTitle: string;
+    readonly forwardedHeading: string;
+    readonly attachmentsHeading: string;
+    readonly openBranchBtn: string;
+    readonly startBranchBtn: string;
+    readonly openingBranchBtn: string;
+    readonly openSourceThreadBtn: string;
+    readonly inBranchBadge: string;
+    readonly waitingBadge: string;
+    readonly backToList: string;
+    readonly loadError: string;
+    readonly openBranchError: string;
+    readonly inboundDisabledHint: string;
+    readonly badgeBidirectional: string;
+    readonly trustOwnerVerified: string;
+    readonly trustOwnerUnverified: string;
+    readonly trustExternal: string;
+    readonly authPass: string;
+    readonly authFailed: string;
+    readonly authNone: string;
+    readonly authUnknown: string;
+  };
   readonly navSearch: string;
   readonly navSettings: string;
   readonly settingsTitle: string;
@@ -370,7 +413,51 @@ const ZH: CopyBundle = {
   ribbonDialogue: '对话',
   ribbonWatch: '关注',
   ribbonCollection: '收藏',
+  ribbonMailbox: '信箱',
   ribbonAddApp: '新建应用',
+  mailbox: {
+    title: '信箱',
+    subtitle: '助手的专属收发信箱；已验证来信会自动开独立邮件支线，不打扰主对话。',
+    tabInbox: '收件箱',
+    tabSent: '已发送',
+    copyAddressBtn: '复制地址',
+    copiedAddressToast: '已复制助手邮箱地址。',
+    openSettingsBtn: '邮箱设置',
+    refreshBtn: '刷新',
+    setupInChatBtn: '在对话里帮我配好邮箱',
+    setupInChatWhisper: '帮我给助手配置一个专属信箱',
+    emptyUnconfiguredTitle: '还没有专属信箱',
+    emptyUnconfiguredDesc:
+      '配好专属信箱后，你可以直接转发或发邮件给助手，每条邮件链都会在独立的邮件支线里处理，不会占满主对话上下文。',
+    emptyInbox: '收件箱眼下清净，还没有收到邮件。',
+    emptySent: '还没有通过助手发出去的邮件。',
+    noSubject: '无主题',
+    emptyBody: '这封邮件没有正文内容。',
+    fromLabel: '发件人',
+    toLabel: '收件人',
+    ccLabel: '抄送',
+    authCheckTitle: '发件身份校验',
+    forwardedHeading: '转发或引用的正文',
+    attachmentsHeading: '附件列表（仅保留名称与大小）',
+    openBranchBtn: '打开这封邮件的支线',
+    startBranchBtn: '开一条支线让助手处理',
+    openingBranchBtn: '正在开启邮件支线…',
+    openSourceThreadBtn: '查看来源对话',
+    inBranchBadge: '已在邮件支线',
+    waitingBadge: '待查看',
+    backToList: '返回列表',
+    loadError: '信箱暂时没加载出来，点刷新再试一次。',
+    openBranchError: '没能为这封邮件打开支线，请稍后再试。',
+    inboundDisabledHint: '当前邮箱只开启了发信，尚未开启收信；可在设置中打开收信并配置签名密钥。',
+    badgeBidirectional: '双向收发已开启',
+    trustOwnerVerified: '本人已校验',
+    trustOwnerUnverified: '身份未通过',
+    trustExternal: '外部来信',
+    authPass: '通过',
+    authFailed: '未通过',
+    authNone: '无记录',
+    authUnknown: '未知',
+  },
   navSearch: '翻找',
   navSettings: '设置',
   settingsTitle: '设置',
@@ -805,7 +892,53 @@ const EN: CopyBundle = {
   ribbonDialogue: 'Dialogue',
   ribbonWatch: 'Watch',
   ribbonCollection: 'Collection',
+  ribbonMailbox: 'Mailbox',
   ribbonAddApp: 'Create App',
+  mailbox: {
+    title: 'Mailbox',
+    subtitle:
+      'Dedicated inbox and sent mail for your assistant. Verified mail runs in isolated email branches instead of crowding the main chat.',
+    tabInbox: 'Inbox',
+    tabSent: 'Sent',
+    copyAddressBtn: 'Copy address',
+    copiedAddressToast: 'Assistant email address copied.',
+    openSettingsBtn: 'Email settings',
+    refreshBtn: 'Refresh',
+    setupInChatBtn: 'Set up email in chat',
+    setupInChatWhisper: 'Help me set up a dedicated mailbox for my assistant',
+    emptyUnconfiguredTitle: 'No dedicated mailbox yet',
+    emptyUnconfiguredDesc:
+      'Once connected, you can email or forward messages to your assistant. Each email chain opens in its own isolated branch without cluttering your main thread.',
+    emptyInbox: 'Your assistant inbox is quiet right now.',
+    emptySent: 'No outgoing emails sent yet.',
+    noSubject: 'No subject',
+    emptyBody: 'This email has no message body.',
+    fromLabel: 'From',
+    toLabel: 'To',
+    ccLabel: 'Cc',
+    authCheckTitle: 'Sender verification',
+    forwardedHeading: 'Forwarded or quoted body',
+    attachmentsHeading: 'Attachments (name and size only)',
+    openBranchBtn: 'Open email branch',
+    startBranchBtn: 'Hand to assistant in a new branch',
+    openingBranchBtn: 'Opening branch...',
+    openSourceThreadBtn: 'Open source thread',
+    inBranchBadge: 'In branch',
+    waitingBadge: 'Unread',
+    backToList: 'Back to list',
+    loadError: 'Could not load mailbox right now. Try refreshing.',
+    openBranchError: 'Could not open an email branch for this message.',
+    inboundDisabledHint:
+      'Receiving is currently off for this address. Turn on receiving and add a signing secret in Settings to receive mail here.',
+    badgeBidirectional: 'Send & receive active',
+    trustOwnerVerified: 'Verified owner',
+    trustOwnerUnverified: 'Unverified sender',
+    trustExternal: 'External mail',
+    authPass: 'Pass',
+    authFailed: 'Failed',
+    authNone: 'None',
+    authUnknown: 'Unknown',
+  },
   navSearch: 'Search',
   navSettings: 'Settings',
   settingsTitle: 'Settings',

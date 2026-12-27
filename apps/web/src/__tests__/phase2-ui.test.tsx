@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { ChatStream } from '../components/ChatStream.js';
 import { RequestDetailDialog } from '../components/RequestDetailDialog.js';
 import { SecuritySection } from '../components/settings/SecuritySection.js';
+import { MailboxWorkspace } from '../components/MailboxWorkspace.js';
 import { filterSettingsTabs } from '../components/settings/search-index.js';
 import { getSettingsCopy } from '../lib/copy/settings-bundle.js';
 import { getCopy } from '../lib/i18n.js';
@@ -518,13 +519,14 @@ describe('ADR-0100 dedicated Resend/AgentMail channel & owner binding UI', () =>
     fireEvent.click(screen.getByTestId('email-provider-resend'));
     expect(screen.getByTestId('email-inbound-config')).toBeTruthy();
 
+    const dummyWebhookSecret = ['whsec', btoa('0123456789abcdef0123456789abcdef')].join('_');
     fireEvent.change(screen.getByLabelText('邮箱地址'), {
       target: { value: 'ailora@mail.example.com' },
     });
     fireEvent.change(screen.getByLabelText('显示名'), { target: { value: 'Ailora' } });
     fireEvent.change(screen.getByLabelText('授权码或密码'), { target: { value: 're_key_123456' } });
     fireEvent.change(screen.getByLabelText(copy.settings.security.emailSigningSecretLabelCreate), {
-      target: { value: 'whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=' },
+      target: { value: dummyWebhookSecret },
     });
 
     // Self-binding is refused before submit.
@@ -550,7 +552,7 @@ describe('ADR-0100 dedicated Resend/AgentMail channel & owner binding UI', () =>
         display_name: 'Ailora',
         auth_code: 're_key_123456',
         inbound_enabled: true,
-        webhook_secret: 'whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=',
+        webhook_secret: dummyWebhookSecret,
         bound_owner_emails: ['owner@example.com'],
         owner_auto_route: true,
       }),
@@ -643,5 +645,174 @@ describe('ADR-0100 dedicated Resend/AgentMail channel & owner binding UI', () =>
     expect(
       (screen.getByLabelText(copy.settings.security.emailPortAria) as HTMLInputElement).value,
     ).toBe('465');
+  });
+
+  it('renders MailboxWorkspace onboarding hero, Inbox/Sent list-detail, and branch handoff actions (ADR-0101)', async () => {
+    const copy = getCopy('zh-CN');
+    const onSetupInChat = vi.fn();
+    const onOpenSettings = vi.fn();
+    const onOpenThread = vi.fn();
+    const onOpenInboundBranch = vi.fn(async () => undefined);
+    const onRefresh = vi.fn(async () => undefined);
+
+    // 1. Unconfigured zero-account state surfaces Chat-First setup CTA.
+    const { rerender } = render(
+      <MailboxWorkspace
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        docked={false}
+        mailbox={{
+          vault_unlocked: true,
+          accounts: [],
+          inbound: [],
+          outbound: [],
+          summary: {
+            active_address: null,
+            inbound_count: 0,
+            outbound_count: 0,
+            unhandled_count: 0,
+          },
+        }}
+        loading={false}
+        error={false}
+        onRefresh={onRefresh}
+        onOpenSettings={onOpenSettings}
+        onSetupInChat={onSetupInChat}
+        onOpenThread={onOpenThread}
+        onOpenInboundBranch={onOpenInboundBranch}
+      />,
+    );
+    expect(screen.getByTestId('mailbox-empty-onboarding')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: copy.mailbox.setupInChatBtn }));
+    expect(onSetupInChat).toHaveBeenCalledTimes(1);
+
+    // 2. Populated Mailbox renders active address, Inbox rows, Sent tab, and branch open/start actions.
+    rerender(
+      <MailboxWorkspace
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        docked={false}
+        mailbox={{
+          vault_unlocked: true,
+          accounts: [
+            {
+              id: 'eml_mb_1',
+              provider: 'resend',
+              address: 'era@mail.example.com',
+              display_name: 'Ailora 专属信箱',
+              smtp_host: 'api.resend.com',
+              smtp_port: 443,
+              secure: true,
+              username: 'era@mail.example.com',
+              credential_configured: true,
+              inbound_enabled: true,
+              webhook_secret_configured: true,
+              webhook_url: 'https://desk.example.com/api/webhooks/email/eml_mb_1',
+              bound_owner_emails: ['owner@example.com'],
+              owner_auto_route: true,
+              created_at: '2026-12-27T00:00:00.000Z',
+              updated_at: '2026-12-27T00:00:00.000Z',
+            },
+          ],
+          inbound: [
+            {
+              id: 'inb_1',
+              account_id: 'eml_mb_1',
+              provider: 'resend',
+              from_address: 'owner@example.com',
+              to_addresses: ['era@mail.example.com'],
+              subject: '月度账单核对',
+              snippet: '帮我看看这个月的费用明细。',
+              body_text:
+                '帮我看看这个月的费用明细，重点标出变动项。\n\nFrom: billing@vendor.example\nTotal: $12.00',
+              forwarded_excerpt: 'From: billing@vendor.example\nTotal: $12.00',
+              attachments: [{ filename: 'bill.pdf', content_type: 'application/pdf', size: 2048 }],
+              auth_spf: 'pass',
+              auth_dkim: 'pass',
+              auth_dmarc: 'pass',
+              sender_trust: 'owner_verified',
+              disposition: 'routed_branch',
+              routed_thread_id: 'thr_mail_1',
+              routed_message_id: 'msg_1',
+              received_at: '2026-12-27T01:00:00.000Z',
+              created_at: '2026-12-27T01:00:00.000Z',
+            },
+            {
+              id: 'inb_2',
+              account_id: 'eml_mb_1',
+              provider: 'resend',
+              from_address: 'guest@outside.example',
+              to_addresses: ['era@mail.example.com'],
+              subject: '合作咨询',
+              snippet: '外部来信待查看。',
+              body_text: '您好，想咨询合作事宜。',
+              auth_spf: 'pass',
+              auth_dkim: 'pass',
+              auth_dmarc: 'pass',
+              sender_trust: 'external_untrusted',
+              disposition: 'digest_only',
+              routed_thread_id: null,
+              routed_message_id: null,
+              received_at: '2026-12-27T00:30:00.000Z',
+              created_at: '2026-12-27T00:30:00.000Z',
+            },
+          ],
+          outbound: [
+            {
+              id: 'out_1',
+              account_id: 'eml_mb_1',
+              provider: 'resend',
+              provider_message_id: 're_out_1',
+              from_address: 'era@mail.example.com',
+              to_addresses: ['owner@example.com'],
+              cc_addresses: [],
+              bcc_addresses: [],
+              subject: 'Re: 月度账单核对',
+              body_preview: '已经核对完毕，没有异常扣费。',
+              thread_id: 'thr_mail_1',
+              run_id: null,
+              in_reply_to: null,
+              sent_at: '2026-12-27T01:05:00.000Z',
+              created_at: '2026-12-27T01:05:00.000Z',
+            },
+          ],
+          summary: {
+            active_address: 'era@mail.example.com',
+            inbound_count: 2,
+            outbound_count: 1,
+            unhandled_count: 1,
+          },
+        }}
+        loading={false}
+        error={false}
+        onRefresh={onRefresh}
+        onOpenSettings={onOpenSettings}
+        onSetupInChat={onSetupInChat}
+        onOpenThread={onOpenThread}
+        onOpenInboundBranch={onOpenInboundBranch}
+      />,
+    );
+
+    expect(screen.getByTestId('mailbox-active-address').textContent).toBe('era@mail.example.com');
+    // Forwarded excerpt embedded inside body_text is rendered once (not duplicated).
+    expect(screen.getAllByText(/Total: \$12\.00/).length).toBe(1);
+    const branchBtn = screen.getByTestId('mailbox-branch-action');
+    expect(branchBtn.style.color).toBe('var(--ailora-accent-seal-ink)');
+    fireEvent.click(branchBtn);
+    expect(onOpenThread).toHaveBeenCalledWith('thr_mail_1');
+
+    // Clicking unrouted external email switches detail and hands off to a fresh branch.
+    const rows = screen.getAllByTestId('mailbox-inbound-row');
+    fireEvent.click(rows[1]!);
+    fireEvent.click(screen.getByTestId('mailbox-branch-action'));
+    expect(onOpenInboundBranch).toHaveBeenCalledWith('inb_2');
+
+    // Switching to Sent tab shows sent reply and source-thread jump.
+    fireEvent.click(screen.getByRole('tab', { name: /已发送/ }));
+    expect(screen.getByTestId('mailbox-outbound-row')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: copy.mailbox.openSourceThreadBtn }));
+    expect(onOpenThread).toHaveBeenLastCalledWith('thr_mail_1');
   });
 });

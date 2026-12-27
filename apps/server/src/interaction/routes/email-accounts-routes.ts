@@ -10,8 +10,18 @@ import {
   type EmailInboundDisposition,
   type EmailInboundTrust,
 } from '@ailora/protocol';
-import { AutonomyGrantStore, EmailAccountStore, InboundEmailStore } from '../../approval/index.js';
-import { appendAuditLog, onImmediateTxCommit, withImmediateTx } from '../../db/index.js';
+import {
+  AutonomyGrantStore,
+  EmailAccountStore,
+  InboundEmailStore,
+  OutboundEmailStore,
+} from '../../approval/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  onImmediateTxCommit,
+  withImmediateTx,
+} from '../../db/index.js';
 import type { InboundEmailTurnSource } from '../agent-core.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
@@ -75,13 +85,75 @@ function collectRequestHeaders(reqHeaders: Headers): Record<string, string | und
   return out;
 }
 
-function formatOwnerEmailTurnText(subject: string, ownerNote: string): string {
+function buildEmailBranchTitle(subject: string, fromAddress: string): string {
+  const cleanSubject = subject
+    .trim()
+    .replace(/^(?:(?:re|fwd?|回复|转发)\s*[:：]\s*)+/i, '')
+    .trim();
+  const base = cleanSubject || fromAddress.trim() || '来信';
+  return `邮件 · ${base}`.slice(0, 88);
+}
+
+function createEmailBranchThread(
+  deps: InteractionRouteDeps,
+  title: string,
+  nowIso: string,
+): string {
+  const threadId = `thr_mail_${randomUUID().slice(0, 12)}`;
+  deps.db
+    .prepare(
+      `INSERT INTO threads (
+         id, kind, title, parent_thread_id, parent_message_id, pinned, created_at, updated_at
+       ) VALUES (?, 'branch', ?, 'thread_main', NULL, 0, ?, ?)`,
+    )
+    .run(threadId, title.slice(0, 120), nowIso, nowIso);
+  appendEventLog(deps.db, {
+    eventType: 'settings.updated',
+    entityType: 'thread',
+    entityId: threadId,
+    payload: { thread_id: threadId, kind: 'branch', title: title.slice(0, 120) },
+    createdAt: nowIso,
+  });
+  return threadId;
+}
+
+function formatOwnerEmailTurnText(
+  subject: string,
+  ownerNote: string,
+  hasForwarded = false,
+): string {
   const cleanSubject = subject.trim().slice(0, 200);
   const cleanNote = ownerNote.trim();
   if (cleanNote) {
     return cleanSubject ? `[邮件 · ${cleanSubject}]\n${cleanNote}` : `[邮件]\n${cleanNote}`;
   }
-  return cleanSubject ? `[转发邮件 · ${cleanSubject}]` : '[转发邮件]';
+  if (hasForwarded) {
+    return cleanSubject ? `[转发邮件 · ${cleanSubject}]` : '[转发邮件]';
+  }
+  return cleanSubject ? `[邮件 · ${cleanSubject}]` : '[邮件]';
+}
+
+function cleanupOrphanedEmailBranch(
+  deps: InteractionRouteDeps,
+  threadId: string,
+  nowIso: string,
+): void {
+  const msgCount = (
+    deps.db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE thread_id = ?').get(threadId) as {
+      cnt: number;
+    }
+  ).cnt;
+  if (Number(msgCount) > 0) return;
+  const del = deps.db.prepare("DELETE FROM threads WHERE id = ? AND kind = 'branch'").run(threadId);
+  if (Number(del.changes) > 0) {
+    appendEventLog(deps.db, {
+      eventType: 'settings.updated',
+      entityType: 'thread',
+      entityId: threadId,
+      payload: { thread_id: threadId, deleted: true },
+      createdAt: nowIso,
+    });
+  }
 }
 
 function buildInboundDigestTitle(
@@ -204,7 +276,7 @@ export function registerPublicEmailWebhookRoutes(
       const oneHourAgoIso = new Date(nowMs - 60 * 60 * 1000).toISOString();
       const recentCount = inboundStore.countRecentRoutedForAccount(account.id, oneHourAgoIso);
       if (recentCount < MAX_OWNER_AUTO_ROUTES_PER_HOUR) {
-        disposition = 'routed_main';
+        disposition = 'routed_branch';
       } else {
         disposition = 'digest_only';
         rateLimited = true;
@@ -219,10 +291,16 @@ export function registerPublicEmailWebhookRoutes(
         provider: email.provider,
         providerEventId: email.providerEventId,
         svixId: email.svixId,
+        emailMessageId: email.emailMessageId,
+        inReplyTo: email.inReplyTo,
+        references: email.references,
         fromAddress: email.fromAddress,
         toAddresses: email.toAddresses,
         subject: email.subject,
         snippet: email.snippet,
+        bodyText: email.textBody,
+        forwardedExcerpt: email.forwardedContent,
+        attachments: email.attachments,
         authSpf: email.auth.spf,
         authDkim: email.auth.dkim,
         authDmarc: email.auth.dmarc,
@@ -237,7 +315,27 @@ export function registerPublicEmailWebhookRoutes(
     }
 
     const row = recorded.row;
-    if (disposition === 'routed_main') {
+    let routedThreadId: string | null = null;
+    if (disposition === 'routed_branch') {
+      const nowIso = new Date(nowMs).toISOString();
+      const routePlan = withImmediateTx(deps.db, () => {
+        const existingBranch = inboundStore.findBranchThreadForChain(account.id, [
+          email.inReplyTo,
+          ...[...email.references].reverse(),
+        ]);
+        const createdFresh = !existingBranch;
+        const targetId =
+          existingBranch ??
+          createEmailBranchThread(
+            deps,
+            buildEmailBranchTitle(email.subject, email.fromAddress),
+            nowIso,
+          );
+        inboundStore.claimBranchRoute(row.id, targetId);
+        return { targetId, createdFresh };
+      });
+      routedThreadId = routePlan.targetId;
+      const targetThreadId = routePlan.targetId;
       const emailSource: InboundEmailTurnSource = {
         inbound_id: row.id,
         account_address: account.address,
@@ -254,39 +352,67 @@ export function registerPublicEmailWebhookRoutes(
             }
           : {}),
       };
-      const turnText = formatOwnerEmailTurnText(email.subject, email.ownerNote);
+      const turnText = formatOwnerEmailTurnText(
+        email.subject,
+        email.ownerNote,
+        Boolean(email.forwardedContent),
+      );
+      const mutationId = `inbound_email:${row.id}:${targetThreadId}`;
       const routePromise = deps.router
         .handleUserTurn({
-          threadId: 'thread_main',
+          threadId: targetThreadId,
           text: turnText,
           emailSource,
-          clientMutationId: `inbound_email:${row.id}`,
+          clientMutationId: mutationId,
         })
         .then((outcome) => {
-          inboundStore.setRoutedMessageId(row.id, outcome.userMessage.id);
+          inboundStore.setRoutedTarget(
+            row.id,
+            targetThreadId,
+            outcome.userMessage.id,
+            targetThreadId,
+          );
           deps.wsHub.flushPendingEvents();
         })
         .catch((err) => {
-          inboundStore.updateDisposition(row.id, 'digest_only');
-          appendAuditLog(deps.db, {
-            actor: `webhook:${email.provider}`,
-            plane: 'interaction',
-            action: 'email.inbound.route_failed',
-            targetRef: row.id,
-            metadata: {
-              account_id: account.id,
-              error_code: err instanceof AiloraError ? err.code : 'unknown',
-            },
+          const rollbackIso = new Date().toISOString();
+          const rolledBack = withImmediateTx(deps.db, () => {
+            const persistedMsg = deps.db
+              .prepare('SELECT id FROM messages WHERE client_mutation_id = ? LIMIT 1')
+              .get(mutationId) as { id?: string } | undefined;
+            if (persistedMsg?.id) {
+              // The email turn already landed in the branch (e.g. user stopped/interrupted the
+              // initial reply stream); keep the live branch linked instead of rolling it back.
+              inboundStore.setRoutedTarget(row.id, targetThreadId, persistedMsg.id, targetThreadId);
+              return false;
+            }
+            const rolled = inboundStore.rollbackBranchRoute(row.id, undefined, targetThreadId);
+            if (rolled && routePlan.createdFresh) {
+              cleanupOrphanedEmailBranch(deps, targetThreadId, rollbackIso);
+            }
+            return rolled;
           });
-          deps.attentionGate.evaluateAndEnqueue({
-            kind: 'digest',
-            refId: row.id,
-            title: buildInboundDigestTitle('owner_verified', email.fromAddress, email.subject),
-            urgency: 0.5,
-            actionability: 0.5,
-            preferredSurface: 'digest',
-            dedupeKey: `inbound_email:${row.id}`,
-          });
+          if (rolledBack) {
+            appendAuditLog(deps.db, {
+              actor: `webhook:${email.provider}`,
+              plane: 'interaction',
+              action: 'email.inbound.route_failed',
+              targetRef: row.id,
+              metadata: {
+                account_id: account.id,
+                error_code: err instanceof AiloraError ? err.code : 'unknown',
+              },
+            });
+            deps.attentionGate.evaluateAndEnqueue({
+              kind: 'digest',
+              refId: row.id,
+              title: buildInboundDigestTitle('owner_verified', email.fromAddress, email.subject),
+              urgency: 0.5,
+              actionability: 0.5,
+              preferredSurface: 'digest',
+              dedupeKey: `inbound_email:${row.id}`,
+            });
+          }
           deps.wsHub.flushPendingEvents();
         });
       deps.onInboundEmailRouted?.(routePromise);
@@ -309,6 +435,7 @@ export function registerPublicEmailWebhookRoutes(
         id: row.id,
         sender_trust: senderTrust,
         disposition,
+        ...(routedThreadId ? { routed_thread_id: routedThreadId } : {}),
         ...(rateLimited ? { rate_limited: true } : {}),
       },
       200,
@@ -319,6 +446,7 @@ export function registerPublicEmailWebhookRoutes(
 export function registerEmailAccountRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   const store = new EmailAccountStore(deps.db);
   const inboundStore = new InboundEmailStore(deps.db);
+  const outboundStore = new OutboundEmailStore(deps.db);
 
   const ensureVaultUnlocked = () => {
     if (deps.gateway.getVaultStatus().vault_unlocked) return;
@@ -330,6 +458,252 @@ export function registerEmailAccountRoutes(app: Hono<HonoEnv>, deps: Interaction
     }
     deps.gateway.unlockOrInitializeVault(deps.ensureVaultMasterKey());
   };
+
+  app.get('/api/mailbox', (c) => {
+    c.header('Cache-Control', 'no-store');
+    const accountIdRaw = c.req.query('account_id')?.trim();
+    const limitRaw = c.req.query('limit');
+    const limit =
+      limitRaw && Number.isFinite(Number.parseInt(limitRaw, 10))
+        ? Number.parseInt(limitRaw, 10)
+        : 40;
+    const status = deps.gateway.getVaultStatus();
+    const configured = new Set(status.configured_handles);
+    const accounts = store.listViews(configured, deps.publicOrigin);
+    const inbound = inboundStore.listRecent({
+      ...(accountIdRaw ? { accountId: accountIdRaw } : {}),
+      limit,
+    });
+    const outbound = outboundStore.listRecent({
+      ...(accountIdRaw ? { accountId: accountIdRaw } : {}),
+      limit,
+    });
+    const activeAccount = accounts.find((acc) => acc.inbound_enabled) ?? accounts[0] ?? null;
+    return c.json({
+      vault_unlocked: status.vault_unlocked,
+      ...(deps.publicOrigin ? { public_origin: deps.publicOrigin } : {}),
+      accounts,
+      inbound,
+      outbound,
+      summary: {
+        active_address: activeAccount?.address ?? null,
+        inbound_count: inboundStore.countAll(accountIdRaw),
+        outbound_count: outboundStore.countAll(accountIdRaw),
+        unhandled_count: inboundStore.countUnhandled(accountIdRaw),
+      },
+    });
+  });
+
+  app.post('/api/mailbox/inbound/:id/open-branch', (c) => {
+    const id = c.req.param('id').trim();
+    const nowIso = new Date().toISOString();
+
+    const resolution = withImmediateTx(deps.db, () => {
+      const fresh = inboundStore.getRow(id);
+      if (!fresh) {
+        throw new AiloraError('ERR_NOT_FOUND', `Inbound email "${id}" not found`);
+      }
+      const account = store.getRow(fresh.account_id);
+      if (!account) {
+        throw new AiloraError('ERR_NOT_FOUND', `Email account "${fresh.account_id}" not found`);
+      }
+      if (fresh.routed_thread_id) {
+        const liveThread = deps.db
+          .prepare('SELECT id, kind, archived_at FROM threads WHERE id = ?')
+          .get(fresh.routed_thread_id) as
+          { id: string; kind: string; archived_at: string | null } | undefined;
+        if (liveThread && liveThread.kind === 'branch' && liveThread.archived_at === null) {
+          return {
+            threadId: liveThread.id,
+            created: false,
+            row: fresh,
+            accountAddress: account.address,
+            prior: {
+              disposition: fresh.disposition,
+              routedThreadId: fresh.routed_thread_id,
+              routedMessageId: fresh.routed_message_id,
+            },
+          };
+        }
+      }
+      const prior = {
+        disposition: fresh.disposition,
+        routedThreadId: fresh.routed_thread_id,
+        routedMessageId: fresh.routed_message_id,
+      };
+      const threadId = createEmailBranchThread(
+        deps,
+        buildEmailBranchTitle(fresh.subject, fresh.from_address),
+        nowIso,
+      );
+      deps.db
+        .prepare(
+          `UPDATE inbound_emails
+           SET routed_thread_id = ?, disposition = 'routed_branch'
+           WHERE id = ?`,
+        )
+        .run(threadId, fresh.id);
+      appendEventLog(deps.db, {
+        eventType: 'settings.updated',
+        entityType: 'inbound_email',
+        entityId: fresh.id,
+        payload: {
+          inbound_email_id: fresh.id,
+          account_id: fresh.account_id,
+          routed_thread_id: threadId,
+          disposition: 'routed_branch',
+        },
+        createdAt: nowIso,
+      });
+      appendAuditLog(deps.db, {
+        actor: c.get('session')?.deviceId ?? 'user',
+        plane: 'interaction',
+        action: 'email.inbound.branch_opened',
+        targetRef: fresh.id,
+        metadata: {
+          account_id: fresh.account_id,
+          thread_id: threadId,
+          sender_trust: fresh.sender_trust,
+        },
+        timestamp: nowIso,
+      });
+      return {
+        threadId,
+        created: true,
+        row: fresh,
+        accountAddress: account.address,
+        prior,
+      };
+    });
+
+    try {
+      deps.attentionGate.resolveAttention(
+        { dedupeKey: `inbound_email:${resolution.row.id}` },
+        nowIso,
+      );
+    } catch {
+      // Best-effort digest dismissal when no pending digest row exists.
+    }
+
+    deps.wsHub.flushPendingEvents();
+    if (!resolution.created) {
+      return c.json({ ok: true, thread_id: resolution.threadId, created: false }, 200);
+    }
+
+    const storedRow = resolution.row;
+    const rawAttachments = (() => {
+      try {
+        const parsed = JSON.parse(storedRow.attachments_json) as unknown;
+        return Array.isArray(parsed)
+          ? parsed.filter(
+              (item): item is { filename: string; content_type: string; size: number } =>
+                Boolean(
+                  item &&
+                  typeof item === 'object' &&
+                  typeof (item as { filename?: unknown }).filename === 'string',
+                ),
+            )
+          : [];
+      } catch {
+        return [];
+      }
+    })();
+    const fallbackTo = (() => {
+      try {
+        const parsed = JSON.parse(storedRow.to_addresses_json) as unknown;
+        return Array.isArray(parsed) && typeof parsed[0] === 'string' ? parsed[0] : '';
+      } catch {
+        return '';
+      }
+    })();
+    const emailSource: InboundEmailTurnSource = {
+      inbound_id: storedRow.id,
+      account_address: resolution.accountAddress || fallbackTo || '(unknown mailbox)',
+      from: storedRow.from_address,
+      subject: storedRow.subject,
+      verified_owner: storedRow.sender_trust === 'owner_verified',
+      ...(storedRow.body_text.trim().length > 0
+        ? { body_text: storedRow.body_text.slice(0, 16_000) }
+        : storedRow.snippet.trim().length > 0
+          ? { body_text: storedRow.snippet }
+          : {}),
+      ...(storedRow.forwarded_excerpt.trim().length > 0
+        ? { forwarded_excerpt: storedRow.forwarded_excerpt.slice(0, 16_000) }
+        : {}),
+      ...(rawAttachments.length > 0
+        ? {
+            attachment_names: rawAttachments.map(
+              (att) => `${att.filename} (${att.content_type}, ${att.size}B)`,
+            ),
+          }
+        : {}),
+    };
+    const turnText = formatOwnerEmailTurnText(
+      storedRow.subject,
+      '',
+      storedRow.forwarded_excerpt.trim().length > 0,
+    );
+    const mutationId = `inbound_email:${storedRow.id}:${resolution.threadId}`;
+    const routePromise = deps.router
+      .handleUserTurn({
+        threadId: resolution.threadId,
+        text: turnText,
+        emailSource,
+        clientMutationId: mutationId,
+      })
+      .then((outcome) => {
+        inboundStore.setRoutedTarget(
+          storedRow.id,
+          resolution.threadId,
+          outcome.userMessage.id,
+          resolution.threadId,
+        );
+        deps.wsHub.flushPendingEvents();
+      })
+      .catch((err) => {
+        const rollbackIso = new Date().toISOString();
+        const rolledBack = withImmediateTx(deps.db, () => {
+          const persistedMsg = deps.db
+            .prepare('SELECT id FROM messages WHERE client_mutation_id = ? LIMIT 1')
+            .get(mutationId) as { id?: string } | undefined;
+          if (persistedMsg?.id) {
+            // The email turn already persisted in the branch (e.g. user stopped or sent a
+            // follow-up while the first reply was streaming); preserve the live branch link.
+            inboundStore.setRoutedTarget(
+              storedRow.id,
+              resolution.threadId,
+              persistedMsg.id,
+              resolution.threadId,
+            );
+            return false;
+          }
+          const rolled = inboundStore.rollbackBranchRoute(
+            storedRow.id,
+            resolution.prior,
+            resolution.threadId,
+          );
+          if (rolled) {
+            cleanupOrphanedEmailBranch(deps, resolution.threadId, rollbackIso);
+          }
+          return rolled;
+        });
+        if (rolledBack) {
+          appendAuditLog(deps.db, {
+            actor: c.get('session')?.deviceId ?? 'user',
+            plane: 'interaction',
+            action: 'email.inbound.branch_turn_failed',
+            targetRef: storedRow.id,
+            metadata: {
+              thread_id: resolution.threadId,
+              error_code: err instanceof AiloraError ? err.code : 'unknown',
+            },
+          });
+        }
+        deps.wsHub.flushPendingEvents();
+      });
+    deps.onInboundEmailRouted?.(routePromise);
+    return c.json({ ok: true, thread_id: resolution.threadId, created: true }, 201);
+  });
 
   app.get('/api/email-accounts', (c) => {
     c.header('Cache-Control', 'no-store');

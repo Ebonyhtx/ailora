@@ -11,6 +11,7 @@ import {
   type BrowserActionName,
 } from '@ailora/protocol';
 import {
+  InboundEmailStore,
   isWebFetchAllowed,
   normalizeReadDestination,
   type ActionAuthorizer,
@@ -386,7 +387,30 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
         );
         let sent;
         try {
-          sent = await ctx.emailConnector.send(input);
+          let replyChain: {
+            readonly inReplyTo: string;
+            readonly references: readonly string[];
+          } | null = null;
+          if (spec.threadId && spec.threadId !== 'thread_main') {
+            try {
+              const visibleRecipients = normalizeEmailRecipientList([to, cc]);
+              replyChain = new InboundEmailStore(ctx.db).findReplyChainForThread(
+                spec.threadId,
+                account.id,
+                account.address,
+                visibleRecipients,
+              );
+            } catch {
+              replyChain = null;
+            }
+          }
+          sent = await ctx.emailConnector.send(input, {
+            threadId: spec.threadId,
+            runId: spec.runId,
+            ...(replyChain
+              ? { inReplyTo: replyChain.inReplyTo, references: replyChain.references }
+              : {}),
+          });
         } catch (err) {
           const code = err instanceof AiloraError ? err.code : 'ERR_EMAIL_DELIVERY_FAILED';
           const message =

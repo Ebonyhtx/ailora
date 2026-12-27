@@ -28,7 +28,7 @@ export type {
 };
 
 export type LocaleCode = 'zh-CN' | 'en-US';
-export type WorkspaceView = 'dialogue' | 'watch' | 'collection';
+export type WorkspaceView = 'dialogue' | 'watch' | 'collection' | 'mailbox';
 export type CompanionTab = 'tracks' | 'requests' | 'personality' | 'browser';
 export type ThreadViewFilter = 'active' | 'archived';
 
@@ -1854,19 +1854,31 @@ export interface EmailAccountPayload {
   readonly items: readonly EmailAccountView[];
 }
 
+export interface InboundEmailAttachmentView {
+  readonly filename: string;
+  readonly content_type: string;
+  readonly size: number;
+}
+
 export interface InboundEmailView {
   readonly id: string;
   readonly account_id: string;
   readonly provider: 'resend' | 'agentmail';
+  readonly email_message_id?: string | null | undefined;
+  readonly in_reply_to?: string | null | undefined;
   readonly from_address: string;
   readonly to_addresses: readonly string[];
   readonly subject: string;
   readonly snippet: string;
+  readonly body_text?: string | undefined;
+  readonly forwarded_excerpt?: string | undefined;
+  readonly attachments?: readonly InboundEmailAttachmentView[] | undefined;
   readonly auth_spf: string;
   readonly auth_dkim: string;
   readonly auth_dmarc: string;
   readonly sender_trust: 'owner_verified' | 'owner_unverified' | 'external_untrusted';
-  readonly disposition: 'routed_main' | 'digest_only' | 'ignored';
+  readonly disposition: 'routed_branch' | 'routed_main' | 'digest_only' | 'ignored';
+  readonly routed_thread_id?: string | null | undefined;
   readonly routed_message_id: string | null;
   readonly received_at: string;
   readonly created_at: string;
@@ -1874,6 +1886,38 @@ export interface InboundEmailView {
 
 export interface InboundEmailListPayload {
   readonly items: readonly InboundEmailView[];
+}
+
+export interface OutboundEmailView {
+  readonly id: string;
+  readonly account_id: string | null;
+  readonly provider: EmailProviderKind;
+  readonly provider_message_id: string | null;
+  readonly from_address: string;
+  readonly to_addresses: readonly string[];
+  readonly cc_addresses: readonly string[];
+  readonly bcc_addresses: readonly string[];
+  readonly subject: string;
+  readonly body_preview: string;
+  readonly thread_id: string | null;
+  readonly run_id: string | null;
+  readonly in_reply_to: string | null;
+  readonly sent_at: string;
+  readonly created_at: string;
+}
+
+export interface MailboxPayload {
+  readonly vault_unlocked: boolean;
+  readonly public_origin?: string | undefined;
+  readonly accounts: readonly EmailAccountView[];
+  readonly inbound: readonly InboundEmailView[];
+  readonly outbound: readonly OutboundEmailView[];
+  readonly summary: {
+    readonly active_address: string | null;
+    readonly inbound_count: number;
+    readonly outbound_count: number;
+    readonly unhandled_count: number;
+  };
 }
 
 export interface EmailAccountCreatePayload {

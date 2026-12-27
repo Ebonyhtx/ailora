@@ -3,6 +3,7 @@ import {
   AiloraError,
   INBOUND_EMAIL_MAX_WEBHOOK_BYTES,
   normalizeEmailAddress,
+  normalizeEmailMessageId,
   normalizeEmailRecipientList,
   safeJsonParse,
   type EmailAuthVerdict,
@@ -52,6 +53,9 @@ export interface ParsedInboundEmail {
   readonly provider: 'resend' | 'agentmail';
   readonly providerEventId: string;
   readonly svixId: string;
+  readonly emailMessageId: string | null;
+  readonly inReplyTo: string | null;
+  readonly references: readonly string[];
   readonly fromAddress: string;
   readonly toAddresses: readonly string[];
   readonly ccAddresses: readonly string[];
@@ -64,6 +68,72 @@ export interface ParsedInboundEmail {
   readonly auth: InboundEmailAuthEvaluation;
   readonly autoSubmitted: boolean;
   readonly receivedAt: string;
+}
+
+function readCaseInsensitiveHeader(
+  headersObj: Readonly<Record<string, unknown>> | null,
+  targetName: string,
+): unknown {
+  if (!headersObj) return undefined;
+  const want = targetName.toLowerCase();
+  for (const [key, value] of Object.entries(headersObj)) {
+    if (key.trim().toLowerCase() === want) return value;
+  }
+  return undefined;
+}
+
+function parseReferencesTokens(raw: unknown): string[] {
+  const out: string[] = [];
+  const seenKeys = new Set<string>();
+  const pushFromText = (text: string) => {
+    for (const token of text.split(/\s+/)) {
+      const normalized = normalizeEmailMessageId(token);
+      const key = normalized?.toLowerCase();
+      if (!normalized || !key || seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      out.push(normalized);
+      if (out.length >= 200) return;
+    }
+  };
+  if (typeof raw === 'string') {
+    pushFromText(raw);
+  } else if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string') pushFromText(item);
+      if (out.length >= 200) break;
+    }
+  }
+  // RFC 5322 References orders oldest ancestor first and newest parent last: keep the latest 20.
+  return out.slice(-20);
+}
+
+function extractThreadingHeaders(
+  headersObj: Readonly<Record<string, unknown>> | null,
+  payloadObj: Readonly<Record<string, unknown>> | null,
+): {
+  readonly emailMessageId: string | null;
+  readonly inReplyTo: string | null;
+  readonly references: readonly string[];
+} {
+  const rawMessageId =
+    payloadObj?.['message_id'] ??
+    readCaseInsensitiveHeader(headersObj, 'message-id') ??
+    payloadObj?.['messageId'];
+  const rawInReplyTo =
+    payloadObj?.['in_reply_to'] ??
+    readCaseInsensitiveHeader(headersObj, 'in-reply-to') ??
+    payloadObj?.['inReplyTo'];
+  const rawReferences =
+    payloadObj?.['references'] ?? readCaseInsensitiveHeader(headersObj, 'references');
+  return {
+    emailMessageId: normalizeEmailMessageId(
+      Array.isArray(rawMessageId) ? rawMessageId[0] : rawMessageId,
+    ),
+    inReplyTo: normalizeEmailMessageId(
+      Array.isArray(rawInReplyTo) ? rawInReplyTo[0] : rawInReplyTo,
+    ),
+    references: parseReferencesTokens(rawReferences),
+  };
 }
 
 export type ParseInboundWebhookOutcome =
@@ -801,12 +871,16 @@ export async function parseAndFetchInboundWebhook(input: {
       headers: headersObj,
     });
     const { ownerNote, forwardedContent } = splitInboundEmailBody(plainText);
+    const threading = extractThreadingHeaders(headersObj, detail);
     return {
       kind: 'email',
       email: {
         provider: 'resend',
         providerEventId: emailId,
         svixId: input.svixId,
+        emailMessageId: threading.emailMessageId ?? normalizeEmailMessageId(emailId),
+        inReplyTo: threading.inReplyTo,
+        references: threading.references,
         fromAddress,
         toAddresses,
         ccAddresses,
@@ -903,12 +977,16 @@ export async function parseAndFetchInboundWebhook(input: {
     forceUnauthenticated: eventType === 'message.received.unauthenticated',
   });
   const { ownerNote, forwardedContent } = splitInboundEmailBody(plainText);
+  const threading = extractThreadingHeaders(headersObj, msg);
   return {
     kind: 'email',
     email: {
       provider: 'agentmail',
       providerEventId: messageId,
       svixId: input.svixId,
+      emailMessageId: threading.emailMessageId ?? normalizeEmailMessageId(messageId),
+      inReplyTo: threading.inReplyTo,
+      references: threading.references,
       fromAddress,
       toAddresses,
       ccAddresses,

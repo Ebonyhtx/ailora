@@ -1521,11 +1521,13 @@ export function SecuritySection({
                             ? 'warn'
                             : undefined;
                       const dispLabel =
-                        entry.disposition === 'routed_main'
-                          ? copy.settings.security.emailDispRoutedMain
-                          : entry.disposition === 'digest_only'
-                            ? copy.settings.security.emailDispDigestOnly
-                            : copy.settings.security.emailDispIgnored;
+                        entry.disposition === 'routed_branch'
+                          ? copy.settings.security.emailDispRoutedBranch
+                          : entry.disposition === 'routed_main'
+                            ? copy.settings.security.emailDispRoutedMain
+                            : entry.disposition === 'digest_only'
+                              ? copy.settings.security.emailDispDigestOnly
+                              : copy.settings.security.emailDispIgnored;
                       return (
                         <li key={entry.id} className="settings-email-inbound-item">
                           <div className="settings-email-inbound-head">

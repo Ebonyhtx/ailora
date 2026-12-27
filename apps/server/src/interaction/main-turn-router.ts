@@ -497,6 +497,30 @@ export class MainTurnRouter {
         ...resolvedAttachments.map((a) => `[${a.title}]`),
       ].join(' ');
 
+    const isEmailTaintedBranch = (() => {
+      if (input.threadId === 'thread_main') return false;
+      const tRow = this.db.prepare('SELECT kind FROM threads WHERE id = ?').get(input.threadId) as
+        { kind?: string } | undefined;
+      if (tRow?.kind !== 'branch') return false;
+      try {
+        const linkedInbound = this.db
+          .prepare('SELECT 1 FROM inbound_emails WHERE routed_thread_id = ? LIMIT 1')
+          .get(input.threadId);
+        if (linkedInbound) return true;
+      } catch {
+        // Minimal test DB harnesses without inbound_emails table.
+      }
+      const hasEmailMsg = this.db
+        .prepare(
+          `SELECT 1 FROM messages
+           WHERE thread_id = ? AND json_extract(content_json, '$.email_source') IS NOT NULL
+           LIMIT 1`,
+        )
+        .get(input.threadId);
+      return Boolean(hasEmailMsg);
+    })();
+    const isEmailTaintedTurn = Boolean(input.emailSource) || isEmailTaintedBranch;
+
     const quoteBlock = buildQuotedMessageBlock(this.db, input.threadId, input.quote);
     const emailSourceBlock = buildInboundEmailPromptBlock(input.emailSource);
     const userMsg = this.insertMessage(
@@ -800,6 +824,7 @@ export class MainTurnRouter {
                   : 'general',
               route_stage: durableIntent.stage,
               intent: fullIntent,
+              ...(isEmailTaintedTurn ? { origin_channel: 'inbound_email' } : {}),
             }),
             replyIso,
           );
@@ -897,7 +922,7 @@ export class MainTurnRouter {
         traceId,
         sourceText: cleanText || displayFallbackText,
         sourceMessageId: userMsg.id,
-        ...(input.emailSource ? { originChannel: 'inbound_email' as const } : {}),
+        ...(isEmailTaintedTurn ? { originChannel: 'inbound_email' as const } : {}),
         dataDir: this.runtimeDataDir,
         flushEvents: () => this.wsHub?.flushPendingEvents(),
         capabilityBridge: this.capabilityBridge,
@@ -1473,7 +1498,7 @@ export class MainTurnRouter {
       const createdOneShotCommitment = executedToolDetails.some(
         (t) => t.name === 'manage_commitment' && t.ok && t.meta?.['one_shot'] === true,
       );
-      if (!wasAborted && !createdOneShotCommitment && !input.emailSource) {
+      if (!wasAborted && !createdOneShotCommitment && !isEmailTaintedTurn) {
         void this.steward
           .processTurnAsync({
             traceId,

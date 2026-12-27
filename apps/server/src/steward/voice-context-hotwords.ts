@@ -2,33 +2,70 @@ import type { DatabaseSync } from 'node:sqlite';
 import { extractContextVoiceHotwords } from '@ailora/protocol';
 import { loadCharacterState } from './character.js';
 
+const EMAIL_TAINT_THREAD_FILTER = `
+  id NOT LIKE 'thr_mail_%'
+  AND NOT EXISTS (
+    SELECT 1 FROM inbound_emails ie WHERE ie.routed_thread_id = threads.id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM messages m
+    WHERE m.thread_id = threads.id
+      AND json_extract(m.content_json, '$.email_source') IS NOT NULL
+  )
+`;
+
+function isEmailTaintedThread(db: DatabaseSync, threadId: string): boolean {
+  if (threadId.startsWith('thr_mail_')) return true;
+  const linked = db
+    .prepare('SELECT 1 FROM inbound_emails WHERE routed_thread_id = ? LIMIT 1')
+    .get(threadId);
+  if (linked) return true;
+  const emailMsg = db
+    .prepare(
+      `SELECT 1 FROM messages
+       WHERE thread_id = ? AND json_extract(content_json, '$.email_source') IS NOT NULL
+       LIMIT 1`,
+    )
+    .get(threadId);
+  return Boolean(emailMsg);
+}
+
 /**
  * Read-only privacy-filtered dynamic voice hotword resolver (ADR-0098).
  * Reads only:
  * - companion `display_name`
- * - non-workspace, non-archived active thread title + recent `user`/`ailora` message text
+ * - non-workspace, non-archived, non-email-tainted active thread title + recent `user`/`ailora` text
  * - `status = 'active' AND sensitivity = 'normal' AND tier IN ('core', 'archival')` memory claims
- * Never reads hidden `workspace` threads, archived threads, `card` messages, or sensitive/inactive claims.
+ * Never reads hidden `workspace` threads, archived threads, email-tainted branches, `card` messages,
+ * or sensitive/inactive claims.
  */
 export function resolveVoiceContextHotwords(
   db: DatabaseSync,
   input: { readonly threadId?: string | undefined } = {},
 ): string[] {
   const companionName = loadCharacterState(db).character.display_name;
-  const requestedThread = input.threadId
-    ? (db
+  const explicitEmailThread = Boolean(input.threadId && isEmailTaintedThread(db, input.threadId));
+  const requestedThread =
+    input.threadId && !explicitEmailThread
+      ? (db
+          .prepare(
+            `SELECT id, title FROM threads
+             WHERE id = ? AND kind != 'workspace' AND archived_at IS NULL
+               AND ${EMAIL_TAINT_THREAD_FILTER}`,
+          )
+          .get(input.threadId) as { id: string; title: string } | undefined)
+      : undefined;
+  const resolvedThread = explicitEmailThread
+    ? undefined
+    : (requestedThread ??
+      (db
         .prepare(
-          "SELECT id, title FROM threads WHERE id = ? AND kind != 'workspace' AND archived_at IS NULL",
+          `SELECT id, title FROM threads
+           WHERE kind != 'workspace' AND archived_at IS NULL
+             AND ${EMAIL_TAINT_THREAD_FILTER}
+           ORDER BY updated_at DESC LIMIT 1`,
         )
-        .get(input.threadId) as { id: string; title: string } | undefined)
-    : undefined;
-  const resolvedThread =
-    requestedThread ??
-    (db
-      .prepare(
-        "SELECT id, title FROM threads WHERE kind != 'workspace' AND archived_at IS NULL ORDER BY updated_at DESC LIMIT 1",
-      )
-      .get() as { id: string; title: string } | undefined);
+        .get() as { id: string; title: string } | undefined));
 
   const recentTexts: string[] = [];
   if (resolvedThread) {

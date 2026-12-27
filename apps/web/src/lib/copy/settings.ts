@@ -226,6 +226,7 @@ export interface SettingsCopy {
     readonly emailTrustOwnerVerified: string;
     readonly emailTrustOwnerUnverified: string;
     readonly emailTrustExternal: string;
+    readonly emailDispRoutedBranch: string;
     readonly emailDispRoutedMain: string;
     readonly emailDispDigestOnly: string;
     readonly emailDispIgnored: string;
@@ -787,12 +788,12 @@ export const SETTINGS_ZH: SettingsCopy = {
     emailBoundOwnersLabel: '绑定的本人常用邮箱（可选，最多 5 个）',
     emailBoundOwnersPlaceholder: '用逗号或换行分隔，例如 you@example.com',
     emailBoundOwnersHint:
-      '系统会校验来信的域名与签名身份，只有通过校验的本人来信才会进入主线对话；转发的第三方正文与陌生来信始终按外部资料隔离，发信、删改与付款仍需你在桌前确认。',
+      '系统会校验来信的域名与签名身份，只有通过校验的本人来信才会自动开启或续接独立邮件支线（不打扰主对话）；转发的第三方正文与陌生来信始终按外部资料隔离，发信、删改与付款仍需你在桌前确认。',
     emailBoundOwnersInvalid: '绑定邮箱里有格式不正确的地址，请检查后重试。',
     emailBoundOwnersSelfError: '不能把 Ailora 自己的邮箱地址加入本人绑定列表。',
     emailBoundOwnersLimitError: '最多可绑定 5 个本人常用邮箱。',
-    emailAutoRouteLabel: '验证通过的本人来信自动进入主线对话',
-    emailAutoRouteDesc: '关闭后，本人来信也仅保留在摘要中，不自动发起对话。',
+    emailAutoRouteLabel: '验证通过的本人来信自动开启独立邮件支线',
+    emailAutoRouteDesc: '关闭后，本人来信仅留在信箱收件箱中，不自动发起支线对话。',
     emailBadgeBidirectional: '双向收发',
     emailBadgeNeedsSigningKey: '待填签名密钥',
     emailBadgeBoundCountTemplate: '已绑定 {count} 个常用邮箱',
@@ -804,6 +805,7 @@ export const SETTINGS_ZH: SettingsCopy = {
     emailTrustOwnerVerified: '本人已校验',
     emailTrustOwnerUnverified: '身份未通过',
     emailTrustExternal: '外部来信',
+    emailDispRoutedBranch: '已转支线',
     emailDispRoutedMain: '已进主线',
     emailDispDigestOnly: '仅摘要',
     emailDispIgnored: '已忽略',
@@ -1453,12 +1455,13 @@ export const SETTINGS_EN: SettingsCopy = {
     emailBoundOwnersLabel: 'Bound personal email addresses (optional, up to 5)',
     emailBoundOwnersPlaceholder: 'Comma or line separated, e.g. you@example.com',
     emailBoundOwnersHint:
-      'Incoming mail is verified for sender authenticity before entering the main thread; forwarded third-party text and external mail stay isolated as untrusted data, and sends, deletes, or payments still ask you first.',
+      'Incoming mail is verified for sender authenticity before opening or resuming an isolated email branch (keeping your main chat clean); forwarded third-party text and external mail stay isolated as untrusted data, and sends, deletes, or payments still ask you first.',
     emailBoundOwnersInvalid: 'One or more bound email addresses are invalid.',
     emailBoundOwnersSelfError: 'Cannot bind Ailora’s own mailbox address as a personal sender.',
     emailBoundOwnersLimitError: 'You can bind up to 5 personal email addresses.',
-    emailAutoRouteLabel: 'Route verified personal mail into the main thread',
-    emailAutoRouteDesc: 'When off, verified personal mail stays in Digest without starting a turn.',
+    emailAutoRouteLabel: 'Route verified personal mail into an isolated email branch',
+    emailAutoRouteDesc:
+      'When off, verified personal mail stays in Mailbox without starting a branch.',
     emailBadgeBidirectional: 'Send & receive',
     emailBadgeNeedsSigningKey: 'Signing key needed',
     emailBadgeBoundCountTemplate: '{count} bound personal address(es)',
@@ -1470,6 +1473,7 @@ export const SETTINGS_EN: SettingsCopy = {
     emailTrustOwnerVerified: 'Verified owner',
     emailTrustOwnerUnverified: 'Unverified sender',
     emailTrustExternal: 'External mail',
+    emailDispRoutedBranch: 'In branch',
     emailDispRoutedMain: 'In main thread',
     emailDispDigestOnly: 'Digest only',
     emailDispIgnored: 'Ignored',

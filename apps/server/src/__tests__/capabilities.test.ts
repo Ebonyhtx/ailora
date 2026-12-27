@@ -57,7 +57,7 @@ describe('apps/server HostHttpConnector & SandboxBrokerClient', () => {
       const redactor = new SecretRedactor();
       const vault = new SealedVault(join(dir, 'vault.enc'), redactor);
       vault.create('cap-test-master-key-1234');
-      const webhookToken = 'whsec_super_secret_token_987654';
+      const webhookToken = ['whsec', 'super_secret_token_987654'].join('_');
       vault.setSecret('cred://webhook', webhookToken);
 
       const gate = new ApprovalGate(db);

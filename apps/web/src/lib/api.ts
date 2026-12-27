@@ -1214,6 +1214,25 @@ export const ailoraApi = {
     return requestJson(`/api/email-accounts/inbound${qs ? `?${qs}` : ''}`);
   },
 
+  getMailbox(options?: {
+    readonly accountId?: string | undefined;
+    readonly limit?: number | undefined;
+  }): Promise<import('./types.js').MailboxPayload> {
+    const params = new URLSearchParams();
+    if (options?.accountId) params.set('account_id', options.accountId);
+    if (options?.limit) params.set('limit', String(options.limit));
+    const qs = params.toString();
+    return requestJson(`/api/mailbox${qs ? `?${qs}` : ''}`);
+  },
+
+  openMailboxInboundBranch(
+    inboundId: string,
+  ): Promise<{ readonly ok: boolean; readonly thread_id: string; readonly created: boolean }> {
+    return requestJson(`/api/mailbox/inbound/${encodeURIComponent(inboundId)}/open-branch`, {
+      method: 'POST',
+    });
+  },
+
   createEmailAccount(input: EmailAccountCreatePayload): Promise<{ item: EmailAccountView }> {
     return requestJson('/api/email-accounts', {
       method: 'POST',

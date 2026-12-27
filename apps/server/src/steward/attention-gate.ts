@@ -298,7 +298,17 @@ export class AttentionGate {
            WHERE resolved_at IS NULL AND (${clauses.join(' OR ')})`,
         )
         .run(nowIso, reason, ...params);
-      return Number(res.changes);
+      const changed = Number(res.changes);
+      if (changed > 0) {
+        appendEventLog(this.db, {
+          eventType: 'capsule.updated',
+          entityType: 'attention',
+          entityId: filter.attentionId ?? filter.dedupeKey ?? filter.refId ?? 'attention',
+          payload: { resolved: changed, reason },
+          createdAt: nowIso,
+        });
+      }
+      return changed;
     });
   }
 

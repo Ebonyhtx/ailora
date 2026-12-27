@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
-import { Pin, PinOff } from 'lucide-react';
+import { Mail, Pin, PinOff } from 'lucide-react';
 import { Tooltip } from './ui/Tooltip.js';
 import { Button } from './ui/button.js';
 import { ConfirmDialog } from './ui/ConfirmDialog.js';
@@ -57,6 +57,8 @@ export interface TopCompanionBarProps {
   readonly onClickDialogueIcon: () => void;
   readonly onOpenWatch: () => void;
   readonly onOpenCollection: () => void;
+  readonly onOpenMailbox?: (() => void) | undefined;
+  readonly mailboxUnreadCount?: number | undefined;
   readonly onOpenBoard: (boardId: string) => void;
   readonly onWhisperCreateApp: () => void;
   readonly onOpenSearch: () => void;
@@ -89,6 +91,8 @@ export function TopCompanionBar({
   onClickDialogueIcon,
   onOpenWatch,
   onOpenCollection,
+  onOpenMailbox,
+  mailboxUnreadCount = 0,
   onOpenBoard,
   onWhisperCreateApp,
   onOpenSearch,
@@ -278,187 +282,221 @@ export function TopCompanionBar({
             aria-hidden={!effectiveRibbonOpen}
             inert={!effectiveRibbonOpen}
           >
-            {workspaceView !== 'dialogue' && !companionPanelOpen ? (
-              <Tooltip label={displayName || 'Ailora'}>
+            <div className="bookmark-ribbon-track">
+              {workspaceView !== 'dialogue' && !companionPanelOpen ? (
+                <Tooltip label={displayName || 'Ailora'}>
+                  <button
+                    type="button"
+                    onClick={onClickCompanion}
+                    aria-label={companionAriaLabel}
+
+                    className="icon-btn ribbon-mini-portrait p-0 overflow-hidden shrink-0"
+                    style={{
+                      width: 44,
+                      height: 44,
+                      minWidth: 44,
+                      minHeight: 44,
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  >
+                    <CompanionVisual
+                      presence={presence}
+                      progress={progress}
+                      liveVideoEnabled={liveVideoEnabled}
+                      presetId={presetId}
+                      avatarConfig={avatarConfig}
+                      sizePx={44}
+                      alt={displayName}
+                    />
+                  </button>
+                </Tooltip>
+              ) : null}
+
+              <Tooltip label={copy.ribbonDialogue}>
                 <button
                   type="button"
-                  onClick={onClickCompanion}
-                  aria-label={companionAriaLabel}
+                  className="icon-btn ribbon-nav-btn"
+                  aria-label={copy.ribbonDialogue}
 
-                  className="icon-btn ribbon-mini-portrait p-0 overflow-hidden shrink-0"
-                  style={{
-                    width: 44,
-                    height: 44,
-                    minWidth: 44,
-                    minHeight: 44,
-                    background: 'var(--ailora-surface-paper)',
-                    border: '1px solid var(--ailora-border-subtle)',
-                  }}
+                  aria-pressed={workspaceView === 'dialogue'}
+                  aria-expanded={workspaceView === 'dialogue' ? branchMenuOpen : undefined}
+                  onClick={handleDialogueButtonClick}
                 >
-                  <CompanionVisual
-                    presence={presence}
-                    progress={progress}
-                    liveVideoEnabled={liveVideoEnabled}
-                    presetId={presetId}
-                    avatarConfig={avatarConfig}
-                    sizePx={44}
-                    alt={displayName}
+                  {workspaceView === 'dialogue' ? (
+                    <m.span
+                      layoutId="ribbon-nav-indicator"
+                      className="ribbon-nav-indicator"
+                      aria-hidden="true"
+                      transition={motion.spring}
+                    />
+                  ) : null}
+                  <AnimatedChatCircle
+                    size={22}
+                    weight={workspaceView === 'dialogue' ? 'fill' : 'regular'}
+                    active={workspaceView === 'dialogue'}
                   />
                 </button>
               </Tooltip>
-            ) : null}
 
-            <Tooltip label={copy.ribbonDialogue}>
-              <button
-                type="button"
-                className="icon-btn ribbon-nav-btn"
-                aria-label={copy.ribbonDialogue}
+              <Tooltip label={copy.ribbonWatch}>
+                <button
+                  type="button"
+                  className="icon-btn ribbon-nav-btn"
+                  aria-label={copy.ribbonWatch}
 
-                aria-pressed={workspaceView === 'dialogue'}
-                aria-expanded={workspaceView === 'dialogue' ? branchMenuOpen : undefined}
-                onClick={handleDialogueButtonClick}
-              >
-                {workspaceView === 'dialogue' ? (
-                  <m.span
-                    layoutId="ribbon-nav-indicator"
-                    className="ribbon-nav-indicator"
-                    aria-hidden="true"
-                    transition={motion.spring}
+                  aria-pressed={workspaceView === 'watch'}
+                  onClick={() => {
+                    setBranchMenuOpen(false);
+                    onOpenWatch();
+                  }}
+                >
+                  {workspaceView === 'watch' ? (
+                    <m.span
+                      layoutId="ribbon-nav-indicator"
+                      className="ribbon-nav-indicator"
+                      aria-hidden="true"
+                      transition={motion.spring}
+                    />
+                  ) : null}
+                  <AnimatedCompass
+                    size={22}
+                    weight={workspaceView === 'watch' ? 'fill' : 'regular'}
+                    active={workspaceView === 'watch'}
                   />
-                ) : null}
-                <AnimatedChatCircle
-                  size={22}
-                  weight={workspaceView === 'dialogue' ? 'fill' : 'regular'}
-                  active={workspaceView === 'dialogue'}
-                />
-              </button>
-            </Tooltip>
+                </button>
+              </Tooltip>
 
-            <Tooltip label={copy.ribbonWatch}>
-              <button
-                type="button"
-                className="icon-btn ribbon-nav-btn"
-                aria-label={copy.ribbonWatch}
+              <Tooltip label={copy.ribbonCollection}>
+                <button
+                  type="button"
+                  className="icon-btn ribbon-nav-btn"
+                  aria-label={copy.ribbonCollection}
 
-                aria-pressed={workspaceView === 'watch'}
-                onClick={() => {
-                  setBranchMenuOpen(false);
-                  onOpenWatch();
-                }}
-              >
-                {workspaceView === 'watch' ? (
-                  <m.span
-                    layoutId="ribbon-nav-indicator"
-                    className="ribbon-nav-indicator"
-                    aria-hidden="true"
-                    transition={motion.spring}
+                  aria-pressed={workspaceView === 'collection' && !activeBoardId}
+                  onClick={() => {
+                    setBranchMenuOpen(false);
+                    onOpenCollection();
+                  }}
+                >
+                  {workspaceView === 'collection' && !activeBoardId ? (
+                    <m.span
+                      layoutId="ribbon-nav-indicator"
+                      className="ribbon-nav-indicator"
+                      aria-hidden="true"
+                      transition={motion.spring}
+                    />
+                  ) : null}
+                  <AnimatedBookmark
+                    size={22}
+                    weight={workspaceView === 'collection' && !activeBoardId ? 'fill' : 'regular'}
+                    active={workspaceView === 'collection' && !activeBoardId}
                   />
-                ) : null}
-                <AnimatedCompass
-                  size={22}
-                  weight={workspaceView === 'watch' ? 'fill' : 'regular'}
-                  active={workspaceView === 'watch'}
-                />
-              </button>
-            </Tooltip>
+                </button>
+              </Tooltip>
 
-            <Tooltip label={copy.ribbonCollection}>
-              <button
-                type="button"
-                className="icon-btn ribbon-nav-btn"
-                aria-label={copy.ribbonCollection}
-
-                aria-pressed={workspaceView === 'collection' && !activeBoardId}
-                onClick={() => {
-                  setBranchMenuOpen(false);
-                  onOpenCollection();
-                }}
-              >
-                {workspaceView === 'collection' && !activeBoardId ? (
-                  <m.span
-                    layoutId="ribbon-nav-indicator"
-                    className="ribbon-nav-indicator"
-                    aria-hidden="true"
-                    transition={motion.spring}
-                  />
-                ) : null}
-                <AnimatedBookmark
-                  size={22}
-                  weight={workspaceView === 'collection' && !activeBoardId ? 'fill' : 'regular'}
-                  active={workspaceView === 'collection' && !activeBoardId}
-                />
-              </button>
-            </Tooltip>
-
-            {pinnedBoards.length > 0 ? (
-              <span className="ribbon-divider" aria-hidden="true" />
-            ) : null}
-
-            {pinnedBoards.map((board) => {
-              const boardIconSpec = resolveAppIconSpec(board);
-              return (
-                <Tooltip key={board.id} label={board.title}>
+              {onOpenMailbox ? (
+                <Tooltip label={copy.ribbonMailbox}>
                   <button
                     type="button"
-                    className="icon-btn ribbon-nav-btn ribbon-app-btn"
-                    aria-label={board.title}
-                    aria-pressed={workspaceView === 'collection' && activeBoardId === board.id}
+                    className="icon-btn ribbon-nav-btn relative"
+                    aria-label={copy.ribbonMailbox}
+                    aria-pressed={workspaceView === 'mailbox'}
                     onClick={() => {
                       setBranchMenuOpen(false);
-                      onOpenBoard(board.id);
+                      onOpenMailbox();
                     }}
                   >
-                    {workspaceView === 'collection' && activeBoardId === board.id ? (
+                    {workspaceView === 'mailbox' ? (
                       <m.span
-                        layoutId="ribbon-app-active-dot"
-                        className="ribbon-app-active-dot"
+                        layoutId="ribbon-nav-indicator"
+                        className="ribbon-nav-indicator"
                         aria-hidden="true"
                         transition={motion.spring}
                       />
                     ) : null}
-                    <AppSquircleIcon spec={boardIconSpec} size={30} className="ribbon-app-sq" />
+                    <Mail size={21} strokeWidth={1.9} aria-hidden="true" />
+                    {mailboxUnreadCount > 0 && workspaceView !== 'mailbox' ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-2 right-2 h-1.5 w-1.5 rounded-full"
+                        style={{ background: 'var(--ailora-accent-seal)' }}
+                      />
+                    ) : null}
                   </button>
                 </Tooltip>
-              );
-            })}
+              ) : null}
 
-            <span className="ribbon-divider" aria-hidden="true" />
-
-            <Tooltip label={copy.ribbonAddApp}>
-              <CoolMode count={20}>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-label={copy.ribbonAddApp}
-                  onClick={() => {
-                    setBranchMenuOpen(false);
-                    onWhisperCreateApp();
-                  }}
-                >
-                  <AnimatedPlus size={22} weight="regular" />
-                </button>
-              </CoolMode>
-            </Tooltip>
-
-            {workspaceView === 'dialogue' && !companionPanelOpen ? (
-              <>
+              {pinnedBoards.length > 0 ? (
                 <span className="ribbon-divider" aria-hidden="true" />
-                <Tooltip label={copy.closeLabel}>
+              ) : null}
+
+              {pinnedBoards.map((board) => {
+                const boardIconSpec = resolveAppIconSpec(board);
+                return (
+                  <Tooltip key={board.id} label={board.title}>
+                    <button
+                      type="button"
+                      className="icon-btn ribbon-nav-btn ribbon-app-btn"
+                      aria-label={board.title}
+                      aria-pressed={workspaceView === 'collection' && activeBoardId === board.id}
+                      onClick={() => {
+                        setBranchMenuOpen(false);
+                        onOpenBoard(board.id);
+                      }}
+                    >
+                      {workspaceView === 'collection' && activeBoardId === board.id ? (
+                        <m.span
+                          layoutId="ribbon-app-active-dot"
+                          className="ribbon-app-active-dot"
+                          aria-hidden="true"
+                          transition={motion.spring}
+                        />
+                      ) : null}
+                      <AppSquircleIcon spec={boardIconSpec} size={30} className="ribbon-app-sq" />
+                    </button>
+                  </Tooltip>
+                );
+              })}
+
+              <span className="ribbon-divider" aria-hidden="true" />
+
+              <Tooltip label={copy.ribbonAddApp}>
+                <CoolMode count={20}>
                   <button
                     type="button"
                     className="icon-btn"
-                    aria-label={copy.closeLabel}
-
+                    aria-label={copy.ribbonAddApp}
                     onClick={() => {
                       setBranchMenuOpen(false);
-                      onFoldRibbon();
+                      onWhisperCreateApp();
                     }}
                   >
-                    <AnimatedChevronUp size={18} weight="regular" />
+                    <AnimatedPlus size={22} weight="regular" />
                   </button>
-                </Tooltip>
-              </>
-            ) : null}
+                </CoolMode>
+              </Tooltip>
+
+              {workspaceView === 'dialogue' && !companionPanelOpen ? (
+                <>
+                  <span className="ribbon-divider" aria-hidden="true" />
+                  <Tooltip label={copy.closeLabel}>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={copy.closeLabel}
+
+                      onClick={() => {
+                        setBranchMenuOpen(false);
+                        onFoldRibbon();
+                      }}
+                    >
+                      <AnimatedChevronUp size={18} weight="regular" />
+                    </button>
+                  </Tooltip>
+                </>
+              ) : null}
+            </div>
           </nav>
 
           <AnimatePresence>

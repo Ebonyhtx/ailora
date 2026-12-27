@@ -51,7 +51,12 @@ export const EmailInboundTrustSchema = z.enum([
 ]);
 export type EmailInboundTrust = z.infer<typeof EmailInboundTrustSchema>;
 
-export const EmailInboundDispositionSchema = z.enum(['routed_main', 'digest_only', 'ignored']);
+export const EmailInboundDispositionSchema = z.enum([
+  'routed_branch',
+  'routed_main',
+  'digest_only',
+  'ignored',
+]);
 export type EmailInboundDisposition = z.infer<typeof EmailInboundDispositionSchema>;
 
 export const EmailAuthVerdictSchema = z.enum([
@@ -260,20 +265,35 @@ export const EmailTestConnectionResultSchema = z
   .strict();
 export type EmailTestConnectionResult = z.infer<typeof EmailTestConnectionResultSchema>;
 
+export const InboundEmailAttachmentViewSchema = z
+  .object({
+    filename: z.string().max(260),
+    content_type: z.string().max(120),
+    size: z.number().int().nonnegative(),
+  })
+  .strict();
+export type InboundEmailAttachmentView = z.infer<typeof InboundEmailAttachmentViewSchema>;
+
 export const InboundEmailViewSchema = z
   .object({
     id: z.string().min(1).max(128),
     account_id: z.string().min(1).max(128),
     provider: z.enum(['resend', 'agentmail']),
+    email_message_id: z.string().max(320).nullable().optional(),
+    in_reply_to: z.string().max(320).nullable().optional(),
     from_address: z.string().min(1).max(254),
     to_addresses: z.array(z.string().min(1).max(254)).max(50),
     subject: z.string().max(500),
     snippet: z.string().max(300),
+    body_text: z.string().max(16_000).optional(),
+    forwarded_excerpt: z.string().max(16_000).optional(),
+    attachments: z.array(InboundEmailAttachmentViewSchema).max(25).optional(),
     auth_spf: EmailAuthVerdictSchema,
     auth_dkim: EmailAuthVerdictSchema,
     auth_dmarc: EmailAuthVerdictSchema,
     sender_trust: EmailInboundTrustSchema,
     disposition: EmailInboundDispositionSchema,
+    routed_thread_id: z.string().max(128).nullable().optional(),
     routed_message_id: z.string().max(128).nullable(),
     received_at: z.string().datetime({ offset: true }),
     created_at: z.string().datetime({ offset: true }),
@@ -287,6 +307,72 @@ export const InboundEmailListPayloadSchema = z
   })
   .strict();
 export type InboundEmailListPayload = z.infer<typeof InboundEmailListPayloadSchema>;
+
+export const OutboundEmailViewSchema = z
+  .object({
+    id: z.string().min(1).max(128),
+    account_id: z.string().max(128).nullable(),
+    provider: EmailProviderSchema,
+    provider_message_id: z.string().max(320).nullable(),
+    from_address: z.string().min(1).max(254),
+    to_addresses: z.array(z.string().min(1).max(254)).max(50),
+    cc_addresses: z.array(z.string().min(1).max(254)).max(50),
+    bcc_addresses: z.array(z.string().min(1).max(254)).max(50),
+    subject: z.string().max(500),
+    body_preview: z.string().max(2000),
+    thread_id: z.string().max(128).nullable(),
+    run_id: z.string().max(128).nullable(),
+    in_reply_to: z.string().max(320).nullable(),
+    sent_at: z.string().datetime({ offset: true }),
+    created_at: z.string().datetime({ offset: true }),
+  })
+  .strict();
+export type OutboundEmailView = z.infer<typeof OutboundEmailViewSchema>;
+
+export const MailboxPayloadSchema = z
+  .object({
+    vault_unlocked: z.boolean(),
+    public_origin: z.string().max(512).optional(),
+    accounts: z.array(EmailAccountViewSchema),
+    inbound: z.array(InboundEmailViewSchema),
+    outbound: z.array(OutboundEmailViewSchema),
+    summary: z
+      .object({
+        active_address: z.string().max(254).nullable(),
+        inbound_count: z.number().int().nonnegative(),
+        outbound_count: z.number().int().nonnegative(),
+        unhandled_count: z.number().int().nonnegative(),
+      })
+      .strict(),
+  })
+  .strict();
+export type MailboxPayload = z.infer<typeof MailboxPayloadSchema>;
+
+const SAFE_EMAIL_MESSAGE_ID_RE = /^[!-;=?-~]{1,320}$/;
+
+/**
+ * Normalizes an RFC 5322 Message-ID / In-Reply-To token while preserving original wire casing
+ * (RFC 5322 §3.6.4 id-left is case-sensitive). Strips a single surrounding `<...>` pair and
+ * rejects stray `<`/`>`, whitespace, control characters, and non-ASCII bytes.
+ */
+export function normalizeEmailMessageId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let cleaned = raw.trim();
+  if (!cleaned) return null;
+  if (cleaned.startsWith('<') && cleaned.endsWith('>')) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (!cleaned || !SAFE_EMAIL_MESSAGE_ID_RE.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+/** Case-insensitive lookup key for matching RFC 5322 Message-IDs across chains. */
+export function emailMessageIdKey(raw: unknown): string | null {
+  const normalized = normalizeEmailMessageId(raw);
+  return normalized ? normalized.toLowerCase() : null;
+}
 
 /** Normalizes a deliverable recipient list without wildcards, preserving order and uniqueness. */
 export function normalizeEmailRecipientList(

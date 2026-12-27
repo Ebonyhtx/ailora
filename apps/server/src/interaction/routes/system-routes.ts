@@ -401,6 +401,7 @@ export function registerSystemRoutes(
       DELETE FROM runs;
       DELETE FROM approvals;
       DELETE FROM autonomy_grants;
+      DELETE FROM outbound_emails;
       DELETE FROM inbound_emails;
       DELETE FROM email_accounts;
       DELETE FROM approval_preapprovals;

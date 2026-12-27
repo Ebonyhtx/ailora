@@ -59,6 +59,7 @@ import type {
   PersonalVaultPayload,
   EmailAccountPayload,
   InboundEmailView,
+  MailboxPayload,
   PresetAvatarId,
   ProviderKind,
   RequestDetailPayload,
@@ -111,6 +112,11 @@ const BrowserSessionDialog = lazy(() =>
 const CollectionWorkspace = lazy(() =>
   import('./components/CollectionWorkspace.js').then((module) => ({
     default: module.CollectionWorkspace,
+  })),
+);
+const MailboxWorkspace = lazy(() =>
+  import('./components/MailboxWorkspace.js').then((module) => ({
+    default: module.MailboxWorkspace,
   })),
 );
 const CommitmentDetailDialog = lazy(() =>
@@ -342,6 +348,42 @@ export function App() {
   const [emailAccounts, setEmailAccounts] = useState<EmailAccountPayload | null>(null);
   const [inboundEmails, setInboundEmails] = useState<InboundEmailView[]>([]);
   const [inboundEmailsLoading, setInboundEmailsLoading] = useState(false);
+  const [mailboxData, setMailboxData] = useState<MailboxPayload | null>(null);
+  const [mailboxLoading, setMailboxLoading] = useState(false);
+  const [mailboxError, setMailboxError] = useState(false);
+  const mailboxReqSeqRef = useRef(0);
+  const hasMailboxDataRef = useRef(false);
+
+  const applyMailboxPayload = useCallback((payload: MailboxPayload) => {
+    hasMailboxDataRef.current = true;
+    setMailboxData(payload);
+    setInboundEmails([...payload.inbound]);
+    setEmailAccounts({
+      vault_unlocked: payload.vault_unlocked,
+      ...(payload.public_origin ? { public_origin: payload.public_origin } : {}),
+      items: payload.accounts,
+    });
+  }, []);
+
+  const refreshMailbox = useCallback(async () => {
+    const seq = ++mailboxReqSeqRef.current;
+    if (isMountedRef.current) {
+      setMailboxLoading(true);
+      setMailboxError(false);
+    }
+    try {
+      const payload = await ailoraApi.getMailbox({ limit: 40 });
+      if (!isMountedRef.current || seq !== mailboxReqSeqRef.current) return;
+      applyMailboxPayload(payload);
+    } catch {
+      if (!isMountedRef.current || seq !== mailboxReqSeqRef.current) return;
+      setMailboxError(true);
+    } finally {
+      if (isMountedRef.current && seq === mailboxReqSeqRef.current) {
+        setMailboxLoading(false);
+      }
+    }
+  }, [applyMailboxPayload]);
   const [backupPreview, setBackupPreview] = useState<BackupPreviewPayload | null>(null);
 
   // Modals & readers
@@ -1097,6 +1139,7 @@ export function App() {
   }, []);
 
   const hydrateSecondaryDeskData = useCallback(async () => {
+    const mailboxSeq = ++mailboxReqSeqRef.current;
     try {
       const [
         routinesRes,
@@ -1107,6 +1150,7 @@ export function App() {
         docsRes,
         devicesRes,
         runnerDevicesRes,
+        mailboxRes,
       ] = await Promise.allSettled([
         ailoraApi.listRoutines(),
         ailoraApi.listGoals(),
@@ -1116,6 +1160,7 @@ export function App() {
         ailoraApi.listIdentityDocs(),
         ailoraApi.listDevices(),
         ailoraApi.listRunnerDevices(),
+        ailoraApi.getMailbox({ limit: 40 }),
       ]);
 
       if (!isMountedRef.current) return;
@@ -1131,10 +1176,25 @@ export function App() {
       if (runnerDevicesRes.status === 'fulfilled') {
         applyRunnerDevicesPayload(runnerDevicesRes.value);
       }
+      if (mailboxSeq === mailboxReqSeqRef.current) {
+        if (mailboxRes.status === 'fulfilled' && mailboxRes.value?.summary) {
+          applyMailboxPayload(mailboxRes.value);
+          setMailboxError(false);
+        } else if (mailboxRes.status === 'rejected' && !hasMailboxDataRef.current) {
+          setMailboxError(true);
+        }
+        setMailboxLoading(false);
+      }
     } catch {
+      if (isMountedRef.current && mailboxSeq === mailboxReqSeqRef.current) {
+        if (!hasMailboxDataRef.current) {
+          setMailboxError(true);
+        }
+        setMailboxLoading(false);
+      }
       // Non-blocking background hydration; individual panels refresh on open.
     }
-  }, [applyRunnerDevicesPayload]);
+  }, [applyMailboxPayload, applyRunnerDevicesPayload]);
 
   const applyCriticalDeskSnapshot = useCallback(
     async (
@@ -1740,6 +1800,9 @@ export function App() {
               .then((r) => setThreads(r.items))
               .catch(() => undefined);
           });
+          scheduleCoalescedRefresh('mailbox', () => {
+            void refreshMailbox();
+          });
           if (evt.entity_id === activeThreadIdRef.current) {
             activeThreadIdRef.current = 'thread_main';
             setActiveThreadId('thread_main');
@@ -1838,6 +1901,19 @@ export function App() {
               .then((r) => setThreads(r.items))
               .catch(() => undefined);
           });
+          scheduleCoalescedRefresh('mailbox', () => {
+            void refreshMailbox();
+          });
+          return;
+        }
+        if (
+          evt.entity_type === 'email_account' ||
+          evt.entity_type === 'inbound_email' ||
+          evt.entity_type === 'outbound_email'
+        ) {
+          scheduleCoalescedRefresh('mailbox', () => {
+            void refreshMailbox();
+          });
           return;
         }
         scheduleCoalescedRefresh('settings', () => {
@@ -1858,21 +1934,6 @@ export function App() {
               if (c.character.avatar?.preset_id) setPresetId(c.character.avatar.preset_id);
             })
             .catch(() => undefined);
-          if (evt.entity_type === 'email_account') {
-            void ailoraApi
-              .listEmailAccounts()
-              .then((ea) => setEmailAccounts(ea))
-              .catch(() => undefined);
-            void ailoraApi
-              .listInboundEmails({ limit: 20 })
-              .then((res) => setInboundEmails(Array.isArray(res?.items) ? res.items : []))
-              .catch(() => undefined);
-          } else if (evt.entity_type === 'inbound_email') {
-            void ailoraApi
-              .listInboundEmails({ limit: 20 })
-              .then((res) => setInboundEmails(Array.isArray(res?.items) ? res.items : []))
-              .catch(() => undefined);
-          }
           if (
             evt.entity_type === 'mcp_server' ||
             evt.entity_type === 'plugin' ||
@@ -1918,7 +1979,7 @@ export function App() {
           .catch(() => undefined);
       }
     },
-    [cancelCoalescedRefresh, loadMessagesForThread, scheduleCoalescedRefresh],
+    [cancelCoalescedRefresh, loadMessagesForThread, refreshMailbox, scheduleCoalescedRefresh],
   );
 
   // Realtime WS multiplexer when paired & initial desk cursor hydrated
@@ -3597,6 +3658,13 @@ export function App() {
             setSelectedLibraryItemId(null);
             runCalmViewTransition(() => setWorkspaceView('collection'));
           }}
+          onOpenMailbox={() => {
+            setActiveBoardId(null);
+            setSelectedLibraryItemId(null);
+            runCalmViewTransition(() => setWorkspaceView('mailbox'));
+            void refreshMailbox();
+          }}
+          mailboxUnreadCount={mailboxData?.summary.unhandled_count ?? 0}
           onOpenBoard={(boardId) => {
             setSelectedLibraryItemId(null);
             setActiveBoardId(boardId);
@@ -3865,6 +3933,49 @@ export function App() {
                 onLibraryChanged={async () => {
                   const lib = await ailoraApi.listLibrary();
                   setLibraryItems(lib.items);
+                }}
+              />
+            </SurfaceBoundary>
+          ) : null}
+
+          {workspaceView === 'mailbox' ? (
+            <SurfaceBoundary
+              loadingLabel={copy.surfaceLoadingLabel}
+              errorLabel={copy.surfaceLoadFailed}
+              reloadLabel={copy.surfaceReloadBtn}
+            >
+              <MailboxWorkspace
+                copy={copy}
+                locale={locale}
+                timezone={userState.timezone}
+                docked={isSplit}
+                mailbox={mailboxData}
+                loading={mailboxLoading}
+                error={mailboxError}
+                onRefresh={refreshMailbox}
+                onOpenSettings={() => handleOpenSettingsTab('security')}
+                onSetupInChat={() => {
+                  setSplitDocked(false);
+                  runCalmViewTransition(() => setWorkspaceView('dialogue'));
+                  seedComposerIdempotent(copy.mailbox.setupInChatWhisper);
+                }}
+                onOpenThread={(threadId) => {
+                  setSplitDocked(false);
+                  runCalmViewTransition(() => setWorkspaceView('dialogue'));
+                  handleSelectThread(threadId);
+                }}
+                onOpenInboundBranch={async (inboundId) => {
+                  const res = await ailoraApi.openMailboxInboundBranch(inboundId);
+                  const [tRes] = await Promise.all([
+                    ailoraApi.listThreads(true).catch(() => null),
+                    refreshMailbox().catch(() => undefined),
+                  ]);
+                  if (tRes?.items) {
+                    setThreads(tRes.items);
+                  }
+                  setSplitDocked(false);
+                  runCalmViewTransition(() => setWorkspaceView('dialogue'));
+                  handleSelectThread(res.thread_id);
                 }}
               />
             </SurfaceBoundary>
@@ -4703,6 +4814,7 @@ export function App() {
                 setLibraryTrash(null);
                 setEmailAccounts(null);
                 setInboundEmails([]);
+                setMailboxData(null);
                 pendingComposerOpsRef.current = [];
                 composerDraftRef.current = EMPTY_COMPOSER_DRAFT;
                 composerIslandRef.current?.clearDraft();

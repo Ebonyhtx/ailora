@@ -157,6 +157,9 @@ export interface CreateInteractionAppDeps {
                     readonly provider: 'resend' | 'agentmail';
                     readonly providerEventId: string;
                     readonly svixId: string;
+                    readonly emailMessageId: string | null;
+                    readonly inReplyTo: string | null;
+                    readonly references: readonly string[];
                     readonly fromAddress: string;
                     readonly toAddresses: readonly string[];
                     readonly subject: string;
@@ -476,6 +479,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       p.startsWith('/api/backup/') ||
       p === '/api/email-accounts' ||
       p.startsWith('/api/email-accounts/') ||
+      p === '/api/mailbox' ||
+      p.startsWith('/api/mailbox/') ||
       p === '/api/webhooks' ||
       p.startsWith('/api/webhooks/') ||
       p === '/api/models/credentials' ||

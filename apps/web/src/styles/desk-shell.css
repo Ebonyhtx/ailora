@@ -598,11 +598,8 @@
     display: inline-flex;
     align-items: center;
     flex-wrap: nowrap;
-    gap: var(--ailora-space-4);
-    padding: var(--ailora-space-4) var(--ailora-space-8);
     max-width: calc(100vw - 24px);
-    overflow-x: auto;
-    scrollbar-width: none;
+    overflow: hidden;
     border-radius: var(--ailora-radius-pill);
     background: var(--ailora-surface-ribbon);
     backdrop-filter: blur(18px);
@@ -617,7 +614,17 @@
       transform var(--ailora-motion-base, 240ms) ease-out;
     transition-timing-function: linear(0, 0.42 16%, 1.04 44%, 0.99 72%, 1);
   }
-  .bookmark-ribbon::-webkit-scrollbar {
+  .bookmark-ribbon-track {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: var(--ailora-space-4);
+    padding: var(--ailora-space-4) var(--ailora-space-8);
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .bookmark-ribbon-track::-webkit-scrollbar {
     display: none;
   }
   .ribbon-divider {
@@ -636,24 +643,29 @@
       height: 44px;
     }
     .top-companion-anchor[data-compact='true'] .bookmark-ribbon {
-      /* Stay clear of .top-right-corner (102px wide, 12px inset) with >=12px gap at 390px. */
+      /* Stay clear of .top-right-corner (<=98px wide, 12px inset) with >=14px gap at 390px. */
       max-width: calc(100vw - 138px);
-      gap: var(--ailora-space-2);
-      padding: var(--ailora-space-4) var(--ailora-space-20) var(--ailora-space-4)
-        var(--ailora-space-6);
-      scroll-padding-right: 18px;
+    }
+    .top-companion-anchor[data-compact='true'] .bookmark-ribbon-track {
+      gap: 0;
+      padding: var(--ailora-space-4) var(--ailora-space-6) var(--ailora-space-4)
+        var(--ailora-space-2);
+      scroll-padding-right: 12px;
       -webkit-mask-image: linear-gradient(
         to right,
         var(--ailora-mask-ink) 0%,
-        var(--ailora-mask-ink) calc(100% - 20px),
+        var(--ailora-mask-ink) calc(100% - 10px),
         transparent 100%
       );
       mask-image: linear-gradient(
         to right,
         var(--ailora-mask-ink) 0%,
-        var(--ailora-mask-ink) calc(100% - 20px),
+        var(--ailora-mask-ink) calc(100% - 10px),
         transparent 100%
       );
+    }
+    .top-companion-anchor[data-compact='true'] .ribbon-divider {
+      display: none;
     }
   }
   .bookmark-ribbon[data-open='true'] {
@@ -687,6 +699,8 @@
   @media (max-width: 639px) {
     .top-right-corner {
       right: 12px;
+      gap: 0;
+      padding: var(--ailora-space-4);
     }
   }
 

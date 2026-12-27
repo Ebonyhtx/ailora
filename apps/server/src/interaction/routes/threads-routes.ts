@@ -191,8 +191,18 @@ export function registerThreadsRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
         deps.db
           .prepare('UPDATE threads SET archived_at = ?, updated_at = ? WHERE id = ?')
           .run(body.archived ? nowIso : null, nowIso, id);
+        appendEventLog(deps.db, {
+          eventType: 'settings.updated',
+          entityType: 'thread',
+          entityId: id,
+          payload: { thread_id: id, archived: body.archived },
+          createdAt: nowIso,
+        });
       }
     });
+    if (body.archived !== undefined) {
+      deps.wsHub.flushPendingEvents();
+    }
     return c.json(deps.db.prepare('SELECT * FROM threads WHERE id = ?').get(id));
   });
 
