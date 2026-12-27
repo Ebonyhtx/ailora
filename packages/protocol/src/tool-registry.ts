@@ -254,7 +254,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   delegate_worker: conversationTool({
     name: 'delegate_worker',
     description:
-      'Delegate a standalone background Task (docs, apps, research, code, browsing). Separate apps use `project_apps[]` or separate calls. Name worker tools only (`web_fetch`, not `read_webpage`). ' +
+      'Delegate a standalone background Task (docs, apps, research, code, browsing/login takeover). Separate apps use `project_apps[]` or separate calls. Name worker tools only (`web_fetch`/`browser`, not `read_webpage`). ' +
       formatAppDeliveryContractForMain(),
     inputSchema: DelegateWorkerInputSchema,
     execution: 'inline',

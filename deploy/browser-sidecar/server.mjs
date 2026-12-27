@@ -152,6 +152,7 @@ try {
     '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1',
     '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
     '--disable-quic',
+    '--disable-blink-features=AutomationControlled',
     '--use-gl=angle',
     '--use-angle=swiftshader-webgl',
     '--enable-unsafe-swiftshader',

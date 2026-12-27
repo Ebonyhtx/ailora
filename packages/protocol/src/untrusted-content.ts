@@ -10,7 +10,7 @@
  */
 
 const UNTRUSTED_DELIMITER_NAMES =
-  'external_data|untrusted_artifact|untrusted_workspace_file|untrusted_workspace_search|untrusted_tool_result|verification_packet|handoff_presentation|tool_transcript|resume_context|context_recall|turn_followup';
+  'external_data|untrusted_artifact|untrusted_workspace_file|untrusted_workspace_search|untrusted_tool_result|verification_packet|handoff_presentation|tool_transcript|resume_context|context_recall|turn_followup|browser_runtime|approval_note|human_checkpoint_decision|resume_note';
 
 const UNTRUSTED_DELIMITER_TAG_RE = new RegExp(
   `<\\s*/?\\s*(?:${UNTRUSTED_DELIMITER_NAMES})\\b[^>]*>`,

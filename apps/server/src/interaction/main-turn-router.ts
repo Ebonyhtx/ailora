@@ -10,6 +10,7 @@ import {
   WORKER_ADAPTER_LABELS,
   defangUntrustedMarkup,
   wrapUntrustedToolResult,
+  type BrowserRuntimeStatus,
   type ContentBlock,
   type DeliveryIntent,
   type SandboxRuntimeStatus,
@@ -320,6 +321,10 @@ export class MainTurnRouter {
     | (() =>
         SandboxRuntimeStatus | null | undefined | Promise<SandboxRuntimeStatus | null | undefined>)
     | undefined;
+  private readonly browserStatus?:
+    | (() =>
+        BrowserRuntimeStatus | null | undefined | Promise<BrowserRuntimeStatus | null | undefined>)
+    | undefined;
   private readonly logger?: Logger | undefined;
   private readonly compactor: ThreadCompactor;
   private donePresenceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -350,6 +355,13 @@ export class MainTurnRouter {
             | undefined
             | Promise<SandboxRuntimeStatus | null | undefined>)
         | undefined;
+      readonly browserStatus?:
+        | (() =>
+            | BrowserRuntimeStatus
+            | null
+            | undefined
+            | Promise<BrowserRuntimeStatus | null | undefined>)
+        | undefined;
       readonly logger?: Logger | undefined;
     },
   ) {
@@ -362,6 +374,7 @@ export class MainTurnRouter {
     this.pluginFetchArchive = options?.pluginFetchArchive;
     this.runtimeProfiles = options?.runtimeProfiles;
     this.sandboxStatus = options?.sandboxStatus;
+    this.browserStatus = options?.browserStatus;
     this.logger = options?.logger;
     this.compactor = options?.compactor ?? new ThreadCompactor(db, gateway);
   }
@@ -1015,6 +1028,12 @@ export class MainTurnRouter {
       } catch {
         runtimeSandboxStatus = undefined;
       }
+      let runtimeBrowserStatus: BrowserRuntimeStatus | null | undefined;
+      try {
+        runtimeBrowserStatus = await this.browserStatus?.();
+      } catch {
+        runtimeBrowserStatus = undefined;
+      }
       let externalProfiles: readonly AgentProfileCard[] | undefined;
       if (this.runtimeProfiles) {
         let timer: NodeJS.Timeout | undefined;
@@ -1048,6 +1067,8 @@ export class MainTurnRouter {
           toolDefinitionsText,
           runtimeSandboxStatus,
           externalProfiles,
+          runtimeBrowserStatus,
+          isEmailTaintedTurn,
         );
       let context = loadCurrentContext();
       let compactionAttempts = 0;

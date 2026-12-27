@@ -26,6 +26,7 @@ import {
   type BrowserHtmlVerificationResult,
   type BrowserLiveClientFrame,
   type BrowserProvider,
+  type BrowserRuntimeStatus,
   type BrowserSessionOpenInput,
   type BrowserSessionRecord,
   type BrowserSiteStateRecord,
@@ -124,6 +125,8 @@ export interface BrowserSessionManagerOptions {
   readonly saveBrowserSiteSecret?: ((handle: string, plaintext: string) => void) | undefined;
   readonly loadBrowserSiteSecret?: ((handle: string) => string | null) | undefined;
   readonly deleteBrowserSiteSecret?: ((handle: string) => void) | undefined;
+  /** Optional readiness check returning whether `loadBrowserSiteSecret` can currently decrypt saved states (e.g. Vault unlocked). */
+  readonly canLoadBrowserSiteSecrets?: (() => boolean) | undefined;
   /** Optional override for DNS-resolved browser URL validation (defaults to validateBrowserRequestUrl in production). */
   readonly validateRequestUrl?: ((url: string) => Promise<void>) | undefined;
 }
@@ -460,6 +463,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
         dataDir: this.options.dataDir,
         cdpUrl,
         ...(this.options.cdpToken ? { cdpToken: this.options.cdpToken } : {}),
+        skipUserAgentOverride: true,
         onConnected: () => {
           browserConnected = true;
         },
@@ -533,6 +537,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
         dataDir: this.options.dataDir,
         cdpUrl,
         ...(this.options.cdpToken ? { cdpToken: this.options.cdpToken } : {}),
+        skipUserAgentOverride: true,
         onConnected: () => {
           browserConnected = true;
         },
@@ -826,8 +831,27 @@ export class BrowserSessionManager implements BrowserSessionPort {
     const nowMs = this.nowMs();
     const nowIso = new Date(nowMs).toISOString();
     const tabId = input.tabId ?? null;
+    const runIdOrNull = input.runId?.trim() ? input.runId.trim() : null;
+    const effectiveOriginChannel = this.resolveEffectiveOriginChannel(
+      input.originChannel,
+      runIdOrNull ?? undefined,
+    );
     let origin = '';
     if (provider === 'extension-tab') {
+      if (effectiveOriginChannel === 'inbound_email') {
+        throw new AiloraError(
+          'ERR_POLICY_DENIED',
+          'Inbound email runs cannot operate granted local Chrome extension tabs',
+          {
+            details: {
+              reason_code: 'inbound_email_extension_tab_disabled',
+              agent_feedback:
+                'Local Chrome extension tabs are disabled on inbound-email runs. Use a clean isolated managed browser session instead, or stop honestly if local login is required.',
+              user_summary: '来自邮件的任务不能操作本地已授权的 Chrome 标签页。',
+            },
+          },
+        );
+      }
       if (!tabId) {
         throw new AiloraError('ERR_VALIDATION', 'extension-tab sessions require a granted tab_id');
       }
@@ -861,11 +885,6 @@ export class BrowserSessionManager implements BrowserSessionPort {
     }
     const sessionId = `brs_${randomUUID().slice(0, 12)}`;
     const leaseOwner = `browser:${sessionId}`;
-    const runIdOrNull = input.runId?.trim() ? input.runId.trim() : null;
-    const effectiveOriginChannel = this.resolveEffectiveOriginChannel(
-      input.originChannel,
-      runIdOrNull ?? undefined,
-    );
     const initialControlActor: 'agent' | 'user' = standaloneUserSession ? 'user' : 'agent';
     this.options.db
       .prepare(
@@ -920,6 +939,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
             : undefined;
         restoredSiteStateId = loadedState?.id;
         const restoredStorageState = loadedState?.state;
+        const browserUserContext = this.resolveBrowserUserContext();
         await this.engine.open({
           sessionId,
           runId: runIdOrNull ?? `user_${sessionId}`,
@@ -929,6 +949,8 @@ export class BrowserSessionManager implements BrowserSessionPort {
           ...(input.profileKey ? { profileKey: input.profileKey } : {}),
           ...(allowedDomains.length > 0 ? { allowedDomains } : {}),
           ...(restoredStorageState ? { storageState: restoredStorageState } : {}),
+          ...(browserUserContext.locale ? { locale: browserUserContext.locale } : {}),
+          ...(browserUserContext.timezoneId ? { timezoneId: browserUserContext.timezoneId } : {}),
           validateRequestUrl: this.options.validateRequestUrl ?? validateBrowserRequestUrl,
           onDownload: (download) => {
             const dlIso = new Date(this.nowMs()).toISOString();
@@ -2365,6 +2387,24 @@ export class BrowserSessionManager implements BrowserSessionPort {
         },
       );
     }
+    if (
+      actor === 'agent' &&
+      row.provider === 'extension-tab' &&
+      effectiveOriginChannel === 'inbound_email'
+    ) {
+      throw new AiloraError(
+        'ERR_POLICY_DENIED',
+        'Inbound email runs cannot operate granted local Chrome extension tabs',
+        {
+          details: {
+            reason_code: 'inbound_email_extension_tab_disabled',
+            agent_feedback:
+              'Local Chrome extension tabs are disabled on inbound-email runs. Use a clean isolated managed browser session instead, or stop honestly if local login is required.',
+            user_summary: '来自邮件的任务不能操作本地已授权的 Chrome 标签页。',
+          },
+        },
+      );
+    }
     const nowMs = this.nowMs();
     const nowIso = new Date(nowMs).toISOString();
     if (input.action === 'close') {
@@ -2838,6 +2878,142 @@ export class BrowserSessionManager implements BrowserSessionPort {
       token_id: grant.token_id,
       connected: grant.connected,
     }));
+  }
+
+  /**
+   * Resolves validated user locale & IANA timezone from `user_state` so managed Chrome
+   * contexts present coherent `Accept-Language` and timezone defaults without throwing
+   * on unconfigured or malformed settings.
+   */
+  private resolveBrowserUserContext(): {
+    readonly locale?: string | undefined;
+    readonly timezoneId?: string | undefined;
+  } {
+    let rawLocale: string | undefined;
+    let rawTimezone: string | undefined;
+    try {
+      const row = this.options.db
+        .prepare('SELECT locale, timezone FROM user_state WHERE id = 1')
+        .get() as { locale?: unknown; timezone?: unknown } | undefined;
+      if (typeof row?.locale === 'string') rawLocale = row.locale.trim();
+      if (typeof row?.timezone === 'string') rawTimezone = row.timezone.trim();
+    } catch {
+      // Lightweight fixtures without user_state fall back cleanly.
+    }
+    let locale: string | undefined;
+    if (rawLocale) {
+      const normalizedLocale = rawLocale.replace(/_/g, '-');
+      if (/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(normalizedLocale)) {
+        try {
+          const canonical = Intl.getCanonicalLocales(normalizedLocale)[0];
+          if (
+            canonical &&
+            /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(canonical) &&
+            !/-(?:u|t|x)-/i.test(canonical)
+          ) {
+            locale = canonical;
+          }
+        } catch {
+          locale = undefined;
+        }
+      }
+    }
+    const candidateTz =
+      rawTimezone && rawTimezone.toLowerCase() !== 'local'
+        ? rawTimezone
+        : Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+    let timezoneId: string | undefined;
+    // Chromium CDP Emulation.setTimezoneOverride requires a canonical case-sensitive ICU/IANA
+    // zone ID and rejects fixed-offset strings (+08:00, -05:00, Z) or non-canonical aliases
+    // (asia/shanghai, GMT+0) that Node Intl accepts.
+    if (
+      candidateTz &&
+      /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/.test(candidateTz) &&
+      !/^Z$/i.test(candidateTz)
+    ) {
+      try {
+        const canonicalTz = new Intl.DateTimeFormat('en-US', {
+          timeZone: candidateTz,
+        }).resolvedOptions().timeZone;
+        if (
+          canonicalTz &&
+          /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/.test(canonicalTz) &&
+          !/^Z$/i.test(canonicalTz)
+        ) {
+          timezoneId = canonicalTz;
+        }
+      } catch {
+        timezoneId = undefined;
+      }
+    }
+    return {
+      ...(locale ? { locale } : {}),
+      ...(timezoneId ? { timezoneId } : {}),
+    };
+  }
+
+  /**
+   * Returns a secret-free live capability snapshot of the browser runtime for main-turn
+   * and worker prompt discovery (no cookies, tokens, or vault handles are ever exposed).
+   */
+  getRuntimeStatus(nowMs = this.nowMs()): BrowserRuntimeStatus {
+    const policyMode = this.options.connectorPolicy.get('browser');
+    const cdpUrl = this.options.cdpUrl?.trim() ?? '';
+    const localAvailable =
+      this.engine.supportsLocalLaunch === true && (this.engine.isLocalBrowserAvailable?.() ?? true);
+    const managedMode: BrowserRuntimeStatus['managed_mode'] =
+      this.options.browserEnabled === false
+        ? 'disabled'
+        : cdpUrl
+          ? 'remote_cdp'
+          : localAvailable
+            ? 'local_native'
+            : 'unconfigured';
+    const managedAvailable = managedMode === 'local_native' || managedMode === 'remote_cdp';
+    const canRestoreSiteLogins =
+      managedAvailable &&
+      Boolean(this.options.loadBrowserSiteSecret) &&
+      (this.options.canLoadBrowserSiteSecrets?.() ?? true);
+    let savedLoginOrigins: string[] = [];
+    if (canRestoreSiteLogins) {
+      try {
+        savedLoginOrigins = this.listSiteStates(nowMs)
+          .map((item) => item.origin)
+          .slice(0, 16);
+      } catch {
+        savedLoginOrigins = [];
+      }
+    }
+    const grantedExtensionTabs = this.listExtensionTabs()
+      .filter((tab) => tab.connected)
+      .slice(0, 12)
+      .map((tab) => ({
+        tab_id: tab.tab_id,
+        origin: tab.origin,
+        title: tab.title,
+      }));
+    let activeSessions: BrowserRuntimeStatus['active_sessions'] = [];
+    try {
+      activeSessions = this.listSessions(true)
+        .slice(0, 64)
+        .map((session) => ({
+          id: session.id,
+          run_id: session.run_id,
+          state: session.state,
+          site: session.site,
+          provider: session.provider,
+        }));
+    } catch {
+      activeSessions = [];
+    }
+    return {
+      managed_available: managedAvailable,
+      managed_mode: managedMode,
+      policy_mode: policyMode,
+      saved_login_origins: savedLoginOrigins,
+      granted_extension_tabs: grantedExtensionTabs,
+      active_sessions: activeSessions,
+    };
   }
 
   /** Lists non-secret metadata for active Vault-encrypted site login states (ADR-0065 / ADR-0104). */

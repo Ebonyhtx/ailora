@@ -234,9 +234,16 @@ type PlaywrightContext = {
   on?(event: 'page', listener: (page: PlaywrightPage) => void): void;
 };
 
+type PlaywrightBrowserCdpSession = {
+  send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  detach?(): Promise<void>;
+};
+
 type PlaywrightBrowser = {
   newContext(options?: Record<string, unknown>): Promise<PlaywrightContext>;
   close(): Promise<void>;
+  version?(): string;
+  newBrowserCDPSession?(): Promise<PlaywrightBrowserCdpSession>;
 };
 
 type PlaywrightChromium = {
@@ -320,6 +327,8 @@ export type BrowserLiveFrameListener = (frame: BrowserLiveFrame) => void;
 export interface ManagedBrowserEngine {
   /** True when the engine can acquire an on-demand local headless browser without a remote CDP URL (ADR-0092). */
   readonly supportsLocalLaunch?: boolean | undefined;
+  /** Pure-FS check for whether a local Chromium/Chrome binary is actually installed and ready. */
+  isLocalBrowserAvailable?(): boolean;
   open(input: {
     readonly sessionId: string;
     readonly runId: string;
@@ -331,6 +340,14 @@ export interface ManagedBrowserEngine {
     readonly allowedDomains?: readonly string[] | undefined;
     /** Optional Playwright storageState payload injected from Vault for remembered origins (ADR-0104). */
     readonly storageState?: unknown;
+    /** Optional BCP-47 locale passed to browser context (e.g. `zh-CN`). */
+    readonly locale?: string | undefined;
+    /** Optional IANA timezone ID passed to browser context (e.g. `Asia/Shanghai`). */
+    readonly timezoneId?: string | undefined;
+    /** Optional explicit clean User-Agent override (otherwise derived dynamically from the launched Chromium). */
+    readonly userAgent?: string | undefined;
+    /** Skip dynamic CDP User-Agent probing/override (used for offline synthetic artifact verification). */
+    readonly skipUserAgentOverride?: boolean | undefined;
     readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
     readonly onConnected?: (() => void) | undefined;
     /** Optional per-request network SSRF guard invoked on every live browser HTTP(S) request. */
@@ -698,9 +715,119 @@ export function extractPaymentAmountUsd(text: string): number | undefined {
   return values.length === 1 ? values[0] : undefined;
 }
 
+/**
+ * Replaces Chromium's `HeadlessChrome/` UA brand token with `Chrome/` so `User-Agent`
+ * stays consistent with real Google Chrome `Sec-Ch-Ua` Client Hints without hardcoding
+ * any stale Chrome version string.
+ */
+export function sanitizeHeadlessUserAgent(rawUserAgent: string): string {
+  return rawUserAgent.trim().replace(/\bHeadlessChrome\//g, 'Chrome/');
+}
+
+/**
+ * Derives a Chromium Reduced User-Agent matching the actual launched browser major version
+ * and host platform when CDP `Browser.getVersion` is unavailable.
+ */
+export function deriveCleanChromeUserAgentFromVersion(
+  version: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const match = /^(\d+)\./.exec(version.trim());
+  if (!match) return undefined;
+  const major = match[1];
+  const platformToken =
+    platform === 'win32'
+      ? 'Windows NT 10.0; Win64; x64'
+      : platform === 'darwin'
+        ? 'Macintosh; Intel Mac OS X 10_15_7'
+        : 'X11; Linux x86_64';
+  return `Mozilla/5.0 (${platformToken}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+}
+
+function boundedDetachCdpSession(session: PlaywrightBrowserCdpSession | null): Promise<void> {
+  if (!session?.detach) return Promise.resolve();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const detachPromise = Promise.resolve()
+    .then(() => session.detach?.())
+    .catch(() => undefined);
+  const timeoutPromise = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, 500);
+    timer.unref?.();
+  });
+  return Promise.race([detachPromise, timeoutPromise]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+async function resolveCleanBrowserUserAgent(
+  browser: PlaywrightBrowser,
+  isLocalBrowser: boolean,
+  platform: NodeJS.Platform = process.platform,
+  timeoutMs = 3_000,
+): Promise<string | undefined> {
+  if (typeof browser.newBrowserCDPSession === 'function') {
+    let cdpSession: PlaywrightBrowserCdpSession | null = null;
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const probePromise = (async (): Promise<string | null> => {
+        const session = await browser.newBrowserCDPSession!();
+        if (timedOut) {
+          void Promise.resolve()
+            .then(() => session.detach?.())
+            .catch(() => undefined);
+          return null;
+        }
+        cdpSession = session;
+        const info = (await session.send('Browser.getVersion')) as {
+          readonly userAgent?: unknown;
+        } | null;
+        if (info && typeof info.userAgent === 'string' && info.userAgent.trim().length > 0) {
+          return info.userAgent.trim();
+        }
+        return null;
+      })().catch(() => null);
+      const timeoutPromise = new Promise<undefined>((resolve) => {
+        timer = setTimeout(
+          () => {
+            timedOut = true;
+            resolve(undefined);
+          },
+          Math.max(10, timeoutMs),
+        );
+        timer.unref?.();
+      });
+      const rawUa = await Promise.race([probePromise, timeoutPromise]);
+      if (typeof rawUa === 'string' && rawUa.length > 0) {
+        // Leave native UA and high-entropy Client Hints untouched when the browser is
+        // already reporting a clean non-HeadlessChrome UA.
+        return /\bHeadlessChrome\//.test(rawUa) ? sanitizeHeadlessUserAgent(rawUa) : undefined;
+      }
+    } catch {
+      // Fall back to local browser.version() derivation when available.
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      await boundedDetachCdpSession(cdpSession);
+    }
+  }
+  if (isLocalBrowser && typeof browser.version === 'function') {
+    try {
+      const version = browser.version();
+      if (typeof version === 'string' && version.trim().length > 0) {
+        return deriveCleanChromeUserAgentFromVersion(version, platform);
+      }
+    } catch {
+      // Ignore mock/unavailable version() errors.
+    }
+  }
+  return undefined;
+}
+
 export interface PlaywrightBrowserEngineOptions {
   readonly loadPlaywright?: PlaywrightLoader | undefined;
   readonly localDriver?: LocalBrowserDriver | undefined;
+  /** Bound in ms for CDP `Browser.getVersion` UA probing (defaults to 3000ms). */
+  readonly userAgentProbeTimeoutMs?: number | undefined;
 }
 
 /**
@@ -713,18 +840,27 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
   private readonly sessions = new Map<string, ActivePageSession>();
   private readonly loadPlaywright?: PlaywrightLoader | undefined;
   private readonly localDriver?: LocalBrowserDriver | undefined;
+  private readonly userAgentProbeTimeoutMs: number;
 
   constructor(loaderOrOptions?: PlaywrightLoader | PlaywrightBrowserEngineOptions) {
     if (typeof loaderOrOptions === 'function') {
       this.loadPlaywright = loaderOrOptions;
+      this.userAgentProbeTimeoutMs = 3_000;
     } else if (loaderOrOptions) {
       this.loadPlaywright = loaderOrOptions.loadPlaywright;
       this.localDriver = loaderOrOptions.localDriver;
+      this.userAgentProbeTimeoutMs = loaderOrOptions.userAgentProbeTimeoutMs ?? 3_000;
+    } else {
+      this.userAgentProbeTimeoutMs = 3_000;
     }
   }
 
   get supportsLocalLaunch(): boolean {
     return Boolean(this.localDriver);
+  }
+
+  isLocalBrowserAvailable(): boolean {
+    return this.localDriver ? (this.localDriver.isAvailable?.() ?? true) : false;
   }
 
   async open(input: {
@@ -737,11 +873,16 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     readonly profileKey?: string | undefined;
     readonly allowedDomains?: readonly string[] | undefined;
     readonly storageState?: unknown;
+    readonly locale?: string | undefined;
+    readonly timezoneId?: string | undefined;
+    readonly userAgent?: string | undefined;
+    readonly skipUserAgentOverride?: boolean | undefined;
     readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
     readonly onConnected?: (() => void) | undefined;
     readonly validateRequestUrl?: ((url: string) => Promise<void>) | undefined;
   }): Promise<void> {
     const trimmedCdpUrl = input.cdpUrl.trim();
+    const isLocalBrowser = !trimmedCdpUrl && Boolean(this.localDriver);
     let browser: PlaywrightBrowser;
     let releaseBrowser: () => Promise<void>;
     if (trimmedCdpUrl) {
@@ -776,9 +917,22 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     input.onConnected?.();
     let context: PlaywrightContext | null = null;
     try {
+      const resolvedUserAgent = input.skipUserAgentOverride
+        ? undefined
+        : input.userAgent?.trim()
+          ? sanitizeHeadlessUserAgent(input.userAgent)
+          : await resolveCleanBrowserUserAgent(
+              browser,
+              isLocalBrowser,
+              process.platform,
+              this.userAgentProbeTimeoutMs,
+            );
       context = await browser.newContext({
         acceptDownloads: true,
         viewport: { width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height },
+        ...(resolvedUserAgent ? { userAgent: resolvedUserAgent } : {}),
+        ...(input.locale ? { locale: input.locale } : {}),
+        ...(input.timezoneId ? { timezoneId: input.timezoneId } : {}),
         ...(input.storageState ? { storageState: input.storageState } : {}),
       });
       const page = await context.newPage();

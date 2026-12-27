@@ -870,11 +870,11 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     );
     expect(interactionTools['delegate_worker']?.description).toContain(mainContract);
 
-    expect(AILORA_HANDBOOK_VERSION).toBe('1.17.0');
+    expect(AILORA_HANDBOOK_VERSION).toBe('1.18.0');
     expect(AILORA_SELF_HANDBOOK).toContain(mainContract);
     expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain(mainContract);
     const docsHandbook = readFileSync(resolve(ROOT, 'docs/18-ailora-self-handbook.md'), 'utf8');
-    expect(docsHandbook).toContain('1.17.0');
+    expect(docsHandbook).toContain('1.18.0');
     expect(docsHandbook).toContain('generic isolated build sandbox');
     expect(docsHandbook).toContain('APP_DELIVERY_CONTRACT');
 

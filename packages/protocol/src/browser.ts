@@ -631,6 +631,37 @@ export interface BrowserArtifactVerificationResult {
 }
 
 /**
+ * Secret-free live browser capability snapshot shared across orchestrator, main-turn router,
+ * and worker prompts so the model always knows truthfully whether browser control is available,
+ * which origins have remembered encrypted logins (origins only), active sessions, and any
+ * connected local Chrome extension tabs (titles treated as untrusted web data).
+ */
+export interface BrowserRuntimeStatus {
+  /** True when a managed browser engine (local native Chrome or remote CDP) is enabled and wired. */
+  readonly managed_available: boolean;
+  /** Managed browser backend mode. */
+  readonly managed_mode: 'local_native' | 'remote_cdp' | 'disabled' | 'unconfigured';
+  /** Connector policy mode for `browser` (`allow` | `ask` | `deny`). */
+  readonly policy_mode: 'allow' | 'ask' | 'deny';
+  /** Active non-expired origins with saved encrypted site login states (normalized origins only). */
+  readonly saved_login_origins: readonly string[];
+  /** Currently connected local Chrome extension granted tabs (metadata only; titles untrusted). */
+  readonly granted_extension_tabs: readonly {
+    readonly tab_id: string;
+    readonly origin: string;
+    readonly title: string;
+  }[];
+  /** Currently open browser sessions (normalized metadata only). */
+  readonly active_sessions: readonly {
+    readonly id: string;
+    readonly run_id?: string | null | undefined;
+    readonly state: BrowserSessionRecord['state'];
+    readonly site: string;
+    readonly provider: BrowserProvider;
+  }[];
+}
+
+/**
  * Structural bridge injected into the Worker runtime; implemented by the orchestrator's
  * `BrowserSessionManager` so the worker layer never imports orchestrator internals.
  */
@@ -662,6 +693,7 @@ export interface BrowserSessionPort {
     readonly token_id: string;
     readonly connected: boolean;
   }>;
+  getRuntimeStatus?(): BrowserRuntimeStatus;
 }
 
 export const BrowserBridgePairResponseSchema = z

@@ -672,6 +672,24 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
           return { ok: false, error: 'Browser runtime is not attached in this worker.' };
         }
         if (action === 'list_extension_tabs') {
+          if (effectiveOriginChannel === 'inbound_email') {
+            return policyDenialFromError(
+              'browser',
+              new AiloraError(
+                'ERR_POLICY_DENIED',
+                'Inbound email runs cannot list or access granted local Chrome extension tabs',
+                {
+                  details: {
+                    reason_code: 'inbound_email_extension_tab_disabled',
+                    agent_feedback:
+                      'Local Chrome extension tabs are disabled on inbound-email runs. Do not list or open local Chrome tabs; use a clean isolated managed browser session instead or stop honestly.',
+                    user_summary: '来自邮件的任务不能查看或操作本地已授权的 Chrome 标签页。',
+                  },
+                },
+              ),
+              { action: 'list_extension_tabs' },
+            );
+          }
           const tabs = ctx.browserSessionManager.listExtensionTabs?.() ?? [];
           const safeItems = tabs.map((tab) => ({
             ...tab,
@@ -761,6 +779,24 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
           return { ok: false, error: `Unsupported browser action "${action}".` };
         }
         const brokerAction = brokerActionRaw as BrowserActionName;
+        if (effectiveOriginChannel === 'inbound_email' && provider === 'extension-tab') {
+          return policyDenialFromError(
+            'browser',
+            new AiloraError(
+              'ERR_POLICY_DENIED',
+              'Inbound email runs cannot operate granted local Chrome extension tabs',
+              {
+                details: {
+                  reason_code: 'inbound_email_extension_tab_disabled',
+                  agent_feedback:
+                    'Local Chrome extension tabs are disabled on inbound-email runs. Use a clean isolated managed browser session instead, or stop honestly if local login is required.',
+                  user_summary: '来自邮件的任务不能操作本地已授权的 Chrome 标签页。',
+                },
+              },
+            ),
+            { action, provider },
+          );
+        }
         const isExtensionOpen = provider === 'extension-tab' && Boolean(tab_id);
         if (isExtensionOpen && !session_id) {
           const matchedGrant = (ctx.browserSessionManager.listExtensionTabs?.() ?? []).find(

@@ -573,6 +573,7 @@ export function startAiloraServer(
         return null;
       }
     },
+    canLoadBrowserSiteSecrets: () => vault.isUnlocked,
     deleteBrowserSiteSecret: (handle) => {
       if (!vault.isUnlocked) return;
       try {
@@ -1168,6 +1169,7 @@ export function startAiloraServer(
     logger,
     runtimeProfiles: () => workerRuntimeRegistry.listProfiles(),
     sandboxStatus: () => sandboxStatusProbe.awaitStatus({ maxAgeMs: 15_000 }),
+    browserStatus: () => browserSessionManager.getRuntimeStatus(),
     pluginFetchArchive: (input) =>
       fetchPluginArchiveFromUrl(input, { allowPrivateHosts: config.allowPrivateEgressHosts }),
   });

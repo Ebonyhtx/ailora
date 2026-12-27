@@ -7,8 +7,9 @@
  * DNS-pinned SSRF proxy (`browser-ssrf-proxy.ts`), serializes concurrent launches via
  * single-flight, and automatically reclaims both Chromium and the proxy after idle timeout.
  */
-import { existsSync, readdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
 import { buildBrowserChildEnv } from '../config/child-env.js';
 import {
@@ -22,6 +23,11 @@ export interface LocalPlaywrightBrowser {
   newContext(options?: Record<string, unknown>): Promise<unknown>;
   close(): Promise<void>;
   isConnected?(): boolean;
+  version?(): string;
+  newBrowserCDPSession?(): Promise<{
+    send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+    detach?(): Promise<void>;
+  }>;
   on?(event: 'disconnected', listener: () => void): void;
 }
 
@@ -42,6 +48,8 @@ export interface LocalBrowserLease<TBrowser = LocalPlaywrightBrowser> {
 export interface LocalBrowserDriver<TBrowser = LocalPlaywrightBrowser> {
   acquire(): Promise<LocalBrowserLease<TBrowser>>;
   dispose(): Promise<void>;
+  /** Fast pure-FS check for whether a local browser binary is installed and reachable (no subprocess). */
+  isAvailable?(): boolean;
 }
 
 export interface LocalBrowserDiscoveryOptions {
@@ -50,6 +58,153 @@ export interface LocalBrowserDiscoveryOptions {
   readonly platform?: NodeJS.Platform | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly fileExists?: ((path: string) => boolean) | undefined;
+  /** Optional override for `playwright-core` package root (used for PLAYWRIGHT_BROWSERS_PATH=0 tests). */
+  readonly playwrightPackageRoot?: string | undefined;
+  /** Optional override for exact Playwright `chromium` revision (defaults to `playwright-core/browsers.json`). */
+  readonly playwrightChromiumRevision?: string | undefined;
+}
+
+interface PlaywrightCoreBrowserMetadata {
+  readonly packageRoot: string | null;
+  readonly chromiumRevision: string | null;
+}
+
+let cachedPlaywrightMetadata: PlaywrightCoreBrowserMetadata | null = null;
+
+function readPlaywrightCoreBrowserMetadata(): PlaywrightCoreBrowserMetadata {
+  if (cachedPlaywrightMetadata) return cachedPlaywrightMetadata;
+  try {
+    const req = createRequire(import.meta.url);
+    const pkgJsonPath = req.resolve('playwright-core/package.json');
+    const packageRoot = dirname(pkgJsonPath);
+    let chromiumRevision: string | null = null;
+    const browsersJsonPath = join(packageRoot, 'browsers.json');
+    if (existsSync(browsersJsonPath)) {
+      const parsed = JSON.parse(readFileSync(browsersJsonPath, 'utf8')) as {
+        readonly browsers?: ReadonlyArray<{ readonly name?: unknown; readonly revision?: unknown }>;
+      };
+      const entry = parsed.browsers?.find((item) => item?.name === 'chromium');
+      if (typeof entry?.revision === 'string' && entry.revision.trim().length > 0) {
+        chromiumRevision = entry.revision.trim();
+      }
+    }
+    cachedPlaywrightMetadata = { packageRoot, chromiumRevision };
+  } catch {
+    cachedPlaywrightMetadata = { packageRoot: null, chromiumRevision: null };
+  }
+  return cachedPlaywrightMetadata;
+}
+
+function playwrightFullChromiumRelCandidates(platform: NodeJS.Platform): readonly string[] {
+  if (platform === 'win32') {
+    return ['chrome-win/chrome.exe', 'chrome-win64/chrome.exe'];
+  }
+  if (platform === 'darwin') {
+    return [
+      'chrome-mac/Chromium.app/Contents/MacOS/Chromium',
+      'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+      'chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+    ];
+  }
+  return ['chrome-linux/chrome', 'chrome-linux64/chrome', 'chrome-linux-arm64/chrome'];
+}
+
+function playwrightHeadlessShellRelCandidates(platform: NodeJS.Platform): readonly string[] {
+  if (platform === 'win32') {
+    return [
+      'chrome-win/headless_shell.exe',
+      'chrome-headless-shell-win64/chrome-headless-shell.exe',
+    ];
+  }
+  if (platform === 'darwin') {
+    return [
+      'chrome-mac/headless_shell',
+      'chrome-headless-shell-mac-arm64/chrome-headless-shell',
+      'chrome-headless-shell-mac-x64/chrome-headless-shell',
+    ];
+  }
+  return [
+    'chrome-linux/headless_shell',
+    'chrome-headless-shell-linux64/chrome-headless-shell',
+    'chrome-headless-shell-linux-arm64/chrome-headless-shell',
+  ];
+}
+
+function resolvePlaywrightBrowsersCacheRoot(input: {
+  readonly platform: NodeJS.Platform;
+  readonly env: NodeJS.ProcessEnv;
+  readonly pwPath?: string | undefined;
+  readonly packageRoot?: string | null | undefined;
+  readonly allowOsDefaultFallback: boolean;
+}): string | null {
+  const envCache = input.env['PLAYWRIGHT_BROWSERS_PATH']?.trim();
+  // PLAYWRIGHT_BROWSERS_PATH=0 instructs Playwright to use hermetic `<playwright-core>/.local-browsers`
+  // exclusively — never fall through to global OS caches.
+  if (envCache === '0') {
+    return input.packageRoot ? join(input.packageRoot, '.local-browsers') : null;
+  }
+  if (envCache) {
+    return isAbsolute(envCache)
+      ? envCache
+      : resolve(input.env['INIT_CWD']?.trim() || process.cwd(), envCache);
+  }
+  if (input.pwPath) {
+    let cursor = dirname(input.pwPath);
+    for (let depth = 0; depth < 8; depth += 1) {
+      const parent = dirname(cursor);
+      const base = cursor.slice(parent.length).replace(/^[/\\]+/, '');
+      if (base.startsWith('chromium-') || base.startsWith('chromium_headless_shell-')) {
+        return parent;
+      }
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+    return dirname(dirname(dirname(input.pwPath)));
+  }
+  if (!input.allowOsDefaultFallback) return null;
+  if (input.platform === 'win32') {
+    const base =
+      input.env['LOCALAPPDATA']?.trim() ||
+      (input.env['USERPROFILE']?.trim()
+        ? join(input.env['USERPROFILE'].trim(), 'AppData', 'Local')
+        : '');
+    return base ? join(base, 'ms-playwright') : null;
+  }
+  if (input.platform === 'darwin') {
+    const home = input.env['HOME']?.trim();
+    return home ? join(home, 'Library', 'Caches', 'ms-playwright') : null;
+  }
+  const xdg = input.env['XDG_CACHE_HOME']?.trim();
+  const base = xdg || (input.env['HOME']?.trim() ? join(input.env['HOME'].trim(), '.cache') : '');
+  return base ? join(base, 'ms-playwright') : null;
+}
+
+function findPlaywrightHeadlessShellInCache(
+  cacheRoot: string,
+  platform: NodeJS.Platform,
+  fileExists: (path: string) => boolean,
+): string | null {
+  const parseShellRevision = (name: string): number => {
+    const raw = name.slice('chromium_headless_shell-'.length);
+    const num = Number.parseInt(raw, 10);
+    return Number.isFinite(num) ? num : -1;
+  };
+  try {
+    if (!existsSync(cacheRoot)) return null;
+    const shellDirs = readdirSync(cacheRoot)
+      .filter((name) => name.startsWith('chromium_headless_shell-'))
+      .sort((a, b) => parseShellRevision(b) - parseShellRevision(a));
+    const relCandidates = playwrightHeadlessShellRelCandidates(platform);
+    for (const dir of shellDirs) {
+      for (const rel of relCandidates) {
+        const candidate = join(cacheRoot, dir, rel);
+        if (fileExists(candidate)) return candidate;
+      }
+    }
+  } catch {
+    // ignore cache scan errors
+  }
+  return null;
 }
 
 export interface LocalBrowserDiscoveryResult {
@@ -142,70 +297,68 @@ export function resolveLocalBrowserExecutable(
     };
   }
   // Last resort: discover Playwright's `chromium_headless_shell-*` sibling binary (`npx playwright install chromium --only-shell`).
-  const findPlaywrightCacheRoot = (): string | null => {
-    const envCache = (options.env ?? process.env)['PLAYWRIGHT_BROWSERS_PATH']?.trim();
-    // Directory probe for readdirSync uses real existsSync; candidate binaries still go through injected fileExists.
-    if (envCache && envCache !== '0' && existsSync(envCache)) return envCache;
-    if (!pwPath) return null;
-    let cursor = dirname(pwPath);
-    for (let depth = 0; depth < 8; depth += 1) {
-      const parent = dirname(cursor);
-      const base = cursor.slice(parent.length).replace(/^[/\\]+/, '');
-      if (base.startsWith('chromium-') || base.startsWith('chromium_headless_shell-')) {
-        return parent;
-      }
-      if (parent === cursor) break;
-      cursor = parent;
-    }
-    return dirname(dirname(dirname(pwPath)));
-  };
-  const parseShellRevision = (name: string): number => {
-    const raw = name.slice('chromium_headless_shell-'.length);
-    const num = Number.parseInt(raw, 10);
-    return Number.isFinite(num) ? num : -1;
-  };
-  const cacheRoot = findPlaywrightCacheRoot();
+  const plat = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const meta =
+    options.playwrightPackageRoot !== undefined
+      ? { packageRoot: options.playwrightPackageRoot, chromiumRevision: null }
+      : readPlaywrightCoreBrowserMetadata();
+  const cacheRoot = resolvePlaywrightBrowsersCacheRoot({
+    platform: plat,
+    env,
+    pwPath,
+    packageRoot: meta.packageRoot,
+    allowOsDefaultFallback: false,
+  });
   if (cacheRoot) {
-    try {
-      if (existsSync(cacheRoot)) {
-        const shellDirs = readdirSync(cacheRoot)
-          .filter((name) => name.startsWith('chromium_headless_shell-'))
-          .sort((a, b) => parseShellRevision(b) - parseShellRevision(a));
-        const plat = options.platform ?? process.platform;
-        const relCandidates =
-          plat === 'win32'
-            ? [
-                'chrome-win/headless_shell.exe',
-                'chrome-headless-shell-win64/chrome-headless-shell.exe',
-              ]
-            : plat === 'darwin'
-              ? [
-                  'chrome-mac/headless_shell',
-                  'chrome-headless-shell-mac-arm64/chrome-headless-shell',
-                  'chrome-headless-shell-mac-x64/chrome-headless-shell',
-                ]
-              : [
-                  'chrome-linux/headless_shell',
-                  'chrome-headless-shell-linux64/chrome-headless-shell',
-                  'chrome-headless-shell-linux-arm64/chrome-headless-shell',
-                ];
-        for (const dir of shellDirs) {
-          for (const rel of relCandidates) {
-            const candidate = join(cacheRoot, dir, rel);
-            if (fileExists(candidate)) {
-              return { path: candidate, source: 'playwright', isHeadlessShell: true };
-            }
-          }
-        }
-      }
-    } catch {
-      // ignore cache scan errors
+    const shellCandidate = findPlaywrightHeadlessShellInCache(cacheRoot, plat, fileExists);
+    if (shellCandidate) {
+      return { path: shellCandidate, source: 'playwright', isHeadlessShell: true };
     }
   }
   throw new AiloraError(
     'ERR_SANDBOX_BROKER_UNAVAILABLE',
     'No local Chromium/Chrome/Edge browser found. Install Google Chrome, run "npx playwright install chromium", or set AILORA_BROWSER_EXECUTABLE / AILORA_BROWSER_CDP_URL.',
   );
+}
+
+/**
+ * Pure-FS check (zero subprocess spawning) verifying whether a launchable local browser
+ * executable (explicit override, native system Chrome/Edge/Chromium, or Playwright's exact
+ * current Chromium revision / headless shell in the active Playwright cache) exists on disk.
+ */
+export function hasLocalBrowserExecutable(options: LocalBrowserDiscoveryOptions = {}): boolean {
+  const fileExists = options.fileExists ?? existsSync;
+  const explicit = options.explicitExecutablePath?.trim();
+  if (explicit) {
+    return fileExists(explicit);
+  }
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  for (const candidate of listSystemBrowserCandidates(platform, env)) {
+    if (fileExists(candidate)) return true;
+  }
+  const pwPath = options.playwrightExecutablePath?.trim();
+  if (pwPath && fileExists(pwPath)) return true;
+
+  const meta = readPlaywrightCoreBrowserMetadata();
+  const packageRoot = options.playwrightPackageRoot ?? meta.packageRoot;
+  const chromiumRevision = options.playwrightChromiumRevision ?? meta.chromiumRevision;
+  const cacheRoot = resolvePlaywrightBrowsersCacheRoot({
+    platform,
+    env,
+    pwPath,
+    packageRoot,
+    allowOsDefaultFallback: true,
+  });
+  if (!cacheRoot) return false;
+
+  if (chromiumRevision) {
+    for (const rel of playwrightFullChromiumRelCandidates(platform)) {
+      if (fileExists(join(cacheRoot, `chromium-${chromiumRevision}`, rel))) return true;
+    }
+  }
+  return findPlaywrightHeadlessShellInCache(cacheRoot, platform, fileExists) !== null;
 }
 
 export function buildLocalChromiumLaunchArgs(proxyPort: number): string[] {
@@ -215,6 +368,7 @@ export function buildLocalChromiumLaunchArgs(proxyPort: number): string[] {
     '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1',
     '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
     '--disable-quic',
+    '--disable-blink-features=AutomationControlled',
     '--use-gl=angle',
     '--use-angle=swiftshader-webgl',
     '--enable-unsafe-swiftshader',
@@ -258,6 +412,8 @@ export class LocalPlaywrightBrowserDriver implements LocalBrowserDriver<LocalPla
   private launchPromise: Promise<ActiveLocalInstance> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
+  private availabilityCache: { readonly available: boolean; readonly checkedAtMs: number } | null =
+    null;
 
   constructor(private readonly options: LocalPlaywrightBrowserDriverOptions = {}) {
     this.idleTimeoutMs = Math.max(1, options.idleTimeoutMs ?? 300_000);
@@ -269,6 +425,23 @@ export class LocalPlaywrightBrowserDriver implements LocalBrowserDriver<LocalPla
 
   get isRunning(): boolean {
     return this.instance !== null && !this.instance.closed;
+  }
+
+  isAvailable(): boolean {
+    if (this.disposed) return false;
+    if (this.isRunning) return true;
+    const now = Date.now();
+    if (this.availabilityCache && now - this.availabilityCache.checkedAtMs < 15_000) {
+      return this.availabilityCache.available;
+    }
+    const available = hasLocalBrowserExecutable({
+      explicitExecutablePath: this.options.executablePath,
+      platform: this.options.platform,
+      env: this.options.env,
+      fileExists: this.options.fileExists,
+    });
+    this.availabilityCache = { available, checkedAtMs: now };
+    return available;
   }
 
   private clearIdleTimer(): void {

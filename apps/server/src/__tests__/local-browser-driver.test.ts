@@ -415,6 +415,7 @@ describe('ADR-0092 local Playwright browser driver & zero-Docker server', () => 
     expect(launchArgs).toContain('--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1');
     expect(launchArgs).toContain('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
     expect(launchArgs).toContain('--disable-quic');
+    expect(launchArgs).toContain('--disable-blink-features=AutomationControlled');
 
     // Crash recovery: simulate unexpected disconnect; orphaned proxy closes and next acquire relaunches.
     disconnectHandlers[0]!();
