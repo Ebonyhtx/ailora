@@ -732,6 +732,7 @@ const RoutineSetupParamsSchema = z
     intent: z.string().min(1).max(MAX_USER_REQUEST_CHARS),
     source_text: z.string().max(MAX_USER_REQUEST_CHARS).nullable().optional(),
     source_message_id: z.string().min(1).max(128).nullable().optional(),
+    origin_channel: z.enum(['inbound_email']).optional(),
     goal_id: z.string().min(1).max(128).nullable(),
     time_zone: z.string().min(1).max(80),
     one_shot: z.boolean(),
@@ -1093,22 +1094,30 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
           ...(params.pending_goal_id && !params.goal_id
             ? { preferredGoalId: params.pending_goal_id }
             : {}),
-          sourceText: params.source_text ?? params.intent,
+          sourceText:
+            params.origin_channel === 'inbound_email'
+              ? null
+              : (params.source_text ?? params.intent),
           sourceMessageId: params.source_message_id ?? null,
           goalTitle: params.goal_title ?? params.title,
           goalSubtitle: params.goal_subtitle ?? null,
           config: {
             kind: 'agent',
             permission_mode: permissionMode,
+            ...(params.origin_channel ? { origin_channel: params.origin_channel } : {}),
             one_shot: params.one_shot,
             intent: params.intent,
             target_thread_id: card.thread_id,
             time_zone: params.time_zone,
             ...(params.remind_at ? { remind_at: params.remind_at } : {}),
-            ...(params.expected_recipients && params.expected_recipients.length > 0
+            ...(params.origin_channel !== 'inbound_email' &&
+            params.expected_recipients &&
+            params.expected_recipients.length > 0
               ? { expected_recipients: params.expected_recipients }
               : {}),
-            ...(params.expected_sites && params.expected_sites.length > 0
+            ...(params.origin_channel !== 'inbound_email' &&
+            params.expected_sites &&
+            params.expected_sites.length > 0
               ? { expected_sites: params.expected_sites }
               : {}),
             ...(params.worker_adapter ? { worker_adapter: params.worker_adapter } : {}),
@@ -1126,7 +1135,11 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
         createdRoutineId = created.routine.id;
         resolvedGoalId = created.goalId;
         goalCreated = created.goalCreated;
-        if (body.decision === 'allow_auto' && params.autonomy_offers?.length) {
+        if (
+          body.decision === 'allow_auto' &&
+          params.origin_channel !== 'inbound_email' &&
+          params.autonomy_offers?.length
+        ) {
           const grantStore = new AutonomyGrantStore(deps.db);
           for (const offer of params.autonomy_offers as readonly AutonomyOffer[]) {
             if (offer.kind === 'project' && created.goalId) {

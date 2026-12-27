@@ -329,9 +329,17 @@ export function registerSystemRoutes(
     let emailAccountsRemoved = 0;
     try {
       const emailRows = deps.db
-        .prepare('SELECT id, vault_handle FROM email_accounts')
-        .all() as Array<{ id: string; vault_handle: string }>;
-      emailAccountHandles = emailRows.map((row) => row.vault_handle);
+        .prepare('SELECT id, vault_handle, webhook_secret_handle FROM email_accounts')
+        .all() as Array<{
+        id: string;
+        vault_handle: string;
+        webhook_secret_handle: string | null;
+      }>;
+      emailAccountHandles = emailRows.flatMap((row) =>
+        row.webhook_secret_handle
+          ? [row.vault_handle, row.webhook_secret_handle]
+          : [row.vault_handle],
+      );
       emailAccountsRemoved = emailRows.length;
     } catch {
       emailAccountHandles = [];
@@ -393,6 +401,7 @@ export function registerSystemRoutes(
       DELETE FROM runs;
       DELETE FROM approvals;
       DELETE FROM autonomy_grants;
+      DELETE FROM inbound_emails;
       DELETE FROM email_accounts;
       DELETE FROM approval_preapprovals;
       DELETE FROM approval_elicitation_context;

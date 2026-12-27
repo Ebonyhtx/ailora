@@ -399,7 +399,7 @@ describe('Phase 2B-1 (ADR-0093): migration 0002, direct stateful stdio/SSE MCP, 
     const meta = db.prepare("SELECT value FROM system_meta WHERE key = 'schema_version'").get() as {
       value: string;
     };
-    expect(meta.value).toBe('0002');
+    expect(Number(meta.value)).toBeGreaterThanOrEqual(2);
   });
 
   it('requires confirmed:true for local stdio, pools child PID persistently, isolates env, and redacts stderr secrets', async () => {

@@ -207,16 +207,24 @@ export function softenUnsupportedLengthBounds(text: string, userText: string): s
 }
 
 export function latestUserMessageText(db: DatabaseSync, threadId: string): string {
-  const row = db
+  // Exclude inbound email rows so asynchronous email arrival can never cross-contaminate
+  // overlapping interactive Desk turns with raw unwrapped email text (ADR-0100).
+  const rows = db
     .prepare(
-      "SELECT content_json FROM messages WHERE thread_id = ? AND role = 'user' ORDER BY created_at DESC LIMIT 1",
+      `SELECT content_json FROM messages
+       WHERE thread_id = ? AND role = 'user'
+         AND json_extract(content_json, '$.email_source') IS NULL
+       ORDER BY created_at DESC LIMIT 5`,
     )
-    .get(threadId) as { content_json: string } | undefined;
-  if (!row) return '';
-  try {
-    const parsed = JSON.parse(row.content_json) as { text?: unknown };
-    return typeof parsed.text === 'string' ? parsed.text : '';
-  } catch {
-    return '';
+    .all(threadId) as Array<{ content_json: string }>;
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(row.content_json) as { text?: unknown; email_source?: unknown };
+      if (parsed.email_source && typeof parsed.email_source === 'object') continue;
+      if (typeof parsed.text === 'string') return parsed.text;
+    } catch {
+      continue;
+    }
   }
+  return '';
 }

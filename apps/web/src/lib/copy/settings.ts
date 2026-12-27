@@ -180,6 +180,56 @@ export interface SettingsCopy {
     readonly emailUpdatedToast: string;
     readonly emailRemovedToast: string;
     readonly emailVaultLocked: string;
+    readonly emailProviderLabel: string;
+    readonly emailProviderStandard: string;
+    readonly emailProviderStandardHint: string;
+    readonly emailProviderResend: string;
+    readonly emailProviderResendHint: string;
+    readonly emailProviderAgentMail: string;
+    readonly emailProviderAgentMailHint: string;
+    readonly emailApiKeyLabelCreate: string;
+    readonly emailApiKeyLabelEdit: string;
+    readonly emailApiKeyPlaceholderResend: string;
+    readonly emailApiKeyPlaceholderAgentMail: string;
+    readonly emailApiKeyPlaceholderEdit: string;
+    readonly emailAddressPlaceholderResend: string;
+    readonly emailAddressPlaceholderAgentMail: string;
+    readonly emailInboundSectionTitle: string;
+    readonly emailInboundToggleLabel: string;
+    readonly emailInboundToggleDesc: string;
+    readonly emailCallbackUrlLabel: string;
+    readonly emailCallbackUrlPendingHint: string;
+    readonly emailCopyUrlBtn: string;
+    readonly emailCopiedToast: string;
+    readonly emailSigningSecretLabelCreate: string;
+    readonly emailSigningSecretLabelEdit: string;
+    readonly emailSigningSecretPlaceholder: string;
+    readonly emailSigningSecretSavedHint: string;
+    readonly emailSigningSecretClearBtn: string;
+    readonly emailSigningSecretInvalid: string;
+    readonly emailBoundOwnersLabel: string;
+    readonly emailBoundOwnersPlaceholder: string;
+    readonly emailBoundOwnersHint: string;
+    readonly emailBoundOwnersInvalid: string;
+    readonly emailBoundOwnersSelfError: string;
+    readonly emailBoundOwnersLimitError: string;
+    readonly emailAutoRouteLabel: string;
+    readonly emailAutoRouteDesc: string;
+    readonly emailBadgeBidirectional: string;
+    readonly emailBadgeNeedsSigningKey: string;
+    readonly emailBadgeBoundCountTemplate: string;
+    readonly emailProviderTagResend: string;
+    readonly emailProviderTagAgentMail: string;
+    readonly emailRecentInboundTitle: string;
+    readonly emailRecentInboundEmpty: string;
+    readonly emailRecentInboundRefreshBtn: string;
+    readonly emailTrustOwnerVerified: string;
+    readonly emailTrustOwnerUnverified: string;
+    readonly emailTrustExternal: string;
+    readonly emailDispRoutedMain: string;
+    readonly emailDispDigestOnly: string;
+    readonly emailDispIgnored: string;
+    readonly emailPersonalMailboxMcpNote: string;
     readonly webConfirmOnTitle: string;
     readonly webConfirmOffTitle: string;
     readonly webConfirmOnBody: string;
@@ -706,6 +756,59 @@ export const SETTINGS_ZH: SettingsCopy = {
     emailUpdatedToast: '发件邮箱已更新。',
     emailRemovedToast: '发件邮箱已删除。',
     emailVaultLocked: '保险箱还没有解锁，暂时无法保存授权码。',
+    emailProviderLabel: '连接方式',
+    emailProviderStandard: '常规邮箱',
+    emailProviderStandardHint: '163 / QQ / 阿里 / Gmail',
+    emailProviderResend: 'Resend 专属域名',
+    emailProviderResendHint: '免费无卡 · 支持双向收发',
+    emailProviderAgentMail: 'AgentMail 信箱',
+    emailProviderAgentMailHint: '免费无卡 · 免配域名',
+    emailApiKeyLabelCreate: '服务 API Key *',
+    emailApiKeyLabelEdit: '新的服务 API Key（留空保持不变）',
+    emailApiKeyPlaceholderResend: '以 re_ 开头的 Resend API Key',
+    emailApiKeyPlaceholderAgentMail: '以 am_ 开头的 AgentMail API Key',
+    emailApiKeyPlaceholderEdit: '留空保持原 API Key',
+    emailAddressPlaceholderResend: 'ailora@mail.yourdomain.com',
+    emailAddressPlaceholderAgentMail: 'my-ailora@agentmail.to',
+    emailInboundSectionTitle: '收信与本人邮箱绑定',
+    emailInboundToggleLabel: '开启双向收信',
+    emailInboundToggleDesc:
+      '把下方收信回调地址填到服务商后台后，Ailora 就能接收发给这个地址的邮件。',
+    emailCallbackUrlLabel: '收信回调地址',
+    emailCallbackUrlPendingHint: '保存账号后会生成专属收信回调地址，可一键复制到服务商后台。',
+    emailCopyUrlBtn: '复制地址',
+    emailCopiedToast: '已复制收信回调地址。',
+    emailSigningSecretLabelCreate: '签名校验密钥（可选，开启收信必填）',
+    emailSigningSecretLabelEdit: '新的签名校验密钥（留空保持不变）',
+    emailSigningSecretPlaceholder: '以 whsec_ 开头的签名密钥',
+    emailSigningSecretSavedHint: '已加密保存在保险箱中。',
+    emailSigningSecretClearBtn: '清除签名密钥',
+    emailSigningSecretInvalid: '签名校验密钥需要以 whsec_ 开头且格式完整。',
+    emailBoundOwnersLabel: '绑定的本人常用邮箱（可选，最多 5 个）',
+    emailBoundOwnersPlaceholder: '用逗号或换行分隔，例如 you@example.com',
+    emailBoundOwnersHint:
+      '系统会校验来信的域名与签名身份，只有通过校验的本人来信才会进入主线对话；转发的第三方正文与陌生来信始终按外部资料隔离，发信、删改与付款仍需你在桌前确认。',
+    emailBoundOwnersInvalid: '绑定邮箱里有格式不正确的地址，请检查后重试。',
+    emailBoundOwnersSelfError: '不能把 Ailora 自己的邮箱地址加入本人绑定列表。',
+    emailBoundOwnersLimitError: '最多可绑定 5 个本人常用邮箱。',
+    emailAutoRouteLabel: '验证通过的本人来信自动进入主线对话',
+    emailAutoRouteDesc: '关闭后，本人来信也仅保留在摘要中，不自动发起对话。',
+    emailBadgeBidirectional: '双向收发',
+    emailBadgeNeedsSigningKey: '待填签名密钥',
+    emailBadgeBoundCountTemplate: '已绑定 {count} 个常用邮箱',
+    emailProviderTagResend: 'Resend',
+    emailProviderTagAgentMail: 'AgentMail',
+    emailRecentInboundTitle: '最近收到的邮件',
+    emailRecentInboundEmpty: '还没有收到过发往专属邮箱的邮件。',
+    emailRecentInboundRefreshBtn: '刷新',
+    emailTrustOwnerVerified: '本人已校验',
+    emailTrustOwnerUnverified: '身份未通过',
+    emailTrustExternal: '外部来信',
+    emailDispRoutedMain: '已进主线',
+    emailDispDigestOnly: '仅摘要',
+    emailDispIgnored: '已忽略',
+    emailPersonalMailboxMcpNote:
+      '如需整理你日常使用的 Gmail / 163 收件箱，请在「插件 → 外部工具服务」中连接对应邮箱服务。',
     webConfirmOnTitle: '开启自动读网页？',
     webConfirmOffTitle: '关闭自动读网页？',
     webConfirmOnBody: '开启后，Ailora 可直接读取和检索公开网页；发信、删除与付款仍会先请你确认。',
@@ -1319,6 +1422,59 @@ export const SETTINGS_EN: SettingsCopy = {
     emailUpdatedToast: 'Sender email updated.',
     emailRemovedToast: 'Sender email removed.',
     emailVaultLocked: 'Safe storage is locked, so the authorization code cannot be saved yet.',
+    emailProviderLabel: 'Connection mode',
+    emailProviderStandard: 'Standard email',
+    emailProviderStandardHint: 'Gmail / 163 / QQ / Outlook',
+    emailProviderResend: 'Resend custom domain',
+    emailProviderResendHint: 'Free tier, no card, send & receive',
+    emailProviderAgentMail: 'AgentMail inbox',
+    emailProviderAgentMailHint: 'Free tier, no card, instant inbox',
+    emailApiKeyLabelCreate: 'Service API key *',
+    emailApiKeyLabelEdit: 'New service API key (leave blank to keep current)',
+    emailApiKeyPlaceholderResend: 'Resend API key starting with re_',
+    emailApiKeyPlaceholderAgentMail: 'AgentMail API key starting with am_',
+    emailApiKeyPlaceholderEdit: 'Leave blank to keep the current API key',
+    emailAddressPlaceholderResend: 'ailora@mail.yourdomain.com',
+    emailAddressPlaceholderAgentMail: 'my-ailora@agentmail.to',
+    emailInboundSectionTitle: 'Incoming mail & personal email binding',
+    emailInboundToggleLabel: 'Receive incoming mail',
+    emailInboundToggleDesc:
+      'Paste the callback URL below into your provider dashboard so Ailora can receive mail sent to this address.',
+    emailCallbackUrlLabel: 'Incoming callback URL',
+    emailCallbackUrlPendingHint: 'Save this account first to generate its dedicated callback URL.',
+    emailCopyUrlBtn: 'Copy URL',
+    emailCopiedToast: 'Callback URL copied.',
+    emailSigningSecretLabelCreate: 'Signing secret (required to receive mail)',
+    emailSigningSecretLabelEdit: 'New signing secret (leave blank to keep current)',
+    emailSigningSecretPlaceholder: 'Signing secret starting with whsec_',
+    emailSigningSecretSavedHint: 'Encrypted and saved in safe storage.',
+    emailSigningSecretClearBtn: 'Clear signing secret',
+    emailSigningSecretInvalid: 'Signing secret must start with whsec_ and be valid.',
+    emailBoundOwnersLabel: 'Bound personal email addresses (optional, up to 5)',
+    emailBoundOwnersPlaceholder: 'Comma or line separated, e.g. you@example.com',
+    emailBoundOwnersHint:
+      'Incoming mail is verified for sender authenticity before entering the main thread; forwarded third-party text and external mail stay isolated as untrusted data, and sends, deletes, or payments still ask you first.',
+    emailBoundOwnersInvalid: 'One or more bound email addresses are invalid.',
+    emailBoundOwnersSelfError: 'Cannot bind Ailora’s own mailbox address as a personal sender.',
+    emailBoundOwnersLimitError: 'You can bind up to 5 personal email addresses.',
+    emailAutoRouteLabel: 'Route verified personal mail into the main thread',
+    emailAutoRouteDesc: 'When off, verified personal mail stays in Digest without starting a turn.',
+    emailBadgeBidirectional: 'Send & receive',
+    emailBadgeNeedsSigningKey: 'Signing key needed',
+    emailBadgeBoundCountTemplate: '{count} bound personal address(es)',
+    emailProviderTagResend: 'Resend',
+    emailProviderTagAgentMail: 'AgentMail',
+    emailRecentInboundTitle: 'Recent incoming mail',
+    emailRecentInboundEmpty: 'No incoming mail received on a dedicated address yet.',
+    emailRecentInboundRefreshBtn: 'Refresh',
+    emailTrustOwnerVerified: 'Verified owner',
+    emailTrustOwnerUnverified: 'Unverified sender',
+    emailTrustExternal: 'External mail',
+    emailDispRoutedMain: 'In main thread',
+    emailDispDigestOnly: 'Digest only',
+    emailDispIgnored: 'Ignored',
+    emailPersonalMailboxMcpNote:
+      'To organize your personal Gmail or everyday inbox, connect an email tool server under Plugins.',
     webConfirmOnTitle: 'Turn on automatic web reading?',
     webConfirmOffTitle: 'Turn off automatic web reading?',
     webConfirmOnBody:

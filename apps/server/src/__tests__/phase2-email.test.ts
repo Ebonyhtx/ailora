@@ -1258,7 +1258,12 @@ describe('Phase 2 email account routes, backup/restore and reset coverage', () =
       expect(
         ((await patchedRes.json()) as { item: { display_name: string } }).item.display_name,
       ).toBe('新名字');
-      expect(h.vault.getSecret(row.vault_handle)).toBe('rotated-auth-code-4321');
+      const rotatedRow = h.db
+        .prepare('SELECT vault_handle FROM email_accounts WHERE id = ?')
+        .get(id) as { vault_handle: string };
+      expect(rotatedRow.vault_handle).not.toBe(row.vault_handle);
+      expect(h.vault.listHandles()).not.toContain(row.vault_handle);
+      expect(h.vault.getSecret(rotatedRow.vault_handle)).toBe('rotated-auth-code-4321');
       const blockedHostPatch = await h.app.request(`/api/email-accounts/${id}`, {
         method: 'PATCH',
         headers: h.headers,
@@ -1327,6 +1332,7 @@ describe('Phase 2 email account routes, backup/restore and reset coverage', () =
         (h.db.prepare('SELECT COUNT(*) AS cnt FROM email_accounts').get() as { cnt: number }).cnt,
       ).toBe(0);
       expect(h.gateway.getVaultStatus().configured_handles).not.toContain(row.vault_handle);
+      expect(h.gateway.getVaultStatus().configured_handles).not.toContain(rotatedRow.vault_handle);
       const revokedGrant = new AutonomyGrantStore(h.db).getById(emailGrant.id);
       expect(revokedGrant?.revoked_at).toBeTruthy();
       const revokeAudit = h.db

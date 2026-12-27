@@ -36,6 +36,13 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
     startStep,
     endStep,
   } = toolsCtx;
+  const effectiveOriginChannel =
+    ctx.originChannel === 'inbound_email' || spec.metadata?.['origin_channel'] === 'inbound_email'
+      ? 'inbound_email'
+      : (ctx.originChannel ??
+        (typeof spec.metadata?.['origin_channel'] === 'string'
+          ? spec.metadata['origin_channel']
+          : undefined));
 
   return {
     web_fetch: tool({
@@ -306,7 +313,10 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
             agent_feedback: 'Provide at least one valid recipient email address.',
           };
         }
-        const expectedRecipients = new Set(ctx.expectedRecipients ?? []);
+        const isInboundEmailOrigin = effectiveOriginChannel === 'inbound_email';
+        const expectedRecipients = isInboundEmailOrigin
+          ? new Set<string>()
+          : new Set(ctx.expectedRecipients ?? []);
         const externalRecipients = recipients.filter(
           (recipient) => !expectedRecipients.has(recipient),
         );
@@ -332,6 +342,7 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
           run_id: spec.runId,
           ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
           ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
+          ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
           risk_tier: 'medium' as const,
           impact_summary: impactSummary,
           detail,
@@ -714,6 +725,8 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
               session_id: session_id!,
               credential_item_id: credential_item_id!,
               origin: origin!,
+              caller_run_id: spec.runId,
+              ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
               ...(approval_id ? { approval_id } : {}),
               ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
               ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
@@ -753,6 +766,7 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
               runId: spec.runId,
               threadId: spec.threadId,
               ...(url ? { url } : {}),
+              ...(effectiveOriginChannel ? { originChannel: effectiveOriginChannel } : {}),
               ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
               ...(ctx.permissionMode ? { permissionMode: ctx.permissionMode } : {}),
             });
@@ -760,6 +774,8 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
             const snap = await ctx.browserSessionManager.performAction({
               session_id: targetSessionId,
               action: 'snapshot',
+              caller_run_id: spec.runId,
+              ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
             });
             const ok = snap.ok && !snap.needs_takeover;
             const snapTitle = snap.title
@@ -798,6 +814,8 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
           const res = await ctx.browserSessionManager.performAction({
             session_id: targetSessionId,
             action: brokerAction,
+            caller_run_id: spec.runId,
+            ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
             ...(url ? { url } : {}),
             ...(selector ? { selector } : {}),
             ...(text ? { text } : {}),

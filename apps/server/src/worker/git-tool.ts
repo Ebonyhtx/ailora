@@ -84,11 +84,46 @@ interface RawGitResult {
   readonly error?: string;
 }
 
+const GIT_HARDENED_CONFIG_ARGS: readonly string[] = [
+  '-c',
+  'core.hooksPath=/dev/null',
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.pager=cat',
+  '-c',
+  'core.editor=false',
+  '-c',
+  'core.sshCommand=false',
+  '-c',
+  'core.askPass=',
+  '-c',
+  'credential.helper=',
+  '-c',
+  'commit.gpgSign=false',
+  '-c',
+  'tag.gpgSign=false',
+  '-c',
+  'protocol.ext.allow=never',
+];
+
 function buildScrubbedEnv(): Record<string, string> {
   const env = buildWorkerChildEnv();
   env['CI'] = '1';
   env['GIT_TERMINAL_PROMPT'] = '0';
-  env['GIT_ASKPASS'] = 'echo';
+  env['GIT_ASKPASS'] = '';
+  env['GIT_SSH_COMMAND'] = 'false';
+  env['GIT_CONFIG_NOSYSTEM'] = '1';
+  env['GIT_CONFIG_GLOBAL'] = process.platform === 'win32' ? 'NUL' : '/dev/null';
+  env['GIT_ATTR_NOSYSTEM'] = '1';
+  env['HTTP_PROXY'] = 'http://127.0.0.1:1';
+  env['HTTPS_PROXY'] = 'http://127.0.0.1:1';
+  env['ALL_PROXY'] = 'http://127.0.0.1:1';
+  env['NO_PROXY'] = '';
+  env['http_proxy'] = 'http://127.0.0.1:1';
+  env['https_proxy'] = 'http://127.0.0.1:1';
+  env['all_proxy'] = 'http://127.0.0.1:1';
+  env['no_proxy'] = '';
   env['GIT_AUTHOR_NAME'] = env['GIT_AUTHOR_NAME'] ?? 'Ailora Worker';
   env['GIT_AUTHOR_EMAIL'] = env['GIT_AUTHOR_EMAIL'] ?? 'worker@ailora.local';
   env['GIT_COMMITTER_NAME'] = env['GIT_COMMITTER_NAME'] ?? 'Ailora Worker';
@@ -296,7 +331,7 @@ function succeed(
 
 async function execGit(cwd: string, args: readonly string[]): Promise<RawGitResult> {
   try {
-    const res = await execFileAsync('git', [...args], {
+    const res = await execFileAsync('git', [...GIT_HARDENED_CONFIG_ARGS, ...args], {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: GIT_MAX_BUFFER,
@@ -484,7 +519,13 @@ export async function runUnifiedGitAction(
       if (ref !== undefined && !isSafeGitRef(ref)) {
         return fail(action, 'Invalid git ref');
       }
-      const gitArgs = ['diff', '--no-color', `--unified=${contextLines}`];
+      const gitArgs = [
+        'diff',
+        '--no-color',
+        '--no-ext-diff',
+        '--no-textconv',
+        `--unified=${contextLines}`,
+      ];
       if (staged) gitArgs.push('--cached');
       if (ref !== undefined) gitArgs.push(ref);
       if (relPath !== undefined) gitArgs.push('--', relPath);
@@ -652,6 +693,8 @@ export async function runUnifiedGitAction(
         'log',
         `-n${limit}`,
         '--no-color',
+        '--no-ext-diff',
+        '--no-textconv',
         '--pretty=format:%H%x1f%an%x1f%ae%x1f%aI%x1f%s',
       ];
       if (relPath !== undefined) gitArgs.push('--', relPath);
@@ -677,7 +720,7 @@ export async function runUnifiedGitAction(
       const ref = readString(rawArgs, 'ref') ?? 'HEAD';
       if (!isSafeGitRef(ref)) return fail(action, 'Invalid git ref');
       const stat = readBoolean(rawArgs, 'stat') ?? false;
-      const gitArgs = ['show', '--no-color'];
+      const gitArgs = ['show', '--no-color', '--no-ext-diff', '--no-textconv'];
       if (stat) gitArgs.push('--stat');
       gitArgs.push(ref);
       const raw = await execGit(cwd, gitArgs);

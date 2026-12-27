@@ -123,6 +123,8 @@ export interface InteractionToolsContext {
   readonly sourceText?: string | undefined;
   /** Current turn's persisted user message id, used for routine source provenance. */
   readonly sourceMessageId?: string | undefined;
+  /** Structural origin taint for inbound-email-triggered turns (ADR-0100). */
+  readonly originChannel?: 'inbound_email' | undefined;
   readonly dataDir?: string | undefined;
   readonly flushEvents: () => void;
   readonly capabilityBridge?: CapabilityBridge | undefined;
@@ -843,6 +845,21 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
     return { cardId, msgId };
   };
 
+  const readRunOriginChannel = (runId: string): string | null => {
+    try {
+      const metaRow = ctx.db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(runId) as { value_json?: string } | undefined;
+      if (!metaRow?.value_json) return null;
+      const parsed = JSON.parse(metaRow.value_json) as Record<string, unknown>;
+      return typeof parsed['origin_channel'] === 'string' && parsed['origin_channel']
+        ? parsed['origin_channel']
+        : null;
+    } catch {
+      return null;
+    }
+  };
+
   return {
     manage_plugin: tool({
       description: TOOL_REGISTRY['manage_plugin']!.description,
@@ -883,6 +900,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         };
 
         try {
+          if (ctx.originChannel === 'inbound_email' && action !== 'list' && action !== 'inspect') {
+            return denied(
+              'Inbound email turns cannot install, modify, enable, disable, or delete plugins or MCP servers.',
+            );
+          }
           if (action === 'list') {
             const plugins = svc.listPlugins().map((plugin) => ({
               ...wrapPluginForModel(plugin),
@@ -1919,7 +1941,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
       inputSchema: DelegateWorkerInputSchema,
       execute: async (input) => {
         const nowIso = new Date().toISOString();
-        const userText = latestUserMessageText(ctx.db, ctx.threadId);
+        const userText =
+          ctx.sourceText !== undefined
+            ? ctx.sourceText.trim()
+            : ctx.originChannel === 'inbound_email'
+              ? ''
+              : latestUserMessageText(ctx.db, ctx.threadId);
         const cleanDelegateText = (value: string): string =>
           projectModelText(value, { stripXmlTags: true }).trim();
         const rawCriteria = input.acceptance_criteria ?? [];
@@ -1981,6 +2008,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           };
         }
         const runtimeSelection = runtimeSelectionResult.selection;
+        if (ctx.originChannel === 'inbound_email' && runtimeSelection.backend !== 'builtin') {
+          return {
+            ok: false,
+            error_code: 'ERR_POLICY_DENIED',
+            error:
+              'Inbound email turns can only delegate to the sandboxed built-in worker, not external ACP or A2A runtimes.',
+          };
+        }
         const workerProfile = runtimeSelection.backend;
         const resolvedContextRefs = resolveDelegatedContextRefs(ctx.db, input.context_refs);
         if (resolvedContextRefs.unresolved.length > 0) {
@@ -1991,14 +2026,17 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           };
         }
         const contextRefs = resolvedContextRefs.refs;
-        const normalizedExpectedRecipients = normalizeEmailRecipientList([
-          input.expected_recipients,
-        ]);
+        const normalizedExpectedRecipients =
+          ctx.originChannel === 'inbound_email'
+            ? []
+            : normalizeEmailRecipientList([input.expected_recipients]);
         const normalizedExpectedSites: string[] = [];
-        for (const rawSite of input.expected_sites ?? []) {
-          const origin = normalizeOrigin(rawSite, { assumeHttps: true });
-          if (origin && !normalizedExpectedSites.includes(origin)) {
-            normalizedExpectedSites.push(origin);
+        if (ctx.originChannel !== 'inbound_email') {
+          for (const rawSite of input.expected_sites ?? []) {
+            const origin = normalizeOrigin(rawSite, { assumeHttps: true });
+            if (origin && !normalizedExpectedSites.includes(origin)) {
+              normalizedExpectedSites.push(origin);
+            }
           }
         }
         let parentRunId: string | null = null;
@@ -2228,6 +2266,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                   runner_selection: runtimeSelection,
                   intent,
                   input_refs: contextRefs,
+                  ...(ctx.originChannel ? { origin_channel: ctx.originChannel } : {}),
                   ...(normalizedExpectedRecipients.length > 0
                     ? { expected_recipients: normalizedExpectedRecipients }
                     : {}),
@@ -2335,6 +2374,17 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               error: `任务「${retryOfRunId}」当前状态为 ${candidate.status}，retry_of_run_id 仅用于失败、中断或已取消的任务重试。`,
             };
           }
+          if (
+            ctx.originChannel === 'inbound_email' &&
+            readRunOriginChannel(candidate.id) !== 'inbound_email'
+          ) {
+            return {
+              ok: false,
+              error_code: 'ERR_POLICY_DENIED',
+              error:
+                'Inbound email turns cannot retry or seed workspaces from interactive Desk runs.',
+            };
+          }
           retrySourceRun = candidate;
         }
         if (projectApps && projectApps.length > 0) {
@@ -2346,11 +2396,13 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             }
             seenKeys.add(key);
           }
-          const sharedUserRequest = cleanDelegateText(
-            softenUnsupportedLengthBounds(userText, userText),
-          )
-            .slice(0, 1_200)
-            .trim();
+          // On inbound_email turns, never append raw unwrapped email display text into worker goals.
+          const sharedUserRequest =
+            ctx.originChannel === 'inbound_email'
+              ? ''
+              : cleanDelegateText(softenUnsupportedLengthBounds(userText, userText))
+                  .slice(0, 1_200)
+                  .trim();
           const spawnedApps = projectApps.map((app) => {
             const appOwnGoal =
               cleanDelegateText(softenUnsupportedLengthBounds(app.goal.trim(), userText)) ||
@@ -2518,7 +2570,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
       },
     }),
 
-    ...createInlineMemoryTools(ctx),
+    ...(ctx.originChannel === 'inbound_email' ? {} : createInlineMemoryTools(ctx)),
 
     steer_worker: tool({
       description: TOOL_REGISTRY['steer_worker']!.description,
@@ -2571,7 +2623,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             };
           }
         } else {
-          const active = ctx.db
+          const rawActive = ctx.db
             .prepare(
               `SELECT * FROM runs
                WHERE thread_id = ? AND parent_run_id IS NULL
@@ -2580,6 +2632,10 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                ORDER BY updated_at DESC LIMIT 10`,
             )
             .all(ctx.threadId) as unknown as RunRow[];
+          const active =
+            ctx.originChannel === 'inbound_email'
+              ? rawActive.filter((r) => readRunOriginChannel(r.id) === 'inbound_email')
+              : rawActive;
           if (active.length === 0 && action === 'redo') {
             const rawFailed = ctx.db
               .prepare(
@@ -2591,6 +2647,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               )
               .all(ctx.threadId) as unknown as RunRow[];
             const failed = rawFailed.filter((r) => {
+              if (
+                ctx.originChannel === 'inbound_email' &&
+                readRunOriginChannel(r.id) !== 'inbound_email'
+              ) {
+                return false;
+              }
               if (!r.recovery_state_json) return true;
               try {
                 const parsed = JSON.parse(r.recovery_state_json) as { redone_as_run_id?: unknown };
@@ -2639,6 +2701,19 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
         if (!target) {
           return { ok: false, error: '当前对话没有正在进行、排队或中断的后台任务。' };
+        }
+        if (
+          ctx.originChannel === 'inbound_email' &&
+          readRunOriginChannel(target.id) !== 'inbound_email'
+        ) {
+          return {
+            ok: false,
+            error_code: 'ERR_POLICY_DENIED',
+            run_id: target.id,
+            action,
+            error:
+              'Inbound email turns cannot steer, pause, cancel, resume, or redo interactive Desk runs.',
+          };
         }
 
         const nowIso = new Date().toISOString();
@@ -3113,6 +3188,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           risk_tier: 'low',
           run_id: ctx.threadId,
           thread_id: ctx.threadId,
+          ...(ctx.originChannel ? { origin_channel: ctx.originChannel } : {}),
           detail: {
             destinations: [host],
             allow_default_read: isWebFetchAllowed(ctx.db),
@@ -3131,7 +3207,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             ok: false,
             requires_confirmation: true,
             error:
-              'Automatic web reading is turned off in Settings. Continue with what the user provided, or ask the user to turn on web reading in Settings.',
+              ctx.originChannel === 'inbound_email'
+                ? 'Inbound email turns cannot auto-fetch external URLs without explicit in-app confirmation.'
+                : 'Automatic web reading is turned off in Settings. Continue with what the user provided, or ask the user to turn on web reading in Settings.',
           };
         }
 
@@ -3280,6 +3358,13 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               : trashedBoards,
           };
         }
+        if (ctx.originChannel === 'inbound_email') {
+          return {
+            ok: false,
+            error_code: 'ERR_POLICY_DENIED',
+            error: 'Inbound email turns cannot restore items from the Collection trash.',
+          };
+        }
 
         // Restore always requires an explicit item_id or board_id; never guess from query text
         // or default to the most recently deleted item.
@@ -3376,283 +3461,301 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
       },
     }),
 
-    manage_watch: tool({
-      description: TOOL_REGISTRY['manage_watch']!.description,
-      inputSchema: z.object({
-        action: z.enum(['create', 'add_subgoal', 'update', 'complete', 'reopen']).default('create'),
-        kind: z.enum(['goal', 'tracker']).optional(),
-        goal_id: z.string().min(1).optional(),
-        parent_id: z.string().min(1).optional(),
-        routine_id: z.string().min(1).optional(),
-        title: z.string().min(1).max(160).optional(),
-        subtitle: z.string().max(300).nullable().optional(),
-      }),
-      execute: async ({ action, kind, goal_id, parent_id, routine_id, title, subtitle }) => {
-        const nowIso = new Date().toISOString();
-        const cleanedTitle = cleanModelText(title);
-        const cleanedSubtitle = cleanModelText(subtitle);
-        if (routine_id) {
-          const ownedRoutine = ctx.db
-            .prepare('SELECT id FROM routines WHERE id = ? AND thread_id = ?')
-            .get(routine_id, ctx.threadId);
-          if (!ownedRoutine) {
-            return {
-              ok: false,
-              error: 'Target commitment was not found in this conversation.',
-            };
-          }
-        }
-        const attachRoutine = (goalId: string): void => {
-          if (!routine_id) return;
-          const linked = linkRoutineToGoal(ctx.db, {
-            routineId: routine_id,
-            goalId,
-            threadId: ctx.threadId,
-            nowIso,
-          });
-          if (!linked.ok) throw new Error(linked.error);
-        };
+    ...(ctx.originChannel === 'inbound_email'
+      ? {}
+      : {
+          manage_watch: tool({
+            description: TOOL_REGISTRY['manage_watch']!.description,
+            inputSchema: z.object({
+              action: z
+                .enum(['create', 'add_subgoal', 'update', 'complete', 'reopen'])
+                .default('create'),
+              kind: z.enum(['goal', 'tracker']).optional(),
+              goal_id: z.string().min(1).optional(),
+              parent_id: z.string().min(1).optional(),
+              routine_id: z.string().min(1).optional(),
+              title: z.string().min(1).max(160).optional(),
+              subtitle: z.string().max(300).nullable().optional(),
+            }),
+            execute: async ({ action, kind, goal_id, parent_id, routine_id, title, subtitle }) => {
+              if (ctx.originChannel === 'inbound_email') {
+                return {
+                  ok: false,
+                  error_code: 'ERR_POLICY_DENIED',
+                  error: 'Inbound email turns cannot create or modify Watch items.',
+                };
+              }
+              const nowIso = new Date().toISOString();
+              const cleanedTitle = cleanModelText(title);
+              const cleanedSubtitle = cleanModelText(subtitle);
+              if (routine_id) {
+                const ownedRoutine = ctx.db
+                  .prepare('SELECT id FROM routines WHERE id = ? AND thread_id = ?')
+                  .get(routine_id, ctx.threadId);
+                if (!ownedRoutine) {
+                  return {
+                    ok: false,
+                    error: 'Target commitment was not found in this conversation.',
+                  };
+                }
+              }
+              const attachRoutine = (goalId: string): void => {
+                if (!routine_id) return;
+                const linked = linkRoutineToGoal(ctx.db, {
+                  routineId: routine_id,
+                  goalId,
+                  threadId: ctx.threadId,
+                  nowIso,
+                });
+                if (!linked.ok) throw new Error(linked.error);
+              };
 
-        if (action === 'create' || action === 'add_subgoal') {
-          const cleanTitle = cleanedTitle;
-          if (!cleanTitle) {
-            return { ok: false, error: 'title is required to create a Watch item.' };
-          }
-          const resolvedParent = action === 'add_subgoal' ? (parent_id ?? goal_id ?? null) : null;
-          // A pending routine_setup slip with track_in_watch=true already owns the goal that
-          // will be created atomically on confirmation. Refuse a parallel manage_watch create
-          // so the pending-confirmation invariant holds even if the model tries both tools.
-          if (!resolvedParent) {
-            const pendingSetups = ctx.db
-              .prepare(
-                `SELECT questions_json FROM interaction_cards
+              if (action === 'create' || action === 'add_subgoal') {
+                const cleanTitle = cleanedTitle;
+                if (!cleanTitle) {
+                  return { ok: false, error: 'title is required to create a Watch item.' };
+                }
+                const resolvedParent =
+                  action === 'add_subgoal' ? (parent_id ?? goal_id ?? null) : null;
+                // A pending routine_setup slip with track_in_watch=true already owns the goal that
+                // will be created atomically on confirmation. Refuse a parallel manage_watch create
+                // so the pending-confirmation invariant holds even if the model tries both tools.
+                if (!resolvedParent) {
+                  const pendingSetups = ctx.db
+                    .prepare(
+                      `SELECT questions_json FROM interaction_cards
                  WHERE thread_id = ? AND card_kind = 'routine_setup' AND status = 'pending'
                    AND (expires_at IS NULL OR expires_at > ?)
                  ORDER BY created_at DESC LIMIT 5`,
-              )
-              .all(ctx.threadId, nowIso) as Array<{ questions_json?: string | null }>;
-            const pendingTracked = pendingSetups.some((row) => {
-              try {
-                const parsed = JSON.parse(String(row.questions_json ?? '{}')) as Record<
-                  string,
-                  unknown
-                >;
-                return parsed['track_in_watch'] === true && !parsed['goal_id'];
-              } catch {
-                return false;
-              }
-            });
-            if (pendingTracked) {
-              return {
-                ok: false,
-                error:
-                  'A pending routine confirmation already includes this Watch goal; wait for the confirmation slip instead of creating the goal separately.',
-              };
-            }
-          }
-          if (resolvedParent) {
-            const parentRow = ctx.db
-              .prepare('SELECT id, thread_id, parent_id FROM goals WHERE id = ?')
-              .get(resolvedParent) as
-              { id: string; thread_id: string; parent_id: string | null } | undefined;
-            if (!parentRow || parentRow.thread_id !== ctx.threadId) {
-              return {
-                ok: false,
-                error: 'Target parent Watch item was not found in this conversation.',
-              };
-            }
-            if (parentRow.parent_id) {
-              return {
-                ok: false,
-                error:
-                  'Sub-goals support one level only; add this item under the top-level goal instead.',
-              };
-            }
-          }
-          if (!resolvedParent) {
-            const existing = ctx.db
-              .prepare(
-                "SELECT id, title, subtitle, status FROM goals WHERE status = 'active' AND parent_id IS NULL AND title = ? AND thread_id = ?",
-              )
-              .get(cleanTitle, ctx.threadId) as
-              { id: string; title: string; subtitle: string | null; status: string } | undefined;
-            if (existing) {
-              if (subtitle !== undefined || routine_id) {
-                withImmediateTx(ctx.db, () => {
-                  if (subtitle !== undefined) {
-                    ctx.db
-                      .prepare('UPDATE goals SET subtitle = ?, updated_at = ? WHERE id = ?')
-                      .run(cleanedSubtitle || null, nowIso, existing.id);
-                    refreshGoalWorkspaceReadme(ctx.db, existing.id, nowIso);
+                    )
+                    .all(ctx.threadId, nowIso) as Array<{ questions_json?: string | null }>;
+                  const pendingTracked = pendingSetups.some((row) => {
+                    try {
+                      const parsed = JSON.parse(String(row.questions_json ?? '{}')) as Record<
+                        string,
+                        unknown
+                      >;
+                      return parsed['track_in_watch'] === true && !parsed['goal_id'];
+                    } catch {
+                      return false;
+                    }
+                  });
+                  if (pendingTracked) {
+                    return {
+                      ok: false,
+                      error:
+                        'A pending routine confirmation already includes this Watch goal; wait for the confirmation slip instead of creating the goal separately.',
+                    };
                   }
-                  attachRoutine(existing.id);
+                }
+                if (resolvedParent) {
+                  const parentRow = ctx.db
+                    .prepare('SELECT id, thread_id, parent_id FROM goals WHERE id = ?')
+                    .get(resolvedParent) as
+                    { id: string; thread_id: string; parent_id: string | null } | undefined;
+                  if (!parentRow || parentRow.thread_id !== ctx.threadId) {
+                    return {
+                      ok: false,
+                      error: 'Target parent Watch item was not found in this conversation.',
+                    };
+                  }
+                  if (parentRow.parent_id) {
+                    return {
+                      ok: false,
+                      error:
+                        'Sub-goals support one level only; add this item under the top-level goal instead.',
+                    };
+                  }
+                }
+                if (!resolvedParent) {
+                  const existing = ctx.db
+                    .prepare(
+                      "SELECT id, title, subtitle, status FROM goals WHERE status = 'active' AND parent_id IS NULL AND title = ? AND thread_id = ?",
+                    )
+                    .get(cleanTitle, ctx.threadId) as
+                    | { id: string; title: string; subtitle: string | null; status: string }
+                    | undefined;
+                  if (existing) {
+                    if (subtitle !== undefined || routine_id) {
+                      withImmediateTx(ctx.db, () => {
+                        if (subtitle !== undefined) {
+                          ctx.db
+                            .prepare('UPDATE goals SET subtitle = ?, updated_at = ? WHERE id = ?')
+                            .run(cleanedSubtitle || null, nowIso, existing.id);
+                          refreshGoalWorkspaceReadme(ctx.db, existing.id, nowIso);
+                        }
+                        attachRoutine(existing.id);
+                        appendEventLog(ctx.db, {
+                          eventType: 'goal.updated',
+                          entityType: 'goal',
+                          entityId: existing.id,
+                          payload: {
+                            goal_id: existing.id,
+                            title: cleanTitle,
+                            ...(routine_id ? { routine_id } : {}),
+                          },
+                          createdAt: nowIso,
+                        });
+                      });
+                      ctx.onDeskStateChanged?.();
+                      ctx.flushEvents();
+                    }
+                    return {
+                      ok: true,
+                      goal_id: existing.id,
+                      title: cleanTitle,
+                      updated_existing: true,
+                      ...(routine_id ? { routine_id } : {}),
+                    };
+                  }
+                }
+
+                const newId = `gol_${randomUUID()}`;
+                withImmediateTx(ctx.db, () => {
+                  ctx.db
+                    .prepare(
+                      `INSERT INTO goals (id, kind, parent_id, title, subtitle, status, thread_id, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+                    )
+                    .run(
+                      newId,
+                      kind ?? 'goal',
+                      resolvedParent,
+                      cleanTitle,
+                      cleanedSubtitle || null,
+                      ctx.threadId,
+                      nowIso,
+                      nowIso,
+                    );
+                  refreshGoalWorkspaceReadme(ctx.db, newId, nowIso);
+                  attachRoutine(newId);
                   appendEventLog(ctx.db, {
                     eventType: 'goal.updated',
                     entityType: 'goal',
-                    entityId: existing.id,
+                    entityId: newId,
                     payload: {
-                      goal_id: existing.id,
+                      goal_id: newId,
                       title: cleanTitle,
+                      parent_id: resolvedParent,
                       ...(routine_id ? { routine_id } : {}),
                     },
                     createdAt: nowIso,
                   });
                 });
+                ctx.onToolExecuted?.({
+                  name: 'manage_watch',
+                  summary: `${resolvedParent ? '添入子关注' : '收入关注'}：${cleanTitle}`,
+                  ok: true,
+                });
                 ctx.onDeskStateChanged?.();
                 ctx.flushEvents();
+                return {
+                  ok: true,
+                  goal_id: newId,
+                  title: cleanTitle,
+                  status: 'active',
+                  ...(routine_id ? { routine_id } : {}),
+                };
               }
+
+              const target = goal_id
+                ? (ctx.db
+                    .prepare('SELECT id, title, status FROM goals WHERE id = ? AND thread_id = ?')
+                    .get(goal_id, ctx.threadId) as
+                    { id: string; title: string; status: string } | undefined)
+                : cleanedTitle
+                  ? (ctx.db
+                      .prepare(
+                        'SELECT id, title, status FROM goals WHERE title = ? AND thread_id = ? ORDER BY updated_at DESC LIMIT 1',
+                      )
+                      .get(cleanedTitle, ctx.threadId) as
+                      { id: string; title: string; status: string } | undefined)
+                  : undefined;
+              if (!target) {
+                return {
+                  ok: false,
+                  error: 'Target Watch item was not found in this conversation.',
+                };
+              }
+
+              const nextStatus =
+                action === 'complete' ? 'done' : action === 'reopen' ? 'active' : undefined;
+              if (routine_id && nextStatus === 'done') {
+                return {
+                  ok: false,
+                  error: 'Cannot attach a commitment to a Watch item that is being completed.',
+                };
+              }
+              if (routine_id && action !== 'reopen' && target.status !== 'active') {
+                return {
+                  ok: false,
+                  error: 'Target Watch item is closed; reopen it before attaching a commitment.',
+                };
+              }
+              let closedRoutineIds: string[] = [];
+              let reopenedRoutineIds: string[] = [];
+              withImmediateTx(ctx.db, () => {
+                if (cleanedTitle && action === 'update') {
+                  ctx.db
+                    .prepare('UPDATE goals SET title = ?, updated_at = ? WHERE id = ?')
+                    .run(cleanedTitle, nowIso, target.id);
+                }
+                if (subtitle !== undefined) {
+                  ctx.db
+                    .prepare('UPDATE goals SET subtitle = ?, updated_at = ? WHERE id = ?')
+                    .run(cleanedSubtitle || null, nowIso, target.id);
+                }
+                if (kind && action === 'update') {
+                  ctx.db
+                    .prepare('UPDATE goals SET kind = ?, updated_at = ? WHERE id = ?')
+                    .run(kind, nowIso, target.id);
+                }
+                if (nextStatus) {
+                  const transition = setGoalLifecycleStatus(ctx.db, {
+                    goalId: target.id,
+                    status: nextStatus,
+                    nowIso,
+                  });
+                  closedRoutineIds = transition.closedRoutineIds;
+                  reopenedRoutineIds = transition.reopenedRoutineIds;
+                }
+                if (nextStatus !== 'done') attachRoutine(target.id);
+                if ((cleanedTitle && action === 'update') || subtitle !== undefined) {
+                  refreshGoalWorkspaceReadme(ctx.db, target.id, nowIso);
+                }
+                if (!nextStatus) {
+                  // setGoalLifecycleStatus emits its own goal.updated event.
+                  appendEventLog(ctx.db, {
+                    eventType: 'goal.updated',
+                    entityType: 'goal',
+                    entityId: target.id,
+                    payload: {
+                      goal_id: target.id,
+                      status: nextStatus,
+                      ...(routine_id ? { routine_id } : {}),
+                    },
+                    createdAt: nowIso,
+                  });
+                }
+              });
+              ctx.onToolExecuted?.({
+                name: 'manage_watch',
+                summary: `${action === 'complete' ? '完成关注' : '更新关注'}：${cleanedTitle || target.title}`,
+                ok: true,
+              });
+              ctx.onDeskStateChanged?.();
+              ctx.flushEvents();
               return {
                 ok: true,
-                goal_id: existing.id,
-                title: cleanTitle,
-                updated_existing: true,
-                ...(routine_id ? { routine_id } : {}),
-              };
-            }
-          }
-
-          const newId = `gol_${randomUUID()}`;
-          withImmediateTx(ctx.db, () => {
-            ctx.db
-              .prepare(
-                `INSERT INTO goals (id, kind, parent_id, title, subtitle, status, thread_id, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
-              )
-              .run(
-                newId,
-                kind ?? 'goal',
-                resolvedParent,
-                cleanTitle,
-                cleanedSubtitle || null,
-                ctx.threadId,
-                nowIso,
-                nowIso,
-              );
-            refreshGoalWorkspaceReadme(ctx.db, newId, nowIso);
-            attachRoutine(newId);
-            appendEventLog(ctx.db, {
-              eventType: 'goal.updated',
-              entityType: 'goal',
-              entityId: newId,
-              payload: {
-                goal_id: newId,
-                title: cleanTitle,
-                parent_id: resolvedParent,
-                ...(routine_id ? { routine_id } : {}),
-              },
-              createdAt: nowIso,
-            });
-          });
-          ctx.onToolExecuted?.({
-            name: 'manage_watch',
-            summary: `${resolvedParent ? '添入子关注' : '收入关注'}：${cleanTitle}`,
-            ok: true,
-          });
-          ctx.onDeskStateChanged?.();
-          ctx.flushEvents();
-          return {
-            ok: true,
-            goal_id: newId,
-            title: cleanTitle,
-            status: 'active',
-            ...(routine_id ? { routine_id } : {}),
-          };
-        }
-
-        const target = goal_id
-          ? (ctx.db
-              .prepare('SELECT id, title, status FROM goals WHERE id = ? AND thread_id = ?')
-              .get(goal_id, ctx.threadId) as
-              { id: string; title: string; status: string } | undefined)
-          : cleanedTitle
-            ? (ctx.db
-                .prepare(
-                  'SELECT id, title, status FROM goals WHERE title = ? AND thread_id = ? ORDER BY updated_at DESC LIMIT 1',
-                )
-                .get(cleanedTitle, ctx.threadId) as
-                { id: string; title: string; status: string } | undefined)
-            : undefined;
-        if (!target) {
-          return { ok: false, error: 'Target Watch item was not found in this conversation.' };
-        }
-
-        const nextStatus =
-          action === 'complete' ? 'done' : action === 'reopen' ? 'active' : undefined;
-        if (routine_id && nextStatus === 'done') {
-          return {
-            ok: false,
-            error: 'Cannot attach a commitment to a Watch item that is being completed.',
-          };
-        }
-        if (routine_id && action !== 'reopen' && target.status !== 'active') {
-          return {
-            ok: false,
-            error: 'Target Watch item is closed; reopen it before attaching a commitment.',
-          };
-        }
-        let closedRoutineIds: string[] = [];
-        let reopenedRoutineIds: string[] = [];
-        withImmediateTx(ctx.db, () => {
-          if (cleanedTitle && action === 'update') {
-            ctx.db
-              .prepare('UPDATE goals SET title = ?, updated_at = ? WHERE id = ?')
-              .run(cleanedTitle, nowIso, target.id);
-          }
-          if (subtitle !== undefined) {
-            ctx.db
-              .prepare('UPDATE goals SET subtitle = ?, updated_at = ? WHERE id = ?')
-              .run(cleanedSubtitle || null, nowIso, target.id);
-          }
-          if (kind && action === 'update') {
-            ctx.db
-              .prepare('UPDATE goals SET kind = ?, updated_at = ? WHERE id = ?')
-              .run(kind, nowIso, target.id);
-          }
-          if (nextStatus) {
-            const transition = setGoalLifecycleStatus(ctx.db, {
-              goalId: target.id,
-              status: nextStatus,
-              nowIso,
-            });
-            closedRoutineIds = transition.closedRoutineIds;
-            reopenedRoutineIds = transition.reopenedRoutineIds;
-          }
-          if (nextStatus !== 'done') attachRoutine(target.id);
-          if ((cleanedTitle && action === 'update') || subtitle !== undefined) {
-            refreshGoalWorkspaceReadme(ctx.db, target.id, nowIso);
-          }
-          if (!nextStatus) {
-            // setGoalLifecycleStatus emits its own goal.updated event.
-            appendEventLog(ctx.db, {
-              eventType: 'goal.updated',
-              entityType: 'goal',
-              entityId: target.id,
-              payload: {
                 goal_id: target.id,
-                status: nextStatus,
+                status: nextStatus ?? 'active',
                 ...(routine_id ? { routine_id } : {}),
-              },
-              createdAt: nowIso,
-            });
-          }
-        });
-        ctx.onToolExecuted?.({
-          name: 'manage_watch',
-          summary: `${action === 'complete' ? '完成关注' : '更新关注'}：${cleanedTitle || target.title}`,
-          ok: true,
-        });
-        ctx.onDeskStateChanged?.();
-        ctx.flushEvents();
-        return {
-          ok: true,
-          goal_id: target.id,
-          status: nextStatus ?? 'active',
-          ...(routine_id ? { routine_id } : {}),
-          closed_routine_ids: closedRoutineIds,
-          reopened_routine_ids: reopenedRoutineIds,
-        };
-      },
-    }),
+                closed_routine_ids: closedRoutineIds,
+                reopened_routine_ids: reopenedRoutineIds,
+              };
+            },
+          }),
+        }),
 
     manage_commitment: tool({
       description: TOOL_REGISTRY['manage_commitment']!.description,
@@ -3699,16 +3802,28 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
         const tz = resolveUserTimezone();
-        const normalizedExpectedRecipients = normalizeEmailRecipientList([expected_recipients]);
+        const isInboundEmail = ctx.originChannel === 'inbound_email';
+        const normalizedExpectedRecipients = isInboundEmail
+          ? []
+          : normalizeEmailRecipientList([expected_recipients]);
         const normalizedExpectedSites: string[] = [];
-        for (const rawSite of expected_sites ?? []) {
-          const origin = normalizeOrigin(rawSite, { assumeHttps: true });
-          if (origin && !normalizedExpectedSites.includes(origin)) {
-            normalizedExpectedSites.push(origin);
+        if (!isInboundEmail) {
+          for (const rawSite of expected_sites ?? []) {
+            const origin = normalizeOrigin(rawSite, { assumeHttps: true });
+            if (origin && !normalizedExpectedSites.includes(origin)) {
+              normalizedExpectedSites.push(origin);
+            }
           }
         }
 
         if (action === 'pause' || action === 'resume') {
+          if (isInboundEmail) {
+            return {
+              ok: false,
+              error_code: 'ERR_POLICY_DENIED',
+              error: 'Inbound email turns cannot pause or resume existing commitments.',
+            };
+          }
           if (!routine_id) return { ok: false, error: 'routine_id is required to pause/resume.' };
           const ownedRoutine = ctx.db
             .prepare(
@@ -3778,12 +3893,22 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         const cleanTitle =
           cleanModelText(title) || cleanModelText(reminder_text).slice(0, 48) || '轻声提醒';
         const intentText = cleanModelText(reminder_text) || cleanTitle;
-        const sourceText =
-          (ctx.sourceText ?? '').trim() ||
-          latestUserMessageText(ctx.db, ctx.threadId).trim() ||
-          intentText;
+        // Never persist raw unwrapped inbound email text as trusted routine provenance.
+        const sourceText = isInboundEmail
+          ? null
+          : (ctx.sourceText ?? '').trim() ||
+            latestUserMessageText(ctx.db, ctx.threadId).trim() ||
+            intentText;
         const sourceMessageId = ctx.sourceMessageId ?? null;
         const resolvedKind = kind === 'agent' ? 'agent' : 'reminder';
+        if (isInboundEmail && resolvedKind === 'reminder') {
+          return {
+            ok: false,
+            error_code: 'ERR_POLICY_DENIED',
+            error:
+              'Inbound email turns cannot create reminders without in-app confirmation; ask the user or propose a scheduled agent commitment card instead.',
+          };
+        }
         const resolvedSopId = resolvedKind === 'agent' ? null : 'sop.reminder.deliver';
         const requestedBackend = runtime_backend;
         const requestedTarget = target_agent?.trim() || undefined;
@@ -3869,6 +3994,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             routineTargetOffline = !chosen.online;
           }
         }
+        if (isInboundEmail && routineWorkerAdapter !== 'builtin') {
+          return {
+            ok: false,
+            error_code: 'ERR_POLICY_DENIED',
+            error:
+              'Inbound email turns cannot bind scheduled commitments to external ACP or A2A runtimes.',
+          };
+        }
         if (goal_id) {
           const ownedGoal = ctx.db
             .prepare('SELECT id, thread_id, status FROM goals WHERE id = ?')
@@ -3949,16 +4082,18 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             offerGoalId = pendingGoalId;
             offerGoalTitle = existingGoal?.title ?? resolvedGoalTitle;
           }
-          const autonomyOffers = buildRoutineSetupAutonomyOffers(ctx.db, {
-            ...(offerGoalId ? { goalId: offerGoalId } : {}),
-            ...(offerGoalTitle ? { goalTitle: offerGoalTitle } : {}),
-            ...(normalizedExpectedRecipients.length > 0
-              ? { expectedRecipients: normalizedExpectedRecipients }
-              : {}),
-            ...(normalizedExpectedSites.length > 0
-              ? { expectedSites: normalizedExpectedSites }
-              : {}),
-          });
+          const autonomyOffers = isInboundEmail
+            ? []
+            : buildRoutineSetupAutonomyOffers(ctx.db, {
+                ...(offerGoalId ? { goalId: offerGoalId } : {}),
+                ...(offerGoalTitle ? { goalTitle: offerGoalTitle } : {}),
+                ...(normalizedExpectedRecipients.length > 0
+                  ? { expectedRecipients: normalizedExpectedRecipients }
+                  : {}),
+                ...(normalizedExpectedSites.length > 0
+                  ? { expectedSites: normalizedExpectedSites }
+                  : {}),
+              });
           const contentPayload = {
             id: msgId,
             card_id: cardId,
@@ -3985,6 +4120,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             intent: intentText,
             source_text: sourceText,
             source_message_id: sourceMessageId,
+            ...(isInboundEmail ? { origin_channel: 'inbound_email' as const } : {}),
             goal_id: goal_id ?? null,
             time_zone: tz,
             one_shot: input.one_shot,
@@ -4096,7 +4232,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         if (action === 'create_once') {
           const targetIso =
             run_at_iso ?? new Date(nowMs + Math.round((delay_minutes ?? 5) * 60_000)).toISOString();
-          if (resolvedKind === 'agent' && permission_mode === 'auto') {
+          if (resolvedKind === 'agent' && (permission_mode === 'auto' || isInboundEmail)) {
             return emitRoutineSetupCard({
               mode: 'once',
               cron_expr: '@once',
@@ -4120,6 +4256,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             config: {
               kind: resolvedKind,
               permission_mode,
+              ...(isInboundEmail ? { origin_channel: 'inbound_email' as const } : {}),
               worker_adapter: routineWorkerAdapter,
               ...(routineTargetAgent ? { target_agent: routineTargetAgent } : {}),
               ...(routineRunnerDeviceId ? { runner_device_id: routineRunnerDeviceId } : {}),
@@ -4172,7 +4309,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           };
         }
 
-        if (resolvedKind === 'agent' && permission_mode === 'auto') {
+        if (resolvedKind === 'agent' && (permission_mode === 'auto' || isInboundEmail)) {
           return emitRoutineSetupCard({
             mode: 'recurring',
             cron_expr: expr,
@@ -4196,6 +4333,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           config: {
             kind: resolvedKind,
             permission_mode,
+            ...(isInboundEmail ? { origin_channel: 'inbound_email' as const } : {}),
             worker_adapter: routineWorkerAdapter,
             ...(routineTargetAgent ? { target_agent: routineTargetAgent } : {}),
             ...(routineRunnerDeviceId ? { runner_device_id: routineRunnerDeviceId } : {}),

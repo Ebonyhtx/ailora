@@ -29,10 +29,12 @@ import {
   type MemorySteward,
 } from '../steward/index.js';
 import {
+  buildInboundEmailPromptBlock,
   buildQuotedMessageBlock,
   buildUserContentParts,
   loadTurnAgentContext,
   type ComposerContextRef,
+  type InboundEmailTurnSource,
   type MessageAttachmentRef,
   type MessageQuote,
 } from './agent-core.js';
@@ -71,6 +73,7 @@ export interface HandleTurnInput {
   readonly attachments?: readonly { readonly library_item_id: string }[] | undefined;
   readonly refs?: readonly ComposerContextRef[] | undefined;
   readonly quote?: MessageQuote | undefined;
+  readonly emailSource?: InboundEmailTurnSource | undefined;
   readonly clientMutationId?: string | undefined;
   readonly traceId?: string | undefined;
   readonly forceDurableRun?: boolean | undefined;
@@ -495,12 +498,14 @@ export class MainTurnRouter {
       ].join(' ');
 
     const quoteBlock = buildQuotedMessageBlock(this.db, input.threadId, input.quote);
+    const emailSourceBlock = buildInboundEmailPromptBlock(input.emailSource);
     const userMsg = this.insertMessage(
       input.threadId,
       'user',
       {
         text: cleanText,
         ...(input.quote ? { quote: input.quote } : {}),
+        ...(input.emailSource ? { email_source: input.emailSource } : {}),
         ...(resolvedAttachments.length > 0 ? { attachments: resolvedAttachments } : {}),
         ...(resolvedRefs.length > 0 ? { refs: resolvedRefs } : {}),
       },
@@ -510,8 +515,11 @@ export class MainTurnRouter {
       },
     );
 
-    // Auto-dismiss any lingering non-approval interactive slips once the user keeps chatting
-    dismissPendingNonBlockingCards(this.db, input.threadId, userCreatedAt);
+    // Auto-dismiss lingering non-approval interactive slips only for direct interactive chat,
+    // never for background inbound emails arriving asynchronously.
+    if (!input.emailSource) {
+      dismissPendingNonBlockingCards(this.db, input.threadId, userCreatedAt);
+    }
 
     // Check active runs or active stream for natural conversational interruption/stop
     const activeRuns = this.db
@@ -524,12 +532,12 @@ export class MainTurnRouter {
       )
       .all(input.threadId) as Array<{ id: string; title: string; status: string }>;
 
-    const control = resolveTurnControl(
-      cleanText || displayFallbackText,
-      input.forceDurableRun === true,
-    );
+    const control = input.emailSource
+      ? { kind: 'normal' as const, text: cleanText || displayFallbackText }
+      : resolveTurnControl(cleanText || displayFallbackText, input.forceDurableRun === true);
 
     if (
+      !input.emailSource &&
       (control.kind === 'stop' || isConversationalStopIntent(cleanText)) &&
       activeRuns.length === 0 &&
       this.activeThreadAbort.has(input.threadId)
@@ -540,8 +548,9 @@ export class MainTurnRouter {
       return this.systemNoticeOutcome(userMsg, input.threadId, { notice: 'turn_stopped' }, stopIso);
     }
 
-    const wantsPause = isConversationalPauseIntent(cleanText);
+    const wantsPause = !input.emailSource && isConversationalPauseIntent(cleanText);
     if (
+      !input.emailSource &&
       (wantsPause || control.kind === 'stop' || isConversationalStopIntent(cleanText)) &&
       activeRuns.length > 0
     ) {
@@ -661,13 +670,15 @@ export class MainTurnRouter {
       return this.systemNoticeOutcome(userMsg, input.threadId, { notice: 'run_stopped' }, stopIso);
     }
 
-    // Interrupt active in-flight stream immediately when the user sends a new message freely
-    if (this.activeThreadAbort.has(input.threadId)) {
+    // Interrupt active in-flight stream immediately when the user sends a new message freely,
+    // but let background inbound emails queue politely behind the active turn lock.
+    if (!input.emailSource && this.activeThreadAbort.has(input.threadId)) {
       this.stopThreadGeneration(input.threadId, userCreatedAt);
     }
 
     // Explicit steer delivery intent (if supplied) steers the latest active thread Worker
-    if (input.deliveryIntent === 'steer') {
+    // (never triggered by background inbound email turns).
+    if (!input.emailSource && input.deliveryIntent === 'steer') {
       const activeRun = activeRuns[0];
       if (activeRun && cleanText) {
         enqueueSteer(this.db, {
@@ -678,7 +689,11 @@ export class MainTurnRouter {
         });
       }
     }
-    if (threadRow.kind === 'branch' && isPlaceholderBranchTitle(threadRow.title)) {
+    if (
+      !input.emailSource &&
+      threadRow.kind === 'branch' &&
+      isPlaceholderBranchTitle(threadRow.title)
+    ) {
       const quickTitle = deriveConciseBranchTitle(displayFallbackText);
       const titleIso = nextCausalIso(userCreatedAt);
       withImmediateTx(this.db, () => {
@@ -882,6 +897,7 @@ export class MainTurnRouter {
         traceId,
         sourceText: cleanText || displayFallbackText,
         sourceMessageId: userMsg.id,
+        ...(input.emailSource ? { originChannel: 'inbound_email' as const } : {}),
         dataDir: this.runtimeDataDir,
         flushEvents: () => this.wsHub?.flushPendingEvents(),
         capabilityBridge: this.capabilityBridge,
@@ -946,10 +962,14 @@ export class MainTurnRouter {
     const routeMeta = this.gateway.getPrimaryRouteMeta('dialogue', 'balanced');
     const toolSchemasJson = JSON.stringify(Object.keys(tools));
     const toolDefinitionsText = serializeToolDefinitionsForBudget(tools);
+    // When the turn originates from inbound email, every email-derived field (subject, body,
+    // forwarded excerpts, attachments) enters the model exclusively inside `<external_data>`.
     const currentUserContent = buildUserContentParts(
       this.db,
       this.runtimeDataDir,
-      [quoteBlock, cleanText].filter(Boolean).join('\n\n'),
+      input.emailSource
+        ? [quoteBlock, emailSourceBlock].filter(Boolean).join('\n\n')
+        : [quoteBlock, cleanText].filter(Boolean).join('\n\n'),
       resolvedAttachments,
       routeMeta.inferred.capabilities,
       resolvedRefs,
@@ -1447,12 +1467,13 @@ export class MainTurnRouter {
       }
       this.wsHub?.flushPendingEvents();
 
-      // A one-shot reminder is a scheduling action, not a durable memory. Do not distill
-      // "remind me in five minutes" turns into long-term claims/MEMORY.md.
+      // A one-shot reminder is a scheduling action, not a durable memory. Inbound email turns
+      // also stay excluded from automatic memory extraction so forwarded/replied subjects and
+      // bodies can never poison long-term claims or MEMORY.md (ADR-0100).
       const createdOneShotCommitment = executedToolDetails.some(
         (t) => t.name === 'manage_commitment' && t.ok && t.meta?.['one_shot'] === true,
       );
-      if (!wasAborted && !createdOneShotCommitment) {
+      if (!wasAborted && !createdOneShotCommitment && !input.emailSource) {
         void this.steward
           .processTurnAsync({
             traceId,
@@ -1472,7 +1493,9 @@ export class MainTurnRouter {
             this.wsHub?.flushPendingEvents();
           })
           .catch(() => undefined);
+      }
 
+      if (!wasAborted && !createdOneShotCommitment) {
         void this.compactor
           .maybeCompactThreadAsync({
             threadId: input.threadId,

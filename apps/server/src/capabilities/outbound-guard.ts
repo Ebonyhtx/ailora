@@ -68,6 +68,8 @@ export type OutboundGuardTransport = (
 
 export interface OutboundGuardOptions {
   readonly vault?: SealedVault | undefined;
+  /** Optional narrow credential resolver (used by capabilities that receive a scoped resolver). */
+  readonly resolveSecret?: ((handle: string) => string | null) | undefined;
   readonly redactor?: SecretRedactor | undefined;
   readonly allowPrivateHosts?: readonly string[] | undefined;
   readonly dnsLookup?: DnsLookupFn | undefined;
@@ -88,7 +90,7 @@ const HARD_MAX_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const HARD_TIMEOUT_MS = 120_000;
 
-const ALLOWED_OUTBOUND_REQUEST_HEADERS = new Set(['accept', 'content-type']);
+const ALLOWED_OUTBOUND_REQUEST_HEADERS = new Set(['accept', 'content-type', 'user-agent']);
 
 function normalizeHeaderMap(headers: Readonly<Record<string, string>>): Record<string, string> {
   const out: Record<string, string> = {};
@@ -261,14 +263,24 @@ export function createOutboundHttpGuard(options: OutboundGuardOptions = {}): Out
       const url = new URL(parsedCheck.url);
       const headers = normalizeHeaderMap(req.headers ?? {});
       if (req.credentialHandle !== undefined) {
-        if (!options.vault) {
+        const handle = CredentialHandleSchema.parse(req.credentialHandle);
+        let secret: string | null = null;
+        if (options.resolveSecret) {
+          secret = options.resolveSecret(handle);
+        } else if (options.vault) {
+          secret = options.vault.getSecret(handle);
+        } else {
           throw new AiloraError(
             'ERR_VAULT_LOCKED',
             'Vault is unavailable for credential injection',
           );
         }
-        const handle = CredentialHandleSchema.parse(req.credentialHandle);
-        const secret = options.vault.getSecret(handle);
+        if (!secret) {
+          throw new AiloraError(
+            'ERR_VAULT_LOCKED',
+            'Credential handle is unavailable in the vault',
+          );
+        }
         options.redactor?.registerSecret(secret);
         const headerName = (req.credentialHeader ?? 'authorization').toLowerCase();
         const prefix = req.credentialPrefix ?? (headerName === 'authorization' ? 'Bearer ' : '');

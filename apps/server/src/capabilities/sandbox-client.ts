@@ -304,6 +304,27 @@ export class SandboxBrokerClient implements SandboxClientLike {
    * hitting the broker's single-build OOM cap (`429 Build concurrency cap reached`), and
    * sign a fresh HMAC token only after acquiring the slot (ADR-0088).
    */
+  private assertInboundEmailNoNetwork(runId: string, networkProfile: string | undefined): void {
+    if (!networkProfile || networkProfile === 'none') return;
+    const db = this.options.approvalGate?.getDatabase();
+    if (!db) return;
+    try {
+      const metaRow = db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(runId) as { value_json?: string } | undefined;
+      if (!metaRow?.value_json) return;
+      const parsed = JSON.parse(metaRow.value_json) as Record<string, unknown>;
+      if (parsed['origin_channel'] === 'inbound_email') {
+        throw new AiloraError(
+          'ERR_POLICY_DENIED',
+          'Inbound-email-originated sandbox executions cannot enable network egress',
+        );
+      }
+    } catch (err) {
+      if (err instanceof AiloraError) throw err;
+    }
+  }
+
   async execJobWithReceipt(
     rawRequest: BrokerExecInput,
     receipt: SandboxAuthorizationReceipt,
@@ -314,6 +335,7 @@ export class SandboxBrokerClient implements SandboxClientLike {
     if (receipt.run_id !== input.run_id || receipt.destination !== input.workspace_subdir) {
       throw new AiloraError('ERR_APPROVAL_MISMATCH', 'Sandbox receipt does not match request');
     }
+    this.assertInboundEmailNoNetwork(input.run_id, input.network_profile);
     const dispatchSigned = async (): Promise<BrokerExecResponse> => {
       const expiresAt = this.now() + SANDBOX_APPROVAL_TOKEN_TTL_MS;
       const payload = buildBrokerExecApprovalPayload({
@@ -450,6 +472,7 @@ export class SandboxBrokerClient implements SandboxClientLike {
     if (receipt.run_id !== input.run_id || receipt.destination !== input.workspace_subdir) {
       throw new AiloraError('ERR_APPROVAL_MISMATCH', 'Sandbox receipt does not match job request');
     }
+    this.assertInboundEmailNoNetwork(input.run_id, input.network_profile);
     const expiresAt = this.now() + SANDBOX_APPROVAL_TOKEN_TTL_MS;
     const payload = buildBrokerJobStartApprovalPayload({
       ...input,

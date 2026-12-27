@@ -162,6 +162,7 @@ export interface WorkerMcpBridge {
     readonly approvalId?: string | undefined;
     readonly routineId?: string | undefined;
     readonly permissionMode?: 'auto' | 'ask' | undefined;
+    readonly originChannel?: string | undefined;
   }): Promise<unknown>;
   listServerTools?(serverId: string): Promise<{
     readonly server_id: string;
@@ -222,6 +223,8 @@ export interface WorkerExecutionContext {
   readonly emailConnector?: EmailConnector | undefined;
   /** User-grounded recipients from routine/delegate task context (never model-inferred taint). */
   readonly expectedRecipients?: readonly string[] | undefined;
+  /** Structural origin channel (e.g. `inbound_email`) forcing explicit in-app approval (ADR-0100). */
+  readonly originChannel?: string | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;
   readonly sandboxImage?: string | undefined;
   readonly workerId?: string | undefined;

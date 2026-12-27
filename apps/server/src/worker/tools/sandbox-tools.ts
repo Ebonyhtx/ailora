@@ -230,10 +230,17 @@ export function createSandboxTools(toolsCtx: WorkerToolsContext): ToolSet {
     return out.size <= 64 ? [...out] : [];
   };
 
+  const isInboundEmailOrigin =
+    ctx.originChannel === 'inbound_email' || spec.metadata?.['origin_channel'] === 'inbound_email';
+
   const resolveSandboxNetworkOptions = (): {
     readonly network_profile: 'none' | 'build' | 'egress';
     readonly egress_allowlist?: readonly string[] | undefined;
   } => {
+    // Inbound-email-originated sandbox commands never receive ambient network egress (ADR-0100).
+    if (isInboundEmailOrigin) {
+      return { network_profile: 'none' };
+    }
     const scope = state.activeSkillScope;
     if (scope?.custom) {
       if (!buildNetworkAvailable || scope.egress_domains.length === 0) {

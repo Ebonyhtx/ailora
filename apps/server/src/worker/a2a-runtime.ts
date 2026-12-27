@@ -569,6 +569,20 @@ export class A2aWorkerBackend implements WorkerRuntimeBackend {
         errorMessage: 'External A2A executors are restricted to the worker role',
       };
     }
+    if (
+      ctx.originChannel === 'inbound_email' ||
+      spec.metadata?.['origin_channel'] === 'inbound_email'
+    ) {
+      return {
+        status: 'failed',
+        summary: '来自外部邮件的任务不能直接派发到远端 A2A 执行器，请在应用内确认后发起。',
+        artifacts: [],
+        acceptancePassed: false,
+        errorCode: 'ERR_POLICY_DENIED',
+        errorMessage:
+          'External A2A executors cannot run inbound-email-originated tasks without direct in-app delegation',
+      };
+    }
     const controller = new AbortController();
     let localTimedOut = false;
     const onAbort = (): void => controller.abort();

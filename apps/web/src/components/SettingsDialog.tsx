@@ -22,9 +22,13 @@ import type {
   PairingInvitePayload,
   PersonalVaultItem,
   PersonalVaultPayload,
+  EmailAccountCreatePayload,
   EmailAccountPayload,
+  EmailAccountUpdatePayload,
   EmailAccountView,
+  EmailTestConnectionPayload,
   EmailTestConnectionResult,
+  InboundEmailView,
   PluginAuditResult,
   PluginComponentType,
   PluginRecord,
@@ -97,6 +101,9 @@ export interface SettingsDialogProps {
   readonly vaultCredentials?: VaultCredentialsPayload | null | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
   readonly emailAccounts?: EmailAccountPayload | null | undefined;
+  readonly inboundEmails?: readonly InboundEmailView[] | undefined;
+  readonly inboundEmailsLoading?: boolean | undefined;
+  readonly onRefreshInboundEmails?: (() => Promise<void>) | undefined;
   readonly plugins?: readonly PluginRecord[] | undefined;
   readonly mcpServers?: readonly McpServerRecord[] | undefined;
   readonly backupPreview?: BackupPreviewPayload | null | undefined;
@@ -173,43 +180,12 @@ export interface SettingsDialogProps {
     | undefined;
   readonly onDeletePersonalVaultItem?: ((id: string) => Promise<void>) | undefined;
   readonly onCreateEmailAccount?:
-    | ((input: {
-        address: string;
-        display_name?: string | undefined;
-        smtp_host: string;
-        smtp_port: number;
-        secure: boolean;
-        username?: string | undefined;
-        auth_code: string;
-      }) => Promise<EmailAccountView>)
-    | undefined;
+    ((input: EmailAccountCreatePayload) => Promise<EmailAccountView>) | undefined;
   readonly onUpdateEmailAccount?:
-    | ((
-        id: string,
-        input: {
-          address?: string | undefined;
-          display_name?: string | undefined;
-          smtp_host?: string | undefined;
-          smtp_port?: number | undefined;
-          secure?: boolean | undefined;
-          username?: string | undefined;
-          auth_code?: string | undefined;
-        },
-      ) => Promise<EmailAccountView>)
-    | undefined;
+    ((id: string, input: EmailAccountUpdatePayload) => Promise<EmailAccountView>) | undefined;
   readonly onDeleteEmailAccount?: ((id: string) => Promise<void>) | undefined;
   readonly onTestEmailAccount?:
-    | ((input: {
-        account_id?: string | undefined;
-        address?: string | undefined;
-        display_name?: string | undefined;
-        smtp_host: string;
-        smtp_port: number;
-        secure: boolean;
-        username?: string | undefined;
-        auth_code?: string | undefined;
-      }) => Promise<EmailTestConnectionResult>)
-    | undefined;
+    ((input: EmailTestConnectionPayload) => Promise<EmailTestConnectionResult>) | undefined;
   readonly onImportPlugin?:
     | ((input: {
         readonly source: 'url' | 'upload' | 'directory';
@@ -310,6 +286,9 @@ export function SettingsDialog({
   catalog = null,
   personalVault = null,
   emailAccounts = null,
+  inboundEmails,
+  inboundEmailsLoading = false,
+  onRefreshInboundEmails,
   plugins = [],
   mcpServers,
   backupPreview = null,
@@ -554,6 +533,9 @@ export function SettingsDialog({
           recentPermissionActivity={recentPermissionActivity}
           personalVault={personalVault}
           emailAccounts={emailAccounts}
+          inboundEmails={inboundEmails}
+          inboundEmailsLoading={inboundEmailsLoading}
+          onRefreshInboundEmails={onRefreshInboundEmails}
           onPatchApprovalPolicy={onPatchApprovalPolicy}
           onRevokeAuthorization={onRevokeAuthorization}
           onResetPermissions={onResetPermissions}

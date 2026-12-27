@@ -351,6 +351,8 @@ export interface BrowserSessionOpenInput {
   readonly url?: string | undefined;
   readonly routineId?: string | undefined;
   readonly permissionMode?: 'auto' | 'ask' | undefined;
+  /** Structural origin channel (e.g. `inbound_email`) propagated from tainted runs (ADR-0100). */
+  readonly originChannel?: string | undefined;
   /** UI/user-initiated open navigates as the human; agent worker opens stay agent-scoped. */
   readonly actor?: 'agent' | 'user' | undefined;
 }
@@ -478,7 +480,11 @@ export interface BrowserArtifactVerificationResult {
 export interface BrowserSessionPort {
   openSession(input: BrowserSessionOpenInput): Promise<BrowserSessionRecord>;
   performAction(
-    input: BrowserActionRequest & { readonly actor?: 'agent' | 'user' | undefined },
+    input: BrowserActionRequest & {
+      readonly actor?: 'agent' | 'user' | undefined;
+      readonly caller_run_id?: string | undefined;
+      readonly origin_channel?: string | undefined;
+    },
   ): Promise<BrowserActionResult>;
   closeSession(sessionId: string, reason?: string): Promise<BrowserSessionRecord>;
   verifyHtml?(input: BrowserHtmlVerificationInput): Promise<BrowserHtmlVerificationResult>;
@@ -486,7 +492,12 @@ export interface BrowserSessionPort {
   verifyArtifact?(
     input: BrowserArtifactVerificationInput,
   ): Promise<BrowserArtifactVerificationResult>;
-  fillCredential?(input: BrowserFillCredentialRequest): Promise<BrowserActionResult>;
+  fillCredential?(
+    input: BrowserFillCredentialRequest & {
+      readonly caller_run_id?: string | undefined;
+      readonly origin_channel?: string | undefined;
+    },
+  ): Promise<BrowserActionResult>;
 }
 
 export const BrowserBridgePairResponseSchema = z

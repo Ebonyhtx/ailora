@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { normalizeEmailAddress, normalizeOrigin } from '@ailora/protocol';
-import { Globe } from 'lucide-react';
+import { isValidSvixWebhookSecret, normalizeEmailAddress, normalizeOrigin } from '@ailora/protocol';
+import { Copy, Globe, RefreshCw } from 'lucide-react';
 import {
   AnimatedEye,
   AnimatedArrowLeft as ArrowLeft,
@@ -23,9 +23,14 @@ import { formatSettingsCopy, type SettingsCopy } from '../../lib/copy/settings.j
 import type {
   ApprovalPolicyState,
   AutonomyGrantView,
+  EmailAccountCreatePayload,
   EmailAccountPayload,
+  EmailAccountUpdatePayload,
   EmailAccountView,
+  EmailProviderKind,
+  EmailTestConnectionPayload,
   EmailTestConnectionResult,
+  InboundEmailView,
   LocaleCode,
   PermissionActivityView,
   PersonalVaultItem,
@@ -41,6 +46,9 @@ export interface SecuritySectionProps {
   readonly recentPermissionActivity?: readonly PermissionActivityView[] | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
   readonly emailAccounts?: EmailAccountPayload | null | undefined;
+  readonly inboundEmails?: readonly InboundEmailView[] | undefined;
+  readonly inboundEmailsLoading?: boolean | undefined;
+  readonly onRefreshInboundEmails?: (() => Promise<void>) | undefined;
   readonly onPatchApprovalPolicy?:
     ((patch: { web_fetch?: 'auto' | 'ask' | undefined }) => Promise<void>) | undefined;
   readonly onRevokeAuthorization?: ((id: string) => Promise<void>) | undefined;
@@ -68,43 +76,12 @@ export interface SecuritySectionProps {
     | undefined;
   readonly onDeletePersonalVaultItem?: ((id: string) => Promise<void>) | undefined;
   readonly onCreateEmailAccount?:
-    | ((input: {
-        address: string;
-        display_name?: string | undefined;
-        smtp_host: string;
-        smtp_port: number;
-        secure: boolean;
-        username?: string | undefined;
-        auth_code: string;
-      }) => Promise<EmailAccountView>)
-    | undefined;
+    ((input: EmailAccountCreatePayload) => Promise<EmailAccountView>) | undefined;
   readonly onUpdateEmailAccount?:
-    | ((
-        id: string,
-        input: {
-          address?: string | undefined;
-          display_name?: string | undefined;
-          smtp_host?: string | undefined;
-          smtp_port?: number | undefined;
-          secure?: boolean | undefined;
-          username?: string | undefined;
-          auth_code?: string | undefined;
-        },
-      ) => Promise<EmailAccountView>)
-    | undefined;
+    ((id: string, input: EmailAccountUpdatePayload) => Promise<EmailAccountView>) | undefined;
   readonly onDeleteEmailAccount?: ((id: string) => Promise<void>) | undefined;
   readonly onTestEmailAccount?:
-    | ((input: {
-        account_id?: string | undefined;
-        address?: string | undefined;
-        display_name?: string | undefined;
-        smtp_host: string;
-        smtp_port: number;
-        secure: boolean;
-        username?: string | undefined;
-        auth_code?: string | undefined;
-      }) => Promise<EmailTestConnectionResult>)
-    | undefined;
+    ((input: EmailTestConnectionPayload) => Promise<EmailTestConnectionResult>) | undefined;
   readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
@@ -202,6 +179,9 @@ export function SecuritySection({
   recentPermissionActivity = [],
   personalVault,
   emailAccounts,
+  inboundEmails = [],
+  inboundEmailsLoading = false,
+  onRefreshInboundEmails,
   onPatchApprovalPolicy,
   onRevokeAuthorization,
   onResetPermissions,
@@ -234,6 +214,7 @@ export function SecuritySection({
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [pendingRevoke, setPendingRevoke] = useState<AutonomyGrantView | null>(null);
   const [emailView, setEmailView] = useState<EmailViewMode>('list');
+  const [emailProvider, setEmailProvider] = useState<EmailProviderKind>('smtp');
   const [emailAddressInput, setEmailAddressInput] = useState('');
   const [emailInitialAddress, setEmailInitialAddress] = useState('');
   const [emailDisplayNameInput, setEmailDisplayNameInput] = useState('');
@@ -244,11 +225,18 @@ export function SecuritySection({
   const [emailAdvancedOpen, setEmailAdvancedOpen] = useState(false);
   const [emailAdvancedTouched, setEmailAdvancedTouched] = useState(false);
   const [showEmailAuthCode, setShowEmailAuthCode] = useState(false);
+  const [emailInboundEnabled, setEmailInboundEnabled] = useState(false);
+  const [emailWebhookSecretInput, setEmailWebhookSecretInput] = useState('');
+  const [emailClearWebhookSecret, setEmailClearWebhookSecret] = useState(false);
+  const [showEmailWebhookSecret, setShowEmailWebhookSecret] = useState(false);
+  const [emailBoundOwnersInput, setEmailBoundOwnersInput] = useState('');
+  const [emailOwnerAutoRoute, setEmailOwnerAutoRoute] = useState(true);
+  const [emailInboundOpen, setEmailInboundOpen] = useState(false);
   const [emailSaving, setEmailSaving] = useState(false);
   const [emailTesting, setEmailTesting] = useState(false);
   const [emailTestingId, setEmailTestingId] = useState<string | null>(null);
   const [emailInvalidField, setEmailInvalidField] = useState<
-    'address' | 'auth' | 'host' | 'port' | null
+    'address' | 'auth' | 'host' | 'port' | 'webhook' | 'owners' | null
   >(null);
   const [emailTestFeedback, setEmailTestFeedback] = useState<{
     readonly tone: 'ok' | 'error';
@@ -288,6 +276,7 @@ export function SecuritySection({
 
   const openCreateEmailView = () => {
     setEmailView('create');
+    setEmailProvider('smtp');
     setEmailAddressInput('');
     setEmailInitialAddress('');
     setEmailDisplayNameInput('');
@@ -298,22 +287,43 @@ export function SecuritySection({
     setEmailAdvancedOpen(false);
     setEmailAdvancedTouched(false);
     setShowEmailAuthCode(false);
+    setEmailInboundEnabled(false);
+    setEmailWebhookSecretInput('');
+    setEmailClearWebhookSecret(false);
+    setShowEmailWebhookSecret(false);
+    setEmailBoundOwnersInput('');
+    setEmailOwnerAutoRoute(true);
     setEmailInvalidField(null);
     setEmailTestFeedback(null);
   };
 
   const openEditEmailView = (item: EmailAccountView) => {
+    const provider: EmailProviderKind = item.provider ?? 'smtp';
     setEmailView({ editId: item.id });
+    setEmailProvider(provider);
     setEmailAddressInput(item.address);
     setEmailInitialAddress(item.address);
     setEmailDisplayNameInput(item.display_name);
     setEmailAuthCodeInput('');
-    setEmailHostInput(item.smtp_host);
-    setEmailPortInput(String(item.smtp_port));
-    setEmailSecureInput(item.secure);
+    if (provider === 'smtp') {
+      setEmailHostInput(item.smtp_host);
+      setEmailPortInput(String(item.smtp_port));
+      setEmailSecureInput(item.secure);
+      setEmailAdvancedTouched(true);
+    } else {
+      setEmailHostInput('');
+      setEmailPortInput('465');
+      setEmailSecureInput(true);
+      setEmailAdvancedTouched(false);
+    }
     setEmailAdvancedOpen(false);
-    setEmailAdvancedTouched(true);
     setShowEmailAuthCode(false);
+    setEmailInboundEnabled(provider !== 'smtp' && Boolean(item.inbound_enabled));
+    setEmailWebhookSecretInput('');
+    setEmailClearWebhookSecret(false);
+    setShowEmailWebhookSecret(false);
+    setEmailBoundOwnersInput((item.bound_owner_emails ?? []).join(', '));
+    setEmailOwnerAutoRoute(item.owner_auto_route ?? true);
     setEmailInvalidField(null);
     setEmailTestFeedback(null);
   };
@@ -322,15 +332,60 @@ export function SecuritySection({
     setEmailView('list');
     setEmailAuthCodeInput('');
     setEmailDisplayNameInput('');
+    setEmailWebhookSecretInput('');
+    setEmailClearWebhookSecret(false);
     setEmailTestFeedback(null);
     setEmailInvalidField(null);
     setShowEmailAuthCode(false);
+    setShowEmailWebhookSecret(false);
+  };
+
+  const handleEmailProviderChange = (next: EmailProviderKind) => {
+    setEmailProvider(next);
+    setEmailInvalidField(null);
+    setEmailTestFeedback(null);
+    if (next === 'smtp') {
+      setEmailInboundEnabled(false);
+      setEmailWebhookSecretInput('');
+      setEmailClearWebhookSecret(false);
+      if (editingEmailAccount?.provider === 'smtp') {
+        setEmailHostInput(editingEmailAccount.smtp_host);
+        setEmailPortInput(String(editingEmailAccount.smtp_port));
+        setEmailSecureInput(editingEmailAccount.secure);
+        setEmailAdvancedTouched(true);
+      } else {
+        setEmailAdvancedTouched(false);
+        const preset = emailAddressInput.trim() ? presetForEmailAddress(emailAddressInput) : null;
+        if (preset) {
+          setEmailHostInput(preset.host);
+          setEmailPortInput(String(preset.port));
+          setEmailSecureInput(preset.secure);
+        } else {
+          setEmailHostInput('');
+          setEmailPortInput('465');
+          setEmailSecureInput(true);
+        }
+      }
+    } else if (emailView === 'create') {
+      setEmailInboundEnabled(true);
+    }
+  };
+
+  const handleCopyCallbackUrl = (url: string) => {
+    if (!url) return;
+    const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+    if (clipboard?.writeText) {
+      void clipboard
+        .writeText(url)
+        .then(() => onNotify(copy.settings.security.emailCopiedToast, 'info'))
+        .catch(() => undefined);
+    }
   };
 
   const handleEmailAddressChange = (value: string) => {
     setEmailAddressInput(value);
     setEmailInvalidField(null);
-    if (emailAdvancedTouched) return;
+    if (emailProvider !== 'smtp' || emailAdvancedTouched) return;
     const preset = presetForEmailAddress(value);
     if (!preset) return;
     setEmailHostInput(preset.host);
@@ -339,9 +394,12 @@ export function SecuritySection({
   };
 
   const validateEmailForm = (): {
+    readonly provider: EmailProviderKind;
     readonly address: string;
     readonly host: string;
     readonly port: number;
+    readonly boundOwners: readonly string[];
+    readonly webhookSecret: string;
   } | null => {
     const trimmedAddress = emailAddressInput.trim();
     if (!trimmedAddress) {
@@ -360,29 +418,78 @@ export function SecuritySection({
       onNotify(copy.settings.security.emailAuthRequired, 'error');
       return null;
     }
-    const host = emailHostInput.trim().toLowerCase();
-    if (!host) {
-      setEmailInvalidField('host');
-      setEmailAdvancedOpen(true);
-      onNotify(copy.settings.security.emailHostRequired, 'error');
+    const editing =
+      typeof emailView === 'object'
+        ? emailItems.find((item) => item.id === emailView.editId)
+        : undefined;
+    const prevProvider: EmailProviderKind = editing?.provider ?? 'smtp';
+
+    let host = '';
+    let port = 443;
+    if (emailProvider === 'smtp') {
+      host = emailHostInput.trim().toLowerCase();
+      if (!host) {
+        setEmailInvalidField('host');
+        setEmailAdvancedOpen(true);
+        onNotify(copy.settings.security.emailHostRequired, 'error');
+        return null;
+      }
+      const portText = emailPortInput.trim();
+      port = Number(portText);
+      if (!/^\d+$/.test(portText) || !Number.isInteger(port) || port < 1 || port > 65535) {
+        setEmailInvalidField('port');
+        setEmailAdvancedOpen(true);
+        onNotify(copy.settings.security.emailPortInvalid, 'error');
+        return null;
+      }
+    }
+
+    const webhookSecret = emailProvider !== 'smtp' ? emailWebhookSecretInput.trim() : '';
+    if (webhookSecret && !isValidSvixWebhookSecret(webhookSecret)) {
+      setEmailInvalidField('webhook');
+      onNotify(copy.settings.security.emailSigningSecretInvalid, 'error');
       return null;
     }
-    const portText = emailPortInput.trim();
-    const port = Number(portText);
-    if (!/^\d+$/.test(portText) || !Number.isInteger(port) || port < 1 || port > 65535) {
-      setEmailInvalidField('port');
-      setEmailAdvancedOpen(true);
-      onNotify(copy.settings.security.emailPortInvalid, 'error');
-      return null;
+
+    const boundOwners: string[] = [];
+    if (emailProvider !== 'smtp' && emailBoundOwnersInput.trim()) {
+      const seen = new Set<string>();
+      const tokens = emailBoundOwnersInput
+        .split(/[\n,;，；]+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+      for (const token of tokens) {
+        const normalized = normalizeEmailAddress(token);
+        if (!normalized) {
+          setEmailInvalidField('owners');
+          onNotify(copy.settings.security.emailBoundOwnersInvalid, 'error');
+          return null;
+        }
+        if (normalized === normalizedAddress) {
+          setEmailInvalidField('owners');
+          onNotify(copy.settings.security.emailBoundOwnersSelfError, 'error');
+          return null;
+        }
+        if (!seen.has(normalized)) {
+          seen.add(normalized);
+          boundOwners.push(normalized);
+        }
+      }
+      if (boundOwners.length > 5) {
+        setEmailInvalidField('owners');
+        onNotify(copy.settings.security.emailBoundOwnersLimitError, 'error');
+        return null;
+      }
     }
-    if (typeof emailView === 'object' && !emailAuthCodeInput.trim()) {
-      const editing = emailItems.find((item) => item.id === emailView.editId);
+
+    if (editing && !emailAuthCodeInput.trim()) {
       const connectionChanged =
-        editing !== undefined &&
-        (normalizedAddress !== editing.address ||
-          host.replace(/\.$/, '') !== editing.smtp_host ||
-          port !== editing.smtp_port ||
-          emailSecureInput !== editing.secure);
+        emailProvider !== prevProvider ||
+        normalizedAddress !== editing.address ||
+        (emailProvider === 'smtp' &&
+          (host.replace(/\.$/, '') !== editing.smtp_host ||
+            port !== editing.smtp_port ||
+            emailSecureInput !== editing.secure));
       if (connectionChanged) {
         setEmailInvalidField('auth');
         onNotify(copy.settings.security.emailReauthRequired, 'error');
@@ -390,7 +497,14 @@ export function SecuritySection({
       }
     }
     setEmailInvalidField(null);
-    return { address: normalizedAddress, host, port };
+    return {
+      provider: emailProvider,
+      address: normalizedAddress,
+      host,
+      port,
+      boundOwners,
+      webhookSecret,
+    };
   };
 
   const handleSaveEmailAccount = async (e: React.FormEvent) => {
@@ -402,26 +516,59 @@ export function SecuritySection({
     try {
       if (emailView === 'create') {
         if (!onCreateEmailAccount) return;
-        await onCreateEmailAccount({
-          address: clean.address,
-          display_name: emailDisplayNameInput.trim(),
-          smtp_host: clean.host,
-          smtp_port: clean.port,
-          secure: emailSecureInput,
-          username: clean.address,
-          auth_code: authCode,
-        });
+        if (clean.provider === 'smtp') {
+          await onCreateEmailAccount({
+            address: clean.address,
+            display_name: emailDisplayNameInput.trim(),
+            smtp_host: clean.host,
+            smtp_port: clean.port,
+            secure: emailSecureInput,
+            username: clean.address,
+            auth_code: authCode,
+          });
+        } else {
+          await onCreateEmailAccount({
+            provider: clean.provider,
+            address: clean.address,
+            display_name: emailDisplayNameInput.trim(),
+            auth_code: authCode,
+            inbound_enabled: emailInboundEnabled,
+            ...(clean.webhookSecret ? { webhook_secret: clean.webhookSecret } : {}),
+            bound_owner_emails: clean.boundOwners,
+            owner_auto_route: emailOwnerAutoRoute,
+          });
+        }
         onNotify(copy.settings.security.emailSavedToast, 'info');
       } else if (typeof emailView === 'object' && onUpdateEmailAccount) {
-        await onUpdateEmailAccount(emailView.editId, {
-          address: clean.address,
-          display_name: emailDisplayNameInput.trim(),
-          smtp_host: clean.host,
-          smtp_port: clean.port,
-          secure: emailSecureInput,
-          ...(clean.address !== emailInitialAddress ? { username: clean.address } : {}),
-          ...(authCode ? { auth_code: authCode } : {}),
-        });
+        const editing = emailItems.find((item) => item.id === emailView.editId);
+        const prevProvider: EmailProviderKind = editing?.provider ?? 'smtp';
+        if (clean.provider === 'smtp') {
+          await onUpdateEmailAccount(emailView.editId, {
+            ...(prevProvider !== 'smtp' ? { provider: 'smtp' } : {}),
+            address: clean.address,
+            display_name: emailDisplayNameInput.trim(),
+            smtp_host: clean.host,
+            smtp_port: clean.port,
+            secure: emailSecureInput,
+            ...(clean.address !== emailInitialAddress ? { username: clean.address } : {}),
+            ...(authCode ? { auth_code: authCode } : {}),
+          });
+        } else {
+          await onUpdateEmailAccount(emailView.editId, {
+            provider: clean.provider,
+            address: clean.address,
+            display_name: emailDisplayNameInput.trim(),
+            ...(authCode ? { auth_code: authCode } : {}),
+            inbound_enabled: emailInboundEnabled,
+            ...(clean.webhookSecret
+              ? { webhook_secret: clean.webhookSecret }
+              : emailClearWebhookSecret
+                ? { clear_webhook_secret: true }
+                : {}),
+            bound_owner_emails: clean.boundOwners,
+            owner_auto_route: emailOwnerAutoRoute,
+          });
+        }
         onNotify(copy.settings.security.emailUpdatedToast, 'info');
       }
       returnToEmailList();
@@ -456,15 +603,25 @@ export function SecuritySection({
     setEmailTesting(true);
     setEmailTestFeedback(null);
     try {
-      const result = await onTestEmailAccount({
-        ...(editingId ? { account_id: editingId } : {}),
-        address: clean.address,
-        display_name: emailDisplayNameInput.trim(),
-        smtp_host: clean.host,
-        smtp_port: clean.port,
-        secure: emailSecureInput,
-        ...(authCode ? { auth_code: authCode } : {}),
-      });
+      const result = await onTestEmailAccount(
+        clean.provider === 'smtp'
+          ? {
+              ...(editingId ? { account_id: editingId } : {}),
+              address: clean.address,
+              display_name: emailDisplayNameInput.trim(),
+              smtp_host: clean.host,
+              smtp_port: clean.port,
+              secure: emailSecureInput,
+              ...(authCode ? { auth_code: authCode } : {}),
+            }
+          : {
+              provider: clean.provider,
+              ...(editingId ? { account_id: editingId } : {}),
+              address: clean.address,
+              display_name: emailDisplayNameInput.trim(),
+              ...(authCode ? { auth_code: authCode } : {}),
+            },
+      );
       setEmailTestFeedback(
         result.ok
           ? { tone: 'ok', message: copy.settings.security.emailTestOk }
@@ -482,16 +639,26 @@ export function SecuritySection({
     if (!onTestEmailAccount) return;
     setEmailTestingId(item.id);
     setEmailRowFeedback(null);
+    const provider: EmailProviderKind = item.provider ?? 'smtp';
     try {
-      const result = await onTestEmailAccount({
-        account_id: item.id,
-        address: item.address,
-        display_name: item.display_name,
-        smtp_host: item.smtp_host,
-        smtp_port: item.smtp_port,
-        secure: item.secure,
-        username: item.username,
-      });
+      const result = await onTestEmailAccount(
+        provider === 'smtp'
+          ? {
+              account_id: item.id,
+              address: item.address,
+              display_name: item.display_name,
+              smtp_host: item.smtp_host,
+              smtp_port: item.smtp_port,
+              secure: item.secure,
+              username: item.username,
+            }
+          : {
+              provider,
+              account_id: item.id,
+              address: item.address,
+              display_name: item.display_name,
+            },
+      );
       setEmailRowFeedback({
         id: item.id,
         tone: result.ok ? 'ok' : 'error',
@@ -515,7 +682,24 @@ export function SecuritySection({
     );
   const recentActivity = recentPermissionActivity.slice(0, 5);
   const emailPresetReady =
-    !emailAdvancedTouched && presetForEmailAddress(emailAddressInput) !== null;
+    emailProvider === 'smtp' &&
+    !emailAdvancedTouched &&
+    presetForEmailAddress(emailAddressInput) !== null;
+  const hasApiEmailAccount = emailItems.some(
+    (item) => item.provider === 'resend' || item.provider === 'agentmail',
+  );
+  const editingEmailAccount =
+    typeof emailView === 'object'
+      ? emailItems.find((item) => item.id === emailView.editId)
+      : undefined;
+  const normalizedEditingEmailInput =
+    normalizeEmailAddress(emailAddressInput) ?? emailAddressInput.trim().toLowerCase();
+  const webhookSecretRemainsBound = Boolean(
+    editingEmailAccount?.webhook_secret_configured &&
+    !emailClearWebhookSecret &&
+    editingEmailAccount.provider === emailProvider &&
+    normalizedEditingEmailInput === editingEmailAccount.address,
+  );
   const vaultItems = personalVault?.items ?? [];
   const normalizedSitePreview = siteUrlInput.trim()
     ? normalizeOrigin(siteUrlInput, { assumeHttps: true })
@@ -760,70 +944,114 @@ export function SecuritySection({
             <div className="settings-empty">{copy.settings.security.emailEmpty}</div>
           ) : (
             <ul className="settings-list">
-              {emailItems.map((item) => (
-                <li key={item.id} data-testid="email-account-row">
-                  <div className="settings-list-row settings-list-row-card settings-email-row">
-                    <div className="settings-row-copy">
-                      <div className="settings-row-title">{maskAccount(item.address)}</div>
-                      {item.display_name || !item.credential_configured ? (
-                        <div className="settings-row-desc">
-                          {[
-                            item.display_name,
-                            !item.credential_configured
-                              ? copy.settings.security.emailCredentialMissing
-                              : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
+              {emailItems.map((item) => {
+                const provider: EmailProviderKind = item.provider ?? 'smtp';
+                const isApiProvider = provider === 'resend' || provider === 'agentmail';
+                const boundCount = item.bound_owner_emails?.length ?? 0;
+                return (
+                  <li key={item.id} data-testid="email-account-row">
+                    <div className="settings-list-row settings-list-row-card settings-email-row">
+                      <div className="settings-row-copy">
+                        <div className="settings-row-title">
+                          {isApiProvider ? item.address : maskAccount(item.address)}
                         </div>
-                      ) : null}
-                      {emailRowFeedback?.id === item.id ? (
-                        <div
-                          className="settings-row-desc settings-email-feedback"
-                          role={emailRowFeedback.tone === 'error' ? 'alert' : 'status'}
-                          data-tone={emailRowFeedback.tone}
-                        >
-                          {emailRowFeedback.message}
-                        </div>
-                      ) : null}
+                        {item.display_name || !item.credential_configured ? (
+                          <div className="settings-row-desc">
+                            {[
+                              item.display_name,
+                              !item.credential_configured
+                                ? copy.settings.security.emailCredentialMissing
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        ) : null}
+                        {isApiProvider ? (
+                          <div className="settings-email-badges">
+                            <span className="settings-email-badge">
+                              {provider === 'resend'
+                                ? copy.settings.security.emailProviderTagResend
+                                : copy.settings.security.emailProviderTagAgentMail}
+                            </span>
+                            {item.inbound_enabled ? (
+                              <span
+                                className="settings-email-badge"
+                                data-tone={item.webhook_secret_configured ? 'sage' : 'warn'}
+                              >
+                                {item.webhook_secret_configured
+                                  ? copy.settings.security.emailBadgeBidirectional
+                                  : copy.settings.security.emailBadgeNeedsSigningKey}
+                              </span>
+                            ) : null}
+                            {boundCount > 0 ? (
+                              <span className="settings-email-badge">
+                                {formatSettingsCopy(
+                                  copy.settings.security.emailBadgeBoundCountTemplate,
+                                  { count: boundCount },
+                                )}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
+                        {emailRowFeedback?.id === item.id ? (
+                          <div
+                            className="settings-row-desc settings-email-feedback"
+                            role={emailRowFeedback.tone === 'error' ? 'alert' : 'status'}
+                            data-tone={emailRowFeedback.tone}
+                          >
+                            {emailRowFeedback.message}
+                          </div>
+                        ) : null}
+                      </div>
+                      <div className="settings-email-actions">
+                        {isApiProvider && item.webhook_url ? (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyCallbackUrl(item.webhook_url ?? '')}
+                            className="settings-btn settings-btn-small"
+                          >
+                            <Copy size={14} aria-hidden="true" />
+                            <span>{copy.settings.security.emailCopyUrlBtn}</span>
+                          </button>
+                        ) : null}
+                        {onTestEmailAccount ? (
+                          <button
+                            type="button"
+                            disabled={emailTestingId === item.id}
+                            onClick={() => void handleTestSavedEmail(item)}
+                            className="settings-btn settings-btn-small"
+                          >
+                            {emailTestingId === item.id
+                              ? copy.settings.security.emailTestingBtn
+                              : copy.settings.security.emailTestBtn}
+                          </button>
+                        ) : null}
+                        {onUpdateEmailAccount ? (
+                          <button
+                            type="button"
+                            aria-label={copy.settings.security.emailEditAria}
+                            onClick={() => openEditEmailView(item)}
+                            className="settings-link-btn settings-email-edit-btn"
+                          >
+                            {copy.settings.security.emailEditBtn}
+                          </button>
+                        ) : null}
+                        {onDeleteEmailAccount ? (
+                          <button
+                            type="button"
+                            aria-label={copy.settings.security.emailDeleteAria}
+                            onClick={() => setPendingDeleteEmail(item)}
+                            className="settings-icon-btn"
+                          >
+                            <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
-                    <div className="settings-email-actions">
-                      {onTestEmailAccount ? (
-                        <button
-                          type="button"
-                          disabled={emailTestingId === item.id}
-                          onClick={() => void handleTestSavedEmail(item)}
-                          className="settings-btn settings-btn-small"
-                        >
-                          {emailTestingId === item.id
-                            ? copy.settings.security.emailTestingBtn
-                            : copy.settings.security.emailTestBtn}
-                        </button>
-                      ) : null}
-                      {onUpdateEmailAccount ? (
-                        <button
-                          type="button"
-                          aria-label={copy.settings.security.emailEditAria}
-                          onClick={() => openEditEmailView(item)}
-                          className="settings-link-btn settings-email-edit-btn"
-                        >
-                          {copy.settings.security.emailEditBtn}
-                        </button>
-                      ) : null}
-                      {onDeleteEmailAccount ? (
-                        <button
-                          type="button"
-                          aria-label={copy.settings.security.emailDeleteAria}
-                          onClick={() => setPendingDeleteEmail(item)}
-                          className="settings-icon-btn"
-                        >
-                          <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
-                        </button>
-                      ) : null}
-                    </div>
-                  </div>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           )
         ) : (
@@ -844,6 +1072,48 @@ export function SecuritySection({
               </span>
             </div>
 
+            <div className="settings-field">
+              <span>{copy.settings.security.emailProviderLabel}</span>
+              <div
+                role="radiogroup"
+                aria-label={copy.settings.security.emailProviderLabel}
+                className="settings-email-provider-grid"
+              >
+                {(
+                  [
+                    {
+                      id: 'smtp' as const,
+                      title: copy.settings.security.emailProviderStandard,
+                      hint: copy.settings.security.emailProviderStandardHint,
+                    },
+                    {
+                      id: 'resend' as const,
+                      title: copy.settings.security.emailProviderResend,
+                      hint: copy.settings.security.emailProviderResendHint,
+                    },
+                    {
+                      id: 'agentmail' as const,
+                      title: copy.settings.security.emailProviderAgentMail,
+                      hint: copy.settings.security.emailProviderAgentMailHint,
+                    },
+                  ] as const
+                ).map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={emailProvider === option.id}
+                    onClick={() => handleEmailProviderChange(option.id)}
+                    className="settings-email-provider-option"
+                    data-testid={`email-provider-${option.id}`}
+                  >
+                    <span className="settings-email-provider-title">{option.title}</span>
+                    <span className="settings-email-provider-hint">{option.hint}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="settings-form-grid">
               <label className="settings-field">
                 <span>{copy.settings.security.emailAddressLabel}</span>
@@ -853,7 +1123,13 @@ export function SecuritySection({
                   autoComplete="email"
                   value={emailAddressInput}
                   onChange={(e) => handleEmailAddressChange(e.target.value)}
-                  placeholder={copy.settings.security.emailAddressPlaceholder}
+                  placeholder={
+                    emailProvider === 'resend'
+                      ? copy.settings.security.emailAddressPlaceholderResend
+                      : emailProvider === 'agentmail'
+                        ? copy.settings.security.emailAddressPlaceholderAgentMail
+                        : copy.settings.security.emailAddressPlaceholder
+                  }
                   aria-label={copy.settings.security.emailAddressAria}
                   aria-invalid={emailInvalidField === 'address' || undefined}
                   className="ailora-field"
@@ -874,9 +1150,13 @@ export function SecuritySection({
 
               <label className="settings-field settings-field-wide">
                 <span>
-                  {emailView === 'create'
-                    ? copy.settings.security.emailAuthCodeLabelCreate
-                    : copy.settings.security.emailAuthCodeLabelEdit}
+                  {emailProvider === 'smtp'
+                    ? emailView === 'create'
+                      ? copy.settings.security.emailAuthCodeLabelCreate
+                      : copy.settings.security.emailAuthCodeLabelEdit
+                    : emailView === 'create'
+                      ? copy.settings.security.emailApiKeyLabelCreate
+                      : copy.settings.security.emailApiKeyLabelEdit}
                 </span>
                 <div className="settings-secret-wrap">
                   <input
@@ -889,9 +1169,15 @@ export function SecuritySection({
                       if (emailInvalidField === 'auth') setEmailInvalidField(null);
                     }}
                     placeholder={
-                      emailView === 'create'
-                        ? copy.settings.security.emailAuthCodePlaceholderCreate
-                        : copy.settings.security.emailAuthCodePlaceholderEdit
+                      emailProvider === 'smtp'
+                        ? emailView === 'create'
+                          ? copy.settings.security.emailAuthCodePlaceholderCreate
+                          : copy.settings.security.emailAuthCodePlaceholderEdit
+                        : emailView === 'create'
+                          ? emailProvider === 'resend'
+                            ? copy.settings.security.emailApiKeyPlaceholderResend
+                            : copy.settings.security.emailApiKeyPlaceholderAgentMail
+                          : copy.settings.security.emailApiKeyPlaceholderEdit
                     }
                     aria-label={copy.settings.security.emailAuthCodeAria}
                     aria-invalid={emailInvalidField === 'auth' || undefined}
@@ -917,85 +1203,226 @@ export function SecuritySection({
               </label>
             </div>
 
-            {emailPresetReady ? (
-              <p className="settings-footnote settings-email-preset-note">
-                {copy.settings.security.emailPresetNote}
-              </p>
-            ) : null}
+            {emailProvider === 'smtp' ? (
+              <>
+                {emailPresetReady ? (
+                  <p className="settings-footnote settings-email-preset-note">
+                    {copy.settings.security.emailPresetNote}
+                  </p>
+                ) : null}
 
-            <Disclosure
-              className="settings-email-advanced"
-              open={emailAdvancedOpen}
-              onOpenChange={setEmailAdvancedOpen}
-            >
-              <DisclosureTrigger className="settings-email-advanced-toggle">
-                {({ open }) => (
-                  <>
-                    <span className="settings-email-advanced-label">
-                      {copy.settings.security.emailAdvancedTitle}
-                    </span>
-                    <ChevronDown
-                      size={16}
-                      aria-hidden="true"
-                      style={{ transform: open ? 'rotate(180deg)' : undefined }}
-                    />
-                  </>
-                )}
-              </DisclosureTrigger>
-              <DisclosureContent>
-                <div className="settings-email-advanced-panel">
-                  <p className="settings-row-desc">{copy.settings.security.emailAdvancedHint}</p>
-                  <div className="settings-form-grid">
-                    <label className="settings-field">
-                      <span>{copy.settings.security.emailHostLabel}</span>
-                      <input
-                        type="text"
-                        value={emailHostInput}
-                        onChange={(e) => {
-                          setEmailHostInput(e.target.value);
-                          setEmailAdvancedTouched(true);
-                          if (emailInvalidField === 'host') setEmailInvalidField(null);
-                        }}
-                        aria-label={copy.settings.security.emailHostAria}
-                        aria-invalid={emailInvalidField === 'host' || undefined}
-                        className="ailora-field"
-                      />
-                    </label>
-                    <label className="settings-field">
-                      <span>{copy.settings.security.emailPortLabel}</span>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={emailPortInput}
-                        onChange={(e) => {
-                          setEmailPortInput(e.target.value);
-                          setEmailAdvancedTouched(true);
-                          if (emailInvalidField === 'port') setEmailInvalidField(null);
-                        }}
-                        aria-label={copy.settings.security.emailPortAria}
-                        aria-invalid={emailInvalidField === 'port' || undefined}
-                        className="ailora-field"
-                      />
-                    </label>
-                    <div className="settings-row settings-email-secure-row">
-                      <div className="settings-row-copy">
-                        <div className="settings-row-title">
-                          {copy.settings.security.emailSecureLabel}
+                <Disclosure
+                  className="settings-email-advanced"
+                  open={emailAdvancedOpen}
+                  onOpenChange={setEmailAdvancedOpen}
+                >
+                  <DisclosureTrigger className="settings-email-advanced-toggle">
+                    {({ open }) => (
+                      <>
+                        <span className="settings-email-advanced-label">
+                          {copy.settings.security.emailAdvancedTitle}
+                        </span>
+                        <ChevronDown
+                          size={16}
+                          aria-hidden="true"
+                          style={{ transform: open ? 'rotate(180deg)' : undefined }}
+                        />
+                      </>
+                    )}
+                  </DisclosureTrigger>
+                  <DisclosureContent>
+                    <div className="settings-email-advanced-panel">
+                      <p className="settings-row-desc">
+                        {copy.settings.security.emailAdvancedHint}
+                      </p>
+                      <div className="settings-form-grid">
+                        <label className="settings-field">
+                          <span>{copy.settings.security.emailHostLabel}</span>
+                          <input
+                            type="text"
+                            value={emailHostInput}
+                            onChange={(e) => {
+                              setEmailHostInput(e.target.value);
+                              setEmailAdvancedTouched(true);
+                              if (emailInvalidField === 'host') setEmailInvalidField(null);
+                            }}
+                            aria-label={copy.settings.security.emailHostAria}
+                            aria-invalid={emailInvalidField === 'host' || undefined}
+                            className="ailora-field"
+                          />
+                        </label>
+                        <label className="settings-field">
+                          <span>{copy.settings.security.emailPortLabel}</span>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={emailPortInput}
+                            onChange={(e) => {
+                              setEmailPortInput(e.target.value);
+                              setEmailAdvancedTouched(true);
+                              if (emailInvalidField === 'port') setEmailInvalidField(null);
+                            }}
+                            aria-label={copy.settings.security.emailPortAria}
+                            aria-invalid={emailInvalidField === 'port' || undefined}
+                            className="ailora-field"
+                          />
+                        </label>
+                        <div className="settings-row settings-email-secure-row">
+                          <div className="settings-row-copy">
+                            <div className="settings-row-title">
+                              {copy.settings.security.emailSecureLabel}
+                            </div>
+                          </div>
+                          <Switch
+                            checked={emailSecureInput}
+                            onCheckedChange={(next) => {
+                              setEmailSecureInput(next);
+                              setEmailAdvancedTouched(true);
+                            }}
+                            ariaLabel={copy.settings.security.emailSecureLabel}
+                          />
                         </div>
                       </div>
-                      <Switch
-                        checked={emailSecureInput}
-                        onCheckedChange={(next) => {
-                          setEmailSecureInput(next);
-                          setEmailAdvancedTouched(true);
-                        }}
-                        ariaLabel={copy.settings.security.emailSecureLabel}
-                      />
+                    </div>
+                  </DisclosureContent>
+                </Disclosure>
+              </>
+            ) : (
+              <div className="settings-email-inbound-box" data-testid="email-inbound-config">
+                <div className="settings-row-title">
+                  {copy.settings.security.emailInboundSectionTitle}
+                </div>
+                <div className="settings-row">
+                  <div className="settings-row-copy">
+                    <div className="settings-row-title">
+                      {copy.settings.security.emailInboundToggleLabel}
+                    </div>
+                    <p className="settings-row-desc">
+                      {copy.settings.security.emailInboundToggleDesc}
+                    </p>
+                  </div>
+                  <Switch
+                    checked={emailInboundEnabled}
+                    onCheckedChange={setEmailInboundEnabled}
+                    ariaLabel={copy.settings.security.emailInboundToggleLabel}
+                  />
+                </div>
+
+                {editingEmailAccount?.webhook_url ? (
+                  <div className="settings-field">
+                    <span>{copy.settings.security.emailCallbackUrlLabel}</span>
+                    <div className="settings-email-callback-row">
+                      <code className="settings-email-callback-code select-all">
+                        {editingEmailAccount.webhook_url}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyCallbackUrl(editingEmailAccount.webhook_url ?? '')}
+                        className="settings-btn settings-btn-small"
+                      >
+                        <Copy size={14} aria-hidden="true" />
+                        <span>{copy.settings.security.emailCopyUrlBtn}</span>
+                      </button>
                     </div>
                   </div>
+                ) : (
+                  <p className="settings-row-desc">
+                    {copy.settings.security.emailCallbackUrlPendingHint}
+                  </p>
+                )}
+
+                <label className="settings-field">
+                  <span>
+                    {webhookSecretRemainsBound
+                      ? copy.settings.security.emailSigningSecretLabelEdit
+                      : copy.settings.security.emailSigningSecretLabelCreate}
+                  </span>
+                  <div className="settings-secret-wrap">
+                    <input
+                      type={showEmailWebhookSecret ? 'text' : 'password'}
+                      name="ailora-email-signing-secret"
+                      autoComplete="new-password"
+                      value={emailWebhookSecretInput}
+                      onChange={(e) => {
+                        setEmailWebhookSecretInput(e.target.value);
+                        setEmailClearWebhookSecret(false);
+                        if (emailInvalidField === 'webhook') setEmailInvalidField(null);
+                      }}
+                      placeholder={copy.settings.security.emailSigningSecretPlaceholder}
+                      aria-label={copy.settings.security.emailSigningSecretLabelCreate}
+                      aria-invalid={emailInvalidField === 'webhook' || undefined}
+                      className="ailora-field"
+                    />
+                    <button
+                      type="button"
+                      aria-label={
+                        showEmailWebhookSecret
+                          ? copy.settings.security.hideSecretAria
+                          : copy.settings.security.showSecretAria
+                      }
+                      onClick={() => setShowEmailWebhookSecret((v) => !v)}
+                      className="settings-secret-toggle"
+                    >
+                      {showEmailWebhookSecret ? (
+                        <EyeOff size={16} weight="regular" aria-hidden="true" />
+                      ) : (
+                        <AnimatedEye size={16} weight="regular" />
+                      )}
+                    </button>
+                  </div>
+                  {webhookSecretRemainsBound ? (
+                    <div className="settings-email-inbound-head">
+                      <span className="settings-row-desc">
+                        {copy.settings.security.emailSigningSecretSavedHint}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEmailClearWebhookSecret(true);
+                          setEmailWebhookSecretInput('');
+                        }}
+                        className="settings-link-danger"
+                      >
+                        {copy.settings.security.emailSigningSecretClearBtn}
+                      </button>
+                    </div>
+                  ) : null}
+                </label>
+
+                <label className="settings-field">
+                  <span>{copy.settings.security.emailBoundOwnersLabel}</span>
+                  <input
+                    type="text"
+                    value={emailBoundOwnersInput}
+                    onChange={(e) => {
+                      setEmailBoundOwnersInput(e.target.value);
+                      if (emailInvalidField === 'owners') setEmailInvalidField(null);
+                    }}
+                    placeholder={copy.settings.security.emailBoundOwnersPlaceholder}
+                    aria-label={copy.settings.security.emailBoundOwnersLabel}
+                    aria-invalid={emailInvalidField === 'owners' || undefined}
+                    className="ailora-field"
+                  />
+                  <span className="settings-row-desc">
+                    {copy.settings.security.emailBoundOwnersHint}
+                  </span>
+                </label>
+
+                <div className="settings-row">
+                  <div className="settings-row-copy">
+                    <div className="settings-row-title">
+                      {copy.settings.security.emailAutoRouteLabel}
+                    </div>
+                    <p className="settings-row-desc">{copy.settings.security.emailAutoRouteDesc}</p>
+                  </div>
+                  <Switch
+                    checked={emailOwnerAutoRoute}
+                    onCheckedChange={setEmailOwnerAutoRoute}
+                    ariaLabel={copy.settings.security.emailAutoRouteLabel}
+                  />
                 </div>
-              </DisclosureContent>
-            </Disclosure>
+              </div>
+            )}
 
             {emailTestFeedback ? (
               <p
@@ -1037,6 +1464,100 @@ export function SecuritySection({
             </div>
           </form>
         )}
+
+        {emailView === 'list' && (hasApiEmailAccount || inboundEmails.length > 0) ? (
+          <Disclosure
+            className="settings-email-advanced"
+            open={emailInboundOpen}
+            onOpenChange={setEmailInboundOpen}
+          >
+            <DisclosureTrigger className="settings-email-advanced-toggle">
+              {({ open }) => (
+                <>
+                  <span className="settings-email-advanced-label">
+                    {copy.settings.security.emailRecentInboundTitle}
+                    {inboundEmails.length > 0 ? ` (${inboundEmails.length})` : ''}
+                  </span>
+                  <ChevronDown
+                    size={16}
+                    aria-hidden="true"
+                    style={{ transform: open ? 'rotate(180deg)' : undefined }}
+                  />
+                </>
+              )}
+            </DisclosureTrigger>
+            <DisclosureContent>
+              <div className="settings-email-advanced-panel" data-testid="email-inbound-history">
+                {onRefreshInboundEmails ? (
+                  <div className="settings-email-inbound-toolbar">
+                    <button
+                      type="button"
+                      disabled={inboundEmailsLoading}
+                      onClick={() => void onRefreshInboundEmails()}
+                      className="settings-btn settings-btn-small"
+                    >
+                      <RefreshCw size={14} aria-hidden="true" />
+                      <span>{copy.settings.security.emailRecentInboundRefreshBtn}</span>
+                    </button>
+                  </div>
+                ) : null}
+                {inboundEmails.length === 0 ? (
+                  <p className="settings-row-desc">
+                    {copy.settings.security.emailRecentInboundEmpty}
+                  </p>
+                ) : (
+                  <ul className="settings-email-inbound-list">
+                    {inboundEmails.slice(0, 10).map((entry) => {
+                      const trustLabel =
+                        entry.sender_trust === 'owner_verified'
+                          ? copy.settings.security.emailTrustOwnerVerified
+                          : entry.sender_trust === 'owner_unverified'
+                            ? copy.settings.security.emailTrustOwnerUnverified
+                            : copy.settings.security.emailTrustExternal;
+                      const trustTone =
+                        entry.sender_trust === 'owner_verified'
+                          ? 'sage'
+                          : entry.sender_trust === 'owner_unverified'
+                            ? 'warn'
+                            : undefined;
+                      const dispLabel =
+                        entry.disposition === 'routed_main'
+                          ? copy.settings.security.emailDispRoutedMain
+                          : entry.disposition === 'digest_only'
+                            ? copy.settings.security.emailDispDigestOnly
+                            : copy.settings.security.emailDispIgnored;
+                      return (
+                        <li key={entry.id} className="settings-email-inbound-item">
+                          <div className="settings-email-inbound-head">
+                            <span className="settings-row-title">
+                              {entry.subject || entry.from_address}
+                            </span>
+                            <div className="settings-email-badges">
+                              <span className="settings-email-badge" data-tone={trustTone}>
+                                {trustLabel}
+                              </span>
+                              <span className="settings-email-badge">{dispLabel}</span>
+                            </div>
+                          </div>
+                          <div className="settings-row-desc">
+                            {entry.from_address}
+                            {entry.snippet ? ` · ${entry.snippet}` : ''}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            </DisclosureContent>
+          </Disclosure>
+        ) : null}
+
+        {emailView === 'list' ? (
+          <p className="settings-footnote" style={{ marginBottom: 0 }}>
+            {copy.settings.security.emailPersonalMailboxMcpNote}
+          </p>
+        ) : null}
       </section>
 
       <section className="settings-card">

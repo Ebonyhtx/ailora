@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { safeJsonParse } from '@ailora/protocol';
+import { safeJsonParse, wrapUntrustedExternalContent } from '@ailora/protocol';
 import { buildSearchFtsQuery, flushSearchIndex } from '../db/index.js';
+import { parseInboundEmailTurnSource } from './agent-core.js';
 import { formatMessageLocalTime } from './message-time.js';
 
 export const MAX_RECALL_MESSAGE_CHARS = 32_000;
@@ -36,9 +37,18 @@ interface MessageRow {
   readonly created_at: string;
 }
 
-function extractText(contentJson: string): string {
-  const parsed = safeJsonParse<{ text?: string }>(contentJson);
-  return (parsed.text ?? '').replace(/\s+/g, ' ').trim();
+function extractRecallText(contentJson: string, maxTextChars: number): string {
+  const parsed = safeJsonParse<{ text?: string; email_source?: unknown }>(contentJson);
+  const raw = (parsed.text ?? '').replace(/\s+/g, ' ').trim();
+  if (!raw) return '';
+  const bounded = raw.length > maxTextChars ? `${raw.slice(0, maxTextChars)}…` : raw;
+  const emailSource = parseInboundEmailTurnSource(parsed.email_source);
+  if (emailSource) {
+    return wrapUntrustedExternalContent(`email://inbound/${emailSource.inbound_id}`, bounded, {
+      maxContentChars: maxTextChars,
+    });
+  }
+  return bounded;
 }
 
 function escapeLike(value: string): string {
@@ -153,7 +163,7 @@ export function recallMessages(input: RecallMessagesInput): RecalledMessage[] {
     if (seen.has(row.id)) continue;
     seen.add(row.id);
     if (row.role !== 'user' && row.role !== 'ailora') continue;
-    const text = extractText(row.content_json);
+    const text = extractRecallText(row.content_json, maxTextChars);
     if (!text) continue;
     results.push({
       id: row.id,
@@ -161,7 +171,7 @@ export function recallMessages(input: RecallMessagesInput): RecalledMessage[] {
       role: row.role,
       created_at: row.created_at,
       local_time: formatMessageLocalTime(row.created_at, input.timeZone),
-      text: text.length > maxTextChars ? `${text.slice(0, maxTextChars)}…` : text,
+      text,
     });
     if (results.length >= limit) break;
   }

@@ -1438,8 +1438,18 @@
       flex-basis: 100%;
     }
     .settings-email-actions {
+      width: 100%;
       margin-left: 0;
-      justify-content: flex-end;
+      justify-content: flex-start;
+    }
+    .settings-email-actions .settings-btn-small {
+      padding-inline: var(--ailora-space-8);
+    }
+    .settings-email-actions .settings-email-edit-btn {
+      padding-inline: var(--ailora-space-6);
+    }
+    .settings-email-actions .settings-icon-btn {
+      margin-left: auto;
     }
   }
   .settings-email-feedback {
@@ -1500,6 +1510,136 @@
   .settings-email-secure-row {
     grid-column: 1 / -1;
     padding: 0;
+  }
+  .settings-email-provider-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--ailora-space-8);
+  }
+  .settings-email-provider-option {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--ailora-space-2);
+    padding: var(--ailora-space-10) var(--ailora-space-12);
+    border-radius: var(--ailora-radius-medium);
+    border: 1px solid var(--ailora-border-subtle);
+    background: var(--ailora-surface-paper);
+    color: var(--ailora-text-primary);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      border-color 140ms ease,
+      background-color 140ms ease;
+  }
+  .settings-email-provider-option:hover {
+    border-color: var(--ailora-border-strong);
+  }
+  .settings-email-provider-option[aria-checked='true'] {
+    border-color: var(--ailora-accent-seal);
+    background: var(--ailora-surface-elevated);
+  }
+  .settings-email-provider-option:focus-visible {
+    outline: var(--ailora-focus-width) solid var(--ailora-focus-color);
+    outline-offset: var(--ailora-focus-offset);
+  }
+  .settings-email-provider-title {
+    font-size: var(--ailora-text-sm);
+    font-weight: 600;
+    color: var(--ailora-text-primary);
+  }
+  .settings-email-provider-hint {
+    font-size: var(--ailora-text-xs);
+    color: var(--ailora-text-muted);
+    line-height: 1.4;
+  }
+  .settings-email-inbound-box {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ailora-space-10);
+    padding: var(--ailora-space-12);
+    border-radius: var(--ailora-radius-medium);
+    border: 1px solid var(--ailora-border-subtle);
+    background: var(--ailora-surface-paper);
+  }
+  .settings-email-callback-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ailora-space-8);
+    flex-wrap: wrap;
+    padding: var(--ailora-space-8) var(--ailora-space-10);
+    border-radius: var(--ailora-radius-small);
+    border: 1px solid var(--ailora-border-subtle);
+    background: var(--ailora-surface-elevated);
+  }
+  .settings-email-callback-code {
+    flex: 1 1 180px;
+    min-width: 0;
+    font-family: var(--ailora-font-mono);
+    font-size: var(--ailora-text-xs);
+    color: var(--ailora-text-primary);
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .settings-email-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--ailora-space-6);
+    margin-top: var(--ailora-space-4);
+  }
+  .settings-email-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: var(--ailora-space-2) var(--ailora-space-8);
+    border-radius: var(--ailora-radius-pill);
+    background: var(--ailora-surface-subtle);
+    color: var(--ailora-text-secondary);
+    font-size: var(--ailora-text-xs);
+    font-weight: 500;
+  }
+  .settings-email-badge[data-tone='sage'] {
+    background: var(--ailora-selection-bg);
+    color: var(--ailora-accent-sage);
+  }
+  .settings-email-badge[data-tone='warn'] {
+    background: var(--ailora-surface-subtle);
+    color: var(--ailora-accent-seal);
+  }
+  .settings-email-inbound-list {
+    list-style: none;
+    margin: var(--ailora-space-8) 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--ailora-space-8);
+  }
+  .settings-email-inbound-item {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ailora-space-4);
+    padding: var(--ailora-space-10) var(--ailora-space-12);
+    border-radius: var(--ailora-radius-small);
+    border: 1px solid var(--ailora-border-subtle);
+    background: var(--ailora-surface-elevated);
+  }
+  .settings-email-inbound-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ailora-space-8);
+    flex-wrap: wrap;
+  }
+  .settings-email-inbound-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  @media (max-width: 639px) {
+    .settings-email-provider-grid {
+      grid-template-columns: 1fr;
+    }
   }
   .settings-form {
     display: flex;

@@ -68,12 +68,14 @@ interface RunContext {
   readonly goalId: string | null;
   readonly routineId: string | null;
   readonly runStatus: string | null;
+  readonly originChannel: string | null;
 }
 
 function readRunContext(db: DatabaseSync, runId: string, explicitRoutineId?: string): RunContext {
   let goalId: string | null = null;
   let routineId: string | null = explicitRoutineId ?? null;
   let runStatus: string | null = null;
+  let originChannel: string | null = null;
   try {
     const run = db.prepare('SELECT status, goal_id FROM runs WHERE id = ?').get(runId) as
       { status?: string; goal_id?: string | null } | undefined;
@@ -96,11 +98,14 @@ function readRunContext(db: DatabaseSync, runId: string, explicitRoutineId?: str
       if (!routineId && typeof meta['routine_id'] === 'string' && meta['routine_id']) {
         routineId = meta['routine_id'];
       }
+      if (typeof meta['origin_channel'] === 'string' && meta['origin_channel']) {
+        originChannel = meta['origin_channel'];
+      }
     }
   } catch {
     // Malformed task metadata fails closed (no inferred context).
   }
-  return { goalId, routineId, runStatus };
+  return { goalId, routineId, runStatus, originChannel };
 }
 
 export class PermissionEngine {
@@ -138,6 +143,14 @@ export class PermissionEngine {
       request.impact_summary?.trim() || `${connector} → ${destination} (${useCase})`;
     const runContext = readRunContext(db, request.run_id, request.routine_id);
     const effectiveRoutineId = request.routine_id ?? runContext.routineId ?? undefined;
+    const effectiveOriginChannel =
+      request.origin_channel === 'inbound_email' || runContext.originChannel === 'inbound_email'
+        ? 'inbound_email'
+        : (request.origin_channel ?? runContext.originChannel ?? undefined);
+    // Inbound-email-originated runs cannot auto-execute ANY standing autonomy grant (email,
+    // MCP tool, browser site, project/local runner, or read source); every action requires
+    // explicit in-app `once` confirmation (ADR-0100 + docs/core/03-security-privacy.md).
+    const inboundEmailBlocksStandingGrants = effectiveOriginChannel === 'inbound_email';
     const dryRun = request.dry_run === true;
     // Deferred consumption is a caller contract ("finalize after the external action succeeds"),
     // independent of capability classification: unclassified effects (for example an extension
@@ -297,8 +310,9 @@ export class PermissionEngine {
     }
 
     // 2. Reversible work inside the run's own sandbox workspace is default-allowed
-    // (including ADR-0086 task-workspace dependency installation with a validated manifest).
-    if (classification.capability === 'own_workspace') {
+    // (including ADR-0086 task-workspace dependency installation with a validated manifest),
+    // except on inbound_email runs where shell/build execution always requires in-app once confirmation.
+    if (classification.capability === 'own_workspace' && !inboundEmailBlocksStandingGrants) {
       const actionKey = `own_workspace:${useCase}:${request.run_id}`;
       const reasonCode =
         classification.reason_code === 'task_workspace_package_registry'
@@ -341,13 +355,15 @@ export class PermissionEngine {
       };
     }
 
-    // 3. Match the unified autonomy ledger (never protected/unknown capabilities).
+    // 3. Match the unified autonomy ledger (never protected/unknown capabilities, and never
+    // auto-execute any standing grant on runs originating from inbound email).
     if (
       classification.grants_allowed &&
       isGrantCapability(classification.capability) &&
       riskTier !== 'high' &&
       (request.permission_mode ?? 'auto') !== 'ask' &&
-      !request.approval_id
+      !request.approval_id &&
+      !inboundEmailBlocksStandingGrants
     ) {
       const grantCapability = classification.capability;
       // ADR-0084: runner-workspace targets are structurally separate from Goal workspace
@@ -523,10 +539,12 @@ export class PermissionEngine {
 
     // 4. Read-only default policy fallback (existing "allow web reading" setting). An explicit
     // approval_id is always validated/consumed in step 5 instead of being masked by policy.
+    // Inbound-email-originated turns/runs never auto-fetch external URLs without confirmation.
     if (
       classification.capability === 'read_source' &&
       request.detail?.allow_default_read === true &&
-      !request.approval_id
+      !request.approval_id &&
+      !inboundEmailBlocksStandingGrants
     ) {
       if (!dryRun) {
         new AutonomyGrantStore(db).recordPermissionAudit({

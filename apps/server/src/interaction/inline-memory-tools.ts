@@ -16,6 +16,9 @@ import {
   withStewardJob,
 } from '../steward/index.js';
 import type { DeferredTurnCard, InteractionToolsContext } from './tools.js';
+const INBOUND_EMAIL_MEMORY_BLOCK_ERROR =
+  'Inbound email turns cannot modify companion identity, preferences, or standing memory documents.';
+
 export function createInlineMemoryTools(ctx: InteractionToolsContext): ToolSet {
   return {
     update_companion_name: tool({
@@ -24,6 +27,9 @@ export function createInlineMemoryTools(ctx: InteractionToolsContext): ToolSet {
         display_name: z.string().min(1).max(40),
       }),
       execute: async ({ display_name }) => {
+        if (ctx.originChannel === 'inbound_email') {
+          return { ok: false, error: INBOUND_EMAIL_MEMORY_BLOCK_ERROR };
+        }
         const clean = display_name.replace(/\s+/g, ' ').trim();
         if (!clean) {
           return { ok: false, error: '称呼不能为空。' };
@@ -52,6 +58,9 @@ export function createInlineMemoryTools(ctx: InteractionToolsContext): ToolSet {
         dry_run: z.boolean().optional(),
       }),
       execute: async ({ dry_run }) => {
+        if (ctx.originChannel === 'inbound_email') {
+          return { ok: false, error: INBOUND_EMAIL_MEMORY_BLOCK_ERROR };
+        }
         if (!ctx.dataDir) {
           return { ok: false, error: '现在还没法整理记忆，请稍后再试。' };
         }
@@ -126,6 +135,9 @@ export function createInlineMemoryTools(ctx: InteractionToolsContext): ToolSet {
         note: z.string().max(500).optional(),
       }),
       execute: async ({ key, value, note }) => {
+        if (ctx.originChannel === 'inbound_email') {
+          return { ok: false, error: INBOUND_EMAIL_MEMORY_BLOCK_ERROR };
+        }
         if (!ctx.dataDir) {
           return { ok: false, error: '现在还没法改这份偏好，请稍后再试。' };
         }
@@ -163,6 +175,9 @@ export function createInlineMemoryTools(ctx: InteractionToolsContext): ToolSet {
         reason: z.string().max(1000).optional(),
       }),
       execute: async ({ doc_key, proposed_content_md, reason }) => {
+        if (ctx.originChannel === 'inbound_email') {
+          return { ok: false, error: INBOUND_EMAIL_MEMORY_BLOCK_ERROR };
+        }
         const docLabel = doc_key === 'SOUL.md' ? '心性' : doc_key === 'USER.md' ? '关于你' : '自述';
         const result = createPersonalityProposal({
           db: ctx.db,

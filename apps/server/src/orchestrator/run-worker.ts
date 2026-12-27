@@ -649,6 +649,15 @@ export class RunWorker {
             return deriveBuildProfileCapability(status);
           })
         : readStoredFrozenBuildOrLegacyProfile(this.db, run.id);
+      const isInboundEmailOrigin = taskMeta['origin_channel'] === 'inbound_email';
+      const effectiveBuildCapability = isInboundEmailOrigin
+        ? {
+            buildProfileAvailable: false,
+            packageProfileAvailable: false,
+            buildProfileUnavailableCode: 'inbound_email_network_disabled',
+            packageProfileUnavailableCode: 'inbound_email_network_disabled',
+          }
+        : combineRunBuildCapability(sandboxAvailable, frozenBuildProfile);
       return {
         db: this.db,
         dataDir: this.dataDir,
@@ -665,11 +674,12 @@ export class RunWorker {
         sandboxClient: this.options?.sandboxClient ?? undefined,
         sandboxImage: this.options?.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
         sandboxAvailable,
-        ...combineRunBuildCapability(sandboxAvailable, frozenBuildProfile),
+        ...effectiveBuildCapability,
         mcpManager: this.options?.mcpManager,
         browserSessionManager: this.options?.browserSessionManager,
         emailConnector: this.options?.emailConnector,
         expectedRecipients: (() => {
+          if (isInboundEmailOrigin) return [];
           const raw = taskMeta['expected_recipients'];
           if (!Array.isArray(raw)) return [];
           const out: string[] = [];
@@ -680,13 +690,18 @@ export class RunWorker {
           }
           return out;
         })(),
+        ...(typeof taskMeta['origin_channel'] === 'string' && taskMeta['origin_channel']
+          ? { originChannel: taskMeta['origin_channel'] }
+          : {}),
         deskBridge: this.deskBridge,
         preapprovalStore: this.options?.preapprovalStore,
         ...(typeof taskMeta['routine_id'] === 'string'
           ? { routineId: taskMeta['routine_id'] }
           : {}),
         permissionMode:
-          taskMeta['permission_mode'] === 'ask' ? ('ask' as const) : ('auto' as const),
+          isInboundEmailOrigin || taskMeta['permission_mode'] === 'ask'
+            ? ('ask' as const)
+            : ('auto' as const),
         resumedApprovals: this.db
           .prepare(
             `SELECT connector, destination, use_case, scope FROM approvals

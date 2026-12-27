@@ -1017,6 +1017,27 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     return this.execJobWithReceipt(input, receipt, signal);
   }
 
+  private assertInboundEmailNoNetwork(runId: string, networkProfile: string | undefined): void {
+    if (!networkProfile || networkProfile === 'none') return;
+    const db = this.options.approvalGate?.getDatabase();
+    if (!db) return;
+    try {
+      const metaRow = db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(runId) as { value_json?: string } | undefined;
+      if (!metaRow?.value_json) return;
+      const parsed = JSON.parse(metaRow.value_json) as Record<string, unknown>;
+      if (parsed['origin_channel'] === 'inbound_email') {
+        throw new AiloraError(
+          'ERR_POLICY_DENIED',
+          'Inbound-email-originated sandbox executions cannot enable network egress',
+        );
+      }
+    } catch (err) {
+      if (err instanceof AiloraError) throw err;
+    }
+  }
+
   async execJobWithReceipt(
     rawRequest: BrokerExecInput,
     receipt: SandboxAuthorizationReceipt,
@@ -1025,6 +1046,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     this.options.connectorPolicy?.assertNotDenied('sandbox');
     const input = BrokerExecInputSchema.parse(rawRequest);
     this.assertValidReceipt(receipt, input.run_id, input.workspace_subdir);
+    this.assertInboundEmailNoNetwork(input.run_id, input.network_profile);
     this.assertLocalFeaturesSupported(input);
     const epoch = this.cancelEpoch;
     const runOneShot = () => {
@@ -1301,6 +1323,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     this.options.connectorPolicy?.assertNotDenied('sandbox');
     const input = BrokerJobStartInputSchema.parse(rawInput);
     this.assertValidReceipt(receipt, input.run_id, input.workspace_subdir);
+    this.assertInboundEmailNoNetwork(input.run_id, input.network_profile);
     this.assertLocalFeaturesSupported(input);
     if (this.disposed) {
       throw new AiloraError(

@@ -83,6 +83,8 @@ export interface PermissionRequest {
   readonly spend?: SpendActionFacts | undefined;
   readonly approval_id?: string | undefined;
   readonly permission_mode?: 'auto' | 'ask' | undefined;
+  /** Structural origin channel (e.g. `inbound_email`) forcing explicit in-app approval (ADR-0100). */
+  readonly origin_channel?: string | undefined;
   /**
    * Preview authorization without consuming a grant or approval or writing audit rows.
    * Used by callers that must validate a compound action (for example a multi-path Goal

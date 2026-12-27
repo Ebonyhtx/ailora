@@ -20,6 +20,7 @@ export interface AuthorizedActionRequest {
   readonly task_id?: string | undefined;
   readonly thread_id?: string | undefined;
   readonly permission_mode?: 'auto' | 'ask' | undefined;
+  readonly origin_channel?: string | undefined;
   readonly risk_tier?: RiskTier | undefined;
   readonly impact_summary?: string | undefined;
   readonly script_preview?: string | undefined;
@@ -73,6 +74,7 @@ export class ActionAuthorizer {
       ...(request.task_id ? { task_id: request.task_id } : {}),
       ...(request.thread_id ? { thread_id: request.thread_id } : {}),
       ...(request.permission_mode ? { permission_mode: request.permission_mode } : {}),
+      ...(request.origin_channel ? { origin_channel: request.origin_channel } : {}),
       ...(request.impact_summary ? { impact_summary: request.impact_summary } : {}),
       ...(request.script_preview ? { script_preview: request.script_preview } : {}),
       ...(request.actor ? { actor: request.actor } : {}),
@@ -125,6 +127,7 @@ export class ActionAuthorizer {
         ...(request.task_id ? { task_id: request.task_id } : {}),
         ...(request.thread_id ? { thread_id: request.thread_id } : {}),
         ...(request.permission_mode ? { permission_mode: request.permission_mode } : {}),
+        ...(request.origin_channel ? { origin_channel: request.origin_channel } : {}),
         ...(request.capability_hint ? { capability_hint: request.capability_hint } : {}),
         ...(request.detail ? { detail: request.detail } : {}),
         ...(request.approval_id ? { approval_id: request.approval_id } : {}),

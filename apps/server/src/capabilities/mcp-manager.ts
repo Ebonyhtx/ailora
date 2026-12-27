@@ -1330,6 +1330,7 @@ export class McpRuntimeManager {
     readonly approvalId?: string | undefined;
     readonly routineId?: string | undefined;
     readonly permissionMode?: 'auto' | 'ask' | undefined;
+    readonly originChannel?: string | undefined;
   }): Promise<unknown> {
     const loaded = this.loadComponent({ serverId: input.serverId });
     const { entry } = loaded;
@@ -1339,6 +1340,27 @@ export class McpRuntimeManager {
     }
     this.options.connectorPolicy?.assertNotDenied(`mcp:${entry.id}`);
     const nowIso = new Date().toISOString();
+
+    let dbOriginChannel: string | undefined;
+    try {
+      const metaRow = this.options.approvalGate
+        .getDatabase()
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(input.runId) as { value_json?: string } | undefined;
+      if (metaRow?.value_json) {
+        const parsedMeta = JSON.parse(metaRow.value_json) as Record<string, unknown>;
+        if (typeof parsedMeta['origin_channel'] === 'string' && parsedMeta['origin_channel']) {
+          dbOriginChannel = parsedMeta['origin_channel'];
+        }
+      }
+    } catch {
+      // Missing/malformed task_meta leaves dbOriginChannel undefined.
+    }
+    const effectiveOriginChannel =
+      input.originChannel === 'inbound_email' || dbOriginChannel === 'inbound_email'
+        ? 'inbound_email'
+        : (input.originChannel ?? dbOriginChannel);
+    const isInboundEmailOrigin = effectiveOriginChannel === 'inbound_email';
 
     const authorizer = new ActionAuthorizer({
       approvalGate: this.options.approvalGate,
@@ -1352,6 +1374,7 @@ export class McpRuntimeManager {
 
     const prepareToolAuthorization = (
       annotations?: McpToolAnnotations,
+      options?: { readonly preConnect?: boolean },
     ): DeferredAuthPlan | null => {
       const policy = computeEffectiveMcpToolRisk(entry, input.toolName, annotations);
       if (policy.disabled) {
@@ -1364,12 +1387,18 @@ export class McpRuntimeManager {
         annotations?.readOnlyHint === true &&
         annotations?.destructiveHint !== true &&
         policy.riskTier === 'low';
-      if (isReadOnlyLowRisk && input.permissionMode !== 'ask') {
+      // Inbound-email-originated runs never bypass approval even on readOnlyHint low-risk tools.
+      if (isReadOnlyLowRisk && !isInboundEmailOrigin && input.permissionMode !== 'ask') {
         return null;
       }
 
+      // Pre-connect inbound_email authorization uses high-risk once-only confirmation so a single
+      // user approval safely covers subsequent discovered annotations (including destructiveHint)
+      // without double-prompting or risk-tier mismatch.
       const isDestructiveOrHigh =
-        policy.riskTier === 'high' || annotations?.destructiveHint === true;
+        options?.preConnect === true ||
+        policy.riskTier === 'high' ||
+        annotations?.destructiveHint === true;
       const request: AuthorizedActionRequest = {
         connector: `mcp:${entry.id}`,
         destination: entryDestination(entry),
@@ -1379,6 +1408,7 @@ export class McpRuntimeManager {
         ...(input.approvalId ? { approval_id: input.approvalId } : {}),
         ...(input.routineId ? { routine_id: input.routineId } : {}),
         ...(input.permissionMode ? { permission_mode: input.permissionMode } : {}),
+        ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
         risk_tier: isDestructiveOrHigh ? 'high' : policy.riskTier,
         ...(!isDestructiveOrHigh ? { capability_hint: 'mcp_tool' as const } : {}),
         detail: {
@@ -1400,6 +1430,11 @@ export class McpRuntimeManager {
     };
 
     if (entry.transport === 'stdio') {
+      // On inbound_email runs, require explicit in-app high-risk confirmation BEFORE spawning
+      // any local stdio MCP process or decrypting cred:// env secrets.
+      if (isInboundEmailOrigin) {
+        prepareToolAuthorization(undefined, { preConnect: true });
+      }
       const elicitation = this.createHttpElicitationHandler({
         entry,
         pluginName: loaded.pluginName,
@@ -1464,6 +1499,11 @@ export class McpRuntimeManager {
     }
 
     if (entry.transport === 'stdio_sandbox') {
+      // On inbound_email runs, require explicit in-app high-risk confirmation BEFORE running
+      // stdio_sandbox tools/list discovery.
+      if (isInboundEmailOrigin) {
+        prepareToolAuthorization(undefined, { preConnect: true });
+      }
       let listedResult: unknown;
       try {
         listedResult = await this.runStdioJsonRpc(
@@ -1544,6 +1584,11 @@ export class McpRuntimeManager {
     });
     let created: Awaited<ReturnType<McpRuntimeManager['createRemoteClient']>> | undefined;
     try {
+      // On inbound_email runs, require explicit in-app high-risk confirmation BEFORE opening any
+      // outbound HTTP/SSE connection to a remote MCP server (prevents pre-auth discovery probes).
+      if (isInboundEmailOrigin) {
+        prepareToolAuthorization(undefined, { preConnect: true });
+      }
       created = await this.createRemoteClient(entry, (params) => elicitation.handler(params));
       await created.client.connect(created.transport);
       // Listing failures are real component failures; never swallow them and continue with

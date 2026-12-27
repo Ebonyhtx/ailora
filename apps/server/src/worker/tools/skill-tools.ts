@@ -136,6 +136,16 @@ export function createSkillTools(toolsCtx: WorkerToolsContext): ToolSet {
         allowed_tools,
         egress_domains,
       }) => {
+        if (
+          ctx.originChannel === 'inbound_email' ||
+          spec.metadata?.['origin_channel'] === 'inbound_email'
+        ) {
+          return {
+            ok: false,
+            error_code: 'ERR_POLICY_DENIED',
+            error: 'Inbound email runs cannot save or install custom skill playbooks.',
+          };
+        }
         const saved = saveSkillForWorker({
           dataDir: ctx.dataDir,
           db: ctx.db,

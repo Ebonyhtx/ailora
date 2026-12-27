@@ -769,6 +769,20 @@ export class AcpWorkerBackend implements WorkerRuntimeBackend {
         errorMessage: 'External executors are restricted to the worker role',
       };
     }
+    if (
+      ctx.originChannel === 'inbound_email' ||
+      spec.metadata?.['origin_channel'] === 'inbound_email'
+    ) {
+      return {
+        status: 'failed',
+        summary: '来自外部邮件的任务不能直接派发到外部 ACP 执行器，请在应用内确认后发起。',
+        artifacts: [],
+        acceptancePassed: false,
+        errorCode: 'ERR_POLICY_DENIED',
+        errorMessage:
+          'External ACP executors cannot run inbound-email-originated tasks without direct in-app delegation',
+      };
+    }
     const metadata = spec.metadata ?? {};
     const repairIdempotencyKey =
       typeof metadata['repair_idempotency_key'] === 'string'

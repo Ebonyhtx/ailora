@@ -37,9 +37,13 @@ import type {
   ComposerContextRef,
   DecisionPortConfig,
   DeviceRecord,
+  EmailAccountCreatePayload,
   EmailAccountPayload,
-  EmailTestConnectionResult,
+  EmailAccountUpdatePayload,
   EmailAccountView,
+  EmailTestConnectionPayload,
+  EmailTestConnectionResult,
+  InboundEmailListPayload,
   FontScale,
   FsEntryRecord,
   FsFilePreview,
@@ -1199,15 +1203,18 @@ export const ailoraApi = {
     return requestJson('/api/email-accounts');
   },
 
-  createEmailAccount(input: {
-    address: string;
-    display_name?: string | undefined;
-    smtp_host: string;
-    smtp_port: number;
-    secure: boolean;
-    username?: string | undefined;
-    auth_code: string;
-  }): Promise<{ item: EmailAccountView }> {
+  listInboundEmails(options?: {
+    readonly accountId?: string | undefined;
+    readonly limit?: number | undefined;
+  }): Promise<InboundEmailListPayload> {
+    const params = new URLSearchParams();
+    if (options?.accountId) params.set('account_id', options.accountId);
+    if (options?.limit) params.set('limit', String(options.limit));
+    const qs = params.toString();
+    return requestJson(`/api/email-accounts/inbound${qs ? `?${qs}` : ''}`);
+  },
+
+  createEmailAccount(input: EmailAccountCreatePayload): Promise<{ item: EmailAccountView }> {
     return requestJson('/api/email-accounts', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -1216,15 +1223,7 @@ export const ailoraApi = {
 
   updateEmailAccount(
     id: string,
-    input: {
-      address?: string | undefined;
-      display_name?: string | undefined;
-      smtp_host?: string | undefined;
-      smtp_port?: number | undefined;
-      secure?: boolean | undefined;
-      username?: string | undefined;
-      auth_code?: string | undefined;
-    },
+    input: EmailAccountUpdatePayload,
   ): Promise<{ item: EmailAccountView }> {
     return requestJson(`/api/email-accounts/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -1238,16 +1237,7 @@ export const ailoraApi = {
     });
   },
 
-  testEmailAccount(input: {
-    account_id?: string | undefined;
-    address?: string | undefined;
-    display_name?: string | undefined;
-    smtp_host: string;
-    smtp_port: number;
-    secure: boolean;
-    username?: string | undefined;
-    auth_code?: string | undefined;
-  }): Promise<EmailTestConnectionResult> {
+  testEmailAccount(input: EmailTestConnectionPayload): Promise<EmailTestConnectionResult> {
     return requestJson('/api/email-accounts/test', {
       method: 'POST',
       body: JSON.stringify(input),

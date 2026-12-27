@@ -3,6 +3,7 @@ export * from './authorize.js';
 export * from './approval-cards.js';
 export * from './autonomy-grants.js';
 export * from './email-accounts.js';
+export * from './inbound-emails.js';
 export * from './autonomy-offers.js';
 export * from './capability-boundaries.js';
 export * from './checkpoints.js';

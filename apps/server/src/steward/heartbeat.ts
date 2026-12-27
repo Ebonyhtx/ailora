@@ -352,7 +352,11 @@ function findReflectionActivity(
   if ((active?.cnt ?? 0) > 0) return null;
 
   const latestUser = db
-    .prepare(`SELECT created_at FROM messages WHERE role = 'user' ORDER BY created_at DESC LIMIT 1`)
+    .prepare(
+      `SELECT created_at FROM messages
+       WHERE role = 'user' AND json_extract(content_json, '$.email_source') IS NULL
+       ORDER BY created_at DESC LIMIT 1`,
+    )
     .get() as { created_at: string } | undefined;
   const latestRun = db
     .prepare(
@@ -395,8 +399,12 @@ function collectRecentConversation(
     if (out.length >= limit) break;
     let text = '';
     try {
-      const parsed = JSON.parse(row.content_json) as { text?: unknown };
-      if (typeof parsed.text === 'string') text = parsed.text;
+      const parsed = JSON.parse(row.content_json) as { text?: unknown; email_source?: unknown };
+      if (parsed.email_source && typeof parsed.email_source === 'object') {
+        text = '[Inbound email message]';
+      } else if (typeof parsed.text === 'string') {
+        text = parsed.text;
+      }
     } catch {
       text = '';
     }

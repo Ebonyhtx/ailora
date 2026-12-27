@@ -1827,8 +1827,11 @@ export interface PersonalVaultPayload {
   readonly items: readonly PersonalVaultItem[];
 }
 
+export type EmailProviderKind = 'smtp' | 'resend' | 'agentmail';
+
 export interface EmailAccountView {
   readonly id: string;
+  readonly provider?: EmailProviderKind | undefined;
   readonly address: string;
   readonly display_name: string;
   readonly smtp_host: string;
@@ -1836,13 +1839,84 @@ export interface EmailAccountView {
   readonly secure: boolean;
   readonly username: string;
   readonly credential_configured: boolean;
+  readonly inbound_enabled?: boolean | undefined;
+  readonly webhook_secret_configured?: boolean | undefined;
+  readonly webhook_url?: string | null | undefined;
+  readonly bound_owner_emails?: readonly string[] | undefined;
+  readonly owner_auto_route?: boolean | undefined;
   readonly created_at: string;
   readonly updated_at: string;
 }
 
 export interface EmailAccountPayload {
   readonly vault_unlocked: boolean;
+  readonly public_origin?: string | undefined;
   readonly items: readonly EmailAccountView[];
+}
+
+export interface InboundEmailView {
+  readonly id: string;
+  readonly account_id: string;
+  readonly provider: 'resend' | 'agentmail';
+  readonly from_address: string;
+  readonly to_addresses: readonly string[];
+  readonly subject: string;
+  readonly snippet: string;
+  readonly auth_spf: string;
+  readonly auth_dkim: string;
+  readonly auth_dmarc: string;
+  readonly sender_trust: 'owner_verified' | 'owner_unverified' | 'external_untrusted';
+  readonly disposition: 'routed_main' | 'digest_only' | 'ignored';
+  readonly routed_message_id: string | null;
+  readonly received_at: string;
+  readonly created_at: string;
+}
+
+export interface InboundEmailListPayload {
+  readonly items: readonly InboundEmailView[];
+}
+
+export interface EmailAccountCreatePayload {
+  readonly provider?: EmailProviderKind | undefined;
+  readonly address: string;
+  readonly display_name?: string | undefined;
+  readonly smtp_host?: string | undefined;
+  readonly smtp_port?: number | undefined;
+  readonly secure?: boolean | undefined;
+  readonly username?: string | undefined;
+  readonly auth_code: string;
+  readonly inbound_enabled?: boolean | undefined;
+  readonly webhook_secret?: string | undefined;
+  readonly bound_owner_emails?: readonly string[] | undefined;
+  readonly owner_auto_route?: boolean | undefined;
+}
+
+export interface EmailAccountUpdatePayload {
+  readonly provider?: EmailProviderKind | undefined;
+  readonly address?: string | undefined;
+  readonly display_name?: string | undefined;
+  readonly smtp_host?: string | undefined;
+  readonly smtp_port?: number | undefined;
+  readonly secure?: boolean | undefined;
+  readonly username?: string | undefined;
+  readonly auth_code?: string | undefined;
+  readonly inbound_enabled?: boolean | undefined;
+  readonly webhook_secret?: string | undefined;
+  readonly clear_webhook_secret?: boolean | undefined;
+  readonly bound_owner_emails?: readonly string[] | undefined;
+  readonly owner_auto_route?: boolean | undefined;
+}
+
+export interface EmailTestConnectionPayload {
+  readonly provider?: EmailProviderKind | undefined;
+  readonly account_id?: string | undefined;
+  readonly address?: string | undefined;
+  readonly display_name?: string | undefined;
+  readonly smtp_host?: string | undefined;
+  readonly smtp_port?: number | undefined;
+  readonly secure?: boolean | undefined;
+  readonly username?: string | undefined;
+  readonly auth_code?: string | undefined;
 }
 
 export interface EmailTestConnectionResult {

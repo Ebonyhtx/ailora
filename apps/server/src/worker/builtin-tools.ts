@@ -229,12 +229,22 @@ export function createBuiltinWorkerTools(
     }
   };
   const goalBound = typeof spec.metadata?.['goal_id'] === 'string';
+  const isInboundEmailOrigin =
+    ctx.originChannel === 'inbound_email' || spec.metadata?.['origin_channel'] === 'inbound_email';
   for (const [name, entry] of Object.entries(tools)) {
     // ADR-0040 structural profile boundary + defense in depth: tools outside the role
     // profile or using main-only inline conversation execution are never exposed here.
     if (!shouldExposeWorkerSessionTool(name, allowedToolNames)) continue;
     // Goal CAS commit is visible only to a Run explicitly bound to a Goal workspace.
     if (name === 'commit_goal_changes' && !goalBound) continue;
+    // ADR-0100: inbound-email runs never install persistent custom skill playbooks, execute
+    // unsandboxed host git binaries, or initiate unconfirmed MCP discovery probes/spawns.
+    if (
+      isInboundEmailOrigin &&
+      (name === 'save_skill' || name === 'git' || name === 'mcp_list_tools')
+    ) {
+      continue;
+    }
     // ADR-0066: when the runtime probe reports no usable sandbox (no broker/Docker/image),
     // sandbox-dependent tools are hidden so the model is not shown tools guaranteed to fail.
     // Direct calls remain fail-closed through the handlers above.

@@ -373,6 +373,13 @@ export function resolveWorkerFile(
       { details: { reason_code: 'memory_path_forbidden' } },
     );
   }
+  if (trimmedLower.split('/').some((seg) => seg === '.git')) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      'Worker file tools cannot read or modify .git internals.',
+      { details: { reason_code: 'git_internals_forbidden' } },
+    );
+  }
   const candidate = resolveSafeDataPath(dataDir, `${workspaceSubdir}/${trimmed}`);
   const rel = relative(workspaceRoot.absPath, candidate.absPath).replace(/\\/g, '/');
   if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel.split('/').includes('..')) {
@@ -380,6 +387,13 @@ export function resolveWorkerFile(
       'ERR_AUTH_FORBIDDEN',
       'Worker file path escapes the current task workspace.',
       { details: { reason_code: 'workspace_path_outside' } },
+    );
+  }
+  if (rel.split('/').some((seg) => seg.toLowerCase() === '.git')) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      'Worker file tools cannot read or modify .git internals.',
+      { details: { reason_code: 'git_internals_forbidden' } },
     );
   }
   assertRealPathInsideWorkspace(candidate.absPath, workspaceRoot.absPath);

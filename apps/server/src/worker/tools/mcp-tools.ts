@@ -74,6 +74,11 @@ export function createMcpTools(toolsCtx: WorkerToolsContext): ToolSet {
           `调用工具：${server_name}.${tool_name}`,
         );
         try {
+          const effectiveOriginChannel =
+            ctx.originChannel ??
+            (typeof spec.metadata?.['origin_channel'] === 'string'
+              ? spec.metadata['origin_channel']
+              : undefined);
           const out = await ctx.mcpManager.callTool({
             serverId: resolvedSrv.ref,
             toolName: tool_name,
@@ -83,6 +88,7 @@ export function createMcpTools(toolsCtx: WorkerToolsContext): ToolSet {
             ...(approval_id ? { approvalId: approval_id } : {}),
             ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
             ...(ctx.permissionMode ? { permissionMode: ctx.permissionMode } : {}),
+            ...(effectiveOriginChannel ? { originChannel: effectiveOriginChannel } : {}),
           });
           endStep(
             sid,
@@ -200,6 +206,17 @@ export function createMcpTools(toolsCtx: WorkerToolsContext): ToolSet {
           id: resolvedSrv.entryId,
           name: String(resolvedSrv.config['name'] ?? resolvedSrv.row.display_name ?? server_name),
         };
+        const isInboundEmailOrigin =
+          ctx.originChannel === 'inbound_email' ||
+          spec.metadata?.['origin_channel'] === 'inbound_email';
+        if (isInboundEmailOrigin) {
+          return {
+            ok: false,
+            error_code: 'ERR_POLICY_DENIED',
+            error:
+              'Inbound email runs cannot initiate unconfirmed MCP tool discovery probes or spawn MCP processes.',
+          };
+        }
         if (!ctx.mcpManager?.listServerTools) {
           return { ok: false, error: 'MCP manager runtime is not attached in this worker.' };
         }

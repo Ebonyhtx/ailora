@@ -14,6 +14,8 @@ import {
   safeJsonParse,
   type AgentProfileCard,
   type DiskHealth,
+  type EmailAuthVerdict,
+  type EmailProvider,
   type EmailTestConnectionInput,
   type EmailTestConnectionResult,
   type HostExternalAgentsResponse,
@@ -94,7 +96,10 @@ import { registerThreadsRoutes } from './routes/threads-routes.js';
 import { registerApprovalsRoutes } from './routes/approvals-routes.js';
 import { registerSettingsCharRoutes } from './routes/settings-char-routes.js';
 import { registerModelsRoutes } from './routes/models-routes.js';
-import { registerEmailAccountRoutes } from './routes/email-accounts-routes.js';
+import {
+  registerEmailAccountRoutes,
+  registerPublicEmailWebhookRoutes,
+} from './routes/email-accounts-routes.js';
 import { registerMcpRoutes } from './routes/mcp-routes.js';
 import { registerPluginRoutes } from './routes/plugin-routes.js';
 import { registerStewardRoutes } from './routes/steward-routes.js';
@@ -123,12 +128,63 @@ export interface CreateInteractionAppDeps {
   readonly staticDir?: string | undefined;
   readonly scheduler?: RoutineScheduler | undefined;
   readonly browserSessionManager?: BrowserSessionManager | undefined;
-  /** Structural port for sender-account connection tests (implemented in capabilities). */
+  /** Structural port for sender-account tests and signed inbound webhooks (implemented in capabilities). */
   readonly emailConnector?:
     | {
         testConnection(input: EmailTestConnectionInput): Promise<EmailTestConnectionResult>;
+        verifyAndParseInboundWebhook?:
+          | ((input: {
+              readonly accountId: string;
+              readonly rawBody: string | Uint8Array;
+              readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+              readonly nowMs?: number | undefined;
+            }) => Promise<{
+              readonly ok: boolean;
+              readonly httpStatus?: 400 | 401 | 404 | 502 | undefined;
+              readonly reason?: string | undefined;
+              readonly ignored?: boolean | undefined;
+              readonly account?:
+                | {
+                    readonly id: string;
+                    readonly provider: EmailProvider;
+                    readonly address: string;
+                    readonly bound_owner_emails: readonly string[];
+                    readonly owner_auto_route: boolean;
+                  }
+                | undefined;
+              readonly email?:
+                | {
+                    readonly provider: 'resend' | 'agentmail';
+                    readonly providerEventId: string;
+                    readonly svixId: string;
+                    readonly fromAddress: string;
+                    readonly toAddresses: readonly string[];
+                    readonly subject: string;
+                    readonly textBody: string;
+                    readonly ownerNote: string;
+                    readonly forwardedContent: string;
+                    readonly snippet: string;
+                    readonly attachments: ReadonlyArray<{
+                      readonly filename: string;
+                      readonly content_type: string;
+                      readonly size: number;
+                    }>;
+                    readonly auth: {
+                      readonly spf: EmailAuthVerdict;
+                      readonly dkim: EmailAuthVerdict;
+                      readonly dmarc: EmailAuthVerdict;
+                      readonly allPass: boolean;
+                    };
+                    readonly autoSubmitted: boolean;
+                    readonly receivedAt: string;
+                  }
+                | undefined;
+            }>)
+          | undefined;
       }
     | undefined;
+  /** Optional observer hook (used by tests to await async inbound owner-email routing). */
+  readonly onInboundEmailRouted?: ((routing: Promise<void>) => void) | undefined;
   readonly connectorPolicy?: ConnectorPolicyStore | undefined;
   readonly preapprovalStore?: PreapprovalStore | undefined;
   readonly sandboxReady?: boolean | undefined;
@@ -420,6 +476,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       p.startsWith('/api/backup/') ||
       p === '/api/email-accounts' ||
       p.startsWith('/api/email-accounts/') ||
+      p === '/api/webhooks' ||
+      p.startsWith('/api/webhooks/') ||
       p === '/api/models/credentials' ||
       p.startsWith('/api/models/credentials/') ||
       p === '/api/models/vault' ||
@@ -511,6 +569,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   registerDeskBootstrapRoutes(app, routeDeps);
   // ADR-0071 public one-time runner pairing redemption (high-entropy code is the credential).
   registerPublicRunnerRoutes(app, routeDeps);
+  // ADR-0100 public cryptographically-signed inbound email webhooks (Svix HMAC-SHA256).
+  registerPublicEmailWebhookRoutes(app, routeDeps, drainState);
 
   // All remaining /api/* endpoints require valid Bearer or HttpOnly Session Cookie
   app.use('/api/*', async (c, next) => {

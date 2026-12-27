@@ -81,7 +81,11 @@ export interface CompactionResult {
 }
 
 function extractReadableText(contentJson: string): string {
-  const parsed = safeJsonParse<{ text?: string }>(contentJson);
+  const parsed = safeJsonParse<{ text?: string; email_source?: unknown }>(contentJson);
+  if (parsed?.email_source && typeof parsed.email_source === 'object') {
+    // Keep raw inbound email subjects and bodies out of trusted episode prose (ADR-0100).
+    return '[Inbound email message]';
+  }
   return (parsed?.text ?? '').trim();
 }
 

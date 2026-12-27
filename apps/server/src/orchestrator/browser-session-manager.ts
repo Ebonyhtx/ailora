@@ -656,6 +656,35 @@ export class BrowserSessionManager implements BrowserSessionPort {
     return row.parent_run_id === null && (row.agent_role ?? 'worker') === 'worker';
   }
 
+  private resolveEffectiveOriginChannel(
+    callerOriginChannel: string | undefined,
+    ...runIds: ReadonlyArray<string | null | undefined>
+  ): string | undefined {
+    if (callerOriginChannel === 'inbound_email') return 'inbound_email';
+    let dbOriginChannel: string | undefined;
+    for (const runId of runIds) {
+      if (!runId) continue;
+      try {
+        const metaRow = this.options.db
+          .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+          .get(runId) as { value_json?: string } | undefined;
+        if (!metaRow?.value_json) continue;
+        const parsed = JSON.parse(metaRow.value_json) as Record<string, unknown>;
+        if (parsed['origin_channel'] === 'inbound_email') return 'inbound_email';
+        if (
+          !dbOriginChannel &&
+          typeof parsed['origin_channel'] === 'string' &&
+          parsed['origin_channel']
+        ) {
+          dbOriginChannel = parsed['origin_channel'];
+        }
+      } catch {
+        // Ignore malformed/missing task_meta.
+      }
+    }
+    return callerOriginChannel ?? dbOriginChannel;
+  }
+
   async openSession(input: BrowserSessionOpenInput): Promise<BrowserSessionRecord> {
     const policy = this.options.connectorPolicy.assertNotDenied('browser');
     if (this.options.browserEnabled === false) {
@@ -774,10 +803,16 @@ export class BrowserSessionManager implements BrowserSessionPort {
       }
       const session = this.emitUpdate(row, 'open', { provider, policy }, nowIso);
       if (input.url) {
+        const effectiveOriginChannel = this.resolveEffectiveOriginChannel(
+          input.originChannel,
+          input.runId,
+        );
         const navResult = await this.performAction({
           session_id: sessionId,
           action: 'navigate',
           url: input.url,
+          caller_run_id: input.runId,
+          ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
           ...(input.routineId ? { routine_id: input.routineId } : {}),
           ...(input.permissionMode ? { permission_mode: input.permissionMode } : {}),
           ...(input.actor ? { actor: input.actor } : {}),
@@ -910,6 +945,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
     /** Prefer a fresh once approval for this exact action over a reusable grant. */
     readonly preferActiveApproval?: boolean | undefined;
     readonly deferConsumption?: boolean | undefined;
+    readonly originChannel?: string | undefined;
   }): AuthorizedActionRequest | undefined {
     const origin = normalizeOrigin(input.origin, { assumeHttps: true });
     if (!origin) {
@@ -950,6 +986,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       ...(approvalId ? { approval_id: approvalId } : {}),
       ...(input.request.routine_id ? { routine_id: input.request.routine_id } : {}),
       ...(input.request.permission_mode ? { permission_mode: input.request.permission_mode } : {}),
+      ...(input.originChannel ? { origin_channel: input.originChannel } : {}),
       risk_tier: 'medium',
       detail: {
         origin,
@@ -1525,8 +1562,14 @@ export class BrowserSessionManager implements BrowserSessionPort {
    * resolves the secret host-side, requires a fresh high-risk once approval, fills through
    * the managed engine and returns no secret material. Extension tabs are rejected here.
    */
-  async fillCredential(rawInput: BrowserFillCredentialRequest): Promise<BrowserActionResult> {
-    const parsed = BrowserFillCredentialRequestSchema.safeParse(rawInput);
+  async fillCredential(
+    rawInput: BrowserFillCredentialRequest & {
+      readonly caller_run_id?: string | undefined;
+      readonly origin_channel?: string | undefined;
+    },
+  ): Promise<BrowserActionResult> {
+    const { caller_run_id: callerRunId, origin_channel: originChannel, ...fillInput } = rawInput;
+    const parsed = BrowserFillCredentialRequestSchema.safeParse(fillInput);
     if (!parsed.success) {
       throw new AiloraError('ERR_VALIDATION', 'Invalid credential fill request', {
         details: { issues: parsed.error.issues },
@@ -1534,6 +1577,28 @@ export class BrowserSessionManager implements BrowserSessionPort {
     }
     const input = parsed.data;
     const row = this.requireRow(input.session_id);
+    const effectiveOriginChannel = this.resolveEffectiveOriginChannel(
+      originChannel,
+      callerRunId,
+      row.run_id,
+    );
+    if (
+      effectiveOriginChannel === 'inbound_email' &&
+      (!callerRunId || row.run_id !== callerRunId)
+    ) {
+      throw new AiloraError(
+        'ERR_POLICY_DENIED',
+        'Inbound email runs cannot fill credentials in browser sessions owned by another run',
+        {
+          details: {
+            reason_code: 'inbound_email_cross_run_browser_session',
+            agent_feedback:
+              'Do not reuse an interactive Desk browser session from an inbound email task; open a fresh session if needed.',
+            user_summary: '来自邮件的任务不能接管其他任务的浏览器会话。',
+          },
+        },
+      );
+    }
     if (row.provider === 'extension-tab') {
       throw new AiloraError(
         'ERR_VALIDATION',
@@ -1706,6 +1771,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       ...(input.approval_id ? { approval_id: input.approval_id } : {}),
       ...(input.routine_id ? { routine_id: input.routine_id } : {}),
       ...(input.permission_mode ? { permission_mode: input.permission_mode } : {}),
+      ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
       risk_tier: 'high',
       impact_summary: `在 ${item.name}（${itemOrigin}）填充个人凭据，需要你本次确认`,
       actor: 'orchestrator:browser-session-manager',
@@ -1782,9 +1848,18 @@ export class BrowserSessionManager implements BrowserSessionPort {
   }
 
   async performAction(
-    rawInput: BrowserActionRequest & { readonly actor?: 'agent' | 'user' | undefined },
+    rawInput: BrowserActionRequest & {
+      readonly actor?: 'agent' | 'user' | undefined;
+      readonly caller_run_id?: string | undefined;
+      readonly origin_channel?: string | undefined;
+    },
   ): Promise<BrowserActionResult> {
-    const { actor: rawActor, ...actionInput } = rawInput;
+    const {
+      actor: rawActor,
+      caller_run_id: callerRunId,
+      origin_channel: originChannel,
+      ...actionInput
+    } = rawInput;
     const parsed = BrowserActionRequestSchema.safeParse(actionInput);
     if (!parsed.success) {
       throw new AiloraError('ERR_VALIDATION', 'Invalid browser action payload', {
@@ -1794,6 +1869,29 @@ export class BrowserSessionManager implements BrowserSessionPort {
     const input = parsed.data;
     const actor = rawActor ?? 'agent';
     const row = this.requireRow(input.session_id);
+    const effectiveOriginChannel = this.resolveEffectiveOriginChannel(
+      originChannel,
+      callerRunId,
+      row.run_id,
+    );
+    if (
+      actor === 'agent' &&
+      effectiveOriginChannel === 'inbound_email' &&
+      (!callerRunId || row.run_id !== callerRunId)
+    ) {
+      throw new AiloraError(
+        'ERR_POLICY_DENIED',
+        'Inbound email runs cannot operate on browser sessions owned by another run',
+        {
+          details: {
+            reason_code: 'inbound_email_cross_run_browser_session',
+            agent_feedback:
+              'Do not reuse an interactive Desk browser session from an inbound email task; open a fresh session if needed.',
+            user_summary: '来自邮件的任务不能接管其他任务的浏览器会话。',
+          },
+        },
+      );
+    }
     const nowMs = this.nowMs();
     const nowIso = new Date(nowMs).toISOString();
     if (input.action === 'close') {
@@ -1980,6 +2078,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
             effects: ['read_only'],
             impactSummary: `查看 ${origin.replace(/^https?:\/\//, '')} 的页面`,
             deferConsumption: true,
+            ...(effectiveOriginChannel ? { originChannel: effectiveOriginChannel } : {}),
           });
           if (request) {
             const source = await this.requireAuthorizer().authorize(request);
@@ -2010,6 +2109,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
           action,
           impactSummary: this.describeSiteImpact(effectOrigin, action, ['unknown']),
           deferConsumption: true,
+          ...(effectiveOriginChannel ? { originChannel: effectiveOriginChannel } : {}),
         });
         if (!extensionRequest) {
           throw new AiloraError(
@@ -2040,6 +2140,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
         action,
         preferActiveApproval: true,
         deferConsumption: true,
+        ...(effectiveOriginChannel ? { originChannel: effectiveOriginChannel } : {}),
       };
       const authorizationRequest = this.buildSiteBrowserAuthorizationRequest({
         ...interactionAuthorizationInput,

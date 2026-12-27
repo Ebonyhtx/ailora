@@ -238,6 +238,18 @@ export function createVcsTools(toolsCtx: WorkerToolsContext): ToolSet {
       }),
       execute: async (input) => {
         const { action, ...rest } = input;
+        const isInboundEmailOrigin =
+          ctx.originChannel === 'inbound_email' ||
+          spec.metadata?.['origin_channel'] === 'inbound_email';
+        if (isInboundEmailOrigin) {
+          return {
+            ok: false,
+            action,
+            error_code: 'ERR_POLICY_DENIED',
+            error:
+              'Inbound email runs cannot invoke the host git binary without an isolated Desk workflow.',
+          };
+        }
         const sid = startStep(
           '正在处理 Git：' + action,
           'worker.git',

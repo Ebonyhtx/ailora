@@ -480,3 +480,168 @@ describe('Phase 2 email approval card provenance and taint warnings', () => {
     expect(screen.getByTestId('request-taint-warning').textContent).toContain('外部内容');
   });
 });
+
+describe('ADR-0100 dedicated Resend/AgentMail channel & owner binding UI', () => {
+  const resendAccount: EmailAccountView = {
+    id: 'eml_resend_1',
+    provider: 'resend',
+    address: 'ailora@mail.example.com',
+    display_name: 'Ailora',
+    smtp_host: 'api.resend.com',
+    smtp_port: 443,
+    secure: true,
+    username: 'ailora@mail.example.com',
+    credential_configured: true,
+    inbound_enabled: true,
+    webhook_secret_configured: true,
+    webhook_url: 'https://ailora.example/api/webhooks/email/eml_resend_1',
+    bound_owner_emails: ['owner@example.com'],
+    owner_auto_route: true,
+    created_at: '2026-12-27T04:00:00.000Z',
+    updated_at: '2026-12-27T04:00:00.000Z',
+  };
+
+  it('creates a Resend dedicated channel with owner binding & rejects binding own agent address', async () => {
+    const copy = getSettingsCopy('zh-CN');
+    const onCreateEmailAccount = vi.fn(async () => resendAccount);
+    const onNotify = vi.fn();
+    render(
+      <SecuritySection
+        locale="zh-CN"
+        emailAccounts={{ vault_unlocked: true, items: [] }}
+        onCreateEmailAccount={onCreateEmailAccount}
+        onNotify={onNotify}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '添加发件邮箱' }));
+    fireEvent.click(screen.getByTestId('email-provider-resend'));
+    expect(screen.getByTestId('email-inbound-config')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('邮箱地址'), {
+      target: { value: 'ailora@mail.example.com' },
+    });
+    fireEvent.change(screen.getByLabelText('显示名'), { target: { value: 'Ailora' } });
+    fireEvent.change(screen.getByLabelText('授权码或密码'), { target: { value: 're_key_123456' } });
+    fireEvent.change(screen.getByLabelText(copy.settings.security.emailSigningSecretLabelCreate), {
+      target: { value: 'whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=' },
+    });
+
+    // Self-binding is refused before submit.
+    fireEvent.change(screen.getByLabelText(copy.settings.security.emailBoundOwnersLabel), {
+      target: { value: 'ailora@mail.example.com' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(onNotify).toHaveBeenCalledWith(
+      copy.settings.security.emailBoundOwnersSelfError,
+      'error',
+    );
+    expect(onCreateEmailAccount).not.toHaveBeenCalled();
+
+    // Valid bound personal email submits cleanly.
+    fireEvent.change(screen.getByLabelText(copy.settings.security.emailBoundOwnersLabel), {
+      target: { value: 'owner@example.com' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() =>
+      expect(onCreateEmailAccount).toHaveBeenCalledWith({
+        provider: 'resend',
+        address: 'ailora@mail.example.com',
+        display_name: 'Ailora',
+        auth_code: 're_key_123456',
+        inbound_enabled: true,
+        webhook_secret: 'whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=',
+        bound_owner_emails: ['owner@example.com'],
+        owner_auto_route: true,
+      }),
+    );
+  });
+
+  it('shows full dedicated address, bidirectional badges, recent inbound list, and zero acronym leaks in EN', () => {
+    const { container } = render(
+      <SecuritySection
+        locale="en-US"
+        emailAccounts={{ vault_unlocked: true, items: [resendAccount] }}
+        inboundEmails={[
+          {
+            id: 'inb_1',
+            account_id: 'eml_resend_1',
+            provider: 'resend',
+            from_address: 'owner@example.com',
+            to_addresses: ['ailora@mail.example.com'],
+            subject: 'Forward: Q4 notes',
+            snippet: 'Please summarize this email',
+            auth_spf: 'pass',
+            auth_dkim: 'pass',
+            auth_dmarc: 'pass',
+            sender_trust: 'owner_verified',
+            disposition: 'routed_main',
+            routed_message_id: 'msg_1',
+            received_at: '2026-12-27T05:00:00.000Z',
+            created_at: '2026-12-27T05:00:01.000Z',
+          },
+        ]}
+        onUpdateEmailAccount={vi.fn(async () => resendAccount)}
+        onDeleteEmailAccount={vi.fn(async () => undefined)}
+        onTestEmailAccount={vi.fn(async () => ({ ok: true, message: 'ok' }))}
+        onNotify={vi.fn()}
+      />,
+    );
+
+    expect(container.textContent).toContain('ailora@mail.example.com');
+    expect(container.textContent).toContain('Resend');
+    expect(container.textContent).toContain('Send & receive');
+    expect(container.textContent).not.toMatch(/[\u3400-\u9fff]/);
+    expect(container.textContent).not.toMatch(/\b(?:SMTP|TLS)\b/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /Recent incoming mail/i }));
+    expect(screen.getByTestId('email-inbound-history').textContent).toContain('Forward: Q4 notes');
+    expect(screen.getByTestId('email-inbound-history').textContent).toContain('Verified owner');
+    expect(screen.getByTestId('email-inbound-history').textContent).toContain('In main thread');
+  });
+
+  it('resets stale API host/port and hides saved signing-secret hint when switching providers in edit mode', () => {
+    const copy = getSettingsCopy('zh-CN');
+    render(
+      <SecuritySection
+        locale="zh-CN"
+        emailAccounts={{ vault_unlocked: true, items: [resendAccount] }}
+        onUpdateEmailAccount={vi.fn(async () => resendAccount)}
+        onDeleteEmailAccount={vi.fn(async () => undefined)}
+        onTestEmailAccount={vi.fn(async () => ({ ok: true, message: 'ok' }))}
+        onNotify={vi.fn()}
+      />,
+    );
+
+    // Open edit mode on saved Resend account with configured webhook signing secret.
+    fireEvent.click(screen.getByRole('button', { name: copy.settings.security.emailEditAria }));
+    expect(screen.getByText(copy.settings.security.emailSigningSecretSavedHint)).toBeTruthy();
+
+    // Switching to AgentMail hides the saved signing-secret hint because provider changed.
+    fireEvent.click(screen.getByTestId('email-provider-agentmail'));
+    expect(screen.queryByText(copy.settings.security.emailSigningSecretSavedHint)).toBeNull();
+
+    // Switching back to Resend restores the hint while address still matches, then hides it on address change.
+    fireEvent.click(screen.getByTestId('email-provider-resend'));
+    expect(screen.getByText(copy.settings.security.emailSigningSecretSavedHint)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('邮箱地址'), {
+      target: { value: 'other@mail.example.com' },
+    });
+    expect(screen.queryByText(copy.settings.security.emailSigningSecretSavedHint)).toBeNull();
+
+    // Switching to SMTP clears api.resend.com / 443 and re-enables SMTP preset auto-fill.
+    fireEvent.click(screen.getByTestId('email-provider-smtp'));
+    fireEvent.change(screen.getByLabelText('邮箱地址'), {
+      target: { value: 'user@relay.example.com' },
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: copy.settings.security.emailAdvancedTitle }),
+    );
+    expect(
+      (screen.getByLabelText(copy.settings.security.emailHostAria) as HTMLInputElement).value,
+    ).toBe('smtp.relay.example.com');
+    expect(
+      (screen.getByLabelText(copy.settings.security.emailPortAria) as HTMLInputElement).value,
+    ).toBe('465');
+  });
+});

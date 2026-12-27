@@ -602,8 +602,24 @@ export interface ApprovalOfferRequest {
   readonly risk_tier: RiskTier;
   readonly run_id: string;
   readonly routine_id?: string | undefined;
+  readonly origin_channel?: string | undefined;
   readonly nowMs?: number | undefined;
   readonly detail?: PermissionDetail | undefined;
+}
+
+function resolveRunOriginChannel(db: DatabaseSync, runId: string): string | null {
+  try {
+    const metaRow = db
+      .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+      .get(runId) as { value_json?: string } | undefined;
+    if (!metaRow?.value_json) return null;
+    const parsed = JSON.parse(metaRow.value_json) as Record<string, unknown>;
+    return typeof parsed['origin_channel'] === 'string' && parsed['origin_channel']
+      ? parsed['origin_channel']
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -616,6 +632,13 @@ export function buildApprovalAutonomyOffers(
 ): AutonomyOffer[] {
   const nowMs = input.nowMs ?? Date.now();
   if (input.risk_tier === 'high') return [];
+  // Inbound-email-originated runs never propose standing autonomy grants (ADR-0100).
+  const dbOriginChannel = resolveRunOriginChannel(db, input.run_id);
+  const originChannel =
+    input.origin_channel === 'inbound_email' || dbOriginChannel === 'inbound_email'
+      ? 'inbound_email'
+      : (input.origin_channel ?? dbOriginChannel);
+  if (originChannel === 'inbound_email') return [];
   const connector = input.connector.trim().toLowerCase();
   const useCase = input.use_case.trim();
   const destination = input.destination.trim();
@@ -829,6 +852,12 @@ export function buildLegacyRememberGrant(
     throw new AiloraError(
       'ERR_APPROVAL_HIGH_RISK_SCOPE',
       'High-risk actions always require a fresh once confirmation',
+    );
+  }
+  if (approval.run_id && resolveRunOriginChannel(db, approval.run_id) === 'inbound_email') {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'Inbound-email-originated approvals always require a single-use confirmation and cannot create standing grants',
     );
   }
   const connector = approval.connector.trim().toLowerCase();

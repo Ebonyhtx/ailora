@@ -388,8 +388,11 @@ export class IdentityAndMarkdownProjector {
       for (const msg of timeline) {
         let text = '';
         try {
-          const parsed = JSON.parse(msg.content_json) as { text?: string };
-          text = (parsed.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 400);
+          const parsed = JSON.parse(msg.content_json) as { text?: string; email_source?: unknown };
+          text =
+            parsed.email_source && typeof parsed.email_source === 'object'
+              ? '[Inbound email message]'
+              : (parsed.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 400);
         } catch {
           text = '';
         }

@@ -16,8 +16,11 @@ import {
   AutonomyGrantSchema,
   DirectMcpServerCreateSchema,
   EmailAccountCreateSchema,
+  normalizeBoundOwnerEmails,
+  resolveEmailProviderEndpoint,
   type AutonomyGrant,
   type AutonomyGrantSpec,
+  type EmailProvider,
   AppIconSpecSchema,
   PluginNameSchema,
   VoiceConfigSchema,
@@ -1228,6 +1231,7 @@ export async function planAndRestoreBackup(
   const restoredEmailAccounts: Array<{
     readonly row: {
       readonly id: string;
+      readonly provider: EmailProvider;
       readonly address: string;
       readonly display_name: string;
       readonly smtp_host: string;
@@ -1235,6 +1239,10 @@ export async function planAndRestoreBackup(
       readonly secure: number;
       readonly username: string;
       readonly vault_handle: string;
+      readonly inbound_enabled: number;
+      readonly webhook_secret_handle: string | null;
+      readonly bound_owner_emails_json: string;
+      readonly owner_auto_route: number;
       readonly created_at: string;
       readonly updated_at: string;
     };
@@ -1252,20 +1260,61 @@ export async function planAndRestoreBackup(
         const createdAt = typeof row['created_at'] === 'string' ? row['created_at'] : '';
         const updatedAt = typeof row['updated_at'] === 'string' ? row['updated_at'] : createdAt;
         if (!/^eml_[A-Za-z0-9_-]{1,120}$/.test(id)) continue;
-        if (!/^cred:\/\/email_[A-Za-z0-9._-]{1,120}$/.test(vaultHandle)) continue;
+        if (!/^cred:\/\/email_(?!wh_)[A-Za-z0-9._-]{1,120}$/.test(vaultHandle)) continue;
         if (!createdAt || !updatedAt) continue;
         if (Number.isNaN(Date.parse(createdAt)) || Number.isNaN(Date.parse(updatedAt))) continue;
+        const rawProvider = typeof row['provider'] === 'string' ? row['provider'].trim() : 'smtp';
+        if (rawProvider !== 'smtp' && rawProvider !== 'resend' && rawProvider !== 'agentmail') {
+          continue;
+        }
+        const provider: EmailProvider = rawProvider;
+        const endpoint = resolveEmailProviderEndpoint(provider);
+        const inboundEnabled =
+          provider !== 'smtp' &&
+          (row['inbound_enabled'] === true ||
+            row['inbound_enabled'] === 1 ||
+            row['inbound_enabled'] === '1');
+        const ownerAutoRoute = !(
+          row['owner_auto_route'] === false ||
+          row['owner_auto_route'] === 0 ||
+          row['owner_auto_route'] === '0'
+        );
+        const rawBound =
+          typeof row['bound_owner_emails_json'] === 'string'
+            ? safeJsonParse<unknown>(row['bound_owner_emails_json'])
+            : row['bound_owner_emails'];
+        const boundOwnerEmails = Array.isArray(rawBound)
+          ? normalizeBoundOwnerEmails(
+              rawBound.filter((item): item is string => typeof item === 'string'),
+            )
+          : [];
+        const rawWebhookHandle =
+          typeof row['webhook_secret_handle'] === 'string'
+            ? row['webhook_secret_handle'].trim()
+            : '';
+        const webhookSecretHandle =
+          provider !== 'smtp' && /^cred:\/\/email_wh_[A-Za-z0-9._-]{1,100}$/.test(rawWebhookHandle)
+            ? rawWebhookHandle
+            : null;
         const parsed = EmailAccountCreateSchema.safeParse({
+          provider,
           address: row['address'],
           display_name: typeof row['display_name'] === 'string' ? row['display_name'] : '',
-          smtp_host: row['smtp_host'],
-          smtp_port: row['smtp_port'],
-          secure: row['secure'] === true || row['secure'] === 1 || row['secure'] === '1',
+          smtp_host: endpoint ? endpoint.host : row['smtp_host'],
+          smtp_port: endpoint ? endpoint.port : row['smtp_port'],
+          secure: endpoint
+            ? endpoint.secure
+            : row['secure'] === true || row['secure'] === 1 || row['secure'] === '1',
           username: typeof row['username'] === 'string' ? row['username'] : '',
           auth_code: 'restored-from-backup',
+          inbound_enabled: inboundEnabled,
+          bound_owner_emails: boundOwnerEmails,
+          owner_auto_route: ownerAutoRoute,
         });
         if (!parsed.success) continue;
-        const host = parsed.data.smtp_host.trim().toLowerCase().replace(/\.$/, '');
+        const host = endpoint
+          ? endpoint.host
+          : parsed.data.smtp_host!.trim().toLowerCase().replace(/\.$/, '');
         if (
           !host ||
           host.length > 253 ||
@@ -1278,16 +1327,24 @@ export async function planAndRestoreBackup(
         ) {
           continue;
         }
+        const safeBoundOwnerEmails = normalizeBoundOwnerEmails(
+          parsed.data.bound_owner_emails,
+        ).filter((addr) => addr !== parsed.data.address);
         restoredEmailAccounts.push({
           row: {
             id,
+            provider,
             address: parsed.data.address,
             display_name: parsed.data.display_name,
             smtp_host: host,
-            smtp_port: parsed.data.smtp_port,
-            secure: parsed.data.secure ? 1 : 0,
-            username: parsed.data.username || parsed.data.address,
+            smtp_port: endpoint ? endpoint.port : parsed.data.smtp_port!,
+            secure: (endpoint ? endpoint.secure : parsed.data.secure) ? 1 : 0,
+            username: endpoint ? parsed.data.address : parsed.data.username || parsed.data.address,
             vault_handle: vaultHandle,
+            inbound_enabled: inboundEnabled ? 1 : 0,
+            webhook_secret_handle: webhookSecretHandle,
+            bound_owner_emails_json: JSON.stringify(safeBoundOwnerEmails),
+            owner_auto_route: ownerAutoRoute ? 1 : 0,
             created_at: createdAt,
             updated_at: updatedAt,
           },
@@ -2961,25 +3018,35 @@ export async function planAndRestoreBackup(
         }
         // Restore must never let restored connection metadata reuse a local vault secret
         // that is not bound to it: only an existing target row with the exact same
-        // connection identity may keep its local handle; every other restored/new row gets
-        // a fresh unconfigured `cred://email_…` handle and requires re-entering the code.
+        // connection identity may keep its local handle (and webhook secret handle); every
+        // other restored/new row gets a fresh unconfigured `cred://email_…` handle and a
+        // cleared webhook handle, requiring re-entry of credentials.
         const existingEmailAccounts = db
           .prepare(
-            `SELECT id, address, smtp_host, smtp_port, secure, username, vault_handle
+            `SELECT id, provider, address, smtp_host, smtp_port, secure, username,
+                    vault_handle, webhook_secret_handle
              FROM email_accounts`,
           )
           .all() as Array<{
           id: string;
+          provider: string;
           address: string;
           smtp_host: string;
           smtp_port: number;
           secure: number;
           username: string;
           vault_handle: string;
+          webhook_secret_handle: string | null;
         }>;
         const existingEmailById = new Map(existingEmailAccounts.map((row) => [row.id, row]));
         const existingEmailHandles = [
-          ...new Set(existingEmailAccounts.map((row) => row.vault_handle)),
+          ...new Set(
+            existingEmailAccounts.flatMap((row) =>
+              row.webhook_secret_handle
+                ? [row.vault_handle, row.webhook_secret_handle]
+                : [row.vault_handle],
+            ),
+          ),
         ];
         const usedEmailHandles = new Set(existingEmailHandles);
         const freshEmailRestoreHandle = (): string => {
@@ -2991,13 +3058,14 @@ export async function planAndRestoreBackup(
           return candidate;
         };
         const emailConnectionIdentity = (row: {
+          readonly provider: string;
           readonly address: string;
           readonly smtp_host: string;
           readonly smtp_port: number;
           readonly secure: number;
           readonly username: string;
         }): string =>
-          `${row.address}\u0000${row.smtp_host}\u0000${row.smtp_port}\u0000${row.secure}\u0000${row.username}`;
+          `${row.provider}\u0000${row.address}\u0000${row.smtp_host}\u0000${row.smtp_port}\u0000${row.secure}\u0000${row.username}`;
         const restoredEmailIds = new Set(restoredEmailAccounts.map(({ row }) => row.id));
         const unRestoredEmailRows = existingEmailAccounts.filter(
           (row) => !restoredEmailIds.has(row.id),
@@ -3006,6 +3074,7 @@ export async function planAndRestoreBackup(
           const existing = existingEmailById.get(account.id);
           const sameConnection =
             existing !== undefined &&
+            existing.provider === account.provider &&
             existing.address === account.address &&
             existing.smtp_host === account.smtp_host &&
             existing.smtp_port === account.smtp_port &&
@@ -3018,21 +3087,26 @@ export async function planAndRestoreBackup(
             identity: emailConnectionIdentity(account),
           };
         });
-        // Final handle decisions consider which shared rows still exist after this restore.
-        // A same-connection account keeps its local handle when every other final row that
-        // references the handle has the same connection identity; rows being rebound in this
-        // restore no longer count as sharing it. Ambiguous shared handles get a fresh handle.
         const restoredKeepersByHandle = new Map<string, typeof restoredEmailPlan>();
+        const restoredWebhookKeepersByHandle = new Map<string, typeof restoredEmailPlan>();
         for (const item of restoredEmailPlan) {
           if (!item.sameConnection || !item.existing) continue;
           const list = restoredKeepersByHandle.get(item.existing.vault_handle) ?? [];
           list.push(item);
           restoredKeepersByHandle.set(item.existing.vault_handle, list);
+          if (item.existing.webhook_secret_handle) {
+            const whList =
+              restoredWebhookKeepersByHandle.get(item.existing.webhook_secret_handle) ?? [];
+            whList.push(item);
+            restoredWebhookKeepersByHandle.set(item.existing.webhook_secret_handle, whList);
+          }
         }
         const emailHandlePlan = new Map<string, string>();
+        const emailWebhookHandlePlan = new Map<string, string | null>();
         for (const item of restoredEmailPlan) {
           if (!item.sameConnection || !item.existing) {
             emailHandlePlan.set(item.account.id, freshEmailRestoreHandle());
+            emailWebhookHandlePlan.set(item.account.id, null);
             continue;
           }
           const handle = item.existing.vault_handle;
@@ -3046,15 +3120,35 @@ export async function planAndRestoreBackup(
             item.account.id,
             conflictsUnrestored || conflictsRestored ? freshEmailRestoreHandle() : handle,
           );
+          const whHandle = item.existing.webhook_secret_handle;
+          if (!whHandle || item.account.provider === 'smtp') {
+            emailWebhookHandlePlan.set(item.account.id, null);
+          } else {
+            const whConflictsUnrestored = unRestoredEmailRows.some(
+              (row) =>
+                row.webhook_secret_handle === whHandle &&
+                emailConnectionIdentity(row) !== item.identity,
+            );
+            const whConflictsRestored = (restoredWebhookKeepersByHandle.get(whHandle) ?? []).some(
+              (other) => other.account.id !== item.account.id && other.identity !== item.identity,
+            );
+            emailWebhookHandlePlan.set(
+              item.account.id,
+              whConflictsUnrestored || whConflictsRestored ? null : whHandle,
+            );
+          }
         }
         for (const { row: account } of restoredEmailAccounts) {
           const vaultHandle = emailHandlePlan.get(account.id) ?? freshEmailRestoreHandle();
+          const webhookHandle = emailWebhookHandlePlan.get(account.id) ?? null;
           db.prepare(
             `INSERT INTO email_accounts (
-               id, address, display_name, smtp_host, smtp_port, secure, username,
-               vault_handle, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               id, provider, address, display_name, smtp_host, smtp_port, secure, username,
+               vault_handle, inbound_enabled, webhook_secret_handle, bound_owner_emails_json,
+               owner_auto_route, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
+               provider = excluded.provider,
                address = excluded.address,
                display_name = excluded.display_name,
                smtp_host = excluded.smtp_host,
@@ -3062,9 +3156,14 @@ export async function planAndRestoreBackup(
                secure = excluded.secure,
                username = excluded.username,
                vault_handle = excluded.vault_handle,
+               inbound_enabled = excluded.inbound_enabled,
+               webhook_secret_handle = excluded.webhook_secret_handle,
+               bound_owner_emails_json = excluded.bound_owner_emails_json,
+               owner_auto_route = excluded.owner_auto_route,
                updated_at = excluded.updated_at`,
           ).run(
             account.id,
+            account.provider,
             account.address,
             account.display_name,
             account.smtp_host,
@@ -3072,19 +3171,30 @@ export async function planAndRestoreBackup(
             account.secure,
             account.username,
             vaultHandle,
+            account.inbound_enabled,
+            webhookHandle,
+            account.bound_owner_emails_json,
+            account.owner_auto_route,
             account.created_at,
             account.updated_at,
           );
         }
-        // Rebound or replaced email rows abandon their former local vault handle. Delete those
-        // secrets only after the restore transaction commits, and never while another email
-        // row still references the handle.
+        // Rebound or replaced email rows abandon their former local vault handle(s). Delete
+        // those secrets only after the restore transaction commits, and never while another
+        // email row still references the handle.
         const finalEmailHandles = new Set(
           (
-            db.prepare('SELECT vault_handle FROM email_accounts').all() as Array<{
+            db
+              .prepare('SELECT vault_handle, webhook_secret_handle FROM email_accounts')
+              .all() as Array<{
               vault_handle: string;
+              webhook_secret_handle: string | null;
             }>
-          ).map((row) => row.vault_handle),
+          ).flatMap((row) =>
+            row.webhook_secret_handle
+              ? [row.vault_handle, row.webhook_secret_handle]
+              : [row.vault_handle],
+          ),
         );
         const staleEmailHandles = existingEmailHandles.filter(
           (handle) => handle.startsWith('cred://email_') && !finalEmailHandles.has(handle),

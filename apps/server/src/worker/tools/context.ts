@@ -410,6 +410,11 @@ export function createWorkerToolsContext(input: {
     readonly detail?: PermissionDetail | undefined;
   }): Record<string, unknown> | null => {
     try {
+      const effectiveOriginChannel =
+        ctx.originChannel ??
+        (typeof spec.metadata?.['origin_channel'] === 'string'
+          ? spec.metadata['origin_channel']
+          : undefined);
       authorizer.authorize({
         connector: request.connector,
         destination: request.destination,
@@ -417,6 +422,7 @@ export function createWorkerToolsContext(input: {
         run_id: spec.runId,
         ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
         ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
+        ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
         risk_tier: request.risk_tier,
         impact_summary: request.impact_summary,
         ...(request.detail ? { detail: request.detail } : {}),

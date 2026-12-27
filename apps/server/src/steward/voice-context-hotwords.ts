@@ -36,12 +36,14 @@ export function resolveVoiceContextHotwords(
       .prepare(
         `SELECT content_json FROM messages
          WHERE thread_id = ? AND role IN ('user', 'ailora')
+           AND json_extract(content_json, '$.email_source') IS NULL
          ORDER BY created_at DESC LIMIT 12`,
       )
       .all(resolvedThread.id) as Array<{ content_json: string }>;
     for (const row of msgRows) {
       try {
-        const parsed = JSON.parse(row.content_json) as { text?: unknown };
+        const parsed = JSON.parse(row.content_json) as { text?: unknown; email_source?: unknown };
+        if (parsed.email_source && typeof parsed.email_source === 'object') continue;
         if (typeof parsed.text === 'string' && parsed.text.trim()) {
           recentTexts.push(parsed.text);
         }

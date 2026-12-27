@@ -58,6 +58,7 @@ import type {
   PairingInvitePayload,
   PersonalVaultPayload,
   EmailAccountPayload,
+  InboundEmailView,
   PresetAvatarId,
   ProviderKind,
   RequestDetailPayload,
@@ -339,6 +340,8 @@ export function App() {
   const [bundledCatalog, setBundledCatalog] = useState<BundledCatalogPayload | null>(null);
   const [personalVault, setPersonalVault] = useState<PersonalVaultPayload | null>(null);
   const [emailAccounts, setEmailAccounts] = useState<EmailAccountPayload | null>(null);
+  const [inboundEmails, setInboundEmails] = useState<InboundEmailView[]>([]);
+  const [inboundEmailsLoading, setInboundEmailsLoading] = useState(false);
   const [backupPreview, setBackupPreview] = useState<BackupPreviewPayload | null>(null);
 
   // Modals & readers
@@ -718,6 +721,10 @@ export function App() {
       void ailoraApi
         .listEmailAccounts()
         .then((ea) => setEmailAccounts(ea))
+        .catch(() => undefined);
+      void ailoraApi
+        .listInboundEmails({ limit: 20 })
+        .then((res) => setInboundEmails(Array.isArray(res?.items) ? res.items : []))
         .catch(() => undefined);
       void ailoraApi
         .listPlugins()
@@ -1851,6 +1858,21 @@ export function App() {
               if (c.character.avatar?.preset_id) setPresetId(c.character.avatar.preset_id);
             })
             .catch(() => undefined);
+          if (evt.entity_type === 'email_account') {
+            void ailoraApi
+              .listEmailAccounts()
+              .then((ea) => setEmailAccounts(ea))
+              .catch(() => undefined);
+            void ailoraApi
+              .listInboundEmails({ limit: 20 })
+              .then((res) => setInboundEmails(Array.isArray(res?.items) ? res.items : []))
+              .catch(() => undefined);
+          } else if (evt.entity_type === 'inbound_email') {
+            void ailoraApi
+              .listInboundEmails({ limit: 20 })
+              .then((res) => setInboundEmails(Array.isArray(res?.items) ? res.items : []))
+              .catch(() => undefined);
+          }
           if (
             evt.entity_type === 'mcp_server' ||
             evt.entity_type === 'plugin' ||
@@ -4221,6 +4243,17 @@ export function App() {
               vaultCredentials={vaultCredentials}
               personalVault={personalVault}
               emailAccounts={emailAccounts}
+              inboundEmails={inboundEmails}
+              inboundEmailsLoading={inboundEmailsLoading}
+              onRefreshInboundEmails={async () => {
+                setInboundEmailsLoading(true);
+                try {
+                  const res = await ailoraApi.listInboundEmails({ limit: 20 });
+                  setInboundEmails(Array.isArray(res?.items) ? res.items : []);
+                } finally {
+                  setInboundEmailsLoading(false);
+                }
+              }}
               plugins={plugins}
               mcpServers={mcpServers}
               backupPreview={backupPreview}
@@ -4386,9 +4419,10 @@ export function App() {
               }}
               onDeleteEmailAccount={async (id) => {
                 await ailoraApi.deleteEmailAccount(id);
-                const [next, authRes] = await Promise.all([
+                const [next, authRes, inboundRes] = await Promise.all([
                   ailoraApi.listEmailAccounts().catch(() => null),
                   ailoraApi.listAuthorizations().catch(() => null),
+                  ailoraApi.listInboundEmails({ limit: 20 }).catch(() => null),
                 ]);
                 if (next) setEmailAccounts(next);
                 if (authRes) {
@@ -4396,6 +4430,9 @@ export function App() {
                   setPermissionActivity(
                     Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
                   );
+                }
+                if (inboundRes) {
+                  setInboundEmails(Array.isArray(inboundRes.items) ? inboundRes.items : []);
                 }
               }}
               onTestEmailAccount={(input) => ailoraApi.testEmailAccount(input)}
@@ -4664,6 +4701,8 @@ export function App() {
                 setBoards([]);
                 setLibraryItems([]);
                 setLibraryTrash(null);
+                setEmailAccounts(null);
+                setInboundEmails([]);
                 pendingComposerOpsRef.current = [];
                 composerDraftRef.current = EMPTY_COMPOSER_DRAFT;
                 composerIslandRef.current?.clearDraft();
