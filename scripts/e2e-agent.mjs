@@ -48,6 +48,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { buildCacheAudit } from './e2e-cache-audit.mjs';
+import { runDivergentAgentScenarios } from './e2e-agent-divergent.mjs';
 
 const ROOT = process.cwd();
 let activeE2eDbPath = '';
@@ -196,12 +197,14 @@ function parseCliArgs(argv) {
     apiKey: readEnv('AILORA_AGENT_E2E_API_KEY', 'AILORA_E2E_API_KEY'),
     maxBudgetUsd: Number(readEnv('AILORA_AGENT_E2E_MAX_BUDGET_USD') || '3'),
     maxTokens: Number(readEnv('AILORA_AGENT_E2E_MAX_TOKENS') || '2500000'),
-    maxScenarioTokens: Number(readEnv('AILORA_AGENT_E2E_MAX_SCENARIO_TOKENS') || '800000'),
+    maxScenarioTokens: Number(readEnv('AILORA_AGENT_E2E_MAX_SCENARIO_TOKENS') || '1500000'),
     minWarmCacheHit: Number(readEnv('AILORA_AGENT_E2E_MIN_WARM_CACHE_HIT') || '0.97'),
     maxScenarioMs: Number(readEnv('AILORA_AGENT_E2E_MAX_SCENARIO_MS') || '720000'),
     timeoutMs: Number(readEnv('AILORA_AGENT_E2E_TIMEOUT_MS') || '660000'),
     headed: false,
     scenariosFilter: null,
+    sandboxMode: (readEnv('AILORA_AGENT_E2E_SANDBOX_MODE') || 'auto').toLowerCase(),
+    browserMode: (readEnv('AILORA_AGENT_E2E_BROWSER_MODE') || 'auto').toLowerCase(),
     browserCdpUrl: readEnv('AILORA_AGENT_E2E_BROWSER_CDP_URL', 'AILORA_BROWSER_CDP_URL'),
     browserCdpPort: Number(readEnv('AILORA_AGENT_E2E_BROWSER_CDP_PORT') || '19222'),
   };
@@ -256,6 +259,12 @@ function parseCliArgs(argv) {
     else if (arg.startsWith('--timeout-ms='))
       opts.timeoutMs = Number(valueOf('--timeout-ms=')) || opts.timeoutMs;
     else if (arg === '--headed') opts.headed = true;
+    else if (arg === '--sandbox-mode') opts.sandboxMode = nextVal().toLowerCase();
+    else if (arg.startsWith('--sandbox-mode='))
+      opts.sandboxMode = valueOf('--sandbox-mode=').toLowerCase();
+    else if (arg === '--browser-mode') opts.browserMode = nextVal().toLowerCase();
+    else if (arg.startsWith('--browser-mode='))
+      opts.browserMode = valueOf('--browser-mode=').toLowerCase();
     else if (arg === '--browser-cdp-url') opts.browserCdpUrl = nextVal();
     else if (arg.startsWith('--browser-cdp-url='))
       opts.browserCdpUrl = valueOf('--browser-cdp-url=');
@@ -353,12 +362,17 @@ function parseStoredZip(buf) {
 }
 
 async function launchBrowser(headed) {
+  const linuxArgs = process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : [];
+  const customExe = process.env['AILORA_E2E_BROWSER_EXECUTABLE']?.trim();
+  if (customExe && existsSync(customExe)) {
+    return await chromium.launch({ executablePath: customExe, headless: !headed, args: linuxArgs });
+  }
   try {
-    return await chromium.launch({ headless: !headed });
+    return await chromium.launch({ headless: !headed, args: linuxArgs });
   } catch {
     for (const channel of ['msedge', 'chrome']) {
       try {
-        return await chromium.launch({ channel, headless: !headed });
+        return await chromium.launch({ channel, headless: !headed, args: linuxArgs });
       } catch {
         // try next install
       }
@@ -1031,6 +1045,10 @@ async function ensureDialogueView(page) {
     await closeDialogBtn.first().click();
     await page.waitForTimeout(160);
   }
+  if ((await page.locator('dialog[open]').count()) > 0) {
+    await page.keyboard.press('Escape').catch(() => undefined);
+    await page.waitForTimeout(160);
+  }
   const composer = page.locator('#ailoraComposer');
   if (await composer.isVisible().catch(() => false)) return;
   await closeCompanionPanel(page);
@@ -1064,14 +1082,17 @@ async function messageStats(page) {
     const runsJson = await runsRes.json().catch(() => ({}));
     const items = Array.isArray(msgJson.items) ? msgJson.items : [];
     const ailora = items.filter((m) => m.role === 'ailora');
-    const last = ailora.at(-1);
     let lastText = '';
-    if (last) {
+    for (let i = ailora.length - 1; i >= 0; i -= 1) {
       try {
-        const parsed = JSON.parse(String(last.content_json ?? '{}'));
-        lastText = typeof parsed.text === 'string' ? parsed.text.trim() : '';
+        const parsed = JSON.parse(String(ailora[i]?.content_json ?? '{}'));
+        const candidate = typeof parsed.text === 'string' ? parsed.text.trim() : '';
+        if (candidate) {
+          lastText = candidate;
+          break;
+        }
       } catch {
-        lastText = '';
+        // continue scanning prior ailora bubble
       }
     }
     return {
@@ -1430,11 +1451,28 @@ async function main() {
   const serverErrChunks = [];
   let browserSidecar = null;
   let sandboxBroker = null;
-  if (!opts.browserCdpUrl) {
-    browserSidecar = await startBrowserSidecar(outDir, opts.browserCdpPort);
-    opts.browserCdpUrl = browserSidecar.cdpUrl;
+  if (!opts.browserCdpUrl && opts.browserMode !== 'local') {
+    const hasSidecarBinary = Boolean(findBrowserExecutable());
+    if (opts.browserMode === 'cdp' || hasSidecarBinary) {
+      browserSidecar = await startBrowserSidecar(outDir, opts.browserCdpPort);
+      opts.browserCdpUrl = browserSidecar.cdpUrl;
+    }
   }
-  sandboxBroker = await startSandboxBroker(outDir, dataDir);
+  const wantDockerSandbox =
+    opts.sandboxMode === 'docker' ||
+    (opts.sandboxMode !== 'local' &&
+      spawnSync(
+        'docker',
+        [
+          'image',
+          'inspect',
+          process.env['AILORA_SANDBOX_IMAGE']?.trim() || 'ghcr.io/ebonyhtx/ailora-sandbox:latest',
+        ],
+        { cwd: ROOT, stdio: 'ignore', timeout: 8_000 },
+      ).status === 0);
+  if (wantDockerSandbox) {
+    sandboxBroker = await startSandboxBroker(outDir, dataDir);
+  }
 
   const child = spawn(process.execPath, [serverMain], {
     cwd: ROOT,
@@ -1451,9 +1489,13 @@ async function main() {
       AILORA_PUBLIC_DIR: webDist,
       AILORA_MASTER_KEY: resolvedMasterKey,
       AILORA_LOG_LEVEL: 'info',
-      AILORA_SANDBOX_BROKER_URL: sandboxBroker.baseUrl,
-      AILORA_BROKER_SECRET: sandboxBroker.secret,
-      AILORA_SANDBOX_IMAGE: sandboxBroker.sandboxImage,
+      ...(sandboxBroker
+        ? {
+            AILORA_SANDBOX_BROKER_URL: sandboxBroker.baseUrl,
+            AILORA_BROKER_SECRET: sandboxBroker.secret,
+            AILORA_SANDBOX_IMAGE: sandboxBroker.sandboxImage,
+          }
+        : {}),
       AILORA_BROWSER_BROKER_MANAGED: 'false',
       ...(opts.browserCdpUrl ? { AILORA_BROWSER_CDP_URL: opts.browserCdpUrl } : {}),
     },
@@ -4156,26 +4198,31 @@ async function main() {
       await page.keyboard.press('Control+K');
       const searchDlg = page.locator('dialog[aria-label="翻找"][open]');
       await searchDlg.waitFor({ state: 'visible', timeout: 5000 });
-      await searchDlg.locator('input[type="text"]').fill('留一盏灯');
-      await Promise.all([
-        page.waitForResponse(
-          (res) => res.url().includes('/api/search') && res.request().method() === 'GET',
-          { timeout: 8000 },
-        ),
-        searchDlg.getByRole('button', { name: '翻找', exact: true }).click(),
-      ]);
-      await searchDlg
-        .getByText('收藏', { exact: true })
-        .waitFor({ state: 'visible', timeout: 8000 });
-      await page.waitForTimeout(250);
-      const searchText = await searchDlg.innerText();
-      if (!searchText.includes('留一盏灯')) {
-        throw new Error('Unified search did not return 留一盏灯 result');
+      try {
+        await searchDlg.locator('input[type="text"]').fill('留一盏灯');
+        await Promise.all([
+          page.waitForResponse(
+            (res) => res.url().includes('/api/search') && res.request().method() === 'GET',
+            { timeout: 8000 },
+          ),
+          searchDlg.getByRole('button', { name: '翻找', exact: true }).click(),
+        ]);
+        await searchDlg
+          .getByText('收藏', { exact: true })
+          .waitFor({ state: 'visible', timeout: 8000 });
+        await page.waitForTimeout(250);
+        const searchText = await searchDlg.innerText();
+        if (!searchText.includes('留一盏灯')) {
+          throw new Error('Unified search did not return 留一盏灯 result');
+        }
+        await page.waitForTimeout(200);
+        await shot('A14-01-unified-search.png');
+      } finally {
+        if ((await searchDlg.count()) > 0) {
+          await page.keyboard.press('Escape').catch(() => undefined);
+          await searchDlg.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => undefined);
+        }
       }
-      await page.waitForTimeout(200);
-      await shot('A14-01-unified-search.png');
-      await page.keyboard.press('Escape');
-      await searchDlg.waitFor({ state: 'hidden', timeout: 5000 });
       await page.waitForTimeout(250);
 
       // Settings seven tabs: appearance theme/font persistence + model official price + usage ranges + plugins page + security/device surfaces.
@@ -4184,7 +4231,7 @@ async function main() {
       await settings.waitFor({ state: 'visible', timeout: 8000 });
       await page.waitForTimeout(300);
       await settings.getByRole('button', { name: /青瓷 · 晴昼/ }).click();
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(650);
       if ((await page.evaluate(() => document.documentElement.dataset.theme)) !== 'celadon-mist') {
         throw new Error('Theme switch to celadon-mist did not apply');
       }
@@ -4300,6 +4347,7 @@ async function main() {
       if (/夜间静谧时段|每日最多主动提醒次数|每日低频巡视次数/.test(await settings.innerText())) {
         throw new Error('Retired quiet-hours/daily-limit controls leaked into Settings');
       }
+      await page.waitForTimeout(450);
       await shot('A14-05-settings-rhythm.png');
 
       await settings.getByRole('tab', { name: /凭据|Security/ }).click();
@@ -4333,8 +4381,11 @@ async function main() {
       }
       await shot('A14-07-settings-usage.png');
 
-      // Plugins tab: install from a local plugin package, approve its MCP component, disable, remove.
-      const pluginDir = mkdtempSync(join(tmpdir(), 'ailora-e2e-plugin-'));
+      // Plugins tab: install from a local plugin package inside workspaceDataDir (H4/M3 confinement),
+      // approve its MCP component, disable, remove.
+      const stagedPluginsRoot = join(dataDir, 'staged-local');
+      mkdirSync(stagedPluginsRoot, { recursive: true });
+      const pluginDir = mkdtempSync(join(stagedPluginsRoot, 'ailora-e2e-plugin-'));
       try {
         writeFileSync(
           join(pluginDir, 'plugin.json'),
@@ -4829,6 +4880,28 @@ async function main() {
         archivedAndUnarchived: true,
         deletedGoalDeletedRoutine: true,
       };
+    });
+
+    // Divergent real-model user scenarios (A18-A24)
+    await runDivergentAgentScenarios({
+      recordScenario,
+      page,
+      baseHttpUrl,
+      dbPath,
+      opts,
+      budget,
+      shot,
+      apiGet,
+      apiSend,
+      dbQuery,
+      ensureDialogueView,
+      sendChat,
+      messageStats,
+      waitForSettled,
+      assertChatDomIntegrity,
+      assertHumanText,
+      assertLatestRunHealthy,
+      updateRuntimeSecrets,
     });
 
     // A16: Full backend data-flow audit + click every footprint/request/self record + final UI audit

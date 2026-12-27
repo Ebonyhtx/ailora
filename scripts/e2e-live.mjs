@@ -23,6 +23,7 @@ import { join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import { chromium } from 'playwright-core';
+import { runDivergentLiveScenarios } from './e2e-divergent-scenarios.mjs';
 
 const ROOT = process.cwd();
 
@@ -213,12 +214,17 @@ async function buildTestVideoFixture(browser, fixturesDir) {
 }
 
 async function launchBrowser(headed) {
+  const linuxArgs = process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : [];
+  const customExe = process.env['AILORA_E2E_BROWSER_EXECUTABLE']?.trim();
+  if (customExe && existsSync(customExe)) {
+    return await chromium.launch({ executablePath: customExe, headless: !headed, args: linuxArgs });
+  }
   try {
-    return await chromium.launch({ headless: !headed });
+    return await chromium.launch({ headless: !headed, args: linuxArgs });
   } catch {
     for (const channel of ['msedge', 'chrome']) {
       try {
-        return await chromium.launch({ channel, headless: !headed });
+        return await chromium.launch({ channel, headless: !headed, args: linuxArgs });
       } catch {
         // try next channel
       }
@@ -370,15 +376,29 @@ async function ensureRibbonOpen(page) {
 }
 
 async function ensureDialogueView(page) {
-  const closeDialogBtn = page.locator('dialog[open] button[aria-label="收合"]');
-  if ((await closeDialogBtn.count()) > 0 && (await closeDialogBtn.first().isVisible())) {
-    await closeDialogBtn.first().click();
-    await page.waitForTimeout(150);
+  const closeDialogBtn = page.locator(
+    'dialog[open] button[aria-label="收合"], dialog[open] button[aria-label="Close"], dialog[open] button[aria-label="关闭"]',
+  );
+  for (let i = 0; i < 3; i += 1) {
+    if ((await closeDialogBtn.count()) > 0 && (await closeDialogBtn.first().isVisible())) {
+      await closeDialogBtn.first().click();
+      await page.waitForTimeout(150);
+    } else if ((await page.locator('dialog[open]').count()) > 0) {
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(150);
+    } else {
+      break;
+    }
   }
   const composer = page.locator('#ailoraComposer');
   if (await composer.isVisible().catch(() => false)) return;
   await ensureRibbonOpen(page);
-  await page.locator('nav.bookmark-ribbon button[aria-label="对话"]').click();
+  await page
+    .locator(
+      'nav.bookmark-ribbon button[aria-label="对话"], nav.bookmark-ribbon button[aria-label="Dialogue"]',
+    )
+    .first()
+    .click();
   await composer.waitFor({ state: 'visible', timeout: 10_000 });
 }
 
@@ -425,28 +445,58 @@ async function main() {
   const serverLogChunks = [];
   const serverErrChunks = [];
 
-  const child = spawn(process.execPath, [serverMain], {
-    cwd: ROOT,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      NODE_ENV: 'development',
-      AILORA_PORT: String(opts.port),
-      AILORA_HOST: '127.0.0.1',
-      AILORA_DOMAIN: 'localhost',
-      AILORA_PUBLIC_ORIGIN:
-        process.env['AILORA_PUBLIC_ORIGIN']?.trim() || `http://127.0.0.1:${opts.port}`,
-      AILORA_DATA_DIR: dataDir,
-      AILORA_PUBLIC_DIR: webDist,
-      AILORA_MASTER_KEY: resolvedMasterKey,
-      AILORA_LOG_LEVEL: 'info',
-    },
-  });
+  const spawnAiloraServer = () => {
+    const proc = spawn(process.execPath, [serverMain], {
+      cwd: ROOT,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        NODE_ENV: 'development',
+        AILORA_PORT: String(opts.port),
+        AILORA_HOST: '127.0.0.1',
+        AILORA_DOMAIN: 'localhost',
+        AILORA_PUBLIC_ORIGIN:
+          process.env['AILORA_PUBLIC_ORIGIN']?.trim() || `http://127.0.0.1:${opts.port}`,
+        AILORA_DATA_DIR: dataDir,
+        AILORA_PUBLIC_DIR: webDist,
+        AILORA_MASTER_KEY: resolvedMasterKey,
+        AILORA_LOG_LEVEL: 'info',
+      },
+    });
+    proc.stdout.on('data', (chunk) => serverLogChunks.push(chunk.toString('utf8')));
+    proc.stderr.on('data', (chunk) => serverErrChunks.push(chunk.toString('utf8')));
+    return proc;
+  };
 
-  child.stdout.on('data', (chunk) => serverLogChunks.push(chunk.toString('utf8')));
-  child.stderr.on('data', (chunk) => serverErrChunks.push(chunk.toString('utf8')));
+  let child = spawnAiloraServer();
 
   const baseHttpUrl = `http://127.0.0.1:${opts.port}`;
+  const restartServer = async () => {
+    const prev = child;
+    const waitForExit = (proc, timeoutMs) =>
+      new Promise((resolveExit) => {
+        if (proc.exitCode !== null || proc.signalCode !== null) {
+          resolveExit(true);
+          return;
+        }
+        const timer = setTimeout(() => resolveExit(false), timeoutMs);
+        proc.once('exit', () => {
+          clearTimeout(timer);
+          resolveExit(true);
+        });
+      });
+    prev.kill('SIGTERM');
+    const exitedCleanly = await waitForExit(prev, 4000);
+    if (!exitedCleanly && prev.exitCode === null) {
+      prev.kill('SIGKILL');
+      await waitForExit(prev, 3000);
+    }
+    child = spawnAiloraServer();
+    const ok = await waitForHealthz(`${baseHttpUrl}/healthz`, 25_000);
+    if (!ok) {
+      throw new Error(`Ailora server failed healthz after restart on ${baseHttpUrl}`);
+    }
+  };
   const results = [];
   const consoleErrors = [];
   const pageErrors = [];
@@ -1417,21 +1467,24 @@ async function main() {
           const pairContext = await browserInstance.newContext({
             viewport: { width: 390, height: 844 },
           });
-          const pairPage = await pairContext.newPage();
-          await pairPage.goto(pairLink, { waitUntil: 'domcontentloaded' });
-          await pairPage
-            .getByText(/已从链接读取配对编号与口令/)
-            .waitFor({ state: 'visible', timeout: 10_000 });
-          const confirmPairing = pairPage.getByRole('button', {
-            name: /确认接入|Confirm Pairing/,
-          });
-          if (await confirmPairing.isDisabled()) {
-            throw new Error('Pairing HERO should enable Confirm Pairing after prefilling link');
+          try {
+            const pairPage = await pairContext.newPage();
+            await pairPage.goto(pairLink, { waitUntil: 'domcontentloaded' });
+            await pairPage
+              .getByText(/已从链接读取配对编号与口令|Pairing details loaded from the link/)
+              .waitFor({ state: 'visible', timeout: 10_000 });
+            const confirmPairing = pairPage.getByRole('button', {
+              name: /确认接入|Confirm Pairing/,
+            });
+            if (await confirmPairing.isDisabled()) {
+              throw new Error('Pairing HERO should enable Confirm Pairing after prefilling link');
+            }
+            await pairPage.screenshot({
+              path: join(screenshotsDir, 'S10-06b-pair-link-mobile.png'),
+            });
+          } finally {
+            await pairContext.close().catch(() => {});
           }
-          await pairPage.screenshot({
-            path: join(screenshotsDir, 'S10-06b-pair-link-mobile.png'),
-          });
-          await pairContext.close();
         }
 
         // Close settings via backdrop click & verify two-column Footprint detail modal when runs exist
@@ -2409,7 +2462,11 @@ async function main() {
           await frame.locator('#toc-6').click();
           await waitForFrame(
             frame,
-            async () => (await frame.evaluate(() => window.scrollY)) > initial.innerHeight * 3,
+            async () =>
+              await frame.evaluate(
+                (threshold) => window.scrollY > threshold && window.__scrollEvents >= 1,
+                initial.innerHeight * 3,
+              ),
             `${label} TOC jump scroll`,
           );
           const scrolled = await frame.evaluate(() => {
@@ -2508,8 +2565,15 @@ async function main() {
           // the embedded behavior (scroll jump, sticky/fixed, 100vh, back to top).
           const standalone = await page.context().newPage();
           try {
+            await standalone.bringToFront();
             await standalone.setViewportSize({ width: 1360, height: 860 });
             await standalone.setContent(longPreviewHtml, { waitUntil: 'load' });
+            await standalone.evaluate(
+              () =>
+                new Promise((resolve) =>
+                  window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)),
+                ),
+            );
             const standaloneInitial = await standalone.evaluate(() => ({
               innerHeight: window.innerHeight,
               heroHeight: document.getElementById('hero')?.getBoundingClientRect().height ?? 0,
@@ -2520,18 +2584,33 @@ async function main() {
             await standalone.locator('#toc-6').click();
             const standaloneDeadline = Date.now() + 4_000;
             let standaloneScrolled = 0;
+            let standaloneSticky = { stickyTop: 999, scrollEvents: 0 };
             while (Date.now() < standaloneDeadline) {
-              standaloneScrolled = await standalone.evaluate(() => window.scrollY);
-              if (standaloneScrolled > standaloneInitial.innerHeight * 3) break;
+              standaloneSticky = await standalone.evaluate(
+                () =>
+                  new Promise((resolve) =>
+                    window.requestAnimationFrame(() =>
+                      resolve({
+                        scrollY: window.scrollY,
+                        stickyTop:
+                          document.getElementById('bar')?.getBoundingClientRect().top ?? 999,
+                        scrollEvents: window.__scrollEvents,
+                      }),
+                    ),
+                  ),
+              );
+              standaloneScrolled = standaloneSticky.scrollY;
+              if (
+                standaloneScrolled > standaloneInitial.innerHeight * 3 &&
+                standaloneSticky.scrollEvents >= 1
+              ) {
+                break;
+              }
               await standalone.waitForTimeout(80);
             }
             if (standaloneScrolled <= standaloneInitial.innerHeight * 3) {
               throw new Error('Standalone TOC jump did not scroll');
             }
-            const standaloneSticky = await standalone.evaluate(() => ({
-              stickyTop: document.getElementById('bar')?.getBoundingClientRect().top ?? 999,
-              scrollEvents: window.__scrollEvents,
-            }));
             if (Math.abs(standaloneSticky.stickyTop) > 1 || standaloneSticky.scrollEvents < 1) {
               throw new Error(
                 `Standalone sticky/scroll mismatch: ${JSON.stringify(standaloneSticky)}`,
@@ -2543,6 +2622,7 @@ async function main() {
             });
           } finally {
             await standalone.close();
+            await previewPage.bringToFront().catch(() => {});
           }
 
           await previewPage.setViewportSize({ width: 390, height: 844 });
@@ -3524,6 +3604,19 @@ async function main() {
           webFetch: permissionAfterReset.policy.web_fetch,
         },
       };
+    });
+
+    await runDivergentLiveScenarios({
+      recordScenario,
+      page,
+      context,
+      browser,
+      baseHttpUrl,
+      dataDir,
+      screenshotsDir,
+      ensureDialogueView,
+      ensureRibbonOpen,
+      restartServer,
     });
   } finally {
     if (browser) {
