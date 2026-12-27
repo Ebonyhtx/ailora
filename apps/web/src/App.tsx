@@ -301,6 +301,9 @@ export function App() {
   const [latestRunnerPairing, setLatestRunnerPairing] = useState<RunnerPairingCodePayload | null>(
     null,
   );
+  const [localHostRunner, setLocalHostRunner] = useState<
+    import('./lib/types.js').LocalHostRunnerStatusRecord | null
+  >(null);
 
   const applyRunnerDevicesPayload = useCallback((payload: RunnerDevicesPayload) => {
     setRunnerEnabled(Boolean(payload.runner_enabled));
@@ -311,6 +314,7 @@ export function App() {
         : null,
     );
     setRunnerAllowInsecureLoopback(payload.allow_insecure_loopback === true);
+    setLocalHostRunner(payload.local_host ?? null);
     setExternalProfiles(
       Array.isArray(payload.external_profiles) ? [...payload.external_profiles] : [],
     );
@@ -333,6 +337,71 @@ export function App() {
       }
     }
   }, []);
+
+  const handleEnableLocalHostRunner = useCallback(async () => {
+    const res = await ailoraApi.enableLocalHostRunner();
+    setLocalHostRunner(res.status);
+    const devicesRes = await ailoraApi.listRunnerDevices().catch(() => null);
+    if (devicesRes) applyRunnerDevicesPayload(devicesRes);
+  }, [applyRunnerDevicesPayload]);
+
+  const handleDisableLocalHostRunner = useCallback(async () => {
+    const res = await ailoraApi.disableLocalHostRunner();
+    setLocalHostRunner(res.status);
+    const devicesRes = await ailoraApi.listRunnerDevices().catch(() => null);
+    if (devicesRes) applyRunnerDevicesPayload(devicesRes);
+  }, [applyRunnerDevicesPayload]);
+
+  const handleInstallHostAgent = useCallback(async (agentId: string, bridgeOnly: boolean) => {
+    const res = await ailoraApi.installHostAgent(agentId, {
+      confirmed: true,
+      bridge_only: bridgeOnly,
+    });
+    return res.job;
+  }, []);
+
+  const handlePollHostAgentInstall = useCallback(async (agentId: string) => {
+    const res = await ailoraApi.getHostAgentInstallStatus(agentId);
+    return res.job;
+  }, []);
+
+  const handleStartHostAgentLogin = useCallback(
+    async (agentId: string, mode: import('./lib/types.js').HostAgentLoginMode) => {
+      const res = await ailoraApi.startHostAgentLogin(agentId, mode);
+      return res.session;
+    },
+    [],
+  );
+
+  const handleSubmitHostAgentLogin = useCallback(
+    async (
+      agentId: string,
+      input: {
+        readonly session_id?: string | undefined;
+        readonly mode?: import('./lib/types.js').HostAgentLoginMode | undefined;
+        readonly code?: string | undefined;
+        readonly callback_url?: string | undefined;
+        readonly api_key?: string | undefined;
+        readonly env_var?: import('./lib/types.js').HostAgentCredentialEnvVar | undefined;
+      },
+    ) => {
+      const res = await ailoraApi.submitHostAgentLogin(agentId, input);
+      return res.session;
+    },
+    [],
+  );
+
+  const handlePollHostAgentLogin = useCallback(async (agentId: string) => {
+    const res = await ailoraApi.getHostAgentLoginStatus(agentId);
+    return res.session;
+  }, []);
+
+  const handleCancelHostAgentLogin = useCallback(
+    async (agentId: string, sessionId?: string | undefined) => {
+      await ailoraApi.cancelHostAgentLogin(agentId, sessionId);
+    },
+    [],
+  );
   const [latestInvite, setLatestInvite] = useState<PairingInvitePayload | null>(null);
   const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(null);
   const [modelConfigError, setModelConfigError] = useState<string | null>(null);
@@ -1916,6 +1985,15 @@ export function App() {
           });
           return;
         }
+        if (evt.entity_type === 'runner_local_host' || evt.entity_type === 'runner_device') {
+          scheduleCoalescedRefresh('runner_devices', () => {
+            void ailoraApi
+              .listRunnerDevices()
+              .then((r) => applyRunnerDevicesPayload(r))
+              .catch(() => undefined);
+          });
+          return;
+        }
         scheduleCoalescedRefresh('settings', () => {
           void ailoraApi
             .getSettings()
@@ -1979,7 +2057,13 @@ export function App() {
           .catch(() => undefined);
       }
     },
-    [cancelCoalescedRefresh, loadMessagesForThread, refreshMailbox, scheduleCoalescedRefresh],
+    [
+      applyRunnerDevicesPayload,
+      cancelCoalescedRefresh,
+      loadMessagesForThread,
+      refreshMailbox,
+      scheduleCoalescedRefresh,
+    ],
   );
 
   // Realtime WS multiplexer when paired & initial desk cursor hydrated
@@ -3659,6 +3743,7 @@ export function App() {
             runCalmViewTransition(() => setWorkspaceView('collection'));
           }}
           onOpenMailbox={() => {
+            setSplitDocked(false);
             setActiveBoardId(null);
             setSelectedLibraryItemId(null);
             runCalmViewTransition(() => setWorkspaceView('mailbox'));
@@ -4460,6 +4545,7 @@ export function App() {
               runnerDevices={runnerDevices}
               runnerPublicOrigin={runnerPublicOrigin}
               runnerAllowInsecureLoopback={runnerAllowInsecureLoopback}
+              localHostRunner={localHostRunner}
               externalProfiles={externalProfiles}
               hostAgents={hostAgents}
               hostAgentsLoading={hostAgentsLoading}
@@ -4475,6 +4561,14 @@ export function App() {
                 const res = await ailoraApi.listRunnerDevices();
                 applyRunnerDevicesPayload(res);
               }}
+              onEnableLocalHostRunner={handleEnableLocalHostRunner}
+              onDisableLocalHostRunner={handleDisableLocalHostRunner}
+              onInstallHostAgent={handleInstallHostAgent}
+              onPollHostAgentInstall={handlePollHostAgentInstall}
+              onStartHostAgentLogin={handleStartHostAgentLogin}
+              onSubmitHostAgentLogin={handleSubmitHostAgentLogin}
+              onPollHostAgentLogin={handlePollHostAgentLogin}
+              onCancelHostAgentLogin={handleCancelHostAgentLogin}
               onSaveModelConfig={async (payload) => {
                 const res = await ailoraApi.saveModelConfig(payload);
                 setModelConfig({
@@ -4814,7 +4908,13 @@ export function App() {
                 setLibraryTrash(null);
                 setEmailAccounts(null);
                 setInboundEmails([]);
+                hasMailboxDataRef.current = false;
                 setMailboxData(null);
+                setMailboxError(false);
+                setMailboxLoading(false);
+                setLocalHostRunner(null);
+                setHostAgents(undefined);
+                setLatestRunnerPairing(null);
                 pendingComposerOpsRef.current = [];
                 composerDraftRef.current = EMPTY_COMPOSER_DRAFT;
                 composerIslandRef.current?.clearDraft();

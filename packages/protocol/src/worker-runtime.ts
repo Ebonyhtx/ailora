@@ -571,9 +571,33 @@ export const RunnerDevicePublicSchema = z
   .strict();
 export type RunnerDevicePublic = z.infer<typeof RunnerDevicePublicSchema>;
 
+export const HostAgentLoginModeSchema = z.enum([
+  'device_code',
+  'oauth_code_paste',
+  'oauth_callback_replay',
+  'api_key',
+]);
+export type HostAgentLoginMode = z.infer<typeof HostAgentLoginModeSchema>;
+
+export const HostAgentAuthStatusSchema = z.enum(['signed_in', 'signed_out', 'unknown']);
+export type HostAgentAuthStatus = z.infer<typeof HostAgentAuthStatusSchema>;
+
+export const HostAgentCredentialEnvVarSchema = z.enum([
+  'ANTHROPIC_API_KEY',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'OPENAI_API_KEY',
+  'GEMINI_API_KEY',
+]);
+export type HostAgentCredentialEnvVar = z.infer<typeof HostAgentCredentialEnvVarSchema>;
+
+export interface HostAgentCredentialOption {
+  readonly env_var: HostAgentCredentialEnvVar;
+  readonly label: string;
+}
+
 /**
- * ADR-0099 canonical catalog of ACP-capable external coding CLIs for credential-free
- * discovery (`ailora-runner detect` / `pair` and read-only `GET /api/runner/host-agents`).
+ * ADR-0099 / ADR-0102 canonical catalog of ACP-capable external coding CLIs for credential-free
+ * discovery, 1-click official package install, and in-app headless login.
  */
 export interface KnownExternalAgentCliSpec {
   readonly id: string;
@@ -588,7 +612,17 @@ export interface KnownExternalAgentCliSpec {
   readonly install_command: string;
   /** Official ACP bridge install command when base CLI exists without an ACP adapter. */
   readonly bridge_install_command: string | null;
-  /** Local terminal sign-in command (Ailora never reads or uploads credentials). */
+  /** Closed official npm packages installed by 1-click host installer (empty if non-npm). */
+  readonly npm_packages: readonly string[];
+  /** Closed official npm packages installed when base CLI exists without ACP bridge. */
+  readonly bridge_npm_packages: readonly string[];
+  /** Whether Ailora can install this CLI directly into its user-writable managed tool prefix. */
+  readonly auto_installable: boolean;
+  /** Supported in-app headless login flows (order = UI preference). */
+  readonly login_modes: readonly HostAgentLoginMode[];
+  /** Closed allowlist of env vars accepted by `api_key` login mode for this CLI. */
+  readonly credential_env_options: readonly HostAgentCredentialOption[];
+  /** Local terminal sign-in command (Ailora never reads or uploads raw token files). */
   readonly login_command: string;
   readonly capabilities: readonly string[];
   readonly tool_families: readonly string[];
@@ -603,7 +637,15 @@ export const KNOWN_EXTERNAL_AGENT_CLIS: readonly KnownExternalAgentCliSpec[] = [
     base_command: 'claude',
     install_command: 'npm install -g @anthropic-ai/claude-code',
     bridge_install_command: 'npm install -g @agentclientprotocol/claude-agent-acp',
-    login_command: 'claude',
+    npm_packages: ['@anthropic-ai/claude-code', '@agentclientprotocol/claude-agent-acp'],
+    bridge_npm_packages: ['@agentclientprotocol/claude-agent-acp'],
+    auto_installable: true,
+    login_modes: ['oauth_code_paste', 'api_key'],
+    credential_env_options: [
+      { env_var: 'CLAUDE_CODE_OAUTH_TOKEN', label: 'Claude Pro/Max OAuth Token (setup-token)' },
+      { env_var: 'ANTHROPIC_API_KEY', label: 'Anthropic API Key' },
+    ],
+    login_command: 'claude auth login',
     capabilities: ['code', 'files', 'documents', 'research'],
     tool_families: ['files', 'shell'],
   },
@@ -615,7 +657,12 @@ export const KNOWN_EXTERNAL_AGENT_CLIS: readonly KnownExternalAgentCliSpec[] = [
     base_command: 'codex',
     install_command: 'npm install -g @openai/codex',
     bridge_install_command: 'npm install -g @zed-industries/codex-acp',
-    login_command: 'codex login',
+    npm_packages: ['@openai/codex', '@zed-industries/codex-acp'],
+    bridge_npm_packages: ['@zed-industries/codex-acp'],
+    auto_installable: true,
+    login_modes: ['device_code', 'api_key'],
+    credential_env_options: [{ env_var: 'OPENAI_API_KEY', label: 'OpenAI API Key' }],
+    login_command: 'codex login --device-auth',
     capabilities: ['code', 'files', 'documents'],
     tool_families: ['files', 'shell'],
   },
@@ -627,6 +674,11 @@ export const KNOWN_EXTERNAL_AGENT_CLIS: readonly KnownExternalAgentCliSpec[] = [
     base_command: 'gemini',
     install_command: 'npm install -g @google/gemini-cli',
     bridge_install_command: null,
+    npm_packages: ['@google/gemini-cli'],
+    bridge_npm_packages: [],
+    auto_installable: true,
+    login_modes: ['oauth_callback_replay', 'api_key'],
+    credential_env_options: [{ env_var: 'GEMINI_API_KEY', label: 'Gemini API Key' }],
     login_command: 'gemini',
     capabilities: ['code', 'files', 'documents', 'research'],
     tool_families: ['files', 'shell'],
@@ -639,6 +691,14 @@ export const KNOWN_EXTERNAL_AGENT_CLIS: readonly KnownExternalAgentCliSpec[] = [
     base_command: 'opencode',
     install_command: 'npm install -g opencode-ai',
     bridge_install_command: null,
+    npm_packages: ['opencode-ai'],
+    bridge_npm_packages: [],
+    auto_installable: true,
+    login_modes: ['api_key'],
+    credential_env_options: [
+      { env_var: 'ANTHROPIC_API_KEY', label: 'Anthropic API Key' },
+      { env_var: 'OPENAI_API_KEY', label: 'OpenAI API Key' },
+    ],
     login_command: 'opencode auth login',
     capabilities: ['code', 'files', 'documents'],
     tool_families: ['files', 'shell'],
@@ -651,7 +711,12 @@ export const KNOWN_EXTERNAL_AGENT_CLIS: readonly KnownExternalAgentCliSpec[] = [
     base_command: 'agy',
     install_command: 'agy --version',
     bridge_install_command: null,
-    login_command: 'agy login',
+    npm_packages: [],
+    bridge_npm_packages: [],
+    auto_installable: false,
+    login_modes: ['oauth_code_paste'],
+    credential_env_options: [],
+    login_command: 'agy login --no-browser',
     capabilities: ['code', 'files', 'documents', 'research'],
     tool_families: ['files', 'shell'],
   },
@@ -673,6 +738,21 @@ export const DetectedExternalAgentSchema = z
     install_command: z.string().min(1).max(300),
     bridge_install_command: z.string().min(1).max(300).nullable(),
     login_command: z.string().min(1).max(200),
+    auto_installable: z.boolean().default(false),
+    managed_install: z.boolean().default(false),
+    login_modes: z.array(HostAgentLoginModeSchema).max(6).default([]),
+    auth_status: HostAgentAuthStatusSchema.default('unknown'),
+    credential_env_options: z
+      .array(
+        z
+          .object({
+            env_var: HostAgentCredentialEnvVarSchema,
+            label: z.string().min(1).max(120),
+          })
+          .strict(),
+      )
+      .max(6)
+      .default([]),
     capabilities: z.array(z.string().min(1).max(64)).max(32).default([]),
     tool_families: z.array(z.string().min(1).max(64)).max(32).default([]),
   })
@@ -686,6 +766,97 @@ export const HostExternalAgentsResponseSchema = z
   })
   .strict();
 export type HostExternalAgentsResponse = z.infer<typeof HostExternalAgentsResponseSchema>;
+
+export const HostAgentInstallRequestSchema = z
+  .object({
+    confirmed: z.literal(true),
+    bridge_only: z.boolean().default(false),
+  })
+  .strict();
+export type HostAgentInstallRequest = z.infer<typeof HostAgentInstallRequestSchema>;
+
+export const HostAgentInstallJobSchema = z
+  .object({
+    job_id: z.string().min(1).max(120),
+    agent_id: ProfileIdSchema,
+    status: z.enum(['running', 'completed', 'failed']),
+    packages: z.array(z.string().min(1).max(160)).max(8),
+    started_at: z.string().min(1).max(64),
+    finished_at: z.string().min(1).max(64).nullable(),
+    error_code: z.string().min(1).max(80).nullable(),
+    error_message: z.string().max(400).nullable(),
+    log_tail: z.string().max(4000),
+  })
+  .strict();
+export type HostAgentInstallJob = z.infer<typeof HostAgentInstallJobSchema>;
+
+export const HostAgentLoginStartRequestSchema = z
+  .object({
+    mode: HostAgentLoginModeSchema,
+  })
+  .strict();
+export type HostAgentLoginStartRequest = z.infer<typeof HostAgentLoginStartRequestSchema>;
+
+export const HostAgentLoginSubmitRequestSchema = z
+  .object({
+    session_id: z.string().min(1).max(120).optional(),
+    mode: HostAgentLoginModeSchema.optional(),
+    code: z.string().min(1).max(2048).optional(),
+    callback_url: z.string().min(1).max(4096).optional(),
+    api_key: z.string().min(1).max(4096).optional(),
+    env_var: HostAgentCredentialEnvVarSchema.optional(),
+  })
+  .strict();
+export type HostAgentLoginSubmitRequest = z.infer<typeof HostAgentLoginSubmitRequestSchema>;
+
+export const HostAgentLoginSessionSchema = z
+  .object({
+    session_id: z.string().min(1).max(120),
+    agent_id: ProfileIdSchema,
+    mode: HostAgentLoginModeSchema,
+    status: z.enum([
+      'starting',
+      'awaiting_browser',
+      'awaiting_code',
+      'awaiting_callback',
+      'completed',
+      'failed',
+      'cancelled',
+    ]),
+    auth_url: z.string().max(4096).nullable(),
+    user_code: z.string().max(64).nullable(),
+    message: z.string().max(400).nullable(),
+    started_at: z.string().min(1).max(64),
+    finished_at: z.string().min(1).max(64).nullable(),
+    expires_at: z.string().min(1).max(64),
+  })
+  .strict();
+export type HostAgentLoginSession = z.infer<typeof HostAgentLoginSessionSchema>;
+
+export const LocalHostRunnerEnableRequestSchema = z
+  .object({
+    workspaces: z.array(z.string().min(1).max(1000)).max(16).optional(),
+    agents: z.array(ProfileIdSchema).max(16).optional(),
+    display_name: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+export type LocalHostRunnerEnableRequest = z.infer<typeof LocalHostRunnerEnableRequestSchema>;
+
+export const LocalHostRunnerStatusSchema = z
+  .object({
+    enabled: z.boolean(),
+    running: z.boolean(),
+    online: z.boolean(),
+    device_id: z.string().min(1).max(120).nullable(),
+    display_name: z.string().min(1).max(200).nullable(),
+    workspaces: z.array(z.string().min(1).max(1000)).max(16),
+    default_workspace: z.string().min(1).max(1000),
+    profile_ids: z.array(ProfileIdSchema).max(32),
+    last_error: z.string().max(400).nullable(),
+    started_at: z.string().min(1).max(64).nullable(),
+  })
+  .strict();
+export type LocalHostRunnerStatus = z.infer<typeof LocalHostRunnerStatusSchema>;
 
 function stripShellControlChars(value: string): string {
   let out = '';

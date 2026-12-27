@@ -239,6 +239,99 @@ export const ailoraApi = {
     return requestJson(`/api/runner/host-agents${refresh ? '?refresh=1' : ''}`);
   },
 
+  installHostAgent(
+    agentId: string,
+    input: { readonly confirmed: true; readonly bridge_only?: boolean | undefined },
+  ): Promise<{ readonly job: import('./types.js').HostAgentInstallJobRecord }> {
+    return requestJson(`/api/runner/host-agents/${encodeURIComponent(agentId)}/install`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmed: true, bridge_only: input.bridge_only === true }),
+    });
+  },
+
+  getHostAgentInstallStatus(
+    agentId: string,
+  ): Promise<{ readonly job: import('./types.js').HostAgentInstallJobRecord | null }> {
+    return requestJson(`/api/runner/host-agents/${encodeURIComponent(agentId)}/install`);
+  },
+
+  startHostAgentLogin(
+    agentId: string,
+    mode: import('./types.js').HostAgentLoginMode,
+  ): Promise<{ readonly session: import('./types.js').HostAgentLoginSessionRecord }> {
+    return requestJson(`/api/runner/host-agents/${encodeURIComponent(agentId)}/login/start`, {
+      method: 'POST',
+      body: JSON.stringify({ mode }),
+    });
+  },
+
+  submitHostAgentLogin(
+    agentId: string,
+    input: {
+      readonly session_id?: string | undefined;
+      readonly mode?: import('./types.js').HostAgentLoginMode | undefined;
+      readonly code?: string | undefined;
+      readonly callback_url?: string | undefined;
+      readonly api_key?: string | undefined;
+      readonly env_var?: import('./types.js').HostAgentCredentialEnvVar | undefined;
+    },
+  ): Promise<{ readonly session: import('./types.js').HostAgentLoginSessionRecord }> {
+    return requestJson(`/api/runner/host-agents/${encodeURIComponent(agentId)}/login/submit`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getHostAgentLoginStatus(
+    agentId: string,
+  ): Promise<{ readonly session: import('./types.js').HostAgentLoginSessionRecord | null }> {
+    return requestJson(`/api/runner/host-agents/${encodeURIComponent(agentId)}/login/status`);
+  },
+
+  cancelHostAgentLogin(
+    agentId: string,
+    sessionId?: string | undefined,
+  ): Promise<{
+    readonly ok: boolean;
+    readonly session: import('./types.js').HostAgentLoginSessionRecord | null;
+  }> {
+    return requestJson(`/api/runner/host-agents/${encodeURIComponent(agentId)}/login/cancel`, {
+      method: 'POST',
+      body: JSON.stringify(sessionId ? { session_id: sessionId } : {}),
+    });
+  },
+
+  getLocalHostRunnerStatus(): Promise<{
+    readonly supported: boolean;
+    readonly status: import('./types.js').LocalHostRunnerStatusRecord | null;
+  }> {
+    return requestJson('/api/runner/local-host/status');
+  },
+
+  enableLocalHostRunner(input?: {
+    readonly workspaces?: readonly string[] | undefined;
+    readonly agents?: readonly string[] | undefined;
+    readonly display_name?: string | undefined;
+  }): Promise<{
+    readonly ok: boolean;
+    readonly status: import('./types.js').LocalHostRunnerStatusRecord;
+  }> {
+    return requestJson('/api/runner/local-host/enable', {
+      method: 'POST',
+      body: JSON.stringify(input ?? {}),
+    });
+  },
+
+  disableLocalHostRunner(): Promise<{
+    readonly ok: boolean;
+    readonly status: import('./types.js').LocalHostRunnerStatusRecord;
+  }> {
+    return requestJson('/api/runner/local-host/disable', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
   createRunnerPairingCode(ttlSeconds = 300): Promise<RunnerPairingCodePayload> {
     return requestJson('/api/runner/pairing-codes', {
       method: 'POST',

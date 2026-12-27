@@ -8,7 +8,7 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import {
   AiloraError,
   DetectedExternalAgentSchema,
@@ -77,17 +77,29 @@ export function extractSafeNodeScriptFromCmdShim(
       return null;
     }
     const raw = readFileSync(cmdAbsPath, 'utf8');
-    const match = /"%dp0%\\([^"\r\n]+?\.(?:c|m)?js)"/i.exec(raw);
-    if (!match?.[1]) return null;
+    // Match official Node npm.cmd (`NPM_CLI_JS=%~dp0\node_modules\npm\bin\npm-cli.js`),
+    // standard npm `.bin` shims (`"%dp0%\..\pkg\cli.js"`), or `%~dp0\...` node scripts.
+    const npmCliMatch = /NPM_CLI_JS=%~?dp0%?[\\/]+([^"\r\n]+?\.(?:c|m)?js)/i.exec(raw);
+    const dp0Match = /"%(?:~dp0|dp0%)[\\/]+([^"\r\n]+?\.(?:c|m)?js)"/i.exec(raw);
+    const relTarget = npmCliMatch?.[1] ?? dp0Match?.[1];
+    if (!relTarget) return null;
     const realShimDir = realpathSync(dirname(cmdAbsPath));
-    const relNormalized = match[1].replace(/\\/g, sep);
+    // Allow sibling package resolution under enclosing `node_modules` when the shim resides
+    // in `.../node_modules/.bin`, while strictly refusing escapes outside that boundary.
+    const shimDirBase = basename(realShimDir).toLowerCase();
+    const parentDir = dirname(realShimDir);
+    const allowedRoot =
+      shimDirBase === '.bin' && basename(parentDir).toLowerCase() === 'node_modules'
+        ? realpathSync(parentDir)
+        : realShimDir;
+    const relNormalized = relTarget.replace(/\\/g, sep);
     const candidate = resolve(realShimDir, relNormalized);
     if (!existsSync(candidate)) return null;
     const realCandidate = realpathSync(candidate);
     if (!statSync(realCandidate).isFile()) return null;
-    const normDir = platform === 'win32' ? realShimDir.toLowerCase() : realShimDir;
+    const normRoot = platform === 'win32' ? allowedRoot.toLowerCase() : allowedRoot;
     const normCandidate = platform === 'win32' ? realCandidate.toLowerCase() : realCandidate;
-    if (!normCandidate.startsWith(`${normDir}${sep}`)) return null;
+    if (!normCandidate.startsWith(`${normRoot}${sep}`)) return null;
     return realCandidate;
   } catch {
     return null;
@@ -306,6 +318,11 @@ async function detectOneCli(
     install_command: spec.install_command,
     bridge_install_command: spec.bridge_install_command,
     login_command: spec.login_command,
+    auto_installable: spec.auto_installable,
+    managed_install: false,
+    login_modes: [...spec.login_modes],
+    auth_status: 'unknown',
+    credential_env_options: spec.credential_env_options.map((o) => ({ ...o })),
     capabilities: [...spec.capabilities],
     tool_families: [...spec.tool_families],
   });
@@ -361,6 +378,7 @@ export function detectedAgentsToRunnerProfiles(
       ...(options.defaultWorkspace ? { workspace: options.defaultWorkspace } : {}),
       capabilities: [...item.agent.capabilities],
       tool_families: [...item.agent.tool_families],
+      passthrough_env_vars: [],
       healthy: true,
     });
   }

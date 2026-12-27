@@ -32,9 +32,12 @@ import { type ModelGateway } from '../llm/index.js';
 import {
   RoutineScheduler,
   type BrowserSessionManager,
+  type HostAgentInstaller,
+  type HostAgentLoginManager,
   type QuiesceRunSandboxJobsFn,
   type RunnerRegistry,
   type RunStore,
+  type SameHostRunnerManager,
 } from '../orchestrator/index.js';
 import {
   getDiskHealth,
@@ -305,12 +308,17 @@ export interface CreateInteractionAppDeps {
   /** Unified external runtime profile provider (ACP runners + configured A2A agents). */
   readonly runtimeProfiles?:
     (() => Promise<readonly AgentProfileCard[]> | readonly AgentProfileCard[]) | undefined;
-  /** ADR-0099: read-only credential-free CLI detector for the Ailora host. */
+  /** ADR-0099 / ADR-0102: read-only CLI detector, 1-click installer, headless login, and same-host runner. */
   readonly detectHostAgents?:
     | ((options?: {
         readonly forceRefresh?: boolean | undefined;
       }) => Promise<HostExternalAgentsResponse>)
     | undefined;
+  readonly hostAgentInstaller?: HostAgentInstaller | undefined;
+  readonly hostAgentLogin?: HostAgentLoginManager | undefined;
+  readonly sameHostRunner?: SameHostRunnerManager | undefined;
+  readonly clearHostAgentCredentials?: (() => void) | undefined;
+  readonly invalidateHostAgents?: (() => void) | undefined;
   readonly onHeartbeatSettingsChanged?: (() => void) | undefined;
   readonly progress?: ThreadProgressCoordinator | undefined;
   readonly pluginFetchArchive?:
@@ -489,6 +497,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       p.startsWith('/api/models/vault/') ||
       p === '/api/runner/pairing' ||
       p.startsWith('/api/runner/pairing/') ||
+      p === '/api/runner/host-agents' ||
+      p.startsWith('/api/runner/host-agents/') ||
+      p === '/api/runner/local-host' ||
+      p.startsWith('/api/runner/local-host/') ||
       p === '/api/bundle-preview' ||
       p.startsWith('/api/bundle-preview/') ||
       (p.startsWith('/api/library/') && p.endsWith('/bundle-preview'))

@@ -7,18 +7,16 @@ import {
   LoaderCircle as Loader2,
   QrCode,
 } from 'lucide-react';
-import { buildRunnerPairCommand } from '@ailora/protocol';
 import {
   AnimatedArchive as Archive,
   AnimatedCheck as Check,
   AnimatedCopy as Copy,
   AnimatedEye as Eye,
   AnimatedEyeOff as EyeOff,
-  AnimatedRefreshCw as RefreshCw,
 } from '../motion/icons/index.js';
 import { Checkbox } from '../ui/Checkbox.js';
 import { HoldButton } from '../reactbits/HoldButton.js';
-import { CodeSlots } from '../reactbits/CodeSlots.js';
+import { ExternalAgentsCard } from './ExternalAgentsCard.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
 import { formatSettingsCopy } from '../../lib/copy/settings.js';
@@ -28,7 +26,12 @@ import type {
   BackupScope,
   DetectedExternalAgentRecord,
   DeviceRecord,
+  HostAgentCredentialEnvVar,
+  HostAgentInstallJobRecord,
+  HostAgentLoginMode,
+  HostAgentLoginSessionRecord,
   LocaleCode,
+  LocalHostRunnerStatusRecord,
   PairingInvitePayload,
   ResetPreviewPayload,
   RunnerDeviceRecord,
@@ -73,6 +76,7 @@ export interface DeviceDataSectionProps {
   readonly runnerDevices?: readonly RunnerDeviceRecord[] | undefined;
   readonly runnerPublicOrigin?: string | null | undefined;
   readonly runnerAllowInsecureLoopback?: boolean | undefined;
+  readonly localHostRunner?: LocalHostRunnerStatusRecord | null | undefined;
   readonly externalProfiles?: readonly RunnerProfileCardRecord[] | undefined;
   readonly hostAgents?: readonly DetectedExternalAgentRecord[] | undefined;
   readonly hostAgentsLoading?: boolean | undefined;
@@ -81,6 +85,32 @@ export interface DeviceDataSectionProps {
   readonly latestRunnerPairing?: RunnerPairingCodePayload | null | undefined;
   readonly onCreateRunnerPairing?: (() => Promise<void>) | undefined;
   readonly onRevokeRunnerDevice?: ((id: string) => Promise<void>) | undefined;
+  readonly onEnableLocalHostRunner?: (() => Promise<void>) | undefined;
+  readonly onDisableLocalHostRunner?: (() => Promise<void>) | undefined;
+  readonly onInstallHostAgent?:
+    ((agentId: string, bridgeOnly: boolean) => Promise<HostAgentInstallJobRecord>) | undefined;
+  readonly onPollHostAgentInstall?:
+    ((agentId: string) => Promise<HostAgentInstallJobRecord | null>) | undefined;
+  readonly onStartHostAgentLogin?:
+    | ((agentId: string, mode: HostAgentLoginMode) => Promise<HostAgentLoginSessionRecord>)
+    | undefined;
+  readonly onSubmitHostAgentLogin?:
+    | ((
+        agentId: string,
+        input: {
+          readonly session_id?: string | undefined;
+          readonly mode?: HostAgentLoginMode | undefined;
+          readonly code?: string | undefined;
+          readonly callback_url?: string | undefined;
+          readonly api_key?: string | undefined;
+          readonly env_var?: HostAgentCredentialEnvVar | undefined;
+        },
+      ) => Promise<HostAgentLoginSessionRecord>)
+    | undefined;
+  readonly onPollHostAgentLogin?:
+    ((agentId: string) => Promise<HostAgentLoginSessionRecord | null>) | undefined;
+  readonly onCancelHostAgentLogin?:
+    ((agentId: string, sessionId?: string | undefined) => Promise<void>) | undefined;
   readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
@@ -154,6 +184,7 @@ export function DeviceDataSection({
   runnerDevices = [],
   runnerPublicOrigin = null,
   runnerAllowInsecureLoopback = false,
+  localHostRunner = null,
   externalProfiles = [],
   hostAgents,
   hostAgentsLoading = false,
@@ -162,6 +193,14 @@ export function DeviceDataSection({
   latestRunnerPairing = null,
   onCreateRunnerPairing,
   onRevokeRunnerDevice,
+  onEnableLocalHostRunner,
+  onDisableLocalHostRunner,
+  onInstallHostAgent,
+  onPollHostAgentInstall,
+  onStartHostAgentLogin,
+  onSubmitHostAgentLogin,
+  onPollHostAgentLogin,
+  onCancelHostAgentLogin,
 }: DeviceDataSectionProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -169,9 +208,6 @@ export function DeviceDataSection({
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [refreshingDevices, setRefreshingDevices] = useState(false);
-  const [creatingRunnerPairing, setCreatingRunnerPairing] = useState(false);
-  const [confirmRunnerRevokeId, setConfirmRunnerRevokeId] = useState<string | null>(null);
-  const [revokingRunnerId, setRevokingRunnerId] = useState<string | null>(null);
   const hostAgentsRequestedRef = useRef(false);
 
   useEffect(() => {
@@ -275,10 +311,6 @@ export function DeviceDataSection({
   const activeDevices = devices.filter((d) => !d.revoked_at);
   const revokedDeviceCount = devices.length - activeDevices.length;
   const inviteExpired = Boolean(latestInvite && Date.parse(latestInvite.expires_at) <= nowMs);
-  const activeRunnerDevices = runnerDevices.filter((d) => !d.revoked_at);
-  const runnerCodeExpired = Boolean(
-    latestRunnerPairing && Date.parse(latestRunnerPairing.expires_at) <= nowMs,
-  );
   const copyText = (key: string, text: string) => {
     const execFallbackCopy = (): boolean => {
       try {
@@ -738,497 +770,38 @@ export function DeviceDataSection({
         ) : null}
       </section>
 
-      {/* External worker runner devices (outbound-only ailora-runner) */}
-      <section className="settings-card space-y-3" data-testid="runner-devices-section">
-        <div className="settings-card-head settings-card-head-row">
-          <div>
-            <div className="settings-eyebrow">{copy.settings.devices.runnerEyebrow}</div>
-            <h4 className="settings-card-title">{copy.settings.devices.runnerTitle}</h4>
-            <p className="settings-card-desc">{copy.settings.devices.runnerDesc}</p>
-          </div>
-          {runnerEnabled && onCreateRunnerPairing ? (
-            <button
-              type="button"
-              disabled={creatingRunnerPairing}
-              onClick={() => {
-                setCreatingRunnerPairing(true);
-                void onCreateRunnerPairing()
-                  .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
-                  .finally(() => setCreatingRunnerPairing(false));
-              }}
-              className="settings-btn settings-btn-small"
-            >
-              {creatingRunnerPairing ? (
-                <Loader2
-                  size={16}
-                  className="animate-spin motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-              ) : null}
-              <span>
-                {creatingRunnerPairing
-                  ? copy.settings.devices.runnerGeneratingBtn
-                  : copy.settings.devices.runnerGenerateBtn}
-              </span>
-            </button>
-          ) : null}
-        </div>
-
-        {!runnerEnabled ? (
-          <div className="settings-empty">{copy.settings.devices.runnerDisabled}</div>
-        ) : (
-          <>
-            {latestRunnerPairing ? (
-              <div
-                className="rounded-xl px-3 py-3 space-y-2.5 text-xs"
-                style={{ background: 'var(--ailora-surface-paper)' }}
-                data-testid="runner-pairing-code"
-              >
-                <div className="device-list-title-row">
-                  <span className="settings-eyebrow">
-                    {copy.settings.devices.runnerPairingCodeLabel}
-                  </span>
-                  {runnerCodeExpired ? (
-                    <span className="device-list-badge">{copy.settings.devices.inviteExpired}</span>
-                  ) : null}
-                </div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  {/^\d{6}$/.test(latestRunnerPairing.pairing_code.trim()) ? (
-                    <CodeSlots
-                      length={6}
-                      value={latestRunnerPairing.pairing_code.trim()}
-                      readOnly
-                      ariaLabel={copy.settings.devices.runnerPairingCodeLabel}
-                    />
-                  ) : (
-                    <code className="text-sm break-all select-all">
-                      {latestRunnerPairing.pairing_code}
-                    </code>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => copyText('runner_code', latestRunnerPairing.pairing_code)}
-                    aria-label={copy.settings.devices.runnerCopyCodeAria}
-                    className="settings-btn settings-btn-quiet settings-btn-small"
-                  >
-                    {copiedField === 'runner_code' ? (
-                      <Check size={16} aria-hidden="true" />
-                    ) : (
-                      <Copy size={16} aria-hidden="true" />
-                    )}
-                    <span>
-                      {copiedField === 'runner_code'
-                        ? copy.settings.devices.copiedBtn
-                        : copy.settings.devices.runnerCopyCodeBtn}
-                    </span>
-                  </button>
-                </div>
-                {(() => {
-                  const fallbackOrigin =
-                    typeof window !== 'undefined' && window.location?.origin
-                      ? window.location.origin
-                      : 'https://ailora.example';
-                  const pairCmd = buildRunnerPairCommand({
-                    publicOrigin: runnerPublicOrigin || fallbackOrigin,
-                    pairingCode: latestRunnerPairing.pairing_code,
-                    allowInsecureLoopback: runnerAllowInsecureLoopback,
-                    workspacePlaceholder: copy.settings.devices.runnerWorkspacePlaceholder,
-                  });
-                  return (
-                    <div
-                      className="rounded-lg px-2.5 py-2 space-y-1.5 border"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        borderColor: 'var(--ailora-border-subtle)',
-                      }}
-                      data-testid="runner-pair-command"
-                    >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className="settings-eyebrow">
-                          {copy.settings.devices.runnerPairCommandLabel}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => copyText('runner_cmd', pairCmd)}
-                          aria-label={copy.settings.devices.runnerCopyCommandAria}
-                          className="settings-btn settings-btn-quiet settings-btn-small"
-                        >
-                          {copiedField === 'runner_cmd' ? (
-                            <Check size={16} aria-hidden="true" />
-                          ) : (
-                            <Copy size={16} aria-hidden="true" />
-                          )}
-                          <span>
-                            {copiedField === 'runner_cmd'
-                              ? copy.settings.devices.copiedBtn
-                              : copy.settings.devices.runnerCopyCommandBtn}
-                          </span>
-                        </button>
-                      </div>
-                      <code
-                        className="block text-xs break-words [overflow-wrap:anywhere] select-all leading-relaxed"
-                        style={{ color: 'var(--ailora-text-primary)' }}
-                      >
-                        {pairCmd}
-                      </code>
-                    </div>
-                  );
-                })()}
-                <div className="device-list-meta">
-                  {runnerCodeExpired
-                    ? copy.settings.devices.inviteExpired
-                    : formatSettingsCopy(copy.settings.devices.runnerCodeExpiresTemplate, {
-                        time: formatTime(latestRunnerPairing.expires_at),
-                      })}
-                </div>
-                <p className="settings-card-desc" style={{ marginTop: 0 }}>
-                  {copy.settings.devices.runnerPairingSteps}
-                </p>
-              </div>
-            ) : null}
-
-            {activeRunnerDevices.length === 0 ? (
-              <div className="settings-empty">{copy.settings.devices.runnerEmpty}</div>
-            ) : (
-              <ul className="device-list">
-                {activeRunnerDevices.map((device) => {
-                  const confirming = confirmRunnerRevokeId === device.id;
-                  const revoking = revokingRunnerId === device.id;
-                  const profileNames = device.profiles
-                    .map((profile) => profile.display_name)
-                    .filter(Boolean)
-                    .join(' · ');
-                  return (
-                    <li key={device.id} className="device-list-row">
-                      <span
-                        className="device-list-icon"
-                        data-status={device.online ? 'online' : 'offline'}
-                        aria-hidden="true"
-                      >
-                        <Laptop size={18} />
-                      </span>
-                      <div className="device-list-main">
-                        <div className="device-list-title-row">
-                          <span className="device-list-name">{device.display_name}</span>
-                          <span
-                            className="device-list-badge"
-                            data-status={device.online ? 'online' : 'offline'}
-                          >
-                            {device.online
-                              ? copy.settings.devices.runnerOnline
-                              : copy.settings.devices.runnerOffline}
-                          </span>
-                        </div>
-                        <div className="device-list-meta">
-                          {profileNames ? <span>{profileNames}</span> : null}
-                          <span>
-                            {formatSettingsCopy(copy.settings.devices.runnerProfilesTemplate, {
-                              count: device.profiles.length,
-                            })}
-                          </span>
-                          <span>
-                            {formatSettingsCopy(copy.settings.devices.runnerWorkspacesTemplate, {
-                              count: device.allowed_workspaces.length,
-                            })}
-                          </span>
-                          <span>
-                            {copy.settings.devices.runnerLastSeenPrefix}
-                            {formatTime(device.last_seen_at ?? device.paired_at)}
-                          </span>
-                          <span>
-                            {copy.settings.devices.pairedPrefix}
-                            {formatDay(device.paired_at)}
-                          </span>
-                        </div>
-                        {device.allowed_workspaces.length > 0 ? (
-                          <div className="flex flex-wrap gap-1.5 mt-1.5">
-                            {device.allowed_workspaces.slice(0, 3).map((ws) => (
-                              <span
-                                key={ws}
-                                className="inline-block max-w-full truncate rounded-full px-2 py-0.5 text-xs border"
-                                title={ws}
-                                style={{
-                                  background: 'var(--ailora-surface-paper)',
-                                  borderColor: 'var(--ailora-border-subtle)',
-                                  color: 'var(--ailora-text-secondary)',
-                                }}
-                              >
-                                {ws}
-                              </span>
-                            ))}
-                          </div>
-                        ) : null}
-                      </div>
-                      {onRevokeRunnerDevice ? (
-                        confirming ? (
-                          <div className="device-list-confirm">
-                            <span>{copy.settings.devices.runnerRemovePrompt}</span>
-                            <button
-                              type="button"
-                              disabled={revoking}
-                              onClick={() => {
-                                setRevokingRunnerId(device.id);
-                                void onRevokeRunnerDevice(device.id)
-                                  .then(() => {
-                                    setConfirmRunnerRevokeId(null);
-                                    onNotify(copy.settings.devices.runnerRemovedToast, 'info');
-                                  })
-                                  .catch((err) =>
-                                    onNotify(formatLocalizedError(err, locale), 'error'),
-                                  )
-                                  .finally(() => setRevokingRunnerId(null));
-                              }}
-                              className="settings-btn settings-btn-danger settings-btn-small"
-                            >
-                              {revoking ? (
-                                <Loader2
-                                  size={16}
-                                  className="animate-spin motion-reduce:animate-none"
-                                  aria-hidden="true"
-                                />
-                              ) : (
-                                <span>{copy.settings.devices.runnerRemoveConfirmBtn}</span>
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={revoking}
-                              onClick={() => setConfirmRunnerRevokeId(null)}
-                              className="settings-btn settings-btn-small"
-                            >
-                              {copy.settings.devices.cancelBtn}
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmRunnerRevokeId(device.id)}
-                            className="settings-btn settings-btn-quiet settings-btn-small device-list-remove"
-                          >
-                            {copy.settings.devices.runnerRemoveBtn}
-                          </button>
-                        )
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-
-            {externalProfiles.some((profile) => profile.runtime_kind === 'a2a') ? (
-              <div className="space-y-2 pt-1" data-testid="runner-a2a-profiles">
-                <div className="settings-eyebrow">{copy.settings.devices.runnerA2aHeading}</div>
-                <ul className="device-list">
-                  {externalProfiles
-                    .filter((profile) => profile.runtime_kind === 'a2a')
-                    .map((profile) => (
-                      <li key={profile.id} className="device-list-row">
-                        <span
-                          className="device-list-icon"
-                          data-status={profile.online ? 'online' : 'offline'}
-                          aria-hidden="true"
-                        >
-                          <Globe size={18} />
-                        </span>
-                        <div className="device-list-main">
-                          <div className="device-list-title-row">
-                            <span className="device-list-name">{profile.display_name}</span>
-                            <span
-                              className="device-list-badge"
-                              data-status={profile.online ? 'online' : 'offline'}
-                            >
-                              {profile.online
-                                ? copy.settings.devices.runnerOnline
-                                : copy.settings.devices.runnerOffline}
-                            </span>
-                          </div>
-                          {profile.capabilities.length > 0 ? (
-                            <div className="device-list-meta">
-                              <span>{profile.capabilities.slice(0, 4).join(' · ')}</span>
-                            </div>
-                          ) : null}
-                        </div>
-                      </li>
-                    ))}
-                </ul>
-              </div>
-            ) : null}
-
-            {onRefreshHostAgents || (hostAgents && hostAgents.length > 0) ? (
-              <div
-                className="rounded-xl px-3 py-3 space-y-2.5 border"
-                style={{
-                  background: 'var(--ailora-surface-paper)',
-                  borderColor: 'var(--ailora-border-subtle)',
-                }}
-                data-testid="host-agents-panel"
-              >
-                <div className="flex items-start justify-between gap-2 flex-wrap">
-                  <div className="min-w-0 space-y-0.5">
-                    <div
-                      className="text-xs font-medium"
-                      style={{ color: 'var(--ailora-text-primary)' }}
-                    >
-                      {copy.settings.devices.runnerHostCliTitle}
-                    </div>
-                    <p
-                      className="text-xs m-0 leading-relaxed"
-                      style={{ color: 'var(--ailora-text-muted)' }}
-                    >
-                      {copy.settings.devices.runnerHostCliDesc}
-                    </p>
-                  </div>
-                  {onRefreshHostAgents ? (
-                    <button
-                      type="button"
-                      disabled={hostAgentsLoading}
-                      onClick={() => {
-                        void onRefreshHostAgents(true).catch((err) =>
-                          onNotify(formatLocalizedError(err, locale), 'error'),
-                        );
-                      }}
-                      className="settings-btn settings-btn-quiet settings-btn-small shrink-0"
-                    >
-                      {hostAgentsLoading ? (
-                        <Loader2
-                          size={16}
-                          className="animate-spin motion-reduce:animate-none"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <RefreshCw size={16} aria-hidden="true" />
-                      )}
-                      <span>{copy.settings.devices.runnerHostCliRefreshBtn}</span>
-                    </button>
-                  ) : null}
-                </div>
-
-                {hostAgentsError ? (
-                  <div
-                    role="alert"
-                    className="text-xs"
-                    style={{ color: 'var(--ailora-accent-danger)' }}
-                  >
-                    {copy.settings.devices.runnerHostCliError}
-                  </div>
-                ) : null}
-
-                {hostAgentsLoading && (!hostAgents || hostAgents.length === 0) ? (
-                  <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                    {copy.settings.devices.runnerHostCliLoading}
-                  </div>
-                ) : hostAgents && hostAgents.length > 0 ? (
-                  <ul className="space-y-2 m-0 p-0 list-none">
-                    {hostAgents.map((item) => {
-                      const statusLabel =
-                        item.status === 'ready'
-                          ? copy.settings.devices.runnerHostCliStatusReady
-                          : item.status === 'needs_bridge'
-                            ? copy.settings.devices.runnerHostCliStatusNeedsBridge
-                            : copy.settings.devices.runnerHostCliStatusMissing;
-                      const statusColor =
-                        item.status === 'ready'
-                          ? 'var(--ailora-accent-sage)'
-                          : item.status === 'needs_bridge'
-                            ? 'var(--ailora-accent-amber)'
-                            : 'var(--ailora-text-muted)';
-                      const actionCmd =
-                        item.status === 'needs_bridge'
-                          ? item.bridge_install_command
-                          : item.status === 'not_installed'
-                            ? item.install_command
-                            : null;
-                      const actionPrefix =
-                        item.status === 'needs_bridge'
-                          ? copy.settings.devices.runnerHostCliBridgePrefix
-                          : copy.settings.devices.runnerHostCliInstallPrefix;
-                      const copyKey = `host_cli_${item.id}`;
-                      return (
-                        <li
-                          key={item.id}
-                          className="rounded-lg px-2.5 py-2 border space-y-1 text-xs"
-                          style={{
-                            background: 'var(--ailora-surface-elevated)',
-                            borderColor: 'var(--ailora-border-subtle)',
-                          }}
-                        >
-                          <div className="flex items-center justify-between gap-2 flex-wrap">
-                            <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                              <span
-                                className="font-medium"
-                                style={{ color: 'var(--ailora-text-primary)' }}
-                              >
-                                {item.display_name}
-                              </span>
-                              <span
-                                className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
-                                style={{
-                                  background: 'var(--ailora-surface-paper)',
-                                  color: statusColor,
-                                }}
-                              >
-                                {statusLabel}
-                              </span>
-                              {item.version ? (
-                                <span
-                                  className="truncate max-w-[14rem]"
-                                  style={{ color: 'var(--ailora-text-muted)' }}
-                                  title={item.version}
-                                >
-                                  {item.version}
-                                </span>
-                              ) : null}
-                            </div>
-                            <span style={{ color: 'var(--ailora-text-muted)' }}>
-                              {copy.settings.devices.runnerHostCliLoginPrefix}
-                              <code>{item.login_command}</code>
-                            </span>
-                          </div>
-                          {actionCmd ? (
-                            <div className="flex items-center justify-between gap-2 flex-wrap">
-                              <span
-                                className="min-w-0 break-words [overflow-wrap:anywhere]"
-                                style={{ color: 'var(--ailora-text-secondary)' }}
-                              >
-                                {actionPrefix}
-                                <code className="select-all">{actionCmd}</code>
-                              </span>
-                              <button
-                                type="button"
-                                aria-label={formatSettingsCopy(
-                                  copy.settings.devices.runnerHostCliCopyCmdAriaTemplate,
-                                  { name: item.display_name },
-                                )}
-                                onClick={() => copyText(copyKey, actionCmd)}
-                                className="settings-btn settings-btn-quiet settings-btn-small shrink-0"
-                              >
-                                {copiedField === copyKey ? (
-                                  <Check size={14} aria-hidden="true" />
-                                ) : (
-                                  <Copy size={14} aria-hidden="true" />
-                                )}
-                                <span>
-                                  {copiedField === copyKey
-                                    ? copy.settings.devices.copiedBtn
-                                    : copy.settings.devices.runnerHostCliCopyCmdBtn}
-                                </span>
-                              </button>
-                            </div>
-                          ) : null}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : null}
-              </div>
-            ) : null}
-
-            <p className="settings-card-desc" style={{ marginTop: 0 }}>
-              {copy.settings.devices.runnerWorkflowHint}
-            </p>
-          </>
-        )}
-      </section>
+      {/* External worker runner devices (ADR-0071 / ADR-0099 / ADR-0102) */}
+      <ExternalAgentsCard
+        copy={copy}
+        locale={locale}
+        runnerEnabled={runnerEnabled}
+        runnerDevices={runnerDevices}
+        runnerPublicOrigin={runnerPublicOrigin}
+        runnerAllowInsecureLoopback={runnerAllowInsecureLoopback}
+        localHostRunner={localHostRunner}
+        externalProfiles={externalProfiles}
+        hostAgents={hostAgents}
+        hostAgentsLoading={hostAgentsLoading}
+        hostAgentsError={hostAgentsError}
+        latestRunnerPairing={latestRunnerPairing}
+        copiedField={copiedField}
+        onCopyText={copyText}
+        formatTime={formatTime}
+        formatDay={formatDay}
+        nowMs={nowMs}
+        onRefreshHostAgents={onRefreshHostAgents}
+        onCreateRunnerPairing={onCreateRunnerPairing}
+        onRevokeRunnerDevice={onRevokeRunnerDevice}
+        onEnableLocalHostRunner={onEnableLocalHostRunner}
+        onDisableLocalHostRunner={onDisableLocalHostRunner}
+        onInstallHostAgent={onInstallHostAgent}
+        onPollHostAgentInstall={onPollHostAgentInstall}
+        onStartHostAgentLogin={onStartHostAgentLogin}
+        onSubmitHostAgentLogin={onSubmitHostAgentLogin}
+        onPollHostAgentLogin={onPollHostAgentLogin}
+        onCancelHostAgentLogin={onCancelHostAgentLogin}
+        onNotify={onNotify}
+      />
 
       {/* Selective backup & dry-run restore */}
       <section className="settings-card space-y-3">

@@ -1358,6 +1358,14 @@ export interface RunnerProfileCardRecord {
   readonly runner_device_name?: string | undefined;
 }
 
+export type HostAgentLoginMode =
+  'device_code' | 'oauth_code_paste' | 'oauth_callback_replay' | 'api_key';
+
+export type HostAgentAuthStatus = 'signed_in' | 'signed_out' | 'unknown';
+
+export type HostAgentCredentialEnvVar =
+  'ANTHROPIC_API_KEY' | 'CLAUDE_CODE_OAUTH_TOKEN' | 'OPENAI_API_KEY' | 'GEMINI_API_KEY';
+
 export interface DetectedExternalAgentRecord {
   readonly id: string;
   readonly display_name: string;
@@ -1370,6 +1378,12 @@ export interface DetectedExternalAgentRecord {
   readonly install_command: string;
   readonly bridge_install_command: string | null;
   readonly login_command: string;
+  readonly auto_installable?: boolean | undefined;
+  readonly managed_install?: boolean | undefined;
+  readonly login_modes?: readonly HostAgentLoginMode[] | undefined;
+  readonly auth_status?: HostAgentAuthStatus | undefined;
+  readonly credential_env_options?:
+    readonly { readonly env_var: HostAgentCredentialEnvVar; readonly label: string }[] | undefined;
   readonly capabilities: readonly string[];
   readonly tool_families: readonly string[];
 }
@@ -1377,6 +1391,51 @@ export interface DetectedExternalAgentRecord {
 export interface HostExternalAgentsPayload {
   readonly detected_at: string;
   readonly items: readonly DetectedExternalAgentRecord[];
+}
+
+export interface HostAgentInstallJobRecord {
+  readonly job_id: string;
+  readonly agent_id: string;
+  readonly status: 'running' | 'completed' | 'failed';
+  readonly packages: readonly string[];
+  readonly started_at: string;
+  readonly finished_at: string | null;
+  readonly error_code: string | null;
+  readonly error_message: string | null;
+  readonly log_tail: string;
+}
+
+export interface HostAgentLoginSessionRecord {
+  readonly session_id: string;
+  readonly agent_id: string;
+  readonly mode: HostAgentLoginMode;
+  readonly status:
+    | 'starting'
+    | 'awaiting_browser'
+    | 'awaiting_code'
+    | 'awaiting_callback'
+    | 'completed'
+    | 'failed'
+    | 'cancelled';
+  readonly auth_url: string | null;
+  readonly user_code: string | null;
+  readonly message: string | null;
+  readonly started_at: string;
+  readonly finished_at: string | null;
+  readonly expires_at: string;
+}
+
+export interface LocalHostRunnerStatusRecord {
+  readonly enabled: boolean;
+  readonly running: boolean;
+  readonly online: boolean;
+  readonly device_id: string | null;
+  readonly display_name: string | null;
+  readonly workspaces: readonly string[];
+  readonly default_workspace: string;
+  readonly profile_ids: readonly string[];
+  readonly last_error: string | null;
+  readonly started_at: string | null;
 }
 
 export interface RunnerDeviceRecord {
@@ -1397,6 +1456,7 @@ export interface RunnerDevicesPayload {
   readonly protocol_version: string;
   readonly public_origin?: string | null | undefined;
   readonly allow_insecure_loopback?: boolean | undefined;
+  readonly local_host?: LocalHostRunnerStatusRecord | null | undefined;
   readonly items: readonly RunnerDeviceRecord[];
   readonly external_profiles?: readonly RunnerProfileCardRecord[] | undefined;
 }

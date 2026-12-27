@@ -422,9 +422,494 @@ describe('ADR-0071 Settings → 设备与备份 external runner UI', () => {
       en.settings.devices.runnerHostCliCopyCmdAriaTemplate,
       en.settings.devices.runnerA2aHeading,
       en.settings.devices.runnerWorkflowHint,
+      en.settings.devices.localHostTitle,
+      en.settings.devices.localHostDesc,
+      en.settings.devices.localHostEnableBtn,
+      en.settings.devices.localHostDisableBtn,
+      en.settings.devices.localHostErrorFallback,
+      en.settings.devices.hostInstallBtn,
+      en.settings.devices.hostInstallConfirmPrompt,
+      en.settings.devices.hostLoginBtn,
+      en.settings.devices.hostLoginModeDevice,
+      en.settings.devices.hostLoginModeCode,
+      en.settings.devices.hostLoginModeCallback,
+      en.settings.devices.hostLoginModeKey,
+      en.settings.devices.hostLoginCallbackHint,
+      en.settings.devices.hostLoginFailedFallback,
     ].join(' ');
     expect(bundle).toContain('External agents (local runner)');
     expect(bundle).toContain('AILORA_RUNNER_ENABLED=true');
     expect(/[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/.test(bundle)).toBe(false);
+  });
+
+  it('ADR-0102: supports 1-click same-host enable/disable, 1-click CLI install, and in-app headless login', async () => {
+    const onEnableLocalHostRunner = vi.fn(async () => undefined);
+    const onDisableLocalHostRunner = vi.fn(async () => undefined);
+    const onInstallHostAgent = vi.fn(async (agentId: string, bridgeOnly: boolean) => ({
+      job_id: 'inst_1',
+      agent_id: agentId,
+      status: 'running' as const,
+      packages: bridgeOnly ? ['@zed-industries/codex-acp'] : ['@openai/codex'],
+      started_at: new Date().toISOString(),
+      finished_at: null,
+      error_code: null,
+      error_message: null,
+      log_tail: '',
+    }));
+    const onStartHostAgentLogin = vi.fn(
+      async (
+        agentId: string,
+        mode: 'device_code' | 'oauth_code_paste' | 'oauth_callback_replay' | 'api_key',
+      ) => ({
+        session_id: 'lgn_1',
+        agent_id: agentId,
+        mode,
+        status: 'awaiting_code' as const,
+        auth_url: 'https://accounts.google.com/o/oauth2/auth?client=agy',
+        user_code: null,
+        message: null,
+        started_at: new Date().toISOString(),
+        finished_at: null,
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+      }),
+    );
+    const onSubmitHostAgentLogin = vi.fn(async (agentId: string) => ({
+      session_id: 'lgn_1',
+      agent_id: agentId,
+      mode: 'oauth_code_paste' as const,
+      status: 'completed' as const,
+      auth_url: null,
+      user_code: null,
+      message: null,
+      started_at: new Date().toISOString(),
+      finished_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    }));
+    const onRefreshHostAgents = vi.fn(async () => undefined);
+    const hostAgents: DetectedExternalAgentRecord[] = [
+      {
+        id: 'codex',
+        display_name: 'Codex CLI',
+        status: 'not_installed',
+        acp_command: null,
+        acp_args: [],
+        base_command: 'codex',
+        base_installed: false,
+        version: null,
+        install_command: 'npm install -g @openai/codex',
+        bridge_install_command: 'npm install -g @zed-industries/codex-acp',
+        login_command: 'codex login --device-auth',
+        auto_installable: true,
+        managed_install: false,
+        login_modes: ['device_code', 'api_key'],
+        auth_status: 'unknown',
+        credential_env_options: [{ env_var: 'OPENAI_API_KEY', label: 'OpenAI API Key' }],
+        capabilities: ['code'],
+        tool_families: ['files'],
+      },
+      {
+        id: 'agy',
+        display_name: 'AGY CLI',
+        status: 'ready',
+        acp_command: 'agy',
+        acp_args: ['acp'],
+        base_command: 'agy',
+        base_installed: true,
+        version: '1.5.0',
+        install_command: 'agy --version',
+        bridge_install_command: null,
+        login_command: 'agy login --no-browser',
+        auto_installable: false,
+        managed_install: false,
+        login_modes: ['oauth_code_paste'],
+        auth_status: 'signed_out',
+        credential_env_options: [],
+        capabilities: ['code'],
+        tool_families: ['files'],
+      },
+    ];
+
+    render(
+      <DeviceDataSection
+        {...runnerProps({
+          runnerEnabled: true,
+          hostAgents,
+          localHostRunner: {
+            enabled: false,
+            running: false,
+            online: false,
+            device_id: null,
+            display_name: null,
+            workspaces: [],
+            default_workspace: '/data/external-workspaces/default',
+            profile_ids: [],
+            last_error: null,
+            started_at: null,
+          },
+          onRefreshHostAgents,
+          onEnableLocalHostRunner,
+          onDisableLocalHostRunner,
+          onInstallHostAgent,
+          onStartHostAgentLogin,
+          onSubmitHostAgentLogin,
+        })}
+      />,
+    );
+
+    // 1-click same-host enable
+    const localCard = screen.getByTestId('local-host-runner-card');
+    fireEvent.click(within(localCard).getByRole('button', { name: '一键启用本机代理' }));
+    await vi.waitFor(() => expect(onEnableLocalHostRunner).toHaveBeenCalledTimes(1));
+
+    // 1-click install with explicit confirmation for Codex
+    const codexRow = screen.getByTestId('host-agent-row-codex');
+    fireEvent.click(within(codexRow).getByRole('button', { name: '一键安装' }));
+    fireEvent.click(within(codexRow).getByRole('button', { name: '确认安装' }));
+    await vi.waitFor(() => expect(onInstallHostAgent).toHaveBeenCalledWith('codex', false));
+
+    // In-app headless login for AGY CLI (URL + code paste)
+    const agyRow = screen.getByTestId('host-agent-row-agy');
+    fireEvent.click(within(agyRow).getByRole('button', { name: '应用内登录' }));
+    const drawer = within(agyRow).getByTestId('host-agent-login-drawer');
+    fireEvent.click(within(drawer).getByRole('button', { name: '获取登录链接' }));
+    await vi.waitFor(() =>
+      expect(onStartHostAgentLogin).toHaveBeenCalledWith('agy', 'oauth_code_paste'),
+    );
+    const authLink = await within(drawer).findByRole('link', { name: /打开授权页/ });
+    expect(authLink.getAttribute('href')).toContain('https://accounts.google.com/o/oauth2/auth');
+    fireEvent.change(within(drawer).getByPlaceholderText(/粘贴网页授权验证码/), {
+      target: { value: '4/0A-agy-test-code' },
+    });
+    fireEvent.click(within(drawer).getByRole('button', { name: '完成登录' }));
+    await vi.waitFor(() =>
+      expect(onSubmitHostAgentLogin).toHaveBeenCalledWith('agy', {
+        session_id: 'lgn_1',
+        code: '4/0A-agy-test-code',
+      }),
+    );
+  });
+
+  it('ADR-0102 R2: does not resurrect cancelled login sessions from late poll responses and localizes ZH error banners', async () => {
+    vi.useFakeTimers();
+    try {
+      type PollResult = {
+        session_id: string;
+        agent_id: string;
+        mode: 'device_code';
+        status: 'awaiting_browser';
+        auth_url: string;
+        user_code: string;
+        message: null;
+        started_at: string;
+        finished_at: null;
+        expires_at: string;
+      };
+      const latePollBox: { resolve: ((value: PollResult) => void) | null } = { resolve: null };
+      const onStartHostAgentLogin = vi.fn(async () => ({
+        session_id: 'lgn_cancel_race_1',
+        agent_id: 'codex',
+        mode: 'device_code' as const,
+        status: 'awaiting_browser' as const,
+        auth_url: 'https://auth.openai.com/codex/device',
+        user_code: 'RACE-9999',
+        message: null,
+        started_at: new Date().toISOString(),
+        finished_at: null,
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+      }));
+      const onPollHostAgentLogin = vi.fn(
+        () =>
+          new Promise<PollResult>((resolve) => {
+            latePollBox.resolve = resolve;
+          }),
+      );
+      const cancelBox: { resolve: (() => void) | null } = { resolve: null };
+      const onCancelHostAgentLogin = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            cancelBox.resolve = resolve;
+          }),
+      );
+
+      render(
+        <DeviceDataSection
+          {...runnerProps({
+            runnerEnabled: true,
+            localHostRunner: {
+              enabled: true,
+              running: false,
+              online: false,
+              device_id: null,
+              display_name: null,
+              workspaces: [],
+              default_workspace: '/data/external-workspaces/default',
+              profile_ids: [],
+              last_error: 'Raw English stack error should not leak in ZH',
+              started_at: null,
+            },
+            hostAgents: [
+              {
+                id: 'codex',
+                display_name: 'Codex CLI',
+                status: 'ready',
+                acp_command: 'codex-acp',
+                acp_args: [],
+                base_command: 'codex',
+                base_installed: true,
+                version: '0.9.1',
+                install_command: 'npm install -g @openai/codex',
+                bridge_install_command: 'npm install -g @zed-industries/codex-acp',
+                login_command: 'codex login --device-auth',
+                auto_installable: true,
+                managed_install: true,
+                login_modes: ['device_code', 'api_key'],
+                auth_status: 'signed_out',
+                credential_env_options: [{ env_var: 'OPENAI_API_KEY', label: 'OpenAI API Key' }],
+                capabilities: ['code'],
+                tool_families: ['files'],
+              },
+            ],
+            onEnableLocalHostRunner: vi.fn(async () => undefined),
+            onStartHostAgentLogin,
+            onSubmitHostAgentLogin: vi.fn(async () => ({
+              session_id: 'lgn_unused',
+              agent_id: 'codex',
+              mode: 'api_key' as const,
+              status: 'completed' as const,
+              auth_url: null,
+              user_code: null,
+              message: null,
+              started_at: new Date().toISOString(),
+              finished_at: new Date().toISOString(),
+              expires_at: new Date(Date.now() + 600_000).toISOString(),
+            })),
+            onPollHostAgentLogin,
+            onCancelHostAgentLogin,
+          })}
+        />,
+      );
+
+      // ZH locale shows localized fallback instead of raw English last_error
+      const localCard = screen.getByTestId('local-host-runner-card');
+      expect(within(localCard).getByRole('alert').textContent).toContain('本机代理当前启动异常');
+      expect(within(localCard).getByRole('alert').textContent).not.toContain('Raw English stack');
+
+      // Start device_code login, trigger an in-flight poll, cancel BEFORE poll resolves, then resolve poll
+      const codexRow = screen.getByTestId('host-agent-row-codex');
+      fireEvent.click(within(codexRow).getByRole('button', { name: '应用内登录' }));
+      const drawer = within(codexRow).getByTestId('host-agent-login-drawer');
+      fireEvent.click(within(drawer).getByRole('button', { name: '获取登录链接' }));
+      await vi.waitFor(() => expect(within(drawer).getByText('RACE-9999')).toBeTruthy());
+
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(onPollHostAgentLogin).toHaveBeenCalledTimes(1);
+
+      // Cancel while poll promise is still in flight — passes session_id and holds busy lock
+      fireEvent.click(within(drawer).getByRole('button', { name: '取消' }));
+      expect(onCancelHostAgentLogin).toHaveBeenCalledWith('codex', 'lgn_cancel_race_1');
+      expect(within(drawer).queryByText('RACE-9999')).toBeNull();
+      expect(
+        (within(drawer).getByRole('button', { name: /正在获取|获取登录链接/ }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+      cancelBox.resolve?.();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Late poll resolves — MUST NOT resurrect RACE-9999
+      latePollBox.resolve?.({
+        session_id: 'lgn_cancel_race_1',
+        agent_id: 'codex',
+        mode: 'device_code',
+        status: 'awaiting_browser',
+        auth_url: 'https://auth.openai.com/codex/device',
+        user_code: 'RACE-9999',
+        message: null,
+        started_at: new Date().toISOString(),
+        finished_at: null,
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(within(drawer).queryByText('RACE-9999')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ADR-0102 R4: polls slow post-submit oauth_code_paste session until completed', async () => {
+    vi.useFakeTimers();
+    try {
+      const onStartHostAgentLogin = vi.fn(async () => ({
+        session_id: 'lgn_slow_1',
+        agent_id: 'agy',
+        mode: 'oauth_code_paste' as const,
+        status: 'awaiting_code' as const,
+        auth_url: 'https://accounts.google.com/o/oauth2/auth?client=agy',
+        user_code: null,
+        message: null,
+        started_at: new Date().toISOString(),
+        finished_at: null,
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+      }));
+      const onSubmitHostAgentLogin = vi.fn(async () => ({
+        session_id: 'lgn_slow_1',
+        agent_id: 'agy',
+        mode: 'oauth_code_paste' as const,
+        status: 'awaiting_code' as const,
+        auth_url: 'https://accounts.google.com/o/oauth2/auth?client=agy',
+        user_code: null,
+        message: null,
+        started_at: new Date().toISOString(),
+        finished_at: null,
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+      }));
+      const onPollHostAgentLogin = vi.fn(async () => ({
+        session_id: 'lgn_slow_1',
+        agent_id: 'agy',
+        mode: 'oauth_code_paste' as const,
+        status: 'completed' as const,
+        auth_url: null,
+        user_code: null,
+        message: null,
+        started_at: new Date().toISOString(),
+        finished_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+      }));
+      const onRefreshHostAgents = vi.fn(async () => undefined);
+
+      render(
+        <DeviceDataSection
+          {...runnerProps({
+            runnerEnabled: true,
+            hostAgents: [
+              {
+                id: 'agy',
+                display_name: 'AGY CLI',
+                status: 'ready',
+                acp_command: 'agy',
+                acp_args: ['acp'],
+                base_command: 'agy',
+                base_installed: true,
+                version: '1.5.2',
+                install_command: 'agy --version',
+                bridge_install_command: null,
+                login_command: 'agy login --no-browser',
+                auto_installable: false,
+                managed_install: false,
+                login_modes: ['oauth_code_paste'],
+                auth_status: 'signed_out',
+                credential_env_options: [],
+                capabilities: ['code'],
+                tool_families: ['files'],
+              },
+            ],
+            onStartHostAgentLogin,
+            onSubmitHostAgentLogin,
+            onPollHostAgentLogin,
+            onRefreshHostAgents,
+          })}
+        />,
+      );
+
+      const agyRow = screen.getByTestId('host-agent-row-agy');
+      fireEvent.click(within(agyRow).getByRole('button', { name: '应用内登录' }));
+      const drawer = within(agyRow).getByTestId('host-agent-login-drawer');
+      fireEvent.click(within(drawer).getByRole('button', { name: '获取登录链接' }));
+      await vi.waitFor(() =>
+        expect(within(drawer).getByPlaceholderText(/粘贴网页授权验证码/)).toBeTruthy(),
+      );
+
+      fireEvent.change(within(drawer).getByPlaceholderText(/粘贴网页授权验证码/), {
+        target: { value: '4/0A-slow-code' },
+      });
+      fireEvent.click(within(drawer).getByRole('button', { name: '完成登录' }));
+      await vi.waitFor(() => expect(onSubmitHostAgentLogin).toHaveBeenCalledTimes(1));
+      // Wait for onSubmitHostAgentLogin .then() to flush, clear input, and arm slow-completion polling
+      await vi.waitFor(() =>
+        expect(
+          (within(drawer).getByPlaceholderText(/粘贴网页授权验证码/) as HTMLInputElement).value,
+        ).toBe(''),
+      );
+
+      await vi.advanceTimersByTimeAsync(2000);
+      await vi.waitFor(() => expect(onPollHostAgentLogin).toHaveBeenCalledWith('agy'));
+      await vi.waitFor(() => expect(onRefreshHostAgents).toHaveBeenCalledWith(true));
+      await vi.waitFor(() =>
+        expect(within(agyRow).queryByTestId('host-agent-login-drawer')).toBeNull(),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ADR-0102 R5: refuses to render non-https auth_url anchors in login drawer', async () => {
+    const onStartHostAgentLogin = vi.fn(async () => ({
+      session_id: 'lgn_bad_url',
+      agent_id: 'agy',
+      mode: 'oauth_code_paste' as const,
+      status: 'awaiting_code' as const,
+      auth_url: 'javascript:alert(1)',
+      user_code: null,
+      message: null,
+      started_at: new Date().toISOString(),
+      finished_at: null,
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    }));
+    render(
+      <DeviceDataSection
+        {...runnerProps({
+          runnerEnabled: true,
+          hostAgents: [
+            {
+              id: 'agy',
+              display_name: 'AGY CLI',
+              status: 'ready',
+              acp_command: 'agy',
+              acp_args: ['acp'],
+              base_command: 'agy',
+              base_installed: true,
+              version: '1.5.2',
+              install_command: 'agy --version',
+              bridge_install_command: null,
+              login_command: 'agy login --no-browser',
+              auto_installable: false,
+              managed_install: false,
+              login_modes: ['oauth_code_paste'],
+              auth_status: 'signed_out',
+              credential_env_options: [],
+              capabilities: ['code'],
+              tool_families: ['files'],
+            },
+          ],
+          onStartHostAgentLogin,
+          onSubmitHostAgentLogin: vi.fn(async () => ({
+            session_id: 'lgn_bad_url',
+            agent_id: 'agy',
+            mode: 'oauth_code_paste' as const,
+            status: 'completed' as const,
+            auth_url: null,
+            user_code: null,
+            message: null,
+            started_at: new Date().toISOString(),
+            finished_at: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+          })),
+        })}
+      />,
+    );
+    const agyRow = screen.getByTestId('host-agent-row-agy');
+    const loginToggle = within(agyRow).getByRole('button', { name: '应用内登录' });
+    expect(loginToggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(loginToggle);
+    expect(within(agyRow).getByRole('button', { name: '收起' }).getAttribute('aria-expanded')).toBe(
+      'true',
+    );
+    const drawer = within(agyRow).getByTestId('host-agent-login-drawer');
+    fireEvent.click(within(drawer).getByRole('button', { name: '获取登录链接' }));
+    await vi.waitFor(() =>
+      expect(within(drawer).getByPlaceholderText(/粘贴网页授权验证码/)).toBeTruthy(),
+    );
+    expect(within(drawer).queryByRole('link', { name: /打开授权页/ })).toBeNull();
   });
 });

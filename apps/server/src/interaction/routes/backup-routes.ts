@@ -143,6 +143,16 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       await deps.localExecCancelAll?.().catch(() => undefined);
       await deps.mcpCloseAll?.().catch(() => undefined);
       await deps.voiceService?.unload().catch(() => undefined);
+      await deps.hostAgentLogin?.shutdown().catch(() => undefined);
+      await deps.hostAgentInstaller?.shutdown().catch(() => undefined);
+      await deps.sameHostRunner?.disable({ skipRevoke: true }).catch(() => undefined);
+    };
+
+    const finalizeRestore = () => {
+      deps.runnerRegistry?.revokeAllOnlineDevices();
+      deps.invalidateHostAgents?.();
+      deps.gateway.reloadModelConfig();
+      deps.wsHub.flushPendingEvents();
     };
 
     if (
@@ -168,9 +178,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         },
       );
       if (!dryRunQuery) {
-        deps.runnerRegistry?.revokeAllOnlineDevices();
-        deps.gateway.reloadModelConfig();
-        deps.wsHub.flushPendingEvents();
+        finalizeRestore();
       }
       return c.json(result);
     }
@@ -225,9 +233,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         },
       );
       if (!isDryRun) {
-        deps.runnerRegistry?.revokeAllOnlineDevices();
-        deps.gateway.reloadModelConfig();
-        deps.wsHub.flushPendingEvents();
+        finalizeRestore();
       }
       return c.json(result);
     }
@@ -251,9 +257,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         },
       );
       if (!isDryRun) {
-        deps.runnerRegistry?.revokeAllOnlineDevices();
-        deps.gateway.reloadModelConfig();
-        deps.wsHub.flushPendingEvents();
+        finalizeRestore();
       }
       return c.json(result);
     }
@@ -277,9 +281,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       },
     );
     if (!isDryRun) {
-      deps.runnerRegistry?.revokeAllOnlineDevices();
-      deps.gateway.reloadModelConfig();
-      deps.wsHub.flushPendingEvents();
+      finalizeRestore();
     }
     return c.json(result);
   });

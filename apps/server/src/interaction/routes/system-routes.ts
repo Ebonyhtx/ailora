@@ -362,6 +362,11 @@ export function registerSystemRoutes(
       for (const item of vaultItems) {
         deps.gateway.deleteCredential(item.credential_handle);
       }
+      try {
+        deps.clearHostAgentCredentials?.();
+      } catch {
+        // best effort cleanup of external agent connector handles
+      }
     }
     if (!body.keep_models && deps.gateway.getVaultStatus().vault_unlocked) {
       const keptPersonalHandles = new Set(
@@ -374,7 +379,8 @@ export function registerSystemRoutes(
           : [],
       );
       for (const handle of [...deps.gateway.getVaultStatus().configured_handles]) {
-        if (!keptPersonalHandles.has(handle)) {
+        const keepExtAgent = body.keep_vault && handle.startsWith('cred://ext_agent_');
+        if (!keptPersonalHandles.has(handle) && !keepExtAgent) {
           deps.gateway.deleteCredential(handle);
         }
       }
@@ -513,6 +519,10 @@ export function registerSystemRoutes(
 
     deps.runnerRegistry?.revokeAllOnlineDevices();
     // Stop active child processes BEFORE removing workspace/cache dirs (prevents Windows EBUSY).
+    await deps.hostAgentLogin?.shutdown().catch(() => undefined);
+    await deps.hostAgentInstaller?.shutdown().catch(() => undefined);
+    await deps.sameHostRunner?.disable({ skipRevoke: true }).catch(() => undefined);
+    deps.invalidateHostAgents?.();
     await deps.localExecCancelAll?.().catch(() => undefined);
     await deps.mcpCloseAll?.().catch(() => undefined);
     await deps.voiceService?.unload().catch(() => undefined);
@@ -528,6 +538,8 @@ export function registerSystemRoutes(
       'logs',
       'local-exec-home',
       'local-exec-cache',
+      'local-runner',
+      'external-workspaces',
       ...workspaceDataRootsForReset(),
     ]) {
       const target = join(workspaceDataDir, subdir);

@@ -25,6 +25,7 @@ import {
 import { AcpClient, type AcpPermissionRequestParams } from './acp-client.js';
 import { collectChangedArtifactsForUpload } from './artifact-upload.js';
 import {
+  buildProfileChildEnv,
   buildSanitizedChildEnv,
   loadRunnerState,
   runnerProfilesToCards,
@@ -151,6 +152,7 @@ export class RunnerConnectionClient {
   private readonly completed = new Map<string, CachedDispatchFrames>();
   private readonly readyWaiters: Array<{ resolve: () => void; timer: NodeJS.Timeout }> = [];
   private readonly permissions: PermissionCoordinator;
+  private readonly parentEnv: NodeJS.ProcessEnv;
   private readonly childEnv: Record<string, string>;
   private readonly logger: RunnerLogger;
 
@@ -160,7 +162,8 @@ export class RunnerConnectionClient {
     if (this.state && this.state.server_url !== options.config.serverUrl) {
       this.state = null;
     }
-    this.childEnv = buildSanitizedChildEnv(options.env ?? process.env);
+    this.parentEnv = options.env ?? process.env;
+    this.childEnv = buildSanitizedChildEnv(this.parentEnv);
     this.logger = options.logger ?? (() => undefined);
     this.permissions = new PermissionCoordinator({
       send: (request) => this.sendPermissionRequest(request),
@@ -567,7 +570,12 @@ export class RunnerConnectionClient {
         command: profile.command,
         args: profile.args,
         cwd: workspace,
-        env: this.childEnv,
+        env: buildProfileChildEnv(
+          this.childEnv,
+          this.parentEnv,
+          profile.passthrough_env_vars,
+          profile.id,
+        ),
         maxFileBytes: limits.maxFileBytes,
       });
       runtime.client = client;

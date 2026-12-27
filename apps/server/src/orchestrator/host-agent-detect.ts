@@ -8,21 +8,29 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import {
   DetectedExternalAgentSchema,
   HostExternalAgentsResponseSchema,
   KNOWN_EXTERNAL_AGENT_CLIS,
   type DetectedExternalAgent,
+  type HostAgentAuthStatus,
   type HostExternalAgentsResponse,
   type KnownExternalAgentCliSpec,
 } from '@ailora/protocol';
 import { buildWorkerChildEnv } from '../config/child-env.js';
+import {
+  buildHostAgentPathEnv,
+  isPathInsideDir,
+  resolveHostAgentToolsRoot,
+} from './host-agent-paths.js';
 
 export interface HostAgentProbeOptions {
   readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly dataDir?: string | undefined;
   readonly platform?: NodeJS.Platform | undefined;
   readonly timeoutMs?: number | undefined;
+  readonly hasVaultCredential?: ((agentId: string) => boolean) | undefined;
   readonly probeCommand?:
     | ((
         command: string,
@@ -35,8 +43,9 @@ export interface HostAgentProbeOptions {
     | undefined;
 }
 
-interface ResolvedHostExecutable {
+export interface ResolvedHostExecutable {
   readonly command: string;
+  readonly absPath: string;
   readonly execCommand: string;
   readonly execPrefixArgs: readonly string[];
 }
@@ -67,16 +76,27 @@ function extractSafeNodeScriptFromCmdShim(
       return null;
     }
     const raw = readFileSync(cmdAbsPath, 'utf8');
-    const match = /"%dp0%\\([^"\r\n]+?\.(?:c|m)?js)"/i.exec(raw);
-    if (!match?.[1]) return null;
+    // Support official Node.js `npm.cmd` (`NPM_CLI_JS=%~dp0\node_modules\npm\bin\npm-cli.js`),
+    // standard npm `.bin` shims (`"%dp0%\..\pkg\cli.js"`), and `%~dp0\...` node wrappers.
+    const npmCliMatch = /NPM_CLI_JS=%~?dp0%?[\\/]+([^"\r\n]+?\.(?:c|m)?js)/i.exec(raw);
+    const dp0Match = /"%(?:~dp0|dp0%)[\\/]+([^"\r\n]+?\.(?:c|m)?js)"/i.exec(raw);
+    const relTarget = npmCliMatch?.[1] ?? dp0Match?.[1];
+    if (!relTarget) return null;
     const realShimDir = realpathSync(dirname(cmdAbsPath));
-    const candidate = resolve(realShimDir, match[1].replace(/\\/g, sep));
+    // Permit sibling resolution within enclosing `node_modules` when shim lives in `.../node_modules/.bin`.
+    const shimDirBase = basename(realShimDir).toLowerCase();
+    const parentDir = dirname(realShimDir);
+    const allowedRoot =
+      shimDirBase === '.bin' && basename(parentDir).toLowerCase() === 'node_modules'
+        ? realpathSync(parentDir)
+        : realShimDir;
+    const candidate = resolve(realShimDir, relTarget.replace(/\\/g, sep));
     if (!existsSync(candidate)) return null;
     const realCandidate = realpathSync(candidate);
     if (!statSync(realCandidate).isFile()) return null;
-    const normDir = platform === 'win32' ? realShimDir.toLowerCase() : realShimDir;
+    const normRoot = platform === 'win32' ? allowedRoot.toLowerCase() : allowedRoot;
     const normCandidate = platform === 'win32' ? realCandidate.toLowerCase() : realCandidate;
-    if (!normCandidate.startsWith(`${normDir}${sep}`)) return null;
+    if (!normCandidate.startsWith(`${normRoot}${sep}`)) return null;
     return realCandidate;
   } catch {
     return null;
@@ -85,7 +105,7 @@ function extractSafeNodeScriptFromCmdShim(
 
 const WIN32_LAUNCHABLE_EXTS = new Set(['.exe', '.com', '.cmd', '.bat']);
 
-function resolveHostExecutableOnPath(
+export function resolveHostExecutableOnPath(
   command: string,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
@@ -120,25 +140,25 @@ function resolveHostExecutableOnPath(
         if (lowerExt === '.cmd' || lowerExt === '.bat') {
           const jsEntry = extractSafeNodeScriptFromCmdShim(absPath, platform);
           if (jsEntry) {
-            return { command, execCommand: process.execPath, execPrefixArgs: [jsEntry] };
+            return { command, absPath, execCommand: process.execPath, execPrefixArgs: [jsEntry] };
           }
           // Skip unlaunchable or rejected .cmd/.bat shims rather than falsely marking ready.
           continue;
         }
         // Only Win32 PE executables (.exe/.com) are directly launchable with shell: false.
         if (lowerExt !== '.exe' && lowerExt !== '.com') continue;
-        return { command, execCommand: absPath, execPrefixArgs: [] };
+        return { command, absPath, execCommand: absPath, execPrefixArgs: [] };
       }
     } else {
       const absPath = join(dir, command);
       if (!isRegularExecutable(absPath, platform)) continue;
-      return { command, execCommand: absPath, execPrefixArgs: [] };
+      return { command, absPath, execCommand: absPath, execPrefixArgs: [] };
     }
   }
   return null;
 }
 
-function stripAnsiAndControlChars(input: string): string {
+export function stripAnsiAndControlChars(input: string): string {
   let out = '';
   for (let i = 0; i < input.length; i += 1) {
     const code = input.charCodeAt(i);
@@ -204,13 +224,69 @@ function defaultProbeCommand(
   });
 }
 
+async function probeCliAuthStatus(
+  spec: KnownExternalAgentCliSpec,
+  resolvedBase: ResolvedHostExecutable | null,
+  options: {
+    readonly sanitizedEnv: Readonly<Record<string, string>>;
+    readonly timeoutMs: number;
+    readonly hasVaultCredential?: ((agentId: string) => boolean) | undefined;
+    readonly probeCommand: NonNullable<HostAgentProbeOptions['probeCommand']>;
+  },
+): Promise<HostAgentAuthStatus> {
+  if (options.hasVaultCredential?.(spec.id)) {
+    return 'signed_in';
+  }
+  if (!resolvedBase?.execCommand) return 'unknown';
+  const authTimeout = Math.min(options.timeoutMs, 1800);
+  if (spec.id === 'agy') {
+    const res = await options.probeCommand(
+      resolvedBase.execCommand,
+      [...resolvedBase.execPrefixArgs, 'login', '--status'],
+      { env: options.sanitizedEnv, timeoutMs: authTimeout },
+    );
+    return res.ok ? 'signed_in' : 'signed_out';
+  }
+  if (spec.id === 'codex') {
+    const res = await options.probeCommand(
+      resolvedBase.execCommand,
+      [...resolvedBase.execPrefixArgs, 'login', 'status'],
+      { env: options.sanitizedEnv, timeoutMs: authTimeout },
+    );
+    return res.ok ? 'signed_in' : 'signed_out';
+  }
+  if (spec.id === 'claude-code') {
+    const res = await options.probeCommand(
+      resolvedBase.execCommand,
+      [...resolvedBase.execPrefixArgs, 'auth', 'status'],
+      { env: options.sanitizedEnv, timeoutMs: authTimeout },
+    );
+    if (!res.ok) return 'signed_out';
+    const raw = res.stdout.trim();
+    if (raw.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(raw) as { loggedIn?: unknown };
+        if (typeof parsed.loggedIn === 'boolean') {
+          return parsed.loggedIn ? 'signed_in' : 'signed_out';
+        }
+      } catch {
+        // fall through to exit-0 semantics
+      }
+    }
+    return 'signed_in';
+  }
+  return 'unknown';
+}
+
 async function detectHostCli(
   spec: KnownExternalAgentCliSpec,
   options: {
     readonly env: NodeJS.ProcessEnv;
+    readonly toolsRoot: string | null;
     readonly sanitizedEnv: Readonly<Record<string, string>>;
     readonly platform: NodeJS.Platform;
     readonly timeoutMs: number;
+    readonly hasVaultCredential?: ((agentId: string) => boolean) | undefined;
     readonly probeCommand: NonNullable<HostAgentProbeOptions['probeCommand']>;
   },
 ): Promise<DetectedExternalAgent> {
@@ -255,6 +331,20 @@ async function detectHostCli(
       acpArgs = ['--experimental-acp'];
     }
   }
+  const managedInstall = Boolean(
+    options.toolsRoot &&
+    ((resolvedAcp && isPathInsideDir(resolvedAcp.absPath, options.toolsRoot, options.platform)) ||
+      (resolvedBase && isPathInsideDir(resolvedBase.absPath, options.toolsRoot, options.platform))),
+  );
+  const authStatus =
+    status === 'not_installed'
+      ? 'unknown'
+      : await probeCliAuthStatus(spec, resolvedBase, {
+          sanitizedEnv: options.sanitizedEnv,
+          timeoutMs: options.timeoutMs,
+          hasVaultCredential: options.hasVaultCredential,
+          probeCommand: options.probeCommand,
+        });
   return DetectedExternalAgentSchema.parse({
     id: spec.id,
     display_name: spec.display_name,
@@ -267,26 +357,41 @@ async function detectHostCli(
     install_command: spec.install_command,
     bridge_install_command: spec.bridge_install_command,
     login_command: spec.login_command,
+    auto_installable: spec.auto_installable,
+    managed_install: managedInstall,
+    login_modes: [...spec.login_modes],
+    auth_status: authStatus,
+    credential_env_options: spec.credential_env_options.map((opt) => ({ ...opt })),
     capabilities: [...spec.capabilities],
     tool_families: [...spec.tool_families],
   });
 }
 
 /**
- * Credential-free, no-shell read-only detection of coding CLIs installed on the Ailora host.
- * Never reads auth/token files or leaks environment secrets.
+ * Credential-free, no-shell read-only detection of coding CLIs installed on the Ailora host
+ * (including Ailora's managed user-writable `<dataDir>/host-agent-tools` prefix).
+ * Never reads raw token files or leaks environment secrets.
  */
 export async function detectHostExternalAgents(
   options: HostAgentProbeOptions = {},
 ): Promise<HostExternalAgentsResponse> {
-  const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
+  const env = buildHostAgentPathEnv(options.env ?? process.env, options.dataDir, platform);
+  const toolsRoot = options.dataDir ? resolveHostAgentToolsRoot(options.dataDir) : null;
   const timeoutMs = Math.max(200, Math.min(10_000, options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS));
   const sanitizedEnv = buildWorkerChildEnv(env);
   const probeCommand = options.probeCommand ?? defaultProbeCommand;
   const items = await Promise.all(
     KNOWN_EXTERNAL_AGENT_CLIS.map((spec) =>
-      detectHostCli(spec, { env, sanitizedEnv, platform, timeoutMs, probeCommand }),
+      detectHostCli(spec, {
+        env,
+        toolsRoot,
+        sanitizedEnv,
+        platform,
+        timeoutMs,
+        hasVaultCredential: options.hasVaultCredential,
+        probeCommand,
+      }),
     ),
   );
   return HostExternalAgentsResponseSchema.parse({
@@ -295,15 +400,19 @@ export async function detectHostExternalAgents(
   });
 }
 
+export type CachedHostAgentDetector = ((options?: {
+  readonly forceRefresh?: boolean | undefined;
+}) => Promise<HostExternalAgentsResponse>) & {
+  invalidate(): void;
+};
+
 export function createCachedHostAgentDetector(
   probe: () => Promise<HostExternalAgentsResponse> = () => detectHostExternalAgents(),
-): (options?: {
-  readonly forceRefresh?: boolean | undefined;
-}) => Promise<HostExternalAgentsResponse> {
+): CachedHostAgentDetector {
   let cached: { readonly data: HostExternalAgentsResponse; readonly expiresAtMs: number } | null =
     null;
   let inFlight: Promise<HostExternalAgentsResponse> | null = null;
-  return async (options = {}) => {
+  const detect = (async (options = {}) => {
     const now = Date.now();
     if (!options.forceRefresh && cached && now < cached.expiresAtMs) {
       return cached.data;
@@ -318,5 +427,9 @@ export function createCachedHostAgentDetector(
         inFlight = null;
       });
     return inFlight;
+  }) as CachedHostAgentDetector;
+  detect.invalidate = () => {
+    cached = null;
   };
+  return detect;
 }

@@ -5,7 +5,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
-import { AiloraError, DEFAULT_VOICE_CONFIG, VoiceConfigSchema } from '@ailora/protocol';
+import {
+  AiloraError,
+  DEFAULT_VOICE_CONFIG,
+  KNOWN_EXTERNAL_AGENT_CLIS,
+  VoiceConfigSchema,
+} from '@ailora/protocol';
 import { isLoopbackHost, loadServerConfig, type ServerConfig } from './config/env.js';
 import { configureOutboundProxy } from './config/network-proxy.js';
 import {
@@ -49,16 +54,23 @@ import {
 import { ModelGateway, type TierCatalog } from './llm/index.js';
 import {
   BrowserSessionManager,
+  HostAgentInstaller,
+  HostAgentLoginManager,
   RunnerRegistry,
   RunWorker,
+  SameHostRunnerManager,
   SystemTimerScheduler,
   RoutineScheduler,
   RunStore,
   createCachedHostAgentDetector,
   createSqliteFallbackDeskBridge,
+  detectHostExternalAgents,
   enforceWatchdogFindings,
+  hasAnyHostAgentVaultCredential,
+  hostAgentVaultHandle,
   inspectActiveRunsReadOnly,
   redoInterruptedRun,
+  type HostAgentVaultCredentialsPort,
   type QuiesceRunSandboxJobsFn,
   resumeInterruptedRun,
   resumePausedRun,
@@ -583,6 +595,74 @@ export function startAiloraServer(
   const workerRegistry = new WorkerRegistry();
   workerRegistry.register(new BuiltinGeneralWorkerAdapter());
   const runnerRegistry = new RunnerRegistry({ db, dataDir: config.dataDir });
+  let boundServerPort = config.port;
+  const hostAgentVaultPort: HostAgentVaultCredentialsPort = {
+    isUnlocked: () => vault.isUnlocked,
+    hasSecret: (handle) => {
+      if (!vault.isUnlocked || !vault.listHandles().includes(handle)) return false;
+      try {
+        return vault.getSecretForNamespace(handle, 'connector').length > 0;
+      } catch {
+        return false;
+      }
+    },
+    getSecret: (handle) => {
+      if (!vault.isUnlocked || !vault.listHandles().includes(handle)) return null;
+      try {
+        return vault.getSecretForNamespace(handle, 'connector');
+      } catch {
+        return null;
+      }
+    },
+    setSecret: (handle, value) => {
+      vault.setSecret(handle, value, { namespace: 'connector' });
+    },
+    deleteSecret: (handle) =>
+      vault.isUnlocked ? vault.deleteSecretForNamespace(handle, 'connector') : false,
+  };
+  const clearHostAgentCredentials = (): void => {
+    if (!vault.isUnlocked) return;
+    for (const spec of KNOWN_EXTERNAL_AGENT_CLIS) {
+      for (const opt of spec.credential_env_options) {
+        try {
+          vault.deleteSecretForNamespace(hostAgentVaultHandle(spec.id, opt.env_var), 'connector');
+        } catch {
+          // continue clearing remaining handles
+        }
+      }
+    }
+  };
+  const cachedHostAgents = createCachedHostAgentDetector(() =>
+    detectHostExternalAgents({
+      dataDir: config.dataDir,
+      hasVaultCredential: (agentId) => hasAnyHostAgentVaultCredential(agentId, hostAgentVaultPort),
+    }),
+  );
+  const sameHostRunner = new SameHostRunnerManager({
+    db,
+    dataDir: config.dataDir,
+    runnerRegistry,
+    getServerPort: () => boundServerPort,
+    vaultCredentials: hostAgentVaultPort,
+    logger,
+    onStateChanged: () => wsHub.flushPendingEvents(),
+  });
+  const hostAgentInstaller = new HostAgentInstaller({
+    dataDir: config.dataDir,
+    onCompleted: () => {
+      cachedHostAgents.invalidate();
+      wsHub.flushPendingEvents();
+    },
+  });
+  const hostAgentLogin = new HostAgentLoginManager({
+    dataDir: config.dataDir,
+    vaultCredentials: hostAgentVaultPort,
+    onCompleted: () => {
+      cachedHostAgents.invalidate();
+      void sameHostRunner.reloadIfRunning().catch(() => undefined);
+      wsHub.flushPendingEvents();
+    },
+  });
   const outboundHttpGuard = createOutboundHttpGuard({
     vault,
     redactor,
@@ -1194,7 +1274,12 @@ export function startAiloraServer(
       isLoopbackHost(new URL(config.publicOrigin).hostname) &&
       (config.nodeEnv !== 'production' || config.isLocalLoopback),
     runtimeProfiles: () => workerRuntimeRegistry.listProfiles(),
-    detectHostAgents: createCachedHostAgentDetector(),
+    detectHostAgents: cachedHostAgents,
+    hostAgentInstaller,
+    hostAgentLogin,
+    sameHostRunner,
+    clearHostAgentCredentials,
+    invalidateHostAgents: () => cachedHostAgents.invalidate(),
     onHeartbeatSettingsChanged: () => systemTimer.wake(),
     onDrain: () => {
       setImmediate(() => {
@@ -1234,12 +1319,20 @@ export function startAiloraServer(
     hostname: config.host,
   });
   const serverReady = new Promise<void>((resolveReady, rejectReady) => {
+    const syncBoundPort = () => {
+      const addr = server.address();
+      if (addr && typeof addr === 'object' && typeof addr.port === 'number' && addr.port > 0) {
+        boundServerPort = addr.port;
+      }
+    };
     if (server.listening) {
+      syncBoundPort();
       resolveReady();
       return;
     }
     const onListening = () => {
       server.off('error', onError);
+      syncBoundPort();
       resolveReady();
     };
     const onError = (err: Error) => {
@@ -1251,6 +1344,11 @@ export function startAiloraServer(
   });
   serverReady.catch(() => undefined);
   injectWebSocket(server);
+  if (config.runnerEnabled) {
+    void serverReady
+      .then(() => sameHostRunner.startIfEnabled())
+      .catch((err) => logger.warn({ err }, 'runner.local_host.boot_start_failed'));
+  }
 
   const runMaintenanceCycle = () => {
     let expiredCount = 0;
@@ -1473,6 +1571,9 @@ export function startAiloraServer(
     port: config.port,
     ready: serverReady,
     async stop() {
+      await hostAgentLogin.shutdown();
+      await hostAgentInstaller.shutdown();
+      await sameHostRunner.shutdown();
       await runnerRegistry.shutdown();
       sandboxStatusProbe.stop();
       litestreamStatusProbe.stop();

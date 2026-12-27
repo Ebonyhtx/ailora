@@ -127,6 +127,8 @@ export interface SettingsDialogProps {
   readonly runnerDevices?: readonly RunnerDeviceRecord[] | undefined;
   readonly runnerPublicOrigin?: string | null | undefined;
   readonly runnerAllowInsecureLoopback?: boolean | undefined;
+  readonly localHostRunner?:
+    import('../lib/types.js').LocalHostRunnerStatusRecord | null | undefined;
   readonly externalProfiles?: readonly RunnerProfileCardRecord[] | undefined;
   readonly hostAgents?: readonly DetectedExternalAgentRecord[] | undefined;
   readonly hostAgentsLoading?: boolean | undefined;
@@ -135,6 +137,41 @@ export interface SettingsDialogProps {
   readonly latestRunnerPairing?: RunnerPairingCodePayload | null | undefined;
   readonly onCreateRunnerPairing?: (() => Promise<void>) | undefined;
   readonly onRevokeRunnerDevice?: ((id: string) => Promise<void>) | undefined;
+  readonly onEnableLocalHostRunner?: (() => Promise<void>) | undefined;
+  readonly onDisableLocalHostRunner?: (() => Promise<void>) | undefined;
+  readonly onInstallHostAgent?:
+    | ((
+        agentId: string,
+        bridgeOnly: boolean,
+      ) => Promise<import('../lib/types.js').HostAgentInstallJobRecord>)
+    | undefined;
+  readonly onPollHostAgentInstall?:
+    | ((agentId: string) => Promise<import('../lib/types.js').HostAgentInstallJobRecord | null>)
+    | undefined;
+  readonly onStartHostAgentLogin?:
+    | ((
+        agentId: string,
+        mode: import('../lib/types.js').HostAgentLoginMode,
+      ) => Promise<import('../lib/types.js').HostAgentLoginSessionRecord>)
+    | undefined;
+  readonly onSubmitHostAgentLogin?:
+    | ((
+        agentId: string,
+        input: {
+          readonly session_id?: string | undefined;
+          readonly mode?: import('../lib/types.js').HostAgentLoginMode | undefined;
+          readonly code?: string | undefined;
+          readonly callback_url?: string | undefined;
+          readonly api_key?: string | undefined;
+          readonly env_var?: import('../lib/types.js').HostAgentCredentialEnvVar | undefined;
+        },
+      ) => Promise<import('../lib/types.js').HostAgentLoginSessionRecord>)
+    | undefined;
+  readonly onPollHostAgentLogin?:
+    | ((agentId: string) => Promise<import('../lib/types.js').HostAgentLoginSessionRecord | null>)
+    | undefined;
+  readonly onCancelHostAgentLogin?:
+    ((agentId: string, sessionId?: string | undefined) => Promise<void>) | undefined;
   readonly onSaveModelConfig: (payload: {
     providers_v2: ProvidersConfigV2;
     inline_secrets?: Record<string, string> | undefined;
@@ -312,6 +349,7 @@ export function SettingsDialog({
   runnerDevices = [],
   runnerPublicOrigin = null,
   runnerAllowInsecureLoopback = false,
+  localHostRunner = null,
   externalProfiles = [],
   hostAgents,
   hostAgentsLoading = false,
@@ -320,6 +358,14 @@ export function SettingsDialog({
   latestRunnerPairing = null,
   onCreateRunnerPairing,
   onRevokeRunnerDevice,
+  onEnableLocalHostRunner,
+  onDisableLocalHostRunner,
+  onInstallHostAgent,
+  onPollHostAgentInstall,
+  onStartHostAgentLogin,
+  onSubmitHostAgentLogin,
+  onPollHostAgentLogin,
+  onCancelHostAgentLogin,
   onSaveModelConfig,
   onTestModel,
   onCreatePersonalVaultItem,
@@ -600,6 +646,7 @@ export function SettingsDialog({
           runnerDevices={runnerDevices}
           runnerPublicOrigin={runnerPublicOrigin}
           runnerAllowInsecureLoopback={runnerAllowInsecureLoopback}
+          localHostRunner={localHostRunner}
           externalProfiles={externalProfiles}
           hostAgents={hostAgents}
           hostAgentsLoading={hostAgentsLoading}
@@ -608,6 +655,14 @@ export function SettingsDialog({
           latestRunnerPairing={latestRunnerPairing}
           onCreateRunnerPairing={onCreateRunnerPairing}
           onRevokeRunnerDevice={onRevokeRunnerDevice}
+          onEnableLocalHostRunner={onEnableLocalHostRunner}
+          onDisableLocalHostRunner={onDisableLocalHostRunner}
+          onInstallHostAgent={onInstallHostAgent}
+          onPollHostAgentInstall={onPollHostAgentInstall}
+          onStartHostAgentLogin={onStartHostAgentLogin}
+          onSubmitHostAgentLogin={onSubmitHostAgentLogin}
+          onPollHostAgentLogin={onPollHostAgentLogin}
+          onCancelHostAgentLogin={onCancelHostAgentLogin}
           onExportBackup={onExportBackup}
           onExportBackupZip={onExportBackupZip}
           onExportBackupEncrypted={onExportBackupEncrypted}

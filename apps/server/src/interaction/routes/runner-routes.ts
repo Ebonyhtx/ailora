@@ -1,8 +1,16 @@
 import type { Hono } from 'hono';
+import { z } from 'zod';
 import {
   AiloraError,
   AgentProfileCardSchema,
+  HostAgentInstallJobSchema,
+  HostAgentInstallRequestSchema,
+  HostAgentLoginSessionSchema,
+  HostAgentLoginStartRequestSchema,
+  HostAgentLoginSubmitRequestSchema,
   HostExternalAgentsResponseSchema,
+  LocalHostRunnerEnableRequestSchema,
+  LocalHostRunnerStatusSchema,
   RUNNER_PROTOCOL_VERSION,
   RunnerDevicePublicSchema,
   RunnerPairingCodeCreatedSchema,
@@ -193,6 +201,188 @@ export function registerRunnerRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     return c.json(HostExternalAgentsResponseSchema.parse(result));
   });
 
+  app.post('/api/runner/host-agents/:id/install', async (c) => {
+    requireRunnerEnabled(deps);
+    if (!deps.hostAgentInstaller) {
+      throw new AiloraError(
+        'ERR_RUNNER_UNAVAILABLE',
+        'Host external agent installer is not configured on this server',
+        { httpStatus: 503, retryable: false },
+      );
+    }
+    const agentId = c.req.param('id');
+    const body = await parseJsonRequest(c, HostAgentInstallRequestSchema);
+    const job = deps.hostAgentInstaller.startInstall(agentId, {
+      confirmed: body.confirmed,
+      bridgeOnly: body.bridge_only,
+    });
+    appendAuditLog(deps.db, {
+      actor: c.get('session')?.deviceId ?? 'user',
+      plane: 'interaction',
+      action: 'runner.host_agent.install_started',
+      targetRef: job.agent_id,
+      metadata: {
+        job_id: job.job_id,
+        agent_id: job.agent_id,
+        packages: job.packages,
+        bridge_only: body.bridge_only,
+      },
+      timestamp: job.started_at,
+    });
+    c.header('cache-control', 'no-store');
+    return c.json({ job: HostAgentInstallJobSchema.parse(job) }, 202);
+  });
+
+  app.get('/api/runner/host-agents/:id/install', (c) => {
+    requireRunnerEnabled(deps);
+    const agentId = c.req.param('id');
+    const job = deps.hostAgentInstaller?.getStatus(agentId) ?? null;
+    c.header('cache-control', 'no-store');
+    return c.json({ job: job ? HostAgentInstallJobSchema.parse(job) : null });
+  });
+
+  app.post('/api/runner/host-agents/:id/login/start', async (c) => {
+    requireRunnerEnabled(deps);
+    if (!deps.hostAgentLogin) {
+      throw new AiloraError(
+        'ERR_RUNNER_UNAVAILABLE',
+        'In-app host agent login is not configured on this server',
+        { httpStatus: 503, retryable: false },
+      );
+    }
+    const agentId = c.req.param('id');
+    const body = await parseJsonRequest(c, HostAgentLoginStartRequestSchema);
+    const session = await deps.hostAgentLogin.startLogin(agentId, { mode: body.mode });
+    appendAuditLog(deps.db, {
+      actor: c.get('session')?.deviceId ?? 'user',
+      plane: 'interaction',
+      action: 'runner.host_agent.login_started',
+      targetRef: session.agent_id,
+      metadata: {
+        session_id: session.session_id,
+        agent_id: session.agent_id,
+        mode: session.mode,
+      },
+      timestamp: session.started_at,
+    });
+    c.header('cache-control', 'no-store');
+    return c.json({ session: HostAgentLoginSessionSchema.parse(session) });
+  });
+
+  app.post('/api/runner/host-agents/:id/login/submit', async (c) => {
+    requireRunnerEnabled(deps);
+    if (!deps.hostAgentLogin) {
+      throw new AiloraError(
+        'ERR_RUNNER_UNAVAILABLE',
+        'In-app host agent login is not configured on this server',
+        { httpStatus: 503, retryable: false },
+      );
+    }
+    const agentId = c.req.param('id');
+    const body = await parseJsonRequest(c, HostAgentLoginSubmitRequestSchema);
+    const session = await deps.hostAgentLogin.submitLogin(agentId, body);
+    appendAuditLog(deps.db, {
+      actor: c.get('session')?.deviceId ?? 'user',
+      plane: 'interaction',
+      action: 'runner.host_agent.login_submitted',
+      targetRef: session.agent_id,
+      metadata: {
+        session_id: session.session_id,
+        agent_id: session.agent_id,
+        mode: session.mode,
+        status: session.status,
+      },
+      timestamp: new Date().toISOString(),
+    });
+    c.header('cache-control', 'no-store');
+    return c.json({ session: HostAgentLoginSessionSchema.parse(session) });
+  });
+
+  app.get('/api/runner/host-agents/:id/login/status', (c) => {
+    requireRunnerEnabled(deps);
+    const agentId = c.req.param('id');
+    const session = deps.hostAgentLogin?.getStatus(agentId) ?? null;
+    c.header('cache-control', 'no-store');
+    return c.json({ session: session ? HostAgentLoginSessionSchema.parse(session) : null });
+  });
+
+  app.post('/api/runner/host-agents/:id/login/cancel', async (c) => {
+    requireRunnerEnabled(deps);
+    const agentId = c.req.param('id');
+    const rawBody = await c.req.text();
+    let sessionId: string | undefined;
+    if (rawBody.trim().length > 0) {
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(rawBody);
+      } catch {
+        throw new AiloraError('ERR_VALIDATION', 'Request body must be valid JSON');
+      }
+      const parsed = z
+        .object({
+          session_id: z.string().trim().min(1).max(64).optional(),
+        })
+        .strict()
+        .safeParse(parsedJson);
+      if (!parsed.success) {
+        throw new AiloraError('ERR_VALIDATION', 'Invalid cancel login payload');
+      }
+      sessionId = parsed.data.session_id;
+    }
+    const session = (await deps.hostAgentLogin?.cancelLogin(agentId, sessionId)) ?? null;
+    c.header('cache-control', 'no-store');
+    return c.json({
+      ok: true,
+      session: session ? HostAgentLoginSessionSchema.parse(session) : null,
+    });
+  });
+
+  app.get('/api/runner/local-host/status', (c) => {
+    requireRunnerEnabled(deps);
+    const status = deps.sameHostRunner?.getStatus() ?? null;
+    c.header('cache-control', 'no-store');
+    return c.json({
+      supported: Boolean(deps.sameHostRunner),
+      status: status ? LocalHostRunnerStatusSchema.parse(status) : null,
+    });
+  });
+
+  app.post('/api/runner/local-host/enable', async (c) => {
+    requireRunnerEnabled(deps);
+    if (!deps.sameHostRunner) {
+      throw new AiloraError(
+        'ERR_RUNNER_UNAVAILABLE',
+        'Same-host managed runner is not available on this server',
+        { httpStatus: 503, retryable: false },
+      );
+    }
+    const body = await parseJsonRequest(c, LocalHostRunnerEnableRequestSchema);
+    const status = await deps.sameHostRunner.enable({
+      workspaces: body.workspaces,
+      agents: body.agents,
+      displayName: body.display_name,
+      actorDeviceId: c.get('session')?.deviceId ?? null,
+    });
+    c.header('cache-control', 'no-store');
+    return c.json({ ok: true, status: LocalHostRunnerStatusSchema.parse(status) });
+  });
+
+  app.post('/api/runner/local-host/disable', async (c) => {
+    requireRunnerEnabled(deps);
+    if (!deps.sameHostRunner) {
+      throw new AiloraError(
+        'ERR_RUNNER_UNAVAILABLE',
+        'Same-host managed runner is not available on this server',
+        { httpStatus: 503, retryable: false },
+      );
+    }
+    const status = await deps.sameHostRunner.disable({
+      actorDeviceId: c.get('session')?.deviceId ?? null,
+    });
+    c.header('cache-control', 'no-store');
+    return c.json({ ok: true, status: LocalHostRunnerStatusSchema.parse(status) });
+  });
+
   app.get('/api/runner/devices', async (c) => {
     const registry = deps.runnerRegistry;
     const online = new Set(registry ? registry.onlineDeviceIds() : []);
@@ -240,18 +430,20 @@ export function registerRunnerRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         if (timer) clearTimeout(timer);
       }
     }
+    const localHostStatus = deps.sameHostRunner?.getStatus() ?? null;
     c.header('cache-control', 'no-store');
     return c.json({
       runner_enabled: deps.runnerEnabled === true,
       protocol_version: RUNNER_PROTOCOL_VERSION,
       public_origin: deps.publicOrigin ?? deps.bundleMainOrigin ?? null,
       allow_insecure_loopback: deps.allowInsecureLoopback === true,
+      local_host: localHostStatus ? LocalHostRunnerStatusSchema.parse(localHostStatus) : null,
       items,
       external_profiles: [...acpProfiles, ...a2aProfiles],
     });
   });
 
-  app.delete('/api/runner/devices/:id', (c) => {
+  app.delete('/api/runner/devices/:id', async (c) => {
     requireRunnerEnabled(deps);
     const id = c.req.param('id');
     const existing = getRunnerDeviceById(deps.db, id);
@@ -261,6 +453,9 @@ export function registerRunnerRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     const revoked = revokeRunnerDevice(deps.db, id);
     const registry = deps.runnerRegistry;
     registry?.revokeDevice(id);
+    if (deps.sameHostRunner?.getStatus().device_id === id) {
+      await deps.sameHostRunner.disable({ skipRevoke: true }).catch(() => undefined);
+    }
     if (revoked) {
       appendAuditLog(deps.db, {
         actor: c.get('session')?.deviceId ?? 'user',

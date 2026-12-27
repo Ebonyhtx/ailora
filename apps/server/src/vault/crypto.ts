@@ -71,6 +71,7 @@ export function inferDefaultCredentialNamespace(handle: string): CredentialNames
   const lower = handle.trim().toLowerCase();
   if (lower.startsWith('cred://pvault_')) return 'personal';
   if (lower.startsWith('cred://email_')) return 'email';
+  if (lower.startsWith('cred://ext_agent_')) return 'connector';
   if (lower.startsWith('cred://mcp-oauth-') || lower.startsWith('cred://mcp-elicitation-')) {
     return 'mcp';
   }

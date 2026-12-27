@@ -14,8 +14,10 @@ import { z } from 'zod';
 import {
   AiloraError,
   AgentProfileCardSchema,
+  HostAgentCredentialEnvVarSchema,
   RUNNER_HEARTBEAT_INTERVAL_MS,
   type AgentProfileCard,
+  type HostAgentCredentialEnvVar,
 } from '@ailora/protocol';
 import { resolveWorkspaceRequest, validateAllowedWorkspaces } from './workspace-guard.js';
 
@@ -24,6 +26,13 @@ const ProfileIdSchema = z
   .min(1)
   .max(120)
   .regex(/^[a-zA-Z0-9._:-]+$/, 'profile id contains unsupported characters');
+
+export const ALLOWED_AGENT_PASSTHROUGH_ENV_VARS: ReadonlySet<HostAgentCredentialEnvVar> = new Set([
+  'ANTHROPIC_API_KEY',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'OPENAI_API_KEY',
+  'GEMINI_API_KEY',
+]);
 
 export const RunnerAgentProfileConfigSchema = z
   .object({
@@ -35,6 +44,11 @@ export const RunnerAgentProfileConfigSchema = z
     workspace: z.string().min(1).max(1000).optional(),
     capabilities: z.array(z.string().min(1).max(64)).max(32).default([]),
     tool_families: z.array(z.string().min(1).max(64)).max(32).default([]),
+    /**
+     * Closed allowlist of provider-auth env var NAMES forwarded from parent process memory
+     * strictly to this profile's ACP child (values are never stored in config.json).
+     */
+    passthrough_env_vars: z.array(HostAgentCredentialEnvVarSchema).max(4).optional(),
     healthy: z.boolean().default(true),
   })
   .strict();
@@ -435,6 +449,51 @@ export function buildSanitizedChildEnv(
   env['CI'] = '1';
   env['NO_COLOR'] = '1';
   if (!env['TERM']) env['TERM'] = 'dumb';
+  return env;
+}
+
+export function managedAgentEnvVarKey(
+  profileId: string,
+  envVar: HostAgentCredentialEnvVar,
+): string {
+  const safeId = profileId.replace(/[^a-zA-Z0-9]/g, '_').toUpperCase();
+  return `AILORA_AGENT_ENV__${safeId}__${envVar}`;
+}
+
+/**
+ * Merges strictly allowlisted provider-auth env vars from parent process memory into a single
+ * ACP profile's sanitized child env. In managed same-host mode (`AILORA_MANAGED_RUNNER=1`),
+ * reads ONLY profile-scoped keys (`AILORA_AGENT_ENV__<PROFILE>__<VAR>`) so neither host server
+ * credentials nor sibling agent keys can ever cross-contaminate.
+ */
+export function buildProfileChildEnv(
+  baseSanitizedEnv: Readonly<Record<string, string>>,
+  parentEnv: NodeJS.ProcessEnv,
+  passthroughVars: readonly HostAgentCredentialEnvVar[] | undefined,
+  profileId?: string | undefined,
+): Record<string, string> {
+  const env: Record<string, string> = { ...baseSanitizedEnv };
+  if (!passthroughVars || passthroughVars.length === 0) return env;
+  const managedMode = parentEnv['AILORA_MANAGED_RUNNER'] === '1';
+  for (const name of passthroughVars) {
+    if (!ALLOWED_AGENT_PASSTHROUGH_ENV_VARS.has(name)) continue;
+    let val: string | undefined;
+    if (profileId) {
+      const scoped = parentEnv[managedAgentEnvVarKey(profileId, name)];
+      if (typeof scoped === 'string' && scoped.trim().length > 0) {
+        val = scoped;
+      }
+    }
+    if (!val && !managedMode) {
+      const flat = parentEnv[name];
+      if (typeof flat === 'string' && flat.trim().length > 0) {
+        val = flat;
+      }
+    }
+    if (val) {
+      env[name] = val;
+    }
+  }
   return env;
 }
 

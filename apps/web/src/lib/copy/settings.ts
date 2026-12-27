@@ -560,6 +560,53 @@ export interface SettingsCopy {
     readonly runnerHostCliCopyCmdAriaTemplate: string;
     readonly runnerA2aHeading: string;
     readonly runnerWorkflowHint: string;
+    readonly localHostTitle: string;
+    readonly localHostDesc: string;
+    readonly localHostOnlineBadge: string;
+    readonly localHostStartingBadge: string;
+    readonly localHostStoppedBadge: string;
+    readonly localHostEnableBtn: string;
+    readonly localHostEnablingBtn: string;
+    readonly localHostSyncBtn: string;
+    readonly localHostDisableBtn: string;
+    readonly localHostDisablingBtn: string;
+    readonly localHostNeedCliHint: string;
+    readonly localHostEnabledToast: string;
+    readonly localHostDisabledToast: string;
+    readonly localHostWorkspacePrefix: string;
+    readonly localHostErrorFallback: string;
+    readonly hostAuthSignedIn: string;
+    readonly hostAuthSignedOut: string;
+    readonly hostInstallBtn: string;
+    readonly hostInstallBridgeBtn: string;
+    readonly hostInstallingBtn: string;
+    readonly hostInstallConfirmPrompt: string;
+    readonly hostInstallConfirmBtn: string;
+    readonly hostInstallDoneToastTemplate: string;
+    readonly hostInstallFailedToastTemplate: string;
+    readonly hostInstallManualNote: string;
+    readonly hostInstallShowLog: string;
+    readonly hostLoginBtn: string;
+    readonly hostReloginBtn: string;
+    readonly hostLoginCloseBtn: string;
+    readonly hostLoginModeDevice: string;
+    readonly hostLoginModeCode: string;
+    readonly hostLoginModeCallback: string;
+    readonly hostLoginModeKey: string;
+    readonly hostLoginStartBtn: string;
+    readonly hostLoginStartingBtn: string;
+    readonly hostLoginOpenUrlBtn: string;
+    readonly hostLoginCopyCodeBtn: string;
+    readonly hostLoginWaitingDevice: string;
+    readonly hostLoginCodePlaceholder: string;
+    readonly hostLoginCallbackHint: string;
+    readonly hostLoginCallbackPlaceholder: string;
+    readonly hostLoginKeyPlaceholder: string;
+    readonly hostLoginSubmitBtn: string;
+    readonly hostLoginSubmittingBtn: string;
+    readonly hostLoginDoneToastTemplate: string;
+    readonly hostLoginCancelledToast: string;
+    readonly hostLoginFailedFallback: string;
   };
 }
 
@@ -1211,7 +1258,7 @@ export const SETTINGS_ZH: SettingsCopy = {
     runnerRemovedToast: '已移除该运行器，正在运行的任务会立即停止。',
     runnerHostCliTitle: '本机已检测到的外部代理 CLI',
     runnerHostCliDesc:
-      '仅检查本机可执行文件与版本，不会读取或上传任何登录凭据。登录请在目标电脑终端自行完成。',
+      '仅检查本机可执行文件与版本，不会读取或上传任何登录凭据。可直接在下方一键安装并在应用内完成登录，无需打开终端。',
     runnerHostCliRefreshBtn: '重新检测',
     runnerHostCliLoading: '正在检测本机 CLI…',
     runnerHostCliError: '暂时无法检测本机 CLI，请稍后再试。',
@@ -1226,6 +1273,55 @@ export const SETTINGS_ZH: SettingsCopy = {
     runnerA2aHeading: '远程 A2A 代理',
     runnerWorkflowHint:
       '接入后，可在对话中直接点名使用，或在「约定」详情里为定时任务指定执行方式。',
+    localHostTitle: '本机一键接管',
+    localHostDesc: '在当前这台机器上自动拉起专属运行器，免手输配对命令即可调用已装好的代码代理。',
+    localHostOnlineBadge: '在线运行中',
+    localHostStartingBadge: '正在连接…',
+    localHostStoppedBadge: '未启用',
+    localHostEnableBtn: '一键启用本机代理',
+    localHostEnablingBtn: '正在启用…',
+    localHostSyncBtn: '同步代理',
+    localHostDisableBtn: '停用',
+    localHostDisablingBtn: '正在停用…',
+    localHostNeedCliHint: '先在下方一键安装至少一个代码代理，即可点上方按钮直接启用。',
+    localHostEnabledToast: '本机代理已上线，现在可以在对话或约定里直接调用。',
+    localHostDisabledToast: '已停用本机代理。',
+    localHostWorkspacePrefix: '工作区：',
+    localHostErrorFallback: '本机代理当前启动异常，请稍后重试或重新检测。',
+    hostAuthSignedIn: '已登录',
+    hostAuthSignedOut: '待登录',
+    hostInstallBtn: '一键安装',
+    hostInstallBridgeBtn: '安装桥接',
+    hostInstallingBtn: '正在安装…',
+    hostInstallConfirmPrompt:
+      '将官方安装包安装到 Ailora 独立工具目录，不改动系统全局环境。确认继续？',
+    hostInstallConfirmBtn: '确认安装',
+    hostInstallDoneToastTemplate: '{name} 安装完成。',
+    hostInstallFailedToastTemplate: '{name} 安装未完成，请展开日志查看原因。',
+    hostInstallManualNote: '需先在本机安装客户端自带工具，装好后点「重新检测」即可在应用内登录。',
+    hostInstallShowLog: '查看安装日志',
+    hostLoginBtn: '应用内登录',
+    hostReloginBtn: '重新登录',
+    hostLoginCloseBtn: '收起',
+    hostLoginModeDevice: '设备码登录',
+    hostLoginModeCode: '网页授权码',
+    hostLoginModeCallback: '网页回调登录',
+    hostLoginModeKey: '密钥 / 令牌',
+    hostLoginStartBtn: '获取登录链接',
+    hostLoginStartingBtn: '正在获取…',
+    hostLoginOpenUrlBtn: '打开授权页',
+    hostLoginCopyCodeBtn: '复制设备码',
+    hostLoginWaitingDevice: '在浏览器输入上方设备码并确认后，这里会自动完成。',
+    hostLoginCodePlaceholder: '粘贴网页授权验证码',
+    hostLoginCallbackHint:
+      '打开授权页登录，浏览器跳转到无法访问的 localhost 网址后，复制地址栏完整链接粘贴到下方即可。',
+    hostLoginCallbackPlaceholder: '粘贴 localhost 回调完整链接',
+    hostLoginKeyPlaceholder: '粘贴密钥或长期令牌（加密存入保险库）',
+    hostLoginSubmitBtn: '完成登录',
+    hostLoginSubmittingBtn: '正在验证…',
+    hostLoginDoneToastTemplate: '{name} 登录已完成。',
+    hostLoginCancelledToast: '已取消本次登录。',
+    hostLoginFailedFallback: '本次登录未完成，请重试或换一种登录方式。',
   },
 };
 
@@ -1893,7 +1989,7 @@ export const SETTINGS_EN: SettingsCopy = {
     runnerRemovedToast: 'Runner removed; active tasks stop immediately.',
     runnerHostCliTitle: 'Detected coding CLIs on this host',
     runnerHostCliDesc:
-      'Checks executable presence and version only; never reads or uploads credentials. Sign in locally in your terminal.',
+      'Checks executable presence and version only; never reads or uploads credentials. Install and sign in directly below without opening a terminal.',
     runnerHostCliRefreshBtn: 'Re-scan',
     runnerHostCliLoading: 'Scanning host CLIs...',
     runnerHostCliError: 'Could not scan host CLIs right now.',
@@ -1908,5 +2004,57 @@ export const SETTINGS_EN: SettingsCopy = {
     runnerA2aHeading: 'Remote A2A agents',
     runnerWorkflowHint:
       'Once connected, name an agent in chat or choose it under Execution backend on any scheduled agent routine.',
+    localHostTitle: 'One-click on this host',
+    localHostDesc:
+      'Automatically starts a dedicated runner on this machine so ready coding agents work with zero terminal commands.',
+    localHostOnlineBadge: 'Online',
+    localHostStartingBadge: 'Connecting...',
+    localHostStoppedBadge: 'Off',
+    localHostEnableBtn: 'Enable on this host',
+    localHostEnablingBtn: 'Enabling...',
+    localHostSyncBtn: 'Sync agents',
+    localHostDisableBtn: 'Turn off',
+    localHostDisablingBtn: 'Turning off...',
+    localHostNeedCliHint: 'Install at least one coding agent below, then turn this on.',
+    localHostEnabledToast: 'Host agents are online and ready in chat or routines.',
+    localHostDisabledToast: 'Host runner turned off.',
+    localHostWorkspacePrefix: 'Workspace: ',
+    localHostErrorFallback: 'The host runner encountered a startup error. Please try again.',
+    hostAuthSignedIn: 'Signed in',
+    hostAuthSignedOut: 'Sign-in needed',
+    hostInstallBtn: 'Install',
+    hostInstallBridgeBtn: 'Install bridge',
+    hostInstallingBtn: 'Installing...',
+    hostInstallConfirmPrompt:
+      "Install the official package into Ailora's isolated tools folder without modifying global system packages?",
+    hostInstallConfirmBtn: 'Confirm install',
+    hostInstallDoneToastTemplate: '{name} is installed.',
+    hostInstallFailedToastTemplate: '{name} installation failed. Check details below.',
+    hostInstallManualNote:
+      'Install the desktop tool on this host first, then click Re-scan to sign in here.',
+    hostInstallShowLog: 'Install log',
+    hostLoginBtn: 'Sign in here',
+    hostReloginBtn: 'Re-sign in',
+    hostLoginCloseBtn: 'Close',
+    hostLoginModeDevice: 'Device code',
+    hostLoginModeCode: 'Web code',
+    hostLoginModeCallback: 'Browser callback',
+    hostLoginModeKey: 'Key / Token',
+    hostLoginStartBtn: 'Get sign-in link',
+    hostLoginStartingBtn: 'Starting...',
+    hostLoginOpenUrlBtn: 'Open sign-in page',
+    hostLoginCopyCodeBtn: 'Copy code',
+    hostLoginWaitingDevice:
+      'Enter the code in your browser; this panel updates automatically once approved.',
+    hostLoginCodePlaceholder: 'Paste the verification code shown after browser sign-in',
+    hostLoginCallbackHint:
+      'Open the sign-in page; once your browser redirects to an unreachable localhost URL, copy the full address bar URL and paste it below.',
+    hostLoginCallbackPlaceholder: 'Paste full http://localhost:.../oauth2callback?... URL',
+    hostLoginKeyPlaceholder: 'Paste API key or long-lived token (encrypted in Vault)',
+    hostLoginSubmitBtn: 'Complete sign-in',
+    hostLoginSubmittingBtn: 'Verifying...',
+    hostLoginDoneToastTemplate: '{name} is signed in.',
+    hostLoginCancelledToast: 'Sign-in cancelled.',
+    hostLoginFailedFallback: 'Sign-in did not complete. Please retry or try another method.',
   },
 };

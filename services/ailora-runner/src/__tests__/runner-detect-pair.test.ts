@@ -22,7 +22,13 @@ import {
 } from '../detect.js';
 import { isDirectRunnerCliInvocation, parseRunnerCliArgs, runPairCommand } from '../cli.js';
 import { pathToFileURL } from 'node:url';
-import { loadRunnerConfigFile, loadRunnerState } from '../config.js';
+import {
+  buildProfileChildEnv,
+  buildSanitizedChildEnv,
+  loadRunnerConfigFile,
+  loadRunnerState,
+  managedAgentEnvVarKey,
+} from '../config.js';
 
 const tempDirs: string[] = [];
 
@@ -127,6 +133,50 @@ describe('ADR-0099 ailora-runner CLI detection and zero-JSON pairing', () => {
     });
     expect(resolved?.execCommand).toBe(process.execPath);
     expect(resolved?.execPrefixArgs).toEqual([jsEntry]);
+
+    // Official Windows npm.cmd (SET "NPM_CLI_JS=%~dp0\node_modules\npm\bin\npm-cli.js")
+    const npmBinDir = join(binDir, 'node_modules', 'npm', 'bin');
+    mkdirSync(npmBinDir, { recursive: true });
+    const npmCliJs = join(npmBinDir, 'npm-cli.js');
+    writeFileSync(npmCliJs, 'console.log("10.0.0");\n', 'utf8');
+    const npmCmd = join(binDir, 'npm.cmd');
+    writeFileSync(
+      npmCmd,
+      '@ECHO off\r\nSET "NPM_CLI_JS=%~dp0\\node_modules\\npm\\bin\\npm-cli.js"\r\n"%NODE_EXE%" "%NPM_CLI_JS%" %*\r\n',
+      'utf8',
+    );
+    expect(extractSafeNodeScriptFromCmdShim(npmCmd, 'win32')).toBe(npmCliJs);
+
+    // Local prefix `node_modules/.bin/<cli>.cmd` referencing sibling `..\@openai\codex\bin\codex.js`
+    const prefixRoot = makeTemp('ailora-prefix-shim-');
+    const dotBin = join(prefixRoot, 'node_modules', '.bin');
+    const codexJsDir = join(prefixRoot, 'node_modules', '@openai', 'codex', 'bin');
+    mkdirSync(dotBin, { recursive: true });
+    mkdirSync(codexJsDir, { recursive: true });
+    const codexJs = join(codexJsDir, 'codex.js');
+    writeFileSync(codexJs, 'console.log("0.9.1");\n', 'utf8');
+    const codexCmd = join(dotBin, 'codex.cmd');
+    writeFileSync(
+      codexCmd,
+      '@ECHO off\r\n"%_prog%"  "%dp0%\\..\\@openai\\codex\\bin\\codex.js" %*\r\n',
+      'utf8',
+    );
+    expect(extractSafeNodeScriptFromCmdShim(codexCmd, 'win32')).toBe(codexJs);
+
+    // pnpm/yarn `%~dp0\...` (no trailing %) wrapper MUST also unwrap cleanly.
+    const tildeCmd = join(dotBin, 'codex-tilde.cmd');
+    writeFileSync(
+      tildeCmd,
+      '@ECHO off\r\n"%_prog%"  "%~dp0\\..\\@openai\\codex\\bin\\codex.js" %*\r\n',
+      'utf8',
+    );
+    expect(extractSafeNodeScriptFromCmdShim(tildeCmd, 'win32')).toBe(codexJs);
+
+    // Escaping outside the enclosing `node_modules` tree from `.bin` MUST still be rejected.
+    writeFileSync(join(prefixRoot, 'escape.js'), 'console.log("escape");\n', 'utf8');
+    const escapeBinCmd = join(dotBin, 'escape.cmd');
+    writeFileSync(escapeBinCmd, '@ECHO off\r\n"%_prog%" "%dp0%\\..\\..\\escape.js" %*\r\n', 'utf8');
+    expect(extractSafeNodeScriptFromCmdShim(escapeBinCmd, 'win32')).toBeNull();
   });
 
   it('detects ready, needs_bridge, and not_installed CLIs credential-free without leaking env secrets', async () => {
@@ -432,5 +482,59 @@ describe('ADR-0099 ailora-runner CLI detection and zero-JSON pairing', () => {
     if (linked && existsSync(binLink)) {
       expect(isDirectRunnerCliInvocation(metaUrl, binLink)).toBe(true);
     }
+  });
+
+  it('ADR-0102: buildProfileChildEnv forwards only allowlisted per-profile provider keys without leaking sibling or server secrets', () => {
+    const parentEnv: NodeJS.ProcessEnv = {
+      PATH: '/usr/bin',
+      HOME: tmpdir(),
+      ANTHROPIC_API_KEY: 'sk-ant-test-only',
+      OPENAI_API_KEY: 'sk-openai-test-only',
+      AILORA_MASTER_KEY: 'super-secret-master-key',
+      AWS_SECRET_ACCESS_KEY: 'aws-secret',
+    };
+    const base = buildSanitizedChildEnv(parentEnv);
+    expect(base['ANTHROPIC_API_KEY']).toBeUndefined();
+    expect(base['AILORA_MASTER_KEY']).toBeUndefined();
+
+    const claudeEnv = buildProfileChildEnv(base, parentEnv, ['ANTHROPIC_API_KEY']);
+    expect(claudeEnv['ANTHROPIC_API_KEY']).toBe('sk-ant-test-only');
+    expect(claudeEnv['OPENAI_API_KEY']).toBeUndefined();
+    expect(claudeEnv['AILORA_MASTER_KEY']).toBeUndefined();
+    expect(claudeEnv['AWS_SECRET_ACCESS_KEY']).toBeUndefined();
+
+    const emptyEnv = buildProfileChildEnv(base, parentEnv, []);
+    expect(emptyEnv['ANTHROPIC_API_KEY']).toBeUndefined();
+    expect(emptyEnv['OPENAI_API_KEY']).toBeUndefined();
+
+    // Managed same-host mode isolates secrets strictly by profileId and ignores flat parent env keys.
+    const managedParentEnv: NodeJS.ProcessEnv = {
+      PATH: '/usr/bin',
+      HOME: tmpdir(),
+      AILORA_MANAGED_RUNNER: '1',
+      ANTHROPIC_API_KEY: 'flat-host-key-must-be-ignored',
+      OPENAI_API_KEY: 'flat-openai-key-must-be-ignored',
+      [managedAgentEnvVarKey('claude-code', 'ANTHROPIC_API_KEY')]: 'vault-claude-only',
+      [managedAgentEnvVarKey('codex', 'OPENAI_API_KEY')]: 'vault-codex-only',
+    };
+    const managedBase = buildSanitizedChildEnv(managedParentEnv);
+    const managedClaude = buildProfileChildEnv(
+      managedBase,
+      managedParentEnv,
+      ['ANTHROPIC_API_KEY'],
+      'claude-code',
+    );
+    expect(managedClaude['ANTHROPIC_API_KEY']).toBe('vault-claude-only');
+    expect(managedClaude['OPENAI_API_KEY']).toBeUndefined();
+
+    // Sibling profile (opencode) asking for ANTHROPIC_API_KEY must NOT receive claude-code's or flat key.
+    const managedOpencode = buildProfileChildEnv(
+      managedBase,
+      managedParentEnv,
+      ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'],
+      'opencode',
+    );
+    expect(managedOpencode['ANTHROPIC_API_KEY']).toBeUndefined();
+    expect(managedOpencode['OPENAI_API_KEY']).toBeUndefined();
   });
 });
