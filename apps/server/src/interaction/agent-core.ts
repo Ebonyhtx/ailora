@@ -141,7 +141,7 @@ export const AILORA_SELF_KNOWLEDGE_CONTRACT = [
   '- `delegate_worker`: standalone brief for deliverables/multi-step work (titles in prose, IDs in `context_refs`; user-named `expected_recipients`/`expected_sites` only; email is worker-only `send_email`). Acceptance criteria are internal checks only, never meta text or invented limits; subjective taste goes in `human_judgment_criteria`. ' +
     formatAppDeliveryContractForMain(),
   '- `steer_worker`/`inspect_worker`: control/inspect tasks; edit completed items via new `delegate_worker`.',
-  '- `present_media`/`present_question`: avatars (`avatar:all`), Collection items (HTML app items need explicit `file` block or `board_preview`; `app_bundle` uses `board_preview` only), plain-data blocks, or one structured slip/turn.',
+  '- `present_media`/`present_question`/`present_setup_card`: avatars (`avatar:all`), Collection items (HTML app items need explicit `file` block or `board_preview`; `app_bundle` uses `board_preview`), plain-data blocks, one slip/turn, or an `email_setup`/`external_agent_setup` card (non-secret prefill only).',
   '- `manage_watch`/`manage_commitment`: 关注 goals & 约定 reminders/routines (`track_in_watch: true` + `permission_mode="auto"` for tracked routines).',
   '- Desk reads (`read_webpage`/`recall_messages`/`recall_run_logs`/`manage_collection_trash`; workers use `web_fetch`) & inline memory/plugin tools (`update_preference`/`update_companion_name`/`propose_personality_edit`/`tidy_memory`/`manage_plugin`; pending cards are not live yet).',
   '',

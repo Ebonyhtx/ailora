@@ -256,7 +256,12 @@ export function readRequestsPayload(deps: InteractionRouteDeps) {
       card_id: sc.id,
       source_kind: 'card',
       card_kind: sc.card_kind,
-      title: sc.title || subtitle || '轻声确认',
+      title:
+        sc.title ||
+        subtitle ||
+        (sc.card_kind === 'email_setup' || sc.card_kind === 'external_agent_setup'
+          ? ''
+          : '轻声确认'),
       subtitle,
       status: effectiveStatus,
       thread_id: sc.thread_id,
@@ -749,13 +754,18 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
             : [],
         };
       }
+      const isSetupCard = cardKind === 'email_setup' || cardKind === 'external_agent_setup';
+      const resolvedCardTitle =
+        (typeof card['title'] === 'string' ? card['title'].trim() : '') ||
+        (typeof msgContent['title'] === 'string' ? msgContent['title'].trim() : '') ||
+        firstPrompt;
       return c.json({
         id: String(card['message_id'] ?? id),
         card_id: String(card['id']),
         source_kind: 'card',
         card_kind: cardKind,
         plugin_card: pluginCard,
-        title: String(card['title'] ?? msgContent['title'] ?? (firstPrompt || '轻声确认')),
+        title: resolvedCardTitle || (isSetupCard ? '' : '轻声确认'),
         subtitle:
           typeof msgContent['prompt'] === 'string'
             ? msgContent['prompt']
@@ -1311,10 +1321,9 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
 
   app.post('/api/cards/:id/resolve', async (c) => {
     const id = c.req.param('id');
-    const body = await parseJsonRequest(c, CardResolveSchema);
     const cardRow = deps.db
       .prepare(
-        'SELECT id, message_id, thread_id, run_id, card_kind, title, questions_json FROM interaction_cards WHERE id = ? OR message_id = ?',
+        'SELECT id, message_id, thread_id, run_id, card_kind, title, questions_json, status, expires_at FROM interaction_cards WHERE id = ? OR message_id = ?',
       )
       .get(id, id) as
       | {
@@ -1325,6 +1334,8 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
           card_kind: string;
           title: string;
           questions_json: string;
+          status: string;
+          expires_at: string | null;
         }
       | undefined;
 
@@ -1342,6 +1353,29 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
     if (!row || row.role !== 'card') {
       throw new AiloraError('ERR_NOT_FOUND', `Card "${id}" not found`);
     }
+
+    let current: Record<string, unknown> = {};
+    try {
+      current = safeJsonParse(row.content_json, z.record(z.unknown()));
+    } catch {
+      current = {};
+    }
+    const contentKind =
+      typeof current['card_kind'] === 'string'
+        ? current['card_kind']
+        : typeof current['kind'] === 'string'
+          ? current['kind']
+          : null;
+    const isSetupCard =
+      cardRow?.card_kind === 'email_setup' ||
+      cardRow?.card_kind === 'external_agent_setup' ||
+      contentKind === 'email_setup' ||
+      contentKind === 'external_agent_setup';
+    if (isSetupCard) {
+      c.header('cache-control', 'no-store');
+    }
+
+    const body = await parseJsonRequest(c, CardResolveSchema);
     const linkedApproval = deps.db
       .prepare('SELECT id FROM approvals WHERE card_message_id = ?')
       .get(targetMessageId) as { id: string } | undefined;
@@ -1372,26 +1406,30 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       );
     }
 
-    const nowIso = new Date().toISOString();
-    let current: Record<string, unknown> = {};
-    try {
-      const parsed = safeJsonParse(row.content_json, z.record(z.unknown()));
-      current = parsed;
-    } catch {
-      current = {};
-    }
     const cardTableStatus = body.status === 'denied' ? 'dismissed' : 'answered';
-    const updatedContent = {
-      ...current,
-      status: body.status,
-      ...(body.selected_value !== undefined ? { selected_value: body.selected_value } : {}),
-      ...(body.selected_label !== undefined ? { selected_label: body.selected_label } : {}),
-      ...(body.answers !== undefined ? { answers: body.answers } : {}),
-      resolved_at: nowIso,
-    };
+    let effectiveSelectedValue = body.selected_value;
+    if (isSetupCard) {
+      if (body.answers !== undefined) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'Setup card resolution does not accept answers payloads',
+        );
+      }
+      const expectedValue = cardTableStatus === 'dismissed' ? 'dismissed' : 'configured';
+      if (effectiveSelectedValue !== undefined && effectiveSelectedValue !== expectedValue) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Setup card resolution selected_value must be "${expectedValue}" for status "${body.status}"`,
+        );
+      }
+      effectiveSelectedValue = expectedValue;
+    }
+
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.parse(nowIso);
 
     let reminderAction = '';
-    if (typeof body.selected_value === 'string') reminderAction = body.selected_value;
+    if (typeof effectiveSelectedValue === 'string') reminderAction = effectiveSelectedValue;
     if (!reminderAction && body.answers) {
       const answersObj = body.answers as Record<string, unknown>;
       const raw = answersObj['trash_action'] ?? Object.values(answersObj)[0];
@@ -1421,23 +1459,87 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
     }
 
     withImmediateTx(deps.db, () => {
+      const liveMsgRow = deps.db
+        .prepare('SELECT content_json FROM messages WHERE id = ?')
+        .get(row.id) as { content_json: string } | undefined;
+      let liveCurrent: Record<string, unknown> = current;
+      if (liveMsgRow) {
+        try {
+          liveCurrent = safeJsonParse(liveMsgRow.content_json, z.record(z.unknown()));
+        } catch {
+          liveCurrent = current;
+        }
+      }
+
+      if (isSetupCard) {
+        if (cardRow) {
+          const liveCard = deps.db
+            .prepare('SELECT status, expires_at FROM interaction_cards WHERE id = ?')
+            .get(cardRow.id) as { status: string; expires_at: string | null } | undefined;
+          if (!liveCard) {
+            throw new AiloraError('ERR_NOT_FOUND', `Card "${id}" not found`);
+          }
+          if (liveCard.status !== 'pending') {
+            throw new AiloraError('ERR_CONFLICT', 'This setup card was already resolved');
+          }
+          if (liveCard.expires_at && Date.parse(liveCard.expires_at) <= nowMs) {
+            throw new AiloraError('ERR_CONFLICT', 'This setup card has expired');
+          }
+          const cardUpdate = deps.db
+            .prepare(
+              `UPDATE interaction_cards
+               SET status = ?, resolved_at = ?, updated_at = ?
+               WHERE id = ? AND status = 'pending'`,
+            )
+            .run(cardTableStatus, nowIso, nowIso, cardRow.id);
+          if (cardUpdate.changes !== 1) {
+            throw new AiloraError('ERR_CONFLICT', 'This setup card was already resolved');
+          }
+        } else {
+          const liveStatus =
+            typeof liveCurrent['status'] === 'string' ? liveCurrent['status'] : 'pending';
+          if (liveStatus !== 'pending') {
+            throw new AiloraError('ERR_CONFLICT', 'This setup card was already resolved');
+          }
+          const liveExpires =
+            typeof liveCurrent['expires_at'] === 'string' ? liveCurrent['expires_at'] : null;
+          if (liveExpires && Date.parse(liveExpires) <= nowMs) {
+            throw new AiloraError('ERR_CONFLICT', 'This setup card has expired');
+          }
+        }
+      }
+
+      const updatedContent: Record<string, unknown> = {
+        ...liveCurrent,
+        status: body.status,
+        ...(effectiveSelectedValue !== undefined ? { selected_value: effectiveSelectedValue } : {}),
+        ...(body.selected_label !== undefined ? { selected_label: body.selected_label } : {}),
+        ...(!isSetupCard && body.answers !== undefined ? { answers: body.answers } : {}),
+        resolved_at: nowIso,
+      };
+      if (isSetupCard) {
+        delete updatedContent['answers'];
+      }
+
       deps.db
         .prepare('UPDATE messages SET content_json = ? WHERE id = ?')
         .run(JSON.stringify(updatedContent), row.id);
       if (cardRow) {
-        deps.db
-          .prepare(
-            `UPDATE interaction_cards
-           SET status = ?, answers_json = COALESCE(?, answers_json), resolved_at = ?, updated_at = ?
-           WHERE id = ?`,
-          )
-          .run(
-            cardTableStatus,
-            body.answers ? JSON.stringify(body.answers) : null,
-            nowIso,
-            nowIso,
-            cardRow.id,
-          );
+        if (!isSetupCard) {
+          deps.db
+            .prepare(
+              `UPDATE interaction_cards
+             SET status = ?, answers_json = COALESCE(?, answers_json), resolved_at = ?, updated_at = ?
+             WHERE id = ?`,
+            )
+            .run(
+              cardTableStatus,
+              body.answers ? JSON.stringify(body.answers) : null,
+              nowIso,
+              nowIso,
+              cardRow.id,
+            );
+        }
         // Resolve the attention row tied to this card so the capsule/digest never keeps
         // showing a request the user has already answered or dismissed.
         const markAttention = (whereSql: string, ...params: string[]) =>

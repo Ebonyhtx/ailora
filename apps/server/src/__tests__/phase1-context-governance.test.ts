@@ -166,6 +166,7 @@ describe('ADR-0070 Tier 2 baseline thread_episodes & pinned facts invariants', (
         '0002',
         '0003',
         '0004',
+        '0005',
       ]);
       expect(runMigrations(db)).toEqual([]);
 

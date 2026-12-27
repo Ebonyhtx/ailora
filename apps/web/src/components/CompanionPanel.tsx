@@ -1099,7 +1099,14 @@ export function CompanionPanel({
                       >
                         <span className="flex items-center justify-between gap-2">
                           <span className="min-w-0 flex-1 truncate font-medium">
-                            {stripInlineMarkdownForPlainTitle(req.title)}
+                            {stripInlineMarkdownForPlainTitle(
+                              req.title ||
+                                (req.card_kind === 'email_setup'
+                                  ? copy.chat.setupEmailDefaultTitle
+                                  : req.card_kind === 'external_agent_setup'
+                                    ? copy.chat.setupExternalAgentDefaultTitle
+                                    : ''),
+                            )}
                           </span>
                           <span className="flex items-center gap-1.5 shrink-0">
                             <span

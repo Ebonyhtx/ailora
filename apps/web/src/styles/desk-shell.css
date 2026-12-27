@@ -833,6 +833,7 @@
     overflow-y: auto;
     /* Ribbon-open top-clearance changes scrollHeight; never let browser anchoring shift content. */
     overflow-anchor: none;
+    scroll-padding-top: var(--chat-scroll-top);
     padding: var(--chat-scroll-top) var(--ailora-space-6) var(--ailora-space-48);
     scrollbar-width: none;
     /* Fade ends at y=160px (54px above --chat-scroll-top), below the top companion chrome,
@@ -1872,6 +1873,12 @@
     min-height: 360px;
     max-height: min(468px, 74dvh);
   }
+  .ephemeral-slip[data-slip-kind='email_setup'],
+  .ephemeral-slip[data-slip-kind='external_agent_setup'] {
+    height: auto;
+    min-height: 0;
+    max-height: none;
+  }
   .slip-card-header {
     flex: 0 0 auto;
     display: flex;
@@ -1995,6 +2002,10 @@
     background: var(--ailora-accent-seal);
     color: var(--ailora-accent-seal-ink);
     border: 0;
+  }
+  :root[data-theme='midnight-study'] .slip-btn-primary:disabled,
+  :root[data-theme='ink-slate'] .slip-btn-primary:disabled {
+    opacity: 0.62;
   }
   .slip-btn-secondary {
     background: var(--ailora-surface-paper);
@@ -2266,6 +2277,12 @@
       height: auto;
       min-height: 340px;
       max-height: min(448px, 64dvh);
+    }
+    .ephemeral-slip[data-slip-kind='email_setup'],
+    .ephemeral-slip[data-slip-kind='external_agent_setup'] {
+      height: auto;
+      min-height: 0;
+      max-height: none;
     }
     .slip-card-header {
       padding: var(--ailora-space-16) var(--ailora-space-16) var(--ailora-space-10);

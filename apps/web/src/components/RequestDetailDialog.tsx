@@ -427,10 +427,18 @@ export function RequestDetailDialog({
       )
     : {};
 
+  const fallbackCardTitle =
+    detail?.card_kind === 'email_setup'
+      ? copy.chat.setupEmailDefaultTitle
+      : detail?.card_kind === 'external_agent_setup'
+        ? copy.chat.setupExternalAgentDefaultTitle
+        : '';
+  const resolvedTitle = detail?.title?.trim() || fallbackCardTitle;
+
   return (
     <dialog
       ref={ref}
-      aria-label={detail?.title ?? copy.companionTabRequests}
+      aria-label={resolvedTitle || copy.companionTabRequests}
       className="ailora-dialog ailora-dialog-request"
       onCancel={onDialogCancel}
       onClick={onClickBackdrop}
@@ -448,7 +456,7 @@ export function RequestDetailDialog({
               </Badge>
             ) : null}
             <h2 className="ailora-serif text-lg font-medium m-0 break-words">
-              {detail?.title ?? (loading ? copy.chat.openingRecordShort : '')}
+              {resolvedTitle || (loading ? copy.chat.openingRecordShort : '')}
             </h2>
             {detail?.subtitle ? (
               <p

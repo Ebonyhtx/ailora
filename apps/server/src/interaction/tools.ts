@@ -21,6 +21,7 @@ import {
   ManagePluginInputSchema,
   PluginNameSchema,
   PresentMediaBlockSchema,
+  PresentSetupCardInputSchema,
   RecallRunLogsInputSchema,
   VerificationBriefSchema,
   MAX_USER_REQUEST_CHARS,
@@ -30,6 +31,8 @@ import {
   buildVerificationBrief,
   inferArtifactKindFromMetadata,
   isKnownArtifactKind,
+  normalizeBoundOwnerEmails,
+  normalizeEmailAddress,
   normalizeEmailRecipientList,
   normalizeOrigin,
   stripInlineMarkdownForPlainTitle,
@@ -573,7 +576,7 @@ export async function resolveDelegateRuntimeSelection(
 
 export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolSet {
   let emittedQuestionCardInTurn = false;
-  let lastQuestionKind: 'question' | 'routine_setup' | null = null;
+  let lastQuestionKind: 'question' | 'routine_setup' | 'setup_card' | null = null;
   let lastQuestionTitle = '';
 
   const resolveUserTimezone = (): string => {
@@ -1559,6 +1562,207 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         };
       },
     }),
+
+    ...(ctx.originChannel === 'inbound_email'
+      ? {}
+      : {
+          present_setup_card: tool({
+            description: TOOL_REGISTRY['present_setup_card']!.description,
+            inputSchema: PresentSetupCardInputSchema,
+            execute: async ({ setup_kind, title, note, email_prefill, agent_id }) => {
+              if (ctx.originChannel === 'inbound_email') {
+                return {
+                  ok: false,
+                  error_code: 'ERR_POLICY_DENIED',
+                  error: 'Inbound email turns cannot open interactive setup cards.',
+                };
+              }
+              if (emittedQuestionCardInTurn) {
+                return {
+                  ok: false,
+                  deduplicated: true,
+                  note: `A structured card ("${lastQuestionTitle}") is already shown in chat this turn and is visible to the user now. Do not call present_setup_card again in the same turn; reply briefly referencing the existing card.`,
+                };
+              }
+
+              const msgId = `msg_${randomUUID()}`;
+              const cardId = `crd_${randomUUID().slice(0, 12)}`;
+              const nowIso = new Date().toISOString();
+              const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+              const cleanTitle = cleanModelText(title)?.trim() || undefined;
+              const cleanNote = cleanModelText(note)?.trim() || undefined;
+
+              const displayTitle = cleanTitle ?? '';
+              let contentPayload: Record<string, unknown>;
+
+              if (setup_kind === 'email_setup') {
+                const provider = email_prefill?.provider ?? 'resend';
+                const rawAddress = cleanModelText(email_prefill?.address)?.trim();
+                const cleanAddress = rawAddress
+                  ? (normalizeEmailAddress(rawAddress) ?? undefined)
+                  : undefined;
+                const cleanDisplayName =
+                  cleanModelText(email_prefill?.display_name)?.trim() || undefined;
+                const cleanBoundOwners = email_prefill?.bound_owner_emails
+                  ? normalizeBoundOwnerEmails(email_prefill.bound_owner_emails)
+                  : undefined;
+                const inboundEnabled =
+                  provider === 'smtp' ? false : (email_prefill?.inbound_enabled ?? true);
+                const sanitizedEmailPrefill: Record<string, unknown> = {
+                  provider,
+                  inbound_enabled: inboundEnabled,
+                  ...(cleanAddress ? { address: cleanAddress } : {}),
+                  ...(cleanDisplayName ? { display_name: cleanDisplayName } : {}),
+                  ...(cleanBoundOwners && cleanBoundOwners.length > 0
+                    ? { bound_owner_emails: cleanBoundOwners }
+                    : {}),
+                };
+                contentPayload = {
+                  id: msgId,
+                  card_id: cardId,
+                  kind: 'email_setup',
+                  card_kind: 'email_setup',
+                  ...(cleanTitle ? { title: cleanTitle } : {}),
+                  ...(cleanNote ? { prompt: cleanNote } : {}),
+                  setup_email: sanitizedEmailPrefill,
+                  blocks_presence: false,
+                  status: 'pending',
+                  expires_at: expiresAt,
+                  created_at: nowIso,
+                };
+              } else {
+                const sanitizedAgentPrefill: Record<string, unknown> = {
+                  ...(agent_id ? { agent_id } : {}),
+                };
+                contentPayload = {
+                  id: msgId,
+                  card_id: cardId,
+                  kind: 'external_agent_setup',
+                  card_kind: 'external_agent_setup',
+                  ...(cleanTitle ? { title: cleanTitle } : {}),
+                  ...(cleanNote ? { prompt: cleanNote } : {}),
+                  setup_external_agent: sanitizedAgentPrefill,
+                  blocks_presence: false,
+                  status: 'pending',
+                  expires_at: expiresAt,
+                  created_at: nowIso,
+                };
+              }
+
+              const normalizedQuestions: InteractionQuestion[] = cleanNote
+                ? [
+                    {
+                      id: setup_kind,
+                      prompt: cleanNote,
+                      kind: 'text',
+                      required: false,
+                    },
+                  ]
+                : [];
+
+              const deferredCard: DeferredTurnCard = {
+                cardId,
+                msgId,
+                cardKind: setup_kind,
+                displayTitle,
+                normalizedQuestions,
+                contentPayload,
+                expiresAt,
+              };
+
+              if (ctx.deferCardPersistence && ctx.onDeferredCard) {
+                ctx.onDeferredCard(deferredCard);
+                emittedQuestionCardInTurn = true;
+                lastQuestionKind = 'setup_card';
+                lastQuestionTitle = cleanTitle || setup_kind;
+                ctx.onToolExecuted?.({
+                  name: 'present_setup_card',
+                  summary: cleanTitle || setup_kind,
+                  ok: true,
+                });
+                return {
+                  ok: true,
+                  card_id: cardId,
+                  message_id: msgId,
+                  setup_kind,
+                  note: 'Interactive setup card is now shown in chat. Reply briefly and invite the user to finish entering credentials or signing in inside the card; never ask them to paste API keys or secrets in chat text.',
+                };
+              }
+
+              withImmediateTx(ctx.db, () => {
+                ctx.db
+                  .prepare(
+                    `INSERT INTO interaction_cards (
+                       id, thread_id, message_id, run_id, approval_id, card_kind, title,
+                       questions_json, status, blocks_presence, expires_at, created_at, updated_at
+                     ) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, 'pending', 0, ?, ?, ?)`,
+                  )
+                  .run(
+                    cardId,
+                    ctx.threadId,
+                    msgId,
+                    setup_kind,
+                    displayTitle,
+                    JSON.stringify(normalizedQuestions),
+                    expiresAt,
+                    nowIso,
+                    nowIso,
+                  );
+
+                ctx.db
+                  .prepare(
+                    `INSERT INTO messages (
+                       id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
+                     ) VALUES (?, ?, 'card', ?, NULL, NULL, 1, ?)`,
+                  )
+                  .run(msgId, ctx.threadId, JSON.stringify(contentPayload), nowIso);
+
+                appendEventLog(ctx.db, {
+                  eventType: 'card.updated',
+                  entityType: 'card',
+                  entityId: cardId,
+                  payload: {
+                    card_id: cardId,
+                    message_id: msgId,
+                    thread_id: ctx.threadId,
+                    status: 'pending',
+                  },
+                  createdAt: nowIso,
+                });
+                appendEventLog(ctx.db, {
+                  eventType: 'message.created',
+                  entityType: 'message',
+                  entityId: msgId,
+                  payload: {
+                    message_id: msgId,
+                    thread_id: ctx.threadId,
+                    role: 'card',
+                    content: contentPayload,
+                  },
+                  createdAt: nowIso,
+                });
+              });
+
+              emittedQuestionCardInTurn = true;
+              lastQuestionKind = 'setup_card';
+              lastQuestionTitle = cleanTitle || setup_kind;
+              ctx.onToolExecuted?.({
+                name: 'present_setup_card',
+                summary: cleanTitle || setup_kind,
+                ok: true,
+              });
+              ctx.flushEvents();
+              return {
+                ok: true,
+                card_id: cardId,
+                message_id: msgId,
+                setup_kind,
+                note: 'Interactive setup card is now shown in chat. Reply briefly and invite the user to finish entering credentials or signing in inside the card; never ask them to paste API keys or secrets in chat text.',
+              };
+            },
+          }),
+        }),
 
     present_media: tool({
       description: TOOL_REGISTRY['present_media']!.description,

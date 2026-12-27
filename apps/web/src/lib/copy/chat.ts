@@ -356,6 +356,55 @@ export interface ChatCopy {
   readonly slashSteerDesc: string;
   readonly slashSteerInsert: string;
   readonly retryTurnBtn: string;
+  // ADR-0103: Chat-first conversational setup slip cards
+  readonly setupEmailEyebrow: string;
+  readonly setupEmailDefaultTitle: string;
+  readonly setupEmailProviderAria: string;
+  readonly setupEmailProviderResend: string;
+  readonly setupEmailProviderAgentmail: string;
+  readonly setupEmailProviderSmtp: string;
+  readonly setupEmailAddressLabel: string;
+  readonly setupEmailAddressPlaceholder: string;
+  readonly setupEmailDisplayNameLabel: string;
+  readonly setupEmailDisplayNamePlaceholder: string;
+  readonly setupEmailOwnersLabel: string;
+  readonly setupEmailOwnersPlaceholder: string;
+  readonly setupEmailOwnersHint: string;
+  readonly setupEmailInboundToggle: string;
+  readonly setupEmailApiKeyLabel: string;
+  readonly setupEmailApiKeyPlaceholder: string;
+  readonly setupEmailSmtpPassLabel: string;
+  readonly setupEmailSmtpPassPlaceholder: string;
+  readonly setupEmailWebhookSecretLabel: string;
+  readonly setupEmailWebhookSecretPlaceholder: string;
+  readonly setupEmailSmtpHostLabel: string;
+  readonly setupEmailSmtpPortLabel: string;
+  readonly setupEmailSmtpUserLabel: string;
+  readonly setupEmailSmtpSecureToggle: string;
+  readonly setupEmailSecretNote: string;
+  readonly setupEmailVaultLockedHint: string;
+  readonly setupEmailSaveBtn: string;
+  readonly setupEmailSavingBtn: string;
+  readonly setupEmailSavedTitle: string;
+  readonly setupEmailWebhookUrlLabel: string;
+  readonly setupEmailWebhookHint: string;
+  readonly setupEmailCopyBtn: string;
+  readonly setupEmailCopiedBtn: string;
+  readonly setupEmailTestBtn: string;
+  readonly setupEmailTestingBtn: string;
+  readonly setupEmailTestOk: string;
+  readonly setupEmailTestFail: string;
+  readonly setupDoneBtn: string;
+  readonly setupDismissBtn: string;
+  readonly setupExternalAgentEyebrow: string;
+  readonly setupExternalAgentDefaultTitle: string;
+  readonly setupExternalAgentLoading: string;
+  readonly setupExternalAgentLoadError: string;
+  readonly setupExternalAgentDisabled: string;
+  readonly setupExternalAgentRescanBtn: string;
+  readonly setupExternalAgentShowAllBtn: string;
+  readonly setupExternalAgentHideAllBtn: string;
+  readonly setupExternalAgentOnlineHint: string;
 }
 
 export function formatChatCopy(
@@ -420,6 +469,8 @@ export const CHAT_ZH: ChatCopy = {
     run: '仅这件事',
     always: '长期允许',
     auto: '每次自动办理',
+    configured: '已完成配置',
+    dismissed: '已取消配置',
   },
 
   fileOpen: '查看',
@@ -805,6 +856,54 @@ export const CHAT_ZH: ChatCopy = {
   slashSteerDesc: '给正在做的任务递一句新交代',
   slashSteerInsert: '/steer ',
   retryTurnBtn: '再试一次',
+  setupEmailEyebrow: '对话内配置',
+  setupEmailDefaultTitle: '配置专属邮箱',
+  setupEmailProviderAria: '邮箱服务类型',
+  setupEmailProviderResend: 'Resend',
+  setupEmailProviderAgentmail: 'AgentMail',
+  setupEmailProviderSmtp: 'SMTP',
+  setupEmailAddressLabel: '专属邮箱地址',
+  setupEmailAddressPlaceholder: 'assistant@yourdomain.com',
+  setupEmailDisplayNameLabel: '发件人名称（可选）',
+  setupEmailDisplayNamePlaceholder: 'Ailora',
+  setupEmailOwnersLabel: '绑定的个人邮箱（可选，逗号分隔）',
+  setupEmailOwnersPlaceholder: 'me@example.com',
+  setupEmailOwnersHint: '来自绑定邮箱且通过发件校验的来信，会自动在「信箱」生成独立支线处理。',
+  setupEmailInboundToggle: '开启收信并自动分拣至信箱',
+  setupEmailApiKeyLabel: '服务 API 密钥',
+  setupEmailApiKeyPlaceholder: '粘贴 API Key（仅加密保存于本机）',
+  setupEmailSmtpPassLabel: 'SMTP 授权码 / 密码',
+  setupEmailSmtpPassPlaceholder: '粘贴授权码（仅加密保存于本机）',
+  setupEmailWebhookSecretLabel: '收信 Webhook 签名密钥（可选）',
+  setupEmailWebhookSecretPlaceholder: '配置完回调地址后可补填签名密钥',
+  setupEmailSmtpHostLabel: 'SMTP 主机',
+  setupEmailSmtpPortLabel: '端口',
+  setupEmailSmtpUserLabel: '登录账号',
+  setupEmailSmtpSecureToggle: '使用 TLS 加密连接',
+  setupEmailSecretNote: '密钥直接加密写入本机安全存储，不会进入对话上下文或历史记录。',
+  setupEmailVaultLockedHint: '本机保险箱当前未解锁，请先解锁后再保存密钥。',
+  setupEmailSaveBtn: '保存并配置',
+  setupEmailSavingBtn: '正在保存…',
+  setupEmailSavedTitle: '专属邮箱已保存',
+  setupEmailWebhookUrlLabel: '收信回调地址（粘贴到邮箱服务商）',
+  setupEmailWebhookHint: '将此回调地址填入服务商的 Webhook 设置，即可在「信箱」接收来信。',
+  setupEmailCopyBtn: '复制',
+  setupEmailCopiedBtn: '已复制',
+  setupEmailTestBtn: '测试连通',
+  setupEmailTestingBtn: '测试中…',
+  setupEmailTestOk: '连通正常，可以正常收发邮件。',
+  setupEmailTestFail: '连通测试未通过，请核对地址与密钥。',
+  setupDoneBtn: '完成并收起',
+  setupDismissBtn: '暂不配置',
+  setupExternalAgentEyebrow: '对话内配置',
+  setupExternalAgentDefaultTitle: '接入本机代码代理',
+  setupExternalAgentLoading: '正在检查本机代码代理状态…',
+  setupExternalAgentLoadError: '暂时无法读取本机代理状态，请点重新检测重试。',
+  setupExternalAgentDisabled: '当前服务未开启外部代理接入，可稍后在安全连接下启用。',
+  setupExternalAgentRescanBtn: '重新检测',
+  setupExternalAgentShowAllBtn: '查看全部代码代理',
+  setupExternalAgentHideAllBtn: '收起其他代理',
+  setupExternalAgentOnlineHint: '本机代理已在线，随时可以在对话里点名调用。',
 };
 
 export const CHAT_EN: ChatCopy = {
@@ -840,6 +939,8 @@ export const CHAT_EN: ChatCopy = {
     run: 'This task',
     always: 'Always allow',
     auto: 'Auto-run each time',
+    configured: 'Configured',
+    dismissed: 'Dismissed',
   },
 
   fileOpen: 'Open',
@@ -1232,4 +1333,55 @@ export const CHAT_EN: ChatCopy = {
   slashSteerDesc: 'Send updated direction to the active task',
   slashSteerInsert: '/steer ',
   retryTurnBtn: 'Try again',
+  setupEmailEyebrow: 'In-chat setup',
+  setupEmailDefaultTitle: 'Set up dedicated mailbox',
+  setupEmailProviderAria: 'Email provider',
+  setupEmailProviderResend: 'Resend',
+  setupEmailProviderAgentmail: 'AgentMail',
+  setupEmailProviderSmtp: 'SMTP',
+  setupEmailAddressLabel: 'Mailbox address',
+  setupEmailAddressPlaceholder: 'assistant@yourdomain.com',
+  setupEmailDisplayNameLabel: 'Display name (optional)',
+  setupEmailDisplayNamePlaceholder: 'Ailora',
+  setupEmailOwnersLabel: 'Bound owner emails (optional, comma-separated)',
+  setupEmailOwnersPlaceholder: 'me@example.com',
+  setupEmailOwnersHint:
+    'Verified mail from bound owner addresses routes into isolated Mailbox branch threads.',
+  setupEmailInboundToggle: 'Enable inbound reception into Mailbox',
+  setupEmailApiKeyLabel: 'Provider API key',
+  setupEmailApiKeyPlaceholder: 'Paste API key (encrypted locally only)',
+  setupEmailSmtpPassLabel: 'SMTP app password',
+  setupEmailSmtpPassPlaceholder: 'Paste app password (encrypted locally only)',
+  setupEmailWebhookSecretLabel: 'Inbound webhook signing secret (optional)',
+  setupEmailWebhookSecretPlaceholder: 'Optional signing secret for inbound webhooks',
+  setupEmailSmtpHostLabel: 'SMTP host',
+  setupEmailSmtpPortLabel: 'Port',
+  setupEmailSmtpUserLabel: 'Username',
+  setupEmailSmtpSecureToggle: 'Use TLS encryption',
+  setupEmailSecretNote:
+    'Secrets are encrypted directly on this device and never enter chat context or transcripts.',
+  setupEmailVaultLockedHint: 'Local credential storage is locked. Unlock it before saving secrets.',
+  setupEmailSaveBtn: 'Save mailbox',
+  setupEmailSavingBtn: 'Saving...',
+  setupEmailSavedTitle: 'Dedicated mailbox saved',
+  setupEmailWebhookUrlLabel: 'Inbound webhook URL (paste into provider)',
+  setupEmailWebhookHint:
+    'Add this webhook URL in your provider dashboard to receive incoming mail in Mailbox.',
+  setupEmailCopyBtn: 'Copy',
+  setupEmailCopiedBtn: 'Copied',
+  setupEmailTestBtn: 'Test connection',
+  setupEmailTestingBtn: 'Testing...',
+  setupEmailTestOk: 'Connection verified and ready.',
+  setupEmailTestFail: 'Connection test failed. Check the address and key.',
+  setupDoneBtn: 'Done',
+  setupDismissBtn: 'Not now',
+  setupExternalAgentEyebrow: 'In-chat setup',
+  setupExternalAgentDefaultTitle: 'Connect host coding agents',
+  setupExternalAgentLoading: 'Checking host coding CLIs...',
+  setupExternalAgentLoadError: 'Could not check host coding CLIs right now. Try re-scanning.',
+  setupExternalAgentDisabled: 'External agent runner is disabled on this host.',
+  setupExternalAgentRescanBtn: 'Re-scan',
+  setupExternalAgentShowAllBtn: 'Show all coding CLIs',
+  setupExternalAgentHideAllBtn: 'Hide other CLIs',
+  setupExternalAgentOnlineHint: 'Host agents are online and ready to call in chat.',
 };

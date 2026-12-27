@@ -3220,6 +3220,40 @@ export function App() {
     [loadMessagesForThread],
   );
 
+  const handleSetupStateChanged = useCallback(
+    async (kind: 'email' | 'external_agent') => {
+      if (kind === 'email') {
+        const emailRes = await ailoraApi.listEmailAccounts().catch(() => null);
+        if (emailRes) setEmailAccounts(emailRes);
+        await refreshMailbox().catch(() => undefined);
+      } else {
+        const devicesRes = await ailoraApi.listRunnerDevices().catch(() => null);
+        if (devicesRes) applyRunnerDevicesPayload(devicesRes);
+        await handleRefreshHostAgents(true).catch(() => undefined);
+      }
+    },
+    [applyRunnerDevicesPayload, handleRefreshHostAgents, refreshMailbox],
+  );
+
+  const handleResolveSetupCard = useCallback(
+    async (
+      messageId: string,
+      cardId: string,
+      decision: 'complete' | 'dismiss',
+      summaryLabel?: string,
+    ) => {
+      await ailoraApi.resolveCard(cardId, {
+        status: decision === 'dismiss' ? 'denied' : 'answered',
+        selected_value: decision === 'dismiss' ? 'dismissed' : 'configured',
+        ...(summaryLabel ? { selected_label: summaryLabel } : {}),
+      });
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      const reqRes = await ailoraApi.listRequests().catch(() => null);
+      if (reqRes) setRequests(reqRes.items);
+    },
+    [],
+  );
+
   const refreshRequestAndRunSurfaces = useCallback(async () => {
     const [reqRes, runRes] = await Promise.all([
       ailoraApi.listRequests().catch(() => null),
@@ -3897,6 +3931,8 @@ export function App() {
                   onReissueApproval={handleChatReissueApproval}
                   onDecideRoutineSetup={handleDecideRoutineSetup}
                   onDecidePluginCard={handleDecidePluginCard}
+                  onResolveSetupCard={handleResolveSetupCard}
+                  onSetupStateChanged={handleSetupStateChanged}
                   onSelectThemeFromSlip={handleSelectThemeFromSlip}
                   onDecideProposalSlip={handleDecideProposalSlip}
                   onOpenAttachment={openLibraryItemOrBoard}

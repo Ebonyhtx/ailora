@@ -226,8 +226,74 @@ export const InteractionCardKindSchema = z.enum([
   'routine_setup',
   'plugin_setup',
   'plugin_component_approval',
+  'email_setup',
+  'external_agent_setup',
 ]);
 export type InteractionCardKind = z.infer<typeof InteractionCardKindSchema>;
+
+/**
+ * Non-secret conversational prefill for an inline `email_setup` card (ADR-0103).
+ * Secrets (`auth_code`, `webhook_secret`) are structurally absent and rejected by `.strict()`.
+ */
+export const EmailSetupPrefillSchema = z
+  .object({
+    provider: z.enum(['resend', 'agentmail', 'smtp']).default('resend'),
+    address: z.string().trim().max(254).optional(),
+    display_name: z.string().trim().max(120).optional(),
+    bound_owner_emails: z.array(z.string().trim().min(3).max(254)).max(5).optional(),
+    inbound_enabled: z.boolean().optional(),
+  })
+  .strict();
+
+export type EmailSetupPrefill = z.infer<typeof EmailSetupPrefillSchema>;
+
+export const SetupExternalAgentIdSchema = z.enum([
+  'claude-code',
+  'codex',
+  'gemini',
+  'agy',
+  'opencode',
+]);
+export type SetupExternalAgentId = z.infer<typeof SetupExternalAgentIdSchema>;
+
+export const PresentSetupCardInputSchema = z
+  .object({
+    setup_kind: z.enum(['email_setup', 'external_agent_setup']),
+    title: z.string().trim().min(1).max(120).optional(),
+    note: z.string().trim().max(280).optional(),
+    email_prefill: EmailSetupPrefillSchema.optional(),
+    agent_id: SetupExternalAgentIdSchema.optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.setup_kind === 'email_setup' && val.agent_id !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['agent_id'],
+        message: 'agent_id is only valid for external_agent_setup',
+      });
+    }
+    if (val.setup_kind === 'external_agent_setup' && val.email_prefill !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['email_prefill'],
+        message: 'email_prefill is only valid for email_setup',
+      });
+    }
+    if (
+      val.setup_kind === 'email_setup' &&
+      val.email_prefill?.provider === 'smtp' &&
+      val.email_prefill.inbound_enabled === true
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['email_prefill', 'inbound_enabled'],
+        message: 'SMTP accounts do not support inbound webhook reception',
+      });
+    }
+  });
+
+export type PresentSetupCardInput = z.infer<typeof PresentSetupCardInputSchema>;
 
 export const InteractionCardStatusSchema = z.enum(['pending', 'answered', 'dismissed', 'expired']);
 export type InteractionCardStatus = z.infer<typeof InteractionCardStatusSchema>;

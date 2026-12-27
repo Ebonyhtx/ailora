@@ -94,6 +94,15 @@ import {
   ProposalSlipCard,
   RoutineSetupSlipCard,
 } from './chat/slips/SlipCards.js';
+
+const LazyEmailSetupSlipCard = lazy(() =>
+  import('./chat/slips/SetupSlipCards.js').then((m) => ({ default: m.EmailSetupSlipCard })),
+);
+const LazyExternalAgentSetupSlipCard = lazy(() =>
+  import('./chat/slips/SetupSlipCards.js').then((m) => ({
+    default: m.ExternalAgentSetupSlipCard,
+  })),
+);
 import {
   collectDeliveryItems,
   normalizeSlipQuestions,
@@ -173,6 +182,14 @@ export interface ChatStreamProps {
     cardId: string,
     decision: 'confirm' | 'cancel',
   ) => void | Promise<void> | undefined;
+  readonly onResolveSetupCard?: (
+    messageId: string,
+    cardId: string,
+    decision: 'complete' | 'dismiss',
+    summaryLabel?: string,
+  ) => void | Promise<void> | undefined;
+  readonly onSetupStateChanged?:
+    ((kind: 'email' | 'external_agent') => void | Promise<void>) | undefined;
   readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
   readonly onOpenBoard?: ((boardId: string) => void) | undefined;
   readonly onReplyToMessage?: ((quote: MessageQuote) => void) | undefined;
@@ -216,6 +233,8 @@ export const ChatStream = memo(function ChatStream({
   onDecideProposalSlip,
   onDecideRoutineSetup,
   onDecidePluginCard,
+  onResolveSetupCard,
+  onSetupStateChanged,
   onOpenAttachment,
   onOpenBoard,
   onReplyToMessage,
@@ -502,6 +521,8 @@ export const ChatStream = memo(function ChatStream({
           slip.kind !== 'routine_setup' &&
           slip.kind !== 'plugin_setup' &&
           slip.kind !== 'plugin_component_approval' &&
+          slip.kind !== 'email_setup' &&
+          slip.kind !== 'external_agent_setup' &&
           normalizeSlipQuestions(slip, copy).length === 0
         ) {
           return false;
@@ -1394,6 +1415,102 @@ export const ChatStream = memo(function ChatStream({
             highlightStyle={highlightStyle}
             onDecide={(decision) => handlePluginCardSlip(msg.id, cardId, decision)}
           />,
+        );
+      }
+
+      if (slip.kind === 'email_setup') {
+        const cardId = slip.card_id ?? slip.id;
+        return wrapSlipRow(
+          <Suspense
+            fallback={
+              <div className="ephemeral-slip slip-card" data-slip-kind="email_setup">
+                <div className="slip-card-header">
+                  <div className="slip-card-heading">
+                    <span className="slip-card-eyebrow">{copy.chat.setupEmailEyebrow}</span>
+                    <div className="slip-card-title ailora-serif">
+                      {slip.title || copy.chat.setupEmailDefaultTitle}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            }
+          >
+            <LazyEmailSetupSlipCard
+              slip={slip}
+              copy={copy}
+              locale={locale}
+              busy={slipBusyId === msg.id}
+              error={slipErrors[msg.id]}
+              highlightStyle={highlightStyle}
+              onSaved={() => {
+                void onSetupStateChanged?.('email');
+              }}
+              onComplete={(summaryLabel) => {
+                if (!onResolveSetupCard) {
+                  dismissSoon(msg.id);
+                  return;
+                }
+                void runSlipAction(msg.id, () =>
+                  onResolveSetupCard(msg.id, cardId, 'complete', summaryLabel),
+                );
+              }}
+              onDismiss={() => {
+                if (!onResolveSetupCard) {
+                  dismissSoon(msg.id);
+                  return;
+                }
+                void runSlipAction(msg.id, () => onResolveSetupCard(msg.id, cardId, 'dismiss'));
+              }}
+            />
+          </Suspense>,
+        );
+      }
+
+      if (slip.kind === 'external_agent_setup') {
+        const cardId = slip.card_id ?? slip.id;
+        return wrapSlipRow(
+          <Suspense
+            fallback={
+              <div className="ephemeral-slip slip-card" data-slip-kind="external_agent_setup">
+                <div className="slip-card-header">
+                  <div className="slip-card-heading">
+                    <span className="slip-card-eyebrow">{copy.chat.setupExternalAgentEyebrow}</span>
+                    <div className="slip-card-title ailora-serif">
+                      {slip.title || copy.chat.setupExternalAgentDefaultTitle}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            }
+          >
+            <LazyExternalAgentSetupSlipCard
+              slip={slip}
+              copy={copy}
+              locale={locale}
+              busy={slipBusyId === msg.id}
+              error={slipErrors[msg.id]}
+              highlightStyle={highlightStyle}
+              onStateChanged={() => {
+                void onSetupStateChanged?.('external_agent');
+              }}
+              onComplete={(summaryLabel) => {
+                if (!onResolveSetupCard) {
+                  dismissSoon(msg.id);
+                  return;
+                }
+                void runSlipAction(msg.id, () =>
+                  onResolveSetupCard(msg.id, cardId, 'complete', summaryLabel),
+                );
+              }}
+              onDismiss={() => {
+                if (!onResolveSetupCard) {
+                  dismissSoon(msg.id);
+                  return;
+                }
+                void runSlipAction(msg.id, () => onResolveSetupCard(msg.id, cardId, 'dismiss'));
+              }}
+            />
+          </Suspense>,
         );
       }
 

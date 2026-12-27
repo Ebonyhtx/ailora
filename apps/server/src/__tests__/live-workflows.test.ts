@@ -1703,6 +1703,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(Object.keys(tools)).toEqual([
         'manage_plugin',
         'present_question',
+        'present_setup_card',
         'present_media',
         'delegate_worker',
         'update_companion_name',

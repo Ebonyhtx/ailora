@@ -149,6 +149,23 @@ export interface RunApprovalSummary {
   readonly created_at: string;
 }
 
+export interface EmailSetupPrefillRecord {
+  readonly provider?: 'resend' | 'agentmail' | 'smtp' | undefined;
+  readonly address?: string | undefined;
+  readonly display_name?: string | undefined;
+  readonly bound_owner_emails?: readonly string[] | undefined;
+  readonly inbound_enabled?: boolean | undefined;
+  readonly smtp_host?: string | undefined;
+  readonly smtp_port?: number | undefined;
+  readonly secure?: boolean | undefined;
+  readonly username?: string | undefined;
+}
+
+export interface ExternalAgentSetupPrefillRecord {
+  readonly agent_id?: 'claude-code' | 'codex' | 'gemini' | 'agy' | 'opencode' | undefined;
+  readonly note?: string | undefined;
+}
+
 export interface EphemeralSlipPayload {
   readonly kind:
     | 'choice'
@@ -164,6 +181,8 @@ export interface EphemeralSlipPayload {
     | 'routine_setup'
     | 'plugin_setup'
     | 'plugin_component_approval'
+    | 'email_setup'
+    | 'external_agent_setup'
     | 'checkpoint';
   readonly id: string;
   readonly card_id?: string | undefined;
@@ -237,6 +256,8 @@ export interface EphemeralSlipPayload {
   readonly previous_approval_id?: string | null | undefined;
   readonly created_at?: string | undefined;
   readonly elicitation?: ElicitationPayload | null | undefined;
+  readonly setup_email?: EmailSetupPrefillRecord | undefined;
+  readonly setup_external_agent?: ExternalAgentSetupPrefillRecord | undefined;
 }
 
 export type BrowserProviderKind =
@@ -779,6 +800,7 @@ export interface TriggerBoardActionResult {
 export interface RequestEntry {
   readonly id: string;
   readonly source_kind: 'approval' | 'card' | 'proposal' | 'checkpoint';
+  readonly card_kind?: string | undefined;
   readonly action_summary?: string | undefined;
   readonly risk_reason?: string | undefined;
   readonly body_source?: string | undefined;

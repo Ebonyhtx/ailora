@@ -982,6 +982,7 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
     expect(mainTools).toEqual(
       [
         'present_question',
+        'present_setup_card',
         'present_media',
         'delegate_worker',
         'steer_worker',
@@ -1051,6 +1052,7 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
       'ask_user',
       'present_media',
       'present_question',
+      'present_setup_card',
       'update_preference',
       'update_companion_name',
       'tidy_memory',

@@ -45,6 +45,7 @@ const OK_SAFE_KEYS: Readonly<Record<string, string>> = {
   delegate_worker: 'task_delegated',
   present_media: 'media_presented',
   present_question: 'question_asked',
+  present_setup_card: 'setup_card_presented',
   manage_collection_trash: 'collection_updated',
   steer_worker: 'task_updated',
   manage_plugin: 'plugin_pending',
@@ -125,6 +126,7 @@ function deriveTargetRef(
     case 'manage_collection_trash':
       return stringField('id') ?? stringField('item_id') ?? stringField('title');
     case 'present_question':
+    case 'present_setup_card':
       return stringField('card_id');
     case 'present_media': {
       const library = result['library_item_ids'];
