@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { loadServerConfig } from '../config/env.js';
+import { buildOfficeOrTextPreview } from '../interaction/office-preview.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 
@@ -80,5 +81,39 @@ describe('ADR-0069 Phase 2 minor hardening', () => {
     );
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('>=32');
+  });
+
+  it('never leaks raw OOXML ZIP bytes as text when .docx/.xlsx/.pptx extraction yields no content', () => {
+    const fakeZip = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    const docxPreview = buildOfficeOrTextPreview({
+      title: 'empty-or-image-only.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      bytes: fakeZip,
+    });
+    expect(docxPreview).toEqual({
+      kind: 'binary',
+      mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+
+    const xlsxPreview = buildOfficeOrTextPreview({
+      title: 'empty.xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      bytes: fakeZip,
+    });
+    expect(xlsxPreview.kind).toBe('binary');
+
+    const pptxPreview = buildOfficeOrTextPreview({
+      title: 'empty.pptx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      bytes: fakeZip,
+    });
+    expect(pptxPreview.kind).toBe('binary');
+
+    const plainXml = buildOfficeOrTextPreview({
+      title: 'feed.xml',
+      mimeType: 'application/xml',
+      bytes: Buffer.from('<root>ok</root>', 'utf8'),
+    });
+    expect(plainXml).toEqual({ kind: 'text', text: '<root>ok</root>', truncated: false });
   });
 });

@@ -335,6 +335,7 @@ export function buildOfficeOrTextPreview(input: {
     if (sheets.length > 0) {
       return { kind: 'table', sheets };
     }
+    return { kind: 'binary', mime_type: input.mimeType };
   }
 
   if (
@@ -376,6 +377,7 @@ export function buildOfficeOrTextPreview(input: {
     if (slides.length > 0) {
       return { kind: 'slides', slides };
     }
+    return { kind: 'binary', mime_type: input.mimeType };
   }
 
   if (
@@ -403,13 +405,16 @@ export function buildOfficeOrTextPreview(input: {
         return { kind: 'document', paragraphs };
       }
     }
+    return { kind: 'binary', mime_type: input.mimeType };
   }
 
   if (
-    mime.startsWith('text/') ||
-    mime.includes('json') ||
-    mime.includes('xml') ||
-    /\.(?:md|txt|log|json|ya?ml|ts|tsx|js|jsx|py|go|rs|sql)$/i.test(lowerTitle)
+    !mime.includes('openxmlformats') &&
+    !input.bytes.includes(0) &&
+    (mime.startsWith('text/') ||
+      mime.includes('json') ||
+      mime.includes('xml') ||
+      /\.(?:md|txt|log|json|ya?ml|ts|tsx|js|jsx|py|go|rs|sql)$/i.test(lowerTitle))
   ) {
     const full = input.bytes.toString('utf8');
     const maxChars = 16_000;

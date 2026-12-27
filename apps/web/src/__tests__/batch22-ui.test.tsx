@@ -10,7 +10,10 @@ import {
   resolveAppIconSpec,
   safeAppIconAssetId,
 } from '../components/AppSquircleIcon.js';
-import { CollectionWorkspace } from '../components/CollectionWorkspace.js';
+import {
+  CollectionWorkspace,
+  resetCollectionPreviewCaches,
+} from '../components/CollectionWorkspace.js';
 import { ChatStream, resetBoardPreviewCache } from '../components/ChatStream.js';
 import { ailoraApi } from '../lib/api.js';
 import { useTiltSpotlight } from '../lib/use-tilt-spotlight.js';
@@ -720,5 +723,108 @@ describe('Batch 2.2 collection mobile + polish contracts', () => {
     expect(appIconSrc).toContain('/assets/app-icons/');
     const collectionSrc = readWebFile('src/components/CollectionWorkspace.tsx');
     expect(collectionSrc).toContain('aria-pressed={active}');
+  });
+
+  it('uses /preview instead of /raw for .docx Collection card covers, refreshes on content updates, and clears on binary fallback', async () => {
+    resetCollectionPreviewCaches();
+    const copy = getCopy('zh-CN');
+    const rawSpy = vi
+      .spyOn(ailoraApi, 'getLibraryRawText')
+      .mockResolvedValue('PK\x03\x04[Content_Types].xml');
+    let docxRevision = 1;
+    const previewSpy = vi.spyOn(ailoraApi, 'getLibraryPreview').mockImplementation(async (id) => {
+      if (id === 'lib_docx_story') {
+        if (docxRevision === 1) {
+          return {
+            kind: 'document',
+            paragraphs: ['深夜的面馆', '“还吃吗？”', '问话的是老陶，问的是门外那个人。'],
+          };
+        }
+        return {
+          kind: 'binary',
+          mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        };
+      }
+      return {
+        kind: 'binary',
+        mime_type: 'application/msword',
+      };
+    });
+
+    const baseProps = {
+      copy,
+      locale: 'zh-CN' as const,
+      timezone: 'Asia/Shanghai',
+      resolvedTheme: 'cotton-paper' as const,
+      docked: false,
+      boards: [] as BoardRecord[],
+      selectedBoardId: null,
+      onSelectBoard: vi.fn(),
+      onToggleDock: vi.fn(),
+      onCiteToChat: vi.fn(),
+      onUploadFile: vi.fn(async () => undefined),
+      onUpdateLibraryItem: vi.fn(async () => undefined),
+      onDeleteLibraryItem: vi.fn(async () => undefined),
+      onPatchBoard: vi.fn(async () => undefined),
+      onReorderBoards: vi.fn(async () => undefined),
+      onDeleteBoard: vi.fn(async () => undefined),
+    };
+
+    const view = render(
+      <CollectionWorkspace
+        {...baseProps}
+        libraryItems={[
+          item({
+            id: 'lib_docx_story',
+            title: '深夜的面馆.docx',
+            artifact_kind: 'file',
+            mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            bytes: 39_120,
+            content_hash: 'hash_v1',
+          }),
+          item({
+            id: 'lib_legacy_doc',
+            title: 'legacy-memo.doc',
+            artifact_kind: 'file',
+            mime_type: 'application/msword',
+            bytes: 24_000,
+            content_hash: 'hash_doc_1',
+          }),
+        ]}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(view.container.textContent).toContain('问话的是老陶');
+      expect(previewSpy).toHaveBeenCalledWith('lib_docx_story');
+      expect(previewSpy).toHaveBeenCalledWith('lib_legacy_doc');
+    });
+    expect(rawSpy).not.toHaveBeenCalled();
+    expect(view.container.textContent).not.toContain('[Content_Types].xml');
+    expect(view.container.textContent).not.toContain('PK\x03\x04');
+
+    // External content update (new content_hash) bypasses stale cache and clears previous text when binary.
+    docxRevision = 2;
+    view.rerender(
+      <CollectionWorkspace
+        {...baseProps}
+        libraryItems={[
+          item({
+            id: 'lib_docx_story',
+            title: '深夜的面馆.docx',
+            artifact_kind: 'file',
+            mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            bytes: 39_120,
+            content_hash: 'hash_v2',
+          }),
+        ]}
+      />,
+    );
+    await waitFor(() => {
+      expect(view.container.textContent).not.toContain('问话的是老陶');
+    });
+
+    rawSpy.mockRestore();
+    previewSpy.mockRestore();
   });
 });

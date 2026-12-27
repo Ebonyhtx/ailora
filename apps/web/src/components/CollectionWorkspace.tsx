@@ -209,8 +209,19 @@ export interface CollectionWorkspaceProps {
   readonly goalRunIds?: readonly string[] | undefined;
 }
 
+interface VersionedPreviewEntry {
+  readonly version: string;
+  readonly promise: Promise<string>;
+}
+
 const MAX_PREVIEW_CACHE_ENTRIES = 64;
-const collectionHtmlPreviewCache = new Map<string, Promise<string>>();
+const collectionHtmlPreviewCache = new Map<string, VersionedPreviewEntry>();
+const collectionOfficePreviewCache = new Map<string, VersionedPreviewEntry>();
+
+export function resetCollectionPreviewCaches(): void {
+  collectionHtmlPreviewCache.clear();
+  collectionOfficePreviewCache.clear();
+}
 
 const EDITORIAL_COVERS = [
   '/assets/editorial/cover-ink-mountain.webp',
@@ -229,30 +240,90 @@ function pickEditorialCover(seed: string): string {
 
 function invalidateCollectionPreviewCache(libraryItemId: string): void {
   collectionHtmlPreviewCache.delete(libraryItemId);
+  collectionOfficePreviewCache.delete(libraryItemId);
 }
 
-function loadCollectionPreviewHtml(libraryItemId: string): Promise<string> {
+function extractOfficePreviewCardText(payload: OfficePreviewPayload): string {
+  if (payload.kind === 'document') {
+    return payload.paragraphs.slice(0, 12).join('\n');
+  }
+  if (payload.kind === 'text') {
+    return payload.text.includes('\u0000') ? '' : payload.text;
+  }
+  if (payload.kind === 'slides') {
+    return payload.slides
+      .slice(0, 3)
+      .map((slide) => [slide.title, ...slide.bullets.slice(0, 3)].filter(Boolean).join(' · '))
+      .filter(Boolean)
+      .join('\n');
+  }
+  if (payload.kind === 'table') {
+    const sheet = payload.sheets[0];
+    if (!sheet) return '';
+    const headerLine = sheet.headers.filter(Boolean).join(' · ');
+    const rowLines = sheet.rows
+      .slice(0, 4)
+      .map((row) => row.filter(Boolean).join(' · '))
+      .filter(Boolean);
+    return [headerLine, ...rowLines].filter(Boolean).join('\n');
+  }
+  return '';
+}
+
+function loadCollectionOfficePreviewText(libraryItemId: string, version: string): Promise<string> {
+  const existing = collectionOfficePreviewCache.get(libraryItemId);
+  if (existing && existing.version === version) {
+    collectionOfficePreviewCache.delete(libraryItemId);
+    collectionOfficePreviewCache.set(libraryItemId, existing);
+    return existing.promise;
+  }
+  const entry: VersionedPreviewEntry = {
+    version,
+    promise: ailoraApi
+      .getLibraryPreview(libraryItemId)
+      .then((payload) => extractOfficePreviewCardText(payload))
+      .catch(() => {
+        if (collectionOfficePreviewCache.get(libraryItemId) === entry) {
+          collectionOfficePreviewCache.delete(libraryItemId);
+        }
+        return '';
+      }),
+  };
+  collectionOfficePreviewCache.delete(libraryItemId);
+  if (collectionOfficePreviewCache.size >= MAX_PREVIEW_CACHE_ENTRIES) {
+    const oldestKey = collectionOfficePreviewCache.keys().next().value;
+    if (oldestKey !== undefined) collectionOfficePreviewCache.delete(oldestKey);
+  }
+  collectionOfficePreviewCache.set(libraryItemId, entry);
+  return entry.promise;
+}
+
+function loadCollectionPreviewHtml(libraryItemId: string, version = ''): Promise<string> {
   const existing = collectionHtmlPreviewCache.get(libraryItemId);
-  if (existing) {
+  if (existing && existing.version === version) {
     collectionHtmlPreviewCache.delete(libraryItemId);
     collectionHtmlPreviewCache.set(libraryItemId, existing);
-    return existing;
+    return existing.promise;
   }
-  const next = ailoraApi
-    .getLibraryRawText(libraryItemId)
-    .then((raw) => raw ?? '')
-    .catch(() => {
-      if (collectionHtmlPreviewCache.get(libraryItemId) === next) {
-        collectionHtmlPreviewCache.delete(libraryItemId);
-      }
-      return '';
-    });
+  const entry: VersionedPreviewEntry = {
+    version,
+    promise: ailoraApi
+      .getLibraryRawText(libraryItemId)
+      .then((raw) => (!raw || raw.includes('\u0000') ? '' : raw))
+      .catch(() => {
+        if (collectionHtmlPreviewCache.get(libraryItemId) === entry) {
+          collectionHtmlPreviewCache.delete(libraryItemId);
+        }
+        return '';
+      }),
+  };
+  collectionHtmlPreviewCache.delete(libraryItemId);
   if (collectionHtmlPreviewCache.size >= MAX_PREVIEW_CACHE_ENTRIES) {
     const oldestKey = collectionHtmlPreviewCache.keys().next().value;
     if (oldestKey !== undefined) collectionHtmlPreviewCache.delete(oldestKey);
   }
-  collectionHtmlPreviewCache.set(libraryItemId, next);
-  return next;
+  collectionHtmlPreviewCache.set(libraryItemId, entry);
+  return entry.promise;
 }
 
 function CollectionBoardLiveCover({
@@ -283,9 +354,9 @@ function CollectionBoardLiveCover({
   useEffect(() => {
     if (!allowed || isBundle || initialHtml.trim() || !entryId) return;
     let active = true;
-    void loadCollectionPreviewHtml(entryId).then((raw) => {
+    void loadCollectionPreviewHtml(entryId, board.updated_at).then((raw) => {
       if (!active) return;
-      if (raw.trim()) setFetchedHtml(raw);
+      setFetchedHtml(raw.trim() ? raw : '');
       setFetchDone(true);
     });
     return () => {
@@ -408,21 +479,26 @@ function CollectionItemLiveCover({
   onSnippetLoadedRef.current = onSnippetLoaded;
   const isTextLike =
     kind === 'markdown' || kind === 'document' || kind === 'code' || kind === 'html';
+  const usesOfficePreview = kind === 'document';
+  const previewVersion = `${item.content_hash ?? ''}:${item.bytes}:${item.title}`;
   const rawUrl = `/api/library/${encodeURIComponent(item.id)}/raw`;
 
   useEffect(() => {
     if (!allowed || !isTextLike) return;
     let active = true;
-    void loadCollectionPreviewHtml(item.id).then((raw) => {
+    const loader = usesOfficePreview
+      ? loadCollectionOfficePreviewText(item.id, previewVersion)
+      : loadCollectionPreviewHtml(item.id, previewVersion);
+    void loader.then((raw) => {
       if (!active) return;
       const trimmed = raw.trim();
       if (trimmed) {
         const lines = trimmed.split(/\r?\n/);
         const firstHeading = (lines[0] ?? '').replace(/^#+\s*/, '').trim();
-        const titleNorm = cardDisplayTitle.replace(/\.(?:md|markdown|txt)$/i, '').trim();
+        const titleNorm = cardDisplayTitle.replace(/\.(?:md|markdown|txt|docx|doc)$/i, '').trim();
         const strippedBody =
           (kind === 'markdown' || kind === 'document') &&
-          lines[0]?.trim().startsWith('#') &&
+          (lines[0]?.trim().startsWith('#') || kind === 'document') &&
           firstHeading &&
           (firstHeading === cardDisplayTitle.trim() || firstHeading === titleNorm)
             ? lines.slice(1).join('\n').trim()
@@ -436,15 +512,30 @@ function CollectionItemLiveCover({
             .replace(/\s+/g, ' ')
             .trim()
             .slice(0, 140);
-          if (clean) cb(clean);
+          cb(clean);
         }
+      } else {
+        setTextContent('');
+        onSnippetLoadedRef.current?.('');
       }
       setTextDone(true);
     });
     return () => {
       active = false;
     };
-  }, [allowed, cardDisplayTitle, isTextLike, item.bytes, item.created_at, item.id, kind]);
+  }, [
+    allowed,
+    cardDisplayTitle,
+    isTextLike,
+    item.bytes,
+    item.content_hash,
+    item.created_at,
+    item.id,
+    item.title,
+    kind,
+    previewVersion,
+    usesOfficePreview,
+  ]);
 
   const htmlSrcDoc = useMemo(() => {
     if (!allowed || kind !== 'html' || !textContent.trim()) return '';
@@ -502,11 +593,11 @@ function CollectionItemLiveCover({
           />
         ) : allowed && kind === 'code' && textContent ? (
           <div className="collection-doc-preview-sheet collection-code-preview-sheet">
-            <div className="flex items-center justify-between gap-2 text-xs font-medium text-[color:var(--ailora-text-muted)]">
-              <span className="truncate ailora-mono">{cardDisplayTitle}</span>
+            <div className="flex items-center gap-2 pr-10 text-xs font-medium text-[color:var(--ailora-text-muted)]">
               <span className="shrink-0 rounded-md px-1.5 py-0.5 bg-[var(--ailora-surface-paper)] text-xs">
                 {formatBadge}
               </span>
+              <span className="truncate ailora-mono">{cardDisplayTitle}</span>
             </div>
             <pre className="m-0 overflow-hidden whitespace-pre-wrap break-words ailora-mono text-xs leading-[1.55] text-[color:var(--ailora-text-secondary)]">
               {textContent.split(/\r?\n/).slice(0, 14).join('\n')}
@@ -514,13 +605,13 @@ function CollectionItemLiveCover({
           </div>
         ) : allowed && (kind === 'markdown' || kind === 'document') && textContent ? (
           <div className="collection-doc-preview-sheet">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 pr-10">
               <span className="text-xs font-medium tracking-wider uppercase text-[color:var(--ailora-text-muted)]">
                 {formatBadge}
               </span>
               {bytesLabel ? (
                 <span className="text-xs tabular-nums text-[color:var(--ailora-text-muted)]">
-                  {bytesLabel}
+                  · {bytesLabel}
                 </span>
               ) : null}
             </div>
@@ -549,13 +640,13 @@ function CollectionItemLiveCover({
                   'linear-gradient(to top, color-mix(in srgb, var(--ailora-surface-paper) 90%, transparent) 0%, color-mix(in srgb, var(--ailora-surface-paper) 36%, transparent) 50%, transparent 100%)',
               }}
             />
-            <div className="relative z-[2] flex items-center justify-between gap-2">
+            <div className="relative z-[2] flex items-center gap-2 pr-10">
               <span className="rounded-md px-2 py-0.5 text-xs font-medium bg-[var(--ailora-surface-subtle)] text-[color:var(--ailora-text-secondary)]">
                 {formatBadge}
               </span>
               {bytesLabel ? (
                 <span className="text-xs tabular-nums text-[color:var(--ailora-text-muted)]">
-                  {bytesLabel}
+                  · {bytesLabel}
                 </span>
               ) : null}
             </div>
@@ -1121,6 +1212,7 @@ export function CollectionWorkspace({
         await onPatchBoard(activeBoard.id, { title: next });
       } else if (activeItem && next !== activeItem.title) {
         await onUpdateLibraryItem(activeItem.id, { title: next });
+        invalidateCollectionPreviewCache(activeItem.id);
       }
       setRenamingDetail(false);
     } catch {
@@ -3779,11 +3871,17 @@ export function CollectionWorkspace({
                               loadingLabel={copy.collection.loadingPreview}
                               priorityIndex={filteredBoards.length + iIdx}
                               onSnippetLoaded={(snippet) => {
-                                setItemSnippets((prev) =>
-                                  prev[item.id] === snippet
+                                setItemSnippets((prev) => {
+                                  if (!snippet) {
+                                    if (!(item.id in prev)) return prev;
+                                    const next = { ...prev };
+                                    delete next[item.id];
+                                    return next;
+                                  }
+                                  return prev[item.id] === snippet
                                     ? prev
-                                    : { ...prev, [item.id]: snippet },
-                                );
+                                    : { ...prev, [item.id]: snippet };
+                                });
                               }}
                             />
                           </button>
