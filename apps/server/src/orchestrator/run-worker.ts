@@ -83,17 +83,21 @@ import {
   RUN_BUILD_PROFILE_CONTEXT_KEY,
   RUN_PACKAGE_PROFILE_CONTEXT_KEY,
   RUN_SANDBOX_AVAILABLE_CONTEXT_KEY,
+  RUN_SANDBOX_EXECUTION_MODE_CONTEXT_KEY,
   combineRunBuildCapability,
   combineRunPackageCapability,
   readStoredFrozenBuildOrLegacyProfile,
+  readStoredFrozenSandboxExecutionMode,
   resolveFrozenRunBuildProfile,
   resolveFrozenRunBuildProfileAsync,
   resolveFrozenRunPackageProfile,
   resolveFrozenRunPackageProfileAsync,
   resolveFrozenRunSandboxAvailable,
   resolveFrozenRunSandboxAvailableAsync,
+  resolveFrozenRunSandboxExecutionModeAsync,
   type FrozenRunBuildProfile,
   type FrozenRunPackageProfile,
+  type FrozenSandboxExecutionMode,
 } from './run-worker/frozen-capabilities.js';
 import {
   commitGoalRunArtifacts,
@@ -117,6 +121,7 @@ export {
   RUN_BUILD_PROFILE_CONTEXT_KEY,
   RUN_PACKAGE_PROFILE_CONTEXT_KEY,
   RUN_SANDBOX_AVAILABLE_CONTEXT_KEY,
+  RUN_SANDBOX_EXECUTION_MODE_CONTEXT_KEY,
   combineRunBuildCapability,
   combineRunPackageCapability,
   commitGoalRunArtifacts,
@@ -125,12 +130,15 @@ export {
   extractCleanBoardHtml,
   formatApprovalCardDestination,
   generateBoardHtmlDetailed,
+  readStoredFrozenSandboxExecutionMode,
   resolveFrozenRunBuildProfile,
   resolveFrozenRunBuildProfileAsync,
   resolveFrozenRunPackageProfile,
   resolveFrozenRunPackageProfileAsync,
   resolveFrozenRunSandboxAvailable,
   resolveFrozenRunSandboxAvailableAsync,
+  resolveFrozenRunSandboxExecutionModeAsync,
+  type FrozenSandboxExecutionMode,
   sanitizeBoardHtml,
   shouldSkipWorkerModelOnApprovedCheckpointResume,
   shouldSkipWorkerModelOnBudgetCheckpointResume,
@@ -649,6 +657,12 @@ export class RunWorker {
             return deriveBuildProfileCapability(status);
           })
         : readStoredFrozenBuildOrLegacyProfile(this.db, run.id);
+      const frozenExecutionMode = this.options?.sandboxStatus
+        ? await resolveFrozenRunSandboxExecutionModeAsync(this.db, run.id, async () => {
+            const status = await resolveLiveStatus();
+            return status?.execution_mode ?? null;
+          })
+        : readStoredFrozenSandboxExecutionMode(this.db, run.id);
       const isInboundEmailOrigin = taskMeta['origin_channel'] === 'inbound_email';
       const effectiveBuildCapability = isInboundEmailOrigin
         ? {
@@ -674,6 +688,7 @@ export class RunWorker {
         sandboxClient: this.options?.sandboxClient ?? undefined,
         sandboxImage: this.options?.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
         sandboxAvailable,
+        ...(frozenExecutionMode ? { sandboxExecutionMode: frozenExecutionMode } : {}),
         ...effectiveBuildCapability,
         mcpManager: this.options?.mcpManager,
         browserSessionManager: this.options?.browserSessionManager,

@@ -648,19 +648,19 @@
     }
     .top-companion-anchor[data-compact='true'] .bookmark-ribbon-track {
       gap: 0;
-      padding: var(--ailora-space-4) var(--ailora-space-6) var(--ailora-space-4)
+      padding: var(--ailora-space-4) var(--ailora-space-12) var(--ailora-space-4)
         var(--ailora-space-2);
-      scroll-padding-right: 12px;
+      scroll-padding-right: 16px;
       -webkit-mask-image: linear-gradient(
         to right,
         var(--ailora-mask-ink) 0%,
-        var(--ailora-mask-ink) calc(100% - 10px),
+        var(--ailora-mask-ink) calc(100% - 26px),
         transparent 100%
       );
       mask-image: linear-gradient(
         to right,
         var(--ailora-mask-ink) 0%,
-        var(--ailora-mask-ink) calc(100% - 10px),
+        var(--ailora-mask-ink) calc(100% - 26px),
         transparent 100%
       );
     }
@@ -1858,6 +1858,11 @@
     height: auto;
     min-height: 280px;
     max-height: min(420px, 70dvh);
+  }
+  .ephemeral-slip[data-slip-kind='checkpoint'] {
+    height: auto;
+    min-height: 0;
+    max-height: min(640px, 84dvh);
   }
   .ephemeral-slip[data-slip-kind='approval'][data-offer-slip='true'] {
     height: auto;

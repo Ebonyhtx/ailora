@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ModelMessage, UserContent } from 'ai';
 import {
@@ -31,6 +31,11 @@ import {
   type ThreadContextBudgetBreakdown,
 } from '../steward/index.js';
 import { resolveSafeDataPath } from './library-fs.js';
+import {
+  extractReadableDocumentText,
+  isExtractableOfficeDocument,
+  isPlainTextMime,
+} from '../config/office-preview.js';
 import { buildSelfManifestText } from './self-handbook.js';
 import { serializeMainToolDefinitionsForBudget } from './tool-budget.js';
 
@@ -261,10 +266,15 @@ export function buildUserContentParts(
     if (!row) continue;
 
     let absPath: string | null = null;
+    let fileSize = 0;
     try {
       const resolved = resolveSafeDataPath(dataDir, row.storage_path);
-      if (existsSync(resolved.absPath) && statSync(resolved.absPath).isFile()) {
-        absPath = resolved.absPath;
+      if (existsSync(resolved.absPath)) {
+        const st = lstatSync(resolved.absPath);
+        if (!st.isSymbolicLink() && st.isFile()) {
+          absPath = resolved.absPath;
+          fileSize = st.size;
+        }
       }
     } catch {
       absPath = null;
@@ -274,7 +284,7 @@ export function buildUserContentParts(
       absPath &&
       row.mime_type.startsWith('image/') &&
       !row.mime_type.includes('svg') &&
-      statSync(absPath).size <= 8 * 1024 * 1024
+      fileSize <= 8 * 1024 * 1024
     ) {
       if (capabilities && capabilities.vision === false) {
         parts.push({
@@ -295,7 +305,7 @@ export function buildUserContentParts(
     } else if (
       absPath &&
       row.mime_type === 'application/pdf' &&
-      statSync(absPath).size <= 10 * 1024 * 1024 &&
+      fileSize <= 10 * 1024 * 1024 &&
       capabilities?.pdf
     ) {
       parts.push({
@@ -309,17 +319,32 @@ export function buildUserContentParts(
       });
     } else if (
       absPath &&
-      (row.mime_type.startsWith('text/') ||
-        row.mime_type.includes('json') ||
-        row.mime_type.includes('markdown') ||
-        row.mime_type.includes('svg') ||
-        row.mime_type.includes('xml'))
+      (isPlainTextMime(row.mime_type) || isExtractableOfficeDocument(row.mime_type, row.title)) &&
+      fileSize <= 10 * 1024 * 1024
     ) {
-      const content = readFileSync(absPath, 'utf8').slice(0, 24_000);
-      parts.push({
-        type: 'text',
-        text: `<attached_file id="${att.library_item_id}" title="${row.title}" mime="${row.mime_type}">\n${content}\n</attached_file>`,
-      });
+      let extracted: ReturnType<typeof extractReadableDocumentText> | null = null;
+      try {
+        extracted = extractReadableDocumentText({
+          title: row.title,
+          mimeType: row.mime_type,
+          bytes: readFileSync(absPath),
+          maxChars: 24_000,
+        });
+      } catch {
+        extracted = null;
+      }
+      if (extracted && extracted.text !== null) {
+        const safeMeta = `[Attached file in Collection: id=${JSON.stringify(att.library_item_id)}, title=${JSON.stringify(row.title)}, mime=${JSON.stringify(row.mime_type)}${extracted.truncated ? ', truncated=true' : ''}]`;
+        parts.push({
+          type: 'text',
+          text: `${safeMeta}\n${wrapUntrustedExternalContent(`library://${att.library_item_id}`, extracted.text, { maxContentChars: 24_000 })}`,
+        });
+      } else {
+        parts.push({
+          type: 'text',
+          text: `[Attached item stored in Collection: id=${JSON.stringify(att.library_item_id)}, title=${JSON.stringify(row.title)}, mime=${JSON.stringify(row.mime_type)}]`,
+        });
+      }
     } else {
       parts.push({
         type: 'text',

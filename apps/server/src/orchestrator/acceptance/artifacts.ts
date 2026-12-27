@@ -365,7 +365,9 @@ export function validateExpectedManifest(
         path: artifact.pathRef,
       }),
     );
-    for (const expectedKind of kinds) {
+    const knownKinds = kinds.filter((kind) => isKnownArtifactKind(kind));
+    const unknownKinds = kinds.filter((kind) => !isKnownArtifactKind(kind));
+    for (const expectedKind of knownKinds) {
       const index = remaining.indexOf(expectedKind);
       if (index === -1) {
         return {
@@ -376,6 +378,27 @@ export function validateExpectedManifest(
         };
       }
       remaining.splice(index, 1);
+    }
+    if (unknownKinds.length > 0) {
+      // Unlisted artifact kinds cannot be returned by `inferCanonicalKind`; route derivation
+      // already fails them closed to `independent_eval` (R-EVAL-FC-01) so the clean-room
+      // verifier inspects them instead of deadlocking Layer 0 on an impossible string match.
+      if (routeDecision.route !== 'independent_eval') {
+        return {
+          valid: false,
+          expectedCount: count,
+          expectedKinds: kinds,
+          detail: `missing_kind:${unknownKinds[0]}:got_${remaining.join('+') || 'none'}`,
+        };
+      }
+      if (remaining.length < unknownKinds.length) {
+        return {
+          valid: false,
+          expectedCount: count,
+          expectedKinds: kinds,
+          detail: `missing_kind:${unknownKinds[remaining.length]}:got_${remaining.join('+') || 'none'}`,
+        };
+      }
     }
   }
   if (count > 0 && artifacts.length === 0) {

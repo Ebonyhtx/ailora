@@ -14,6 +14,7 @@ import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { wrapUntrustedWorkspaceFile, wrapUntrustedWorkspaceSearch } from '@ailora/protocol';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
+import { isPlainTextMime } from '../config/office-preview.js';
 import { guessMimeType, isBlockedFsPath, resolveSafeDataPath } from './library-fs.js';
 
 export interface CapabilityBridge {
@@ -67,12 +68,7 @@ function sha256Hex(text: string): string {
 function isReadableTextFile(filePath: string, mimeType: string, buf?: Buffer): boolean {
   const lower = filePath.toLowerCase();
   if (
-    mimeType.startsWith('text/') ||
-    mimeType.includes('json') ||
-    mimeType.includes('xml') ||
-    mimeType.includes('javascript') ||
-    mimeType.includes('typescript') ||
-    mimeType.includes('svg') ||
+    isPlainTextMime(mimeType) ||
     /\.(?:md|txt|json|ts|tsx|js|jsx|mjs|cjs|css|html|htm|sql|yml|yaml|toml|ini|log|sh|py|rs|go|csv)$/i.test(
       lower,
     )

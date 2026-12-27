@@ -5,11 +5,17 @@ import {
   MANAGED_WORKSPACE_README_PATH,
   SEARCH_DOCUMENT_MAX_BYTES,
   buildSearchFtsQuery,
+  extractMessageSearchText,
   flushSearchIndex,
   goalBlobRelPath,
   pathTraversesSymlink,
   readCasBlob,
 } from '../../db/index.js';
+import {
+  extractReadableDocumentText,
+  isExtractableOfficeDocument,
+  isPlainTextMime,
+} from '../../config/office-preview.js';
 import {
   guessMimeType,
   isBlockedFsPath,
@@ -69,13 +75,24 @@ function readLibraryDocumentSnippet(
   dataDir: string,
   storagePath: string,
   query: string,
+  meta?: { readonly title?: string; readonly mimeType?: string },
 ): string | null {
   try {
     const safe = resolveSafeDataPath(dataDir, storagePath);
     if (pathTraversesSymlink(dataDir, safe.absPath)) return null;
     const st = lstatSync(safe.absPath);
     if (st.isSymbolicLink() || !st.isFile() || st.size > SEARCH_DOCUMENT_MAX_BYTES) return null;
-    const text = readFileSync(safe.absPath).toString('utf8');
+    const rawBytes = readFileSync(safe.absPath);
+    if (meta && isExtractableOfficeDocument(meta.mimeType ?? '', meta.title ?? storagePath)) {
+      const extracted = extractReadableDocumentText({
+        title: meta.title ?? storagePath,
+        mimeType: meta.mimeType ?? '',
+        bytes: rawBytes,
+        maxChars: SEARCH_DOCUMENT_MAX_BYTES,
+      });
+      return extracted.text ? makeSnippet(extracted.text, query) : null;
+    }
+    const text = rawBytes.toString('utf8');
     if (text.includes('\u0000')) return null;
     return makeSnippet(text, query);
   } catch {
@@ -140,13 +157,7 @@ function isDeviceTextCandidate(path: string, mime: string): boolean {
   ) {
     return false;
   }
-  return (
-    lowerMime.startsWith('text/') ||
-    lowerMime.includes('json') ||
-    lowerMime.includes('xml') ||
-    lowerMime.includes('javascript') ||
-    DEVICE_TEXT_EXTENSION_RE.test(path)
-  );
+  return isPlainTextMime(lowerMime) || DEVICE_TEXT_EXTENSION_RE.test(path);
 }
 
 function isLikelyDeviceText(bytes: Buffer): boolean {
@@ -268,14 +279,8 @@ export function registerSearchRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     }>;
     const threadTitles = new Map(threadRows.map((t) => [t.id, t.title]));
     const makeMessageSnippet = (raw: string): string => {
-      let text = raw;
-      try {
-        const parsed = JSON.parse(raw) as { text?: unknown };
-        if (typeof parsed.text === 'string') text = parsed.text;
-      } catch {
-        // fall back to raw JSON text
-      }
-      return makeSnippet(text, q);
+      const text = extractMessageSearchText(raw);
+      return makeSnippet(text || raw, q);
     };
 
     const messages = Array.from(msgMap.values())
@@ -355,8 +360,10 @@ export function registerSearchRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         if (librarySeen.has(row.id)) continue;
         librarySeen.add(row.id);
         const snippet =
-          readLibraryDocumentSnippet(deps.workspaceDataDir, row.storage_path, q) ??
-          makeSnippet(row.title, q);
+          readLibraryDocumentSnippet(deps.workspaceDataDir, row.storage_path, q, {
+            title: row.title,
+            mimeType: row.mime_type,
+          }) ?? makeSnippet(row.title, q);
         libraryItems.push({
           id: row.id,
           title: row.title,

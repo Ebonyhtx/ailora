@@ -65,6 +65,7 @@ export function formatAppDeliveryContractForWorker(
     readonly buildNetworkAvailable?: boolean | undefined;
     /** @deprecated Historical alias for `buildNetworkAvailable` kept for call-site compatibility. */
     readonly packageInstallAvailable?: boolean | undefined;
+    readonly executionMode?: 'docker_container' | 'local_process' | undefined;
   } = {},
 ): string {
   const sandboxAvailable = options.sandboxAvailable !== false;
@@ -73,8 +74,11 @@ export function formatAppDeliveryContractForWorker(
       ? options.buildNetworkAvailable
       : options.packageInstallAvailable;
   const buildNetworkAvailable = sandboxAvailable && resolvedBuildFlag !== false;
+  const isLocalProcess = options.executionMode === 'local_process';
   const depGuidance = buildNetworkAvailable
-    ? 'Build-time dependencies & toolchains: when the task uses third-party libraries or build tools (such as Three.js, Vite, esbuild, Python generators, or Git packages), probe installed tools first (`command -v`, `--version`), query live upstream versions/metadata via `shell` (`npm view <pkg> version`, `pip index versions`, `git ls-remote`, etc.) instead of guessing stale versions from memory, install dependencies inside `tasks/<run-id>/` with standard toolchains via `shell`, and bundle or inline the installed code into either a self-contained single-file HTML (`html_path`, <= 1 MiB) or a local relative-asset bundle (`bundle_dir` with `index.html` entry; e.g. `vite build --base=./ --outDir dist`). If a specialized system binary is missing and cannot be installed in user space (`/sandbox-home/.local/bin` or workspace), report honestly that the deployment sandbox image (`AILORA_SANDBOX_IMAGE`) does not include it.'
+    ? isLocalProcess
+      ? 'Build-time dependencies & toolchains: when the task uses third-party libraries or build tools (such as Chart.js, Three.js, Vite, esbuild, Python, Go, or Rust), probe installed tools first (`command -v`, `--version`), query live upstream versions/metadata via `shell` (`npm view <pkg> version`, `pip index versions`, `git ls-remote`, etc.) instead of guessing stale versions from memory, install dependencies inside `tasks/<run-id>/` with standard toolchains via `shell`, and bundle or inline the installed code (`esbuild --bundle --minify` or `vite build --base=./ --outDir dist` strips library comment URLs automatically) into either a self-contained single-file HTML (`html_path`, <= 1 MiB) or a local relative-asset bundle (`bundle_dir` with `index.html` entry). Never waste turns inspecting `node_modules` LICENSE files/JSDoc comment URLs or running `find /` to hunt for browser binaries — verify built HTML via `browser(action="smoke_test_html")`. If a specialized system binary is missing and cannot be installed in user space, report the missing host tool honestly.'
+      : 'Build-time dependencies & toolchains: when the task uses third-party libraries or build tools (such as Three.js, Vite, esbuild, Python generators, or Git packages), probe installed tools first (`command -v`, `--version`), query live upstream versions/metadata via `shell` (`npm view <pkg> version`, `pip index versions`, `git ls-remote`, etc.) instead of guessing stale versions from memory, install dependencies inside `tasks/<run-id>/` with standard toolchains via `shell`, and bundle or inline the installed code (`esbuild --bundle --minify` or `vite build --base=./ --outDir dist` strips library comment URLs automatically) into either a self-contained single-file HTML (`html_path`, <= 1 MiB) or a local relative-asset bundle (`bundle_dir` with `index.html` entry). Never waste turns inspecting `node_modules` LICENSE files/JSDoc comment URLs or running `find /` to hunt for browser binaries — verify built HTML via `browser(action="smoke_test_html")`. If a specialized system binary is missing and cannot be installed in user space (`/sandbox-home/.local/bin` or workspace), report honestly that the deployment sandbox image (`AILORA_SANDBOX_IMAGE`) does not include it.'
     : 'Build-time dependencies: sandbox build network is DISABLED in this deployment (`--network=none`). If the user explicitly requires an external library such as Three.js that is not already present locally, report the environment blocker honestly and offer concrete alternatives — NEVER fall back to CDN URLs, NEVER fabricate a "Three.js-style" or mock replacement pretending to be that library, and NEVER claim you used a library that was not actually bundled.';
   return [
     'App delivery & environment contract (single authoritative source):',
@@ -85,7 +89,9 @@ export function formatAppDeliveryContractForWorker(
       !sandboxAvailable
         ? 'no isolated sandbox is attached in this run.'
         : buildNetworkAvailable
-          ? 'task sandbox commands (`shell`, `shell_job_*`, `run_tests`, `run_build`) reach public registries, Git hosts, and HTTPS endpoints through the SSRF-guarded egress proxy (`network_profile: "build"`, persistent `$HOME=/sandbox-home`, shared cache `/cache`), unless restricted by an active custom skill manifest.'
+          ? isLocalProcess
+            ? 'task sandbox commands (`shell`, `shell_job_*`, `run_tests`, `run_build`) run inside the zero-Docker local workspace executor (`network_profile: "build"`) with SSRF-guarded egress to public registries, Git hosts, and HTTPS endpoints, unless restricted by an active custom skill manifest.'
+            : 'task sandbox commands (`shell`, `shell_job_*`, `run_tests`, `run_build`) reach public registries, Git hosts, and HTTPS endpoints through the SSRF-guarded egress proxy (`network_profile: "build"`, persistent `$HOME=/sandbox-home`, shared cache `/cache`), unless restricted by an active custom skill manifest.'
           : 'task sandbox commands run strictly offline (`--network=none`); do not run `shell` commands (`curl`, `fetch`, DNS lookups) to probe internet connectivity.'
     } \`web_fetch\` returns a read-only text preview capped at 50,000 characters and is NOT a file or library downloader.`,
   ].join('\n');

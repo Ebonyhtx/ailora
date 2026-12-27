@@ -609,6 +609,68 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
         .prepare('SELECT status FROM interaction_cards WHERE id = ?')
         .get(agentDirectRes.card_id) as { status: string };
       expect(dismissedRow.status).toBe('dismissed');
+
+      // Prefilling bound_owner_emails on a non-SMTP provider enables inbound_enabled so the
+      // webhook secret field stays visible, while SMTP always keeps inbound_enabled=false.
+      const resendTools = createInteractionAgentTools({
+        db,
+        runStore,
+        threadId: 'thread_main',
+        traceId: 'tr_resend_bound',
+        dataDir,
+        flushEvents: () => wsHub.flushPendingEvents(),
+      });
+      const resendBoundRes = (await resendTools['present_setup_card']!.execute!(
+        {
+          setup_kind: 'email_setup',
+          email_prefill: {
+            provider: 'resend',
+            address: 'bot@example.com',
+            inbound_enabled: false,
+            bound_owner_emails: ['owner@example.com'],
+          },
+        },
+        { toolCallId: 'tc_5', messages: [], context: {} },
+      )) as { ok: boolean; card_id: string; message_id: string };
+      expect(resendBoundRes.ok).toBe(true);
+      const resendPayload = JSON.parse(
+        (
+          db
+            .prepare('SELECT content_json FROM messages WHERE id = ?')
+            .get(resendBoundRes.message_id) as { content_json: string }
+        ).content_json,
+      ) as { setup_email?: { inbound_enabled?: boolean } };
+      expect(resendPayload.setup_email?.inbound_enabled).toBe(true);
+
+      const smtpTools = createInteractionAgentTools({
+        db,
+        runStore,
+        threadId: 'thread_main',
+        traceId: 'tr_smtp_bound',
+        dataDir,
+        flushEvents: () => wsHub.flushPendingEvents(),
+      });
+      const smtpBoundRes = (await smtpTools['present_setup_card']!.execute!(
+        {
+          setup_kind: 'email_setup',
+          email_prefill: {
+            provider: 'smtp',
+            address: 'bot@example.com',
+            inbound_enabled: true,
+            bound_owner_emails: ['owner@example.com'],
+          },
+        },
+        { toolCallId: 'tc_6', messages: [], context: {} },
+      )) as { ok: boolean; card_id: string; message_id: string };
+      expect(smtpBoundRes.ok).toBe(true);
+      const smtpPayload = JSON.parse(
+        (
+          db
+            .prepare('SELECT content_json FROM messages WHERE id = ?')
+            .get(smtpBoundRes.message_id) as { content_json: string }
+        ).content_json,
+      ) as { setup_email?: { inbound_enabled?: boolean } };
+      expect(smtpPayload.setup_email?.inbound_enabled).toBe(false);
     } finally {
       db.close();
     }

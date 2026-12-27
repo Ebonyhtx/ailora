@@ -113,6 +113,13 @@ export interface ModelGatewayOptions {
   readonly maxConcurrentRuns?: number | undefined;
   /** Optional shared admission controller for tests/custom wiring; defaults to a process-local one. */
   readonly admission?: ModelRequestAdmission | undefined;
+  /**
+   * Controls whether `generateText()` uses SSE streaming transport (`streamText`) under the hood
+   * to prevent upstream/proxy `headersTimeout` failures during long thinking or code-generation
+   * turns. Defaults to `true` for real provider routes and `false` when `resolveLanguageModel`
+   * test doubles are injected.
+   */
+  readonly useStreamingInGenerateText?: boolean | undefined;
   readonly resolveLanguageModel?:
     | ((
         route: ModelRouteCandidate,
@@ -1444,10 +1451,10 @@ export class ModelGateway {
       let didRepairReasoning = false;
       for (let attempt = 1; attempt <= this.maxAttemptsPerRoute; attempt++) {
         const startedAt = performance.now();
+        let executeSawStepActivity = false;
         try {
           const stripFields = this.getStripFieldsForRoute(candidate);
           let hinted = applyProviderCacheHints(candidate, req.system, req.messages);
-          let executeSawStepActivity = false;
 
           const executeWithOptions = async (overrideStrip?: ReadonlySet<string>) => {
             executeSawStepActivity = false;
@@ -1742,7 +1749,7 @@ export class ModelGateway {
               requestedMaxOutputTokens: req.maxOutputTokens,
               visibleOutputCap: req.maxTotalOutputTokens,
             });
-            return generateText({
+            const commonCallOptions = {
               model,
               ...(hinted.messages && hinted.messages.length > 0
                 ? { messages: hinted.messages }
@@ -1756,9 +1763,37 @@ export class ModelGateway {
                     ...(req.toolChoice !== undefined ? { toolChoice: req.toolChoice } : {}),
                     stopWhen: stopConditions,
                     ...(prepareStep ? { prepareStep } : {}),
+                    onToolExecutionStart: (event: unknown) => {
+                      executeSawStepActivity = true;
+                      const toolCall = (
+                        event as {
+                          readonly toolCall?: {
+                            readonly toolName?: unknown;
+                            readonly toolCallId?: unknown;
+                            readonly input?: unknown;
+                          };
+                        }
+                      ).toolCall;
+                      if (toolCall && typeof toolCall.toolName === 'string') {
+                        req.onToolExecutionStart?.({
+                          toolName: toolCall.toolName,
+                          ...(typeof toolCall.toolCallId === 'string'
+                            ? { toolCallId: toolCall.toolCallId }
+                            : {}),
+                          input: toolCall.input,
+                        });
+                      }
+                    },
                   }
                 : {}),
-              onStepFinish: (step) => {
+              onStepFinish: (step: {
+                readonly text: string;
+                readonly reasoningText?: string | undefined;
+                readonly toolCalls: readonly { readonly toolName: string }[];
+                readonly toolResults: readonly unknown[];
+                readonly files: readonly unknown[];
+                readonly sources: readonly unknown[];
+              }) => {
                 const toolNames = extractStepToolNames(step);
                 if (
                   step.text.length > 0 ||
@@ -1776,7 +1811,50 @@ export class ModelGateway {
               maxOutputTokens: Math.max(1, Math.floor(initialMaxOutputTokens)),
               ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
               ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
-            });
+            };
+            const useStreamingTransport =
+              req.outputSchema === undefined &&
+              (this.options.useStreamingInGenerateText ?? !this.options.resolveLanguageModel);
+            if (useStreamingTransport) {
+              // Real HTTP providers (especially thinking/coding models behind proxies) can spend
+              // >120-300s generating before sending a non-streaming response body, triggering
+              // `headersTimeout` / 524 Gateway Timeout. Consuming `streamText()` internally keeps
+              // HTTP headers fast (~1-3s) and resets stream-idle timers on every token/reasoning delta.
+              let streamError: unknown;
+              const streamHandle = streamText({
+                ...commonCallOptions,
+                onError: (event) => {
+                  if (streamError === undefined) streamError = event.error;
+                },
+              });
+              await streamHandle.consumeStream({
+                onError: (error) => {
+                  if (streamError === undefined) streamError = error;
+                },
+              });
+              if (streamError !== undefined) {
+                throw streamError;
+              }
+              const [text, totalUsage, steps, responseMessages] = await Promise.all([
+                streamHandle.text,
+                streamHandle.totalUsage,
+                streamHandle.steps,
+                streamHandle.responseMessages,
+              ]);
+              return {
+                text,
+                totalUsage,
+                steps,
+                responseMessages,
+              };
+            }
+            const generated = await generateText(commonCallOptions);
+            return {
+              text: generated.text,
+              totalUsage: generated.totalUsage,
+              steps: generated.steps,
+              responseMessages: generated.responseMessages,
+            };
           };
 
           let result;
@@ -1800,11 +1878,13 @@ export class ModelGateway {
               if (repaired === 0) throw details.error;
               hinted = applyProviderCacheHints(candidate, req.system, req.messages);
               result = await executeWithOptions();
-            } else if (details.error.httpStatus === 400) {
+            } else if (details.error.httpStatus === 400 && !executeSawStepActivity) {
               const hint = details.rejectedFieldHint;
               if (!hint) throw details.error;
               stripFields.add(hint);
-              if (hint === 'prompt_cache_key') this.persistUnfitField(candidate, hint);
+              if (hint === 'prompt_cache_key' || hint === 'stream_options') {
+                this.persistUnfitField(candidate, hint);
+              }
               result = await executeWithOptions(stripFields);
             } else {
               throw innerErr;
@@ -1868,6 +1948,13 @@ export class ModelGateway {
             const signature = this.cooldownSignatureForError(candidate, details.errorClass);
             failedSignatures.add(signature);
             this.providerCooldownUntil.set(signature, Date.now() + details.cooldownMs);
+          }
+
+          // Never blindly retry from messages[0] or fail over to another candidate after a tool
+          // or earlier step already executed: re-running from the start would duplicate side
+          // effects and throw away completed work.
+          if (executeSawStepActivity) {
+            throw details.error;
           }
 
           // Route-level failures (auth, billing, quota, invalid request, network, etc.) fall
@@ -2281,7 +2368,7 @@ export class ModelGateway {
                   retriedOn400 = true;
                   const hint = details.rejectedFieldHint;
                   activeSlot.stripFields.add(hint);
-                  if (hint === 'prompt_cache_key') {
+                  if (hint === 'prompt_cache_key' || hint === 'stream_options') {
                     this.persistUnfitField(activeSlot.candidate, hint);
                   }
                   try {

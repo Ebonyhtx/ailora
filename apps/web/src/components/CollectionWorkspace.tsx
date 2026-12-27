@@ -593,19 +593,19 @@ function CollectionItemLiveCover({
           />
         ) : allowed && kind === 'code' && textContent ? (
           <div className="collection-doc-preview-sheet collection-code-preview-sheet">
-            <div className="flex items-center gap-2 pr-10 text-xs font-medium text-[color:var(--ailora-text-muted)]">
+            <div className="shrink-0 flex items-center gap-2 pr-10 text-xs font-medium text-[color:var(--ailora-text-muted)]">
               <span className="shrink-0 rounded-md px-1.5 py-0.5 bg-[var(--ailora-surface-paper)] text-xs">
                 {formatBadge}
               </span>
               <span className="truncate ailora-mono">{cardDisplayTitle}</span>
             </div>
-            <pre className="m-0 overflow-hidden whitespace-pre-wrap break-words ailora-mono text-xs leading-[1.55] text-[color:var(--ailora-text-secondary)]">
+            <pre className="m-0 min-h-0 flex-1 overflow-hidden whitespace-pre-wrap break-words ailora-mono text-xs leading-[1.55] text-[color:var(--ailora-text-secondary)] [mask-image:linear-gradient(to_bottom,var(--ailora-mask-ink)_76%,transparent_100%)]">
               {textContent.split(/\r?\n/).slice(0, 14).join('\n')}
             </pre>
           </div>
         ) : allowed && (kind === 'markdown' || kind === 'document') && textContent ? (
           <div className="collection-doc-preview-sheet">
-            <div className="flex items-center gap-2 pr-10">
+            <div className="shrink-0 flex items-center gap-2 pr-10">
               <span className="text-xs font-medium tracking-wider uppercase text-[color:var(--ailora-text-muted)]">
                 {formatBadge}
               </span>
@@ -615,10 +615,10 @@ function CollectionItemLiveCover({
                 </span>
               ) : null}
             </div>
-            <div className="ailora-serif text-base font-semibold leading-snug text-[color:var(--ailora-text-primary)] line-clamp-2">
+            <div className="shrink-0 ailora-serif text-base font-semibold leading-snug text-[color:var(--ailora-text-primary)] line-clamp-2">
               {cardDisplayTitle}
             </div>
-            <p className="m-0 ailora-serif text-xs leading-[1.7] text-[color:var(--ailora-text-secondary)] whitespace-pre-line">
+            <p className="m-0 min-h-0 flex-1 overflow-hidden ailora-serif text-xs leading-[1.7] text-[color:var(--ailora-text-secondary)] whitespace-pre-line [mask-image:linear-gradient(to_bottom,var(--ailora-mask-ink)_76%,transparent_100%)]">
               {textContent.replace(/^#+\s*/gm, '').slice(0, 320)}
             </p>
           </div>
@@ -637,7 +637,7 @@ function CollectionItemLiveCover({
               className="pointer-events-none absolute inset-0 z-[1]"
               style={{
                 background:
-                  'linear-gradient(to top, color-mix(in srgb, var(--ailora-surface-paper) 90%, transparent) 0%, color-mix(in srgb, var(--ailora-surface-paper) 36%, transparent) 50%, transparent 100%)',
+                  'linear-gradient(to top, var(--ailora-surface-paper) 0%, var(--ailora-surface-paper) 48%, color-mix(in srgb, var(--ailora-surface-paper) 82%, transparent) 66%, transparent 94%)',
               }}
             />
             <div className="relative z-[2] flex items-center gap-2 pr-10">
@@ -650,13 +650,13 @@ function CollectionItemLiveCover({
                 </span>
               ) : null}
             </div>
-            <div className="relative z-[1] space-y-1.5 my-auto">
+            <div className="relative z-[2] space-y-1.5 mt-auto pt-3">
               <div className="h-0.5 w-7 rounded-full bg-[color:var(--ailora-border-strong)]" />
               <div className="ailora-serif text-md font-semibold leading-snug text-[color:var(--ailora-text-primary)] line-clamp-3">
                 {cardDisplayTitle}
               </div>
             </div>
-            <div className="relative z-[1] text-xs tabular-nums text-[color:var(--ailora-text-muted)]">
+            <div className="relative z-[2] text-xs tabular-nums text-[color:var(--ailora-text-muted)]">
               {dateLabel || formatBadge}
             </div>
           </div>

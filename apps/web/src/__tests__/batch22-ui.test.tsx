@@ -802,6 +802,15 @@ describe('Batch 2.2 collection mobile + polish contracts', () => {
     expect(rawSpy).not.toHaveBeenCalled();
     expect(view.container.textContent).not.toContain('[Content_Types].xml');
     expect(view.container.textContent).not.toContain('PK\x03\x04');
+    // Guard against Flexbox collapsing the line-clamp-2 title to 0px height on multi-paragraph docs.
+    const docSheet = view.container.querySelector('.collection-doc-preview-sheet');
+    expect(docSheet).toBeTruthy();
+    const docTitle = docSheet?.querySelector('.line-clamp-2');
+    const docExcerpt = docSheet?.querySelector('p');
+    expect(docTitle?.className).toContain('shrink-0');
+    expect(docExcerpt?.className).toContain('min-h-0');
+    expect(docExcerpt?.className).toContain('flex-1');
+    expect(docExcerpt?.className).toContain('overflow-hidden');
 
     // External content update (new content_hash) bypasses stale cache and clears previous text when binary.
     docxRevision = 2;
@@ -826,5 +835,16 @@ describe('Batch 2.2 collection mobile + polish contracts', () => {
 
     rawSpy.mockRestore();
     previewSpy.mockRestore();
+  });
+
+  it('guards settings tab stacking, checkpoint auto-height, and mobile ribbon overflow fade in CSS', () => {
+    const material = readWebFile('src/styles/desk-material.css');
+    const shell = readWebFile('src/styles/desk-shell.css');
+    expect(material).toMatch(/\.settings-tab\s*\{[^}]*z-index:\s*2;/);
+    expect(material).toMatch(/\.settings-tab\[aria-selected='true'\]\s*\{[^}]*z-index:\s*1;/);
+    expect(shell).toMatch(
+      /\.ephemeral-slip\[data-slip-kind='checkpoint'\]\s*\{[^}]*height:\s*auto;/,
+    );
+    expect(shell).toContain('calc(100% - 26px)');
   });
 });

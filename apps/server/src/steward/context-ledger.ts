@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { safeJsonParse } from '@ailora/protocol';
+import { isExtractableOfficeDocument, isPlainTextMime } from '../config/office-preview.js';
 import { projectModelText } from '../llm/index.js';
 import {
   DEFAULT_MODEL_CONTEXT_WINDOW,
@@ -75,12 +76,7 @@ export function estimateAttachmentTokens(
   for (const att of attachments) {
     if (att.mime_type.startsWith('image/')) total += 1000;
     else if (att.mime_type === 'application/pdf') total += 1200;
-    else if (
-      att.mime_type.startsWith('text/') ||
-      att.mime_type.includes('json') ||
-      att.mime_type.includes('markdown') ||
-      att.mime_type.includes('xml')
-    ) {
+    else if (isPlainTextMime(att.mime_type) || isExtractableOfficeDocument(att.mime_type)) {
       total += Math.ceil(Math.min(24_000, Math.max(0, att.bytes)) / 3.8);
     } else {
       total += 200;

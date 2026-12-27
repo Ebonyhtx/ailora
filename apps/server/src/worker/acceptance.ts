@@ -141,6 +141,13 @@ function hasSafeRegularFile(workspaceAbs: string, filename: string): boolean {
   return true;
 }
 
+const NPM_INIT_PLACEHOLDER_TEST_RE =
+  /^echo\s+["']?Error:\s*no test specified["']?\s*&&\s*exit\s+1$/i;
+
+function isPlaceholderTestScript(script: string): boolean {
+  return NPM_INIT_PLACEHOLDER_TEST_RE.test(script.trim());
+}
+
 /** Detects the Node project package manager from package.json declarations and lockfiles. */
 export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolchain {
   if (!isSafeNonSymlinkDir(workspaceAbs)) {
@@ -222,7 +229,10 @@ export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolcha
     package_manager: pm,
     package_manager_declared: declared,
     language: 'node',
-    has_test_script: typeof scripts['test'] === 'string' && Boolean(String(scripts['test']).trim()),
+    has_test_script:
+      typeof scripts['test'] === 'string' &&
+      Boolean(String(scripts['test']).trim()) &&
+      !isPlaceholderTestScript(String(scripts['test'])),
     has_build_script:
       typeof scripts['build'] === 'string' && Boolean(String(scripts['build']).trim()),
     lockfile: lock?.file ?? null,
@@ -312,6 +322,7 @@ export function findDeclaredWorkspaceChecks(workspaceAbs: string): DeclaredWorks
   for (const name of CHECK_ORDER) {
     const script = scripts[name];
     if (typeof script !== 'string' || !script.trim()) continue;
+    if (name === 'test' && isPlaceholderTestScript(script)) continue;
     checks.push({
       name,
       script: script.trim(),

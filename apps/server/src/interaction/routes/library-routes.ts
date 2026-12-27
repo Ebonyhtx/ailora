@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { AiloraError, AppIconSpecSchema } from '@ailora/protocol';
@@ -32,7 +32,7 @@ import {
   purgeUnreferencedLibraryPaths,
   resolveUploadExt,
 } from '../library-fs.js';
-import { buildOfficeOrTextPreview } from '../office-preview.js';
+import { buildOfficeOrTextPreview, MAX_OFFICE_INPUT_BYTES } from '../office-preview.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 const LibraryBulkBodySchema = z
@@ -953,17 +953,25 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     }
 
     const safe = resolveSafeDataPath(workspaceDataDir, item.storage_path);
-    if (!existsSync(safe.absPath) || !statSync(safe.absPath).isFile()) {
+    if (!existsSync(safe.absPath)) {
       return c.json({ kind: 'binary', mime_type: item.mime_type });
     }
-    const bytes = readFileSync(safe.absPath);
-    return c.json(
-      buildOfficeOrTextPreview({
-        title: item.title,
-        mimeType: item.mime_type,
-        bytes,
-      }),
-    );
+    const st = lstatSync(safe.absPath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_OFFICE_INPUT_BYTES) {
+      return c.json({ kind: 'binary', mime_type: item.mime_type });
+    }
+    try {
+      const bytes = readFileSync(safe.absPath);
+      return c.json(
+        buildOfficeOrTextPreview({
+          title: item.title,
+          mimeType: item.mime_type,
+          bytes,
+        }),
+      );
+    } catch {
+      return c.json({ kind: 'binary', mime_type: item.mime_type });
+    }
   });
 
   app.put('/api/library/:id', async (c) => {

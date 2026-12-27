@@ -209,6 +209,7 @@ export interface WorkerExecutionContext {
    * sandbox-dependent tools are hidden; omitted preserves direct-call/test-harness behavior.
    */
   readonly sandboxAvailable?: boolean | undefined;
+  readonly sandboxExecutionMode?: 'docker_container' | 'local_process' | undefined;
   /**
    * Frozen generic build-sandbox network availability for this Run (ADR-0088). When explicitly
    * false, sandbox commands run with `--network=none` and prompts report build network disabled.

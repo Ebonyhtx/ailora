@@ -1607,8 +1607,13 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 const cleanBoundOwners = email_prefill?.bound_owner_emails
                   ? normalizeBoundOwnerEmails(email_prefill.bound_owner_emails)
                   : undefined;
+                const hasBoundOwners = Boolean(cleanBoundOwners && cleanBoundOwners.length > 0);
                 const inboundEnabled =
-                  provider === 'smtp' ? false : (email_prefill?.inbound_enabled ?? true);
+                  provider === 'smtp'
+                    ? false
+                    : hasBoundOwners
+                      ? true
+                      : (email_prefill?.inbound_enabled ?? true);
                 const sanitizedEmailPrefill: Record<string, unknown> = {
                   provider,
                   inbound_enabled: inboundEnabled,

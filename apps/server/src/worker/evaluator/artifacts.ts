@@ -98,7 +98,42 @@ const MAX_SNAPSHOT_FILE_BYTES = 100 * 1024 * 1024;
 const MAX_SNAPSHOT_TOTAL_BYTES = 512 * 1024 * 1024;
 const MAX_PREVIEW_FILE_BYTES = 1024 * 1024;
 const MAX_PREVIEW_FILE_CHARS = 64_000;
+const MINIFIED_LINE_ELIDE_MIN_FILE_CHARS = 16_000;
+const MINIFIED_LINE_THRESHOLD_CHARS = 4_000;
+const MINIFIED_LINE_HEAD_CHARS = 240;
+const MINIFIED_LINE_TAIL_CHARS = 120;
 export const EVALUATOR_PREVIEW_TOTAL_CHARS = 72_000;
+
+const MINIFIED_ELIDE_PATH_RE = /\.(?:html?|mjs|cjs|js|css|svg)$/i;
+
+/**
+ * Elides huge single-line minified JS/CSS/data-URI blobs in cold-start evaluator previews for
+ * web/code bundle artifacts (`.html`, `.js`, `.css`, `.svg`) so bundled third-party libraries
+ * (Chart.js, Three.js, PapaParse, Vite chunks) do not consume tens of thousands of prompt tokens
+ * per verifier step. Normal prose documents (`.md`, `.txt`) and human-formatted code stay
+ * byte-identical; when any line is elided, callers mark `complete: false` so the evaluator still
+ * relies on `artifact_grep` / `artifact_read` / `verify_browser` against the full frozen file.
+ */
+export function elideMinifiedPreviewLines(
+  raw: string,
+  filePath = 'index.html',
+): {
+  readonly text: string;
+  readonly elided: boolean;
+} {
+  if (!MINIFIED_ELIDE_PATH_RE.test(filePath) || raw.length <= MINIFIED_LINE_ELIDE_MIN_FILE_CHARS) {
+    return { text: raw, elided: false };
+  }
+  const lines = raw.split('\n');
+  let elided = false;
+  const out = lines.map((line) => {
+    if (line.length <= MINIFIED_LINE_THRESHOLD_CHARS) return line;
+    elided = true;
+    const omitted = line.length - MINIFIED_LINE_HEAD_CHARS - MINIFIED_LINE_TAIL_CHARS;
+    return `${line.slice(0, MINIFIED_LINE_HEAD_CHARS)} /* ... [elided ${omitted} chars of minified/bundled line; use artifact_grep or verify_browser to inspect] ... */ ${line.slice(-MINIFIED_LINE_TAIL_CHARS)}`;
+  });
+  return elided ? { text: out.join('\n'), elided: true } : { text: raw, elided: false };
+}
 
 const MIME_EXTENSIONS: Readonly<Record<string, string>> = {
   'text/html': '.html',
@@ -466,8 +501,9 @@ export function buildEvaluatorArtifactPreview(
     }
     const totalChars = raw.length;
     const budgetForFile = Math.min(MAX_PREVIEW_FILE_CHARS, remaining);
-    const defangedChars = defangUntrustedMarkup(raw).length;
-    const content = wrap(`artifact://${snapshotId}/${file.path}`, raw, {
+    const prepared = elideMinifiedPreviewLines(raw, file.path);
+    const defangedChars = defangUntrustedMarkup(prepared.text).length;
+    const content = wrap(`artifact://${snapshotId}/${file.path}`, prepared.text, {
       maxContentChars: budgetForFile,
     });
     const visibleChars = Math.min(defangedChars, budgetForFile);
@@ -477,6 +513,7 @@ export function buildEvaluatorArtifactPreview(
       bytes: file.bytes,
       total_chars: totalChars,
       complete:
+        !prepared.elided &&
         totalChars <= budgetForFile &&
         defangedChars <= budgetForFile &&
         file.bytes <= MAX_PREVIEW_FILE_BYTES,
@@ -503,6 +540,7 @@ export function buildEvaluatorLibraryPreviews(input: {
     readonly sha256: string;
     readonly bytes: number;
     readonly rawContent: string;
+    readonly sourceTruncated?: boolean | undefined;
   }[];
   readonly remainingChars: number;
   readonly dedupeBySha?: ReadonlyMap<string, string> | undefined;
@@ -519,7 +557,7 @@ export function buildEvaluatorLibraryPreviews(input: {
     if (item.bytes > MAX_PREVIEW_FILE_BYTES || item.rawContent.includes('\0')) continue;
     const totalChars = item.rawContent.length;
     const duplicateOf = input.dedupeBySha?.get(item.sha256);
-    if (duplicateOf) {
+    if (duplicateOf && !item.sourceTruncated) {
       previews.push({
         item_id: item.item_id,
         title: item.title,
@@ -545,6 +583,7 @@ export function buildEvaluatorLibraryPreviews(input: {
       bytes: item.bytes,
       total_chars: totalChars,
       complete:
+        !item.sourceTruncated &&
         totalChars <= budgetForFile &&
         defangedChars <= budgetForFile &&
         item.bytes <= MAX_PREVIEW_FILE_BYTES,

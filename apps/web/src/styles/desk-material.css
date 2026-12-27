@@ -1113,10 +1113,12 @@
   }
   .settings-tab {
     position: relative;
+    z-index: 2;
     isolation: isolate;
     border-radius: var(--ailora-radius-medium);
   }
   .settings-tab[aria-selected='true'] {
+    z-index: 1;
     background: transparent;
     box-shadow: none;
   }

@@ -76,7 +76,7 @@ export interface ClassifiedModelError {
   readonly cooldownMs: number;
   readonly retryAfterMs?: number | undefined;
   readonly rejectedFieldHint?:
-    'reasoning_effort' | 'reasoning_content' | 'prompt_cache_key' | undefined;
+    'reasoning_effort' | 'reasoning_content' | 'prompt_cache_key' | 'stream_options' | undefined;
   readonly reasoningReplayRejected?: boolean | undefined;
 }
 
@@ -416,11 +416,13 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
       status === 400 && !reasoningReplayRejected
         ? /prompt[_\s]?cache[_\s]?key/i.test(error.message)
           ? 'prompt_cache_key'
-          : /reasoning[_\s]?content/i.test(error.message) && unsupportedFieldMessage
-            ? 'reasoning_content'
-            : /reasoning[_\s]?effort|thinking/i.test(error.message) && unsupportedFieldMessage
-              ? 'reasoning_effort'
-              : undefined
+          : /stream[_\s]?options|include[_\s]?usage/i.test(error.message)
+            ? 'stream_options'
+            : /reasoning[_\s]?content/i.test(error.message) && unsupportedFieldMessage
+              ? 'reasoning_content'
+              : /reasoning[_\s]?effort|thinking/i.test(error.message) && unsupportedFieldMessage
+                ? 'reasoning_effort'
+                : undefined
         : undefined;
 
     if (status === 401 || status === 403) {
@@ -1139,12 +1141,54 @@ export function createResponseHeaderTimeoutFetch(
   }) as typeof globalThis.fetch;
 }
 
-// Oversized payloads (>12KB serialized, e.g. full HTML app writes) are compacted. Normal small
-// source/document writes (~9KB verified in tests) stay byte-identical; two ~14KB app writes in a
-// short 4-step run otherwise leave an uncached assistant tail large enough to breach the 97%
-// warm prompt-cache floor. The placeholder keeps the persisted tool result authoritative.
+// Oversized payloads (>12KB serialized, e.g. final `apps/` HTML deliverables) are compacted.
+// Intermediate workspace source files (e.g. `src/styles.css`, `src/template.html`, `src/app.js`
+// outside `apps/` and `dist/`) keep a 48KB ceiling so multi-file builds never suffer immediate
+// short-term amnesia that forces 15+ redundant `read`/`grep`/`sed` re-read turns; keeping them
+// intact is deterministic across turns and stays KV-cache-friendly.
 const OVERSIZED_HISTORICAL_TOOL_INPUT_CHARS = 12_000;
+const SOURCE_HISTORICAL_TOOL_INPUT_CHARS = 48_000;
 const COMPACTED_HISTORICAL_TOOL_FIELD_CHARS = 1_200;
+
+function extractToolInputPath(rawMarker: string | undefined, input: unknown): string | null {
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const p = (input as Record<string, unknown>)['path'];
+    if (typeof p === 'string' && p.trim()) return p.trim();
+  }
+  if (rawMarker && isJsonText(rawMarker)) {
+    try {
+      const parsed = JSON.parse(rawMarker) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const p = (parsed as Record<string, unknown>)['path'];
+        if (typeof p === 'string' && p.trim()) return p.trim();
+      }
+    } catch {
+      // ignore malformed raw marker
+    }
+  }
+  return null;
+}
+
+function compactionThresholdForToolCall(
+  toolName: unknown,
+  rawMarker: string | undefined,
+  input: unknown,
+): number {
+  if (toolName === 'write' || toolName === 'edit') {
+    const relPath = extractToolInputPath(rawMarker, input)
+      ?.replace(/\\/g, '/')
+      .replace(/^\.\//, '');
+    if (
+      relPath &&
+      !relPath.startsWith('apps/') &&
+      !relPath.startsWith('dist/') &&
+      !relPath.startsWith('build-out/')
+    ) {
+      return SOURCE_HISTORICAL_TOOL_INPUT_CHARS;
+    }
+  }
+  return OVERSIZED_HISTORICAL_TOOL_INPUT_CHARS;
+}
 // `update_plan` results already echo the canonical persisted plan (id/seq/title/status) on every
 // prompt. Replaying the full model-authored steps (including long criteria fields) in the
 // assistant tool call duplicates that payload on each step/resume, inflating the uncached tail.
@@ -1284,10 +1328,8 @@ export function compactPromptCacheToolInputHistory(messages: ModelMessage[]): Mo
       } catch {
         serializedLength = 0;
       }
-      if (
-        (rawMarker?.length ?? 0) <= OVERSIZED_HISTORICAL_TOOL_INPUT_CHARS &&
-        serializedLength <= OVERSIZED_HISTORICAL_TOOL_INPUT_CHARS
-      ) {
+      const threshold = compactionThresholdForToolCall(record.toolName, rawMarker, record.input);
+      if ((rawMarker?.length ?? 0) <= threshold && serializedLength <= threshold) {
         nextContent.push(part);
         continue;
       }
@@ -1371,6 +1413,7 @@ export async function createLanguageModelWithSecret(
         baseURL: route.baseUrl,
         apiKey,
         fetch: providerFetch,
+        includeUsage: !strip?.has('stream_options'),
         ...(cacheKey || (strip && strip.size > 0)
           ? {
               transformRequestBody: (args: Record<string, unknown>) => {

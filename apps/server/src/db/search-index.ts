@@ -2,6 +2,11 @@ import { lstatSync, readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { safeJsonParse } from '@ailora/protocol';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
+import {
+  extractReadableDocumentText,
+  isExtractableOfficeDocument,
+  isPlainTextMime,
+} from '../config/office-preview.js';
 import { isReadmeVisibleWorkspacePath } from './goal-readme.js';
 import { pathTraversesSymlink } from './library-revisions.js';
 import { withImmediateTxIfNeeded } from './tx.js';
@@ -192,7 +197,7 @@ function hasGoalReadmeTable(db: DatabaseSync): boolean {
   return Boolean(row);
 }
 
-function extractMessageText(contentJson: string): string {
+export function extractMessageSearchText(contentJson: string): string {
   const parsed = safeJsonParse<{ text?: unknown; blocks?: unknown }>(contentJson);
   const text = typeof parsed?.text === 'string' ? parsed.text : '';
   if (text.trim()) return text.replace(/\s+/g, ' ').trim();
@@ -256,20 +261,17 @@ interface WorkspaceFileProjectionRow {
 }
 
 function isTextLikeLibraryDocument(row: {
+  readonly title?: string;
   readonly mime_type: string;
   readonly storage_path: string;
 }): boolean {
   const mime = row.mime_type.toLowerCase().split(';')[0]?.trim() ?? '';
   if (BINARY_MIME_PREFIX_RE.test(mime)) return false;
   if (mime === 'application/pdf') return false;
-  if (
-    mime.startsWith('text/') ||
-    mime.includes('json') ||
-    mime.includes('xml') ||
-    mime.includes('javascript') ||
-    mime.includes('yaml') ||
-    mime.includes('toml')
-  ) {
+  if (isExtractableOfficeDocument(mime, row.title ?? row.storage_path)) {
+    return true;
+  }
+  if (isPlainTextMime(mime)) {
     return true;
   }
   if (mime === 'application/octet-stream' || mime === '') {
@@ -302,16 +304,28 @@ function isLikelyTextBuffer(bytes: Buffer): boolean {
   return true;
 }
 
-function readLibrarySearchDocument(dataDir: string, storagePath: string): Buffer | null {
+function readLibrarySearchText(
+  dataDir: string,
+  row: { readonly title: string; readonly mime_type: string; readonly storage_path: string },
+): string | null {
   try {
-    const safe = resolveSafeDataPath(dataDir, storagePath);
+    const safe = resolveSafeDataPath(dataDir, row.storage_path);
     if (pathTraversesSymlink(dataDir, safe.absPath)) return null;
     const st = lstatSync(safe.absPath);
     if (st.isSymbolicLink() || !st.isFile()) return null;
     if (st.size > SEARCH_DOCUMENT_MAX_BYTES) return null;
     const bytes = readFileSync(safe.absPath);
     if (bytes.byteLength > SEARCH_DOCUMENT_MAX_BYTES) return null;
-    return isLikelyTextBuffer(bytes) ? bytes : null;
+    if (isExtractableOfficeDocument(row.mime_type, row.title || row.storage_path)) {
+      const extracted = extractReadableDocumentText({
+        title: row.title || row.storage_path,
+        mimeType: row.mime_type,
+        bytes,
+        maxChars: 120_000,
+      });
+      return extracted.text;
+    }
+    return isLikelyTextBuffer(bytes) ? bytes.toString('utf8') : null;
   } catch {
     return null;
   }
@@ -340,9 +354,8 @@ function indexLibraryItem(
   ) {
     return;
   }
-  const bytes = readLibrarySearchDocument(dataDir, row.storage_path);
-  if (!bytes) return;
-  const body = bytes.toString('utf8');
+  const body = readLibrarySearchText(dataDir, row);
+  if (!body) return;
   const text = `${row.title}\n${body}`.trim();
   if (!text) return;
   const columns = buildSearchIndexColumns(text);
@@ -486,7 +499,7 @@ function drainPendingRows(db: DatabaseSync, dataDir?: string | undefined): numbe
         const row = selectMessage.get(item.entity_id) as unknown as
           MessageProjectionRow | undefined;
         if (row && (row.role === 'user' || row.role === 'ailora')) {
-          const text = extractMessageText(row.content_json);
+          const text = extractMessageSearchText(row.content_json);
           if (text) {
             const columns = buildSearchIndexColumns(text);
             if (columns.bodyText || columns.unigrams) {

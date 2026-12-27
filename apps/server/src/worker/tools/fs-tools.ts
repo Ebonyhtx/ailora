@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { relative } from 'node:path';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
@@ -8,6 +8,12 @@ import {
   EVALUATOR_TOOL_INPUT_SCHEMAS,
 } from '@ailora/protocol';
 import { loadStoredBundleManifest, readStoredBundleFile } from '../../config/bundle-static.js';
+import {
+  MAX_OFFICE_INPUT_BYTES,
+  extractReadableDocumentText,
+  isExtractableOfficeDocument,
+  isPlainTextMime,
+} from '../../config/office-preview.js';
 import { guessMimeType, resolveSafeDataPath } from '../../config/workspace-fs.js';
 import type { WorkerDeliverable } from '../adapter.js';
 import {
@@ -256,6 +262,11 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
           authoredReuseHash === hash &&
           (!targetedRange || broadTargetedRead)
         ) {
+          // Collapse the first redundant broad re-read right after a write/edit to protect
+          // prompt cache, then release the one-shot guard so a follow-up read (for example after
+          // tool-input compaction or when wiring cross-file DOM IDs) returns real content instead
+          // of forcing the model into shell `sed`/`grep` workarounds.
+          state.writtenContentHashes.delete(resolved.relPosix);
           endStep(
             sid,
             `读取 ${path}`,
@@ -506,16 +517,13 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
             return { ok: false, error: msg };
           }
         }
-        const mime = row.mime_type.toLowerCase();
-        const isText =
-          mime.startsWith('text/') ||
-          mime.includes('json') ||
-          mime.includes('javascript') ||
-          mime.includes('xml') ||
+        const isReadable =
+          isExtractableOfficeDocument(row.mime_type, row.title) ||
+          isPlainTextMime(row.mime_type) ||
           row.artifact_kind === 'markdown' ||
           row.artifact_kind === 'table' ||
           row.artifact_kind === 'code_diff';
-        if (!isText) {
+        if (!isReadable) {
           endStep(
             sid,
             `查阅收藏：${row.title}`,
@@ -538,7 +546,7 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
         }
         try {
           const safe = resolveSafeDataPath(ctx.dataDir, row.storage_path);
-          if (!existsSync(safe.absPath) || !statSync(safe.absPath).isFile()) {
+          if (!existsSync(safe.absPath)) {
             endStep(
               sid,
               `查阅收藏：${row.title}`,
@@ -550,7 +558,73 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
             );
             return { ok: false, error: `Library item "${item_id}" file is missing.` };
           }
-          const raw = readFileSync(safe.absPath, 'utf8');
+          const st = lstatSync(safe.absPath);
+          if (st.isSymbolicLink() || !st.isFile()) {
+            endStep(
+              sid,
+              `查阅收藏：${row.title}`,
+              'worker.read_library',
+              false,
+              '收藏文件不可读取。',
+              { item_id },
+              { item_id },
+            );
+            return {
+              ok: false,
+              error: `Library item "${item_id}" is not a readable regular file.`,
+            };
+          }
+          if (st.size > MAX_OFFICE_INPUT_BYTES) {
+            endStep(
+              sid,
+              `查阅收藏：${row.title}`,
+              'worker.read_library',
+              true,
+              `收藏条目 \`${row.title}\` 体积超过单次正文抽取上限（${st.size} 字节）。`,
+              { item_id },
+              { item_id },
+            );
+            return {
+              ok: true,
+              item_id: row.id,
+              title: row.title,
+              artifact_kind: row.artifact_kind,
+              mime_type: row.mime_type,
+              bytes: row.bytes,
+              source_uri: `library://${row.id}`,
+              created_at: row.created_at,
+              truncated: true,
+              source_truncated: true,
+            };
+          }
+          const extracted = extractReadableDocumentText({
+            title: row.title,
+            mimeType: row.mime_type,
+            bytes: readFileSync(safe.absPath),
+            maxChars: 512_000,
+          });
+          if (extracted.text === null) {
+            endStep(
+              sid,
+              `查阅收藏：${row.title}`,
+              'worker.read_library',
+              true,
+              `收藏条目 \`${row.title}\` 是二进制文件，无法直接抽取正文（${row.mime_type}，${row.bytes} 字节）。`,
+              { item_id },
+              { item_id },
+            );
+            return {
+              ok: true,
+              item_id: row.id,
+              title: row.title,
+              artifact_kind: row.artifact_kind,
+              mime_type: row.mime_type,
+              bytes: row.bytes,
+              source_uri: `library://${row.id}`,
+              created_at: row.created_at,
+            };
+          }
+          const raw = extracted.text;
           const paged = paginate(raw);
           if (!paged.ok) {
             endStep(
@@ -565,7 +639,7 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
             return { ok: false, error: paged.error };
           }
           const content = paged.page;
-          const truncated = raw.length > paged.offset + content.length;
+          const truncated = raw.length > paged.offset + content.length || extracted.truncated;
           rememberLibraryRead(ctx.db, spec.runId, {
             item_id: row.id,
             title: row.title,
@@ -597,6 +671,7 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
             content_sha256: sha256Hex(raw),
             ...(paged.nextCursor ? { next_cursor: paged.nextCursor } : {}),
             truncated,
+            ...(extracted.truncated ? { source_truncated: true } : {}),
             content: wrapUntrustedArtifactText(content, `library://${row.id}`),
           };
         } catch (err) {

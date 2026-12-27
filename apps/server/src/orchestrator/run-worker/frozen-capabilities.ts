@@ -3,6 +3,7 @@ import type { BuildProfileCapability, PackageProfileCapability } from '../../cap
 import type { WorkerExecutionContext } from '../../worker/index.js';
 
 export const RUN_SANDBOX_AVAILABLE_CONTEXT_KEY = 'worker.sandbox_available.v1';
+export const RUN_SANDBOX_EXECUTION_MODE_CONTEXT_KEY = 'worker.sandbox_execution_mode.v1';
 export const RUN_BUILD_PROFILE_CONTEXT_KEY = 'worker.build_profile.v1';
 export const RUN_PACKAGE_PROFILE_CONTEXT_KEY = 'worker.package_profile.v1';
 
@@ -355,4 +356,80 @@ export async function resolveFrozenRunPackageProfileAsync(
     // keep fail-closed default
   }
   return resolveFrozenRunPackageProfile(db, runId, () => live);
+}
+
+export type FrozenSandboxExecutionMode = 'docker_container' | 'local_process';
+
+function parseFrozenSandboxExecutionMode(raw: string | null): FrozenSandboxExecutionMode | null {
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw) as { mode?: unknown } | string;
+    const mode =
+      typeof parsed === 'string'
+        ? parsed
+        : parsed && typeof parsed === 'object'
+          ? parsed.mode
+          : undefined;
+    if (mode === 'docker_container' || mode === 'local_process') return mode;
+  } catch {
+    // Corrupt frozen mode falls through to live probe.
+  }
+  return null;
+}
+
+function persistFrozenSandboxExecutionMode(
+  db: DatabaseSync,
+  runId: string,
+  mode: FrozenSandboxExecutionMode,
+): void {
+  try {
+    db.prepare(
+      `INSERT INTO run_context (run_id, key, value_json, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(run_id, key) DO NOTHING`,
+    ).run(
+      runId,
+      RUN_SANDBOX_EXECUTION_MODE_CONTEXT_KEY,
+      JSON.stringify({ mode, frozen_at: new Date().toISOString() }),
+      new Date().toISOString(),
+    );
+  } catch {
+    // Run may not exist in lightweight unit fixtures; live mode still applies for this attempt.
+  }
+}
+
+export function readStoredFrozenSandboxExecutionMode(
+  db: DatabaseSync,
+  runId: string,
+): FrozenSandboxExecutionMode | null {
+  return parseFrozenSandboxExecutionMode(
+    readRunContextValue(db, runId, RUN_SANDBOX_EXECUTION_MODE_CONTEXT_KEY),
+  );
+}
+
+export async function resolveFrozenRunSandboxExecutionModeAsync(
+  db: DatabaseSync,
+  runId: string,
+  computeLive: () =>
+    | FrozenSandboxExecutionMode
+    | null
+    | undefined
+    | Promise<FrozenSandboxExecutionMode | null | undefined>,
+): Promise<FrozenSandboxExecutionMode | null> {
+  const stored = readStoredFrozenSandboxExecutionMode(db, runId);
+  if (stored !== null) return stored;
+  let live: FrozenSandboxExecutionMode | null = null;
+  try {
+    const resolved = await computeLive();
+    if (resolved === 'docker_container' || resolved === 'local_process') {
+      live = resolved;
+    }
+  } catch {
+    live = null;
+  }
+  if (live !== null) {
+    persistFrozenSandboxExecutionMode(db, runId, live);
+    return readStoredFrozenSandboxExecutionMode(db, runId) ?? live;
+  }
+  return null;
 }

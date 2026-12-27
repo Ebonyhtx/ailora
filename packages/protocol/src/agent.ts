@@ -160,7 +160,13 @@ export const DelegateWorkerInputSchema = z
     acceptance_criteria: z.array(z.string().min(1).max(300)).max(8).optional(),
     deliverables: z.array(DelegateDeliverableSchema).max(12).optional(),
     artifact_kind: z.string().max(64).optional(),
-    artifact_kinds: z.array(z.string().max(64)).max(24).optional(),
+    artifact_kinds: z
+      .array(z.string().max(64))
+      .max(24)
+      .optional()
+      .describe(
+        'Canonical kinds (markdown_document, static_html, json_data, etc.); omit if unsure.',
+      ),
     check_criteria: z.array(z.unknown()).max(24).optional(),
     external_commitment: z.boolean().optional(),
     route_flags: RouteBriefFlagsSchema.optional(),

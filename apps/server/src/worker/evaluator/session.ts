@@ -30,6 +30,11 @@ import {
   InspectImageCheckSchema,
 } from '@ailora/protocol';
 import { guessMimeType, resolveSafeDataPath } from '../../config/workspace-fs.js';
+import {
+  extractReadableDocumentText,
+  isExtractableOfficeDocument,
+  isPlainTextMime,
+} from '../../config/office-preview.js';
 import { parseBundleManifestJson } from '../../config/bundle-static.js';
 import { projectModelText } from '../../llm/projection.js';
 import { searchWorkspace } from '../search-engine.js';
@@ -113,6 +118,7 @@ interface FrozenContextLibraryItem {
   readonly storagePath: string;
   readonly rawContent: string;
   readonly sha256: string;
+  readonly sourceTruncated: boolean;
 }
 
 const MAX_FROZEN_CONTEXT_LIBRARY_BYTES = 16 * 1024 * 1024;
@@ -488,6 +494,7 @@ export class EvaluatorSession {
       sha256: string;
       bytes: number;
       rawContent: string;
+      sourceTruncated: boolean;
     }> = [];
     for (const itemId of contextIds) {
       const frozen = this.ensureFrozenContextLibraryItem(itemId);
@@ -498,6 +505,7 @@ export class EvaluatorSession {
         sha256: frozen.sha256,
         bytes: frozen.bytes,
         rawContent: frozen.rawContent,
+        sourceTruncated: frozen.sourceTruncated,
       });
     }
     const remaining = Math.max(
@@ -1689,13 +1697,10 @@ export class EvaluatorSession {
     );
   }
 
-  private isTextLibraryItem(mimeType: string, artifactKind: string): boolean {
-    const mime = mimeType.toLowerCase();
+  private isTextLibraryItem(mimeType: string, artifactKind: string, title = ''): boolean {
     return (
-      mime.startsWith('text/') ||
-      mime.includes('json') ||
-      mime.includes('javascript') ||
-      mime.includes('xml') ||
+      isExtractableOfficeDocument(mimeType, title) ||
+      isPlainTextMime(mimeType) ||
       artifactKind === 'markdown' ||
       artifactKind === 'table' ||
       artifactKind === 'code_diff'
@@ -1727,7 +1732,7 @@ export class EvaluatorSession {
           created_at: string;
         }
       | undefined;
-    if (!row || !this.isTextLibraryItem(row.mime_type, row.artifact_kind)) return null;
+    if (!row || !this.isTextLibraryItem(row.mime_type, row.artifact_kind, row.title)) return null;
     try {
       resolveSafeDataPath(this.ctx.dataDir, row.storage_path);
       const bytes = this.safeReadUnderRoot(
@@ -1735,8 +1740,14 @@ export class EvaluatorSession {
         row.storage_path,
         MAX_FROZEN_CONTEXT_LIBRARY_BYTES,
       );
-      const rawContent = bytes.toString('utf8');
-      if (rawContent.includes('\0')) return null;
+      const extracted = extractReadableDocumentText({
+        title: row.title,
+        mimeType: row.mime_type,
+        bytes,
+        maxChars: MAX_FROZEN_CONTEXT_LIBRARY_BYTES,
+      });
+      if (extracted.text === null) return null;
+      const rawContent = extracted.text;
       const frozen: FrozenContextLibraryItem = {
         itemId: row.id,
         title: row.title,
@@ -1747,6 +1758,7 @@ export class EvaluatorSession {
         storagePath: row.storage_path,
         rawContent,
         sha256: sha256Text(rawContent),
+        sourceTruncated: extracted.truncated,
       };
       this.frozenContextLibrary.set(itemId, frozen);
       return frozen;
@@ -1917,6 +1929,7 @@ export class EvaluatorSession {
       };
     }
     let rawContent: string | null = null;
+    let sourceTruncated = false;
     let bundleMeta: Record<string, unknown> | undefined;
     const snapshotMapping = this.snapshotArtifactRef(row.id);
     const frozenFile = snapshotMapping ? this.snapshotLibraryFile(row.id) : null;
@@ -1992,16 +2005,18 @@ export class EvaluatorSession {
           error: 'Frozen evaluator snapshot is missing this library artifact.',
         };
       }
-      const mime = row.mime_type.toLowerCase();
-      const isText =
-        mime.startsWith('text/') ||
-        mime.includes('json') ||
-        mime.includes('javascript') ||
-        mime.includes('xml') ||
-        row.artifact_kind === 'markdown' ||
-        row.artifact_kind === 'table' ||
-        row.artifact_kind === 'code_diff';
-      if (isText) rawContent = frozenFile.bytes.toString('utf8');
+      if (this.isTextLibraryItem(row.mime_type, row.artifact_kind, row.title)) {
+        const extracted = extractReadableDocumentText({
+          title: row.title,
+          mimeType: row.mime_type,
+          bytes: frozenFile.bytes,
+          maxChars: MAX_FROZEN_CONTEXT_LIBRARY_BYTES,
+        });
+        if (extracted.text !== null) {
+          rawContent = extracted.text;
+          sourceTruncated = extracted.truncated;
+        }
+      }
     } else {
       // Context library items are captured once per evaluator session; live disk reads are never
       // allowed mid-session because a later mutation would invalidate the snapshot claim. Small
@@ -2085,6 +2100,7 @@ export class EvaluatorSession {
         };
       }
       rawContent = frozenContext.rawContent;
+      sourceTruncated = frozenContext.sourceTruncated;
     }
     const sourceUri = `library://${row.id}`;
     const maxChars = input.max_chars ?? 8_000;
@@ -2092,6 +2108,7 @@ export class EvaluatorSession {
     const contentSha = rawContent === null ? null : sha256Text(rawContent);
     if (
       rawContent !== null &&
+      !sourceTruncated &&
       !input.cursor &&
       (input.max_chars === undefined || input.max_chars >= 8_000 || totalChars <= maxChars) &&
       row.presentation_surface !== 'app_bundle'
@@ -2205,7 +2222,8 @@ export class EvaluatorSession {
       ...(page !== null
         ? {
             content: wrapUntrustedArtifact(sourceUri, page),
-            content_truncated: Boolean(nextCursor),
+            content_truncated: Boolean(nextCursor) || sourceTruncated,
+            ...(sourceTruncated ? { source_truncated: true } : {}),
           }
         : {
             content_unavailable:

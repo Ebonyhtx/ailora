@@ -32,6 +32,11 @@ import {
   seedWorkspaceFromPriorRun,
 } from '../config/workspace-fs.js';
 import {
+  extractReadableDocumentText,
+  isExtractableOfficeDocument,
+  isPlainTextMime,
+} from '../config/office-preview.js';
+import {
   ackBriefRevision,
   appendEventLog,
   formatBriefRevisionPrompt,
@@ -96,6 +101,7 @@ import { projectModelText } from '../llm/projection.js';
 export function buildBuiltinWorkerSystemPrefix(
   sandboxTools: boolean,
   buildNetworkTools = sandboxTools,
+  executionMode?: 'docker_container' | 'local_process' | undefined,
 ): string {
   const effectiveBuildNetwork = sandboxTools && buildNetworkTools;
   const exposedWorkerTools = toolsForProfileNames('worker').filter(
@@ -117,6 +123,7 @@ export function buildBuiltinWorkerSystemPrefix(
     formatAppDeliveryContractForWorker({
       sandboxAvailable: sandboxTools,
       buildNetworkAvailable: effectiveBuildNetwork,
+      executionMode,
     }),
     '',
     'Rules:',
@@ -138,7 +145,12 @@ export function buildBuiltinWorkerSystemPrefix(
   ].join('\n');
 }
 
-const BUILTIN_WORKER_SYSTEM_PREFIX = buildBuiltinWorkerSystemPrefix(true, true);
+const BUILTIN_WORKER_SYSTEM_PREFIX = buildBuiltinWorkerSystemPrefix(true, true, 'docker_container');
+const BUILTIN_WORKER_SYSTEM_PREFIX_LOCAL = buildBuiltinWorkerSystemPrefix(
+  true,
+  true,
+  'local_process',
+);
 const BUILTIN_WORKER_SYSTEM_PREFIX_NO_BUILD_NET = buildBuiltinWorkerSystemPrefix(true, false);
 const BUILTIN_WORKER_SYSTEM_PREFIX_NO_SANDBOX = buildBuiltinWorkerSystemPrefix(false, false);
 
@@ -146,12 +158,14 @@ function buildRoleSystemPrefix(
   role: SubagentRole,
   sandboxTools = true,
   buildNetworkTools = sandboxTools,
+  executionMode?: 'docker_container' | 'local_process' | undefined,
 ): string {
   void role;
   if (!sandboxTools) return BUILTIN_WORKER_SYSTEM_PREFIX_NO_SANDBOX;
-  return buildNetworkTools
-    ? BUILTIN_WORKER_SYSTEM_PREFIX
-    : BUILTIN_WORKER_SYSTEM_PREFIX_NO_BUILD_NET;
+  if (!buildNetworkTools) return BUILTIN_WORKER_SYSTEM_PREFIX_NO_BUILD_NET;
+  return executionMode === 'local_process'
+    ? BUILTIN_WORKER_SYSTEM_PREFIX_LOCAL
+    : BUILTIN_WORKER_SYSTEM_PREFIX;
 }
 
 function roleCompletionInstruction(role: SubagentRole): string {
@@ -1600,23 +1614,34 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             }
           | undefined;
         if (!row) continue;
-        const mime = row.mime_type.toLowerCase();
+        const isOffice = isExtractableOfficeDocument(row.mime_type, row.title);
         const isTextSource =
+          isOffice ||
+          isPlainTextMime(row.mime_type) ||
           row.artifact_kind === 'markdown' ||
           row.artifact_kind === 'table' ||
-          row.artifact_kind === 'code_diff' ||
-          mime.startsWith('text/') ||
-          mime.includes('json') ||
-          mime.includes('javascript') ||
-          mime.includes('xml');
-        if (!isTextSource || row.artifact_kind === 'html_preview' || row.bytes > 16_000) {
+          row.artifact_kind === 'code_diff';
+        const maxPrehydrateBytes = isOffice ? 512 * 1024 : 16_000;
+        if (
+          !isTextSource ||
+          row.artifact_kind === 'html_preview' ||
+          row.bytes > maxPrehydrateBytes
+        ) {
           continue;
         }
         try {
           const safe = resolveSafeDataPath(ctx.dataDir, row.storage_path);
           if (!existsSync(safe.absPath)) continue;
-          const raw = readFileSync(safe.absPath, 'utf8');
-          const content = raw.slice(0, 12_000);
+          const st = lstatSync(safe.absPath);
+          if (st.isSymbolicLink() || !st.isFile() || st.size > maxPrehydrateBytes) continue;
+          const extracted = extractReadableDocumentText({
+            title: row.title,
+            mimeType: row.mime_type,
+            bytes: readFileSync(safe.absPath),
+            maxChars: 12_000,
+          });
+          if (extracted.text === null) continue;
+          const content = extracted.text;
           if (preloadedChars + content.length > 24_000) break;
           rememberLibraryRead(ctx.db, spec.runId, {
             item_id: row.id,
@@ -1624,7 +1649,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             artifact_kind: row.artifact_kind,
             mime_type: row.mime_type,
             content,
-            truncated: raw.length > content.length,
+            truncated: extracted.truncated,
           });
           preloadedChars += content.length;
         } catch {
@@ -1654,7 +1679,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       ? [
           'INTERACTIVE APP SKILL: Write a self-contained single-file HTML at apps/<deliverable_key>/index.html (<= 1 MiB, smoke-tested with browser(action="smoke_test_html")) OR a local relative-asset bundle folder with index.html at its root (relative asset base "./", published with finish.publish_boards[{bundle_dir}]; finish verifies bundles itself). Publish all verified apps with finish.publish_boards[]. Never merge multiple apps into one HTML file, never use eval/Function or external CDN scripts/styles, and use standard localStorage/sessionStorage instead of window.ailoraBoard inside bundle_dir apps. If smoke_test_html reports offline static fallback (browser_unavailable: true), treat verification as passed and finish immediately; never probe shell/npm/jsdom or repeat the same check. After smoke_test_html passes, call finish immediately without re-reading or re-grepping the HTML; do not run browser smoke_test_html and grep in parallel.',
           buildNetworkAvailable
-            ? 'For third-party libraries (e.g. Three.js or Vite), probe installed tools, query live upstream versions/metadata, install dependencies at build time via shell, and bundle or inline the installed library into the offline deliverable.'
+            ? 'For third-party libraries (e.g. Chart.js, Three.js, or Vite), probe installed tools, query live upstream versions/metadata, install dependencies at build time via shell, write source files cleanly (batch multi-file writes together when they share DOM IDs), bundle/inline the installed library into the offline deliverable, and go directly to browser(action="smoke_test_html") after the build exits 0 without re-reading or grepping your own source files first.'
             : 'Sandbox build network is disabled in this run (`--network=none`); do not probe network/DNS, do not fall back to CDN URLs, and do not fake an uninstalled library.',
         ].join(' ')
       : '';
@@ -1664,7 +1689,12 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       if (role !== 'verifier') return text;
       return wrapUntrustedArtifact(source, text);
     };
-    const roleSystemPrefix = buildRoleSystemPrefix(role, sandboxAvailable, buildNetworkAvailable);
+    const roleSystemPrefix = buildRoleSystemPrefix(
+      role,
+      sandboxAvailable,
+      buildNetworkAvailable,
+      ctx.sandboxExecutionMode,
+    );
     const goalWorkspaceSection =
       role === 'worker' && typeof spec.metadata?.['goal_id'] === 'string'
         ? `GOAL WORKSPACE: This run is bound to Goal \`${spec.metadata['goal_id']}\` (base revision ${String(spec.metadata['goal_base_rev'] ?? 0)}). Versioned Goal files are snapshotted under \`${spec.workspaceSubdir}/goal-workspace/\`; publish accepted changes through \`commit_goal_changes(goal_id, base_rev, changes)\`. A conflict returns a structured diff without overwriting; never retry blindly against a newer head.`
@@ -1682,7 +1712,9 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     const frozenPromptKey = !sandboxAvailable
       ? 'worker.frozen_system_prompt.no_sandbox.v2'
       : buildNetworkAvailable
-        ? 'worker.frozen_system_prompt.v2'
+        ? ctx.sandboxExecutionMode === 'local_process'
+          ? 'worker.frozen_system_prompt.local.v2'
+          : 'worker.frozen_system_prompt.v2'
         : 'worker.frozen_system_prompt.no_build_net.v2';
     const readFrozenPrompt = (): string | null => {
       // ADR-0088 prompt-key version bump: v1 prompts were frozen for the retired package_install
