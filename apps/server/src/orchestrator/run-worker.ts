@@ -178,6 +178,7 @@ export interface RunWorkerOptions {
   readonly mcpManager?: WorkerMcpBridge | undefined;
   readonly browserSessionManager?: BrowserSessionPort | undefined;
   readonly emailConnector?: EmailConnector | undefined;
+  readonly listConnectorCredentialHandles?: (() => readonly string[]) | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;
   readonly workerRegistry?: WorkerRegistry | undefined;
   /** ADR-0071: new Runs execute exclusively through Builtin/Acp/A2a worker runtimes. */
@@ -706,6 +707,9 @@ export class RunWorker {
         mcpManager: this.options?.mcpManager,
         browserSessionManager: this.options?.browserSessionManager,
         emailConnector: this.options?.emailConnector,
+        ...(this.options?.listConnectorCredentialHandles
+          ? { listConnectorCredentialHandles: this.options.listConnectorCredentialHandles }
+          : {}),
         expectedRecipients: (() => {
           if (isInboundEmailOrigin) return [];
           const raw = taskMeta['expected_recipients'];

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -1025,4 +1025,57 @@ describe('ailora-runner ACP client and process trees', () => {
       }
     },
   );
+
+  it('ADR-0111 BLOCK-2: fs/read_text_file enforces maxFsReadBytes and rejects non-regular files (dir / POSIX FIFO) without blocking', async () => {
+    const workspace = makeTemp('ailora-runner-acp-read-');
+    writeFileSync(join(workspace, 'large.txt'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', 'utf8');
+    mkdirSync(join(workspace, 'subdir'));
+
+    const responses: Array<{
+      readonly id: number;
+      readonly result?: unknown;
+      readonly error?: { readonly code: number; readonly message: string };
+    }> = [];
+    const client = new AcpClient({
+      command: process.execPath,
+      args: [],
+      cwd: workspace,
+      env: {},
+      maxFsReadBytes: 12,
+    });
+    const priv = client as unknown as {
+      respond(id: number, result: unknown): void;
+      respondError(id: number, code: number, message: string): void;
+      handleIncomingRequest(
+        id: number,
+        method: string,
+        params: Record<string, unknown>,
+      ): Promise<void>;
+    };
+    priv.respond = (id, result) => {
+      responses.push({ id, result });
+    };
+    priv.respondError = (id, code, message) => {
+      responses.push({ id, error: { code, message } });
+    };
+
+    // Bounded regular-file read
+    await priv.handleIncomingRequest(1, 'fs/read_text_file', { path: 'large.txt' });
+    expect(responses[0]).toEqual({ id: 1, result: { content: 'ABCDEFGHIJKL' } });
+
+    // Non-regular file (directory) rejected cleanly
+    await priv.handleIncomingRequest(2, 'fs/read_text_file', { path: 'subdir' });
+    expect(responses[1]?.error?.code).toBe(-32001);
+
+    // POSIX FIFO (named pipe) must fail immediately via O_NONBLOCK without deadlocking
+    if (process.platform !== 'win32') {
+      const fifoPath = join(workspace, 'pipe.fifo');
+      execFileSync('mkfifo', [fifoPath]);
+      const t0 = Date.now();
+      await priv.handleIncomingRequest(3, 'fs/read_text_file', { path: 'pipe.fifo' });
+      expect(Date.now() - t0).toBeLessThan(2_000);
+      expect(responses[2]?.error?.code).toBe(-32001);
+      expect(responses[2]?.error?.message).toBe('ERR_VALIDATION');
+    }
+  });
 });

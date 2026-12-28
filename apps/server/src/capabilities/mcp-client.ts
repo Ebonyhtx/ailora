@@ -16,6 +16,7 @@ import { projectMcpElicitation, type ElicitationProjection } from '../config/mcp
 import {
   fetchWithSsrfGuard,
   validateOutboundUrl,
+  type CredentialNamespace,
   type DnsLookupFn,
   type SealedVault,
   type TransportFetchFn,
@@ -153,6 +154,8 @@ export interface CreateMcpTransportOptions {
   readonly dnsLookup?: DnsLookupFn | undefined;
   readonly transportFetch?: TransportFetchFn | undefined;
   readonly extraHeaders?: Readonly<Record<string, string>> | undefined;
+  /** Vault namespaces permitted for `surrogate_header` credentials (defaults fail-closed to `['mcp']`). */
+  readonly allowedSurrogateNamespaces?: readonly CredentialNamespace[] | undefined;
   readonly elicitationHandler?:
     | ((input: {
         readonly serverId: string;
@@ -307,12 +310,18 @@ async function buildGuardedMcpRemoteSetup(
           'Vault required to inject MCP surrogate credential',
         );
       }
-      const token = options.vault.getSecret(entry.credential_handles[0]);
+      const token = options.vault.getSecretForNamespaces(
+        entry.credential_handles[0],
+        options.allowedSurrogateNamespaces ?? ['mcp'],
+      );
       headers.set('authorization', `Bearer ${token}`);
     } else if (entry.auth_mode === 'oauth2_pkce' && options.vault) {
       const handle = mcpOAuthTokenHandle(entry.id);
       if (options.vault.listHandles().includes(handle)) {
-        headers.set('authorization', `Bearer ${options.vault.getSecret(handle)}`);
+        headers.set(
+          'authorization',
+          `Bearer ${options.vault.getSecretForNamespace(handle, 'mcp')}`,
+        );
       }
     }
 

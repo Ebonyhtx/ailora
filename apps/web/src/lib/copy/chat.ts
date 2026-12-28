@@ -388,6 +388,9 @@ export interface ChatCopy {
   readonly setupEmailSavedTitle: string;
   readonly setupEmailWebhookUrlLabel: string;
   readonly setupEmailWebhookHint: string;
+  readonly setupEmailWebhookSecretSaveBtn: string;
+  readonly setupEmailWebhookSecretSavingBtn: string;
+  readonly setupEmailWebhookSecretSavedHint: string;
   readonly setupEmailCopyBtn: string;
   readonly setupEmailCopiedBtn: string;
   readonly setupEmailTestBtn: string;
@@ -887,6 +890,9 @@ export const CHAT_ZH: ChatCopy = {
   setupEmailSavedTitle: '专属邮箱已保存',
   setupEmailWebhookUrlLabel: '收信回调地址（粘贴到邮箱服务商）',
   setupEmailWebhookHint: '将此回调地址填入服务商的 Webhook 设置，即可在「信箱」接收来信。',
+  setupEmailWebhookSecretSaveBtn: '保存签名密钥',
+  setupEmailWebhookSecretSavingBtn: '正在保存…',
+  setupEmailWebhookSecretSavedHint: '收信签名密钥已加密保存。',
   setupEmailCopyBtn: '复制',
   setupEmailCopiedBtn: '已复制',
   setupEmailTestBtn: '测试连通',
@@ -1367,6 +1373,9 @@ export const CHAT_EN: ChatCopy = {
   setupEmailWebhookUrlLabel: 'Inbound webhook URL (paste into provider)',
   setupEmailWebhookHint:
     'Add this webhook URL in your provider dashboard to receive incoming mail in Mailbox.',
+  setupEmailWebhookSecretSaveBtn: 'Save signing secret',
+  setupEmailWebhookSecretSavingBtn: 'Saving...',
+  setupEmailWebhookSecretSavedHint: 'Inbound signing secret saved securely.',
   setupEmailCopyBtn: 'Copy',
   setupEmailCopiedBtn: 'Copied',
   setupEmailTestBtn: 'Test connection',

@@ -3351,7 +3351,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             .all(ctx.threadId);
           result['routines'] = ctx.db
             .prepare(
-              'SELECT id, title, cron_expr, sop_id, enabled, next_run_at FROM routines WHERE enabled = 1 AND thread_id = ? ORDER BY created_at DESC LIMIT 15',
+              'SELECT id, title, cron_expr, sop_id, enabled, next_run_at FROM routines WHERE thread_id = ? ORDER BY enabled DESC, created_at DESC LIMIT 20',
             )
             .all(ctx.threadId);
           result['boards'] = ctx.db
@@ -3364,6 +3364,96 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               'SELECT id, title, artifact_kind, mime_type, bytes FROM library_items WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 20',
             )
             .all();
+          try {
+            result['email_accounts'] = ctx.db
+              .prepare(
+                `SELECT id, provider, address, display_name, inbound_enabled,
+                        CASE WHEN webhook_secret_handle IS NOT NULL THEN 1 ELSE 0 END AS webhook_secret_configured,
+                        bound_owner_emails_json, owner_auto_route
+                 FROM email_accounts
+                 ORDER BY created_at DESC
+                 LIMIT 10`,
+              )
+              .all();
+          } catch {
+            result['email_accounts'] = [];
+          }
+          const sanitizeInspectToken = (
+            raw: string | null | undefined,
+            fallback: string,
+          ): string => {
+            const trimmed = typeof raw === 'string' ? raw.trim() : '';
+            return /^[a-z0-9._:-]{1,64}$/i.test(trimmed) ? trimmed : fallback;
+          };
+          const sanitizeInspectMcpName = (
+            raw: string | null | undefined,
+            fallbackKey: string,
+          ): string => {
+            const trimmed = typeof raw === 'string' ? raw.trim() : '';
+            if (/^[A-Za-z0-9._:@/-]{1,64}$/.test(trimmed)) return trimmed;
+            const cleaned = fallbackKey
+              .trim()
+              .replace(/[^A-Za-z0-9._:@/-]/g, '_')
+              .slice(0, 64);
+            return cleaned || 'mcp_server';
+          };
+          try {
+            const mcpRows = ctx.db
+              .prepare(
+                `SELECT c.component_key, c.display_name, c.config_json
+                 FROM plugin_components c
+                 JOIN plugins p ON p.name = c.plugin_name
+                 WHERE p.enabled = 1
+                   AND c.component_type = 'mcp'
+                   AND c.enabled = 1
+                   AND c.approval_state = 'approved'
+                   AND c.approved_digest IS NOT NULL
+                   AND c.approved_digest = c.digest
+                   AND c.status NOT IN ('invalid', 'unsupported', 'quarantined', 'unavailable', 'needs_approval')
+                 ORDER BY c.updated_at DESC
+                 LIMIT 20`,
+              )
+              .all() as Array<{
+              component_key: string;
+              display_name: string | null;
+              config_json: string;
+            }>;
+            result['mcp_servers'] = mcpRows.map((row) => {
+              let rawName: string | null | undefined = row.display_name;
+              try {
+                const cfg = JSON.parse(row.config_json) as { name?: unknown };
+                if (typeof cfg.name === 'string' && cfg.name.trim()) rawName = cfg.name;
+              } catch {
+                // fallback
+              }
+              return {
+                name: sanitizeInspectMcpName(rawName, row.component_key),
+                key: sanitizeInspectMcpName(row.component_key, 'mcp_server'),
+              };
+            });
+          } catch {
+            result['mcp_servers'] = [];
+          }
+          const pendingApprovalRows = ctx.db
+            .prepare(
+              `SELECT id, connector, use_case, created_at
+               FROM approvals
+               WHERE status = 'pending' AND dismissed_at IS NULL
+               ORDER BY created_at DESC
+               LIMIT 10`,
+            )
+            .all() as Array<{
+            id: string;
+            connector: string;
+            use_case: string;
+            created_at: string;
+          }>;
+          result['pending_approvals'] = pendingApprovalRows.map((a) => ({
+            id: sanitizeInspectToken(a.id, 'approval'),
+            connector: sanitizeInspectToken(a.connector, 'custom'),
+            use_case: sanitizeInspectToken(a.use_case, 'custom'),
+            created_at: a.created_at,
+          }));
         }
         return { ok: true, ...result };
       },

@@ -180,6 +180,8 @@ export class GitHubConnector {
     ) {
       throw validationError('GitHub connector requires a cred:// credential handle');
     }
+    this.options.httpConnector.assertCredentialAllowed(input.credentialHandle);
+    const credAlias = input.credentialHandle.slice('cred://'.length);
     const authorizer = new ActionAuthorizer({
       approvalGate: this.options.approvalGate,
       preapprovalStore: this.options.preapprovalStore,
@@ -193,7 +195,7 @@ export class GitHubConnector {
       ...(input.routineId ? { routine_id: input.routineId } : {}),
       ...(input.permissionMode ? { permission_mode: input.permissionMode } : {}),
       risk_tier: 'high',
-      impact_summary: `${impactSummary} (${owner}/${repo})`,
+      impact_summary: `${impactSummary} (${owner}/${repo}, credential: ${credAlias})`,
       actor: 'capabilities:github-connector',
     });
     if (source.mode !== 'approval') {

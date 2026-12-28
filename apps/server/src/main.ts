@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { SYSTEM_META_KEYS, readSystemMeta, writeSystemMeta } from './config/system-meta.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
@@ -762,6 +762,8 @@ export function startAiloraServer(
       mcpManager,
       browserSessionManager,
       emailConnector,
+      listConnectorCredentialHandles: () =>
+        vault.isUnlocked ? vault.listHandlesInNamespaces(['connector', 'general']) : [],
       deskBridge: workerDeskBridge,
       watchObserver,
       workerRegistry,
@@ -1234,8 +1236,28 @@ export function startAiloraServer(
     },
   });
 
+  const adminDrainSecret = (() => {
+    const envSecret = process.env['AILORA_ADMIN_DRAIN_SECRET']?.trim();
+    if (envSecret && envSecret.length >= 16) return envSecret;
+    const generated = randomBytes(32).toString('hex');
+    try {
+      const vaultDir = join(config.dataDir, 'vault');
+      mkdirSync(vaultDir, { recursive: true, mode: 0o700 });
+      const tokenFile = join(vaultDir, 'admin-drain.token');
+      writeFileSync(tokenFile, `${generated}\n`, { encoding: 'utf8', mode: 0o600 });
+      try {
+        chmodSync(tokenFile, 0o600);
+      } catch {
+        // Windows ignores POSIX chmod.
+      }
+    } catch {
+      // Fall back to in-memory per-process drain secret.
+    }
+    return generated;
+  })();
+
   let runtimeHandle: BrainRuntimeHandle | null = null;
-  const { app, injectWebSocket } = createInteractionApp({
+  const { app, injectWebSocket, closeWebSockets } = createInteractionApp({
     db,
     auth,
     wsHub,
@@ -1315,6 +1337,7 @@ export function startAiloraServer(
         void runtimeHandle?.stop();
       });
     },
+    adminDrainSecret,
     ...(config.bundleOrigin !== undefined ? { bundleOrigin: config.bundleOrigin } : {}),
     bundlePreviewMode: config.bundlePreviewMode,
     bundlePreviewSecret:
@@ -1405,6 +1428,8 @@ export function startAiloraServer(
       const findings = inspectActiveRunsReadOnly(db);
       transitioned = enforceWatchdogFindings(runStore, findings, undefined, {
         onRunTransitioned: ({ run, failureSummary, nowIso }) => {
+          runnerRegistry.cancelRun(run.id, 'watchdog_terminated');
+          cancelA2aRun(run.id);
           runWorker?.notifyWatchdogFailure({ run, failureSummary, nowIso });
         },
       });
@@ -1595,28 +1620,71 @@ export function startAiloraServer(
     'ailora.core.listening',
   );
 
+  let stopPromise: Promise<void> | null = null;
   runtimeHandle = {
     host: config.host,
     port: config.port,
     ready: serverReady,
-    async stop() {
-      await hostAgentLogin.shutdown();
-      await hostAgentInstaller.shutdown();
-      await sameHostRunner.shutdown();
-      await runnerRegistry.shutdown();
-      sandboxStatusProbe.stop();
-      litestreamStatusProbe.stop();
-      systemTimer.stop();
-      if (memoryExportTimer) clearTimeout(memoryExportTimer);
-      unsubscribeClaims();
-      await browserSessionManager.shutdown();
-      await mcpManager.shutdown();
-      await voiceService.shutdown();
-      await localExecClient?.shutdown();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      vault.lock();
-      redactor.clearSecrets();
-      db.close();
+    stop() {
+      if (stopPromise) return stopPromise;
+      stopPromise = (async () => {
+        // Stop accepting new HTTP/WS connections immediately so requests cannot race teardown.
+        wsHub.closeAll();
+        closeWebSockets();
+        const httpClosePromise = new Promise<void>((resolveClose) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            resolveClose();
+          };
+          const httpServer = server as unknown as {
+            closeIdleConnections?: () => void;
+            closeAllConnections?: () => void;
+          };
+          const forceCloseTimer = setTimeout(() => {
+            try {
+              httpServer.closeAllConnections?.();
+            } catch {
+              // ignore
+            }
+            finish();
+          }, 4_000);
+          forceCloseTimer.unref?.();
+          server.close(() => {
+            clearTimeout(forceCloseTimer);
+            finish();
+          });
+          try {
+            httpServer.closeIdleConnections?.();
+          } catch {
+            // ignore
+          }
+        });
+        await hostAgentLogin.shutdown();
+        await hostAgentInstaller.shutdown();
+        await sameHostRunner.shutdown();
+        await runnerRegistry.shutdown();
+        sandboxStatusProbe.stop();
+        litestreamStatusProbe.stop();
+        systemTimer.stop();
+        if (memoryExportTimer) clearTimeout(memoryExportTimer);
+        unsubscribeClaims();
+        await browserSessionManager.shutdown();
+        await mcpManager.shutdown();
+        await voiceService.shutdown();
+        await localExecClient?.shutdown();
+        await httpClosePromise;
+        try {
+          db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        } catch {
+          // Best-effort WAL flush before close.
+        }
+        vault.lock();
+        redactor.clearSecrets();
+        db.close();
+      })();
+      return stopPromise;
     },
   };
   return runtimeHandle;

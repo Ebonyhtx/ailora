@@ -1,14 +1,18 @@
 import {
+  closeSync,
+  createReadStream,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
-  readFileSync,
+  readSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { Readable } from 'node:stream';
 import { AiloraError } from '@ailora/protocol';
 import {
   guessMimeType,
@@ -52,8 +56,8 @@ export function listSafeDirectory(
 
   for (const ent of rawEntries) {
     if (ent.isSymbolicLink()) continue;
-    if (isBlockedFsPath(ent.name)) continue;
     const childRel = `${prefix}/${ent.name}`;
+    if (isBlockedFsPath(childRel)) continue;
     try {
       const childAbs = join(absPath, ent.name);
       const cst = lstatSync(childAbs);
@@ -138,9 +142,23 @@ export function readSafeFilePreview(
   }
 
   const maxPreviewBytes = 512 * 1024;
-  const buf = readFileSync(absPath);
-  const truncated = buf.byteLength > maxPreviewBytes;
-  const slice = truncated ? buf.subarray(0, maxPreviewBytes) : buf;
+  const readCap = maxPreviewBytes + 1;
+  const targetBuf = Buffer.allocUnsafe(Math.min(readCap, Math.max(0, st.size)));
+  let bytesRead = 0;
+  if (targetBuf.byteLength > 0) {
+    const fd = openSync(absPath, 'r');
+    try {
+      while (bytesRead < targetBuf.byteLength) {
+        const n = readSync(fd, targetBuf, bytesRead, targetBuf.byteLength - bytesRead, bytesRead);
+        if (n <= 0) break;
+        bytesRead += n;
+      }
+    } finally {
+      closeSync(fd);
+    }
+  }
+  const truncated = bytesRead > maxPreviewBytes || st.size > maxPreviewBytes;
+  const slice = targetBuf.subarray(0, Math.min(bytesRead, maxPreviewBytes));
   return {
     path: relPosix,
     name,
@@ -213,24 +231,27 @@ export function buildRangedFileResponse(
   rangeHeader?: string | undefined,
   extraHeaders?: Readonly<Record<string, string>> | undefined,
 ): Response {
-  const bytes = readFileSync(absPath);
-  const total = bytes.byteLength;
+  const st = statSync(absPath);
+  const total = st.size;
 
-  if (rangeHeader) {
+  if (rangeHeader && total > 0) {
     const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
     if (match) {
       const start = match[1] ? Number.parseInt(match[1], 10) : 0;
       const requestedEnd = match[2] ? Number.parseInt(match[2], 10) : total - 1;
       const end = Math.min(total - 1, Math.max(start, requestedEnd));
       if (Number.isFinite(start) && start >= 0 && start < total && end >= start) {
-        const chunk = bytes.subarray(start, end + 1);
-        return new Response(chunk, {
+        const chunkLen = end - start + 1;
+        const stream = Readable.toWeb(
+          createReadStream(absPath, { start, end }),
+        ) as ReadableStream<Uint8Array>;
+        return new Response(stream, {
           status: 206,
           headers: {
             'content-type': mimeType,
             'accept-ranges': 'bytes',
             'content-range': `bytes ${start}-${end}/${total}`,
-            'content-length': String(chunk.byteLength),
+            'content-length': String(chunkLen),
             'cache-control': 'no-cache',
             ...extraHeaders,
           },
@@ -239,7 +260,11 @@ export function buildRangedFileResponse(
     }
   }
 
-  return new Response(bytes, {
+  const body =
+    total === 0
+      ? new Uint8Array(0)
+      : (Readable.toWeb(createReadStream(absPath)) as ReadableStream<Uint8Array>);
+  return new Response(body, {
     status: 200,
     headers: {
       'content-type': mimeType,

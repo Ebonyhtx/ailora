@@ -135,10 +135,29 @@ function scrubLogText(chunk: string): string {
     .replace(/(?:sk-[a-zA-Z0-9_-]{12,}|ghp_[a-zA-Z0-9]{16,}|npm_[a-zA-Z0-9]{16,})/g, '[redacted]');
 }
 
-function buildInstallerEnv(baseEnv: NodeJS.ProcessEnv): Record<string, string> {
+const DEFAULT_NPM_REGISTRY = 'https://registry.npmjs.org/';
+// Only packages verified to ship native binary installers via npm `postinstall` are permitted
+// to run lifecycle scripts; all other packages install with `--ignore-scripts` (ADR-0111).
+const PACKAGES_REQUIRING_POSTINSTALL = new Set(['@anthropic-ai/claude-code', 'opencode-ai']);
+
+function resolveValidatedNpmRegistry(baseEnv: NodeJS.ProcessEnv): string {
+  const raw = baseEnv['AILORA_NPM_REGISTRY']?.trim();
+  if (!raw) return DEFAULT_NPM_REGISTRY;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Fall back to default official registry on invalid operator override.
+  }
+  return DEFAULT_NPM_REGISTRY;
+}
+
+function buildInstallerEnv(baseEnv: NodeJS.ProcessEnv, toolsRoot: string): Record<string, string> {
   const sanitized = buildWorkerChildEnv(baseEnv);
-  // Allow operator-configured network proxy/registry settings for npm package downloads
-  // without exposing any Ailora secrets, tokens, or vault keys.
+  // Allow operator-configured network proxy settings for package downloads without exposing
+  // any Ailora secrets, tokens, vault keys, or arbitrary inherited npm_config_registry overrides.
   for (const key of [
     'HTTP_PROXY',
     'HTTPS_PROXY',
@@ -146,14 +165,19 @@ function buildInstallerEnv(baseEnv: NodeJS.ProcessEnv): Record<string, string> {
     'http_proxy',
     'https_proxy',
     'no_proxy',
-    'npm_config_registry',
-    'NPM_CONFIG_REGISTRY',
   ]) {
     const value = baseEnv[key];
     if (typeof value === 'string' && value.trim().length > 0) {
       sanitized[key] = value;
     }
   }
+  const npmCacheDir = join(toolsRoot, '.npm-cache');
+  const npmHomeDir = join(toolsRoot, '.home');
+  mkdirSync(npmCacheDir, { recursive: true, mode: 0o700 });
+  mkdirSync(npmHomeDir, { recursive: true, mode: 0o700 });
+  sanitized['npm_config_cache'] = npmCacheDir;
+  sanitized['npm_config_userconfig'] = join(npmHomeDir, '.npmrc');
+  sanitized['HOME'] = npmHomeDir;
   sanitized['CI'] = '1';
   sanitized['NO_COLOR'] = '1';
   return sanitized;
@@ -704,17 +728,22 @@ export class HostAgentInstaller {
       execPrefixArgs = npmBin.execPrefixArgs;
     }
 
+    const needsPostinstall = packages.some((pkg) => PACKAGES_REQUIRING_POSTINSTALL.has(pkg));
+    const registryUrl = resolveValidatedNpmRegistry(this.baseEnv);
     const args = [
       ...execPrefixArgs,
       'install',
       '--prefix',
       toolsRoot,
+      '--registry',
+      registryUrl,
       '--no-audit',
       '--no-fund',
+      ...(needsPostinstall ? [] : ['--ignore-scripts']),
       '--loglevel=warn',
       ...packages,
     ];
-    const installEnv = buildInstallerEnv(this.baseEnv);
+    const installEnv = buildInstallerEnv(this.baseEnv, toolsRoot);
 
     // Spawn child BEFORE inserting job into this.jobs so synchronous spawn errors never leave
     // a permanent ghost running job that deadlocks subsequent installs.
@@ -889,7 +918,7 @@ export class HostAgentInstaller {
     const download =
       this.downloadReleaseAsset ??
       ((dlInput: HostAgentDownloadInput) => downloadAgyAsset(dlInput, this.baseEnv));
-    const installEnv = buildInstallerEnv(this.baseEnv);
+    const installEnv = buildInstallerEnv(this.baseEnv, toolsRoot);
 
     const runWorkflow = async (): Promise<void> => {
       const stagingDir = join(toolsRoot, '.staging', job.jobId);

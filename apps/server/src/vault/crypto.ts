@@ -302,41 +302,71 @@ export class SealedVault {
     expected: CredentialNamespace,
     options?: { readonly allowUnboundNew?: boolean | undefined },
   ): void {
+    this.assertHandleUsableInNamespaces(handle, [expected], options);
+  }
+
+  /**
+   * Structural multi-namespace ownership guard (ADR-0111): allows callers such as direct
+   * user-configured MCP (`['mcp', 'general']`) or host HTTP/GitHub connectors
+   * (`['connector', 'general']`) to accept their dedicated namespace plus legacy unscoped
+   * `general` handles while failing closed on isolated namespaces (`model`, `personal`,
+   * `email`, `browser`, etc.).
+   */
+  assertHandleUsableInNamespaces(
+    handle: string,
+    allowed: readonly CredentialNamespace[],
+    options?: { readonly allowUnboundNew?: boolean | undefined },
+  ): void {
     const validatedHandle = CredentialHandleSchema.parse(handle);
+    if (allowed.length === 0) {
+      throw new AiloraError('ERR_AUTH_FORBIDDEN', 'No vault namespace permitted for secret access');
+    }
+    const allowedSet = new Set(allowed);
+    const allowedLabel = allowed.join(', ');
     const inferred = inferDefaultCredentialNamespace(validatedHandle);
-    if (inferred !== 'general' && inferred !== expected) {
+    if (inferred !== 'general' && !allowedSet.has(inferred)) {
       throw new AiloraError(
         'ERR_AUTH_FORBIDDEN',
-        `Credential handle "${validatedHandle}" belongs to the "${inferred}" vault namespace, not "${expected}"`,
+        `Credential handle "${validatedHandle}" belongs to the "${inferred}" vault namespace, not "${allowedLabel}"`,
       );
     }
     if (!this.isUnlocked) {
-      if (expected === 'model' && inferred !== 'model' && !options?.allowUnboundNew) {
+      if (
+        allowedSet.has('model') &&
+        allowed.length === 1 &&
+        inferred !== 'model' &&
+        !options?.allowUnboundNew
+      ) {
         throw new AiloraError(
           'ERR_AUTH_FORBIDDEN',
-          `Credential handle "${validatedHandle}" is outside the "${expected}" vault namespace`,
+          `Credential handle "${validatedHandle}" is outside the "${allowedLabel}" vault namespace`,
         );
       }
       return;
     }
     const exists = this.secrets.has(validatedHandle);
     const explicitNs = this.namespaces.get(validatedHandle);
-    if (explicitNs !== undefined && explicitNs !== expected) {
+    if (explicitNs !== undefined && !allowedSet.has(explicitNs)) {
       throw new AiloraError(
         'ERR_AUTH_FORBIDDEN',
-        `Credential handle "${validatedHandle}" belongs to the "${explicitNs}" vault namespace, not "${expected}"`,
+        `Credential handle "${validatedHandle}" belongs to the "${explicitNs}" vault namespace, not "${allowedLabel}"`,
       );
     }
-    if (exists && explicitNs === undefined && inferred !== expected) {
+    if (exists && explicitNs === undefined && !allowedSet.has(inferred)) {
       throw new AiloraError(
         'ERR_AUTH_FORBIDDEN',
-        `Credential handle "${validatedHandle}" is already bound outside the "${expected}" vault namespace`,
+        `Credential handle "${validatedHandle}" is already bound outside the "${allowedLabel}" vault namespace`,
       );
     }
-    if (!exists && !options?.allowUnboundNew && inferred !== expected && explicitNs !== expected) {
+    if (
+      !exists &&
+      !options?.allowUnboundNew &&
+      !allowedSet.has(inferred) &&
+      (explicitNs === undefined || !allowedSet.has(explicitNs))
+    ) {
       throw new AiloraError(
         'ERR_AUTH_FORBIDDEN',
-        `Credential handle "${validatedHandle}" is not bound in the "${expected}" vault namespace`,
+        `Credential handle "${validatedHandle}" is not bound in the "${allowedLabel}" vault namespace`,
       );
     }
   }
@@ -403,6 +433,21 @@ export class SealedVault {
   getSecretForNamespace(handle: string, expected: CredentialNamespace): string {
     this.assertHandleUsableInNamespace(handle, expected);
     return this.readSecretUnchecked(handle);
+  }
+
+  getSecretForNamespaces(handle: string, allowed: readonly CredentialNamespace[]): string {
+    this.assertHandleUsableInNamespaces(handle, allowed);
+    return this.readSecretUnchecked(handle);
+  }
+
+  listHandlesInNamespaces(allowed: readonly CredentialNamespace[]): readonly string[] {
+    if (!this.isUnlocked) {
+      throw new AiloraError('ERR_VAULT_LOCKED', 'Vault is locked');
+    }
+    const allowedSet = new Set(allowed);
+    return [...this.secrets.keys()]
+      .filter((handle) => allowedSet.has(this.getNamespace(handle)))
+      .sort();
   }
 
   private deleteSecretUnchecked(handle: string): boolean {

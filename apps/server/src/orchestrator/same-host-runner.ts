@@ -495,6 +495,14 @@ export class SameHostRunnerManager {
     this.child = child;
     this.startedAt = new Date().toISOString();
     this.lastError = null;
+    // Reset backoff counter after 60s of sustained healthy uptime so scattered crashes over
+    // weeks of 7x24 operation never permanently disable the same-host runner (ADR-0111).
+    const healthyTimer = setTimeout(() => {
+      if (this.child === child && !this.stopping) {
+        this.restartAttempts = 0;
+      }
+    }, 60_000);
+    healthyTimer.unref?.();
 
     let stderrTail = '';
     child.stderr?.on('data', (chunk: Buffer | string) => {
@@ -502,6 +510,7 @@ export class SameHostRunnerManager {
         `${stderrTail}${typeof chunk === 'string' ? chunk : chunk.toString('utf8')}`.slice(-1024);
     });
     child.once('error', (err) => {
+      clearTimeout(healthyTimer);
       if (this.child !== child) return;
       this.child = null;
       this.startedAt = null;
@@ -509,6 +518,7 @@ export class SameHostRunnerManager {
       this.logger?.warn?.({ error: this.lastError }, 'runner.local_host.spawn_error');
     });
     child.once('exit', (code, signal) => {
+      clearTimeout(healthyTimer);
       if (this.child !== child) return;
       this.child = null;
       this.startedAt = null;

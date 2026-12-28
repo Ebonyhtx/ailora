@@ -85,6 +85,9 @@ describe('ADR-0103: Chat-first conversational setup slip cards', () => {
       en.setupEmailSavedTitle,
       en.setupEmailWebhookUrlLabel,
       en.setupEmailWebhookHint,
+      en.setupEmailWebhookSecretSaveBtn,
+      en.setupEmailWebhookSecretSavingBtn,
+      en.setupEmailWebhookSecretSavedHint,
       en.setupEmailCopyBtn,
       en.setupEmailCopiedBtn,
       en.setupEmailTestBtn,
@@ -495,5 +498,88 @@ describe('ADR-0103: Chat-first conversational setup slip cards', () => {
     expect(screen.getByRole('heading', { level: 2 }).textContent).toBe(
       enCopy.chat.setupEmailDefaultTitle,
     );
+  });
+
+  it('ADR-0111: EmailSetupSlipCard supports inline post-save webhook secret update and displays test failure detail', async () => {
+    vi.spyOn(ailoraApi, 'listEmailAccounts').mockResolvedValue({
+      vault_unlocked: true,
+      items: [],
+    });
+    const createdItem = {
+      id: 'eml_post_whsec_1',
+      provider: 'agentmail' as const,
+      address: 'ailoracake@agentmail.to',
+      display_name: 'Ailora',
+      smtp_host: '',
+      smtp_port: 465,
+      secure: true,
+      username: '',
+      credential_configured: true,
+      inbound_enabled: true,
+      webhook_secret_configured: false,
+      webhook_url: 'https://ailora.example/api/webhooks/email/eml_post_whsec_1',
+      bound_owner_emails: ['owner@example.com'],
+      owner_auto_route: true,
+      created_at: '2026-12-29T00:00:00.000Z',
+      updated_at: '2026-12-29T00:00:00.000Z',
+    };
+    vi.spyOn(ailoraApi, 'createEmailAccount').mockResolvedValue({ item: createdItem });
+    const updateSpy = vi.spyOn(ailoraApi, 'updateEmailAccount').mockResolvedValue({
+      item: { ...createdItem, webhook_secret_configured: true },
+    });
+    vi.spyOn(ailoraApi, 'testEmailAccount').mockResolvedValue({
+      ok: false,
+      message: 'AgentMail API returned 401 Invalid API key',
+    });
+
+    const msg = makeCardMessage('msg_post_whsec_1', {
+      id: 'msg_post_whsec_1',
+      card_id: 'crd_post_whsec_1',
+      kind: 'email_setup',
+      card_kind: 'email_setup',
+      status: 'pending',
+      title: '给 Ailora 配一个专属信箱',
+      setup_email: {
+        provider: 'agentmail',
+        address: 'ailoracake@agentmail.to',
+        display_name: 'Ailora',
+        inbound_enabled: true,
+      },
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    render(
+      <ChatStream
+        threadId="thread_main"
+        messages={[msg]}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        chapterDate="2026年12月29日"
+        copy={getCopy('zh-CN')}
+        streamingText=""
+        onResolveChoice={vi.fn()}
+        onApproveSlip={vi.fn()}
+        onSelectThemeFromSlip={vi.fn()}
+        onResolveSetupCard={vi.fn().mockResolvedValue(undefined)}
+        onSetupStateChanged={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    const apiKeyInput = await screen.findByPlaceholderText('粘贴 API Key（仅加密保存于本机）');
+    fireEvent.change(apiKeyInput, { target: { value: 'am_test_key_123' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存并配置' }));
+
+    const successView = await screen.findByTestId('email-setup-card-success');
+    const whInput = within(successView).getByPlaceholderText('配置完回调地址后可补填签名密钥');
+    fireEvent.change(whInput, { target: { value: 'whsec_test_secret_999' } });
+    fireEvent.click(within(successView).getByRole('button', { name: '保存签名密钥' }));
+    await vi.waitFor(() =>
+      expect(updateSpy).toHaveBeenCalledWith('eml_post_whsec_1', {
+        webhook_secret: 'whsec_test_secret_999',
+      }),
+    );
+    expect(await within(successView).findByText('收信签名密钥已加密保存。')).toBeTruthy();
+
+    fireEvent.click(within(successView).getByRole('button', { name: '测试连通' }));
+    const alert = await within(successView).findByRole('alert');
+    expect(alert.textContent).toContain('AgentMail API returned 401 Invalid API key');
   });
 });

@@ -15,6 +15,8 @@ import {
   buildThreadBudgetParts,
   estimateHistoryTokensForRows,
   evaluateThreadLedger,
+  summarizeCardRowForHistory,
+  summarizeStructuredBlocksForHistory,
 } from './context-ledger.js';
 import {
   buildEpisodeFromBlock,
@@ -32,7 +34,7 @@ export { DEFAULT_KEEP_RECENT, estimateTextTokens } from './context-budget.js';
 export interface CompactionMessageRow {
   readonly rowid: number;
   readonly id: string;
-  readonly role: 'user' | 'ailora';
+  readonly role: 'user' | 'ailora' | 'card';
   readonly content_json: string;
   readonly created_at: string;
 }
@@ -80,13 +82,19 @@ export interface CompactionResult {
   readonly assessmentAfter?: ThreadBudgetAssessment | undefined;
 }
 
-function extractReadableText(contentJson: string): string {
-  const parsed = safeJsonParse<{ text?: string; email_source?: unknown }>(contentJson);
-  if (parsed?.email_source && typeof parsed.email_source === 'object') {
+function extractReadableText(contentJson: string, role?: 'user' | 'ailora' | 'card'): string {
+  const parsed = safeJsonParse<Record<string, unknown>>(contentJson);
+  if (role === 'card') {
+    return summarizeCardRowForHistory(parsed);
+  }
+  if (parsed?.['email_source'] && typeof parsed['email_source'] === 'object') {
     // Keep raw inbound email subjects and bodies out of trusted episode prose (ADR-0100).
     return '[Inbound email message]';
   }
-  return (parsed?.text ?? '').trim();
+  const text = typeof parsed?.['text'] === 'string' ? parsed['text'].trim() : '';
+  const blocksSummary =
+    role === 'ailora' ? summarizeStructuredBlocksForHistory(parsed?.['blocks']) : '';
+  return text && blocksSummary ? `${text}\n${blocksSummary}` : text || blocksSummary;
 }
 
 /**
@@ -217,7 +225,7 @@ export class ThreadCompactor {
       if (gatewayReady) {
         let spanTokens = 0;
         for (const row of span) {
-          spanTokens += estimateTextTokens(extractReadableText(row.content_json));
+          spanTokens += estimateTextTokens(extractReadableText(row.content_json, row.role));
         }
         const chunks = Math.max(1, Math.ceil(spanTokens / 12_000));
         return 120 + chunks * 250;
@@ -268,8 +276,8 @@ export class ThreadCompactor {
       .map((row) => ({
         rowid: row.rowid,
         id: row.id,
-        role: row.role,
-        text: extractReadableText(row.content_json),
+        role: (row.role === 'user' ? 'user' : 'ailora') as 'user' | 'ailora',
+        text: extractReadableText(row.content_json, row.role),
         createdAt: row.created_at,
       }))
       .filter((entry) => entry.text.length > 0);

@@ -27,6 +27,7 @@ export interface SystemTimerLogger {
 interface ScheduledJob {
   readonly job: SystemTimerJob;
   nextDueMs: number;
+  inFlight: boolean;
 }
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -42,7 +43,7 @@ export class SystemTimerScheduler {
     if (!Number.isFinite(job.intervalMs) || job.intervalMs <= 0) {
       throw new Error(`System timer job "${job.name}" must have a positive intervalMs`);
     }
-    this.jobs.set(job.name, { job, nextDueMs: 0 });
+    this.jobs.set(job.name, { job, nextDueMs: 0, inFlight: false });
   }
 
   /** Starts the single timer chain. Safe to call more than once. */
@@ -68,26 +69,48 @@ export class SystemTimerScheduler {
     }
   }
 
-  /** Runs all jobs due at nowMs (sequential for deterministic tests), isolating failures. */
+  /** Runs all jobs due at nowMs (awaits completion for deterministic tests), isolating failures. */
   async tick(nowMs = Date.now()): Promise<void> {
+    const due = this.collectDueJobs(nowMs);
+    await Promise.all(due.map((scheduled) => this.runJob(scheduled, nowMs, false)));
+  }
+
+  private collectDueJobs(nowMs: number): ScheduledJob[] {
     const due: ScheduledJob[] = [];
     for (const scheduled of this.jobs.values()) {
-      if (scheduled.nextDueMs <= nowMs) due.push(scheduled);
+      if (scheduled.nextDueMs <= nowMs && !scheduled.inFlight) due.push(scheduled);
     }
     due.sort((a, b) => a.nextDueMs - b.nextDueMs || a.job.name.localeCompare(b.job.name));
-    await Promise.all(
-      due.map(async (scheduled) => {
-        // Advance before running so a slow async job cannot be scheduled twice for the same tick.
-        scheduled.nextDueMs = scheduled.job.schedule
-          ? this.nextDueFor(scheduled.job, nowMs)
-          : nowMs + scheduled.job.intervalMs;
-        try {
-          await scheduled.job.run(nowMs);
-        } catch (err) {
-          this.logger?.warn({ err, job: scheduled.job.name }, 'system_timer.job_failed');
+    return due;
+  }
+
+  private async runJob(
+    scheduled: ScheduledJob,
+    nowMs: number,
+    rescheduleOnWallClock = true,
+  ): Promise<void> {
+    // Advance nextDueMs and mark inFlight before running so slow async jobs cannot overlap
+    // with themselves or stall fast timers (ws.ping, routine.tick, maintenance) (ADR-0111).
+    scheduled.inFlight = true;
+    scheduled.nextDueMs = scheduled.job.schedule
+      ? this.nextDueFor(scheduled.job, nowMs)
+      : nowMs + scheduled.job.intervalMs;
+    try {
+      await scheduled.job.run(nowMs);
+    } catch (err) {
+      this.logger?.warn({ err, job: scheduled.job.name }, 'system_timer.job_failed');
+    } finally {
+      scheduled.inFlight = false;
+      if (this.started && rescheduleOnWallClock) {
+        const finishedAt = Date.now();
+        if (scheduled.job.schedule) {
+          scheduled.nextDueMs = this.nextDueFor(scheduled.job, finishedAt);
+        } else if (scheduled.nextDueMs <= finishedAt) {
+          scheduled.nextDueMs = finishedAt + scheduled.job.intervalMs;
         }
-      }),
-    );
+        this.scheduleNext(finishedAt);
+      }
+    }
   }
 
   /**
@@ -108,11 +131,12 @@ export class SystemTimerScheduler {
     this.scheduleNext(nowMs);
   }
 
-  /** Next scheduled wake timestamp across all jobs, or null when stopped/empty. */
+  /** Next scheduled wake timestamp across all non-in-flight jobs, or null when stopped/empty. */
   nextWakeAtMs(): number | null {
     if (!this.started || this.jobs.size === 0) return null;
     let earliest = Number.POSITIVE_INFINITY;
     for (const scheduled of this.jobs.values()) {
+      if (scheduled.inFlight) continue;
       if (scheduled.nextDueMs < earliest) earliest = scheduled.nextDueMs;
     }
     return Number.isFinite(earliest) ? earliest : null;
@@ -130,7 +154,10 @@ export class SystemTimerScheduler {
 
   private scheduleNext(nowMs: number): void {
     if (!this.started) return;
-    this.timer = null;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
     const next = this.nextWakeAtMs();
     if (next === null) return;
     const delay = Math.min(MAX_TIMEOUT_MS, Math.max(1, next - nowMs));
@@ -138,9 +165,11 @@ export class SystemTimerScheduler {
       this.timer = null;
       if (!this.started) return;
       const tickNow = Date.now();
-      void this.tick(tickNow).finally(() => {
-        if (this.started) this.scheduleNext(Date.now());
-      });
+      const due = this.collectDueJobs(tickNow);
+      for (const scheduled of due) {
+        void this.runJob(scheduled, tickNow);
+      }
+      if (this.started) this.scheduleNext(Date.now());
     }, delay);
     this.timer.unref?.();
   }

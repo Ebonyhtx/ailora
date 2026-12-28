@@ -105,6 +105,9 @@ export class HostHttpConnector {
     const parsedUrl = this.parseUrl(req.url);
     const connector = req.connector ?? 'http';
     this.options.connectorPolicy?.assertNotDenied(connector);
+    if (req.credentialHandle !== undefined) {
+      this.assertCredentialAllowed(req.credentialHandle);
+    }
 
     const requiresApproval = MUTATING_METHODS.has(method) || req.credentialHandle !== undefined;
     if (requiresApproval) {
@@ -184,13 +187,18 @@ export class HostHttpConnector {
     }
   }
 
+  assertCredentialAllowed(handle: string): void {
+    const parsed = CredentialHandleSchema.parse(handle);
+    this.options.vault.assertHandleUsableInNamespaces(parsed, ['connector', 'general']);
+  }
+
   private async performHttp(req: HostHttpRequest): Promise<HostHttpResponse> {
     const method = req.method ?? 'GET';
     const outboundHeaders = new Headers(req.headers ?? {});
     const sensitiveHeaders: string[] = [];
     if (req.credentialHandle !== undefined) {
       const handle = CredentialHandleSchema.parse(req.credentialHandle);
-      const rawSecret = this.options.vault.getSecret(handle);
+      const rawSecret = this.options.vault.getSecretForNamespaces(handle, ['connector', 'general']);
       this.options.redactor.registerSecret(rawSecret);
 
       const headerName = req.credentialHeader ?? 'authorization';

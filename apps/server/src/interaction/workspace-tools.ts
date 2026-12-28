@@ -146,7 +146,6 @@ function walkSafeWorkspaceFiles(
     for (const ent of entries) {
       if (results.length >= maxEntries) break;
       if (ent.isDirectory() && SKIP_DIR_NAMES.has(ent.name.toLowerCase())) continue;
-      if (isBlockedFsPath(ent.name)) continue;
 
       const childRel = relDir === '/' ? `/${ent.name}` : `${relDir}/${ent.name}`;
       if (isBlockedFsPath(childRel)) continue;

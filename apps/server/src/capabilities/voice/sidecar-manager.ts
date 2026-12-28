@@ -601,6 +601,22 @@ export class VoiceSidecarManager {
     } catch {
       // ignore
     }
+    // Escalate to SIGKILL if a Python/ONNX inference thread ignores SIGTERM (ADR-0111).
+    // Note: Node.js sets `child.killed = true` synchronously when SIGTERM is sent, so check
+    // `exitCode === null && signalCode === null` rather than `!child.killed`.
+    if (child.exitCode === null && child.signalCode === null) {
+      const sigkillTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+        }
+      }, 1_500);
+      sigkillTimer.unref?.();
+      child.once('exit', () => clearTimeout(sigkillTimer));
+    }
   }
 
   async openSession(input: {
@@ -767,13 +783,25 @@ export class VoiceSidecarManager {
         done = true;
         resolveExit();
       };
-      const killTimer = setTimeout(() => {
+      let hardKillTimer: ReturnType<typeof setTimeout> | null = null;
+      const termTimer = setTimeout(() => {
         this.forceKillChild(child);
-        finish();
+        hardKillTimer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+          }
+          finish();
+        }, 1_500);
+        hardKillTimer.unref?.();
       }, 1_500);
-      killTimer.unref?.();
+      termTimer.unref?.();
       child.once('exit', () => {
-        clearTimeout(killTimer);
+        clearTimeout(termTimer);
+        if (hardKillTimer) clearTimeout(hardKillTimer);
         finish();
       });
     });

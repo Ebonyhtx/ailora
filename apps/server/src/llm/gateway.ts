@@ -1420,7 +1420,14 @@ export class ModelGateway {
       if (prevHash && prevHash !== params.req.prefixSha256) {
         cacheBreakReason = 'prefix_changed';
       }
+      if (this.lastPrefixShaByKey.has(params.req.cacheKey)) {
+        this.lastPrefixShaByKey.delete(params.req.cacheKey);
+      }
       this.lastPrefixShaByKey.set(params.req.cacheKey, params.req.prefixSha256);
+      if (this.lastPrefixShaByKey.size > 512) {
+        const oldestKey = this.lastPrefixShaByKey.keys().next().value;
+        if (oldestKey !== undefined) this.lastPrefixShaByKey.delete(oldestKey);
+      }
     }
 
     if (params.tokens.cacheReadTokens > 0) {

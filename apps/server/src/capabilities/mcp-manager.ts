@@ -722,18 +722,17 @@ export class McpRuntimeManager {
     return evaluateMcpElicitation(entry, { message });
   }
 
-  private resolvePluginHeaders(entry: McpServerEntry): Record<string, string> {
+  private resolvePluginHeaders(
+    entry: McpServerEntry,
+    isImportedPlugin = true,
+  ): Record<string, string> {
     const out: Record<string, string> = {};
     for (const [key, rawValue] of Object.entries(entry.headers ?? {})) {
       const trimmed = rawValue.trim();
       if (trimmed.startsWith('cred://')) {
-        if (!this.options.vault.listHandles().includes(trimmed)) {
-          throw new AiloraError(
-            'ERR_VAULT_HANDLE_MISSING',
-            `Vault credential handle missing for header "${key}"`,
-          );
-        }
-        out[key] = this.options.vault.getSecret(trimmed);
+        out[key] = isImportedPlugin
+          ? this.options.vault.getSecretForNamespace(trimmed, 'mcp')
+          : this.options.vault.getSecretForNamespaces(trimmed, ['mcp', 'general']);
       } else {
         out[key] = rawValue;
       }
@@ -984,13 +983,7 @@ export class McpRuntimeManager {
         if (!/^[A-Z_][A-Z0-9_]{0,63}$/.test(key)) continue;
         let value = expandPluginRuntimeValue(rawValue, containerPaths);
         if (value.startsWith('cred://')) {
-          if (!this.options.vault.listHandles().includes(value)) {
-            throw new AiloraError(
-              'ERR_VAULT_HANDLE_MISSING',
-              `Vault credential handle missing for plugin env "${key}"`,
-            );
-          }
-          value = this.options.vault.getSecret(value);
+          value = this.options.vault.getSecretForNamespace(value, 'mcp');
         }
         envSafe[key] = value;
       }
@@ -1091,6 +1084,7 @@ export class McpRuntimeManager {
 
   private async createRemoteClient(
     entry: McpServerEntry,
+    isImportedPlugin: boolean,
     elicitationHandler: (input: {
       readonly serverId: string;
       readonly message: string;
@@ -1106,7 +1100,10 @@ export class McpRuntimeManager {
       allowPrivateHosts: this.options.allowPrivateHosts,
       dnsLookup: this.options.dnsLookup,
       transportFetch: this.options.transportFetch,
-      extraHeaders: this.resolvePluginHeaders(entry),
+      extraHeaders: this.resolvePluginHeaders(entry, isImportedPlugin),
+      allowedSurrogateNamespaces: isImportedPlugin
+        ? (['mcp'] as const)
+        : (['mcp', 'general'] as const),
       elicitationHandler,
     };
     return entry.transport === 'sse'
@@ -1178,7 +1175,9 @@ export class McpRuntimeManager {
       toolName: 'tools/list',
       retrySafe: false,
     });
-    const created = await this.createRemoteClient(entry, elicitation.handler);
+    const isImportedPlugin =
+      loaded.sourceType !== 'direct_mcp' && loaded.sourceType !== 'legacy-mcp';
+    const created = await this.createRemoteClient(entry, isImportedPlugin, elicitation.handler);
     try {
       await created.client.connect(created.transport);
       const listed = await created.client.listTools();
@@ -1589,7 +1588,11 @@ export class McpRuntimeManager {
       if (isInboundEmailOrigin) {
         prepareToolAuthorization(undefined, { preConnect: true });
       }
-      created = await this.createRemoteClient(entry, (params) => elicitation.handler(params));
+      const isImportedPlugin =
+        loaded.sourceType !== 'direct_mcp' && loaded.sourceType !== 'legacy-mcp';
+      created = await this.createRemoteClient(entry, isImportedPlugin, (params) =>
+        elicitation.handler(params),
+      );
       await created.client.connect(created.transport);
       // Listing failures are real component failures; never swallow them and continue with
       // unknown tool annotations.

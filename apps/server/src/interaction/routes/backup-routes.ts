@@ -18,6 +18,47 @@ import {
 import { resolveSafeDataPath } from '../library-fs.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
+const MAX_BINARY_BACKUP_RESTORE_BYTES = 64 * 1024 * 1024;
+
+async function readBoundedBinaryBody(req: Request, maxBytes: number): Promise<Buffer> {
+  const contentLengthRaw = req.headers.get('content-length');
+  if (contentLengthRaw) {
+    const declared = Number.parseInt(contentLengthRaw, 10);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Backup archive exceeds maximum size (${Math.floor(maxBytes / (1024 * 1024))} MiB)`,
+        { httpStatus: 413 },
+      );
+    }
+  }
+  const stream = req.body;
+  if (!stream) return Buffer.alloc(0);
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup archive exceeds maximum size (${Math.floor(maxBytes / (1024 * 1024))} MiB)`,
+          { httpStatus: 413 },
+        );
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
 export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   const workspaceDataDir = deps.workspaceDataDir;
   app.get('/api/backup/preview', (c) => {
@@ -161,14 +202,14 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     ) {
       const scopesParam = c.req.query('scopes');
       const scopes = scopesParam ? parseBackupScopeList(scopesParam) : undefined;
-      const arrBuf = await c.req.arrayBuffer();
+      const zipBuffer = await readBoundedBinaryBody(c.req.raw, MAX_BINARY_BACKUP_RESTORE_BYTES);
       if (!dryRunQuery) await stopActiveSidecars();
       const result = await planAndRestoreBackup(
         deps.db,
         workspaceDataDir,
         {
           format: 'zip',
-          zipBuffer: Buffer.from(arrBuf),
+          zipBuffer,
           ...(scopes ? { scopes } : {}),
         },
         dryRunQuery,

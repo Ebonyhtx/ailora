@@ -201,8 +201,19 @@ export function ExternalAgentsCard({
   };
 
   const displayLocalizedError = (raw: string | null | undefined, fallback: string): string => {
-    if (locale.startsWith('zh')) return fallback;
-    return raw?.trim() || fallback;
+    const cleaned = raw?.trim().slice(0, 180);
+    if (!cleaned) return fallback;
+    if (locale.startsWith('zh')) {
+      return /[\u4e00-\u9fff]/.test(cleaned) ? cleaned : fallback;
+    }
+    return cleaned;
+  };
+
+  const rawErrorDetailForZh = (raw: string | null | undefined): string | null => {
+    if (!locale.startsWith('zh')) return null;
+    const cleaned = raw?.trim().slice(0, 240);
+    if (!cleaned || /[\u4e00-\u9fff]/.test(cleaned)) return null;
+    return cleaned;
   };
 
   // Poll active installation jobs cleanly until terminal
@@ -577,12 +588,24 @@ export function ExternalAgentsCard({
               ) : null}
 
               {localHostRunner?.last_error ? (
-                <div
-                  role="alert"
-                  className="text-xs"
-                  style={{ color: 'var(--ailora-accent-danger)' }}
-                >
-                  {displayLocalizedError(localHostRunner.last_error, d.localHostErrorFallback)}
+                <div className="space-y-1">
+                  <div
+                    role="alert"
+                    className="text-xs"
+                    style={{ color: 'var(--ailora-accent-danger)' }}
+                  >
+                    {displayLocalizedError(localHostRunner.last_error, d.localHostErrorFallback)}
+                  </div>
+                  {rawErrorDetailForZh(localHostRunner.last_error) ? (
+                    <details className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                      <summary className="cursor-pointer select-none">
+                        {d.errorDetailsToggle}
+                      </summary>
+                      <div className="mt-1 break-words [overflow-wrap:anywhere]">
+                        {rawErrorDetailForZh(localHostRunner.last_error)}
+                      </div>
+                    </details>
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -1147,6 +1170,20 @@ export function ExternalAgentsCard({
                                 </button>
                               ) : null}
                             </div>
+                            {!installJob.log_tail &&
+                            rawErrorDetailForZh(installJob.error_message) ? (
+                              <details
+                                className="text-xs"
+                                style={{ color: 'var(--ailora-text-muted)' }}
+                              >
+                                <summary className="cursor-pointer select-none">
+                                  {d.errorDetailsToggle}
+                                </summary>
+                                <div className="mt-1 break-words [overflow-wrap:anywhere]">
+                                  {rawErrorDetailForZh(installJob.error_message)}
+                                </div>
+                              </details>
+                            ) : null}
                             {expandedLogId === item.id && installJob.log_tail ? (
                               <pre
                                 className="rounded-md p-2 text-xs whitespace-pre-wrap break-words max-h-36 overflow-auto m-0 border"
@@ -1644,14 +1681,29 @@ export function ExternalAgentsCard({
                                 ) : null}
 
                                 {loginSession?.status === 'failed' ? (
-                                  <div
-                                    role="alert"
-                                    style={{ color: 'var(--ailora-accent-danger)' }}
-                                  >
-                                    {displayLocalizedError(
-                                      loginSession.message,
-                                      d.hostLoginFailedFallback,
-                                    )}
+                                  <div className="space-y-1">
+                                    <div
+                                      role="alert"
+                                      style={{ color: 'var(--ailora-accent-danger)' }}
+                                    >
+                                      {displayLocalizedError(
+                                        loginSession.message,
+                                        d.hostLoginFailedFallback,
+                                      )}
+                                    </div>
+                                    {rawErrorDetailForZh(loginSession.message) ? (
+                                      <details
+                                        className="text-xs"
+                                        style={{ color: 'var(--ailora-text-muted)' }}
+                                      >
+                                        <summary className="cursor-pointer select-none">
+                                          {d.errorDetailsToggle}
+                                        </summary>
+                                        <div className="mt-1 break-words [overflow-wrap:anywhere]">
+                                          {rawErrorDetailForZh(loginSession.message)}
+                                        </div>
+                                      </details>
+                                    ) : null}
                                   </div>
                                 ) : null}
                               </div>

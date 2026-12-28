@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { AiloraError, stripInlineMarkdownForPlainTitle } from '@ailora/protocol';
-import { isBlockedFsPath, resolveSafeDataPath } from '../config/workspace-fs.js';
+import { isBlockedFsSegment, resolveSafeDataPath } from '../config/workspace-fs.js';
 const SKIP_WALK_DIRS = new Set(['node_modules', '.git', 'dist', 'vault', 'logs']);
 /** Keep verifier read-only tool previews small so context/cache tokens stay bounded. */
 export const VERIFIER_TOOL_OUTPUT_MAX_CHARS = 2_400;
@@ -427,7 +427,7 @@ export function walkSafeFiles(rootDir: string, startSubdir: string, limit = 400)
     }
     for (const ent of entries) {
       if (results.length >= limit) break;
-      if (SKIP_WALK_DIRS.has(ent.name) || isBlockedFsPath(ent.name)) continue;
+      if (SKIP_WALK_DIRS.has(ent.name) || isBlockedFsSegment(ent.name)) continue;
       const childRel = relDir ? `${relDir}/${ent.name}` : ent.name;
       const childAbs = join(absDir, ent.name);
       if (ent.isDirectory()) {

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, type BigIntStats } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -28,7 +28,7 @@ import {
   type WsServerFrame,
 } from '@ailora/protocol';
 import { ConnectorPolicyStore, PreapprovalStore, type ApprovalGate } from '../approval/index.js';
-import { PluginService } from '../db/index.js';
+import { appendAuditLog, PluginService } from '../db/index.js';
 
 import type { ThreadProgressCoordinator } from './progress.js';
 import { type ModelGateway } from '../llm/index.js';
@@ -206,6 +206,8 @@ export interface CreateInteractionAppDeps {
   readonly diskHealth?: (() => DiskHealth) | undefined;
   readonly litestreamStatus?: (() => LitestreamHealth) | undefined;
   readonly onDrain?: (() => void) | undefined;
+  /** Secret required in `x-ailora-admin-secret` for `POST /internal/admin/drain` when configured (ADR-0111). */
+  readonly adminDrainSecret?: string | undefined;
   readonly mcpInspect?:
     | ((serverId: string) => Promise<{
         readonly server_id: string;
@@ -345,6 +347,7 @@ export interface CreateInteractionAppDeps {
 export function createInteractionApp(deps: CreateInteractionAppDeps): {
   readonly app: Hono<HonoEnv>;
   readonly injectWebSocket: NodeWebSocket['injectWebSocket'];
+  readonly closeWebSockets: () => void;
 } {
   const logger = deps.logger ?? createAiloraLogger({ level: 'silent' });
   const workspaceDataDir = deps.dataDir
@@ -367,7 +370,18 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   const drainState = { draining: false };
   deps.router.setRuntimeContext({ dataDir: workspaceDataDir, projector: deps.projector });
   const app = new Hono<HonoEnv>();
-  const { upgradeWebSocket, injectWebSocket } = createNodeWebSocket({ app });
+  const { upgradeWebSocket, injectWebSocket, wss } = createNodeWebSocket({ app });
+  // Enforce a hard receiver-side frame ceiling before `ws` buffers large untrusted payloads (ADR-0111).
+  (wss.options as { maxPayload?: number }).maxPayload = 9 * 1024 * 1024;
+  const closeWebSockets = () => {
+    for (const client of wss.clients) {
+      try {
+        client.terminate();
+      } catch {
+        // Ignore already-closed sockets.
+      }
+    }
+  };
   const bundlePreview = new BundlePreviewService({
     db: deps.db,
     dataDir: workspaceDataDir,
@@ -479,6 +493,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   const isCompressionExcludedApiPath = (rawPath: string): boolean => {
     const p = rawPath.toLowerCase().replace(/\/+$/, '') || '/';
     return (
+      p === '/api/fs' ||
+      p.startsWith('/api/fs/') ||
       p === '/api/auth' ||
       p.startsWith('/api/auth/') ||
       p === '/api/pairing' ||
@@ -887,14 +903,39 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return null;
   };
 
+  const BRIDGE_HANDSHAKE_TIMEOUT_MS = 10_000;
+  const BRIDGE_CHAT_RATE_WINDOW_MS = 60_000;
+  const BRIDGE_CHAT_RATE_MAX = 12;
+  const bridgeChatRateByToken = new Map<string, number[]>();
+  const bridgeChatInFlightByKey = new Set<string>();
+  const isAllowedBridgeOrigin = (originHeader: string | undefined): boolean => {
+    if (!originHeader || !originHeader.trim()) return true;
+    const trimmed = originHeader.trim().toLowerCase();
+    return trimmed.startsWith('chrome-extension://') || trimmed.startsWith('moz-extension://');
+  };
+
   app.get(
     '/browser-bridge',
+    async (c, next) => {
+      if (!isAllowedBridgeOrigin(c.req.header('origin'))) {
+        return c.text('Forbidden origin', 403);
+      }
+      await next();
+    },
     upgradeWebSocket(() => {
       let tokenId: string | null = null;
       let attachedConn: unknown = null;
       let subscribedThreadId = 'thread_main';
       let chatSink: WsSendSink | null = null;
       let detached = false;
+      let unauthNonHelloFrames = 0;
+      let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+      const clearHandshakeTimer = () => {
+        if (handshakeTimer) {
+          clearTimeout(handshakeTimer);
+          handshakeTimer = null;
+        }
+      };
       const safeSendFrame = (
         ws: { send(data: string): void },
         frame: BrowserBridgeServerFrame,
@@ -908,16 +949,38 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       const detach = () => {
         if (detached) return;
         detached = true;
+        clearHandshakeTimer();
         if (chatSink) {
           deps.wsHub.removeClient(chatSink);
           chatSink = null;
         }
         if (tokenId && deps.browserSessionManager) {
           deps.browserSessionManager.bridge.detachConnection(tokenId, attachedConn ?? undefined);
-          deps.wsHub.flushPendingEvents();
+          try {
+            deps.wsHub.flushPendingEvents();
+          } catch {
+            // Ignore late socket teardown after DB shutdown.
+          }
         }
       };
       return {
+        onOpen(_evt, ws) {
+          handshakeTimer = setTimeout(() => {
+            if (!tokenId && !detached) {
+              safeSendFrame(ws, {
+                type: 'error',
+                code: 'ERR_AUTH_UNAUTHENTICATED',
+                message: 'Bridge handshake timed out',
+              });
+              try {
+                ws.close(1008, 'Handshake timeout');
+              } catch {
+                // ignore
+              }
+            }
+          }, BRIDGE_HANDSHAKE_TIMEOUT_MS);
+          handshakeTimer.unref?.();
+        },
         onMessage(evt, ws) {
           if (!deps.browserSessionManager) {
             safeSendFrame(ws, {
@@ -930,11 +993,15 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           const rawText = typeof evt.data === 'string' ? evt.data : String(evt.data);
           const byteLen = Buffer.byteLength(rawText, 'utf8');
           if (!tokenId && byteLen > MAX_BRIDGE_CONTROL_FRAME_BYTES) {
+            unauthNonHelloFrames += 1;
             safeSendFrame(ws, {
               type: 'error',
               code: 'ERR_VALIDATION',
               message: 'Bridge frame exceeds maximum size',
             });
+            if (unauthNonHelloFrames >= 3) {
+              ws.close(1008, 'Unauthorized');
+            }
             return;
           }
           if (byteLen > MAX_BRIDGE_ACTION_RESULT_BYTES) {
@@ -965,16 +1032,26 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           try {
             raw = JSON.parse(rawText);
           } catch {
+            if (!tokenId) {
+              unauthNonHelloFrames += 1;
+              if (unauthNonHelloFrames >= 3) {
+                ws.close(1008, 'Unauthorized');
+              }
+            }
             return;
           }
           if (!tokenId) {
             const hello = BrowserBridgeHelloSchema.safeParse(raw);
             if (!hello.success) {
+              unauthNonHelloFrames += 1;
               safeSendFrame(ws, {
                 type: 'error',
                 code: 'ERR_AUTH_UNAUTHENTICATED',
                 message: 'Send a hello frame with pairing token first',
               });
+              if (unauthNonHelloFrames >= 3) {
+                ws.close(1008, 'Unauthorized');
+              }
               return;
             }
             const verified = deps.browserSessionManager.bridge.verifyToken(hello.data.token);
@@ -987,6 +1064,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
               ws.close(1008, 'Unauthorized');
               return;
             }
+            clearHandshakeTimer();
             tokenId = verified;
             attachedConn = deps.browserSessionManager.bridge.attachConnection(
               tokenId,
@@ -1214,6 +1292,55 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
               }
               const activeTokenId = tokenId;
               const activeConn = attachedConn;
+              const nowMs = Date.now();
+              const inFlightKey = `${activeTokenId}:${targetThreadId}`;
+              if (bridgeChatInFlightByKey.has(inFlightKey)) {
+                safeSendFrame(ws, {
+                  type: 'error',
+                  ...(frame.request_id ? { request_id: frame.request_id } : {}),
+                  code: 'ERR_RATE_LIMITED',
+                  message: 'A chat message is already being processed on this thread',
+                });
+                return;
+              }
+              const recentHits = (bridgeChatRateByToken.get(activeTokenId) ?? []).filter(
+                (ts) => nowMs - ts < BRIDGE_CHAT_RATE_WINDOW_MS,
+              );
+              if (bridgeChatRateByToken.size > 256) {
+                for (const [key, timestamps] of bridgeChatRateByToken.entries()) {
+                  const kept = timestamps.filter((ts) => nowMs - ts < BRIDGE_CHAT_RATE_WINDOW_MS);
+                  if (kept.length === 0) bridgeChatRateByToken.delete(key);
+                  else bridgeChatRateByToken.set(key, kept);
+                }
+              }
+              if (recentHits.length >= BRIDGE_CHAT_RATE_MAX) {
+                bridgeChatRateByToken.set(activeTokenId, recentHits);
+                safeSendFrame(ws, {
+                  type: 'error',
+                  ...(frame.request_id ? { request_id: frame.request_id } : {}),
+                  code: 'ERR_RATE_LIMITED',
+                  message: 'Too many chat messages from browser extension; please wait a moment',
+                });
+                return;
+              }
+              recentHits.push(nowMs);
+              bridgeChatRateByToken.set(activeTokenId, recentHits);
+              bridgeChatInFlightByKey.add(inFlightKey);
+              try {
+                appendAuditLog(deps.db, {
+                  actor: `bridge:${activeTokenId}`,
+                  plane: 'interaction',
+                  action: 'bridge.chat_send',
+                  targetRef: targetThreadId,
+                  metadata: {
+                    token_id: activeTokenId,
+                    text_chars: trimmedText.length,
+                    ...(frame.active_tab_id ? { active_tab_id: frame.active_tab_id } : {}),
+                  },
+                });
+              } catch {
+                // Best-effort audit logging.
+              }
               void deps.router
                 .handleUserTurn({
                   threadId: targetThreadId,
@@ -1264,7 +1391,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
                           : 'Internal server error',
                     });
                   },
-                );
+                )
+                .finally(() => {
+                  bridgeChatInFlightByKey.delete(inFlightKey);
+                });
               return;
             }
             if (frame.type === 'chat_stop') {
@@ -1278,6 +1408,65 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
                 return;
               }
               deps.router.stopThreadGeneration(targetThreadId);
+              // ADR-0111 (S5): Emergency stop from Side Panel must also cancel active worker
+              // runs on this thread and close active extension-tab browser sessions so background
+              // workers cannot immediately re-attach chrome.debugger.
+              const activeWorkerRows = deps.db
+                .prepare(
+                  `SELECT id FROM runs
+                   WHERE thread_id = ?
+                     AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused')`,
+                )
+                .all(targetThreadId) as Array<{ id: string }>;
+              const cancelledRunIds: string[] = [];
+              const stopPromises: Promise<unknown>[] = [];
+              for (const runRow of activeWorkerRows) {
+                try {
+                  if (deps.runControl) {
+                    stopPromises.push(
+                      Promise.resolve(
+                        deps.runControl({
+                          runId: runRow.id,
+                          action: 'cancel',
+                          instruction: 'Stopped from browser Side Panel',
+                        }),
+                      ).catch(() => undefined),
+                    );
+                    cancelledRunIds.push(runRow.id);
+                  } else {
+                    deps.runStore.transitionRun(runRow.id, 'cancelled', {
+                      reason: 'Stopped from browser Side Panel',
+                    });
+                    deps.onRunCancelled?.(runRow.id, 'user_stopped');
+                    cancelledRunIds.push(runRow.id);
+                  }
+                } catch {
+                  // Continue stopping remaining active runs.
+                }
+              }
+              stopPromises.push(
+                deps.browserSessionManager
+                  .closeExtensionSessionsForThread(targetThreadId, 'user_stopped', tokenId)
+                  .catch(() => undefined),
+              );
+              try {
+                appendAuditLog(deps.db, {
+                  actor: `bridge:${tokenId}`,
+                  plane: 'interaction',
+                  action: 'bridge.chat_stop',
+                  targetRef: targetThreadId,
+                  metadata: {
+                    token_id: tokenId,
+                    cancelled_run_ids: cancelledRunIds,
+                  },
+                });
+              } catch {
+                // Best-effort audit logging.
+              }
+              deps.wsHub.flushPendingEvents();
+              void Promise.allSettled(stopPromises).then(() => {
+                deps.wsHub.flushPendingEvents();
+              });
               safeSendFrame(ws, {
                 type: 'chat_ack',
                 thread_id: targetThreadId,
@@ -1309,7 +1498,18 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   );
 
   // Internal loopback-only drain hook (`POST /internal/admin/drain`) — stops accepting work & flushes WAL.
+  const PROXY_FORWARD_HEADERS = [
+    'x-forwarded-for',
+    'x-forwarded-host',
+    'x-forwarded-proto',
+    'x-real-ip',
+    'cf-connecting-ip',
+    'cf-ray',
+    'true-client-ip',
+    'forwarded',
+  ] as const;
   app.post('/internal/admin/drain', (c) => {
+    const hasProxyHeader = PROXY_FORWARD_HEADERS.some((name) => Boolean(c.req.header(name)));
     const incoming = (
       c.env as
         | { readonly incoming?: { readonly socket?: { readonly remoteAddress?: string } } }
@@ -1319,7 +1519,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     if (incoming?.socket) {
       const rawAddr = incoming.socket.remoteAddress ?? '';
       const addr = rawAddr.startsWith('::ffff:') ? rawAddr.slice(7) : rawAddr;
-      loopback = !c.req.header('x-forwarded-for') && (addr === '127.0.0.1' || addr === '::1');
+      loopback = !hasProxyHeader && (addr === '127.0.0.1' || addr === '::1');
     } else {
       // In-process app.request() tests have no Node socket; require an explicit loopback Host
       // and still reject forwarded headers. Live server requests always use the socket branch.
@@ -1337,7 +1537,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         ? hostHeader.slice(0, hostHeader.indexOf(']') + 1)
         : (hostHeader.split(':')[0] ?? '');
       loopback =
-        !c.req.header('x-forwarded-for') &&
+        !hasProxyHeader &&
         (hostname === 'localhost' ||
           hostname === '127.0.0.1' ||
           hostname === '[::1]' ||
@@ -1350,6 +1550,21 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         ),
         403,
       );
+    }
+    if (deps.adminDrainSecret) {
+      const supplied = c.req.header('x-ailora-admin-secret') ?? '';
+      const expectedBuf = Buffer.from(deps.adminDrainSecret, 'utf8');
+      const suppliedBuf = Buffer.from(supplied, 'utf8');
+      const secretMatches =
+        expectedBuf.length === suppliedBuf.length && timingSafeEqual(expectedBuf, suppliedBuf);
+      if (!secretMatches) {
+        return c.json(
+          new AiloraError('ERR_AUTH_FORBIDDEN', 'Valid admin drain secret is required').toEnvelope(
+            `tr_${randomUUID()}`,
+          ),
+          403,
+        );
+      }
     }
     drainState.draining = true;
     let checkpointed = false;
@@ -1658,5 +1873,5 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     });
   }
 
-  return { app, injectWebSocket };
+  return { app, injectWebSocket, closeWebSockets };
 }

@@ -98,7 +98,7 @@ export interface EpisodeBoundary {
 export interface RawMessageRow {
   readonly rowid: number;
   readonly id: string;
-  readonly role: 'user' | 'ailora';
+  readonly role: 'user' | 'ailora' | 'card';
   readonly content_json: string;
   readonly created_at: string;
 }
@@ -352,7 +352,7 @@ export function loadRawMessagesAfterBoundary(
   limit?: number | undefined,
 ): readonly RawMessageRow[] {
   const base =
-    "SELECT rowid, id, role, content_json, created_at FROM messages WHERE thread_id = ? AND role IN ('user', 'ailora')";
+    "SELECT rowid, id, role, content_json, created_at FROM messages WHERE thread_id = ? AND (role IN ('user', 'ailora') OR (role = 'card' AND COALESCE(json_extract(content_json, '$.kind'), '') <> 'browser_session' AND LOWER(COALESCE(json_extract(content_json, '$.status'), '')) IN ('approved','rejected','denied','submitted','completed','answered','dismissed','expired','cancelled','changes_requested','saved','configured','resolved')))";
   let rows: RawMessageRow[];
   if (boundary.kind === 'rowid') {
     const cutoff = boundary.rowid ?? 0;

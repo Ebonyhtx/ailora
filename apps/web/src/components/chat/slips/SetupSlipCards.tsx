@@ -93,8 +93,13 @@ export function EmailSetupSlipCard({
   const [formError, setFormError] = useState<string | null>(null);
   const [createdAccount, setCreatedAccount] = useState<EmailAccountView | null>(null);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [postSaveWebhookSecret, setPostSaveWebhookSecret] = useState('');
+  const [savingWebhookSecret, setSavingWebhookSecret] = useState(false);
+  const [webhookSecretSaved, setWebhookSecretSaved] = useState(false);
+  const [webhookSecretError, setWebhookSecretError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [testOutcome, setTestOutcome] = useState<'ok' | 'fail' | null>(null);
+  const [testDetail, setTestDetail] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -185,15 +190,43 @@ export function EmailSetupSlipCard({
     if (!createdAccount || testing) return;
     setTesting(true);
     setTestOutcome(null);
+    setTestDetail(null);
     try {
       const res = await ailoraApi.testEmailAccount({ account_id: createdAccount.id });
       if (!mountedRef.current) return;
       setTestOutcome(res.ok ? 'ok' : 'fail');
-    } catch {
+      if (!res.ok && res.message?.trim()) {
+        setTestDetail(res.message.trim().slice(0, 180));
+      }
+    } catch (err) {
       if (!mountedRef.current) return;
       setTestOutcome('fail');
+      const detail = formatLocalizedError(err, locale).trim();
+      if (detail) setTestDetail(detail.slice(0, 180));
     } finally {
       if (mountedRef.current) setTesting(false);
+    }
+  };
+
+  const handleSavePostWebhookSecret = async () => {
+    if (!createdAccount || savingWebhookSecret || !postSaveWebhookSecret.trim()) return;
+    setSavingWebhookSecret(true);
+    setWebhookSecretError(null);
+    setWebhookSecretSaved(false);
+    try {
+      const res = await ailoraApi.updateEmailAccount(createdAccount.id, {
+        webhook_secret: postSaveWebhookSecret.trim(),
+      });
+      if (!mountedRef.current) return;
+      setCreatedAccount(res.item);
+      setPostSaveWebhookSecret('');
+      setWebhookSecretSaved(true);
+      onSaved?.();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setWebhookSecretError(formatLocalizedError(err, locale));
+    } finally {
+      if (mountedRef.current) setSavingWebhookSecret(false);
     }
   };
 
@@ -287,6 +320,57 @@ export function EmailSetupSlipCard({
           <p className="m-0 leading-relaxed" style={{ color: 'var(--ailora-text-muted)' }}>
             {c.setupEmailWebhookHint}
           </p>
+          <div
+            className="pt-2 border-t space-y-1.5"
+            style={{ borderColor: 'var(--ailora-border-subtle)' }}
+          >
+            <label
+              htmlFor={`post-whsec-${slip.id}`}
+              className="block font-medium"
+              style={{ color: 'var(--ailora-text-primary)' }}
+            >
+              {c.setupEmailWebhookSecretLabel}
+            </label>
+            <div className="flex items-center gap-2 flex-wrap">
+              <input
+                id={`post-whsec-${slip.id}`}
+                type="password"
+                value={postSaveWebhookSecret}
+                onChange={(e) => {
+                  setPostSaveWebhookSecret(e.target.value);
+                  if (webhookSecretSaved) setWebhookSecretSaved(false);
+                }}
+                placeholder={c.setupEmailWebhookSecretPlaceholder}
+                autoComplete="new-password"
+                className="flex-1 min-w-[180px] rounded-lg px-2.5 py-2 border text-xs"
+                style={{
+                  background: 'var(--ailora-surface-paper)',
+                  borderColor: 'var(--ailora-border-subtle)',
+                  color: 'var(--ailora-text-primary)',
+                }}
+              />
+              <button
+                type="button"
+                disabled={savingWebhookSecret || !postSaveWebhookSecret.trim()}
+                onClick={() => void handleSavePostWebhookSecret()}
+                className="slip-btn slip-btn-secondary"
+              >
+                {savingWebhookSecret
+                  ? c.setupEmailWebhookSecretSavingBtn
+                  : c.setupEmailWebhookSecretSaveBtn}
+              </button>
+            </div>
+            {webhookSecretSaved || createdAccount.webhook_secret_configured ? (
+              <div role="status" style={{ color: 'var(--ailora-accent-sage)' }}>
+                {c.setupEmailWebhookSecretSavedHint}
+              </div>
+            ) : null}
+            {webhookSecretError ? (
+              <div role="alert" style={{ color: 'var(--ailora-accent-danger)' }}>
+                {webhookSecretError}
+              </div>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -312,7 +396,7 @@ export function EmailSetupSlipCard({
           </span>
         ) : testOutcome === 'fail' ? (
           <span role="alert" style={{ color: 'var(--ailora-accent-danger)' }}>
-            {c.setupEmailTestFail}
+            {testDetail ? `${c.setupEmailTestFail} (${testDetail})` : c.setupEmailTestFail}
           </span>
         ) : null}
       </div>
@@ -712,8 +796,19 @@ export function ExternalAgentSetupSlipCard({
   }, []);
 
   const displayLocalizedError = (raw: string | null | undefined, fallback: string): string => {
-    if (locale.startsWith('zh')) return fallback;
-    return raw?.trim() || fallback;
+    const cleaned = raw?.trim().slice(0, 180);
+    if (!cleaned) return fallback;
+    if (locale.startsWith('zh')) {
+      return /[\u4e00-\u9fff]/.test(cleaned) ? cleaned : fallback;
+    }
+    return cleaned;
+  };
+
+  const rawErrorDetailForZh = (raw: string | null | undefined): string | null => {
+    if (!locale.startsWith('zh')) return null;
+    const cleaned = raw?.trim().slice(0, 240);
+    if (!cleaned || /[\u4e00-\u9fff]/.test(cleaned)) return null;
+    return cleaned;
   };
 
   const refreshLiveState = useCallback(async (force = false) => {
@@ -1121,8 +1216,18 @@ export function ExternalAgentSetupSlipCard({
                 {localHostError}
               </div>
             ) : localHostRunner?.last_error ? (
-              <div role="alert" style={{ color: 'var(--ailora-accent-danger)' }}>
-                {displayLocalizedError(localHostRunner.last_error, d.localHostErrorFallback)}
+              <div className="space-y-1">
+                <div role="alert" style={{ color: 'var(--ailora-accent-danger)' }}>
+                  {displayLocalizedError(localHostRunner.last_error, d.localHostErrorFallback)}
+                </div>
+                {rawErrorDetailForZh(localHostRunner.last_error) ? (
+                  <details className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                    <summary className="cursor-pointer select-none">{d.errorDetailsToggle}</summary>
+                    <div className="mt-1 break-words [overflow-wrap:anywhere]">
+                      {rawErrorDetailForZh(localHostRunner.last_error)}
+                    </div>
+                  </details>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -1350,6 +1455,19 @@ export function ExternalAgentSetupSlipCard({
                             </button>
                           ) : null}
                         </div>
+                        {!installJob.log_tail && rawErrorDetailForZh(installJob.error_message) ? (
+                          <details
+                            className="text-xs"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            <summary className="cursor-pointer select-none">
+                              {d.errorDetailsToggle}
+                            </summary>
+                            <div className="mt-1 break-words [overflow-wrap:anywhere]">
+                              {rawErrorDetailForZh(installJob.error_message)}
+                            </div>
+                          </details>
+                        ) : null}
                         {expandedLogId === item.id && installJob.log_tail ? (
                           <pre
                             className="rounded-md p-2 text-xs whitespace-pre-wrap break-words max-h-36 overflow-auto m-0 border"
@@ -1814,11 +1932,26 @@ export function ExternalAgentSetupSlipCard({
                             ) : null}
 
                             {loginSession?.status === 'failed' ? (
-                              <div role="alert" style={{ color: 'var(--ailora-accent-danger)' }}>
-                                {displayLocalizedError(
-                                  loginSession.message,
-                                  d.hostLoginFailedFallback,
-                                )}
+                              <div className="space-y-1">
+                                <div role="alert" style={{ color: 'var(--ailora-accent-danger)' }}>
+                                  {displayLocalizedError(
+                                    loginSession.message,
+                                    d.hostLoginFailedFallback,
+                                  )}
+                                </div>
+                                {rawErrorDetailForZh(loginSession.message) ? (
+                                  <details
+                                    className="text-xs"
+                                    style={{ color: 'var(--ailora-text-muted)' }}
+                                  >
+                                    <summary className="cursor-pointer select-none">
+                                      {d.errorDetailsToggle}
+                                    </summary>
+                                    <div className="mt-1 break-words [overflow-wrap:anywhere]">
+                                      {rawErrorDetailForZh(loginSession.message)}
+                                    </div>
+                                  </details>
+                                ) : null}
                               </div>
                             ) : null}
                           </div>

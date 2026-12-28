@@ -298,8 +298,37 @@ export function registerVoiceRoutes(
       let pendingCancelAfterOpen = false;
       const preOpenAudioQueue: Buffer[] = [];
       const MAX_PREOPEN_CHUNKS = 16;
+      const VOICE_AUDIO_INACTIVITY_MS = 90_000;
+      const VOICE_MAX_SESSION_DURATION_MS = 10 * 60 * 1000;
+      const VOICE_TIMEOUT_FORCE_CANCEL_MS = 3_000;
+      let audioInactivityTimer: ReturnType<typeof setTimeout> | null = null;
+      let sessionWallTimer: ReturnType<typeof setTimeout> | null = null;
+      let timeoutEscalationTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearSessionTimers = () => {
+        if (audioInactivityTimer) {
+          clearTimeout(audioInactivityTimer);
+          audioInactivityTimer = null;
+        }
+        if (sessionWallTimer) {
+          clearTimeout(sessionWallTimer);
+          sessionWallTimer = null;
+        }
+        if (timeoutEscalationTimer) {
+          clearTimeout(timeoutEscalationTimer);
+          timeoutEscalationTimer = null;
+        }
+      };
 
       const sendFrame = (ws: VoiceWsLike, frame: VoiceWsServerFrame) => {
+        if (
+          frame.kind === 'voice.ended' &&
+          activeSession &&
+          frame.session_id === activeSession.sessionId
+        ) {
+          clearSessionTimers();
+          activeSession = null;
+        }
         if (socketClosed) return;
         try {
           ws.send(JSON.stringify(frame));
@@ -308,8 +337,60 @@ export function registerVoiceRoutes(
         }
       };
 
+      const stopSessionOnTimeout = (ws: VoiceWsLike, reason: 'idle' | 'timeout') => {
+        clearSessionTimers();
+        const sessionToStop = activeSession;
+        if (sessionToStop) {
+          const stoppingId = sessionToStop.sessionId;
+          try {
+            sessionToStop.stop();
+          } catch {
+            // fall through to forced cancel escalation
+          }
+          // Keep activeSession tracked until voice.ended arrives so onClose/cancel can still
+          // abort queued Pass-3 LLM calls, and escalate to cancel() if sidecar is hung.
+          timeoutEscalationTimer = setTimeout(() => {
+            timeoutEscalationTimer = null;
+            if (activeSession !== sessionToStop) return;
+            activeSession = null;
+            openSeq += 1;
+            try {
+              sessionToStop.cancel();
+            } catch {
+              // ignore
+            }
+            sendFrame(ws, { kind: 'voice.ended', session_id: stoppingId, reason });
+          }, VOICE_TIMEOUT_FORCE_CANCEL_MS);
+          timeoutEscalationTimer.unref?.();
+        } else if (openingSessionId) {
+          const id = openingSessionId;
+          openingSessionId = null;
+          pendingCancelAfterOpen = true;
+          openSeq += 1;
+          sendFrame(ws, { kind: 'voice.ended', session_id: id, reason });
+        }
+      };
+
+      const touchAudioActivity = (ws: VoiceWsLike) => {
+        if (audioInactivityTimer) clearTimeout(audioInactivityTimer);
+        audioInactivityTimer = setTimeout(() => {
+          stopSessionOnTimeout(ws, 'idle');
+        }, VOICE_AUDIO_INACTIVITY_MS);
+        audioInactivityTimer.unref?.();
+      };
+
+      const armSessionWallClock = (ws: VoiceWsLike) => {
+        clearSessionTimers();
+        touchAudioActivity(ws);
+        sessionWallTimer = setTimeout(() => {
+          stopSessionOnTimeout(ws, 'timeout');
+        }, VOICE_MAX_SESSION_DURATION_MS);
+        sessionWallTimer.unref?.();
+      };
+
       const cleanupActive = () => {
         socketClosed = true;
+        clearSessionTimers();
         openSeq += 1;
         openingSessionId = null;
         preOpenAudioQueue.length = 0;
@@ -376,6 +457,7 @@ export function registerVoiceRoutes(
               pendingStopAfterOpen = false;
               pendingCancelAfterOpen = false;
               preOpenAudioQueue.length = 0;
+              armSessionWallClock(ws);
               void deps.voiceService
                 .openDictationSession({
                   sessionId: msg.session_id,
@@ -409,6 +491,7 @@ export function registerVoiceRoutes(
                 })
                 .catch((err) => {
                   if (mySeq !== openSeq) return;
+                  clearSessionTimers();
                   if (openingSessionId === msg.session_id) {
                     openingSessionId = null;
                   }
@@ -424,6 +507,7 @@ export function registerVoiceRoutes(
               return;
             }
             if (msg.type === 'stop') {
+              clearSessionTimers();
               if (activeSession && activeSession.sessionId === msg.session_id) {
                 activeSession.stop();
               } else if (openingSessionId === msg.session_id) {
@@ -432,6 +516,7 @@ export function registerVoiceRoutes(
               return;
             }
             if (msg.type === 'cancel') {
+              clearSessionTimers();
               if (activeSession && activeSession.sessionId === msg.session_id) {
                 const toCancel = activeSession;
                 activeSession = null;
@@ -467,8 +552,10 @@ export function registerVoiceRoutes(
             return;
           }
           if (activeSession) {
+            touchAudioActivity(ws);
             activeSession.pushPcm16(pcm);
           } else if (openingSessionId && preOpenAudioQueue.length < MAX_PREOPEN_CHUNKS) {
+            touchAudioActivity(ws);
             preOpenAudioQueue.push(pcm);
           }
         },

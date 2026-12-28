@@ -981,24 +981,25 @@ async function executeCompanionTabAction(tabIdNum, frame) {
   }
 
   if (action === 'screenshot') {
+    const { tab } = await ensureTabAccessible(tabIdNum);
+    const liveUrl = typeof tab.url === 'string' ? tab.url : '';
     const cdpReady = await ensureDebuggerAttached(tabIdNum);
     if (cdpReady) {
       try {
         const res = await sendCdp(tabIdNum, 'Page.captureScreenshot', { format: 'png' });
         if (res && typeof res.data === 'string' && res.data.length > 0) {
-          return { screenshot_b64: res.data };
+          return { screenshot_b64: res.data, url: liveUrl };
         }
       } catch {
         // Fall through to captureVisibleTab fallback.
       }
     }
-    const { tab } = await ensureTabAccessible(tabIdNum);
     if (tab.active !== true) {
       await chrome.tabs.update(tabIdNum, { active: true }).catch(() => undefined);
     }
     const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
     const base64 = dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : dataUrl;
-    return { screenshot_b64: base64 };
+    return { screenshot_b64: base64, url: liveUrl };
   }
 
   if (action === 'back') {
@@ -1879,6 +1880,14 @@ async function connect(options = {}) {
     };
     let currentSocket;
     try {
+      const parsedBridge = new URL(config.bridgeUrl);
+      const isAllowedBridgeProto =
+        parsedBridge.protocol === 'wss:' ||
+        (parsedBridge.protocol === 'ws:' && isLoopbackHost(parsedBridge.hostname));
+      if (!isAllowedBridgeProto) {
+        resolveOnce({ ok: false, error: '远端连接必须使用加密的 wss:// 地址' });
+        return;
+      }
       currentSocket = new WebSocket(config.bridgeUrl);
     } catch {
       resolveOnce({ ok: false, error: '无法连接到 Ailora，请检查地址' });

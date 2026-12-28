@@ -1935,20 +1935,108 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         return null;
       }
     })();
+    const inboundEmailTainted =
+      ctx.originChannel === 'inbound_email' ||
+      spec.metadata?.['origin_channel'] === 'inbound_email';
     const workerBrowserRuntimeSection = (() => {
       if (role !== 'worker' || typeof ctx.browserSessionManager?.getRuntimeStatus !== 'function') {
         return '';
       }
       try {
         return formatWorkerBrowserRuntimeSection(ctx.browserSessionManager.getRuntimeStatus(), {
-          inboundEmailTainted:
-            ctx.originChannel === 'inbound_email' ||
-            spec.metadata?.['origin_channel'] === 'inbound_email',
+          inboundEmailTainted,
           currentRunId: spec.runId,
         });
       } catch {
         return '';
       }
+    })();
+    const workerRuntimeInventorySection = (() => {
+      if (role !== 'worker' || inboundEmailTainted) return '';
+      const sanitizeMcpName = (raw: string | null | undefined, fallbackKey: string): string => {
+        const trimmed = typeof raw === 'string' ? raw.trim() : '';
+        if (/^[A-Za-z0-9._:@/-]{1,64}$/.test(trimmed)) return trimmed;
+        const cleaned = fallbackKey
+          .trim()
+          .replace(/[^A-Za-z0-9._:@/-]/g, '_')
+          .slice(0, 64);
+        return cleaned || 'mcp_server';
+      };
+      const invLines: string[] = [];
+      try {
+        const mcpRows = ctx.db
+          .prepare(
+            `SELECT c.component_key, c.display_name, c.config_json
+             FROM plugin_components c
+             JOIN plugins p ON p.name = c.plugin_name
+             WHERE p.enabled = 1
+               AND c.component_type = 'mcp'
+               AND c.enabled = 1
+               AND c.approval_state = 'approved'
+               AND c.approved_digest IS NOT NULL
+               AND c.approved_digest = c.digest
+               AND c.status NOT IN ('invalid', 'unsupported', 'quarantined', 'unavailable', 'needs_approval')
+             ORDER BY c.updated_at DESC
+             LIMIT 20`,
+          )
+          .all() as Array<{
+          component_key: string;
+          display_name: string | null;
+          config_json: string;
+        }>;
+        if (mcpRows.length > 0) {
+          const names = mcpRows.map((row) => {
+            try {
+              const cfg = JSON.parse(row.config_json) as { name?: unknown };
+              if (typeof cfg.name === 'string' && cfg.name.trim()) {
+                return sanitizeMcpName(cfg.name, row.component_key);
+              }
+            } catch {
+              // fallback
+            }
+            return sanitizeMcpName(row.display_name, row.component_key);
+          });
+          invLines.push(
+            `configured_mcp_servers (use with mcp_list_tools/mcp_call): ${names.join(', ')}`,
+          );
+        }
+      } catch {
+        // Minimal test DBs may not have plugin_components.
+      }
+      try {
+        const emailRows = ctx.db
+          .prepare(
+            'SELECT id, provider, address, display_name FROM email_accounts ORDER BY created_at DESC LIMIT 10',
+          )
+          .all() as Array<{
+          id: string;
+          provider: string;
+          address: string;
+          display_name: string | null;
+        }>;
+        if (emailRows.length > 0) {
+          invLines.push(
+            `configured_email_accounts (use account_id with send_email): ` +
+              emailRows.map((e) => `[${e.id}] ${e.address} (${e.provider})`).join(' | '),
+          );
+        }
+      } catch {
+        // Minimal test DBs may not have email_accounts.
+      }
+      if (typeof ctx.listConnectorCredentialHandles === 'function') {
+        try {
+          const handles = ctx.listConnectorCredentialHandles().slice(0, 15);
+          if (handles.length > 0) {
+            invLines.push(
+              `connector_credential_handles (opaque handles for github/http connectors): ${handles.join(', ')}`,
+            );
+          }
+        } catch {
+          // Vault may be locked.
+        }
+      }
+      if (invLines.length === 0) return '';
+      return ['<worker_runtime_inventory>', ...invLines, '</worker_runtime_inventory>'].join('\n');
     })();
     const introLines = [
       `Task Title: ${wrapVerifierUntrusted(spec.title, 'task-title')}`,
@@ -1989,6 +2077,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             ]
           : []),
       ...(workerBrowserRuntimeSection ? ['', workerBrowserRuntimeSection] : []),
+      ...(workerRuntimeInventorySection ? ['', workerRuntimeInventorySection] : []),
       ...(workspaceSeedInfo
         ? [
             '',

@@ -501,9 +501,59 @@ export function buildLiveWorkspaceSnapshot(
   }>;
   const routines = db
     .prepare(
-      'SELECT id, title, cron_expr FROM routines WHERE enabled = 1 ORDER BY created_at DESC LIMIT 12',
+      'SELECT id, title, cron_expr, enabled FROM routines ORDER BY enabled DESC, created_at DESC LIMIT 16',
     )
-    .all() as Array<{ id: string; title: string; cron_expr: string }>;
+    .all() as Array<{ id: string; title: string; cron_expr: string; enabled: number }>;
+  const emailAccounts = (() => {
+    try {
+      return db
+        .prepare(
+          `SELECT id, provider, address, display_name, inbound_enabled, webhook_secret_handle,
+                  bound_owner_emails_json, owner_auto_route
+           FROM email_accounts
+           ORDER BY created_at DESC
+           LIMIT 10`,
+        )
+        .all() as Array<{
+        id: string;
+        provider: string;
+        address: string;
+        display_name: string | null;
+        inbound_enabled: number;
+        webhook_secret_handle: string | null;
+        bound_owner_emails_json: string | null;
+        owner_auto_route: number;
+      }>;
+    } catch {
+      return [];
+    }
+  })();
+  const activeMcpServers = (() => {
+    try {
+      return db
+        .prepare(
+          `SELECT c.component_key, c.display_name, c.config_json
+           FROM plugin_components c
+           JOIN plugins p ON p.name = c.plugin_name
+           WHERE p.enabled = 1
+             AND c.component_type = 'mcp'
+             AND c.enabled = 1
+             AND c.approval_state = 'approved'
+             AND c.approved_digest IS NOT NULL
+             AND c.approved_digest = c.digest
+             AND c.status NOT IN ('invalid', 'unsupported', 'quarantined', 'unavailable', 'needs_approval')
+           ORDER BY c.updated_at DESC
+           LIMIT 20`,
+        )
+        .all() as Array<{
+        component_key: string;
+        display_name: string | null;
+        config_json: string;
+      }>;
+    } catch {
+      return [];
+    }
+  })();
   const boards = db
     .prepare(
       'SELECT id, title, pinned_to_rail FROM boards WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 15',
@@ -555,16 +605,94 @@ export function buildLiveWorkspaceSnapshot(
   const failedRuns = rawFailedRuns
     .filter((r) => !hasRedoneAsRunId(r.recovery_state_json))
     .slice(0, 5);
+  const pendingApprovalRows = db
+    .prepare(
+      `SELECT id, connector, use_case
+       FROM approvals
+       WHERE status = 'pending' AND dismissed_at IS NULL
+       ORDER BY created_at DESC
+       LIMIT 5`,
+    )
+    .all() as Array<{
+    id: string;
+    connector: string;
+    use_case: string;
+  }>;
   const pendingReqCount = (
-    db.prepare("SELECT COUNT(*) AS cnt FROM approvals WHERE status = 'pending'").get() as {
-      cnt: number;
-    }
+    db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM approvals WHERE status = 'pending' AND dismissed_at IS NULL",
+      )
+      .get() as { cnt: number }
   ).cnt;
   const charView = loadCharacterState(db);
 
   const lines: string[] = [
     `companion_name=${charView.character.display_name}, avatar_mode=${charView.character.avatar.kind}${charView.style_note ? ` (${charView.style_note})` : ''}, pending_approvals=${pendingReqCount}`,
   ];
+  const sanitizeTrustedToken = (raw: string | null | undefined, fallback: string): string => {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    return /^[a-z0-9._:-]{1,64}$/i.test(trimmed) ? trimmed : fallback;
+  };
+  const sanitizeMcpServerLabel = (raw: string | null | undefined, fallbackKey: string): string => {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (/^[A-Za-z0-9._:@/-]{1,64}$/.test(trimmed)) return trimmed;
+    const cleanedKey = fallbackKey
+      .trim()
+      .replace(/[^A-Za-z0-9._:@/-]/g, '_')
+      .slice(0, 64);
+    return cleanedKey || 'mcp_server';
+  };
+  if (pendingApprovalRows.length > 0) {
+    lines.push(
+      `pending_approval_items (${pendingReqCount}): ` +
+        pendingApprovalRows
+          .map(
+            (a) =>
+              `[${sanitizeTrustedToken(a.id, 'approval')}] connector=${sanitizeTrustedToken(a.connector, 'custom')} use_case=${sanitizeTrustedToken(a.use_case, 'custom')}`,
+          )
+          .join(' | '),
+    );
+  }
+  if (emailAccounts.length > 0) {
+    lines.push(
+      `email_accounts (${emailAccounts.length}): ` +
+        emailAccounts
+          .map((acc) => {
+            let ownersCount = 0;
+            try {
+              const parsed = JSON.parse(acc.bound_owner_emails_json ?? '[]') as unknown;
+              if (Array.isArray(parsed)) ownersCount = parsed.length;
+            } catch {
+              ownersCount = 0;
+            }
+            const inboundLabel =
+              acc.inbound_enabled === 1
+                ? acc.webhook_secret_handle
+                  ? 'inbound=on(signed)'
+                  : 'inbound=on(unsigned)'
+                : 'inbound=off';
+            return `[${acc.id}] ${acc.address} (${acc.provider}, ${inboundLabel}${ownersCount > 0 ? `, bound_owners=${ownersCount}` : ''})`;
+          })
+          .join(' | '),
+    );
+  } else {
+    lines.push('email_accounts: (none configured)');
+  }
+  if (activeMcpServers.length > 0) {
+    const names = activeMcpServers.map((m) => {
+      try {
+        const cfg = JSON.parse(m.config_json) as { name?: unknown };
+        if (typeof cfg.name === 'string' && cfg.name.trim()) {
+          return sanitizeMcpServerLabel(cfg.name, m.component_key);
+        }
+      } catch {
+        // fall through
+      }
+      return sanitizeMcpServerLabel(m.display_name, m.component_key);
+    });
+    lines.push(`mcp_servers_active (${names.length}): ${names.join(', ')}`);
+  }
   if (activeRuns.length > 0) {
     lines.push(
       `active_workers (${activeRuns.length}): ` +
@@ -610,7 +738,9 @@ export function buildLiveWorkspaceSnapshot(
   if (routines.length > 0) {
     lines.push(
       `commitments (${routines.length}): ` +
-        routines.map((r) => `${r.title} (${r.cron_expr})`).join(' | '),
+        routines
+          .map((r) => `[${r.id}] ${r.title} (${r.cron_expr})${r.enabled === 0 ? ' [paused]' : ''}`)
+          .join(' | '),
     );
   }
   if (boards.length > 0) {
@@ -1013,18 +1143,30 @@ export function loadTurnAgentContext(
         : '';
     if (row.role === 'user') {
       const parsedUserContent = safeJsonParse<Record<string, unknown>>(row.content_json);
-      const emailSource = parseInboundEmailTurnSource(parsedUserContent?.['email_source']);
-      if (emailSource) {
+      const rawEmailSource = parsedUserContent?.['email_source'];
+      const hasRawEmailSourceObj =
+        rawEmailSource !== null &&
+        typeof rawEmailSource === 'object' &&
+        !Array.isArray(rawEmailSource);
+      const emailSource = parseInboundEmailTurnSource(rawEmailSource);
+      if (emailSource || hasRawEmailSourceObj) {
         // Keep raw inbound email subjects and bodies out of steward memory-extraction context
-        // and ensure masked observations stay strictly inside `<external_data trust="untrusted">`.
+        // and ensure masked or malformed email rows stay strictly inside `<external_data trust="untrusted">`.
         historyTextLines.push('User: [Inbound email message]');
+        const safeEmailSource: InboundEmailTurnSource = emailSource ?? {
+          inbound_id: row.id,
+          account_address: '(unknown mailbox)',
+          from: '(unknown sender)',
+          subject: '',
+          verified_owner: false,
+        };
         const emailBlock = projection.masked
           ? buildInboundEmailPromptBlock({
-              ...emailSource,
+              ...safeEmailSource,
               body_text: undefined,
               forwarded_excerpt: undefined,
             })
-          : buildInboundEmailPromptBlock(emailSource);
+          : buildInboundEmailPromptBlock(safeEmailSource);
         const historyContent = buildUserContentParts(
           db,
           dataDir,
@@ -1049,10 +1191,21 @@ export function loadTurnAgentContext(
         modelMessages.push({ role: 'user', content: historyContent });
       }
     } else {
+      // Never start `modelMessages` with an assistant/card entry before the first user turn,
+      // and coalesce consecutive assistant turns so Anthropic, Gemini, and strict relays
+      // always see valid alternating roles (ADR-0111).
+      if (modelMessages.length === 0) {
+        continue;
+      }
       historyTextLines.push(
         `Ailora: ${historyQuoteLine ? `${historyQuoteLine} ` : ''}${refSummary}${displayText}`,
       );
-      modelMessages.push({ role: 'assistant', content: displayText });
+      const prev = modelMessages[modelMessages.length - 1];
+      if (prev && prev.role === 'assistant' && typeof prev.content === 'string') {
+        prev.content = prev.content ? `${prev.content}\n${displayText}` : displayText;
+      } else {
+        modelMessages.push({ role: 'assistant', content: displayText });
+      }
     }
   }
 

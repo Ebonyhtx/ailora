@@ -3,6 +3,7 @@ import { isIP } from 'node:net';
 import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
 import {
   validateOutboundUrl,
+  type CredentialNamespace,
   type DnsLookupFn,
   type SealedVault,
   type SecretRedactor,
@@ -70,6 +71,8 @@ export interface OutboundGuardOptions {
   readonly vault?: SealedVault | undefined;
   /** Optional narrow credential resolver (used by capabilities that receive a scoped resolver). */
   readonly resolveSecret?: ((handle: string) => string | null) | undefined;
+  /** Vault namespaces permitted when falling back to `vault` directly (defaults to `['connector', 'general']`). */
+  readonly allowedNamespaces?: readonly CredentialNamespace[] | undefined;
   readonly redactor?: SecretRedactor | undefined;
   readonly allowPrivateHosts?: readonly string[] | undefined;
   readonly dnsLookup?: DnsLookupFn | undefined;
@@ -268,7 +271,10 @@ export function createOutboundHttpGuard(options: OutboundGuardOptions = {}): Out
         if (options.resolveSecret) {
           secret = options.resolveSecret(handle);
         } else if (options.vault) {
-          secret = options.vault.getSecret(handle);
+          secret = options.vault.getSecretForNamespaces(
+            handle,
+            options.allowedNamespaces ?? ['connector', 'general'],
+          );
         } else {
           throw new AiloraError(
             'ERR_VAULT_LOCKED',

@@ -225,6 +225,9 @@ else
 fi
 
 echo "==> [6/6] Installing & starting systemd service (ailora.service)..."
+mkdir -p "${DATA_DIR}/home"
+chown "${SERVICE_USER}:${SERVICE_USER}" "${DATA_DIR}/home"
+chmod 700 "${DATA_DIR}/home"
 cat > /etc/systemd/system/ailora.service <<EOF
 [Unit]
 Description=Ailora Personal Attention Steward (Zero-Docker)
@@ -238,7 +241,7 @@ Group=${SERVICE_USER}
 WorkingDirectory=${APP_DIR}
 RuntimeDirectory=ailora
 RuntimeDirectoryMode=0700
-Environment="HOME=/run/ailora"
+Environment="HOME=${DATA_DIR}/home"
 Environment="PLAYWRIGHT_BROWSERS_PATH=${DATA_DIR}/playwright"
 Environment="PATH=${SERVICE_PATH}"
 EnvironmentFile=${ENV_FILE}

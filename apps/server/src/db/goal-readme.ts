@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError } from '@ailora/protocol';
-import { isBlockedFsPath, isSensitiveFsPath } from '../config/workspace-fs.js';
+import { hasBlockedFsSegment, isSensitiveFsPath } from '../config/workspace-fs.js';
 import { withImmediateTxIfNeeded } from './tx.js';
 import { validateOwnerId } from './workspace-service.js';
 
@@ -38,7 +38,7 @@ export function isReadmeVisibleWorkspacePath(rawPath: string): boolean {
   }
   const segments = rawPath.split('/');
   if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return false;
-  if (isBlockedFsPath(rawPath) || isSensitiveFsPath(rawPath)) return false;
+  if (hasBlockedFsSegment(rawPath) || isSensitiveFsPath(rawPath)) return false;
   for (const segment of segments) {
     const lower = segment.toLowerCase();
     if (segment.startsWith('.')) return false;

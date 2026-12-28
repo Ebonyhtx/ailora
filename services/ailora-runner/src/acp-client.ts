@@ -1,5 +1,13 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
 import type { PermissionDecision } from './permissions.js';
@@ -343,7 +351,27 @@ export class AcpClient {
       try {
         const rawPath = typeof params['path'] === 'string' ? params['path'] : '';
         const abs = resolveFsPathInsideWorkspace(this.options.cwd, rawPath);
-        const content = readFileSync(abs).subarray(0, this.maxFsReadBytes).toString('utf8');
+        const openFlags =
+          fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+        const fd = openSync(abs, openFlags);
+        let offset = 0;
+        let buf = Buffer.alloc(0);
+        try {
+          const st = fstatSync(fd);
+          if (!st.isFile()) {
+            throw new AiloraError('ERR_VALIDATION', 'Only regular files can be read');
+          }
+          const readLen = Math.min(this.maxFsReadBytes, Math.max(0, st.size));
+          buf = Buffer.allocUnsafe(readLen);
+          while (offset < readLen) {
+            const n = readSync(fd, buf, offset, readLen - offset, offset);
+            if (n <= 0) break;
+            offset += n;
+          }
+        } finally {
+          closeSync(fd);
+        }
+        const content = buf.subarray(0, offset).toString('utf8');
         this.respond(id, { content });
       } catch (err) {
         this.respondError(id, -32001, err instanceof AiloraError ? err.code : 'ERR_FS_READ');

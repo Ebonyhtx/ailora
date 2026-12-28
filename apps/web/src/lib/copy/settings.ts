@@ -575,6 +575,7 @@ export interface SettingsCopy {
     readonly localHostDisabledToast: string;
     readonly localHostWorkspacePrefix: string;
     readonly localHostErrorFallback: string;
+    readonly errorDetailsToggle: string;
     readonly hostAuthSignedIn: string;
     readonly hostAuthSignedOut: string;
     readonly hostInstallBtn: string;
@@ -1288,6 +1289,7 @@ export const SETTINGS_ZH: SettingsCopy = {
     localHostDisabledToast: '已停用本机代理。',
     localHostWorkspacePrefix: '工作区：',
     localHostErrorFallback: '本机代理当前启动异常，请稍后重试或重新检测。',
+    errorDetailsToggle: '查看报错详情',
     hostAuthSignedIn: '已登录',
     hostAuthSignedOut: '待登录',
     hostInstallBtn: '一键安装',
@@ -2020,6 +2022,7 @@ export const SETTINGS_EN: SettingsCopy = {
     localHostDisabledToast: 'Host runner turned off.',
     localHostWorkspacePrefix: 'Workspace: ',
     localHostErrorFallback: 'The host runner encountered a startup error. Please try again.',
+    errorDetailsToggle: 'View error details',
     hostAuthSignedIn: 'Signed in',
     hostAuthSignedOut: 'Sign-in needed',
     hostInstallBtn: 'Install',

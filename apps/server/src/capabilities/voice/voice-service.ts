@@ -297,7 +297,21 @@ export class VoiceService implements VoiceServiceHandle {
     const sessionAbort = new AbortController();
     let ended = false;
     let pendingCorrections = 0;
+    const MAX_CONCURRENT_POST_CORRECTIONS = 2;
+    let activePostCorrections = 0;
+    const postCorrectionQueue: Array<() => void> = [];
     let deferredEndReason: 'stopped' | 'cancelled' | 'timeout' | 'idle' | null = null;
+
+    const drainPostCorrectionQueue = () => {
+      while (
+        !sessionAbort.signal.aborted &&
+        activePostCorrections < MAX_CONCURRENT_POST_CORRECTIONS &&
+        postCorrectionQueue.length > 0
+      ) {
+        const nextTask = postCorrectionQueue.shift();
+        nextTask?.();
+      }
+    };
 
     const maybeEmitDeferredEnd = () => {
       if (deferredEndReason && pendingCorrections === 0 && !ended) {
@@ -353,32 +367,46 @@ export class VoiceService implements VoiceServiceHandle {
             polishing: runPolish,
           });
           if (!runPolish || !this.options.postCorrector) return;
+          const corrector = this.options.postCorrector;
           pendingCorrections += 1;
-          void runGuardedVoicePostCorrection({
-            originalText: text,
-            hotwords: effectiveHotwords,
-            corrector: this.options.postCorrector,
-            timeoutMs: this.options.postCorrectTimeoutMs,
-            parentSignal: sessionAbort.signal,
-          })
-            .then((res) => {
-              if (!sessionAbort.signal.aborted) {
-                input.sendFrame({
-                  kind: 'voice.corrected',
-                  session_id: input.sessionId,
-                  utterance_id: utteranceId,
-                  text: res.text,
-                  applied: res.applied,
-                });
-              }
-            })
-            .finally(() => {
+          const startCorrection = () => {
+            if (sessionAbort.signal.aborted) {
               pendingCorrections = Math.max(0, pendingCorrections - 1);
               maybeEmitDeferredEnd();
-            });
+              return;
+            }
+            activePostCorrections += 1;
+            void runGuardedVoicePostCorrection({
+              originalText: text,
+              hotwords: effectiveHotwords,
+              corrector,
+              timeoutMs: this.options.postCorrectTimeoutMs,
+              parentSignal: sessionAbort.signal,
+            })
+              .then((res) => {
+                if (!sessionAbort.signal.aborted) {
+                  input.sendFrame({
+                    kind: 'voice.corrected',
+                    session_id: input.sessionId,
+                    utterance_id: utteranceId,
+                    text: res.text,
+                    applied: res.applied,
+                  });
+                }
+              })
+              .finally(() => {
+                activePostCorrections = Math.max(0, activePostCorrections - 1);
+                pendingCorrections = Math.max(0, pendingCorrections - 1);
+                drainPostCorrectionQueue();
+                maybeEmitDeferredEnd();
+              });
+          };
+          postCorrectionQueue.push(startCorrection);
+          drainPostCorrectionQueue();
         },
         onEnded: (reason) => {
           if (reason === 'cancelled') {
+            postCorrectionQueue.length = 0;
             sessionAbort.abort(new Error('voice_session_cancelled'));
             if (!ended) {
               ended = true;
@@ -411,6 +439,7 @@ export class VoiceService implements VoiceServiceHandle {
       pushPcm16: (chunk) => asrSession.pushPcm16(chunk),
       stop: () => asrSession.stop(),
       cancel: () => {
+        postCorrectionQueue.length = 0;
         sessionAbort.abort(new Error('voice_session_cancelled'));
         asrSession.cancel();
         if (!ended) {

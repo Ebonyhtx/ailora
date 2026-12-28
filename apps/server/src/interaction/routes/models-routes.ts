@@ -304,7 +304,9 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       c,
       z.object({ master_key: z.string().min(16).max(512) }).strict(),
     );
-    return c.json(deps.gateway.unlockOrInitializeVault(body.master_key));
+    const result = deps.gateway.unlockOrInitializeVault(body.master_key);
+    void deps.sameHostRunner?.reloadIfRunning().catch(() => undefined);
+    return c.json(result);
   });
 
   app.put('/api/models/credentials', async (c) => {

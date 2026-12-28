@@ -1045,11 +1045,19 @@ function parseLegacyJsonRestoreInput(
   const binaryFiles = new Map<string, Buffer>();
   const libraryItems = arr('library_items');
   for (const item of libraryItems) {
-    const storagePath = typeof item['storage_path'] === 'string' ? item['storage_path'] : '';
+    const rawPath = typeof item['storage_path'] === 'string' ? item['storage_path'].trim() : '';
     const contentB64 = typeof item['content_b64'] === 'string' ? item['content_b64'] : '';
-    if (storagePath && contentB64) {
-      binaryFiles.set(storagePath, Buffer.from(contentB64, 'base64'));
+    if (!rawPath || !contentB64) continue;
+    // Reject traversal, backslashes, null bytes, and leading slashes in legacy JSON backup paths (ADR-0111).
+    if (
+      rawPath.includes('\0') ||
+      rawPath.includes('\\') ||
+      rawPath.startsWith('/') ||
+      rawPath.split('/').some((seg) => seg === '..' || seg === '.')
+    ) {
+      continue;
     }
+    binaryFiles.set(rawPath, Buffer.from(contentB64, 'base64'));
   }
 
   const snapshot: ScopedSnapshotPayload = {
@@ -2196,14 +2204,36 @@ export async function planAndRestoreBackup(
         const writtenAbs = writeSafeRevisionFile(workspaceDataDir, storagePath, data);
         if (!existedBefore) newlyWrittenRevisionPaths.push(writtenAbs);
       }
+      const SAFE_BACKUP_BINARY_PREFIXES = [
+        'library/',
+        'uploads/',
+        'media/',
+        'bundles/',
+        'boards/',
+        'goals/',
+        'workspace/',
+        'tasks/',
+      ];
       for (const [storagePath, data] of bundle.binaryFiles.entries()) {
-        if (storagePath.startsWith('data/')) continue;
-        if (storagePath.startsWith('library-revisions/')) continue;
-        if (storagePath.startsWith('bundles/') && !allowedBundleBlobPaths.has(storagePath)) {
+        let canonicalRel: string;
+        try {
+          canonicalRel = resolveSafeDataPath(workspaceDataDir, storagePath).relPosix.replace(
+            /^\/+/,
+            '',
+          );
+        } catch {
+          continue;
+        }
+        if (canonicalRel.startsWith('data/')) continue;
+        if (canonicalRel.startsWith('library-revisions/')) continue;
+        if (!SAFE_BACKUP_BINARY_PREFIXES.some((prefix) => canonicalRel.startsWith(prefix))) {
+          continue;
+        }
+        if (canonicalRel.startsWith('bundles/') && !allowedBundleBlobPaths.has(canonicalRel)) {
           continue;
         }
         try {
-          writeLibraryFile(workspaceDataDir, storagePath, data);
+          writeLibraryFile(workspaceDataDir, canonicalRel, data);
         } catch {
           // Ignore unsafe paths cleanly
         }

@@ -10,6 +10,7 @@ import {
 
 export interface WsSendSink {
   send(data: string): void;
+  close?(code?: number, reason?: string): void;
   readonly readyState: number;
 }
 
@@ -176,17 +177,68 @@ export class RealtimeWsHub {
 
   /**
    * Flushes any new `event_log` rows written since the last pump sequentially to connected clients.
+   * Uses direct internal catchup (no external-client 30-day cursor expiration) and clamps forward
+   * if `event_log` pruning advanced `MIN(seq)` past `lastBroadcastSeq` (ADR-0111).
    */
   flushPendingEvents(): number {
-    const events = this.readEventsSince(this.lastBroadcastSeq, { limit: 200 });
-    for (const event of events) {
-      this.broadcastFrame({ kind: 'event', event });
-      this.lastBroadcastSeq = event.seq;
+    const bounds = this.db
+      .prepare('SELECT MIN(seq) AS min_seq, MAX(seq) AS max_seq FROM event_log')
+      .get() as { min_seq: number | null; max_seq: number | null } | undefined;
+    const minSeq = bounds?.min_seq ?? null;
+    const maxSeq = bounds?.max_seq ?? null;
+    if (maxSeq === null || maxSeq <= this.lastBroadcastSeq) {
+      return 0;
     }
-    return events.length;
+    if (minSeq !== null && this.lastBroadcastSeq < minSeq - 1) {
+      this.lastBroadcastSeq = minSeq - 1;
+    }
+
+    const batchSize = 200;
+    const maxBatchesPerFlush = 25;
+    let totalSent = 0;
+    const stmt = this.db.prepare(
+      `SELECT seq, event_type, entity_type, entity_id, payload_json, is_tombstone, created_at
+       FROM event_log
+       WHERE seq > ?
+       ORDER BY seq ASC
+       LIMIT ?`,
+    );
+
+    for (let batch = 0; batch < maxBatchesPerFlush; batch += 1) {
+      const rows = stmt.all(this.lastBroadcastSeq, batchSize) as unknown as RawEventRow[];
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        const event: EventLogEntry = {
+          seq: row.seq,
+          event_type: row.event_type,
+          entity_type: row.entity_type,
+          entity_id: row.entity_id,
+          payload: safeJsonParse<Record<string, unknown>>(row.payload_json),
+          is_tombstone: row.is_tombstone === 1,
+          created_at: row.created_at,
+        };
+        this.broadcastFrame({ kind: 'event', event });
+        this.lastBroadcastSeq = event.seq;
+        totalSent += 1;
+      }
+      if (rows.length < batchSize) break;
+    }
+    return totalSent;
   }
 
   pingAll(nowMs = Date.now()): void {
     this.broadcastFrame({ kind: 'pong', ts: nowMs });
+  }
+
+  /** Closes all live WebSocket clients cleanly during graceful server shutdown (ADR-0111). */
+  closeAll(code = 1001, reason = 'Server shutting down'): void {
+    for (const client of [...this.clients]) {
+      try {
+        client.close?.(code, reason);
+      } catch {
+        // Ignore sockets already closed.
+      }
+      this.clients.delete(client);
+    }
   }
 }

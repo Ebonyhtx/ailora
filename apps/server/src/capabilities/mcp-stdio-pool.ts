@@ -132,13 +132,7 @@ function buildStdioChildEnv(
           `Vault is required to resolve credential handle for MCP env "${key}"`,
         );
       }
-      if (!vault.listHandles().includes(trimmed)) {
-        throw new AiloraError(
-          'ERR_VAULT_HANDLE_MISSING',
-          `Vault credential handle "${trimmed}" not found for MCP env "${key}"`,
-        );
-      }
-      const secret = vault.getSecret(trimmed);
+      const secret = vault.getSecretForNamespaces(trimmed, ['mcp', 'general']);
       env[key] = secret;
       secretValues.push(secret);
     } else {

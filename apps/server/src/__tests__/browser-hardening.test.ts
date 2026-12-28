@@ -1595,7 +1595,10 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
             ok: true,
             result:
               action === 'screenshot'
-                ? { screenshot_b64: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64') }
+                ? {
+                    screenshot_b64: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64'),
+                    url: liveExtPage.url,
+                  }
                 : {
                     ...liveExtPage,
                     url: String(

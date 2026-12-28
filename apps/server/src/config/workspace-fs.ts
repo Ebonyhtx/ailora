@@ -159,30 +159,70 @@ export function isSensitiveFsPath(relPosix: string): boolean {
   });
 }
 
+const BLOCKED_FS_ROOT_SEGMENTS = new Set([
+  'local-runner',
+  'host-agent-tools',
+  'voice',
+  'plugins',
+  'external-workspaces',
+  'home',
+]);
+
+/**
+ * Checks whether a single path segment is unconditionally blocked at any depth
+ * (vault, dotenv files, private keys, encrypted envelopes, SQLite database files).
+ */
+export function isBlockedFsSegment(segment: string): boolean {
+  const lower = segment.trim().toLowerCase();
+  if (!lower) return false;
+  if (lower === 'vault' || lower === '.env' || lower.startsWith('.env.')) {
+    return true;
+  }
+  return (
+    lower.endsWith('.enc') ||
+    lower.endsWith('.key') ||
+    lower.endsWith('.pem') ||
+    lower.endsWith('.p12') ||
+    lower.endsWith('.pfx') ||
+    lower.endsWith('.db') ||
+    lower.endsWith('.db-wal') ||
+    lower.endsWith('.db-shm') ||
+    lower.endsWith('.sqlite') ||
+    lower.endsWith('.sqlite3') ||
+    lower.endsWith('.sqlite-wal') ||
+    lower.endsWith('.sqlite-shm')
+  );
+}
+
+/**
+ * Checks whether any segment of a workspace-relative path is unconditionally blocked
+ * (vault, dotenv files, keys, SQLite DBs) without blocking user top-level dirs like `plugins/` or `home/`.
+ */
+export function hasBlockedFsSegment(relPosix: string): boolean {
+  const segments = relPosix
+    .split(/[\\/]/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && s !== '.');
+  return segments.some((seg) => isBlockedFsSegment(seg));
+}
+
+/**
+ * Evaluates a `<dataDir>`-relative path against both root-level internal runtime directories
+ * (`local-runner`, `host-agent-tools`, `voice`, `plugins`, `external-workspaces`, `home` at
+ * segment index 0 only so nested user folders like `workspace/app/src/home/` remain accessible)
+ * and unconditionally blocked secret/database segments at any depth (ADR-0111).
+ */
 export function isBlockedFsPath(relPosix: string): boolean {
   const segments = relPosix
-    .split('/')
+    .split(/[\\/]/)
     .map((s) => s.trim())
-    .filter(Boolean);
-  for (const seg of segments) {
-    const lower = seg.toLowerCase();
-    if (lower === 'vault' || lower === '.env' || lower.startsWith('.env.')) {
+    .filter((s) => s.length > 0 && s !== '.');
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!;
+    if (i === 0 && BLOCKED_FS_ROOT_SEGMENTS.has(seg.toLowerCase())) {
       return true;
     }
-    if (
-      lower.endsWith('.enc') ||
-      lower.endsWith('.key') ||
-      lower.endsWith('.pem') ||
-      lower.endsWith('.p12') ||
-      lower.endsWith('.pfx') ||
-      lower.endsWith('.db') ||
-      lower.endsWith('.db-wal') ||
-      lower.endsWith('.db-shm') ||
-      lower.endsWith('.sqlite') ||
-      lower.endsWith('.sqlite3') ||
-      lower.endsWith('.sqlite-wal') ||
-      lower.endsWith('.sqlite-shm')
-    ) {
+    if (isBlockedFsSegment(seg)) {
       return true;
     }
   }
@@ -544,7 +584,7 @@ function isAllowedSeedRelTarget(
   isWorkspaceTree: boolean,
   mode: 'full' | 'dependencies_only',
 ): boolean {
-  if (!targetRelPosix || isBlockedFsPath(targetRelPosix)) return false;
+  if (!targetRelPosix || hasBlockedFsSegment(targetRelPosix)) return false;
   if (isWorkspaceTree) {
     const topSeg = targetRelPosix.split('/')[0] ?? '';
     if (SEED_SKIP_TOP_DIRS.has(topSeg)) return false;
@@ -833,7 +873,7 @@ export function seedWorkspaceFromPriorRun(options: SeedWorkspaceOptions): SeedWo
           if (SEED_SKIP_TOP_DIRS.has(ent.name)) continue;
           if (mode === 'dependencies_only' && !SEED_DEPENDENCY_TOP_DIRS.has(ent.name)) continue;
         }
-        if (isBlockedFsPath(relPosix)) continue;
+        if (hasBlockedFsSegment(relPosix)) continue;
 
         const srcChild = join(sourceDir.browsePath, ent.name);
         const dstChild = join(dstDir, ent.name);

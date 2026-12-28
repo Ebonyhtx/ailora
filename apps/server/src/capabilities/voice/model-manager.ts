@@ -3,6 +3,7 @@ import {
   createWriteStream,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -347,6 +348,16 @@ export class VoiceModelManager {
     mkdirSync(this.modelsDir, { recursive: true });
     const tmpRoot = join(this.modelsDir, '.tmp');
     mkdirSync(tmpRoot, { recursive: true });
+    // Sweep stale orphaned `.part` files left behind by prior interrupted downloads (ADR-0111).
+    try {
+      for (const entry of readdirSync(tmpRoot)) {
+        if (entry.endsWith('.part')) {
+          rmSync(join(tmpRoot, entry), { force: true });
+        }
+      }
+    } catch {
+      // Best-effort cleanup only.
+    }
 
     const totalFiles = specs.reduce((acc, s) => acc + s.files.length, 0);
     let completedFiles = 0;

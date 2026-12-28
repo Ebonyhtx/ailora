@@ -222,6 +222,8 @@ export interface WorkerExecutionContext {
   readonly mcpManager?: WorkerMcpBridge | undefined;
   readonly browserSessionManager?: BrowserSessionPort | undefined;
   readonly emailConnector?: EmailConnector | undefined;
+  /** Non-secret list of connector/general vault handle aliases (e.g. `cred://github`) for Worker discovery (ADR-0111). */
+  readonly listConnectorCredentialHandles?: (() => readonly string[]) | undefined;
   /** User-grounded recipients from routine/delegate task context (never model-inferred taint). */
   readonly expectedRecipients?: readonly string[] | undefined;
   /** Structural origin channel (e.g. `inbound_email`) forcing explicit in-app approval (ADR-0100). */

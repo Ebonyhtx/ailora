@@ -2163,6 +2163,50 @@ export class BrowserSessionManager implements BrowserSessionPort {
     return closedCount;
   }
 
+  /**
+   * Closes all active `extension-tab` sessions bound to a thread or a specific extension bridge
+   * token (including cross-thread routine/branch sessions operating tabs granted by that token)
+   * when invoked from Side Panel emergency stop (ADR-0111).
+   */
+  async closeExtensionSessionsForThread(
+    threadId?: string | undefined,
+    reason = 'user_stopped',
+    tokenId?: string | undefined,
+  ): Promise<number> {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (threadId) {
+      clauses.push('(bs.thread_id = ? OR r.thread_id = ?)');
+      params.push(threadId, threadId);
+    }
+    if (tokenId) {
+      clauses.push(
+        'bs.tab_id IN (SELECT tab_id FROM browser_tab_grants WHERE token_id = ? AND revoked_at IS NULL)',
+      );
+      params.push(tokenId);
+    }
+    const sql =
+      clauses.length > 0
+        ? `SELECT DISTINCT bs.id FROM browser_sessions bs
+           LEFT JOIN runs r ON r.id = bs.run_id
+           WHERE bs.provider = 'extension-tab'
+             AND bs.state != 'closed'
+             AND (${clauses.join(' OR ')})`
+        : `SELECT id FROM browser_sessions
+           WHERE provider = 'extension-tab' AND state != 'closed'`;
+    const rows = this.options.db.prepare(sql).all(...params) as Array<{ id: string }>;
+    let closedCount = 0;
+    for (const row of rows) {
+      try {
+        await this.closeSession(row.id, reason, 'user');
+        closedCount += 1;
+      } catch {
+        // Best-effort emergency stop cleanup.
+      }
+    }
+    return closedCount;
+  }
+
   /** Closes all active sessions and disposes the underlying browser engine / local driver. */
   async shutdown(): Promise<void> {
     await Promise.all(
@@ -3806,11 +3850,19 @@ export class BrowserSessionManager implements BrowserSessionPort {
       throw err;
     }
     if (input.action === 'screenshot' && typeof raw['screenshot_b64'] === 'string') {
+      const liveUrl = typeof raw['url'] === 'string' ? raw['url'].trim() : '';
+      if (!liveUrl || liveUrl === 'about:blank') {
+        throw new AiloraError(
+          'ERR_POLICY_DENIED',
+          'Extension screenshot response omitted a verifiable live tab URL',
+        );
+      }
+      await this.assertUrlAllowed(session, liveUrl, 'agent');
       const data = Buffer.from(raw['screenshot_b64'], 'base64');
       const relPath = this.saveScreenshot(session, data, nowIso);
-      const current = this.requireRow(session.id);
+      const current = this.updateSessionRow(session.id, { url: liveUrl }, nowIso);
       const updated = this.emitUpdate(current, 'screenshot', { screenshot_path: relPath }, nowIso);
-      this.recordEvent(session.id, 'agent', 'screenshot', current.url, true, {}, nowIso);
+      this.recordEvent(session.id, 'agent', 'screenshot', liveUrl, true, {}, nowIso);
       return {
         ok: true,
         session: updated,

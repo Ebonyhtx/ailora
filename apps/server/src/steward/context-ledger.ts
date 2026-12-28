@@ -63,10 +63,130 @@ export interface ParsedHistoryEntry {
     readonly quote?: MessageQuote | undefined;
     readonly attachments?: readonly MessageAttachmentRef[] | undefined;
     readonly refs?: readonly ComposerContextRef[] | undefined;
+    readonly email_source_body_chars?: number | undefined;
   };
   readonly txt: string;
+  /** Budget-only email source text (never injected directly into trusted prompts; ADR-0111). */
+  readonly emailSourceBudgetText?: string | undefined;
   readonly refsList: readonly ComposerContextRef[] | undefined;
   readonly quoteLine: string;
+}
+
+const RESOLVED_CARD_STATUSES = new Set([
+  'approved',
+  'rejected',
+  'denied',
+  'submitted',
+  'completed',
+  'answered',
+  'dismissed',
+  'expired',
+  'cancelled',
+  'changes_requested',
+]);
+
+/**
+ * Projects structured assistant media/delivery blocks (which often ship with empty `text`)
+ * and resolved interaction cards into concise factual text so Main never forgets prior
+ * deliveries, apps, or decisions across subsequent turns (ADR-0111).
+ */
+export function summarizeStructuredBlocksForHistory(blocks: unknown): string {
+  if (!Array.isArray(blocks) || blocks.length === 0) return '';
+  const parts: string[] = [];
+  for (const rawBlock of blocks) {
+    if (!rawBlock || typeof rawBlock !== 'object' || Array.isArray(rawBlock)) continue;
+    const block = rawBlock as Record<string, unknown>;
+    const type = typeof block['type'] === 'string' ? block['type'] : '';
+    if (type === 'delivery_group') {
+      const items = Array.isArray(block['items']) ? block['items'] : [];
+      const itemLabels: string[] = [];
+      for (const rawItem of items.slice(0, 8)) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        const item = rawItem as Record<string, unknown>;
+        const title = typeof item['title'] === 'string' ? item['title'].trim() : '';
+        const boardId = typeof item['board_id'] === 'string' ? item['board_id'] : '';
+        const libId = typeof item['library_item_id'] === 'string' ? item['library_item_id'] : '';
+        const idTag = boardId ? `board_id=${boardId}` : libId ? `library_item_id=${libId}` : '';
+        if (title || idTag) {
+          itemLabels.push(
+            [title || 'deliverable', idTag ? `(${idTag})` : ''].filter(Boolean).join(' '),
+          );
+        }
+      }
+      if (itemLabels.length > 0) {
+        parts.push(`[已交付: ${itemLabels.join('; ')}]`);
+      }
+      continue;
+    }
+    if (type === 'board_preview') {
+      const title = typeof block['title'] === 'string' ? block['title'].trim() : '';
+      const boardId = typeof block['board_id'] === 'string' ? block['board_id'] : '';
+      if (title || boardId) {
+        parts.push(`[应用预览: ${title || 'App'}${boardId ? ` (board_id=${boardId})` : ''}]`);
+      }
+      continue;
+    }
+    if (
+      type === 'file' ||
+      type === 'image' ||
+      type === 'video' ||
+      type === 'audio' ||
+      type === 'table' ||
+      type === 'chart' ||
+      type === 'comparison_table' ||
+      type === 'slider' ||
+      type === 'rating'
+    ) {
+      const title = typeof block['title'] === 'string' ? block['title'].trim() : '';
+      const libId = typeof block['library_item_id'] === 'string' ? block['library_item_id'] : '';
+      parts.push(`[${type}: ${title || type}${libId ? ` (library_item_id=${libId})` : ''}]`);
+    }
+  }
+  return parts.join(' ');
+}
+
+export function summarizeCardRowForHistory(
+  raw: Record<string, unknown> | null | undefined,
+): string {
+  if (!raw || typeof raw !== 'object') return '';
+  const kind = typeof raw['kind'] === 'string' ? raw['kind'].trim() : '';
+  if (kind === 'browser_session') return '';
+  const status = typeof raw['status'] === 'string' ? raw['status'].trim().toLowerCase() : '';
+  if (!status || !RESOLVED_CARD_STATUSES.has(status)) return '';
+  // Project ONLY host-controlled structural fields — never inject untrusted remote MCP
+  // elicitation messages, approval impact_summary prose, or external text into assistant
+  // history or trusted episode summaries (ADR-0111 / AGENTS.md §3).
+  const connector =
+    typeof raw['connector'] === 'string' && /^[a-z0-9._:-]{1,64}$/i.test(raw['connector'].trim())
+      ? raw['connector'].trim()
+      : '';
+  const useCase =
+    typeof raw['use_case'] === 'string' && /^[a-z0-9._:-]{1,64}$/i.test(raw['use_case'].trim())
+      ? raw['use_case'].trim()
+      : '';
+  const metaParts = [
+    connector ? `connector=${connector}` : '',
+    useCase ? `use_case=${useCase}` : '',
+  ].filter(Boolean);
+  return metaParts.length > 0
+    ? `[卡片(${kind || 'card'} · ${status}): ${metaParts.join(' ')}]`
+    : `[卡片(${kind || 'card'} · ${status})]`;
+}
+
+function extractEmailSourceTextForBudget(emailSource: unknown): string {
+  if (!emailSource || typeof emailSource !== 'object' || Array.isArray(emailSource)) return '';
+  const obj = emailSource as Record<string, unknown>;
+  const parts: string[] = [];
+  if (typeof obj['subject'] === 'string' && obj['subject'].trim()) {
+    parts.push(`Subject: ${obj['subject'].trim().slice(0, 400)}`);
+  }
+  if (typeof obj['body_text'] === 'string' && obj['body_text'].trim()) {
+    parts.push(obj['body_text'].slice(0, 16_000));
+  }
+  if (typeof obj['forwarded_excerpt'] === 'string' && obj['forwarded_excerpt'].trim()) {
+    parts.push(obj['forwarded_excerpt'].slice(0, 16_000));
+  }
+  return parts.join('\n');
 }
 
 export function estimateAttachmentTokens(
@@ -92,21 +212,39 @@ export function estimateAttachmentTokens(
 export function parseHistoryRows(rows: readonly RawMessageRow[]): ParsedHistoryEntry[] {
   const parsedEntries: ParsedHistoryEntry[] = [];
   for (const row of rows) {
-    const raw = safeJsonParse<{
-      text?: unknown;
-      quote?: unknown;
-      attachments?: unknown;
-      refs?: unknown;
-    }>(row.content_json);
-    const txt = typeof raw?.text === 'string' ? raw.text.trim() : '';
+    const raw = safeJsonParse<Record<string, unknown>>(row.content_json);
+    if (row.role === 'card') {
+      const cardSummary = summarizeCardRowForHistory(raw);
+      if (!cardSummary) continue;
+      parsedEntries.push({
+        row,
+        parsed: { text: cardSummary },
+        txt: cardSummary,
+        refsList: undefined,
+        quoteLine: '',
+      });
+      continue;
+    }
+    const rawText = typeof raw?.['text'] === 'string' ? raw['text'].trim() : '';
+    const blocksSummary =
+      row.role === 'ailora' ? summarizeStructuredBlocksForHistory(raw?.['blocks']) : '';
+    const txt =
+      rawText && blocksSummary ? `${rawText}\n${blocksSummary}` : rawText || blocksSummary;
+    const emailSourceText =
+      row.role === 'user' ? extractEmailSourceTextForBudget(raw?.['email_source']) : '';
     const quote =
-      raw?.quote && typeof raw.quote === 'object' ? (raw.quote as MessageQuote) : undefined;
-    const attachments = Array.isArray(raw?.attachments)
-      ? (raw.attachments as MessageAttachmentRef[])
+      raw?.['quote'] && typeof raw['quote'] === 'object'
+        ? (raw['quote'] as MessageQuote)
+        : undefined;
+    const attachments = Array.isArray(raw?.['attachments'])
+      ? (raw['attachments'] as MessageAttachmentRef[])
       : undefined;
-    const refsList = Array.isArray(raw?.refs) ? (raw.refs as ComposerContextRef[]) : undefined;
+    const refsList = Array.isArray(raw?.['refs'])
+      ? (raw['refs'] as ComposerContextRef[])
+      : undefined;
     if (
       !txt &&
+      !emailSourceText &&
       (!attachments || attachments.length === 0) &&
       (!refsList || refsList.length === 0)
     ) {
@@ -117,15 +255,20 @@ export function parseHistoryRows(rows: readonly RawMessageRow[]): ParsedHistoryE
       const roleLabel = quote.role === 'user' ? 'user' : 'Ailora';
       quoteLine = `[reply-to ${roleLabel}: ${String(quote.excerpt ?? '').slice(0, 160)}]`;
     }
+    const emailSourceBudgetText = emailSourceText
+      ? [txt, emailSourceText].filter(Boolean).join('\n')
+      : undefined;
     parsedEntries.push({
       row,
       parsed: {
-        ...(typeof raw?.text === 'string' ? { text: raw.text } : {}),
+        ...(typeof raw?.['text'] === 'string' ? { text: raw['text'] } : {}),
         ...(quote ? { quote } : {}),
         ...(attachments ? { attachments } : {}),
         ...(refsList ? { refs: refsList } : {}),
+        ...(emailSourceText ? { email_source_body_chars: emailSourceText.length } : {}),
       },
       txt,
+      ...(emailSourceBudgetText ? { emailSourceBudgetText } : {}),
       refsList,
       quoteLine,
     });
@@ -176,8 +319,8 @@ export function estimateHistoryTokensForRows(rows: readonly RawMessageRow[]): Hi
   const entries = parseHistoryRows(rows);
   const observationEntries: ObservationHistoryEntry[] = entries.map((entry) => ({
     messageId: entry.row.id,
-    role: entry.row.role,
-    text: entry.txt,
+    role: entry.row.role === 'user' ? 'user' : 'ailora',
+    text: entry.emailSourceBudgetText ?? entry.txt,
     attachments: entry.parsed.attachments as readonly ObservationAttachmentRef[] | undefined,
   }));
   const observations = projectHistoryForModel(observationEntries);
@@ -187,7 +330,9 @@ export function estimateHistoryTokensForRows(rows: readonly RawMessageRow[]): Hi
     const entry = entries[index];
     const projection = observations[index];
     if (!entry || !projection) continue;
-    const displayText = projection.masked ? projection.text : entry.txt;
+    const displayText = projection.masked
+      ? projection.text
+      : (entry.emailSourceBudgetText ?? entry.txt);
     historyMessageTokens += estimateTextTokens(historyEntryModelText(entry, displayText)) + 6;
     if (projection.attachments.length > 0) {
       historyAttachmentTokens += estimateAttachmentTokens(projection.attachments);
@@ -261,8 +406,8 @@ export function evaluateThreadLedger(
   const historyEntries = parseHistoryRows(rawRows);
   const observationEntries: ObservationHistoryEntry[] = historyEntries.map((entry) => ({
     messageId: entry.row.id,
-    role: entry.row.role,
-    text: entry.txt,
+    role: entry.row.role === 'user' ? 'user' : 'ailora',
+    text: entry.emailSourceBudgetText ?? entry.txt,
     attachments: entry.parsed.attachments as readonly ObservationAttachmentRef[] | undefined,
   }));
   const observations = projectHistoryForModel(observationEntries);
@@ -272,7 +417,9 @@ export function evaluateThreadLedger(
     const entry = historyEntries[index];
     const projection = observations[index];
     if (!entry || !projection) continue;
-    const displayText = projection.masked ? projection.text : entry.txt;
+    const displayText = projection.masked
+      ? projection.text
+      : (entry.emailSourceBudgetText ?? entry.txt);
     historyMessageTokens += estimateTextTokens(historyEntryModelText(entry, displayText)) + 6;
     if (projection.attachments.length > 0) {
       historyAttachmentTokens += estimateAttachmentTokens(projection.attachments);

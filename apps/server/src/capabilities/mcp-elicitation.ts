@@ -146,7 +146,7 @@ export function createDurableMcpElicitationDecider(options: {
           if (expired) {
             let wiped = false;
             try {
-              vault.deleteSecret(handle);
+              vault.deleteSecretForNamespace(handle, 'mcp');
               wiped = true;
             } catch {
               // Keep content_handle so maintenance can retry deleting the one-time secret.
@@ -172,8 +172,11 @@ export function createDurableMcpElicitationDecider(options: {
 
         let secret = '';
         try {
-          secret = vault.getSecret(handle);
+          secret = vault.getSecretForNamespace(handle, 'mcp');
         } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_AUTH_FORBIDDEN') {
+            throw err;
+          }
           throw new AiloraError(
             'ERR_VAULT_LOCKED',
             'Approved elicitation content is unavailable (vault locked or consumed)',
@@ -251,7 +254,7 @@ export function createDurableMcpElicitationDecider(options: {
         });
         let wiped = false;
         try {
-          vault.deleteSecret(handle);
+          vault.deleteSecretForNamespace(handle, 'mcp');
           wiped = true;
         } catch {
           // Keep the pointer for maintenance retry; consumed_at still blocks replay.
