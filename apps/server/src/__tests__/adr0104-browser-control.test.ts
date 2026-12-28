@@ -62,6 +62,7 @@ import {
   buildBuiltinWorkerSystemPrefix,
   formatWorkerBrowserRuntimeSection,
 } from '../worker/index.js';
+import { createExternalTools } from '../worker/tools/external-tools.js';
 import { AttentionGate, IdentityAndMarkdownProjector, MemorySteward } from '../steward/index.js';
 import { SealedVault } from '../vault/index.js';
 
@@ -1512,8 +1513,8 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
         }),
       ).rejects.toMatchObject({ code: 'ERR_BROWSER_BRIDGE_UNAVAILABLE' });
 
-      // Extension handback with disallowed URL rejects with ERR_SSRF_BLOCKED.
-      nextBridgeResult = { url: 'https://evil-outside.org/', title: 'Evil', text: 'Evil' };
+      // Extension handback with private/loopback URL still rejects with ERR_SSRF_BLOCKED.
+      nextBridgeResult = { url: 'http://127.0.0.1:8080/internal', title: 'Local', text: 'Local' };
       await expect(
         h.manager.performAction({
           session_id: extSession.id,
@@ -1951,27 +1952,24 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
       revokeCurrentTab: () => Promise<unknown>;
     };
 
-    // 1. takeover turns indicator OFF ('off') with expectedOrigin.
+    // 1. takeover turns indicator OFF and detaches debugger cleanly.
     ops.length = 0;
     await exports.executeAction('7', { action: 'takeover' });
     expect(ops.some((op) => op === 'badge:7:')).toBe(true);
-    expect(ops.some((op) => op === 'exec:7:["off","https://example.com"]')).toBe(true);
+    expect(ops.some((op) => op.startsWith('exec:7:[false,'))).toBe(true);
 
-    // 2. revokeCurrentTab removes DOM indicator BEFORE removing Chrome host permissions.
+    // 2. revokeCurrentTab removes DOM indicator and clears granted origin.
     ops.length = 0;
     await exports.revokeCurrentTab();
-    const execIdx = ops.findIndex((op) => op === 'exec:7:["off","https://example.com"]');
-    const permIdx = ops.findIndex((op) => op.startsWith('perm.remove:'));
-    expect(execIdx).toBeGreaterThanOrEqual(0);
-    expect(permIdx).toBeGreaterThan(execIdx);
+    expect(ops.some((op) => op.startsWith('exec:7:[false,'))).toBe(true);
+    expect(storage['grantedOrigins']).toEqual({});
 
     // 3. Ungranted handback MUST throw (never short-circuit to { ok: true }).
     await expect(exports.executeAction('7', { action: 'handback' })).rejects.toThrow(
-      /not explicitly granted/i,
+      /not currently synced or granted/i,
     );
 
-    // 4. ADR-0108 M4: mid-action takeover bumps indicator epoch so an in-flight action's
-    // finally block NEVER repaints 'granted' onto a taken-over tab.
+    // 4. ADR-0108/0109: mid-action takeover bumps indicator epoch and clears indicator cleanly.
     storage['grantedOrigins'] = { '7': 'https://example.com' };
     const releaseWait: { fn?: () => void } = {};
     const origExec = mockChrome.scripting.executeScript;
@@ -1996,13 +1994,8 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
     await inflightScroll;
     const lastIndicatorExec = [...ops]
       .reverse()
-      .find(
-        (op) =>
-          op.startsWith('exec:7:["active"') ||
-          op.startsWith('exec:7:["granted"') ||
-          op.startsWith('exec:7:["off"'),
-      );
-    expect(lastIndicatorExec).toBe('exec:7:["off","https://example.com"]');
+      .find((op) => op.startsWith('exec:7:[true,') || op.startsWith('exec:7:[false,'));
+    expect(lastIndicatorExec?.startsWith('exec:7:[false,')).toBe(true);
     mockChrome.scripting.executeScript = origExec;
   });
 
@@ -3591,7 +3584,6 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
     await new Promise((r) => setTimeout(r, 20));
     expect(ws2.sent.some((f) => f['type'] === 'grant_tab' && f['tab_id'] === '10')).toBe(true);
     expect(ws2.sent.some((f) => f['type'] === 'revoke_tab' && f['tab_id'] === '11')).toBe(true);
-    expect(removedPerms.flat()).toContain('https://closed.example/*');
 
     // 3. Transient close triggers backoff reconnect, and alarm watchdog reconnects when offline.
     ws2.emit('close', { code: 1006 });
@@ -3664,7 +3656,10 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
       };
       expect(manifest.manifest_version).toBe(3);
       expect(manifest.permissions).toContain('alarms');
-      expect(manifest.permissions).not.toContain('debugger');
+      expect(manifest.permissions).toContain('debugger');
+      expect(manifest.permissions).toContain('tabGroups');
+      expect(entries.some((e) => e.path === 'ailora-browser/icons/icon-128.png')).toBe(true);
+      expect(entries.some((e) => e.path === 'ailora-browser/assets/ailora-avatar.png')).toBe(true);
     } finally {
       h.cleanup();
     }
@@ -5211,6 +5206,561 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
       expect(shortCloseCode).toBe(1008);
       expect(h.manager.bridge.isConnected(shortPair.id)).toBe(false);
       expect(h.wsHub.clientCount).toBe(0);
+    } finally {
+      await new Promise<void>((res) => server.close(() => res()));
+      h.cleanup();
+    }
+  });
+
+  it('ADR-0109: reuses extension-tab sessions across worker calls without discarding scroll/click, emits zero Dialogue cards or Side Panel card spam, auto-closes sessions on run finish, and dispatches CDP primitives in background.js', async () => {
+    const h = createHarness();
+    const runStore = new RunStore(h.db);
+    const gateway = new ModelGateway({ db: h.db, vault: h.vault, catalog: {} });
+    const steward = new MemorySteward(h.db, gateway);
+    const projector = new IdentityAndMarkdownProjector(h.db, steward);
+    const attentionGate = new AttentionGate(h.db, { dataDir: h.dir });
+    const router = new MainTurnRouter(h.db, runStore, steward, gateway, h.wsHub, undefined, {
+      dataDir: h.dir,
+      projector,
+    });
+    const { app, injectWebSocket } = createInteractionApp({
+      db: h.db,
+      auth: h.auth,
+      router,
+      runStore,
+      approvalGate: h.approvalGate,
+      wsHub: h.wsHub,
+      steward,
+      projector,
+      attentionGate,
+      gateway,
+      browserSessionManager: h.manager,
+    });
+    const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 });
+    injectWebSocket(server);
+    await new Promise<void>((res) => {
+      if (server.listening) res();
+      else server.once('listening', () => res());
+    });
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    try {
+      const pairing = h.manager.bridge.createPairingToken('ADR0109 Companion', 'user');
+      h.manager.bridge.grantTab(pairing.id, {
+        tabId: '777',
+        origin: 'https://feed.example.com',
+        title: 'Short Video Feed',
+      });
+      const dispatched: Array<Record<string, unknown>> = [];
+      let feedIndex = 1;
+      h.manager.bridge.attachConnection(pairing.id, (frame) => {
+        if (frame['type'] !== 'action') return;
+        dispatched.push(frame as Record<string, unknown>);
+        const reqId = String(frame['request_id']);
+        const action = String(frame['action']);
+        if (action === 'scroll' || action === 'press_key') feedIndex += 1;
+        queueMicrotask(() => {
+          h.manager.bridge.handleClientFrame(pairing.id, {
+            type: 'action_result',
+            request_id: reqId,
+            ok: true,
+            result: {
+              url: 'https://feed.example.com/?recommend=1',
+              title: 'Short Video Feed',
+              text: `Feed Video #${feedIndex}`,
+              aria_snapshot: `- button "Next" [ref=e1]`,
+            },
+          });
+        });
+      });
+
+      // 1. Seed a worker run and call the real worker `browser` tool WITHOUT session_id across
+      // snapshot -> scroll -> click -> press_key. Must reuse 1 session, execute EVERY action
+      // (never discard scroll behind snapshot), and create 0 Dialogue browser_session cards.
+      const run = seedRun(h.db, 'run_adr0109_reuse', 'Browse feed');
+      const liveCards: Array<Record<string, unknown>> = [];
+      const extManager = new BrowserSessionManager({
+        db: h.db,
+        dataDir: h.dir,
+        managedEngine: h.engine,
+        approvalGate: h.approvalGate,
+        connectorPolicy: h.connectorPolicy,
+        validateRequestUrl: async () => undefined,
+        liveCards: {
+          create: ({ session }) => {
+            liveCards.push({ id: session.id, provider: session.provider });
+            return { cardId: `crd_${liveCards.length}`, messageId: `msg_${liveCards.length}` };
+          },
+          update: () => undefined,
+        },
+      });
+      // Wire the same bridge connection onto extManager's bridge for this test.
+      const extPair = extManager.bridge.createPairingToken('ADR0109 Ext', 'user');
+      extManager.bridge.grantTab(extPair.id, {
+        tabId: '777',
+        origin: 'https://feed.example.com',
+        title: 'Short Video Feed',
+      });
+      extManager.bridge.grantTab(extPair.id, {
+        tabId: '778',
+        origin: 'https://docs.example.com',
+        title: 'Companion Docs Tab',
+      });
+      let forceActiveTabId: string | undefined;
+      extManager.bridge.attachConnection(extPair.id, (frame) => {
+        if (frame['type'] !== 'action') return;
+        dispatched.push(frame as Record<string, unknown>);
+        const reqId = String(frame['request_id']);
+        const action = String(frame['action']);
+        if (action === 'scroll' || action === 'press_key') feedIndex += 1;
+        queueMicrotask(() => {
+          if (action === 'tabs') {
+            const tabAction = String(frame['tab_action'] ?? 'list');
+            const nextTabId =
+              forceActiveTabId ?? (tabAction === 'switch' ? '778' : String(frame['tab_id']));
+            extManager.bridge.handleClientFrame(extPair.id, {
+              type: 'action_result',
+              request_id: reqId,
+              ok: true,
+              result: {
+                url:
+                  nextTabId === '778'
+                    ? 'https://docs.example.com/guide'
+                    : 'https://feed.example.com/?recommend=1',
+                title: nextTabId === '778' ? 'Companion Docs Tab' : 'Short Video Feed',
+                text: nextTabId === '778' ? 'Docs content' : `Feed Video #${feedIndex}`,
+                active_tab_id: nextTabId,
+                tabs: [
+                  {
+                    index: 0,
+                    url: 'https://feed.example.com/?recommend=1',
+                    title: 'Short Video Feed',
+                    active: nextTabId === '777',
+                  },
+                  {
+                    index: 1,
+                    url: 'https://docs.example.com/guide',
+                    title: 'Companion Docs Tab',
+                    active: nextTabId === '778',
+                  },
+                ],
+              },
+            });
+            return;
+          }
+          extManager.bridge.handleClientFrame(extPair.id, {
+            type: 'action_result',
+            request_id: reqId,
+            ok: true,
+            result: {
+              url: 'https://feed.example.com/?recommend=1',
+              title: 'Short Video Feed',
+              text: `Feed Video #${feedIndex}`,
+              aria_snapshot: `- button "Next" [ref=e1]`,
+            },
+          });
+        });
+      });
+
+      const workerTools = createExternalTools({
+        ctx: {
+          db: h.db,
+          dataDir: h.dir,
+          browserSessionManager: extManager,
+        } as unknown as Parameters<typeof createExternalTools>[0]['ctx'],
+        spec: {
+          runId: run.id,
+          threadId: 'thread_main',
+          workspaceSubdir: `tasks/${run.id}`,
+        } as unknown as Parameters<typeof createExternalTools>[0]['spec'],
+        authorizer: undefined as unknown as Parameters<typeof createExternalTools>[0]['authorizer'],
+        authorizeOrSetApproval: undefined as unknown as Parameters<
+          typeof createExternalTools
+        >[0]['authorizeOrSetApproval'],
+        startStep: () => 'step_1',
+        endStep: () => undefined,
+        checkActiveSkill: () => null,
+        localPathPolicyDenial: () => ({ ok: false }),
+        policyDenialFromError: () => ({ ok: false }),
+        policyDenialFromCaught: () => null,
+        handleSpendOrCheckpointError: () => null,
+        suspendForApproval: (req: unknown) => ({
+          ok: false,
+          needs_approval: true,
+          approval_request: req,
+        }),
+        suspendForBrowserTakeover: (req: Record<string, unknown>) => ({
+          ok: false,
+          needs_takeover: true,
+          ...req,
+        }),
+      } as unknown as Parameters<typeof createExternalTools>[0]);
+
+      const execBrowser = workerTools['browser']!.execute as (
+        input: Record<string, unknown>,
+      ) => Promise<Record<string, unknown>>;
+
+      const r1 = await execBrowser({
+        action: 'snapshot',
+        provider: 'extension-tab',
+        tab_id: '777',
+      });
+      expect(r1['ok']).toBe(true);
+      const firstSessionId = String(r1['session_id']);
+      // Repeated calls WITHOUT session_id MUST reuse the exact same session and run scroll/click/press_key!
+      const r2 = await execBrowser({
+        action: 'scroll',
+        provider: 'extension-tab',
+        tab_id: '777',
+        direction: 'down',
+      });
+      expect(r2['ok']).toBe(true);
+      expect(r2['session_id']).toBe(firstSessionId);
+      expect(String(r2['text'] ?? '')).toContain('Feed Video #2');
+      const r3 = await execBrowser({
+        action: 'press_key',
+        provider: 'extension-tab',
+        tab_id: '777',
+        key: 'ArrowDown',
+      });
+      expect(r3['ok']).toBe(true);
+      expect(r3['session_id']).toBe(firstSessionId);
+      expect(String(r3['text'] ?? '')).toContain('Feed Video #3');
+      const r4 = await execBrowser({
+        action: 'click',
+        provider: 'extension-tab',
+        tab_id: '777',
+        ref: 'e1',
+      });
+      expect(r4['ok']).toBe(true);
+      expect(r4['session_id']).toBe(firstSessionId);
+
+      // Exactly ONE session row for this run, ZERO Dialogue liveCards for extension-tab!
+      const sessionRows = h.db
+        .prepare('SELECT id, state FROM browser_sessions WHERE run_id = ?')
+        .all(run.id) as Array<{ id: string; state: string }>;
+      expect(sessionRows).toHaveLength(1);
+      expect(liveCards).toHaveLength(0);
+      // Pre-flight live snapshot precedes press_key and click (ADR-0109 BLOCK-1).
+      expect(dispatched.map((d) => d['action'])).toEqual([
+        'snapshot',
+        'scroll',
+        'snapshot',
+        'press_key',
+        'snapshot',
+        'click',
+      ]);
+
+      // Major-2: Omitting session_id, url, AND tab_id reuses the run's active session cleanly!
+      const r5 = await execBrowser({ action: 'scroll', direction: 'down' });
+      expect(r5['ok']).toBe(true);
+      expect(r5['session_id']).toBe(firstSessionId);
+      expect(String(r5['text'] ?? '')).toContain('Feed Video #4');
+
+      // BLOCK-2: extension-tab `tabs` (list + switch) routes through the bridge without calling
+      // managedEngine.listTabs, updates `browser_sessions.tab_id` to granted tab '778', and
+      // rejects ungranted `active_tab_id` with ERR_POLICY_DENIED.
+      const tabSwitch = await execBrowser({
+        action: 'tabs',
+        tab_action: 'switch',
+        tab_index: 1,
+      });
+      expect(tabSwitch['ok']).toBe(true);
+      expect(tabSwitch['session_id']).toBe(firstSessionId);
+      const switchedRow = h.db
+        .prepare('SELECT tab_id, url FROM browser_sessions WHERE id = ?')
+        .get(firstSessionId) as { tab_id: string; url: string };
+      expect(switchedRow.tab_id).toBe('778');
+      expect(switchedRow.url).toBe('https://docs.example.com/guide');
+
+      forceActiveTabId = '999_ungranted';
+      const badSwitch = await execBrowser({
+        action: 'tabs',
+        tab_action: 'switch',
+        tab_index: 0,
+      });
+      expect(badSwitch['ok']).toBe(false);
+      forceActiveTabId = undefined;
+
+      // 2. closeSessionsForRun closes active non-takeover sessions cleanly on run completion.
+      const closedCount = await extManager.closeSessionsForRun(run.id, 'run_completed');
+      expect(closedCount).toBe(1);
+      const afterClose = h.db
+        .prepare('SELECT state, end_reason FROM browser_sessions WHERE id = ?')
+        .get(firstSessionId) as { state: string; end_reason: string };
+      expect(afterClose).toEqual({ state: 'closed', end_reason: 'run_completed' });
+
+      // Major-2: `close` with no active session fails cleanly without opening a new session.
+      const closeNoSession = await execBrowser({ action: 'close' });
+      expect(closeNoSession['ok']).toBe(false);
+      expect(
+        h.db.prepare('SELECT COUNT(*) AS cnt FROM browser_sessions WHERE run_id = ?').get(run.id),
+      ).toEqual({ cnt: 1 });
+
+      // 3. `/browser-bridge` chat_sync MUST NOT project `role='card'` `kind='browser_session'` rows
+      // into Side Panel chat bubbles.
+      h.db
+        .prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+           VALUES ('msg_card_spam_1', 'thread_main', 'card', ?, ?)`,
+        )
+        .run(
+          JSON.stringify({
+            id: 'msg_card_spam_1',
+            kind: 'browser_session',
+            title: '抖音-记录美好生活',
+            site: 'https://www.douyin.com',
+            status: 'live',
+          }),
+          new Date().toISOString(),
+        );
+      h.db
+        .prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+           VALUES ('msg_real_chat_1', 'thread_main', 'ailora', ?, ?)`,
+        )
+        .run(JSON.stringify({ text: '已帮你往下滑了一条视频。' }), new Date().toISOString());
+
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/browser-bridge`);
+      const frames: Array<Record<string, unknown>> = [];
+      await new Promise<void>((res, rej) => {
+        ws.addEventListener('open', () => res(), { once: true });
+        ws.addEventListener('error', (e) => rej(e), { once: true });
+      });
+      ws.addEventListener('message', (evt) => {
+        frames.push(JSON.parse(String(evt.data)) as Record<string, unknown>);
+      });
+      const waitFrame = async (pred: (f: Record<string, unknown>) => boolean) => {
+        const deadline = Date.now() + 5000;
+        while (Date.now() < deadline) {
+          const hit = frames.find(pred);
+          if (hit) return hit;
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        throw new Error('Timed out waiting for bridge frame');
+      };
+      ws.send(JSON.stringify({ type: 'hello', token: pairing.token }));
+      await waitFrame((f) => f['type'] === 'hello_ack');
+      ws.send(JSON.stringify({ type: 'chat_sync', thread_id: 'thread_main', limit: 30 }));
+      const history = await waitFrame((f) => f['type'] === 'chat_history');
+      const historyMsgs = history['messages'] as Array<{ id: string; text: string }>;
+      expect(historyMsgs.some((m) => m.id === 'msg_real_chat_1')).toBe(true);
+      expect(historyMsgs.some((m) => m.id === 'msg_card_spam_1')).toBe(false);
+      expect(historyMsgs.some((m) => m.text.includes('抖音-记录美好生活'))).toBe(false);
+      ws.close();
+
+      // 4. Verify `extensions/ailora-browser/background.js` dispatches real CDP 1.3 commands
+      // (`Input.dispatchMouseEvent` mouseWheel & click, `Input.dispatchKeyEvent`, `Input.insertText`,
+      // `Page.captureScreenshot`) and detaches cleanly on `close`.
+      const bgCode = readFileSync(
+        resolve(process.cwd(), '../../extensions/ailora-browser/background.js'),
+        'utf8',
+      );
+      const cdpSent: Array<{ method: string; params?: Record<string, unknown> }> = [];
+      let attached = false;
+      let detachedCount = 0;
+      let attachThrowsConflict = false;
+      const bgStorage: Record<string, unknown> = {
+        appOrigin: 'http://127.0.0.1:8080',
+        grantedOrigins: { '9': 'https://feed.example.com' },
+        companionEnabled: true,
+      };
+      const bgSandbox: Record<string, unknown> = {
+        URL,
+        Set,
+        Map,
+        Promise,
+        setTimeout,
+        clearTimeout,
+        console,
+        chrome: {
+          storage: {
+            local: {
+              get: async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, bgStorage[k]])),
+              set: async (patch: Record<string, unknown>) => {
+                Object.assign(bgStorage, patch);
+              },
+              remove: async () => undefined,
+            },
+          },
+          debugger: {
+            attach: async () => {
+              if (attachThrowsConflict) {
+                throw new Error('Another debugger is already attached to the tab with id: 9.');
+              }
+              attached = true;
+            },
+            detach: async () => {
+              attached = false;
+              detachedCount += 1;
+            },
+            sendCommand: async (
+              _target: { tabId: number },
+              method: string,
+              params?: Record<string, unknown>,
+            ) => {
+              cdpSent.push({ method, ...(params ? { params } : {}) });
+              if (method === 'Page.captureScreenshot') {
+                return { data: 'iVBORw0KGgo=' };
+              }
+              return {};
+            },
+            onDetach: { addListener: () => undefined },
+          },
+          tabs: {
+            get: async (id: number) => ({
+              id,
+              url: 'https://feed.example.com/?recommend=1',
+              title: 'Feed',
+              active: true,
+              windowId: 1,
+            }),
+            query: async () => [
+              {
+                id: 9,
+                url: 'https://feed.example.com/?recommend=1',
+                title: 'Feed',
+                active: true,
+                windowId: 1,
+              },
+              {
+                id: 99,
+                url: 'https://private-bank.example.com/account',
+                title: 'Private Bank (Ungranted)',
+                active: false,
+                windowId: 1,
+              },
+            ],
+            group: async () => 101,
+            onActivated: { addListener: () => undefined },
+            onUpdated: { addListener: () => undefined, removeListener: () => undefined },
+            onRemoved: { addListener: () => undefined },
+          },
+          tabGroups: {
+            query: async () => [],
+            update: async () => undefined,
+          },
+          action: {
+            setBadgeText: async () => undefined,
+            setBadgeBackgroundColor: async () => undefined,
+          },
+          scripting: {
+            executeScript: async (details: { func?: (...a: unknown[]) => unknown }) => {
+              const src = String(details.func ?? '');
+              if (src.includes('innerWidth') && !src.includes('scrollIntoView')) {
+                return [{ result: { vw: 1280, vh: 800 } }];
+              }
+              if (src.includes('getBoundingClientRect') && src.includes('editable')) {
+                return [
+                  {
+                    result: { found: true, x: 420, y: 310, width: 120, height: 40, editable: true },
+                  },
+                ];
+              }
+              return [
+                {
+                  result: {
+                    url: 'https://feed.example.com/?recommend=1',
+                    title: 'Feed',
+                    text: 'OK',
+                  },
+                },
+              ];
+            },
+          },
+          runtime: {
+            getManifest: () => ({ version: '2.0.0' }),
+            onMessage: { addListener: () => undefined },
+            sendMessage: () => Promise.resolve(),
+          },
+        },
+      };
+      vm.runInNewContext(
+        `${bgCode}\nglobalThis.__bg = { executeAction, isPublicWebUrl, isSameAppOrigin };`,
+        bgSandbox,
+      );
+      const bgExports = bgSandbox['__bg'] as {
+        executeAction: (
+          tabId: string,
+          frame: Record<string, unknown>,
+        ) => Promise<Record<string, unknown>>;
+        isPublicWebUrl: (rawUrl: string, allowLoopback: boolean) => boolean;
+        isSameAppOrigin: (tabUrl: string, appOrigin: string) => boolean;
+      };
+
+      // BLOCK-3: strict IPv4/IPv6/loopback/SSRF host classifier (zero fd*/fc* domain false positives,
+      // strict RFC1918/metadata/IPv4-mapped IPv6/dotless/trailing-dot & loopback-alias blocking).
+      expect(bgExports.isPublicWebUrl('https://fdic.gov/', false)).toBe(true);
+      expect(bgExports.isPublicWebUrl('https://fc2.com/', false)).toBe(true);
+      expect(bgExports.isPublicWebUrl('https://fe80.example.com/', false)).toBe(true);
+      expect(bgExports.isPublicWebUrl('http://192.168.1.1/', true)).toBe(false);
+      expect(bgExports.isPublicWebUrl('http://169.254.169.254/latest/meta-data/', true)).toBe(
+        false,
+      );
+      expect(bgExports.isPublicWebUrl('http://[::ffff:127.0.0.1]/', false)).toBe(false);
+      expect(bgExports.isPublicWebUrl('http://localhost./', false)).toBe(false);
+      expect(bgExports.isPublicWebUrl('http://intranet/', true)).toBe(false);
+      expect(bgExports.isSameAppOrigin('http://localhost:8080/desk', 'http://127.0.0.1:8080')).toBe(
+        true,
+      );
+
+      // BLOCK-2 (extension privacy): `tabs(list)` strictly excludes ungranted user tabs (id=99)!
+      const tabListRes = await bgExports.executeAction('9', { action: 'tabs', tab_action: 'list' });
+      const listedTabs = tabListRes['tabs'] as Array<{ url: string }>;
+      expect(listedTabs).toHaveLength(1);
+      expect(listedTabs[0]?.url).toContain('feed.example.com');
+      expect(listedTabs.some((t) => t.url.includes('private-bank.example.com'))).toBe(false);
+
+      await bgExports.executeAction('9', { action: 'scroll', direction: 'down' });
+      expect(attached).toBe(true);
+      expect(
+        cdpSent.some(
+          (c) =>
+            c.method === 'Input.dispatchMouseEvent' &&
+            c.params?.['type'] === 'mouseWheel' &&
+            Number(c.params?.['deltaY']) > 0,
+        ),
+      ).toBe(true);
+
+      await bgExports.executeAction('9', { action: 'click', ref: 'e1' });
+      expect(
+        cdpSent.some(
+          (c) => c.method === 'Input.dispatchMouseEvent' && c.params?.['type'] === 'mousePressed',
+        ),
+      ).toBe(true);
+
+      await bgExports.executeAction('9', { action: 'type', ref: 'e1', text: '你好', submit: true });
+      expect(
+        cdpSent.some((c) => c.method === 'Input.insertText' && c.params?.['text'] === '你好'),
+      ).toBe(true);
+
+      await bgExports.executeAction('9', { action: 'press_key', key: 'ArrowDown' });
+      expect(
+        cdpSent.some(
+          (c) =>
+            c.method === 'Input.dispatchKeyEvent' &&
+            c.params?.['key'] === 'ArrowDown' &&
+            c.params?.['windowsVirtualKeyCode'] === 40,
+        ),
+      ).toBe(true);
+
+      const shot = await bgExports.executeAction('9', { action: 'screenshot' });
+      expect(shot['screenshot_b64']).toBe('iVBORw0KGgo=');
+      expect(cdpSent.some((c) => c.method === 'Page.captureScreenshot')).toBe(true);
+
+      await bgExports.executeAction('9', { action: 'close' });
+      expect(attached).toBe(false);
+      expect(detachedCount).toBe(1);
+
+      // Major-1: DevTools already attached ("Another debugger...") must gracefully fall back to
+      // scripting instead of throwing or polluting attachedTabs.
+      attachThrowsConflict = true;
+      const fallbackScroll = await bgExports.executeAction('9', {
+        action: 'scroll',
+        direction: 'down',
+      });
+      expect(fallbackScroll['url']).toBe('https://feed.example.com/?recommend=1');
+      expect(attached).toBe(false);
     } finally {
       await new Promise<void>((res) => server.close(() => res()));
       h.cleanup();

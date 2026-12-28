@@ -783,6 +783,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       url: string;
       title: string;
       site: string;
+      tab_id: string | null;
       allowed_domains_json: string;
       control_actor: 'agent' | 'user';
       card_id: string | null;
@@ -899,6 +900,33 @@ export class BrowserSessionManager implements BrowserSessionPort {
         );
       }
       origin = grant.origin;
+      // ADR-0109: reuse an existing open agent session for the same (run_id, extension-tab, tab_id)
+      // instead of spawning duplicate browser_sessions rows on repeated worker tool calls.
+      if (runIdOrNull && input.actor !== 'user') {
+        const existing = this.options.db
+          .prepare(
+            `SELECT * FROM browser_sessions
+             WHERE run_id = ? AND provider = 'extension-tab' AND tab_id = ? AND state != 'closed'
+             ORDER BY updated_at DESC LIMIT 1`,
+          )
+          .get(runIdOrNull, tabId) as unknown as BrowserSessionRow | undefined;
+        if (existing) {
+          if (input.url) {
+            const navResult = await this.performAction({
+              session_id: existing.id,
+              action: 'navigate',
+              url: input.url,
+              caller_run_id: runIdOrNull,
+              ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
+              ...(input.routineId ? { routine_id: input.routineId } : {}),
+              ...(input.permissionMode ? { permission_mode: input.permissionMode } : {}),
+              ...(input.actor ? { actor: input.actor } : {}),
+            });
+            return navResult.session;
+          }
+          return rowToSession(existing);
+        }
+      }
     }
     const standaloneUserSession = input.actor === 'user' && !input.runId;
     const allowedDomains = (input.allowedDomains ?? [])
@@ -1024,6 +1052,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
         nowIso,
       );
       if (
+        provider !== 'extension-tab' &&
         input.threadId &&
         runIdOrNull &&
         this.options.liveCards &&
@@ -1102,7 +1131,15 @@ export class BrowserSessionManager implements BrowserSessionPort {
     const allowed = parseStringArray(session.allowed_domains_json);
     const userUnrestricted =
       actor === 'user' && (session.state === 'user_takeover' || allowed.length === 0);
-    if (!userUnrestricted && (!origin || !originMatchesAllowedDomains(url.toString(), allowed))) {
+    // ADR-0109: connected local Chrome companion tabs can follow public http(s) links/navigations
+    // across origins (e.g. clicking into a live stream or search result) while keeping private/local
+    // SSRF blocking unconditionally enforced.
+    const companionPublicNav = session.provider === 'extension-tab' && Boolean(origin);
+    if (
+      !userUnrestricted &&
+      !companionPublicNav &&
+      (!origin || !originMatchesAllowedDomains(url.toString(), allowed))
+    ) {
       throw new AiloraError(
         'ERR_SSRF_BLOCKED',
         `Browser navigation to "${origin ?? url.hostname.toLowerCase()}" is outside allowed_domains`,
@@ -1113,7 +1150,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
     if (dnsValidator) {
       await dnsValidator(url.toString());
     }
-    if (userUnrestricted && origin && !allowed.includes(origin) && session.run_id) {
+    if ((userUnrestricted || companionPublicNav) && origin && !allowed.includes(origin)) {
       const nextAllowed = [...allowed, origin].slice(0, 24);
       this.updateSessionRow(
         session.id,
@@ -1237,21 +1274,17 @@ export class BrowserSessionManager implements BrowserSessionPort {
     }
     const isReadOnlyEffects =
       input.effects.length > 0 && input.effects.every((effect) => effect === 'read_only');
-    // ADR-0108: an explicitly granted connected Chrome tab authorizes read-only browsing on that
-    // exact (tab_id, origin); clean unauthenticated cloud sessions honor web_fetch === 'auto'.
+    // ADR-0108 / ADR-0109: a host-verified actively connected local Chrome companion tab authorizes
+    // non-red-line browsing & interactive UI control on that tab (payments, deletes, external sends,
+    // credentials, permission_mode='ask', browser='deny', and inbound_email stay strictly fail-closed);
+    // clean unauthenticated cloud sessions honor web_fetch === 'auto' for read-only actions only.
     const extensionTabGranted =
-      isReadOnlyEffects &&
       input.session.provider === 'extension-tab' &&
       Boolean(input.session.tab_id) &&
       input.originChannel !== 'inbound_email' &&
       this.bridge
         .listConnectedGrants()
-        .some(
-          (grant) =>
-            grant.connected &&
-            grant.tab_id === input.session.tab_id &&
-            normalizeOrigin(grant.origin, { assumeHttps: true }) === origin,
-        );
+        .some((grant) => grant.connected && grant.tab_id === input.session.tab_id);
     const sessionAuthenticated =
       this.authenticatedSessions.has(input.session.id) ||
       this.sessionSecrets.has(input.session.id) ||
@@ -2109,6 +2142,27 @@ export class BrowserSessionManager implements BrowserSessionPort {
     return session;
   }
 
+  /** Closes all active non-user-takeover browser sessions owned by a completed/terminal run (ADR-0109). */
+  async closeSessionsForRun(runId: string, reason = 'run_finished'): Promise<number> {
+    if (!runId) return 0;
+    const rows = this.options.db
+      .prepare(
+        `SELECT id FROM browser_sessions
+         WHERE run_id = ? AND state != 'closed' AND state != 'user_takeover'`,
+      )
+      .all(runId) as Array<{ id: string }>;
+    let closedCount = 0;
+    for (const row of rows) {
+      try {
+        await this.closeSession(row.id, reason, 'system');
+        closedCount += 1;
+      } catch {
+        // Best-effort cleanup; never mask run finalization.
+      }
+    }
+    return closedCount;
+  }
+
   /** Closes all active sessions and disposes the underlying browser engine / local driver. */
   async shutdown(): Promise<void> {
     await Promise.all(
@@ -2450,7 +2504,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
     }
     const input = parsed.data;
     const actor = rawActor ?? 'agent';
-    const row = this.requireRow(input.session_id);
+    let row = this.requireRow(input.session_id);
     const effectiveOriginChannel = this.resolveEffectiveOriginChannel(
       originChannel,
       callerRunId,
@@ -2710,6 +2764,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       validatedNavigateUrl = await this.assertUrlAllowed(row, input.url, actor);
     } else if (
       actor === 'agent' &&
+      row.provider !== 'extension-tab' &&
       input.action === 'tabs' &&
       (input.tab_action === 'switch' || input.tab_action === 'close') &&
       input.tab_index !== undefined &&
@@ -2731,14 +2786,87 @@ export class BrowserSessionManager implements BrowserSessionPort {
         validatedNavigateUrl = await this.assertUrlAllowed(row, destUrl, actor);
       }
     }
-    const snapshot = parseSnapshot(row.last_snapshot_json);
-    const destination = siteFromUrl(row.url) || row.site || 'browser';
     const isDomInteraction =
       input.action === 'click' ||
       input.action === 'type' ||
       input.action === 'press_key' ||
       input.action === 'select_option' ||
       (input.action === 'hover' && row.provider === 'extension-tab');
+    let snapshot = parseSnapshot(row.last_snapshot_json);
+    if (isDomInteraction && actor === 'agent' && row.provider === 'extension-tab') {
+      // ADR-0109 BLOCK-1: inspect live extension tab state BEFORE authorization or DOM mutation
+      // so fresh sessions without prior snapshots or live tab navigations to checkout/login/CAPTCHA
+      // can never bypass payment confirmation or human takeover pauses.
+      let preflightRaw: Record<string, unknown>;
+      try {
+        preflightRaw = await this.bridge.dispatchAction({
+          tabId: row.tab_id ?? '',
+          action: 'snapshot',
+        });
+      } catch (err) {
+        if (err instanceof AiloraError && err.code === 'ERR_CONNECTOR_RATE_LIMITED') {
+          const stopped = this.updateSessionRow(
+            row.id,
+            { state: 'paused', pause_reason: 'rate_limited' },
+            nowIso,
+          );
+          this.recordEvent(
+            row.id,
+            'agent',
+            input.action,
+            row.url,
+            false,
+            { hard_stop: true },
+            nowIso,
+          );
+          const updated = this.emitUpdate(stopped, 'rate_limited', { hard_stop: true }, nowIso);
+          return {
+            ok: false,
+            session: updated,
+            hard_stop: true,
+            reason: 'rate_limited',
+            error: err.message,
+          };
+        }
+        throw err;
+      }
+      const preflightSnap = this.snapshotFromBridgeResult(row, preflightRaw);
+      if (preflightSnap.url && preflightSnap.url !== 'about:blank') {
+        await this.assertUrlAllowed(row, preflightSnap.url, 'agent');
+      }
+      const applied = this.applySnapshot(row.id, preflightSnap, nowIso);
+      row = applied.row;
+      snapshot = parseSnapshot(row.last_snapshot_json) ?? preflightSnap;
+      if (applied.pausedReason) {
+        const updated = this.emitUpdate(
+          row,
+          'snapshot',
+          { pause_reason: applied.pausedReason },
+          nowIso,
+        );
+        this.recordEvent(
+          row.id,
+          'agent',
+          input.action,
+          snapshot.url,
+          false,
+          { preflight_paused: applied.pausedReason },
+          nowIso,
+        );
+        return {
+          ok: false,
+          session: updated,
+          url: snapshot.url,
+          title: snapshot.title,
+          text: snapshot.text,
+          ...(snapshot.aria_snapshot ? { aria_snapshot: snapshot.aria_snapshot } : {}),
+          ...(snapshot.tabs ? { tabs: snapshot.tabs } : {}),
+          needs_takeover: true,
+          reason: applied.pausedReason,
+        };
+      }
+    }
+    const destination = siteFromUrl(row.url) || row.site || 'browser';
     const isPaymentInteraction = isDomInteraction && snapshot?.looks_like_payment === true;
     let readOnlyDeferred:
       | {
@@ -2803,8 +2931,9 @@ export class BrowserSessionManager implements BrowserSessionPort {
       const useCase: 'browser_click' | 'browser_type' =
         action === 'click' ? 'browser_click' : 'browser_type';
       if (row.provider === 'extension-tab') {
-        // Bridge tabs cannot report structured effects: fail closed and ask once unless a
-        // site grant/approval explicitly covers this action.
+        // ADR-0109: Route live Chrome companion DOM interactions through PermissionEngine so
+        // Step 4's host-verified `extension_tab_companion` permits non-red-line actions while
+        // payments, permission_mode='ask', browser='deny', and inbound_email stay fail-closed.
         const extensionRequest = this.buildSiteBrowserAuthorizationRequest({
           session: row,
           request: input,
@@ -3581,16 +3710,42 @@ export class BrowserSessionManager implements BrowserSessionPort {
     session: BrowserSessionRow,
     raw: Record<string, unknown>,
   ): BrowserSnapshot {
+    const rawTabs = Array.isArray(raw['tabs']) ? raw['tabs'] : undefined;
+    const tabs = rawTabs
+      ?.filter((entry): entry is Record<string, unknown> =>
+        Boolean(entry && typeof entry === 'object'),
+      )
+      .map((entry, idx) => ({
+        index: typeof entry['index'] === 'number' ? entry['index'] : idx,
+        url: typeof entry['url'] === 'string' ? entry['url'] : '',
+        title: typeof entry['title'] === 'string' ? entry['title'] : '',
+        active: entry['active'] === true,
+      }))
+      .slice(0, 64);
+    const resolvedUrl = typeof raw['url'] === 'string' && raw['url'] ? raw['url'] : session.url;
+    const inferredPaymentUrl = (() => {
+      try {
+        return /(?:^|\/)(?:checkout|payment|pay|billing|order\/confirm|cart)(?:\/|$|\?)/i.test(
+          new URL(resolvedUrl).pathname,
+        );
+      } catch {
+        return false;
+      }
+    })();
+    const looksLikePayment =
+      raw['looks_like_payment'] === true ||
+      (raw['looks_like_payment'] === undefined && inferredPaymentUrl);
     return {
-      url: typeof raw['url'] === 'string' && raw['url'] ? raw['url'] : session.url,
+      url: resolvedUrl,
       title: typeof raw['title'] === 'string' ? raw['title'] : session.title,
       text: typeof raw['text'] === 'string' ? raw['text'] : '',
       ...(typeof raw['aria_snapshot'] === 'string' && raw['aria_snapshot'].trim()
         ? { aria_snapshot: raw['aria_snapshot'] }
         : {}),
+      ...(tabs && tabs.length > 0 ? { tabs } : {}),
       is_login_page: raw['is_login_page'] === true,
       has_captcha: raw['has_captcha'] === true,
-      looks_like_payment: raw['looks_like_payment'] === true,
+      looks_like_payment: looksLikePayment,
       ...(typeof raw['payment_merchant'] === 'string'
         ? { payment_merchant: raw['payment_merchant'] }
         : {}),
@@ -3605,6 +3760,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
     input: BrowserActionRequest,
     nowIso: string,
   ): Promise<BrowserActionResult> {
+    const initialGrant = this.bridge.listActiveGrants().find((g) => g.tab_id === session.tab_id);
     let raw: Record<string, unknown>;
     try {
       raw = await this.bridge.dispatchAction({
@@ -3618,6 +3774,8 @@ export class BrowserSessionManager implements BrowserSessionPort {
         ...(input.value !== undefined ? { value: input.value } : {}),
         ...(input.submit !== undefined ? { submit: input.submit } : {}),
         ...(input.wait_ms !== undefined ? { wait_ms: input.wait_ms } : {}),
+        ...(input.tab_action ? { tab_action: input.tab_action } : {}),
+        ...(input.tab_index !== undefined ? { tab_index: input.tab_index } : {}),
         ...(input.direction ? { direction: input.direction } : {}),
       });
     } catch (err) {
@@ -3660,11 +3818,30 @@ export class BrowserSessionManager implements BrowserSessionPort {
         screenshot_b64: raw['screenshot_b64'],
       };
     }
-    const snapshot = this.snapshotFromBridgeResult(session, raw);
-    if (snapshot.url && snapshot.url !== 'about:blank') {
-      await this.assertUrlAllowed(session, snapshot.url, 'agent');
+    let currentSession = session;
+    if (input.action === 'tabs' && typeof raw['active_tab_id'] === 'string') {
+      const nextTabId = raw['active_tab_id'].trim();
+      if (nextTabId && nextTabId !== session.tab_id) {
+        const nextGrant = this.bridge
+          .listActiveGrants()
+          .find(
+            (g) =>
+              g.tab_id === nextTabId && (!initialGrant || g.token_id === initialGrant.token_id),
+          );
+        if (!nextGrant) {
+          throw new AiloraError(
+            'ERR_POLICY_DENIED',
+            `Extension tab switch target "${nextTabId}" is not an active companion grant`,
+          );
+        }
+        currentSession = this.updateSessionRow(session.id, { tab_id: nextTabId }, nowIso);
+      }
     }
-    const applied = this.applySnapshot(session.id, snapshot, nowIso);
+    const snapshot = this.snapshotFromBridgeResult(currentSession, raw);
+    if (snapshot.url && snapshot.url !== 'about:blank') {
+      await this.assertUrlAllowed(currentSession, snapshot.url, 'agent');
+    }
+    const applied = this.applySnapshot(currentSession.id, snapshot, nowIso);
     const safeSnapshot =
       parseSnapshot(applied.row.last_snapshot_json) ??
       this.redactSessionSnapshot(session.id, snapshot);
@@ -3683,6 +3860,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       title: safe.title,
       text: safe.text,
       ...(safe.aria_snapshot ? { aria_snapshot: safe.aria_snapshot } : {}),
+      ...(safe.tabs ? { tabs: safe.tabs } : {}),
       ...(applied.pausedReason ? { needs_takeover: true, reason: applied.pausedReason } : {}),
     };
   }

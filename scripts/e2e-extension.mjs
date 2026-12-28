@@ -1,31 +1,21 @@
 #!/usr/bin/env node
-/* global chrome, document, window */
+/* global chrome, document */
 /**
- * Ailora Browser Extension E2E (Chrome/Edge MV3, loopback only).
+ * Ailora Browser Companion Extension E2E (Chrome/Edge MV3, loopback only, ADR-0109).
  *
  * Verifies:
- *  - manifest no longer requests `debugger` and extension code has no chrome.debugger usage;
- *  - real Ailora server pairing token flow (auth bootstrap -> bridge/pair -> sidepanel connect),
- *    explicit tab grant, and server-initiated token revoke clearing local storage/permissions;
- *  - local mock bridge WebSocket round-trips action frames (snapshot/navigate/click/type/scroll),
- *    tab revoke, disconnect cleanup, and revoke_token confirmation cleanup.
- *
- * No external network is used. Chrome/Edge native permission prompts and scripting execution are
- * stubbed inside the loaded extension service worker so the test can run headless in CI while
- * still exercising tabs/storage/sidepanel/WebSocket wiring.
+ *  - manifest v2.0.0 declares real Ailora icons, `debugger`, `tabGroups`, `sidePanel`, and `host_permissions`;
+ *  - real Ailora server pairing flow (`#autoPair`, manual connect, automatic active-tab companion sync,
+ *    companion toggle OFF/ON, Side Panel chat send & Markdown rendering, and server-initiated revoke);
+ *  - real Chrome `chrome.debugger` (CDP 1.3) round-trip against live target pages, proving `scroll`
+ *    (`Input.dispatchMouseEvent` `mouseWheel`) and `press_key` (`ArrowDown`) deliver genuine
+ *    `isTrusted === true` events that advance a full-viewport `overflow: hidden` SPA feed;
+ *  - transient active indicator, `#approvals?id=...` deep-link, disconnect, and `revoke_token` cleanup.
  */
 
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -111,18 +101,33 @@ function assert(condition, message) {
 function checkManifestClean() {
   const manifestPath = join(EXTENSION_DIR, 'manifest.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  const optionalPerms = Array.isArray(manifest.optional_permissions)
-    ? manifest.optional_permissions
-    : [];
   const perms = Array.isArray(manifest.permissions) ? manifest.permissions : [];
-  assert(!optionalPerms.includes('debugger'), 'manifest.json still requests optional debugger');
-  assert(!perms.includes('debugger'), 'manifest.json must not request debugger');
-  for (const name of readdirSync(EXTENSION_DIR)) {
-    if (!/\.(?:js|html)$/.test(name)) continue;
-    const text = readFileSync(join(EXTENSION_DIR, name), 'utf8');
-    assert(!text.includes('chrome.debugger'), `${name} references chrome.debugger`);
+  const hostPerms = Array.isArray(manifest.host_permissions) ? manifest.host_permissions : [];
+  assert(perms.includes('debugger'), 'manifest.json must request debugger for CDP control');
+  assert(perms.includes('tabGroups'), 'manifest.json must request tabGroups');
+  assert(perms.includes('sidePanel'), 'manifest.json must request sidePanel');
+  assert(
+    hostPerms.includes('https://*/*') && hostPerms.includes('http://*/*'),
+    'manifest.json must declare http/https host_permissions',
+  );
+  for (const rel of [
+    'icons/icon-16.png',
+    'icons/icon-32.png',
+    'icons/icon-48.png',
+    'icons/icon-128.png',
+    'assets/ailora-avatar.png',
+  ]) {
+    assert(existsSync(join(EXTENSION_DIR, rel)), `Missing required brand asset: ${rel}`);
   }
-  return { permissions: perms, optional_permissions: optionalPerms };
+  assert(
+    manifest.icons && manifest.icons['128'] === 'icons/icon-128.png',
+    'manifest.json missing icons',
+  );
+  assert(
+    manifest.action?.default_icon && manifest.action.default_icon['32'] === 'icons/icon-32.png',
+    'manifest.json missing action.default_icon',
+  );
+  return { permissions: perms, host_permissions: hostPerms, version: manifest.version };
 }
 
 function createTargetHttpServer() {
@@ -136,12 +141,12 @@ function createTargetHttpServer() {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     if (pathName === '/feed') {
       res.end(
-        `<!doctype html><html><head><meta charset="utf-8"><title>Full Viewport SPA Feed</title><style>html,body{margin:0;height:100vh;overflow:hidden;}main{height:100vh;display:flex;align-items:center;justify-content:center;}</style></head><body><main id="stage"><h1 id="feed-status">Feed Item #1</h1></main><script>let idx=1;let lastKey='';const update=(suffix)=>{document.getElementById('feed-status').textContent='Feed Item #'+idx+(suffix?' ('+suffix+')':'');};window.addEventListener('wheel',(e)=>{if(e.deltaY>0){idx+=1;update('wheel');}},{passive:true});window.addEventListener('keydown',(e)=>{if(e.code==='ArrowDown'&&e.keyCode===40){idx+=1;lastKey=e.code+':'+e.keyCode;update(lastKey);}});</script></body></html>`,
+        `<!doctype html><html><head><meta charset="utf-8"><title>Full Viewport SPA Feed</title><style>html,body{margin:0;height:100vh;overflow:hidden;background:#111;color:#fff;font-family:sans-serif;}main{height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;}</style></head><body><main id="stage"><h1 id="feed-status">Feed Item #1</h1><button id="next-btn" type="button">Next Video</button><input id="search-box" type="text" placeholder="Search feed" /></main><script>let idx=1;const update=(suffix)=>{document.getElementById('feed-status').textContent='Feed Item #'+idx+(suffix?' ('+suffix+')':'');};window.addEventListener('wheel',(e)=>{if(e.deltaY>0){idx+=1;update(e.isTrusted?'trusted-wheel':'untrusted-wheel');}},{passive:true});window.addEventListener('keydown',(e)=>{if(e.code==='ArrowDown'){idx+=1;update(e.isTrusted?'trusted-key':'untrusted-key');}});document.getElementById('next-btn').addEventListener('click',(e)=>{idx+=1;update(e.isTrusted?'trusted-click':'untrusted-click');});</script></body></html>`,
       );
       return;
     }
     res.end(
-      `<!doctype html><html><head><meta charset="utf-8"><title>Extension E2E Target${pathName === '/next' ? ' Next' : ''}</title></head><body><h1>Extension E2E Target</h1><button id="btn" type="button">Click me</button><input id="name" type="text" /><p>${pathName}</p></body></html>`,
+      `<!doctype html><html><head><meta charset="utf-8"><title>Extension E2E Target${pathName === '/next' ? ' Next' : ''}</title></head><body><h1>Extension E2E Target</h1><button id="btn" type="button">Click me</button><input id="name" type="text" /><p>${pathName}</p><script>document.getElementById('btn').addEventListener('click',(e)=>{document.getElementById('btn').textContent=e.isTrusted?'Clicked Trusted':'Clicked Untrusted';});</script></body></html>`,
     );
   });
   return new Promise((resolvePromise) => {
@@ -536,43 +541,18 @@ async function main() {
       'missing auto-pair bridge token',
     );
 
-    // Stub native permission prompts / tab scripting while keeping tabs/storage/WS wiring real.
+    // Intercept ONLY the autoPair fetch inside the desk tab (bare test profile has no cookie login);
+    // keep ALL target-page scripting, chrome.debugger CDP, chrome.tabGroups, tabs, storage, and WS 100% REAL!
     await sw.evaluate(
       ({ expectedOrigin, token }) => {
+        const origExec = chrome.scripting.executeScript.bind(chrome.scripting);
         const state = {
-          requested: [],
-          removed: [],
-          scripting: 0,
-          scriptCalls: [],
-          revokedOrigins: new Set(),
           autoPairOrigin: expectedOrigin,
           autoPairToken: token,
+          cdpCommands: [],
         };
         globalThis.__ailoraExtE2E = state;
-        chrome.permissions.contains = async (perm) => {
-          const origin = Array.isArray(perm?.origins) ? perm.origins[0] : '';
-          return Boolean(origin && !state.revokedOrigins.has(origin));
-        };
-        chrome.permissions.request = async (perm) => {
-          state.requested.push(perm);
-          if (Array.isArray(perm?.origins)) {
-            for (const o of perm.origins) state.revokedOrigins.delete(o);
-          }
-          return true;
-        };
-        chrome.permissions.remove = async (perm) => {
-          state.removed.push(perm);
-          if (Array.isArray(perm?.origins)) {
-            for (const o of perm.origins) state.revokedOrigins.add(o);
-          }
-          return true;
-        };
         chrome.scripting.executeScript = async (details) => {
-          state.scripting += 1;
-          state.scriptCalls.push({
-            args: Array.isArray(details?.args) ? details.args : [],
-            funcSource: typeof details?.func === 'function' ? details.func.toString() : '',
-          });
           if (
             Array.isArray(details?.args) &&
             details.args[0] === state.autoPairOrigin &&
@@ -580,55 +560,21 @@ async function main() {
           ) {
             return [{ result: { ok: true, token: state.autoPairToken } }];
           }
-          return [
-            {
-              result: {
-                text: 'Extension E2E target body',
-                is_login_page: false,
-                has_captcha: false,
-                looks_like_payment: false,
-              },
-            },
-          ];
+          return origExec(details);
         };
+        if (chrome.debugger && typeof chrome.debugger.sendCommand === 'function') {
+          const origSend = chrome.debugger.sendCommand.bind(chrome.debugger);
+          chrome.debugger.sendCommand = async (target, method, params) => {
+            state.cdpCommands.push({ method, type: params?.type, key: params?.key });
+            return origSend(target, method, params);
+          };
+        }
       },
       { expectedOrigin: baseUrl, token: autoPairToken.token },
     );
 
     const side = await context.newPage();
     await side.setViewportSize({ width: 390, height: 740 });
-    await side.addInitScript(() => {
-      const sideState = { requested: [], events: [], syncCalls: [], inClickTurn: false };
-      window.__ailoraSideE2E = sideState;
-      window.__ailoraSideE2E.runClick = (id) => {
-        const el = document.getElementById(id);
-        if (!el) throw new Error(`Missing element #${id}`);
-        sideState.inClickTurn = true;
-        try {
-          el.click();
-        } finally {
-          sideState.inClickTurn = false;
-        }
-      };
-      const patchChrome = () => {
-        if (!window.chrome || !window.chrome.permissions || !window.chrome.runtime) return;
-        const origSendMessage = window.chrome.runtime.sendMessage.bind(window.chrome.runtime);
-        window.chrome.permissions.request = (perm) => {
-          const origin = Array.isArray(perm?.origins) ? perm.origins[0] : '';
-          sideState.requested.push(perm);
-          sideState.events.push(`perm_request:${origin}`);
-          sideState.syncCalls.push({ origin, syncInClickTurn: sideState.inClickTurn === true });
-          return Promise.resolve(true);
-        };
-        window.chrome.runtime.sendMessage = (msg, ...rest) => {
-          if (msg && typeof msg === 'object' && typeof msg.type === 'string') {
-            sideState.events.push(`send:${msg.type}`);
-          }
-          return origSendMessage(msg, ...rest);
-        };
-      };
-      patchChrome();
-    });
     await side.goto(`chrome-extension://${extensionId}/sidepanel.html`);
     await side.locator('#autoPair').waitFor({ state: 'visible', timeout: 10_000 });
     await waitFor(
@@ -645,54 +591,29 @@ async function main() {
       return sw.evaluate(fn, arg);
     };
     const storageSnapshot = () => swEvaluate(() => chrome.storage.local.get(null));
-    const stubState = () =>
-      swEvaluate(() => ({
-        requested: globalThis.__ailoraExtE2E.requested,
-        removed: globalThis.__ailoraExtE2E.removed,
-        scripting: globalThis.__ailoraExtE2E.scripting,
-      }));
-    const sideStubState = () =>
-      side.evaluate(() => ({
-        requested: window.__ailoraSideE2E.requested,
-        events: window.__ailoraSideE2E.events,
-        syncCalls: window.__ailoraSideE2E.syncCalls,
-      }));
 
-    // 0) Visual QA capture with Settings drawer open over onboarding card (verifies zero Flexbox clipping).
+    // 0) Visual QA capture with Settings drawer open over onboarding card.
     await side.locator('#settingsToggle').click();
     await side.locator('#bridgeUrl').waitFor({ state: 'visible', timeout: 5000 });
     await side
       .screenshot({ path: join(opts.outDir, 'sidepanel-drawer-open.png') })
       .catch(() => undefined);
 
-    // 0b) Test 1-click #autoPair against real Ailora desk tab + same-tick sync permission + temp permission drop.
+    // 0b) Test 1-click #autoPair against real Ailora desk tab (no manual permission prompt!).
     const ailoraTab = await context.newPage();
     await ailoraTab.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
     await side.locator('#bridgeUrl').fill(`ws://127.0.0.1:${opts.port}/browser-bridge`);
     await side.locator('#save').click();
-    await side.evaluate(() => window.__ailoraSideE2E.runClick('autoPair'));
+    await side.locator('#autoPair').click();
     await waitFor(
-      async () => (await side.locator('#status').textContent())?.includes('已连接到本机 Ailora'),
+      async () => (await side.locator('#status').textContent())?.includes('已连接'),
       8000,
       'autoPair real server connected status',
     );
-    const autoPairSideStubs = await sideStubState();
-    const autoPairPermCall = autoPairSideStubs.syncCalls.find((c) => c.origin === `${baseUrl}/*`);
-    assert(
-      autoPairPermCall && autoPairPermCall.syncInClickTurn === true,
-      `#autoPair must invoke chrome.permissions.request synchronously in click turn (${JSON.stringify(autoPairSideStubs.syncCalls)})`,
-    );
-    const autoPairSwStubs = await stubState();
-    assert(
-      autoPairSwStubs.removed.some(
-        (p) => Array.isArray(p.origins) && p.origins.includes(`${baseUrl}/*`),
-      ),
-      'autoPair did not immediately drop temporary appOrigin host permission',
-    );
-    report.checks.auto_pair_sync_and_cleanup = true;
+    report.checks.auto_pair_connected = true;
     await ailoraTab.close().catch(() => undefined);
 
-    // Disconnect autoPairToken first, then switch to manual pair token to test Settings drawer connect + server revoke flow.
+    // Disconnect autoPairToken, then connect via manual pair token to test Settings drawer connect + server revoke flow.
     await side.locator('#settingsToggle').click();
     await side.locator('#disconnect').waitFor({ state: 'visible', timeout: 5000 });
     await side.locator('#disconnect').click();
@@ -705,7 +626,7 @@ async function main() {
     await side.locator('#pairingToken').fill(pair.token);
     await side.locator('#connect').click();
     await waitFor(
-      async () => (await side.locator('#status').textContent())?.includes('已连接到本机 Ailora'),
+      async () => (await side.locator('#status').textContent())?.includes('已连接'),
       8000,
       'sidepanel real server connected status',
     );
@@ -720,7 +641,7 @@ async function main() {
     );
     report.checks.real_server_connected = true;
 
-    // Target HTTP page for explicit tab grant.
+    // 2) Seamless automatic active-tab companion sync (ZERO manual per-tab grant click required!).
     targetServer = await createTargetHttpServer();
     const targetUrl = `http://127.0.0.1:${targetServer.port}/`;
     const targetPage = await context.newPage();
@@ -733,48 +654,18 @@ async function main() {
     }, targetUrl);
     assert(targetTab, 'target tab not found via chrome.tabs');
     await waitFor(
-      async () =>
-        (await side.locator('#tabInfo').textContent())?.includes(`127.0.0.1:${targetServer.port}`),
-      6000,
-      'sidepanel active tab info sync',
-    );
-
-    // 2) Explicit tab grant from sidepanel UI — verifies SAME-TICK MV3 Rule 20 synchronous permission request.
-    await side.evaluate(() => window.__ailoraSideE2E.runClick('grant'));
-    await waitFor(
-      async () => (await side.locator('#tabBadge').textContent())?.includes('已共享'),
+      async () => {
+        const grantsAfter = await fetchJson(`${baseUrl}/api/browser/bridge/status`, {
+          headers: { authorization: `Bearer ${redeemed.device_token}` },
+        });
+        return (grantsAfter.grants ?? []).some(
+          (g) => g.tab_id === targetTab.id && g.origin === `http://127.0.0.1:${targetServer.port}`,
+        );
+      },
       8000,
-      'tab grant badge',
+      'automatic companion active-tab sync on real server',
     );
-    const grantsAfter = await fetchJson(`${baseUrl}/api/browser/bridge/status`, {
-      headers: { authorization: `Bearer ${redeemed.device_token}` },
-    });
-    assert(
-      (grantsAfter.grants ?? []).some(
-        (g) => g.tab_id === targetTab.id && g.origin === `http://127.0.0.1:${targetServer.port}`,
-      ),
-      'real server bridge status missing active tab grant',
-    );
-    const storedAfterGrant = await storageSnapshot();
-    assert(
-      storedAfterGrant.grantedOrigins &&
-        storedAfterGrant.grantedOrigins[targetTab.id] === `http://127.0.0.1:${targetServer.port}`,
-      'extension storage missing granted origin',
-    );
-    const sideStubs = await sideStubState();
-    const expectedOriginPattern = `http://127.0.0.1:${targetServer.port}/*`;
-    const grantSyncCall = sideStubs.syncCalls.find((c) => c.origin === expectedOriginPattern);
-    assert(
-      grantSyncCall && grantSyncCall.syncInClickTurn === true,
-      `#grant must invoke chrome.permissions.request synchronously in click turn (${JSON.stringify(sideStubs.syncCalls)})`,
-    );
-    let stubs = await stubState();
-    assert(
-      stubs.requested.length === 0,
-      'service worker should not fall back to async permissions.request when sidepanel requested synchronously',
-    );
-    report.checks.tab_granted = true;
-    report.checks.sync_permission_request = true;
+    report.checks.auto_companion_tab_sync = true;
 
     await side
       .screenshot({ path: join(opts.outDir, 'sidepanel-connected.png') })
@@ -806,7 +697,7 @@ async function main() {
     );
     report.checks.sidepanel_chat_send = true;
 
-    // 3) Server-initiated token revoke clears local token, tracked grants, and host permissions.
+    // 3) Server-initiated token revoke clears local token & tracked grants.
     await fetchJson(`${baseUrl}/api/browser/bridge/tokens/${pair.id}/revoke`, {
       method: 'POST',
       headers: bearerHeaders,
@@ -820,20 +711,9 @@ async function main() {
       8000,
       'server token revoke local cleanup',
     );
-    stubs = await stubState();
-    assert(
-      stubs.removed.some(
-        (p) =>
-          Array.isArray(p.origins) && p.origins.includes(`http://127.0.0.1:${targetServer.port}/*`),
-      ),
-      'server token revoke did not remove host permission',
-    );
     report.checks.server_token_revoke_cleanup = true;
 
-    // 4) Mock bridge: hello_ack gating, grant/action/revoke_tab/disconnect/revoke_token round trips.
-    await swEvaluate((originPattern) => {
-      globalThis.__ailoraExtE2E.revokedOrigins.delete(originPattern);
-    }, expectedOriginPattern);
+    // 4) Mock bridge: hello_ack gating + REAL Chrome `chrome.debugger` CDP actions against live pages!
     mockBridge = await createMockBridgeWsServer();
     if (await side.locator('#settingsDrawer').isHidden()) {
       await side.locator('#settingsToggle').click();
@@ -843,7 +723,6 @@ async function main() {
     await side.locator('#connect').click();
     const hello = await mockBridge.waitForFrame((frame) => frame.type === 'hello');
     assert(hello.frame.token === 'mock-token-e2e', 'mock bridge hello token mismatch');
-    // Must NOT report connected before server sends hello_ack!
     const preAckStatus = await side.evaluate(() => chrome.runtime.sendMessage({ type: 'status' }));
     assert(preAckStatus.connected === false, 'extension reported connected before hello_ack');
     report.checks.hello_ack_gated = true;
@@ -851,20 +730,20 @@ async function main() {
     const mockConn = hello.conn;
     mockConn.send({ type: 'hello_ack', token_id: 'btok_mock_e2e', ws_path: '/browser-bridge' });
     await waitFor(
-      async () => (await side.locator('#status').textContent())?.includes('已连接到本机 Ailora'),
+      async () => (await side.locator('#status').textContent())?.includes('已连接'),
       6000,
       'mock bridge connected status',
     );
 
     await targetPage.bringToFront();
-    await side.evaluate(() => document.getElementById('grant').click());
-    const grantFrame = await mockBridge.waitForFrame((frame) => frame.type === 'grant_tab');
-    assert(grantFrame.frame.tab_id === targetTab.id, 'mock grant_tab tab id mismatch');
+    const grantFrame = await mockBridge.waitForFrame(
+      (frame) => frame.type === 'grant_tab' && frame.tab_id === targetTab.id,
+    );
     assert(
       grantFrame.frame.origin === `http://127.0.0.1:${targetServer.port}`,
-      'mock grant_tab origin mismatch',
+      'mock auto grant_tab origin mismatch',
     );
-    report.checks.mock_grant_tab_frame = true;
+    report.checks.mock_auto_grant_tab_frame = true;
 
     const actionResults = {};
     const sendAction = async (frame) => {
@@ -885,113 +764,103 @@ async function main() {
       });
       return resultFrame.frame.result;
     };
+
     const snapshotResult = await sendAction({
       request_id: 'req_snapshot_1',
       action: 'snapshot',
     });
     assert(
-      snapshotResult.text === 'Extension E2E target body' && snapshotResult.url === targetUrl,
-      'snapshot action result mismatch',
+      typeof snapshotResult.text === 'string' &&
+        snapshotResult.text.includes('Extension E2E Target'),
+      `snapshot text mismatch: ${JSON.stringify(snapshotResult)}`,
     );
-    const navigateResult = await sendAction({
-      request_id: 'req_navigate_1',
-      action: 'navigate',
-      url: `${targetUrl}next`,
+
+    // Real CDP click -> button listener verifies `e.isTrusted === true`!
+    const clickResult = await sendAction({
+      request_id: 'req_click_1',
+      action: 'click',
+      selector: '#btn',
     });
     assert(
-      typeof navigateResult.url === 'string' && navigateResult.url.endsWith('/next'),
-      'navigate action did not update tab URL',
+      typeof clickResult.text === 'string' && clickResult.text.includes('Clicked Trusted'),
+      `CDP click did not produce trusted click: ${JSON.stringify(clickResult.text)}`,
     );
-    await sendAction({ request_id: 'req_click_1', action: 'click', selector: '#btn' });
+    report.checks.cdp_trusted_click = true;
+
+    // Real CDP Input.insertText typing!
     await sendAction({
       request_id: 'req_type_1',
       action: 'type',
       selector: '#name',
-      text: 'hello',
+      text: '你好 Ailora',
     });
-    await sendAction({ request_id: 'req_scroll_1', action: 'scroll', direction: 'down' });
-    await sendAction({ request_id: 'req_press_key_1', action: 'press_key', key: 'ArrowDown' });
+    const typedValue = await targetPage.locator('#name').inputValue();
+    assert(typedValue === '你好 Ailora', `CDP type mismatch: got "${typedValue}"`);
+    report.checks.cdp_trusted_type = true;
 
-    // ADR-0108: verify the exact background.js injected functions for two-state indicator,
-    // full-viewport overflow:hidden SPA WheelEvent scroll, and ArrowDown code/keyCode press_key
-    // against a real Chromium /feed page.
-    const capturedCalls = await swEvaluate(() => globalThis.__ailoraExtE2E.scriptCalls);
-    const indicatorCalls = capturedCalls.filter((c) =>
-      c.funcSource.includes('__ailora_bridge_indicator__'),
-    );
-    const indicatorModes = indicatorCalls.map((c) => c.args[0]);
+    // Real navigate -> /feed full-viewport overflow:hidden SPA page!
+    const feedResult = await sendAction({
+      request_id: 'req_navigate_feed',
+      action: 'navigate',
+      url: `${targetUrl}feed`,
+    });
     assert(
-      indicatorModes.includes('active') && indicatorModes[indicatorModes.length - 1] === 'granted',
-      `expected active -> granted indicator transitions, got ${JSON.stringify(indicatorModes)}`,
-    );
-    const scrollCall = [...capturedCalls]
-      .reverse()
-      .find((c) => c.funcSource.includes("new WheelEvent('wheel'"));
-    const pressKeyCall = [...capturedCalls]
-      .reverse()
-      .find((c) => c.funcSource.includes('ArrowDown') && c.funcSource.includes('keyCode: 40'));
-    const indicatorCall = indicatorCalls[indicatorCalls.length - 1];
-    assert(
-      scrollCall && pressKeyCall && indicatorCall,
-      'missing captured ADR-0108 injected scripts',
+      typeof feedResult.text === 'string' && feedResult.text.includes('Feed Item #1'),
+      `navigate to /feed failed: ${JSON.stringify(feedResult.text)}`,
     );
 
-    await targetPage.goto(`${targetUrl}feed`, { waitUntil: 'domcontentloaded' });
-    const feedOrigin = `http://127.0.0.1:${targetServer.port}`;
-    const indicatorCheck = await targetPage.evaluate(
-      ({ fnSrc, origin }) => {
-        const fn = new Function(`return (${fnSrc});`)();
-        fn('active', origin);
-        const activeNode = document.getElementById('__ailora_bridge_indicator__');
-        const activeState = {
-          mode: activeNode?.dataset.mode || '',
-          text: activeNode?.textContent || '',
-        };
-        fn('granted', origin);
-        const grantedNode = document.getElementById('__ailora_bridge_indicator__');
-        const grantedState = {
-          mode: grantedNode?.dataset.mode || '',
-          text: grantedNode?.textContent || '',
-        };
-        return { activeState, grantedState };
-      },
-      { fnSrc: indicatorCall.funcSource, origin: feedOrigin },
-    );
+    // Real CDP mouseWheel scroll -> MUST fire `e.isTrusted === true` on full-viewport SPA!
+    const scrollResult = await sendAction({
+      request_id: 'req_scroll_feed',
+      action: 'scroll',
+      direction: 'down',
+    });
     assert(
-      indicatorCheck.activeState.mode === 'active' &&
-        indicatorCheck.activeState.text.includes('正在操作此标签页') &&
-        indicatorCheck.grantedState.mode === 'granted' &&
-        indicatorCheck.grantedState.text.includes('已共享给 Ailora'),
-      `unexpected two-state indicator DOM result: ${JSON.stringify(indicatorCheck)}`,
+      typeof scrollResult.text === 'string' &&
+        scrollResult.text.includes('Feed Item #2 (trusted-wheel)'),
+      `CDP mouseWheel scroll failed on SPA feed: ${JSON.stringify(scrollResult.text)}`,
     );
-    report.checks.two_state_indicator_honest = true;
+    report.checks.cdp_trusted_wheel_scroll = true;
 
-    const spaResult = await targetPage.evaluate(
-      ({ scrollSrc, keySrc, origin }) => {
-        const scrollFn = new Function(`return (${scrollSrc});`)();
-        const keyFn = new Function(`return (${keySrc});`)();
-        const before = document.getElementById('feed-status')?.textContent || '';
-        const scrollRes = scrollFn('down', origin);
-        const afterWheel = document.getElementById('feed-status')?.textContent || '';
-        const keyRes = keyFn('ArrowDown', origin);
-        const afterKey = document.getElementById('feed-status')?.textContent || '';
-        return { before, scrollRes, afterWheel, keyRes, afterKey };
-      },
-      { scrollSrc: scrollCall.funcSource, keySrc: pressKeyCall.funcSource, origin: feedOrigin },
-    );
+    // Real CDP ArrowDown press_key -> MUST fire `e.isTrusted === true` on full-viewport SPA!
+    const keyResult = await sendAction({
+      request_id: 'req_key_feed',
+      action: 'press_key',
+      key: 'ArrowDown',
+    });
     assert(
-      spaResult.before === 'Feed Item #1' &&
-        spaResult.scrollRes?.mode === 'wheel' &&
-        spaResult.afterWheel === 'Feed Item #2 (wheel)' &&
-        spaResult.keyRes?.code === 'ArrowDown' &&
-        spaResult.keyRes?.keyCode === 40 &&
-        spaResult.afterKey === 'Feed Item #3 (ArrowDown:40)',
-      `SPA feed WheelEvent/ArrowDown check failed: ${JSON.stringify(spaResult)}`,
+      typeof keyResult.text === 'string' && keyResult.text.includes('Feed Item #3 (trusted-key)'),
+      `CDP ArrowDown failed on SPA feed: ${JSON.stringify(keyResult.text)}`,
     );
-    report.checks.spa_wheel_scroll_and_key_metadata = true;
-    report.checks.mock_actions_round_trip = Object.keys(actionResults).length === 6;
+    report.checks.cdp_trusted_keydown = true;
 
-    // 4b) Verify live streamed chat.delta (`text` + `done`) + `#approvals?id=...` deep-link.
+    // Real CDP Page.captureScreenshot (works even when sidepanel is focused)!
+    const shotResult = await sendAction({
+      request_id: 'req_shot_1',
+      action: 'screenshot',
+    });
+    assert(
+      typeof shotResult.screenshot_b64 === 'string' && shotResult.screenshot_b64.length > 500,
+      'CDP screenshot returned empty payload',
+    );
+    report.checks.cdp_screenshot = true;
+
+    // Confirm real CDP commands fired and no leftover in-page indicator remains when idle!
+    const cdpLog = await swEvaluate(() => globalThis.__ailoraExtE2E.cdpCommands);
+    assert(
+      cdpLog.some((c) => c.method === 'Input.dispatchMouseEvent' && c.type === 'mouseWheel') &&
+        cdpLog.some((c) => c.method === 'Input.dispatchKeyEvent' && c.key === 'ArrowDown') &&
+        cdpLog.some((c) => c.method === 'Page.captureScreenshot'),
+      `expected real CDP commands, got ${JSON.stringify(cdpLog)}`,
+    );
+    const lingeringIndicator = await targetPage.evaluate(() =>
+      Boolean(document.getElementById('__ailora_bridge_indicator__')),
+    );
+    assert(lingeringIndicator === false, 'in-page indicator should vanish when idle');
+    report.checks.transient_indicator_clean = true;
+    report.checks.mock_actions_round_trip = Object.keys(actionResults).length === 7;
+
+    // 4b) Verify live streamed chat.delta Markdown rendering + `#approvals?id=...` deep-link.
     mockConn.send({
       type: 'chat_history',
       thread_id: 'thread_main',
@@ -999,14 +868,20 @@ async function main() {
         {
           id: 'msg_u1',
           role: 'user',
-          text: '帮我看看这个页面有什么重点？',
+          text: '帮我刷两条视频看看重点',
+          created_at: new Date().toISOString(),
+        },
+        {
+          id: 'msg_a1',
+          role: 'ailora',
+          text: '已帮你向下刷了两屏：\n\n- **第 1 条**：技术教程视频\n- **第 2 条**：现场直播，已停在当前画面',
           created_at: new Date().toISOString(),
         },
       ],
       pending_approvals: [
         {
           id: 'apr_e2e_deeplink',
-          summary: '确认页面提交操作',
+          summary: '确认页面付款操作',
           kind: 'browser',
         },
       ],
@@ -1016,6 +891,10 @@ async function main() {
       5000,
       'approval bar visible in side panel',
     );
+    const strongCount = await side.locator('#chatMessages strong').count();
+    assert(strongCount >= 2, `expected Markdown <strong> rendering, got ${strongCount}`);
+    report.checks.sidepanel_markdown_rendered = true;
+
     await side.locator('#openApprovals').click();
     await waitFor(
       async () => {
@@ -1027,7 +906,6 @@ async function main() {
       5000,
       'openApprovals deep-link tab hash #approvals?id=apr_e2e_deeplink',
     );
-    // Close the temporary approval deep-link tab opened against mock bridge origin.
     await side.evaluate(async () => {
       const tabs = await chrome.tabs.query({});
       for (const t of tabs) {
@@ -1037,6 +915,7 @@ async function main() {
       }
     });
     report.checks.sidepanel_approvals_deeplink = true;
+
     mockConn.send({
       type: 'chat_event',
       frame: {
@@ -1044,7 +923,7 @@ async function main() {
         stream_id: 'str_e2e_1',
         thread_id: 'thread_main',
         chunk_seq: 0,
-        text: '你好，',
+        text: '正在继续浏览，',
         done: false,
       },
     });
@@ -1055,33 +934,29 @@ async function main() {
         stream_id: 'str_e2e_1',
         thread_id: 'thread_main',
         chunk_seq: 1,
-        text: '已看到当前共享页面。',
+        text: '已经看到 **第 3 条视频**。',
         done: true,
       },
     });
     await waitFor(
       async () =>
-        (await side.locator('#chatMessages').textContent())?.includes('你好，已看到当前共享页面。'),
+        (await side.locator('#chatMessages').textContent())?.includes('已经看到 第 3 条视频'),
       5000,
       'sidepanel streamed chat.delta text rendered',
     );
     await side.screenshot({ path: join(opts.outDir, 'sidepanel-chat.png') }).catch(() => undefined);
     report.checks.sidepanel_stream_delta_rendered = true;
 
-    // tab revoke
-    await targetPage.bringToFront();
-    await side.evaluate(() => document.getElementById('revoke').click());
+    // 4c) Companion Browse toggle OFF revokes active tab & detaches debugger cleanly.
+    await side.locator('#companionToggle').click();
     const revokeFrame = await mockBridge.waitForFrame((frame) => frame.type === 'revoke_tab');
-    assert(revokeFrame.frame.tab_id === targetTab.id, 'mock revoke_tab tab id mismatch');
+    assert(revokeFrame.frame.tab_id === targetTab.id, 'companion toggle off revoke_tab mismatch');
     await waitFor(
-      async () => {
-        const stored = await storageSnapshot();
-        return stored.grantedOrigins && Object.keys(stored.grantedOrigins).length === 0;
-      },
+      async () => (await side.locator('#companionToggle').getAttribute('aria-checked')) === 'false',
       5000,
-      'tab revoke storage cleanup',
+      'companion toggle aria-checked false',
     );
-    report.checks.tab_revoke_cleanup = true;
+    report.checks.companion_toggle_off_cleanup = true;
 
     // disconnect cleanup (token remains stored)
     if (await side.locator('#settingsDrawer').isHidden()) {
@@ -1107,7 +982,7 @@ async function main() {
     const mockConn2 = hello2.conn;
     mockConn2.send({ type: 'hello_ack', token_id: 'btok_mock_e2e', ws_path: '/browser-bridge' });
     await waitFor(
-      async () => (await side.locator('#status').textContent())?.includes('已连接到本机 Ailora'),
+      async () => (await side.locator('#status').textContent())?.includes('已连接'),
       6000,
       'mock bridge reconnect status',
     );

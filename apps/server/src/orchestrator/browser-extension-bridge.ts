@@ -538,6 +538,8 @@ export class BrowserExtensionBridge {
     readonly value?: string | undefined;
     readonly submit?: boolean | undefined;
     readonly wait_ms?: number | undefined;
+    readonly tab_action?: 'list' | 'switch' | 'close' | 'new' | undefined;
+    readonly tab_index?: number | undefined;
     readonly direction?: 'up' | 'down' | 'top' | 'bottom' | undefined;
     readonly timeoutMs?: number | undefined;
   }): Promise<Record<string, unknown>> {
@@ -576,11 +578,13 @@ export class BrowserExtensionBridge {
         ...(input.url ? { url: input.url } : {}),
         ...(input.ref ? { ref: input.ref } : {}),
         ...(input.selector ? { selector: input.selector } : {}),
-        ...(input.text ? { text: input.text } : {}),
+        ...(input.text !== undefined ? { text: input.text } : {}),
         ...(input.key ? { key: input.key } : {}),
         ...(input.value !== undefined ? { value: input.value } : {}),
         ...(input.submit !== undefined ? { submit: input.submit } : {}),
         ...(input.wait_ms !== undefined ? { wait_ms: input.wait_ms } : {}),
+        ...(input.tab_action ? { tab_action: input.tab_action } : {}),
+        ...(input.tab_index !== undefined ? { tab_index: input.tab_index } : {}),
         ...(input.direction ? { direction: input.direction } : {}),
       });
     });

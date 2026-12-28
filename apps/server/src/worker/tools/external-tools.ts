@@ -813,13 +813,40 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
           const skillDenied = checkActiveSkill('browser', grantHost || undefined);
           if (skillDenied) return { ok: false, skill_scope_denied: true, error: skillDenied };
         }
-        if (!session_id && !url && !isExtensionOpen) {
+        let targetSessionId = session_id;
+        if (!targetSessionId && !isExtensionOpen) {
+          // ADR-0109: reuse an existing open session owned by this run when the caller omitted
+          // `session_id` (e.g. `scroll`, `tabs`, `click`, `takeover`, `close`) BEFORE rejecting
+          // missing `url`/`tab_id`.
+          const shouldReuseExisting = !url || brokerAction === 'tabs';
+          if (shouldReuseExisting) {
+            const reusable = ctx.browserSessionManager
+              .getRuntimeStatus?.()
+              .active_sessions.find(
+                (s) =>
+                  s.run_id === spec.runId &&
+                  s.state !== 'closed' &&
+                  !(effectiveOriginChannel === 'inbound_email' && s.provider === 'extension-tab') &&
+                  (!provider || s.provider === provider),
+              );
+            if (reusable) {
+              targetSessionId = reusable.id;
+            }
+          }
+        }
+        if (!targetSessionId && (brokerAction === 'close' || brokerAction === 'takeover')) {
+          return {
+            ok: false,
+            error: `Browser action "${action}" requires an active session_id.`,
+          };
+        }
+        if (!targetSessionId && !url && !isExtensionOpen) {
           return {
             ok: false,
             error: 'A browser session_id, url, or (provider="extension-tab" + tab_id) is required.',
           };
         }
-        if (!session_id && url && isPrivateOrLocalHostname(url)) {
+        if (!targetSessionId && url && isPrivateOrLocalHostname(url)) {
           return { ok: false, error: 'Browser access to private/local URLs is blocked.' };
         }
         const wrapTabsForModel = (
@@ -837,11 +864,10 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
             }),
           }));
         const sid = startStep(
-          `正在浏览网页 ${url ?? session_id ?? ''}`,
+          `正在浏览网页 ${url ?? targetSessionId ?? ''}`,
           'worker.browser',
           url ? `打开：${url}` : `动作：${action}`,
         );
-        let targetSessionId = session_id;
         try {
           if (isFillCredential) {
             if (typeof ctx.browserSessionManager.fillCredential !== 'function') {
@@ -910,76 +936,83 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
             };
           }
           if (!targetSessionId) {
+            const shouldNavigateOnOpen =
+              Boolean(url) && !(isExtensionOpen && brokerAction === 'tabs');
             const opened = await ctx.browserSessionManager.openSession({
               runId: spec.runId,
               threadId: spec.threadId,
               ...(provider ? { provider } : {}),
               ...(tab_id ? { tabId: tab_id } : {}),
-              ...(url ? { url } : {}),
+              ...(shouldNavigateOnOpen && url ? { url } : {}),
               ...(effectiveOriginChannel ? { originChannel: effectiveOriginChannel } : {}),
               ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
               ...(ctx.permissionMode ? { permissionMode: ctx.permissionMode } : {}),
             });
             targetSessionId = opened.id;
-            const snap = await ctx.browserSessionManager.performAction({
-              session_id: targetSessionId,
-              action: 'snapshot',
-              caller_run_id: spec.runId,
-              ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
-              ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
-              ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
-            });
-            const ok = snap.ok && !snap.needs_takeover;
-            const snapTitle = snap.title
-              ? wrapUntrustedExternalContent(
-                  `${snap.url ?? url ?? targetSessionId}#title`,
-                  snap.title,
-                  { maxContentChars: 300 },
-                )
-              : undefined;
-            const safeSnapTabs = wrapTabsForModel(snap.tabs);
-            endStep(
-              sid,
-              `浏览网页：${snap.session.site || targetSessionId}`,
-              'worker.browser',
-              ok,
-              snap.ok
-                ? `已打开页面（会话 \`${targetSessionId}\`，状态 \`${snap.session.state}\`）。`
-                : `浏览器操作需要处理：${snap.error ?? snap.reason ?? snap.session.state}`,
-              {
-                ...(snap.session.site ? { site: snap.session.site } : {}),
-                state: snap.session.state,
+            // Only return immediately for snapshot/inspect_url or navigate-with-url (already navigated
+            // in openSession). For scroll/click/type/press_key/screenshot/etc., fall through so the
+            // requested action actually executes on the opened/reused session!
+            if (brokerAction === 'snapshot' || (brokerAction === 'navigate' && Boolean(url))) {
+              const snap = await ctx.browserSessionManager.performAction({
                 session_id: targetSessionId,
-              },
-              { url, action },
-            );
-            if (snap.needs_takeover) {
-              suspendForBrowserTakeover({
-                session_id: targetSessionId,
-                reason: snap.reason ?? 'takeover_required',
-                ...(snap.session.site ? { site: snap.session.site } : {}),
-                ...(snap.url ? { url: snap.url } : {}),
+                action: 'snapshot',
+                caller_run_id: spec.runId,
+                ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
+                ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
+                ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
               });
+              const ok = snap.ok && !snap.needs_takeover;
+              const snapTitle = snap.title
+                ? wrapUntrustedExternalContent(
+                    `${snap.url ?? url ?? targetSessionId}#title`,
+                    snap.title,
+                    { maxContentChars: 300 },
+                  )
+                : undefined;
+              const safeSnapTabs = wrapTabsForModel(snap.tabs);
+              endStep(
+                sid,
+                `浏览网页：${snap.session.site || targetSessionId}`,
+                'worker.browser',
+                ok,
+                snap.ok
+                  ? `已打开页面（会话 \`${targetSessionId}\`，状态 \`${snap.session.state}\`）。`
+                  : `浏览器操作需要处理：${snap.error ?? snap.reason ?? snap.session.state}`,
+                {
+                  ...(snap.session.site ? { site: snap.session.site } : {}),
+                  state: snap.session.state,
+                  session_id: targetSessionId,
+                },
+                { url, action },
+              );
+              if (snap.needs_takeover) {
+                suspendForBrowserTakeover({
+                  session_id: targetSessionId,
+                  reason: snap.reason ?? 'takeover_required',
+                  ...(snap.session.site ? { site: snap.session.site } : {}),
+                  ...(snap.url ? { url: snap.url } : {}),
+                });
+              }
+              return {
+                ok: snap.ok,
+                session_id: targetSessionId,
+                state: snap.session.state,
+                url: snap.url,
+                ...(snapTitle !== undefined ? { title: snapTitle } : {}),
+                ...(snap.aria_snapshot ? { aria_snapshot: snap.aria_snapshot } : {}),
+                ...(safeSnapTabs ? { tabs: safeSnapTabs } : {}),
+                text: snap.text,
+                ...(snap.needs_takeover
+                  ? {
+                      needs_takeover: true,
+                      reason: snap.reason,
+                      next_action:
+                        'This page requires human takeover (login/CAPTCHA). Stop calling browser actions and report blocked_needs_user so the user can take over in the live view and hand it back to resume automatically.',
+                    }
+                  : {}),
+                ...(snap.error ? { error: snap.error } : {}),
+              };
             }
-            return {
-              ok: snap.ok,
-              session_id: targetSessionId,
-              state: snap.session.state,
-              url: snap.url,
-              ...(snapTitle !== undefined ? { title: snapTitle } : {}),
-              ...(snap.aria_snapshot ? { aria_snapshot: snap.aria_snapshot } : {}),
-              ...(safeSnapTabs ? { tabs: safeSnapTabs } : {}),
-              text: snap.text,
-              ...(snap.needs_takeover
-                ? {
-                    needs_takeover: true,
-                    reason: snap.reason,
-                    next_action:
-                      'This page requires human takeover (login/CAPTCHA). Stop calling browser actions and report blocked_needs_user so the user can take over in the live view and hand it back to resume automatically.',
-                  }
-                : {}),
-              ...(snap.error ? { error: snap.error } : {}),
-            };
           }
           const res = await ctx.browserSessionManager.performAction({
             session_id: targetSessionId,
@@ -1094,7 +1127,7 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
           return {
             ok: false,
             error: msg,
-            session_id,
+            session_id: targetSessionId ?? session_id,
             ...(code === 'ERR_APPROVAL_REQUIRED' ? { needs_approval: true } : {}),
             ...(code === 'ERR_BROWSER_TAKEOVER_REQUIRED' ? { needs_takeover: true } : {}),
             ...(code === 'ERR_CONNECTOR_RATE_LIMITED' ? { hard_stop: true } : {}),

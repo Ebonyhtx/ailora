@@ -775,6 +775,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         ? safeJsonParse<Record<string, unknown>>(row['content_json'])
         : null;
     if (!content || typeof content !== 'object') return '';
+    // Non-conversational browser session status slips belong in the live status bar, never as
+    // repeated raw title bubbles inside Side Panel chat history (ADR-0109).
+    if (row['role'] === 'card' && content['kind'] === 'browser_session') {
+      return '';
+    }
     if (typeof content['text'] === 'string' && content['text'].trim()) {
       return content['text'].trim();
     }

@@ -1925,7 +1925,8 @@
     max-height: min(468px, 74dvh);
   }
   .ephemeral-slip[data-slip-kind='email_setup'],
-  .ephemeral-slip[data-slip-kind='external_agent_setup'] {
+  .ephemeral-slip[data-slip-kind='external_agent_setup'],
+  .ephemeral-slip[data-slip-kind='browser_session'] {
     height: auto;
     min-height: 0;
     max-height: none;
@@ -2330,7 +2331,8 @@
       max-height: min(448px, 64dvh);
     }
     .ephemeral-slip[data-slip-kind='email_setup'],
-    .ephemeral-slip[data-slip-kind='external_agent_setup'] {
+    .ephemeral-slip[data-slip-kind='external_agent_setup'],
+    .ephemeral-slip[data-slip-kind='browser_session'] {
       height: auto;
       min-height: 0;
       max-height: none;

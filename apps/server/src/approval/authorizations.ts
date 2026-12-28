@@ -416,6 +416,15 @@ function auditActionSummary(input: {
         summaryEn: 'Handled a project step on its own',
       };
     }
+    if (reasonCode === 'extension_tab_companion') {
+      const labelZh = destination || '网页';
+      const labelEn = destination || 'a page';
+      return {
+        eventKind: 'auto',
+        summaryZh: `在本机 Chrome 协同操作了 ${labelZh}`,
+        summaryEn: `Operated connected Chrome tab on ${labelEn}`,
+      };
+    }
     if (reasonCode === 'extension_tab_read_only') {
       const labelZh = destination || '网页';
       const labelEn = destination || 'a page';

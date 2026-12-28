@@ -1,11 +1,17 @@
 {
   "manifest_version": 3,
   "name": "Ailora",
-  "version": "1.2.1",
-  "description": "Chat with Ailora in Chrome's side panel and explicitly share the active tab when you want hands-on help.",
+  "version": "2.0.0",
+  "description": "Ailora 浏览器伴侣：在 Chrome 侧栏随时对话，并通过原生浏览器协议实时协助查看与操作网页。",
   "minimum_chrome_version": "116",
-  "permissions": ["tabs", "storage", "sidePanel", "scripting", "alarms"],
-  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": ["debugger", "scripting", "tabs", "tabGroups", "storage", "sidePanel", "alarms"],
+  "host_permissions": ["http://*/*", "https://*/*"],
   "background": {
     "service_worker": "background.js",
     "type": "module"
@@ -14,6 +20,20 @@
     "default_path": "sidepanel.html"
   },
   "action": {
-    "default_title": "打开 Ailora 侧栏"
+    "default_title": "打开 Ailora 侧栏",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+A"
+      },
+      "description": "打开 Ailora 侧栏"
+    }
   }
 }

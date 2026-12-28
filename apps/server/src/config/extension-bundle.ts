@@ -17,6 +17,11 @@ export const BROWSER_EXTENSION_BUNDLE_FILES: readonly string[] = [
   'sidepanel.css',
   'server-defaults.json',
   'README.md',
+  'icons/icon-16.png',
+  'icons/icon-32.png',
+  'icons/icon-48.png',
+  'icons/icon-128.png',
+  'assets/ailora-avatar.png',
 ];
 
 export interface ExtensionServerDefaults {

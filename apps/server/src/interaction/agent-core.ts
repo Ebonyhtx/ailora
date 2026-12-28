@@ -475,7 +475,7 @@ export function formatBrowserCapabilitiesLine(
       tabEntries.join(' | '),
     );
     parts.push(
-      `granted_local_tabs (untrusted titles; when the user asks to inspect, browse, scroll, summarize, or act on their current/local Chrome tab, immediately delegate_worker -> worker browser tool using provider="extension-tab" and the matching tab_id — read/scroll/snapshot work directly on granted tabs; never tell the user to confirm approval cards inside 浏览): ${wrappedTabs}`,
+      `granted_local_tabs (untrusted titles; when the user asks to inspect, browse, scroll, click, search, or act on their current/local Chrome tab, immediately delegate_worker -> worker browser tool using provider="extension-tab" and the matching tab_id — live Chrome companion supports direct snapshot/scroll/click/type/press_key/navigate/tabs without per-click approval popups, while payments/deletes/credentials still ask): ${wrappedTabs}`,
     );
   }
   return parts.join('; ');

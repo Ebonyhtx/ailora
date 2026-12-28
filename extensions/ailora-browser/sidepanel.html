@@ -10,24 +10,42 @@
     <div class="sp-shell">
       <header class="sp-header">
         <div class="sp-brand">
-          <span class="sp-seal" aria-hidden="true">笺</span>
+          <div class="sp-avatar-wrap">
+            <img src="assets/ailora-avatar.png" alt="Ailora" class="sp-avatar" width="30" height="30" />
+            <span id="statusDot" class="sp-status-dot" data-state="idle" aria-hidden="true"></span>
+          </div>
           <div class="sp-brand-meta">
             <h1>Ailora</h1>
             <p id="status" class="sp-status" role="status" data-state="idle">正在检查连接…</p>
           </div>
         </div>
         <div class="sp-header-actions">
-          <button id="openDesk" class="sp-ghost-btn" type="button" title="打开 Ailora 工作台">
-            工作台 ↗
+          <button
+            id="openDesk"
+            class="sp-icon-btn"
+            type="button"
+            title="打开 Ailora 工作台"
+            aria-label="打开 Ailora 工作台"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M15 3h6v6" />
+              <path d="M10 14 21 3" />
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            </svg>
           </button>
           <button
             id="settingsToggle"
-            class="sp-ghost-btn"
+            class="sp-icon-btn"
             type="button"
+            title="连接设置"
+            aria-label="连接设置"
             aria-expanded="false"
             aria-controls="settingsDrawer"
           >
-            设置
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
           </button>
         </div>
       </header>
@@ -41,32 +59,39 @@
 
       <section id="settingsDrawer" class="sp-drawer" hidden>
         <div class="sp-drawer-head">
-          <h2>连接与配对设置</h2>
+          <h2>连接设置</h2>
           <span id="drawerOriginHint" class="sp-muted sp-xs"></span>
         </div>
         <label for="bridgeUrl">连接地址</label>
         <input id="bridgeUrl" type="url" placeholder="wss://your-ailora-host/browser-bridge" />
-        <label for="pairingToken">配对令牌（可选，手动模式使用）</label>
+        <label for="pairingToken">配对令牌（手动模式使用）</label>
         <input id="pairingToken" type="password" autocomplete="off" placeholder="brg_..." />
         <div class="sp-row">
           <button id="save" type="button">保存</button>
           <button id="connect" class="sp-primary-btn" type="button">连接</button>
           <button id="disconnect" type="button">断开</button>
-          <button id="revokeToken" class="sp-danger-btn" type="button">撤销配对令牌</button>
+          <button id="revokeToken" class="sp-danger-btn" type="button">撤销令牌</button>
         </div>
         <p class="sp-muted sp-xs">
-          常规使用无需手动填写配对码；撤销令牌会立即断开并清除浏览器中保存的令牌与全部站点权限。
+          默认无需手动填令牌，直接点击「一键连接 Ailora」即可；撤销令牌会立即断开并清理本地记录。
         </p>
       </section>
 
       <section id="onboardingCard" class="sp-onboarding">
         <div class="sp-onboarding-inner">
-          <div class="sp-onboarding-seal" aria-hidden="true">笺</div>
-          <h2>在浏览器侧栏直接与 Ailora 对话</h2>
-          <p class="sp-muted sp-sm">
-            一键连接你在浏览器里已登录的 Ailora。你可以随时在这里提问，并按需把当前网页标签页借给
-            Ailora 协同操作。
-          </p>
+          <img
+            src="assets/ailora-avatar.png"
+            alt="Ailora"
+            class="sp-onboarding-avatar"
+            width="68"
+            height="68"
+          />
+          <div class="sp-onboarding-copy">
+            <h2>你好，我是 Ailora</h2>
+            <p class="sp-muted sp-sm">
+              在浏览器侧栏直接与我对话，随时让我帮你查看、滚动、搜索和操作当前网页。
+            </p>
+          </div>
           <p id="targetServerHint" class="sp-server-pill"></p>
           <button id="autoPair" class="sp-primary-btn sp-wide-btn" type="button" disabled>
             一键连接 Ailora
@@ -75,82 +100,122 @@
             手动填写连接地址或配对码
           </button>
           <p class="sp-muted sp-xs">
-            绝不导出 Cookie，也不会读取未授权标签页。需要确认的敏感操作始终回到 Ailora 主页由你决定。
+            不导出 Cookie 或密码；涉及付款、删除与外发信息时依然会停下来请你确认。
           </p>
         </div>
       </section>
 
       <section id="companionView" class="sp-companion" hidden>
-        <section class="sp-tab-card" aria-label="当前标签页权限">
-          <div class="sp-tab-row">
-            <div class="sp-tab-meta">
-              <div class="sp-tab-heading">
-                <span class="sp-tab-label">当前标签页</span>
-                <span id="tabBadge" class="sp-tab-badge" data-granted="false">未共享</span>
-              </div>
-              <p id="tabInfo" class="sp-tab-info">正在读取当前标签页…</p>
-            </div>
-            <div class="sp-tab-actions">
-              <button id="grant" class="sp-primary-btn sp-compact-btn" type="button">
-                授权此标签页
-              </button>
-              <button id="revoke" class="sp-compact-btn" type="button" hidden>收回授权</button>
-            </div>
-          </div>
-        </section>
-
         <div id="approvalBar" class="sp-approval-bar" hidden>
           <div class="sp-approval-copy">
-            <strong id="approvalTitle">有待你确认的操作</strong>
+            <strong id="approvalTitle">有待你确认的关键操作</strong>
             <p id="approvalSummary" class="sp-xs sp-muted"></p>
           </div>
           <button id="openApprovals" class="sp-primary-btn sp-compact-btn" type="button">
-            去 Ailora 确认 ↗
+            去确认 ↗
           </button>
         </div>
 
         <section class="sp-chat-scroll" id="chatScroll" aria-label="对话记录">
           <div id="chatEmpty" class="sp-chat-empty">
-            <p class="sp-empty-title">随时开口，Ailora 在旁</p>
+            <img
+              src="assets/ailora-avatar.png"
+              alt="Ailora"
+              class="sp-empty-avatar"
+              width="52"
+              height="52"
+            />
+            <p class="sp-empty-title">随时开口，我在旁边</p>
             <p class="sp-muted sp-xs">
-              授权上方当前标签页后，可以直接让 Ailora 总结内容、核对表单或代你操作页面。
+              我能直接看到并协助操作你当前打开的网页，也可以随时切回纯对话模式。
             </p>
             <div class="sp-chips">
               <button
                 class="sp-chip"
                 type="button"
-                data-prompt="帮我总结一下我当前打开的这个页面重点内容。"
+                data-prompt="帮我总结一下当前这个页面的核心内容。"
               >
                 总结当前页面
               </button>
               <button
                 class="sp-chip"
                 type="button"
-                data-prompt="看一下我当前打开的标签页里有哪些待办或需要注意的地方。"
+                data-prompt="帮我向下滑动浏览当前页面，告诉我接下来看到了什么。"
               >
-                检查当前页面
+                向下刷一刷
+              </button>
+              <button
+                class="sp-chip"
+                type="button"
+                data-prompt="帮我看一下这个页面里有哪些值得注意的重点或入口。"
+              >
+                提取页面重点
               </button>
             </div>
           </div>
           <div id="chatMessages" class="sp-messages" role="log" aria-live="polite"></div>
         </section>
 
+        <div id="activityBar" class="sp-activity-bar" role="status" hidden>
+          <span class="sp-activity-pulse" aria-hidden="true"></span>
+          <span id="activityText" class="sp-activity-text">正在操作当前网页…</span>
+          <button id="activityStop" class="sp-activity-stop" type="button">停止</button>
+        </div>
+
         <form id="chatForm" class="sp-composer">
-          <div class="sp-composer-box">
-            <textarea
-              id="chatInput"
-              rows="1"
-              maxlength="16000"
-              placeholder="和 Ailora 对话，或让它协助操作当前网页…"
-            ></textarea>
-            <div class="sp-composer-actions">
-              <button id="chatStop" class="sp-compact-btn" type="button" hidden>停止</button>
-              <button id="chatSend" class="sp-primary-btn sp-compact-btn" type="submit">发送</button>
+          <div class="sp-composer-card">
+            <div class="sp-context-strip" aria-label="当前网页协同状态">
+              <div class="sp-context-left">
+                <span id="tabBadge" class="sp-context-dot" data-granted="false" aria-hidden="true"></span>
+                <span id="tabInfo" class="sp-context-title">正在读取当前标签页…</span>
+              </div>
+              <button
+                id="companionToggle"
+                class="sp-toggle-pill"
+                type="button"
+                role="switch"
+                aria-checked="true"
+                title="开启后，Ailora 可直接查看与协助操作当前标签页"
+              >
+                <span id="companionToggleLabel">协同浏览</span>
+              </button>
+            </div>
+
+            <div class="sp-composer-input-row">
+              <textarea
+                id="chatInput"
+                rows="1"
+                maxlength="16000"
+                placeholder="给 Ailora 发消息，或让我操作当前网页…"
+              ></textarea>
+              <div class="sp-composer-actions">
+                <button
+                  id="chatStop"
+                  class="sp-round-btn sp-round-stop"
+                  type="button"
+                  title="停止当前任务"
+                  aria-label="停止当前任务"
+                  hidden
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <rect x="6" y="6" width="12" height="12" rx="2.5" />
+                  </svg>
+                </button>
+                <button
+                  id="chatSend"
+                  class="sp-round-btn sp-round-send"
+                  type="submit"
+                  title="发送"
+                  aria-label="发送"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 19V5" />
+                    <path d="m5 12 7-7 7 7" />
+                  </svg>
+                </button>
+              </div>
             </div>
           </div>
-          <p id="composerHint" class="sp-composer-hint">
-            当前标签页未共享 · 仅纯对话（点上方「授权此标签页」即可协同浏览）
-          </p>
         </form>
       </section>
     </div>

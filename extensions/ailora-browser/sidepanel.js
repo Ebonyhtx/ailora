@@ -1,4 +1,5 @@
 const statusEl = document.getElementById('status');
+const statusDotEl = document.getElementById('statusDot');
 const noticeBanner = document.getElementById('noticeBanner');
 const noticeText = document.getElementById('noticeText');
 const noticeDismiss = document.getElementById('noticeDismiss');
@@ -23,13 +24,17 @@ const autoPairBtn = document.getElementById('autoPair');
 const companionView = document.getElementById('companionView');
 const tabInfoEl = document.getElementById('tabInfo');
 const tabBadgeEl = document.getElementById('tabBadge');
-const grantBtn = document.getElementById('grant');
-const revokeBtn = document.getElementById('revoke');
+const companionToggleBtn = document.getElementById('companionToggle');
+const companionToggleLabel = document.getElementById('companionToggleLabel');
 
 const approvalBar = document.getElementById('approvalBar');
 const approvalTitle = document.getElementById('approvalTitle');
 const approvalSummary = document.getElementById('approvalSummary');
 const openApprovalsBtn = document.getElementById('openApprovals');
+
+const activityBar = document.getElementById('activityBar');
+const activityText = document.getElementById('activityText');
+const activityStopBtn = document.getElementById('activityStop');
 
 const chatScroll = document.getElementById('chatScroll');
 const chatEmpty = document.getElementById('chatEmpty');
@@ -38,7 +43,6 @@ const chatForm = document.getElementById('chatForm');
 const chatInput = document.getElementById('chatInput');
 const chatSendBtn = document.getElementById('chatSend');
 const chatStopBtn = document.getElementById('chatStop');
-const composerHint = document.getElementById('composerHint');
 
 const TURN_ERROR_LABELS = {
   model_unconfigured: '尚未配置模型，请先到 Ailora 工作台完成模型设置',
@@ -60,7 +64,7 @@ const SYSTEM_NOTICE_LABELS = {
   run_already_paused: '任务已处于暂停状态',
   run_pause_blocked: '当前步骤暂不可暂停',
   need_run_choice: '有多个进行中的任务，请到 Ailora 工作台选择要处理的任务',
-  run_started: 'Ailora 已在后台开始执行任务',
+  run_started: 'Ailora 正在执行任务…',
 };
 
 const state = {
@@ -68,6 +72,7 @@ const state = {
   connected: false,
   hasToken: false,
   autoConnect: false,
+  companionEnabled: true,
   appOrigin: 'http://127.0.0.1:8080',
   bridgeUrl: 'ws://127.0.0.1:8080/browser-bridge',
   grantedOrigins: {},
@@ -75,6 +80,7 @@ const state = {
   messages: [],
   pendingApprovals: [],
   streaming: null,
+  liveActivity: null,
   busyConnecting: false,
   busySending: false,
   disconnectedManually: false,
@@ -93,8 +99,10 @@ function clearNotice() {
 }
 
 function setStatusDisplay(text, mode) {
+  const m = mode || 'idle';
   statusEl.textContent = text;
-  statusEl.dataset.state = mode || 'idle';
+  statusEl.dataset.state = m;
+  statusDotEl.dataset.state = m;
 }
 
 function setDrawerOpen(open) {
@@ -128,22 +136,172 @@ function isCurrentTabGranted() {
   return state.grantedOrigins[String(tab.id)] === tab.origin;
 }
 
+function isAiloraDeskTab(tab) {
+  if (!tab || !tab.origin || !state.appOrigin) return false;
+  return tab.origin === state.appOrigin;
+}
+
+/* =========================================================================
+ * Safe DOM-Only Markdown Renderer (Zero innerHTML)
+ * ========================================================================= */
+
+function appendInlineMarkdown(parent, line) {
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s)<>]+)/g;
+  let lastIndex = 0;
+  let match;
+  while ((match = tokenRe.exec(line)) !== null) {
+    if (match.index > lastIndex) {
+      parent.appendChild(document.createTextNode(line.slice(lastIndex, match.index)));
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+      const strong = document.createElement('strong');
+      strong.textContent = token.slice(2, -2);
+      parent.appendChild(strong);
+    } else if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
+      const code = document.createElement('code');
+      code.textContent = token.slice(1, -1);
+      parent.appendChild(code);
+    } else if (token.startsWith('http://') || token.startsWith('https://')) {
+      const trailingMatch = /[.,;:!?)}\]"'。，、；：！？）】》]+$/.exec(token);
+      const trailing = trailingMatch ? trailingMatch[0] : '';
+      const candidate = trailing ? token.slice(0, -trailing.length) : token;
+      let safeHref = '';
+      try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          safeHref = parsed.href;
+        }
+      } catch {
+        safeHref = '';
+      }
+      if (safeHref) {
+        const link = document.createElement('a');
+        link.href = safeHref;
+        link.textContent = candidate;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.style.color = 'var(--vermilion)';
+        link.style.textDecoration = 'underline';
+        parent.appendChild(link);
+        if (trailing) {
+          parent.appendChild(document.createTextNode(trailing));
+        }
+      } else {
+        parent.appendChild(document.createTextNode(token));
+      }
+    } else {
+      parent.appendChild(document.createTextNode(token));
+    }
+    lastIndex = match.index + token.length;
+  }
+  if (lastIndex < line.length) {
+    parent.appendChild(document.createTextNode(line.slice(lastIndex)));
+  }
+}
+
+function renderSafeMarkdown(container, rawText) {
+  container.textContent = '';
+  container.classList.add('sp-md');
+  const lines = String(rawText || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n');
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trim().startsWith('```')) {
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      const pre = document.createElement('pre');
+      const code = document.createElement('code');
+      code.textContent = codeLines.join('\n');
+      pre.appendChild(code);
+      container.appendChild(pre);
+      continue;
+    }
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+    if (/^\s*[-*•]\s+/.test(line)) {
+      const ul = document.createElement('ul');
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+        const li = document.createElement('li');
+        appendInlineMarkdown(li, lines[i].replace(/^\s*[-*•]\s+/, ''));
+        ul.appendChild(li);
+        i += 1;
+      }
+      container.appendChild(ul);
+      continue;
+    }
+    if (/^\s*\d+[.)、]\s+/.test(line)) {
+      const ol = document.createElement('ol');
+      while (i < lines.length && /^\s*\d+[.)、]\s+/.test(lines[i])) {
+        const li = document.createElement('li');
+        appendInlineMarkdown(li, lines[i].replace(/^\s*\d+[.)、]\s+/, ''));
+        ol.appendChild(li);
+        i += 1;
+      }
+      container.appendChild(ol);
+      continue;
+    }
+    const p = document.createElement('p');
+    const cleanHeading = line.replace(/^#{1,4}\s+/, '');
+    if (cleanHeading !== line) {
+      const strong = document.createElement('strong');
+      appendInlineMarkdown(strong, cleanHeading);
+      p.appendChild(strong);
+      container.appendChild(p);
+      i += 1;
+      continue;
+    }
+    const paraLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !lines[i].trim().startsWith('```') &&
+      !/^\s*[-*•]\s+/.test(lines[i]) &&
+      !/^\s*\d+[.)、]\s+/.test(lines[i]) &&
+      !/^#{1,4}\s+/.test(lines[i])
+    ) {
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    paraLines.forEach((pl, idx) => {
+      if (idx > 0) p.appendChild(document.createElement('br'));
+      appendInlineMarkdown(p, pl);
+    });
+    container.appendChild(p);
+  }
+}
+
+/* =========================================================================
+ * UI Rendering
+ * ========================================================================= */
+
 function renderConnectionViews() {
   const host = formatHost(state.appOrigin);
-  targetServerHint.textContent = `目标服务：${host}`;
+  targetServerHint.textContent = host;
   drawerOriginHint.textContent = host;
   autoPairBtn.disabled = !state.initialized || state.busyConnecting;
+  disconnectBtn.disabled = !state.connected;
+  revokeTokenBtn.disabled = !state.hasToken && !state.connected;
 
   if (state.connected) {
     state.disconnectedManually = false;
-    setStatusDisplay('已连接到本机 Ailora', 'connected');
+    setStatusDisplay('已连接 · 在线陪伴', 'connected');
     onboardingCard.hidden = true;
     companionView.hidden = false;
   } else if (state.busyConnecting) {
     setStatusDisplay('正在连接 Ailora…', 'connecting');
   } else if (!state.hasToken) {
     state.disconnectedManually = false;
-    setStatusDisplay('尚未连接 Ailora', 'idle');
+    setStatusDisplay('尚未连接', 'idle');
     onboardingCard.hidden = false;
     companionView.hidden = true;
   } else if (state.disconnectedManually) {
@@ -151,46 +309,62 @@ function renderConnectionViews() {
     onboardingCard.hidden = false;
     companionView.hidden = true;
   } else {
-    setStatusDisplay('已保存令牌，等待连接', 'idle');
+    setStatusDisplay('等待连接…', 'connecting');
     onboardingCard.hidden = false;
     companionView.hidden = true;
   }
 }
 
 function renderTabState() {
+  companionToggleBtn.setAttribute('aria-checked', state.companionEnabled ? 'true' : 'false');
+  companionToggleLabel.textContent = state.companionEnabled ? '协同浏览' : '仅对话';
+
   const tab = state.currentTab;
+  const grantedKeys = Object.keys(state.grantedOrigins || {});
+
+  if (!state.companionEnabled) {
+    tabBadgeEl.dataset.granted = 'false';
+    tabInfoEl.textContent = '已切换纯对话模式（不操作网页）';
+    return;
+  }
+
   if (!tab || !tab.url) {
-    tabInfoEl.textContent = '未找到当前标签页';
-    tabBadgeEl.textContent = '不可共享';
-    tabBadgeEl.dataset.granted = 'false';
-    grantBtn.disabled = true;
-    grantBtn.hidden = false;
-    revokeBtn.hidden = true;
-    composerHint.textContent = '仅纯对话 · 当前标签页不是可共享网页';
-    return;
-  }
-  const canGrant = Boolean(tab.origin && /^https?:$/.test(tab.protocol || ''));
-  const granted = isCurrentTabGranted();
-  tabInfoEl.textContent = `${tab.title || tab.host} · ${tab.host}`;
-
-  if (!canGrant) {
-    tabBadgeEl.textContent = '内置页';
-    tabBadgeEl.dataset.granted = 'false';
-    grantBtn.disabled = true;
-    grantBtn.hidden = false;
-    revokeBtn.hidden = true;
-    composerHint.textContent = '当前是浏览器内置页 · 仅支持纯对话';
+    tabBadgeEl.dataset.granted = grantedKeys.length > 0 ? 'true' : 'false';
+    tabInfoEl.textContent =
+      grantedKeys.length > 0 ? '已连接本机浏览器标签页' : '打开任意网页即可协同浏览';
     return;
   }
 
-  grantBtn.disabled = false;
-  tabBadgeEl.textContent = granted ? '已共享' : '未共享';
-  tabBadgeEl.dataset.granted = granted ? 'true' : 'false';
-  grantBtn.hidden = granted;
-  revokeBtn.hidden = !granted;
-  composerHint.textContent = granted
-    ? `已共享当前标签页 · ${tab.host}（随时可点上方「收回授权」）`
-    : '当前标签页未共享 · 仅纯对话（点上方「授权此标签页」即可协同浏览）';
+  if (isAiloraDeskTab(tab)) {
+    const otherSynced = grantedKeys.length > 0;
+    tabBadgeEl.dataset.granted = otherSynced ? 'true' : 'false';
+    tabInfoEl.textContent = otherSynced
+      ? 'Ailora 工作台 · 保持已连接网页协同'
+      : '当前在 Ailora 工作台 · 切到网页即可协同';
+    return;
+  }
+
+  const canBrowse = Boolean(tab.origin && /^https?:$/.test(tab.protocol || ''));
+  if (!canBrowse) {
+    tabBadgeEl.dataset.granted = 'false';
+    tabInfoEl.textContent = '浏览器内置页 · 仅支持对话';
+    return;
+  }
+
+  const synced = isCurrentTabGranted();
+  tabBadgeEl.dataset.granted = synced ? 'true' : 'false';
+  tabInfoEl.textContent = `${tab.title || tab.host}`;
+}
+
+function renderActivity() {
+  if (state.liveActivity && state.liveActivity.active) {
+    const label = state.liveActivity.label || '正在协助操作当前网页…';
+    const title = state.liveActivity.tabTitle ? ` · ${state.liveActivity.tabTitle}` : '';
+    activityText.textContent = `${label}${title}`;
+    activityBar.hidden = false;
+  } else {
+    activityBar.hidden = true;
+  }
 }
 
 function renderApprovals() {
@@ -200,15 +374,23 @@ function renderApprovals() {
     return;
   }
   approvalTitle.textContent =
-    items.length === 1 ? '有 1 项待你确认的操作' : `有 ${items.length} 项待你确认的操作`;
+    items.length === 1 ? '有 1 项关键操作待确认' : `有 ${items.length} 项关键操作待确认`;
   approvalSummary.textContent = items[0]?.summary || '请在 Ailora 页面查看并确认。';
   approvalBar.hidden = false;
 }
 
+function updateSendButtonState() {
+  chatSendBtn.disabled =
+    state.busySending || !state.connected || chatInput.value.trim().length === 0;
+}
+
 function renderChat() {
   const isStreaming = Boolean(state.streaming && state.streaming.text !== undefined);
-  chatStopBtn.hidden = !isStreaming || state.streaming.done === true;
-  chatSendBtn.disabled = state.busySending || !state.connected;
+  const showStop =
+    (isStreaming && state.streaming.done !== true) || Boolean(state.liveActivity?.active);
+  chatStopBtn.hidden = !showStop;
+  chatSendBtn.hidden = showStop;
+  updateSendButtonState();
 
   const hasContent = state.messages.length > 0 || isStreaming;
   chatEmpty.hidden = hasContent;
@@ -219,7 +401,11 @@ function renderChat() {
   for (const msg of state.messages) {
     const bubble = document.createElement('div');
     bubble.className = `sp-msg sp-msg-${msg.role}`;
-    bubble.textContent = msg.text;
+    if (msg.role === 'ailora') {
+      renderSafeMarkdown(bubble, msg.text);
+    } else {
+      bubble.textContent = msg.text;
+    }
     chatMessagesEl.appendChild(bubble);
   }
   if (isStreaming) {
@@ -227,7 +413,7 @@ function renderChat() {
     bubble.className = state.streaming.done
       ? 'sp-msg sp-msg-ailora'
       : 'sp-msg sp-msg-ailora sp-msg-streaming';
-    bubble.textContent = state.streaming.text || '正在思考…';
+    renderSafeMarkdown(bubble, state.streaming.text || '正在思考…');
     chatMessagesEl.appendChild(bubble);
   }
 
@@ -236,7 +422,7 @@ function renderChat() {
   }
 }
 
-function scheduleChatSync(delayMs = 200) {
+function scheduleChatSync(delayMs = 180) {
   if (!state.connected) return;
   if (state.syncTimer !== null) clearTimeout(state.syncTimer);
   state.syncTimer = setTimeout(() => {
@@ -290,6 +476,7 @@ async function refreshStatus(options = {}) {
   state.connected = Boolean(response.connected);
   state.hasToken = Boolean(response.hasToken);
   state.autoConnect = Boolean(response.autoConnect);
+  state.companionEnabled = response.companionEnabled !== false;
   if (typeof response.appOrigin === 'string' && response.appOrigin) {
     state.appOrigin = response.appOrigin;
   }
@@ -304,76 +491,10 @@ async function refreshStatus(options = {}) {
   }
   renderConnectionViews();
   renderTabState();
+  renderActivity();
   renderChat();
   if (state.connected && (!wasConnected || options.forceSync)) {
     scheduleChatSync(0);
-  }
-}
-
-async function finishAutoPair(origin, permPromise) {
-  state.busyConnecting = true;
-  renderConnectionViews();
-  let permGranted = false;
-  try {
-    permGranted = Boolean(await permPromise);
-    if (!permGranted) {
-      showNotice('需要允许一次访问 Ailora 页面的临时权限才能自动配对；也可点下方手动粘贴配对码。');
-      return;
-    }
-    const response = await chrome.runtime.sendMessage({
-      type: 'auto_pair',
-      appOrigin: origin,
-    });
-    if (response && response.ok) {
-      clearNotice();
-      setDrawerOpen(false);
-      await refreshStatus({ forceSync: true });
-    } else {
-      showNotice((response && response.error) || '自动连接未完成，请重试或改用手动配置');
-      await refreshStatus({ preserveInputs: true });
-    }
-  } catch (err) {
-    if (permGranted && !Object.values(state.grantedOrigins).includes(origin)) {
-      await chrome.permissions.remove({ origins: [`${origin}/*`] }).catch(() => undefined);
-    }
-    showNotice(err instanceof Error ? err.message : '请求权限失败，请重试');
-  } finally {
-    state.busyConnecting = false;
-    renderConnectionViews();
-  }
-}
-
-async function finishGrantTab(tab, permPromise) {
-  grantBtn.disabled = true;
-  let permGranted = false;
-  try {
-    permGranted = Boolean(await permPromise);
-    if (!permGranted) {
-      showNotice('未授予此网站访问权限，Ailora 不会读取该标签页。');
-      return;
-    }
-    const response = await chrome.runtime.sendMessage({
-      type: 'grant_tab',
-      tabId: tab.id,
-      origin: tab.origin,
-      title: tab.title,
-    });
-    if (response && response.ok) {
-      clearNotice();
-      state.grantedOrigins[String(tab.id)] = response.origin || tab.origin;
-      setStatusDisplay(`已授权：${response.title || response.origin}`, 'connected');
-      renderTabState();
-    } else {
-      showNotice((response && response.error) || '授权失败，请重试');
-    }
-  } catch (err) {
-    if (permGranted && !Object.values(state.grantedOrigins).includes(tab.origin)) {
-      await chrome.permissions.remove({ origins: [`${tab.origin}/*`] }).catch(() => undefined);
-    }
-    showNotice(err instanceof Error ? err.message : '授权当前标签页失败');
-  } finally {
-    grantBtn.disabled = false;
-    renderTabState();
   }
 }
 
@@ -392,7 +513,9 @@ async function sendChatText(rawText) {
 
   try {
     const activeTabId =
-      isCurrentTabGranted() && state.currentTab ? String(state.currentTab.id) : undefined;
+      state.companionEnabled && isCurrentTabGranted() && state.currentTab
+        ? String(state.currentTab.id)
+        : undefined;
     const response = await chrome.runtime.sendMessage({
       type: 'chat_send',
       requestId,
@@ -417,6 +540,15 @@ async function sendChatText(rawText) {
 
 function handleRuntimeBroadcast(message) {
   if (!message || typeof message.type !== 'string') return;
+  if (message.type === 'bridge_activity') {
+    state.liveActivity = message.active
+      ? { active: true, label: message.label || '', tabTitle: message.tabTitle || '' }
+      : null;
+    renderActivity();
+    renderChat();
+    return;
+  }
+
   if (message.type === 'bridge_status') {
     state.connected = Boolean(message.connected);
     if (state.connected) {
@@ -425,6 +557,9 @@ function handleRuntimeBroadcast(message) {
       state.disconnectedManually = true;
     }
     if (typeof message.hasToken === 'boolean') state.hasToken = message.hasToken;
+    if (typeof message.companionEnabled === 'boolean') {
+      state.companionEnabled = message.companionEnabled;
+    }
     if (message.grantedOrigins && typeof message.grantedOrigins === 'object') {
       state.grantedOrigins = message.grantedOrigins;
     }
@@ -433,13 +568,15 @@ function handleRuntimeBroadcast(message) {
       state.messages = [];
       state.pendingApprovals = [];
       state.streaming = null;
+      state.liveActivity = null;
       showNotice('当前配对令牌已在 Ailora 中撤销，可点击「一键连接 Ailora」重新连接。');
     } else if (message.authError) {
-      showNotice('配对令牌无效或已过期，请点击「一键连接 Ailora」重新配对。');
+      showNotice('配对令牌无效或已过期，请点击「一键连接 Ailora」重新连接。');
     }
     renderConnectionViews();
     renderTabState();
     renderApprovals();
+    renderActivity();
     renderChat();
     if (state.connected) {
       scheduleChatSync(0);
@@ -471,7 +608,9 @@ function handleRuntimeBroadcast(message) {
 
   if (message.type === 'bridge_error') {
     state.streaming = null;
+    state.liveActivity = null;
     showNotice(message.message || '操作未完成');
+    renderActivity();
     renderChat();
     return;
   }
@@ -496,20 +635,27 @@ function handleRuntimeBroadcast(message) {
     }
     if (frame.kind === 'chat.error') {
       state.streaming = null;
+      state.liveActivity = null;
       const errCode =
         frame.error && typeof frame.error.code === 'string' ? frame.error.code : 'internal_error';
       showNotice(TURN_ERROR_LABELS[errCode] || TURN_ERROR_LABELS.internal_error);
+      renderActivity();
       renderChat();
       return;
     }
     if (frame.kind === 'system.notice') {
       const code = typeof frame.notice === 'string' ? frame.notice : '';
-      const label = SYSTEM_NOTICE_LABELS[code];
-      if (label) showNotice(label);
-      if (code === 'run_started' || code === 'turn_stopped' || code === 'run_stopped') {
+      if (code === 'turn_stopped' || code === 'run_stopped') {
+        state.streaming = null;
+        state.liveActivity = null;
+        renderActivity();
+        renderChat();
+      } else if (code === 'run_started') {
         state.streaming = null;
         renderChat();
       }
+      const label = SYSTEM_NOTICE_LABELS[code];
+      if (label && code !== 'run_started') showNotice(label);
       scheduleChatSync(120);
       return;
     }
@@ -528,6 +674,10 @@ function handleRuntimeBroadcast(message) {
     }
   }
 }
+
+/* =========================================================================
+ * Event Listeners
+ * ========================================================================= */
 
 noticeDismiss.addEventListener('click', () => clearNotice());
 
@@ -555,8 +705,7 @@ openApprovalsBtn.addEventListener('click', async () => {
   if (res && !res.ok && res.error) showNotice(res.error);
 });
 
-// MV3 Rule 20: call chrome.permissions.request synchronously in the click turn (zero await before it).
-autoPairBtn.addEventListener('click', () => {
+autoPairBtn.addEventListener('click', async () => {
   clearNotice();
   const origin = deriveAppOrigin(bridgeUrlInput.value.trim(), state.appOrigin);
   if (!origin || !/^https?:\/\//.test(origin)) {
@@ -564,8 +713,48 @@ autoPairBtn.addEventListener('click', () => {
     setDrawerOpen(true);
     return;
   }
-  const permPromise = chrome.permissions.request({ origins: [`${origin}/*`] });
-  void finishAutoPair(origin, permPromise);
+  state.busyConnecting = true;
+  renderConnectionViews();
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: 'auto_pair',
+      appOrigin: origin,
+    });
+    if (response && response.ok) {
+      clearNotice();
+      setDrawerOpen(false);
+      await refreshStatus({ forceSync: true });
+    } else {
+      showNotice((response && response.error) || '自动连接未完成，请重试或改用手动配置');
+      await refreshStatus({ preserveInputs: true });
+    }
+  } catch (err) {
+    showNotice(err instanceof Error ? err.message : '连接失败，请重试');
+  } finally {
+    state.busyConnecting = false;
+    renderConnectionViews();
+  }
+});
+
+companionToggleBtn.addEventListener('click', async () => {
+  clearNotice();
+  const next = !state.companionEnabled;
+  companionToggleBtn.disabled = true;
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: 'set_companion_enabled',
+      enabled: next,
+    });
+    if (res && res.ok) {
+      state.companionEnabled = Boolean(res.companionEnabled);
+      await refreshStatus({ preserveInputs: true });
+    } else {
+      showNotice((res && res.error) || '切换模式失败');
+    }
+  } finally {
+    companionToggleBtn.disabled = false;
+    renderTabState();
+  }
 });
 
 saveBtn.addEventListener('click', async () => {
@@ -583,7 +772,6 @@ saveBtn.addEventListener('click', async () => {
 
 connectBtn.addEventListener('click', async () => {
   clearNotice();
-  // Support pasting a 1-click pairing bundle JSON (`{"ws_url":"...","token":"brg_..."}`) into either field.
   for (const candidate of [pairingTokenInput.value.trim(), bridgeUrlInput.value.trim()]) {
     if (!candidate.startsWith('{')) continue;
     try {
@@ -624,6 +812,8 @@ disconnectBtn.addEventListener('click', async () => {
   state.connected = false;
   state.disconnectedManually = true;
   state.streaming = null;
+  state.liveActivity = null;
+  renderActivity();
   renderConnectionViews();
 });
 
@@ -639,6 +829,7 @@ revokeTokenBtn.addEventListener('click', async () => {
     state.messages = [];
     state.pendingApprovals = [];
     state.streaming = null;
+    state.liveActivity = null;
     await refreshStatus({ preserveInputs: true });
     setStatusDisplay(response.warning || '已撤销配对令牌', 'idle');
   } else {
@@ -646,34 +837,20 @@ revokeTokenBtn.addEventListener('click', async () => {
   }
 });
 
-// MV3 Rule 20: call chrome.permissions.request synchronously in the click turn (zero await before it).
-grantBtn.addEventListener('click', () => {
-  clearNotice();
-  const tab = state.currentTab;
-  if (!tab || typeof tab.id !== 'number' || !tab.origin) {
-    showNotice('仅支持授权 http/https 网页标签页');
-    return;
-  }
-  const permPromise = chrome.permissions.request({ origins: [`${tab.origin}/*`] });
-  void finishGrantTab(tab, permPromise);
+async function handleStopCurrent() {
+  await chrome.runtime.sendMessage({ type: 'chat_stop', threadId: 'thread_main' });
+  state.streaming = null;
+  state.liveActivity = null;
+  renderActivity();
+  renderChat();
+}
+
+chatStopBtn.addEventListener('click', () => {
+  void handleStopCurrent();
 });
 
-revokeBtn.addEventListener('click', async () => {
-  clearNotice();
-  const tab = state.currentTab;
-  const response = await chrome.runtime.sendMessage({
-    type: 'revoke_tab',
-    ...(tab && typeof tab.id === 'number' ? { tabId: tab.id } : {}),
-  });
-  if (response && response.ok) {
-    if (tab && typeof tab.id === 'number') {
-      delete state.grantedOrigins[String(tab.id)];
-    }
-    setStatusDisplay('已收回当前标签页授权', state.connected ? 'connected' : 'idle');
-    renderTabState();
-  } else {
-    showNotice((response && response.error) || '收回授权失败');
-  }
+activityStopBtn.addEventListener('click', () => {
+  void handleStopCurrent();
 });
 
 chatForm.addEventListener('submit', async (event) => {
@@ -682,12 +859,14 @@ chatForm.addEventListener('submit', async (event) => {
   if (!text.trim()) return;
   chatInput.value = '';
   chatInput.style.height = 'auto';
+  updateSendButtonState();
   await sendChatText(text);
 });
 
 chatInput.addEventListener('input', () => {
   chatInput.style.height = 'auto';
-  chatInput.style.height = `${Math.min(chatInput.scrollHeight, 110)}px`;
+  chatInput.style.height = `${Math.min(chatInput.scrollHeight, 116)}px`;
+  updateSendButtonState();
 });
 
 chatInput.addEventListener('keydown', (event) => {
@@ -695,12 +874,6 @@ chatInput.addEventListener('keydown', (event) => {
     event.preventDefault();
     chatForm.requestSubmit();
   }
-});
-
-chatStopBtn.addEventListener('click', async () => {
-  await chrome.runtime.sendMessage({ type: 'chat_stop', threadId: 'thread_main' });
-  state.streaming = null;
-  renderChat();
 });
 
 for (const chip of document.querySelectorAll('.sp-chip')) {

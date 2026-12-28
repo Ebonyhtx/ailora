@@ -1575,6 +1575,14 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
       const pairing = bridge.createPairingToken('Chrome ADR0108', h.deviceId, T0);
       bridge.grantTab(pairing.id, { tabId: 'tab_feed_1', origin: 'https://feed.example.com' });
       const dispatchedActions: string[] = [];
+      let liveExtPage: Record<string, unknown> = {
+        url: 'https://feed.example.com/watch',
+        title: 'Feed',
+        text: 'Video item #2',
+        is_login_page: false,
+        has_captcha: false,
+        looks_like_payment: false,
+      };
       bridge.attachConnection(pairing.id, (frame) => {
         if (frame['type'] !== 'action') return;
         const action = String(frame['action']);
@@ -1589,9 +1597,10 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
               action === 'screenshot'
                 ? { screenshot_b64: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64') }
                 : {
-                    url: String(frame['url'] ?? 'https://feed.example.com/watch'),
-                    title: 'Feed',
-                    text: 'Video item #2',
+                    ...liveExtPage,
+                    url: String(
+                      frame['url'] ?? liveExtPage['url'] ?? 'https://feed.example.com/watch',
+                    ),
                   },
           });
         });
@@ -1647,21 +1656,121 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
         authBody.recent_activity.some((entry) => entry.summary_zh.includes('在已授权的')),
       ).toBe(true);
 
-      // DOM mutations (click/type/press_key/select_option/hover) on the granted tab MUST STILL fail closed.
-      for (const mutation of [
+      // ADR-0109: non-red-line interactive UI actions (click/type/press_key/select_option/hover)
+      // on a connected live Chrome companion tab run directly without per-click approval popups,
+      // audited honestly as `extension_tab_companion` with ADR-0085 deferred consumption.
+      for (const interaction of [
         { action: 'click' as const, selector: '#like' },
         { action: 'type' as const, selector: '#comment', text: 'hi' },
-        { action: 'press_key' as const, key: 'Enter' },
+        { action: 'press_key' as const, key: 'ArrowDown' },
         { action: 'select_option' as const, selector: '#sort', value: 'latest' },
         { action: 'hover' as const, selector: '#menu' },
       ]) {
-        await expect(
-          h.sessionManager.performAction({ session_id: extSession.id, ...mutation }),
-        ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+        const res = await h.sessionManager.performAction({
+          session_id: extSession.id,
+          ...interaction,
+        });
+        expect(res.ok).toBe(true);
       }
+      const companionAuditCount = (
+        h.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'permission.auto_allowed' AND json_extract(metadata_json, '$.reason_code') = 'extension_tab_companion'",
+          )
+          .get() as { cnt: number }
+      ).cnt;
+      expect(companionAuditCount).toBe(5);
+      const authRes2 = await h.app.request('/api/authorizations', { headers: h.headers });
+      expect(authRes2.status).toBe(200);
+      const authBody2 = (await authRes2.json()) as {
+        recent_activity: Array<{ summary_zh: string; summary_en: string }>;
+      };
+      expect(
+        authBody2.recent_activity.some((entry) =>
+          entry.summary_zh.includes('在本机 Chrome 协同操作'),
+        ),
+      ).toBe(true);
 
-      // B1: Explicit permission_mode='ask' skips the read-only extension-tab fallback AND strips
-      // host-only `extension_tab_granted` so `approval_request.detail` passes strict schema validation.
+      // ADR-0109 BLOCK-1: Payments (`looks_like_payment`) on a connected extension tab MUST ALWAYS
+      // fail closed via live pre-flight snapshot — even when the session's cached snapshot was safe
+      // (live navigation to checkout) OR when a fresh session has never taken a snapshot yet!
+      liveExtPage = {
+        url: 'https://feed.example.com/checkout',
+        title: 'Checkout',
+        text: 'Total $29.99 Pay now',
+        is_login_page: false,
+        has_captcha: false,
+        looks_like_payment: true,
+        payment_merchant: 'Feed Shop',
+        payment_amount_usd: 29.99,
+      };
+      const actionsBeforeCheckoutClick = dispatchedActions.length;
+      await expect(
+        h.sessionManager.performAction({
+          session_id: extSession.id,
+          action: 'click',
+          selector: '#pay-now',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      // Pre-flight snapshot ran, but ZERO `click` was dispatched to Chrome!
+      expect(dispatchedActions.slice(actionsBeforeCheckoutClick)).toEqual(['snapshot']);
+
+      // Fresh extension-tab session with zero prior snapshot calling `click` directly on checkout:
+      bridge.grantTab(pairing.id, {
+        tabId: 'tab_fresh_checkout',
+        origin: 'https://feed.example.com',
+      });
+      const freshCheckoutSession = await h.sessionManager.openSession({
+        runId: 'run_web_1',
+        provider: 'extension-tab',
+        tabId: 'tab_fresh_checkout',
+      });
+      const actionsBeforeFreshClick = dispatchedActions.length;
+      await expect(
+        h.sessionManager.performAction({
+          session_id: freshCheckoutSession.id,
+          action: 'click',
+          selector: '#pay-now',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      expect(dispatchedActions.slice(actionsBeforeFreshClick)).toEqual(['snapshot']);
+
+      // Live page hits CAPTCHA before `click` -> pre-flight pauses cleanly with needs_takeover and 0 click!
+      liveExtPage = {
+        url: 'https://feed.example.com/verify',
+        title: 'Security Check',
+        text: 'Please complete CAPTCHA verification',
+        is_login_page: false,
+        has_captcha: true,
+        looks_like_payment: false,
+      };
+      const actionsBeforeCaptchaClick = dispatchedActions.length;
+      const captchaBlocked = await h.sessionManager.performAction({
+        session_id: freshCheckoutSession.id,
+        action: 'click',
+        selector: '#continue',
+      });
+      expect(captchaBlocked.ok).toBe(false);
+      expect(captchaBlocked.needs_takeover).toBe(true);
+      expect(captchaBlocked.reason).toBe('captcha');
+      expect(dispatchedActions.slice(actionsBeforeCaptchaClick)).toEqual(['snapshot']);
+      await h.sessionManager.closeSession(freshCheckoutSession.id);
+
+      // Restore non-payment live page state for subsequent boundary assertions.
+      liveExtPage = {
+        url: 'https://feed.example.com/watch',
+        title: 'Feed',
+        text: 'Video item #2',
+        is_login_page: false,
+        has_captcha: false,
+        looks_like_payment: false,
+      };
+      h.db
+        .prepare('UPDATE browser_sessions SET last_snapshot_json = ? WHERE id = ?')
+        .run(JSON.stringify(liveExtPage), extSession.id);
+
+      // B1: Explicit permission_mode='ask' skips BOTH read-only and companion extension-tab fallbacks
+      // AND strips host-only `extension_tab_granted` so `approval_request.detail` passes strict schema validation.
       const askErr = await h.sessionManager
         .performAction({
           session_id: extSession.id,
@@ -1679,6 +1788,14 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
       expect(askDetail).toBeDefined();
       expect('extension_tab_granted' in (askDetail ?? {})).toBe(false);
       expect(ApprovalActionDetailSchema.safeParse(askDetail).success).toBe(true);
+      await expect(
+        h.sessionManager.performAction({
+          session_id: extSession.id,
+          action: 'click',
+          selector: '#like',
+          permission_mode: 'ask',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
 
       // B2: Step 4 honors defer_consumption (a failed extension dispatch writes 0 new audits and
       // leaves a matching active once-approval unconsumed) AND rejects risk_tier='high'.
@@ -1752,9 +1869,11 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
       expect(okScroll.ok).toBe(true);
       expect(h.approvalGate.getById(activeOnce.id)?.consumed_at).not.toBeNull();
 
-      // Direct PermissionEngine boundary: browser_click AND risk_tier='high' MUST NEVER match Step 4.
+      // Direct PermissionEngine boundary: protected red-line use cases AND risk_tier='high' MUST NEVER
+      // match Step 4 even if extension_tab_granted is set, and browser_click without extension_tab_granted
+      // MUST STILL ask.
       const engine = new PermissionEngine({ approvalGate: h.approvalGate });
-      const clickDecision = engine.evaluate({
+      const cloudClickDecision = engine.evaluate({
         connector: 'browser',
         use_case: 'browser_click',
         destination: 'https://feed.example.com',
@@ -1764,11 +1883,27 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
           origin: 'https://feed.example.com',
           effects: ['read_only'],
           action: 'click',
-          extension_tab_granted: true,
+          allow_default_read: true,
         },
         nowMs: T0,
       });
-      expect(clickDecision.outcome).toBe('ask_user');
+      expect(cloudClickDecision.outcome).toBe('ask_user');
+      for (const redLineUseCase of ['browser_delete', 'browser_send', 'browser_fill_credential']) {
+        const redLineDecision = engine.evaluate({
+          connector: 'browser',
+          use_case: redLineUseCase,
+          destination: 'https://feed.example.com',
+          risk_tier: 'high',
+          run_id: 'run_web_1',
+          detail: {
+            origin: 'https://feed.example.com',
+            effects: ['read_only'],
+            extension_tab_granted: true,
+          },
+          nowMs: T0,
+        });
+        expect(redLineDecision.outcome).toBe('ask_user');
+      }
       const highRiskDecision = engine.evaluate({
         connector: 'browser',
         use_case: 'browser_navigate',

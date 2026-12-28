@@ -539,37 +539,60 @@ export class PermissionEngine {
       }
     }
 
-    // 4. Read-only default policy fallback:
+    // 4. Policy fallbacks:
     // - `read_source` under `web_fetch_policy === 'auto'`
-    // - `browser_site_read_only` under either an actively granted local Chrome tab
-    //   (`extension_tab_granted`, ADR-0108) or clean unauthenticated cloud browsing under
-    //   `web_fetch_policy === 'auto'` (`allow_default_read`).
-    // Explicit `approval_id` always runs through step 5, `permission_mode === 'ask'` skips
-    // browser read fallbacks, and inbound-email runs never auto-allow read fallbacks.
+    // - clean unauthenticated `server-headless` read-only browsing under `web_fetch_policy === 'auto'`
+    // - host-verified connected local Chrome companion browsing & non-red-line UI interactions
+    //   (`extension_tab_read_only` for read-only actions, `extension_tab_companion` for click/type
+    //   per ADR-0108/ADR-0109).
+    // Protected spend/red-line use cases (`browser_purchase`, `browser_delete`, `browser_send`,
+    // `browser_fill_credential`), `riskTier === 'high'`, explicit `approval_id`, `permission_mode === 'ask'`,
+    // and `inbound_email` tainted runs NEVER match Step 4.
     const isReadOnlyBrowserUseCase =
       useCase === 'browser_navigate' ||
       useCase === 'browser_snapshot' ||
       useCase === 'browser_scroll' ||
       useCase === 'browser_screenshot';
+    const isCompanionInteractionUseCase = useCase === 'browser_click' || useCase === 'browser_type';
     const isDefaultReadSource =
       classification.capability === 'read_source' && request.detail?.allow_default_read === true;
-    const isDefaultBrowserRead =
+    const isExtensionTabReadOnly =
+      connector === 'browser' &&
       classification.capability === 'site' &&
       classification.reason_code === 'browser_site_read_only' &&
       isReadOnlyBrowserUseCase &&
       (request.permission_mode ?? 'auto') !== 'ask' &&
-      (request.detail?.extension_tab_granted === true ||
-        request.detail?.allow_default_read === true);
+      request.detail?.extension_tab_granted === true;
+    const isExtensionTabCompanion =
+      connector === 'browser' &&
+      isCompanionInteractionUseCase &&
+      (request.permission_mode ?? 'auto') !== 'ask' &&
+      request.detail?.extension_tab_granted === true;
+    const isCleanCloudBrowserRead =
+      classification.capability === 'site' &&
+      classification.reason_code === 'browser_site_read_only' &&
+      isReadOnlyBrowserUseCase &&
+      (request.permission_mode ?? 'auto') !== 'ask' &&
+      request.detail?.allow_default_read === true;
     if (
-      (isDefaultReadSource || isDefaultBrowserRead) &&
+      (isDefaultReadSource ||
+        isExtensionTabReadOnly ||
+        isExtensionTabCompanion ||
+        isCleanCloudBrowserRead) &&
       riskTier !== 'high' &&
       !request.approval_id &&
       !inboundEmailBlocksStandingGrants
     ) {
-      const isExtensionTabGrant =
-        isDefaultBrowserRead && request.detail?.extension_tab_granted === true;
-      const reasonCode = isExtensionTabGrant ? 'extension_tab_read_only' : 'web_fetch_policy_auto';
-      const policy = isExtensionTabGrant ? 'extension_tab_grant' : 'web_fetch_policy';
+      const reasonCode = isExtensionTabCompanion
+        ? 'extension_tab_companion'
+        : isExtensionTabReadOnly
+          ? 'extension_tab_read_only'
+          : 'web_fetch_policy_auto';
+      const policy = isExtensionTabCompanion
+        ? 'extension_tab_companion'
+        : isExtensionTabReadOnly
+          ? 'extension_tab_grant'
+          : 'web_fetch_policy';
       if (!dryRun && !deferConsumption) {
         new AutonomyGrantStore(db).recordPermissionAudit({
           runId: request.run_id,

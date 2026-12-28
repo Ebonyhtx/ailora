@@ -763,6 +763,7 @@ export interface BrowserSessionPort {
     },
   ): Promise<BrowserActionResult>;
   closeSession(sessionId: string, reason?: string): Promise<BrowserSessionRecord>;
+  closeSessionsForRun?(runId: string, reason?: string): Promise<number>;
   verifyHtml?(input: BrowserHtmlVerificationInput): Promise<BrowserHtmlVerificationResult>;
   verifyBundle?(input: BrowserBundleVerificationInput): Promise<BrowserHtmlVerificationResult>;
   verifyArtifact?(
@@ -914,6 +915,8 @@ export const BrowserBridgeServerFrameSchema = z.discriminatedUnion('type', [
       value: z.string().optional(),
       submit: z.boolean().optional(),
       wait_ms: z.number().int().min(100).max(10_000).optional(),
+      tab_action: z.enum(['list', 'switch', 'close', 'new']).optional(),
+      tab_index: z.number().int().min(0).max(64).optional(),
       direction: z.enum(['up', 'down', 'top', 'bottom']).optional(),
     })
     .strict(),

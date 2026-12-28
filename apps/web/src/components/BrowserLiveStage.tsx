@@ -1520,18 +1520,60 @@ export function BrowserLiveStage({
             className="absolute inset-0 w-full h-full object-contain block"
           />
         ) : !hasCanvasFrame ? (
-          <div
-            className="flex items-center justify-center w-full h-full px-6 py-12 text-xs text-center"
-            style={{ color: 'var(--ailora-text-muted)' }}
-          >
-            {!isManaged
-              ? bw.liveExtensionPlaceholder
-              : isClosed
+          !isManaged ? (
+            <div className="flex items-center justify-center w-full h-full px-6 py-10">
+              <div
+                className="w-full max-w-[420px] rounded-2xl p-6 text-center space-y-3"
+                style={{
+                  background: 'var(--ailora-surface-elevated)',
+                  border: '1px solid var(--ailora-border-subtle)',
+                  boxShadow: 'var(--ailora-shadow-soft)',
+                }}
+              >
+                <img
+                  src="/assets/brand/ailora-icon-256.png"
+                  alt="Ailora"
+                  width={48}
+                  height={48}
+                  className="mx-auto rounded-full object-cover"
+                  style={{ border: '1px solid var(--ailora-border-strong)' }}
+                />
+                <div className="space-y-1">
+                  <div
+                    className="ailora-serif text-base font-medium truncate"
+                    style={{ color: 'var(--ailora-text-primary)' }}
+                  >
+                    {session.title || session.site || bw.providerLocalChrome}
+                  </div>
+                  {effectiveUrl && effectiveUrl !== 'about:blank' ? (
+                    <div
+                      className="text-xs font-mono truncate"
+                      style={{ color: 'var(--ailora-text-muted)' }}
+                    >
+                      {effectiveUrl}
+                    </div>
+                  ) : null}
+                </div>
+                <p
+                  className="m-0 text-xs leading-relaxed"
+                  style={{ color: 'var(--ailora-text-secondary)' }}
+                >
+                  {bw.liveExtensionPlaceholder}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div
+              className="flex items-center justify-center w-full h-full px-6 py-12 text-xs text-center"
+              style={{ color: 'var(--ailora-text-muted)' }}
+            >
+              {isClosed
                 ? bw.liveClosedNote
                 : effectiveUrl && effectiveUrl !== 'about:blank'
                   ? bw.liveNoFrameYet
                   : bw.emptyBody}
-          </div>
+            </div>
+          )
         ) : null}
       </div>
 

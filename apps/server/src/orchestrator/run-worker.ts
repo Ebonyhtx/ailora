@@ -346,6 +346,17 @@ export class RunWorker {
     } catch {
       // Best-effort; active rows remain fail-closed for seeding.
     }
+    try {
+      const closed = await this.options?.browserSessionManager?.closeSessionsForRun?.(
+        runId,
+        'run_cancelled',
+      );
+      if (closed && closed > 0) {
+        this.onEventsFlushed?.();
+      }
+    } catch {
+      // Best-effort browser session cleanup for cancelled runs.
+    }
   }
 
   private async executeRun(
@@ -1715,6 +1726,20 @@ export class RunWorker {
       this.onEventsFlushed?.();
     } finally {
       clearInterval(leaseHeartbeat);
+      const finalStatus = this.store.getRunById(run.id)?.status;
+      if (
+        finalStatus === 'completed' ||
+        finalStatus === 'failed' ||
+        finalStatus === 'cancelled' ||
+        finalStatus === 'escalated'
+      ) {
+        const closed = await this.options?.browserSessionManager
+          ?.closeSessionsForRun?.(run.id, `run_${finalStatus}`)
+          .catch(() => 0);
+        if (closed && closed > 0) {
+          this.onEventsFlushed?.();
+        }
+      }
     }
   }
 

@@ -1026,10 +1026,20 @@ export function BrowserWorkspace({
               >
                 <div className="mx-auto max-w-[760px] flex flex-col gap-6">
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="space-y-1 max-w-[560px]">
-                      <h2 className="ailora-serif text-lg font-medium m-0">
-                        {bw.localChromeHeading}
-                      </h2>
+                    <div className="space-y-1.5 max-w-[560px] min-w-0">
+                      <div className="flex items-center gap-2.5">
+                        <img
+                          src="/assets/brand/ailora-icon-256.png"
+                          alt="Ailora"
+                          width={34}
+                          height={34}
+                          className="rounded-xl object-cover shrink-0"
+                          style={{ border: '1px solid var(--ailora-border-subtle)' }}
+                        />
+                        <h2 className="ailora-serif text-lg font-medium m-0">
+                          {bw.localChromeHeading}
+                        </h2>
+                      </div>
                       <p className="m-0 text-xs" style={{ color: 'var(--ailora-text-secondary)' }}>
                         {bw.localChromeDesc}
                       </p>

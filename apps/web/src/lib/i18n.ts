@@ -584,7 +584,7 @@ const ZH: CopyBundle = {
     loginsExpiresAt: (date: string) => `有效期至 ${date}`,
     localChromeHeading: '连接你电脑上的原生 Chrome',
     localChromeDesc:
-      '遇到需要家宽网络或你本机已登录的网站，可以把当前电脑 Chrome 里你手动授权的单个标签页借给 Ailora 使用。',
+      '装上 Ailora 浏览器伴侣扩展后，可在 Chrome 侧栏直接对话，并让 Ailora 通过原生浏览器协议实时查看、滚动与操作当前网页。',
     downloadExtensionBtn: '下载扩展包 (.zip)',
     downloadingExtension: '打包下载中…',
     downloadExtensionFailed: '下载扩展包失败，请稍后重试。',
@@ -599,16 +599,17 @@ const ZH: CopyBundle = {
     pairStep1:
       '1. 点上方「下载扩展包 (.zip)」并解压，在电脑 Chrome 打开 chrome://extensions，开启开发者模式并加载解压文件夹。',
     pairStep2:
-      '2. 点 Chrome 右上角 Ailora 图标打开侧栏，点「一键连接 Ailora」即可自动完成配对（也可点上方生成配对码手动填入）。',
-    pairStep3: '3. 直接在侧栏和 Ailora 对话；切到想共享的网页点「授权此标签页」，随时可收回。',
+      '2. 点 Chrome 右上角 Ailora 头像图标（或按 Alt+Shift+A）打开侧栏，点「一键连接 Ailora」自动完成配对。',
+    pairStep3:
+      '3. 在任意网页直接对话即可让 Ailora 协助浏览与操作；需要纯对话时可随时在输入框上方切掉「协同浏览」。',
     connectedBadge: '已连接',
     offlineBadge: '未连接',
-    grantedTabsHeading: '已授权的本机标签页',
-    grantedTabsEmpty: '还没有授权的本机标签页。连上扩展后在想要共享的网页点授权即可。',
+    grantedTabsHeading: '已连接的本机标签页',
+    grantedTabsEmpty: '还没有已连接的本机标签页。连上扩展并打开任意网页即可自动同步。',
     useExtensionTabInChatBtn: '在对话中使用',
     viewActiveExtensionTabBtn: '查看进行中会话',
     useExtensionTabWhisper: (label: string) =>
-      `请直接操作我已授权的本机 Chrome 标签页「${label}」：`,
+      `请直接操作我已连接的本机 Chrome 标签页「${label}」：`,
     pendingApprovalsBanner: (count: number) =>
       count === 1 ? '有 1 项浏览操作待你确认' : `有 ${count} 项浏览操作待你确认`,
     jumpToApprovalsBtn: '前往对话确认',
@@ -1185,7 +1186,7 @@ const EN: CopyBundle = {
     loginsExpiresAt: (date: string) => `Expires ${date}`,
     localChromeHeading: 'Connect your local Chrome',
     localChromeDesc:
-      'When a site requires your home network or an already signed-in local tab, grant a single tab from your computer Chrome.',
+      'Install the Ailora Chrome companion extension to chat right in Chrome’s side panel and let Ailora view, scroll, and operate the active webpage seamlessly.',
     downloadExtensionBtn: 'Download extension (.zip)',
     downloadingExtension: 'Downloading…',
     downloadExtensionFailed: 'Could not download the extension bundle. Try again.',
@@ -1200,17 +1201,17 @@ const EN: CopyBundle = {
     pairStep1:
       '1. Click Download extension (.zip) above and unzip it, then open chrome://extensions, turn on Developer mode, and load the unzipped folder.',
     pairStep2:
-      '2. Click the Ailora icon in Chrome to open the Side Panel and click One-click connect (or generate a manual pairing code above).',
+      '2. Click the Ailora portrait icon in Chrome (or press Alt+Shift+A) to open the Side Panel and click One-click connect.',
     pairStep3:
-      '3. Chat right in the Side Panel, and click Grant this tab on any webpage you want Ailora to work on. Revoke anytime.',
+      '3. Chat directly on any webpage to let Ailora browse and act alongside you; toggle Companion browsing off anytime for chat-only mode.',
     connectedBadge: 'Connected',
     offlineBadge: 'Offline',
-    grantedTabsHeading: 'Granted local tabs',
+    grantedTabsHeading: 'Connected local tabs',
     grantedTabsEmpty:
-      'No local tabs granted yet. Connect the extension and grant a tab to share it.',
+      'No local tabs synced yet. Connect the extension and open any webpage to sync automatically.',
     useExtensionTabInChatBtn: 'Use in chat',
     viewActiveExtensionTabBtn: 'View active session',
-    useExtensionTabWhisper: (label: string) => `Use my granted local Chrome tab "${label}":`,
+    useExtensionTabWhisper: (label: string) => `Use my connected local Chrome tab "${label}":`,
     pendingApprovalsBanner: (count: number) =>
       count === 1
         ? '1 browser action is waiting for your confirmation'
