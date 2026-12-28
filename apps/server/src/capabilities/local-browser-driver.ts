@@ -24,7 +24,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
 import { buildBrowserChildEnv } from '../config/child-env.js';
 import {
-  resolveHostHttpProxyUrl,
+  resolveBrowserUpstreamProxyUrl,
   startLocalBrowserSsrfProxy,
   type BrowserSsrfProxyHandle,
   type BrowserSsrfProxyOptions,
@@ -663,6 +663,7 @@ export interface LocalPlaywrightBrowserDriverOptions {
   readonly noSandbox?: boolean | undefined;
   readonly displayMode?: LocalBrowserDisplayMode | undefined;
   readonly xvfbPath?: string | undefined;
+  readonly upstreamProxyUrl?: string | undefined;
   readonly loadPlaywright?: LocalPlaywrightLoader | undefined;
   readonly startProxy?:
     ((options?: BrowserSsrfProxyOptions) => Promise<BrowserSsrfProxyHandle>) | undefined;
@@ -785,7 +786,14 @@ export class LocalPlaywrightBrowserDriver implements LocalBrowserDriver<LocalPla
       );
     }
     const startProxy = this.options.startProxy ?? startLocalBrowserSsrfProxy;
-    const upstreamProxyUrl = resolveHostHttpProxyUrl(this.options.env ?? process.env);
+    const effectiveEnv = this.options.env ?? process.env;
+    const upstreamProxyUrl =
+      this.options.upstreamProxyUrl !== undefined
+        ? resolveBrowserUpstreamProxyUrl({
+            ...effectiveEnv,
+            AILORA_BROWSER_PROXY_URL: this.options.upstreamProxyUrl,
+          })
+        : resolveBrowserUpstreamProxyUrl(effectiveEnv);
     const proxy = await startProxy({
       host: '127.0.0.1',
       port: 0,
@@ -944,6 +952,7 @@ export class LocalPlaywrightBrowserDriver implements LocalBrowserDriver<LocalPla
         executable: created.executablePath,
         source: created.source,
         proxy_port: created.proxy.port,
+        upstream_proxy: Boolean(upstreamProxyUrl),
         sandbox: !(this.options.noSandbox === true),
         display_mode: created.xvfb ? 'xvfb' : 'headless',
         ...(created.xvfb ? { display: created.xvfb.display } : {}),

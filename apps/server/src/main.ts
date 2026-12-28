@@ -536,6 +536,7 @@ export function startAiloraServer(
           idleTimeoutMs: config.browserIdleTimeoutMs,
           noSandbox: config.browserNoSandbox,
           displayMode: config.browserDisplayMode,
+          ...(config.browserProxyUrl ? { upstreamProxyUrl: config.browserProxyUrl } : {}),
           onLog: (level, fields, message) => {
             if (level === 'warn') logger.warn(fields, message);
             else logger.info(fields, message);

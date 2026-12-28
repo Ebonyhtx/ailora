@@ -4287,4 +4287,284 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
       h.cleanup();
     }
   });
+
+  it('serializes resizeViewport with live capture and uses unclipped CDP Page.captureScreenshot (ADR-0106)', async () => {
+    const timeline: string[] = [];
+    const cdpCaptureParams: Array<Record<string, unknown> | undefined> = [];
+    const screencastStarts: Array<Record<string, unknown> | undefined> = [];
+    let currentViewport = { width: 1280, height: 800 };
+    let captureInFlight = false;
+    let overlapDetected = false;
+    let playwrightScreenshotCalls = 0;
+    let releaseFirstCapture: (() => void) | null = null;
+    let captureCount = 0;
+    const validJpegB64 = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64');
+
+    const engine = new PlaywrightCdpBrowserEngine({
+      loadPlaywright: (async () => ({
+        chromium: {
+          connectOverCDP: async () => ({
+            newContext: async () => ({
+              on: () => undefined,
+              newPage: async () => ({
+                url: () => 'https://github.com/',
+                title: async () => 'GitHub',
+                content: async () => '<html><body>ok</body></html>',
+                innerText: async () => 'ok',
+                viewportSize: () => currentViewport,
+                setViewportSize: async (sz: { width: number; height: number }) => {
+                  if (captureInFlight) overlapDetected = true;
+                  timeline.push(`setViewportSize:${sz.width}x${sz.height}`);
+                  currentViewport = { ...sz };
+                },
+                mainFrame: () => ({ id: 'main' }),
+                locator: () => ({
+                  count: async () => 0,
+                  first: () => ({}) as never,
+                  click: async () => undefined,
+                  fill: async () => undefined,
+                  type: async () => undefined,
+                  press: async () => undefined,
+                }),
+                keyboard: { press: async () => undefined, insertText: async () => undefined },
+                mouse: { wheel: async () => undefined },
+                evaluate: async () => undefined,
+                screenshot: async () => {
+                  playwrightScreenshotCalls += 1;
+                  return Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+                },
+                waitForSelector: async () => undefined,
+                reload: async () => undefined,
+                goto: async () => ({ status: () => 200 }),
+                setContent: async () => undefined,
+                on: () => undefined,
+                setDefaultTimeout: () => undefined,
+                close: async () => undefined,
+              }),
+              newCDPSession: async () => ({
+                send: async (method: string, params?: Record<string, unknown>) => {
+                  if (method === 'Page.captureScreenshot') {
+                    captureCount += 1;
+                    cdpCaptureParams.push(params);
+                    captureInFlight = true;
+                    timeline.push(`captureStart:${captureCount}`);
+                    if (captureCount === 1) {
+                      await new Promise<void>((resolve) => {
+                        releaseFirstCapture = resolve;
+                      });
+                    }
+                    captureInFlight = false;
+                    timeline.push(`captureEnd:${captureCount}`);
+                    return { data: validJpegB64 };
+                  }
+                  if (method === 'Page.startScreencast') {
+                    screencastStarts.push(params);
+                    timeline.push(
+                      `startScreencast:${String(params?.['maxWidth'])}x${String(params?.['maxHeight'])}`,
+                    );
+                  } else if (method === 'Page.stopScreencast') {
+                    timeline.push('stopScreencast');
+                  }
+                  return undefined;
+                },
+                on: () => undefined,
+                off: () => undefined,
+                detach: async () => undefined,
+              }),
+              route: async () => undefined,
+              routeWebSocket: async () => undefined,
+              close: async () => undefined,
+            }),
+            close: async () => undefined,
+          }),
+        },
+      })) as unknown as PlaywrightLoader,
+    });
+
+    await engine.open({
+      sessionId: 'brs_resize_race',
+      runId: 'run_resize_race',
+      dataDir: tmpdir(),
+      cdpUrl: 'http://127.0.0.1:9222',
+      initialGuardMode: 'unguarded',
+    });
+
+    const frames: BrowserLiveFrame[] = [];
+    const subPromise = engine.subscribeLiveFrames('brs_resize_race', (f) => frames.push(f));
+    await new Promise((r) => setTimeout(r, 15));
+    expect(captureInFlight).toBe(true);
+
+    // Trigger resizeViewport WHILE the initial captureScreenshot is still in flight.
+    const resizePromise = engine.resizeViewport('brs_resize_race', 1438, 714);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(currentViewport).toEqual({ width: 1280, height: 800 });
+
+    releaseFirstCapture!();
+    const unsub = await subPromise;
+    const resized = await resizePromise;
+
+    expect(overlapDetected).toBe(false);
+    expect(playwrightScreenshotCalls).toBe(0);
+    expect(resized).toEqual({ width: 1438, height: 714 });
+    // Unclipped CDP Page.captureScreenshot never passes `clip` (so Chromium does not clobber Emulation metrics).
+    expect(cdpCaptureParams.length).toBeGreaterThanOrEqual(2);
+    for (const p of cdpCaptureParams) {
+      expect(p).toEqual({ format: 'jpeg', quality: 72 });
+      expect(p?.['clip']).toBeUndefined();
+    }
+    expect(timeline).toEqual([
+      'captureStart:1',
+      'captureEnd:1',
+      'startScreencast:1280x800',
+      'stopScreencast',
+      'setViewportSize:1438x714',
+      'captureStart:2',
+      'captureEnd:2',
+      'startScreencast:1438x714',
+    ]);
+    expect(screencastStarts[screencastStarts.length - 1]).toMatchObject({
+      maxWidth: 1438,
+      maxHeight: 714,
+    });
+    expect(frames[frames.length - 1]).toMatchObject({ viewportWidth: 1438, viewportHeight: 714 });
+
+    unsub();
+    await engine.close('brs_resize_race');
+  });
+
+  it('recovers live stream after transient setViewportSize failure and avoids stale-tab start during concurrent switchTab', async () => {
+    const events: string[] = [];
+    let failNextSetViewport = true;
+    let holdNextSetViewport = false;
+    let releaseHeldSetViewport: (() => void) | null = null;
+    let pageCounter = 0;
+    const viewports = [
+      { width: 1280, height: 800 },
+      { width: 1280, height: 800 },
+    ];
+    const validJpegB64 = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64');
+
+    const engine = new PlaywrightCdpBrowserEngine({
+      loadPlaywright: (async () => ({
+        chromium: {
+          connectOverCDP: async () => ({
+            newContext: async () => ({
+              on: () => undefined,
+              newPage: async () => {
+                const idx = pageCounter++;
+                return {
+                  url: () => `https://example.com/tab${idx}`,
+                  title: async () => `Tab ${idx}`,
+                  content: async () => '<html><body>ok</body></html>',
+                  innerText: async () => 'ok',
+                  viewportSize: () => viewports[idx]!,
+                  setViewportSize: async (sz: { width: number; height: number }) => {
+                    events.push(`p${idx}:setViewport:${sz.width}x${sz.height}`);
+                    if (failNextSetViewport) {
+                      failNextSetViewport = false;
+                      throw new Error('transient viewport failure');
+                    }
+                    if (holdNextSetViewport) {
+                      holdNextSetViewport = false;
+                      await new Promise<void>((resolve) => {
+                        releaseHeldSetViewport = resolve;
+                      });
+                    }
+                    viewports[idx] = { ...sz };
+                  },
+                  bringToFront: async () => undefined,
+                  mainFrame: () => ({ id: `main_${idx}` }),
+                  locator: () => ({
+                    count: async () => 0,
+                    first: () => ({}) as never,
+                    click: async () => undefined,
+                    fill: async () => undefined,
+                    type: async () => undefined,
+                    press: async () => undefined,
+                  }),
+                  keyboard: { press: async () => undefined, insertText: async () => undefined },
+                  mouse: { wheel: async () => undefined },
+                  evaluate: async () => undefined,
+                  screenshot: async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+                  waitForSelector: async () => undefined,
+                  reload: async () => undefined,
+                  goto: async () => ({ status: () => 200 }),
+                  setContent: async () => undefined,
+                  on: () => undefined,
+                  setDefaultTimeout: () => undefined,
+                  close: async () => undefined,
+                };
+              },
+              newCDPSession: async (page: { url: () => string }) => {
+                const tag = page.url().endsWith('tab1') ? 'p1' : 'p0';
+                return {
+                  send: async (method: string, params?: Record<string, unknown>) => {
+                    if (method === 'Page.captureScreenshot') {
+                      events.push(`${tag}:capture`);
+                      return { data: validJpegB64 };
+                    }
+                    if (method === 'Page.startScreencast') {
+                      events.push(
+                        `${tag}:start:${String(params?.['maxWidth'])}x${String(params?.['maxHeight'])}`,
+                      );
+                    } else if (method === 'Page.stopScreencast') {
+                      events.push(`${tag}:stop`);
+                    }
+                    return undefined;
+                  },
+                  on: () => undefined,
+                  off: () => undefined,
+                  detach: async () => undefined,
+                };
+              },
+              route: async () => undefined,
+              routeWebSocket: async () => undefined,
+              close: async () => undefined,
+            }),
+            close: async () => undefined,
+          }),
+        },
+      })) as unknown as PlaywrightLoader,
+    });
+
+    await engine.open({
+      sessionId: 'brs_resize_recovery',
+      runId: 'run_resize_recovery',
+      dataDir: tmpdir(),
+      cdpUrl: 'http://127.0.0.1:9222',
+      initialGuardMode: 'unguarded',
+    });
+    const unsub = await engine.subscribeLiveFrames('brs_resize_recovery', () => undefined);
+    events.length = 0;
+
+    // 1. Transient setViewportSize error MUST still restart live streaming on page 0.
+    await expect(engine.resizeViewport('brs_resize_recovery', 1438, 714)).rejects.toThrow(
+      /transient viewport failure/,
+    );
+    expect(events).toEqual([
+      'p0:stop',
+      'p0:setViewport:1438x714',
+      'p0:capture',
+      'p0:start:1280x800',
+    ]);
+
+    // 2. Open Tab 1, switch back to Tab 0, then trigger concurrent switchTab(1) while resizeViewport awaits.
+    await engine.openTab('brs_resize_recovery', 'https://example.com/tab1');
+    await engine.switchTab('brs_resize_recovery', 0);
+    events.length = 0;
+    holdNextSetViewport = true;
+    const resizePromise = engine.resizeViewport('brs_resize_recovery', 1400, 720);
+    await new Promise((r) => setTimeout(r, 15));
+    const switchPromise = engine.switchTab('brs_resize_recovery', 1);
+    await new Promise((r) => setTimeout(r, 15));
+    releaseHeldSetViewport!();
+    await Promise.all([resizePromise, switchPromise]);
+
+    // Tab 1 MUST be resized to 1400x720 BEFORE starting screencast — ZERO stale 1280x800 starts on p1!
+    expect(events.filter((e) => e.startsWith('p1:start:'))).toEqual(['p1:start:1400x720']);
+    expect(viewports[1]).toEqual({ width: 1400, height: 720 });
+
+    unsub();
+    await engine.close('brs_resize_recovery');
+  });
 });

@@ -11,6 +11,7 @@ import {
   buildLocalChromiumLaunchArgs,
   buildXauthorityRecord,
   listSystemBrowserCandidates,
+  resolveBrowserUpstreamProxyUrl,
   resolveLocalBrowserExecutable,
   resolveXvfbExecutable,
   startLocalBrowserSsrfProxy,
@@ -937,5 +938,217 @@ describe('ADR-0092 local Playwright browser driver & zero-Docker server', () => 
     expect(() =>
       loadServerConfig({ NODE_ENV: 'test', AILORA_BROWSER_DISPLAY_MODE: 'wayland' }),
     ).toThrow(/Invalid server environment configuration/);
+  });
+
+  it('supports browser-scoped AILORA_BROWSER_PROXY_URL with strict validation, fail-closed launch, credential redaction, and SSRF-before-upstream enforcement', async () => {
+    expect(
+      resolveBrowserUpstreamProxyUrl({
+        AILORA_BROWSER_PROXY_URL: 'http://127.0.0.1:18080',
+        HTTPS_PROXY: 'http://127.0.0.1:7890',
+      }),
+    ).toBe('http://127.0.0.1:18080/');
+    expect(
+      resolveBrowserUpstreamProxyUrl({
+        HTTPS_PROXY: 'http://127.0.0.1:7890',
+      }),
+    ).toBe('http://127.0.0.1:7890/');
+    expect(
+      resolveBrowserUpstreamProxyUrl({
+        AILORA_BROWSER_PROXY_URL: 'http://[::1]:18080',
+      }),
+    ).toBe('http://[::1]:18080/');
+
+    // Strict validation rejects control chars (including leading/trailing), whitespace, port 0,
+    // triple-slash/shorthand/octal/hex-dotted/mixed-radix/trailing-dot IPv4 coercions, sub-delim
+    // hostnames, non-root paths/queries, and non-http schemes without falling back.
+    const invalidProxyUrls = [
+      'socks5://127.0.0.1:1080',
+      'https://127.0.0.1:18080',
+      'http://127.0.0.1\n:18080',
+      'http://127.0.0.1\t:18080',
+      'http://127.0.0.1:18080\r\n',
+      '\thttp://127.0.0.1:18080',
+      'http://user:pa\r\nss@127.0.0.1:18080',
+      'http://127.0.0.1:18080/\x00foo',
+      'http://127.0.0.1:18080/a b',
+      'http://127.0.0.1:18080/path',
+      'http://127.0.0.1:18080/?q=1',
+      'http://127.0.0.1:0',
+      'http://a;b:18080',
+      'http:///18080',
+      'http://18080',
+      'http://127.1:18080',
+      'http://0x7f.0.0.1:18080',
+      'http://0x7f.1:18080',
+      'http://127.0.0.0x1:18080',
+      'http://0177.0x0.0.1:18080',
+      'http://0177.0.0.1.:18080',
+      'http://127.1.:18080',
+      'http://2130706433.:18080',
+      'http://0x7f000001.:18080',
+      'http://127.0.0.1.:18080',
+    ];
+    for (const bad of invalidProxyUrls) {
+      expect(() =>
+        resolveBrowserUpstreamProxyUrl({
+          AILORA_BROWSER_PROXY_URL: bad,
+          HTTPS_PROXY: 'http://127.0.0.1:7890',
+        }),
+      ).toThrow(/AILORA_BROWSER_PROXY_URL must be a valid http:\/\/ proxy URL/);
+      if (bad.trim() === bad) {
+        expect(() => loadServerConfig({ NODE_ENV: 'test', AILORA_BROWSER_PROXY_URL: bad })).toThrow(
+          /Invalid server environment configuration/,
+        );
+      }
+    }
+
+    expect(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        AILORA_BROWSER_PROXY_URL: 'http://127.0.0.1:18080',
+      }).browserProxyUrl,
+    ).toBe('http://127.0.0.1:18080/');
+
+    // Fail-closed: invalid explicit upstreamProxyUrl OR env AILORA_BROWSER_PROXY_URL rejects
+    // instead of silently failing open to direct host-IP egress or HTTPS_PROXY (and never echoes credentials).
+    const badDriver = new LocalPlaywrightBrowserDriver({
+      platform: 'linux',
+      displayMode: 'headless',
+      upstreamProxyUrl: 'socks5://alice:top-secret-pw@127.0.0.1:1080',
+      fileExists: (p) => p === '/usr/bin/google-chrome-stable',
+      loadPlaywright: async () => ({
+        chromium: {
+          launch: async () => ({ newContext: async () => ({}), close: async () => undefined }),
+        },
+      }),
+    });
+    await expect(badDriver.acquire()).rejects.toThrow(
+      /AILORA_BROWSER_PROXY_URL must be a valid http:\/\/ proxy URL/,
+    );
+    await expect(badDriver.acquire()).rejects.not.toThrow(/top-secret-pw/);
+
+    const badEnvDriver = new LocalPlaywrightBrowserDriver({
+      platform: 'linux',
+      displayMode: 'headless',
+      env: {
+        AILORA_BROWSER_PROXY_URL: 'http://bob:env-secret-pw@0x7f.0.0.1:18080',
+        HTTPS_PROXY: 'http://127.0.0.1:7890',
+      },
+      fileExists: (p) => p === '/usr/bin/google-chrome-stable',
+      loadPlaywright: async () => ({
+        chromium: {
+          launch: async () => ({ newContext: async () => ({}), close: async () => undefined }),
+        },
+      }),
+    });
+    await expect(badEnvDriver.acquire()).rejects.toThrow(
+      /AILORA_BROWSER_PROXY_URL must be a valid http:\/\/ proxy URL/,
+    );
+    await expect(badEnvDriver.acquire()).rejects.not.toThrow(/env-secret-pw/);
+
+    await expect(
+      startLocalBrowserSsrfProxy({ upstreamProxyUrl: 'http://127.0.0.1:0' }),
+    ).rejects.toThrow(/AILORA_BROWSER_PROXY_URL must be a valid http:\/\/ proxy URL/);
+
+    let seenUpstream: string | undefined;
+    const logs: Array<Record<string, unknown>> = [];
+    const driver = new LocalPlaywrightBrowserDriver({
+      platform: 'linux',
+      displayMode: 'headless',
+      upstreamProxyUrl: 'http://alice:super-secret@127.0.0.1:18080',
+      fileExists: (p) => p === '/usr/bin/google-chrome-stable',
+      startProxy: async (opts) => {
+        seenUpstream = opts?.upstreamProxyUrl;
+        return { host: '127.0.0.1', port: 44299, close: async () => undefined };
+      },
+      loadPlaywright: async () => ({
+        chromium: {
+          launch: async () => ({ newContext: async () => ({}), close: async () => undefined }),
+        },
+      }),
+      onLog: (_level, fields) => logs.push(fields),
+    });
+    const lease = await driver.acquire();
+    expect(seenUpstream).toBe('http://alice:super-secret@127.0.0.1:18080/');
+    expect(logs.some((entry) => entry['upstream_proxy'] === true)).toBe(true);
+    expect(JSON.stringify(logs)).not.toContain('super-secret');
+    lease.release();
+    await driver.dispose();
+
+    // End-to-end SSRF-before-upstream-proxy check WITHOUT allowedHosts (exact LocalPlaywrightBrowserDriver
+    // mode): private/loopback/metadata/DNS-rebind targets MUST return 403 and send ZERO requests to
+    // the configured upstream proxy, while public targets forward ONLY the validated pinned IP.
+    const upstreamHits: string[] = [];
+    const mockUpstream = createHttpServer((req, res) => {
+      upstreamHits.push(`HTTP:${req.url ?? ''}`);
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('public-ok');
+    });
+    mockUpstream.on('connect', (req, sock) => {
+      upstreamHits.push(`CONNECT:${req.url ?? ''}`);
+      sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      sock.end('tunnel-ok');
+    });
+    await new Promise<void>((resolveListen) => mockUpstream.listen(0, '127.0.0.1', resolveListen));
+    const upAddr = mockUpstream.address();
+    const upPort = typeof upAddr === 'object' && upAddr ? upAddr.port : 0;
+    const publicIp = ['93', '184', '216', '34'].join('.');
+    const ssrfProxy = await startLocalBrowserSsrfProxy({
+      host: '127.0.0.1',
+      port: 0,
+      upstreamProxyUrl: `http://127.0.0.1:${upPort}`,
+      dnsLookup: async (hostname) => {
+        if (hostname === 'rebind.example') return [{ address: '127.0.0.1', family: 4 }];
+        return [{ address: publicIp, family: 4 }];
+      },
+    });
+    try {
+      const sendHttp = (targetUrl: string): Promise<{ status: number; body: string }> =>
+        new Promise((resolveHttp, rejectHttp) => {
+          const req = httpRequest(
+            { host: '127.0.0.1', port: ssrfProxy.port, method: 'GET', path: targetUrl },
+            (res) => {
+              let body = '';
+              res.on('data', (c) => {
+                body += c.toString('utf8');
+              });
+              res.on('end', () => resolveHttp({ status: res.statusCode ?? 0, body }));
+            },
+          );
+          req.on('error', rejectHttp);
+          req.end();
+        });
+
+      const sendConnect = (authority: string): Promise<string> =>
+        new Promise((resolveConn, rejectConn) => {
+          const sock = netConnect({ host: '127.0.0.1', port: ssrfProxy.port });
+          let raw = '';
+          sock.on('connect', () => {
+            sock.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
+          });
+          sock.on('data', (c) => {
+            raw += c.toString('latin1');
+          });
+          sock.on('end', () => resolveConn(raw));
+          sock.on('error', rejectConn);
+        });
+
+      expect((await sendHttp('http://127.0.0.1:8080/secret')).status).toBe(403);
+      expect((await sendHttp('http://169.254.169.254/latest/meta-data/')).status).toBe(403);
+      expect((await sendHttp('http://localhost:8080/healthz')).status).toBe(403);
+      expect((await sendHttp('http://rebind.example/admin')).status).toBe(403);
+      expect(await sendConnect('169.254.169.254:443')).toContain('403');
+      expect(await sendConnect('rebind.example:443')).toContain('403');
+      expect(upstreamHits).toEqual([]);
+
+      const okHttp = await sendHttp('http://example.com/hello');
+      expect(okHttp).toEqual({ status: 200, body: 'public-ok' });
+      const okConnect = await sendConnect('example.com:443');
+      expect(okConnect).toContain('200 Connection Established');
+      expect(upstreamHits).toEqual([`HTTP:http://${publicIp}:80/hello`, `CONNECT:${publicIp}:443`]);
+    } finally {
+      await ssrfProxy.close();
+      await new Promise<void>((r) => mockUpstream.close(() => r()));
+    }
   });
 });

@@ -615,6 +615,8 @@ export function BrowserLiveStage({
     const el = stageRef.current;
     if (!el) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let lastObservedW = Math.floor(el.clientWidth);
+    let lastObservedH = Math.floor(el.clientHeight);
     const scheduleSync = (delayMs: number) => {
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(() => {
@@ -633,13 +635,27 @@ export function BrowserLiveStage({
         }
       }, delayMs);
     };
-    scheduleSync(80);
+    scheduleSync(60);
     if (typeof ResizeObserver === 'undefined') {
       return () => {
         if (timer !== null) clearTimeout(timer);
       };
     }
-    const observer = new ResizeObserver(() => scheduleSync(VIEWPORT_RESIZE_DEBOUNCE_MS));
+    const observer = new ResizeObserver(() => {
+      const w = Math.floor(el.clientWidth);
+      const h = Math.floor(el.clientHeight);
+      if (
+        w === lastObservedW &&
+        h === lastObservedH &&
+        (timer !== null || lastSentResizeRef.current !== null)
+      ) {
+        return;
+      }
+      const wasUnmeasured = lastObservedW < 320 || lastObservedH < 360;
+      lastObservedW = w;
+      lastObservedH = h;
+      scheduleSync(wasUnmeasured ? 60 : VIEWPORT_RESIZE_DEBOUNCE_MS);
+    });
     observer.observe(el);
     return () => {
       observer.disconnect();
@@ -664,7 +680,7 @@ export function BrowserLiveStage({
       if (!pending) return;
       const now = Date.now();
       const elapsed = now - lastWheelSentAtRef.current;
-      if (lastWheelSentAtRef.current > 0 && elapsed < HIGH_REFRESH_WHEEL_FLOOR_MS) {
+      if (lastWheelSentAtRef.current > 0 && elapsed >= 0 && elapsed < HIGH_REFRESH_WHEEL_FLOOR_MS) {
         const remaining = HIGH_REFRESH_WHEEL_FLOOR_MS - elapsed;
         wheelTimerRef.current = setTimeout(flushWheel, remaining);
         return;

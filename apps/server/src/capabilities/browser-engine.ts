@@ -1293,12 +1293,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       active.page = nextPage;
       active.cdp = active.cdpByPage.get(nextPage) ?? null;
       active.pressedMouseButtons = 0;
-      void (async () => {
-        await this.syncPageViewport(active, nextPage);
-        if (active.page === nextPage && active.liveListeners.size > 0) {
-          await this.restartLiveStreamOnActivePage(active).catch(() => undefined);
-        }
-      })();
+      void this.syncActivePageAndRestartLiveStream(active, nextPage).catch(() => undefined);
       this.scheduleNavigationSync(active, true);
     });
   }
@@ -1313,6 +1308,44 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     ) {
       await page.setViewportSize(active.viewportSize).catch(() => undefined);
     }
+  }
+
+  private async syncActivePageAndRestartLiveStream(
+    active: ActivePageSession,
+    targetPage: PlaywrightPage,
+    options?: { readonly bringToFront?: boolean | undefined },
+  ): Promise<void> {
+    await this.enqueueLiveOp(active, async () => {
+      if (
+        !this.sessions.has(active.sessionId) ||
+        active.page !== targetPage ||
+        targetPage.isClosed?.()
+      ) {
+        return;
+      }
+      if (active.liveListeners.size > 0 || active.liveStopper) {
+        await this.stopLiveStreamLocked(active).catch(() => undefined);
+      }
+      if (
+        !this.sessions.has(active.sessionId) ||
+        active.page !== targetPage ||
+        targetPage.isClosed?.()
+      ) {
+        return;
+      }
+      await this.syncPageViewport(active, targetPage);
+      if (options?.bringToFront) {
+        await targetPage.bringToFront?.().catch(() => undefined);
+      }
+      if (
+        this.sessions.has(active.sessionId) &&
+        active.page === targetPage &&
+        !targetPage.isClosed?.() &&
+        active.liveListeners.size > 0
+      ) {
+        await this.startLiveStreamLocked(active).catch(() => undefined);
+      }
+    });
   }
 
   private scheduleNavigationSync(active: ActivePageSession, force = false): void {
@@ -1391,11 +1424,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       active.page = page;
       active.cdp = cdp;
       active.pressedMouseButtons = 0;
-      await this.syncPageViewport(active, page);
-      await page.bringToFront?.().catch(() => undefined);
-      if (active.liveListeners.size > 0) {
-        await this.restartLiveStreamOnActivePage(active).catch(() => undefined);
-      }
+      await this.syncActivePageAndRestartLiveStream(active, page, { bringToFront: true });
     }
     this.scheduleNavigationSync(active, true);
   }
@@ -1943,11 +1972,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     active.page = targetPage;
     active.cdp = active.cdpByPage.get(targetPage) ?? null;
     active.pressedMouseButtons = 0;
-    await this.syncPageViewport(active, targetPage);
-    await targetPage.bringToFront?.().catch(() => undefined);
-    if (active.liveListeners.size > 0) {
-      await this.restartLiveStreamOnActivePage(active).catch(() => undefined);
-    }
+    await this.syncActivePageAndRestartLiveStream(active, targetPage, { bringToFront: true });
     return this.snapshot(sessionId);
   }
 
@@ -1983,11 +2008,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       active.page = nextPage;
       active.cdp = active.cdpByPage.get(nextPage) ?? null;
       active.pressedMouseButtons = 0;
-      await this.syncPageViewport(active, nextPage);
-      await nextPage.bringToFront?.().catch(() => undefined);
-      if (active.liveListeners.size > 0) {
-        await this.restartLiveStreamOnActivePage(active).catch(() => undefined);
-      }
+      await this.syncActivePageAndRestartLiveStream(active, nextPage, { bringToFront: true });
     } else {
       active.activePageIndex = Math.max(0, active.pages.indexOf(active.page));
     }
@@ -2051,7 +2072,9 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     const active = this.sessions.get(sessionId);
     const size = active?.page.viewportSize?.();
     if (size && size.width > 0 && size.height > 0) return size;
-    return { width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height };
+    return (
+      active?.viewportSize ?? { width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height }
+    );
   }
 
   async resizeViewport(
@@ -2062,20 +2085,55 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     const active = this.requireSession(sessionId);
     const clampedWidth = Math.min(1600, Math.max(320, Math.round(width))) & ~1;
     const clampedHeight = Math.min(1000, Math.max(360, Math.round(height))) & ~1;
-    const current = this.getViewportSize(sessionId);
-    if (
-      Math.abs(current.width - clampedWidth) <= 4 &&
-      Math.abs(current.height - clampedHeight) <= 4
-    ) {
-      return current;
-    }
-    if (typeof active.page.setViewportSize === 'function') {
-      await active.page.setViewportSize({ width: clampedWidth, height: clampedHeight });
-      active.viewportSize = { width: clampedWidth, height: clampedHeight };
-      if (active.liveListeners.size > 0) {
-        await this.restartLiveStreamOnActivePage(active).catch(() => undefined);
+    await this.enqueueLiveOp(active, async () => {
+      const targetPage = active.page;
+      if (!this.sessions.has(sessionId) || targetPage.isClosed?.()) return;
+      const current = this.getViewportSize(sessionId);
+      if (
+        Math.abs(current.width - clampedWidth) <= 4 &&
+        Math.abs(current.height - clampedHeight) <= 4 &&
+        Math.abs(active.viewportSize.width - clampedWidth) <= 4 &&
+        Math.abs(active.viewportSize.height - clampedHeight) <= 4
+      ) {
+        return;
       }
-    }
+      if (typeof targetPage.setViewportSize !== 'function') return;
+      // Serialize viewport changes inside liveOpChain and stop any active capture/screencast
+      // BEFORE mutating device metrics so Chromium's Page.captureScreenshot cannot restore
+      // stale pre-resize Emulation metrics on top of the new viewport.
+      if (active.liveListeners.size > 0 || active.liveStopper) {
+        await this.stopLiveStreamLocked(active).catch(() => undefined);
+      }
+      if (!this.sessions.has(sessionId)) {
+        return;
+      }
+      if (active.page !== targetPage) {
+        // A concurrent tab switch moved active.page while stopping the old stream: persist
+        // the requested viewport so the queued syncActivePageAndRestartLiveStream applies it.
+        active.viewportSize = { width: clampedWidth, height: clampedHeight };
+        return;
+      }
+      if (targetPage.isClosed?.()) {
+        return;
+      }
+      try {
+        await targetPage.setViewportSize({ width: clampedWidth, height: clampedHeight });
+        active.viewportSize = { width: clampedWidth, height: clampedHeight };
+      } finally {
+        // Restart live streaming even if setViewportSize threw transiently; if a concurrent
+        // tab switch already moved active.page to another tab, let the queued
+        // syncActivePageAndRestartLiveStream handle the newly active tab cleanly.
+        if (
+          this.sessions.has(sessionId) &&
+          active.page === targetPage &&
+          !targetPage.isClosed?.() &&
+          active.liveListeners.size > 0 &&
+          !active.liveStopper
+        ) {
+          await this.startLiveStreamLocked(active).catch(() => undefined);
+        }
+      }
+    });
     return this.getViewportSize(sessionId);
   }
 
@@ -2092,9 +2150,56 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
 
   private async captureAndEmitSingleLiveFrame(active: ActivePageSession): Promise<void> {
     if (active.liveListeners.size === 0 || active.page.isClosed?.()) return;
+    const targetPage = active.page;
     try {
-      const data = await active.page.screenshot({ type: 'jpeg', quality: 72, timeout: 4_000 });
-      const size = active.page.viewportSize?.() ?? DEFAULT_VIEWPORT;
+      let data: Buffer | null = null;
+      let cdpTimedOut = false;
+      const cdp = active.cdp;
+      if (cdp) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          // Prefer unclipped CDP Page.captureScreenshot so Chromium never saves/restores
+          // Emulation device metrics and avoids Playwright's slower stability-wait roundtrips.
+          const res = (await Promise.race([
+            cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 72 }),
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(() => {
+                cdpTimedOut = true;
+                reject(new Error('cdp_capture_timeout'));
+              }, 4_000);
+              timer.unref?.();
+            }),
+          ])) as { readonly data?: unknown } | null;
+          if (res && typeof res.data === 'string' && res.data.length > 0) {
+            const decoded = Buffer.from(res.data, 'base64');
+            if (decoded.byteLength > 0) data = decoded;
+          }
+        } catch {
+          // Fall back to Playwright page.screenshot() unless the renderer timed out.
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      }
+      if (!data && !cdpTimedOut) {
+        if (
+          active.liveListeners.size === 0 ||
+          active.page !== targetPage ||
+          targetPage.isClosed?.()
+        ) {
+          return;
+        }
+        data = await targetPage.screenshot({ type: 'jpeg', quality: 72, timeout: 4_000 });
+      }
+      if (
+        !data ||
+        data.byteLength === 0 ||
+        active.liveListeners.size === 0 ||
+        active.page !== targetPage ||
+        targetPage.isClosed?.()
+      ) {
+        return;
+      }
+      const size = targetPage.viewportSize?.() ?? active.viewportSize;
       this.emitLiveFrame(active, {
         data,
         mimeType: 'image/jpeg',
@@ -2111,7 +2216,16 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     if (active.liveListeners.size === 0 || active.liveRefreshTimer !== null) return;
     active.liveRefreshTimer = setTimeout(() => {
       active.liveRefreshTimer = null;
-      void this.captureAndEmitSingleLiveFrame(active);
+      void this.enqueueLiveOp(active, async () => {
+        if (
+          !this.sessions.has(active.sessionId) ||
+          active.liveStreamActive ||
+          active.liveListeners.size === 0
+        ) {
+          return;
+        }
+        await this.captureAndEmitSingleLiveFrame(active);
+      }).catch(() => undefined);
     }, 120);
     active.liveRefreshTimer.unref?.();
   }
@@ -2150,7 +2264,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       active.page !== targetPage ||
       !this.sessions.has(active.sessionId) ||
       Boolean(targetPage.isClosed?.());
-    const size = targetPage.viewportSize?.() ?? DEFAULT_VIEWPORT;
+    const size = targetPage.viewportSize?.() ?? active.viewportSize;
     // Always push an immediate frame so static pages render instantaneously on connect.
     await this.captureAndEmitSingleLiveFrame(active);
     if (isStale()) return;
@@ -2347,15 +2461,6 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         // Keep single-shot capture fallback if screencast is unsupported (e.g. test fakes).
       }
     }
-  }
-
-  private async restartLiveStreamOnActivePage(active: ActivePageSession): Promise<void> {
-    await this.enqueueLiveOp(active, async () => {
-      await this.stopLiveStreamLocked(active);
-      if (active.liveListeners.size > 0) {
-        await this.startLiveStreamLocked(active);
-      }
-    });
   }
 
   async subscribeLiveFrames(

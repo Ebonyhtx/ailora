@@ -1198,6 +1198,14 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
         ws.emit('open');
       });
 
+      // Immediate same-size ResizeObserver fire right after mount MUST preserve the fast 60ms
+      // initial sync instead of resetting back to the 220ms debounce window.
+      act(() => {
+        for (const cb of resizeCallbacks) cb();
+      });
+      await new Promise((r) => setTimeout(r, 110));
+      expect(ws.sent).toContainEqual({ type: 'resize', width: 1400, height: 760 });
+
       // Emit binary ALBF frame -> decodes via createImageBitmap, draws to canvas, closes bitmap, sends frame_ack.
       const packet = encodeBrowserLiveBinaryFrame({
         data: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
@@ -1396,6 +1404,49 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
         },
         { timeout: 1000 },
       );
+
+      // Backwards wall-clock jump (e.g. NTP adjustment) MUST NOT stall wheel coalescing.
+      const baseNow = Date.now();
+      const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow + 5_000);
+      const wheelRafs: FrameRequestCallback[] = [];
+      const wheelRafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        wheelRafs.push(cb);
+        return wheelRafs.length;
+      });
+      try {
+        stage.dispatchEvent(
+          new WheelEvent('wheel', {
+            clientX: 700,
+            clientY: 380,
+            deltaX: 0,
+            deltaY: 80,
+            cancelable: true,
+          }),
+        );
+        for (const cb of wheelRafs.splice(0)) cb(16);
+        // Simulate clock jumping backwards by 10 seconds before the next wheel event.
+        dateSpy.mockReturnValue(baseNow - 5_000);
+        stage.dispatchEvent(
+          new WheelEvent('wheel', {
+            clientX: 700,
+            clientY: 380,
+            deltaX: 0,
+            deltaY: 95,
+            cancelable: true,
+          }),
+        );
+        for (const cb of wheelRafs.splice(0)) cb(32);
+        expect(ws.sent).toContainEqual(
+          expect.objectContaining({
+            type: 'wheel',
+            delta_x: 0,
+            delta_y: 95,
+          }),
+        );
+      } finally {
+        wheelRafSpy.mockRestore();
+        dateSpy.mockRestore();
+      }
     } finally {
       getContextSpy.mockRestore();
       vi.unstubAllGlobals();

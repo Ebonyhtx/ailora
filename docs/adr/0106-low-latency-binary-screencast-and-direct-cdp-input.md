@@ -43,7 +43,8 @@ Live interactive usage of the cloud browser over a cross-border WAN / Cloudflare
 - **No `page.screenshot()` during active screencast**: `scheduleLiveFramePulse` only runs when no live screencast stream is active, eliminating per-input 281 ms compositor stalls.
 - **Direct single-call CDP input**: When `active.cdp` is available, `dispatchLiveInput` dispatches `Input.dispatchMouseEvent` (`mouseMoved`, `mousePressed`, `mouseReleased`, `mouseWheel` with inline `(x, y)`, `modifiers`, `clickCount`, and tracked `buttons` drag bitmask) and `Input.insertText` directly in a single CDP call (falling back to `page.mouse.*`/`page.keyboard.*` when `active.cdp` is absent).
 - **Live navigation & tab state sync**: Listen to main-frame `framenavigated` and `load` events (plus tab open/close) to debounce-sync session URL/title in `BrowserSessionManager` and push `{ type: 'state', ... }` to connected `/ws/browser/:id` viewers.
-- **Consistent monitor & adaptive viewport**: Bump `DEFAULT_XVFB_SCREEN` to `1920×1080×24` and pass `screen: { width: 1920, height: 1080 }` to `browser.newContext` so `window.screen` is always a consistent desktop monitor larger than `outerWidth`/`outerHeight`. Add `resizeViewport(sessionId, width, height)` (clamped to even `320..1600` × `360..1000`) which updates the active page viewport (and synchronizes new tabs/popups) and refreshes CDP screencast dimensions cleanly.
+- **Consistent monitor & adaptive viewport**: Bump `DEFAULT_XVFB_SCREEN` to `1920×1080×24` and pass `screen: { width: 1920, height: 1080 }` to `browser.newContext` so `window.screen` is always a consistent desktop monitor larger than `outerWidth`/`outerHeight`. Add `resizeViewport(sessionId, width, height)` (clamped to even `320..1600` × `360..1000`) serialized inside `liveOpChain` (stopping active screencast/capture before `setViewportSize` and using unclipped direct CDP `Page.captureScreenshot` for the initial live frame) so Chromium's `Page.captureScreenshot` cleanup can never race with `Emulation.setDeviceMetricsOverride` and revert the compositor to stale `1280×800` metrics.
+- **Browser-scoped upstream proxy (`AILORA_BROWSER_PROXY_URL`)**: Allow operators to route cloud browser traffic through a dedicated local HTTP proxy (chained strictly after `browser-ssrf-proxy.ts` DNS-pinned SSRF checks) without setting host-wide `HTTPS_PROXY` for LLM APIs or webhooks.
 
 ### 2.3 Per-Client Ack Backpressure & Coalescing Input Queue (`/ws/browser/:id`)
 
@@ -55,7 +56,7 @@ Live interactive usage of the cloud browser over a cross-border WAN / Cloudflare
 ### 2.4 Zero-Re-Render Canvas Renderer & Native Input (`BrowserLiveStage.tsx`)
 
 - Set `ws.binaryType = 'arraybuffer'`, decode binary `ALBF` frames off-main-thread via `createImageBitmap(blob)` (with `Image` fallback when unavailable), paint directly onto a `<canvas>` ref (`object-contain`), call `bitmap.close()`, and immediately reply `{ type: 'frame_ack', seq }`. Steady-state video frames trigger zero React state updates or DOM layout thrashing.
-- Forward real multi-click `click_count` (1–3 via `e.detail` with timestamp/distance streak fallback) and modifier bitmasks on mouse & wheel events, keep rAF wheel coalescing (with 24 ms high-refresh floor), and observe full-stage desktop container size (`ResizeObserver`, debounced 250 ms) to emit `resize` frames during takeover.
+- Forward real multi-click `click_count` (1–3 via `e.detail` with timestamp/distance streak fallback) and modifier bitmasks on mouse & wheel events, keep rAF wheel coalescing (with 24 ms high-refresh floor), and observe full-stage container size (`ResizeObserver`, debounced 220 ms with 60 ms initial sync) to emit `resize` frames during takeover.
 
 ---
 

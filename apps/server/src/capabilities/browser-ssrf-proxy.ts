@@ -19,10 +19,12 @@ import {
 import { connect as netConnect, isIP, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import {
+  AiloraError,
   isBlockedIpAddress,
   isInternalEgressHostname,
   normalizeEgressHostname,
 } from '@ailora/protocol';
+import { normalizeHttpProxyUrl } from '../config/env.js';
 
 const SOCKET_IDLE_TIMEOUT_MS = 60_000;
 const CONNECT_TIMEOUT_MS = 10_000;
@@ -123,13 +125,32 @@ export function resolveHostHttpProxyUrl(env: NodeJS.ProcessEnv = process.env): s
     env['HTTP_PROXY']?.trim() ||
     env['http_proxy']?.trim();
   if (!raw) return undefined;
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'http:' || !parsed.hostname) return undefined;
-    return parsed.toString();
-  } catch {
-    return undefined;
+  return normalizeHttpProxyUrl(raw);
+}
+
+/**
+ * Resolves the upstream HTTP proxy URL for the cloud browser SSRF proxy.
+ * Prefers the browser-scoped `AILORA_BROWSER_PROXY_URL` over host-wide `HTTPS_PROXY`/`HTTP_PROXY`
+ * so operators can route browser traffic through a dedicated exit node (e.g. a local Xray HTTP
+ * inbound) without redirecting LLM APIs or server webhooks.
+ * Fails closed with `ERR_VALIDATION` if an explicit `AILORA_BROWSER_PROXY_URL` is malformed so
+ * callers can never silently fall back to `HTTPS_PROXY` or direct host-IP egress.
+ */
+export function resolveBrowserUpstreamProxyUrl(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const rawExplicit = env['AILORA_BROWSER_PROXY_URL'];
+  if (rawExplicit !== undefined && rawExplicit.trim().length > 0) {
+    const normalized = normalizeHttpProxyUrl(rawExplicit);
+    if (!normalized) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'AILORA_BROWSER_PROXY_URL must be a valid http:// proxy URL',
+      );
+    }
+    return normalized;
   }
+  return resolveHostHttpProxyUrl(env);
 }
 
 function buildProxyAuthHeader(upstream: URL): string | undefined {
@@ -455,15 +476,15 @@ export async function startLocalBrowserSsrfProxy(
   const allowedHosts =
     options.allowedHosts && options.allowedHosts.length > 0 ? options.allowedHosts : undefined;
   let parsedUpstream: URL | null = null;
-  if (options.upstreamProxyUrl) {
-    try {
-      const candidate = new URL(options.upstreamProxyUrl);
-      if (candidate.protocol === 'http:' && stripIpv6Brackets(candidate.hostname)) {
-        parsedUpstream = candidate;
-      }
-    } catch {
-      parsedUpstream = null;
+  if (options.upstreamProxyUrl !== undefined && options.upstreamProxyUrl.trim().length > 0) {
+    const normalizedUpstream = normalizeHttpProxyUrl(options.upstreamProxyUrl);
+    if (!normalizedUpstream) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'AILORA_BROWSER_PROXY_URL must be a valid http:// proxy URL',
+      );
     }
+    parsedUpstream = new URL(normalizedUpstream);
   }
 
   const reserveSlot = (): (() => void) | null => {

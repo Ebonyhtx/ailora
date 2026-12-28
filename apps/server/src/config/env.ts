@@ -62,6 +62,21 @@ const EnvSchema = z.object({
     .default(300_000),
   AILORA_BROWSER_NO_SANDBOX: BooleanEnvSchema,
   AILORA_BROWSER_DISPLAY_MODE: BrowserDisplayModeSchema.default('auto'),
+  AILORA_BROWSER_PROXY_URL: z
+    .string()
+    .max(2048)
+    .transform((raw, ctx) => {
+      const normalized = normalizeHttpProxyUrl(raw);
+      if (!normalized) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'AILORA_BROWSER_PROXY_URL must be a valid http:// proxy URL',
+        });
+        return z.NEVER;
+      }
+      return normalized;
+    })
+    .optional(),
   AILORA_BUNDLE_ORIGIN: z.string().optional(),
   AILORA_BUNDLE_PREVIEW_MODE: BundlePreviewModeSchema.default('auto'),
   AILORA_BUNDLE_PREVIEW_SECRET: z.string().optional(),
@@ -114,6 +129,8 @@ export interface ServerConfig {
   readonly browserNoSandbox: boolean;
   /** Cloud browser display mode on Linux (`auto` uses on-demand Xvfb headed Chrome when installed; ADR-0105). */
   readonly browserDisplayMode: 'auto' | 'xvfb' | 'headless';
+  /** Optional browser-only upstream HTTP proxy URL (`AILORA_BROWSER_PROXY_URL`), chained strictly after SSRF checks. */
+  readonly browserProxyUrl: string | undefined;
   /** Parsed per-bundle base origin (`AILORA_BUNDLE_ORIGIN` or local `*.bundle.localhost`). */
   readonly bundleOrigin: ParsedBundleOrigin | undefined;
   readonly bundlePreviewMode: 'per_bundle' | 'opaque_fallback' | 'auto';
@@ -170,6 +187,100 @@ export function isValidOriginHost(rawHost: string): boolean {
   return STRICT_DNS_HOSTNAME_RE.test(normalized);
 }
 
+/**
+ * Strictly validates and normalizes an `http://` proxy URL (for `AILORA_BROWSER_PROXY_URL` /
+ * `HTTPS_PROXY` / `HTTP_PROXY`). Rejects embedded whitespace or control bytes (`\r`, `\n`, `\t`,
+ * C0/DEL), triple-slash/shorthand IPv4 coercion, non-strict hostnames, port `0` or out-of-range
+ * ports, non-root paths, queries, fragments, and control characters in credentials.
+ */
+export function normalizeHttpProxyUrl(raw: string): string | undefined {
+  // Reject C0/DEL control bytes (including \r, \n, \t, \v, \f) BEFORE trimming so raw control
+  // characters at the boundaries cannot slip past validation on direct calls.
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/u.test(raw)) return undefined;
+  const trimmed = raw.replace(/^ +| +$/g, '');
+  if (!trimmed || trimmed.length > 2048) return undefined;
+  if (/\s/u.test(trimmed)) return undefined;
+  if (!/^http:\/\//i.test(trimmed) || /^http:\/\/\//i.test(trimmed)) return undefined;
+
+  const afterScheme = trimmed.slice('http://'.length);
+  if (afterScheme.includes('?') || afterScheme.includes('#')) return undefined;
+  const slashIdx = afterScheme.indexOf('/');
+  const authority = slashIdx === -1 ? afterScheme : afterScheme.slice(0, slashIdx);
+  const rawPath = slashIdx === -1 ? '' : afterScheme.slice(slashIdx);
+  if (rawPath !== '' && rawPath !== '/') return undefined;
+
+  const atIdx = authority.lastIndexOf('@');
+  const hostPort = atIdx === -1 ? authority : authority.slice(atIdx + 1);
+  if (!hostPort) return undefined;
+
+  let rawHost = '';
+  let rawPort = '';
+  let hasPort = false;
+  if (hostPort.startsWith('[')) {
+    const closeBracket = hostPort.indexOf(']');
+    if (closeBracket === -1) return undefined;
+    rawHost = hostPort.slice(0, closeBracket + 1);
+    const rest = hostPort.slice(closeBracket + 1);
+    if (rest !== '') {
+      if (!rest.startsWith(':')) return undefined;
+      hasPort = true;
+      rawPort = rest.slice(1);
+    }
+  } else {
+    const colonIdx = hostPort.indexOf(':');
+    if (colonIdx !== -1) {
+      if (hostPort.indexOf(':', colonIdx + 1) !== -1) return undefined;
+      rawHost = hostPort.slice(0, colonIdx);
+      hasPort = true;
+      rawPort = hostPort.slice(colonIdx + 1);
+    } else {
+      rawHost = hostPort;
+    }
+  }
+  if (!rawHost || !isValidOriginHost(rawHost)) return undefined;
+  if (hasPort) {
+    if (!/^[1-9]\d{0,4}$/.test(rawPort)) return undefined;
+    const portNum = Number.parseInt(rawPort, 10);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65_535) return undefined;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'http:') return undefined;
+  if ((parsed.pathname !== '' && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+    return undefined;
+  }
+  if (!isValidOriginHost(parsed.hostname)) return undefined;
+  // Structural invariant: if WHATWG URL parsing coerced the host into an IPv4 address,
+  // rawHost must already equal that exact canonical dotted-quad IPv4 (blocks hex-dotted,
+  // mixed-radix, octal, integer, shorthand, and trailing-dot IPv4 coercions).
+  if (
+    isIP(parsed.hostname) === 4 &&
+    (parseIpv4Int(rawHost) === null || rawHost !== parsed.hostname)
+  ) {
+    return undefined;
+  }
+  if (parsed.port) {
+    const portNum = Number.parseInt(parsed.port, 10);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65_535) return undefined;
+  }
+  try {
+    const decodedUser = decodeURIComponent(parsed.username);
+    const decodedPass = decodeURIComponent(parsed.password);
+    // eslint-disable-next-line no-control-regex
+    const ctrlRe = /[\r\n\u0000-\u001f\u007f]/u;
+    if (ctrlRe.test(decodedUser) || ctrlRe.test(decodedPass)) return undefined;
+  } catch {
+    return undefined;
+  }
+  return parsed.toString();
+}
+
 /** True for loopback-only hostnames/addresses (`127.0.0.0/8`, `::1`, `localhost`). */
 export function isLoopbackHost(rawHost: string): boolean {
   const host = rawHost
@@ -220,6 +331,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     AILORA_BROWSER_IDLE_TIMEOUT_MS: emptyToUndefined(rawEnv['AILORA_BROWSER_IDLE_TIMEOUT_MS']),
     AILORA_BROWSER_NO_SANDBOX: emptyToUndefined(rawEnv['AILORA_BROWSER_NO_SANDBOX']),
     AILORA_BROWSER_DISPLAY_MODE: emptyToUndefined(rawEnv['AILORA_BROWSER_DISPLAY_MODE']),
+    AILORA_BROWSER_PROXY_URL: emptyToUndefined(rawEnv['AILORA_BROWSER_PROXY_URL']),
     AILORA_BUNDLE_ORIGIN: emptyToUndefined(rawEnv['AILORA_BUNDLE_ORIGIN']),
     AILORA_BUNDLE_PREVIEW_MODE: emptyToUndefined(rawEnv['AILORA_BUNDLE_PREVIEW_MODE']),
     AILORA_BUNDLE_PREVIEW_SECRET: emptyToUndefined(rawEnv['AILORA_BUNDLE_PREVIEW_SECRET']),
@@ -462,6 +574,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     browserIdleTimeoutMs: data.AILORA_BROWSER_IDLE_TIMEOUT_MS,
     browserNoSandbox: data.AILORA_BROWSER_NO_SANDBOX ?? false,
     browserDisplayMode: data.AILORA_BROWSER_DISPLAY_MODE,
+    browserProxyUrl: data.AILORA_BROWSER_PROXY_URL,
     bundleOrigin,
     bundlePreviewMode: data.AILORA_BUNDLE_PREVIEW_MODE,
     bundlePreviewSecret: data.AILORA_BUNDLE_PREVIEW_SECRET,
