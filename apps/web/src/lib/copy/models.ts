@@ -314,6 +314,8 @@ export interface ModelsCopy {
   readonly voiceDownloadCancelledToast: string;
   readonly voiceUnloadedToast: string;
   readonly voiceRuntimeHelp: string;
+  readonly voiceAdvancedLabel: string;
+  readonly voiceModelsReadySummary: (count: number) => string;
 }
 
 export const MODELS_ZH: ModelsCopy = {
@@ -590,7 +592,7 @@ export const MODELS_ZH: ModelsCopy = {
 
   // Local voice input card (inside Models tab)
   voiceTitle: '本地语音输入',
-  voiceDesc: '全程在本机完成语音转文字，音频不上传第三方服务，也不落盘保存。',
+  voiceDesc: '纯本地语音转文字，音频不离开本机；默认开启智能标点与常用词纠错。',
   voiceStatusReady: '已就绪',
   voiceStatusRunning: '运行中',
   voiceStatusDownloading: '下载中',
@@ -621,7 +623,7 @@ export const MODELS_ZH: ModelsCopy = {
   voiceUnloadNowBtn: '立即释放内存',
   voiceHotwordsLabel: '专有词与人名热词表',
   voiceHotwordsDesc:
-    '只需补充私人称呼、生僻人名或项目代号（逗号或换行分隔）；上方自动词表会同步生效。',
+    '只需补充私人称呼、生僻人名或项目代号（逗号或换行分隔）；内置常用词与会话记忆词会自动生效。',
   voiceHotwordsPlaceholder: '例如：小萝, 季度评审, 张三',
   voiceSaveHotwordsBtn: '保存热词表',
   voiceAutoContextHotwordsLabel: '自动结合当前会话与记忆词',
@@ -637,6 +639,8 @@ export const MODELS_ZH: ModelsCopy = {
   voiceUnloadedToast: '已释放本地语音模型占用的内存。',
   voiceRuntimeHelp:
     '请在本机安装 Python 3 与 sherpa-onnx（pip install sherpa-onnx），完成后刷新即可启用。',
+  voiceAdvancedLabel: '自定义热词与模型维护',
+  voiceModelsReadySummary: (count: number) => `${count} 个本地语音模型已就绪`,
 };
 
 export const MODELS_EN: ModelsCopy = {
@@ -922,7 +926,7 @@ export const MODELS_EN: ModelsCopy = {
   // Local voice input card (inside Models tab)
   voiceTitle: 'Local Voice Input',
   voiceDesc:
-    'Speech recognition runs locally on this host with no third-party voice APIs and no audio saved to disk.',
+    'Runs fully locally on this host with no third-party voice APIs; smart punctuation and common glossary correction are enabled automatically.',
   voiceStatusReady: 'Ready',
   voiceStatusRunning: 'Active',
   voiceStatusDownloading: 'Downloading',
@@ -956,7 +960,7 @@ export const MODELS_EN: ModelsCopy = {
   voiceUnloadNowBtn: 'Unload memory now',
   voiceHotwordsLabel: 'Custom glossary & names',
   voiceHotwordsDesc:
-    'Add personal names, nicknames, or project code words (comma or newline separated); automatic glossaries above also apply.',
+    'Add personal names, nicknames, or project code words (comma or newline separated); built-in and conversation glossaries apply automatically.',
   voiceHotwordsPlaceholder: 'e.g. Ailora, quarterly review, Alex',
   voiceSaveHotwordsBtn: 'Save glossary',
   voiceAutoContextHotwordsLabel: 'Auto-extract names from chat & memory',
@@ -973,4 +977,6 @@ export const MODELS_EN: ModelsCopy = {
   voiceUnloadedToast: 'Released local voice model memory.',
   voiceRuntimeHelp:
     'Install Python 3 and sherpa-onnx (pip install sherpa-onnx) on this host to enable local recognition.',
+  voiceAdvancedLabel: 'Custom glossary & model maintenance',
+  voiceModelsReadySummary: (count: number) => `${count} local voice models ready`,
 };

@@ -112,7 +112,7 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
     fireEvent.submit(input.closest('form')!);
     await waitFor(() => expect(onOpenUrl).toHaveBeenCalledWith('github.com'));
 
-    // Closed-only sessions MUST show the clean Start Page with 1-click Reopen (never a dead empty canvas).
+    // Closed-only sessions MUST show the clean Start Page (never a dead empty canvas or recent-history clutter, ADR-0110).
     cleanup();
     const onReopen = vi.fn().mockResolvedValue(true);
     render(
@@ -138,10 +138,8 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
     );
     expect(screen.getByTestId('browser-workspace-empty')).toBeTruthy();
     expect(screen.queryByTestId('browser-live-stage')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: copy.browserWorkspace.reopenBtn }));
-    await waitFor(() =>
-      expect(onReopen).toHaveBeenCalledWith('https://github.com/Ebonyhtx/ailora'),
-    );
+    expect(screen.queryByRole('button', { name: copy.browserWorkspace.reopenBtn })).toBeNull();
+    expect(screen.queryByText(copy.browserWorkspace.recentSessionsTitle)).toBeNull();
 
     // Internal auto-fallback selection MUST NOT hijack Local Chrome tab or Start Page,
     // while genuine external selectedSessionId change exits Start Page into the selected session.
@@ -647,7 +645,8 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
     ).toBe('');
 
     // Switching to extension-tab closes the managed WS cleanly, renders local copy,
-    // and NEVER renders savedLoginBadge even when savedOrigins contains the tab's origin.
+    // NEVER renders savedLoginBadge, NEVER mirrors local screenshots into the cloud stage,
+    // and NEVER shows a cloud Takeover button (ADR-0110).
     rerender(
       <BrowserLiveStage
         session={makeSession({
@@ -655,6 +654,7 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
           provider: 'extension-tab',
           state: 'agent_control',
           url: 'https://github.com/Ebonyhtx/ailora',
+          last_screenshot_path: 'browser-shots/local.png',
         })}
         copy={copy}
         savedOrigins={new Set(['https://github.com'])}
@@ -664,6 +664,10 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
     expect(ws2.closed).toBe(true);
     expect(screen.queryByTestId('browser-saved-login-badge')).toBeNull();
     expect(screen.getByText(copy.browserWorkspace.liveExtensionBanner)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: copy.browserTakeover })).toBeNull();
+    expect(
+      document.querySelector('img[src*="/api/browser/sessions/brs_ext_2/screenshot"]'),
+    ).toBeNull();
 
     // Unconditional releasePointerCapture on pointerUp even after isTakeover flips false.
     rerender(
@@ -1538,7 +1542,10 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
     );
     expect(onOpenExtensionTab).not.toHaveBeenCalled();
 
-    // If an active agent session is already operating that granted tab, focus it directly.
+    // ADR-0110: Active extension-tab sessions NEVER leak into the Cloud Browser `浏览会话` tab bar,
+    // the idle start page shows zero local-tab chips or recent closed history clutter, and
+    // clicking the connected tab in Local Chrome ALWAYS routes to chat instead of a cloud canvas.
+    onUseExtensionTabInChat.mockClear();
     rerender(
       <BrowserWorkspace
         copy={copy}
@@ -1553,6 +1560,13 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
             tab_id: '777',
             url: 'https://www.douyin.com',
             title: '抖音-记录美好生活',
+          }),
+          makeSession({
+            id: 'brs_closed_old_1',
+            provider: 'server-headless',
+            state: 'closed',
+            url: 'https://github.com',
+            title: 'GitHub',
           }),
         ]}
         selectedSessionId={null}
@@ -1583,12 +1597,20 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
         onRefresh={vi.fn().mockResolvedValue(undefined)}
       />,
     );
+    fireEvent.click(screen.getByTestId('browser-subtab-sessions'));
+    expect(screen.getByTestId('browser-workspace-empty')).toBeTruthy();
+    expect(screen.queryByText(copy.browserWorkspace.quickLocalTabsTitle)).toBeNull();
+    expect(screen.queryByText(copy.browserWorkspace.recentSessionsTitle)).toBeNull();
+    expect(onSelectSession).not.toHaveBeenCalledWith('brs_ext_active_777');
+
     fireEvent.click(screen.getByTestId('browser-subtab-local'));
     fireEvent.click(
       screen.getByRole('button', {
-        name: `${copy.browserWorkspace.viewActiveExtensionTabBtn}: 抖音-记录美好生活`,
+        name: `${copy.browserWorkspace.useExtensionTabInChatBtn}: 抖音-记录美好生活`,
       }),
     );
-    expect(onSelectSession).toHaveBeenCalledWith('brs_ext_active_777');
+    expect(onUseExtensionTabInChat).toHaveBeenCalledWith(
+      expect.objectContaining({ tab_id: '777', origin: 'https://www.douyin.com' }),
+    );
   });
 });

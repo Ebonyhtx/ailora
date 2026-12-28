@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError } from '@ailora/protocol';
 import { SYSTEM_META_KEYS, readSystemMeta } from '../config/system-meta.js';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  withImmediateTx,
+  withImmediateTxIfNeeded,
+} from '../db/index.js';
 
 export type AttentionKind = 'approval' | 'digest' | 'run_alert';
 export type SurfaceTarget = 'capsule' | 'digest' | 'goals' | 'archive';
@@ -290,7 +295,7 @@ export class AttentionGate {
       }
     }
     if (clauses.length === 0) return 0;
-    return withImmediateTx(this.db, () => {
+    return withImmediateTxIfNeeded(this.db, () => {
       const res = this.db
         .prepare(
           `UPDATE attention_queue
@@ -304,6 +309,37 @@ export class AttentionGate {
           eventType: 'capsule.updated',
           entityType: 'attention',
           entityId: filter.attentionId ?? filter.dedupeKey ?? filter.refId ?? 'attention',
+          payload: { resolved: changed, reason },
+          createdAt: nowIso,
+        });
+      }
+      return changed;
+    });
+  }
+
+  /** Batch-resolves open attention rows matching any dedupe key inside a single SQLite write. */
+  resolveAttentionByDedupeKeys(
+    dedupeKeys: readonly string[],
+    nowIso = new Date().toISOString(),
+    reason = 'resolved',
+  ): number {
+    const keys = Array.from(new Set(dedupeKeys.map((k) => k.trim()).filter(Boolean))).slice(0, 250);
+    if (keys.length === 0) return 0;
+    const placeholders = keys.map(() => '?').join(', ');
+    return withImmediateTxIfNeeded(this.db, () => {
+      const res = this.db
+        .prepare(
+          `UPDATE attention_queue
+           SET resolved_at = ?, suppressed_reason = COALESCE(suppressed_reason, ?)
+           WHERE resolved_at IS NULL AND dedupe_key IN (${placeholders})`,
+        )
+        .run(nowIso, reason, ...keys);
+      const changed = Number(res.changes);
+      if (changed > 0) {
+        appendEventLog(this.db, {
+          eventType: 'capsule.updated',
+          entityType: 'attention',
+          entityId: keys[0] ?? 'attention',
           payload: { resolved: changed, reason },
           createdAt: nowIso,
         });

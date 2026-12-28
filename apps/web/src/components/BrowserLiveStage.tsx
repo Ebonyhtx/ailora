@@ -1008,10 +1008,12 @@ export function BrowserLiveStage({
     [isManaged, isTakeover, sendLiveOrReport, textDraft],
   );
 
-  const fallbackImgUrl = session.last_screenshot_path
-    ? `/api/browser/sessions/${encodeURIComponent(session.id)}/screenshot?t=${encodeURIComponent(session.updated_at)}`
-    : null;
-  const displaySrc = frameSrc ?? fallbackImgUrl;
+  // ADR-0110: Never mirror local Chrome (`extension-tab`) screenshots inside the cloud stage.
+  const fallbackImgUrl =
+    isManaged && session.last_screenshot_path
+      ? `/api/browser/sessions/${encodeURIComponent(session.id)}/screenshot?t=${encodeURIComponent(session.updated_at)}`
+      : null;
+  const displaySrc = isManaged ? (frameSrc ?? fallbackImgUrl) : null;
 
   const statusText = isClosed
     ? bw.liveClosedNote
@@ -1286,7 +1288,7 @@ export function BrowserLiveStage({
                     </button>
                   </>
                 )
-              ) : (
+              ) : isManaged ? (
                 <button
                   type="button"
                   disabled={busy}
@@ -1300,7 +1302,7 @@ export function BrowserLiveStage({
                   <Hand size={14} aria-hidden="true" />
                   <span>{copy.browserTakeover}</span>
                 </button>
-              )}
+              ) : null}
 
               {isTakeover && isManaged ? (
                 <button

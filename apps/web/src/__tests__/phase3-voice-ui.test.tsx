@@ -377,6 +377,12 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
     expect(getStatusSpy).toHaveBeenCalled();
     expect(screen.getByTestId('settings-voice-status').textContent).toBe('待下载模型');
 
+    // ADR-0110: L1 stays minimal — internal ASR switches & 3-row bundle table are NOT shown.
+    expect(screen.queryByRole('switch', { name: '大模型轻度润色' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: '自动结合当前会话与记忆词' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: '内置常用科技与 AI 词表' })).toBeNull();
+    expect(screen.queryByLabelText('专有词与人名热词表')).toBeNull();
+
     // Trigger model download -> shows progress bar, friendly bundle label, and Cancel button
     fireEvent.click(screen.getByRole('button', { name: /下载本地语音模型/ }));
     await waitFor(() => {
@@ -385,9 +391,12 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
       expect(screen.getByText(/正在下载 Paraformer-zh-streaming \(int8\)/)).toBeTruthy();
     });
 
+    // Open collapsed L2 disclosure for custom hotwords & memory unload
+    fireEvent.click(screen.getByTestId('settings-voice-advanced-toggle'));
+
     // Edit & save hotwords (typing must NOT re-trigger getVoiceStatus fetches)
     const callsBeforeType = getStatusSpy.mock.calls.length;
-    const hotwordsInput = screen.getByLabelText('专有词与人名热词表') as HTMLTextAreaElement;
+    const hotwordsInput = await screen.findByLabelText('专有词与人名热词表');
     fireEvent.change(hotwordsInput, { target: { value: 'Ailora, 季度评审' } });
     expect(getStatusSpy.mock.calls.length).toBe(callsBeforeType);
     fireEvent.click(screen.getByRole('button', { name: '保存热词表' }));
@@ -395,17 +404,7 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
       expect(patchSpy).toHaveBeenCalledWith({ hotwords: ['Ailora', '季度评审'] });
     });
 
-    // Toggle automatic context & built-in tech hotword switches (ADR-0098)
-    fireEvent.click(screen.getByRole('switch', { name: '自动结合当前会话与记忆词' }));
-    await waitFor(() => {
-      expect(patchSpy).toHaveBeenCalledWith({ auto_context_hotwords: false });
-    });
-    fireEvent.click(screen.getByRole('switch', { name: '内置常用科技与 AI 词表' }));
-    await waitFor(() => {
-      expect(patchSpy).toHaveBeenCalledWith({ use_builtin_hotwords: false });
-    });
-
-    // Unload memory button
+    // Unload memory button inside L2 disclosure
     fireEvent.click(screen.getByRole('button', { name: '立即释放内存' }));
     await waitFor(() => {
       expect(unloadSpy).toHaveBeenCalled();
@@ -617,9 +616,13 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
     });
     render(<VoiceInputCard locale="zh-CN" onNotify={vi.fn()} />);
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /重新校验并下载/ })).toBeTruthy();
+      expect(screen.getByTestId('settings-voice-status').textContent).toBe('已就绪');
     });
-    fireEvent.click(screen.getByRole('button', { name: /重新校验并下载/ }));
+    // When models are already installed, L1 stays calm (re-download lives inside collapsed L2).
+    expect(screen.queryByRole('button', { name: /重新校验并下载/ })).toBeNull();
+    fireEvent.click(screen.getByTestId('settings-voice-advanced-toggle'));
+    const redownloadBtn = await screen.findByRole('button', { name: /重新校验并下载/ });
+    fireEvent.click(redownloadBtn);
     await waitFor(() => {
       expect(redownloadSpy).toHaveBeenCalledWith({
         mirror: 'huggingface',
@@ -634,26 +637,43 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
       .find((f) => f.type === 'start');
     expect(firstStartMsg?.thread_id).toBe('thr_branch_5');
 
-    // 6. When post_correction_enabled is false, hotword switches are disabled and honest note is shown
+    // 6. Legacy config with post_correction_enabled: false automatically re-enables Pass-3
+    //    when saving non-empty custom hotwords (ADR-0110).
     cleanup();
-    const noPolishStatus: VoiceStatusPayload = {
+    const legacyDisabledStatus: VoiceStatusPayload = {
       ...readyStatus,
-      config: { ...readyStatus.config, post_correction_enabled: false },
+      config: { ...readyStatus.config, post_correction_enabled: false, hotwords: [] },
     };
-    vi.spyOn(ailoraApi, 'getVoiceStatus').mockResolvedValue(noPolishStatus);
+    vi.spyOn(ailoraApi, 'getVoiceStatus').mockResolvedValue(legacyDisabledStatus);
+    const legacyPatchSpy = vi.spyOn(ailoraApi, 'patchVoiceConfig').mockResolvedValue({
+      ok: true,
+      config: {
+        ...legacyDisabledStatus.config,
+        hotwords: ['Ailora', '热词恢复'],
+        post_correction_enabled: true,
+      },
+      status: {
+        ...legacyDisabledStatus,
+        config: {
+          ...legacyDisabledStatus.config,
+          hotwords: ['Ailora', '热词恢复'],
+          post_correction_enabled: true,
+        },
+      },
+    });
     render(<VoiceInputCard locale="zh-CN" onNotify={vi.fn()} />);
     await waitFor(() => {
-      expect(screen.getByText(/仅在开启上方「大模型轻度润色」时生效/)).toBeTruthy();
+      expect(screen.getByTestId('settings-voice-status').textContent).toBe('已就绪');
     });
-    const autoSwitch = screen.getByRole('switch', { name: '自动结合当前会话与记忆词' });
-    const builtinSwitch = screen.getByRole('switch', { name: '内置常用科技与 AI 词表' });
-    expect(
-      (autoSwitch as HTMLButtonElement).disabled ||
-        autoSwitch.getAttribute('aria-disabled') === 'true',
-    ).toBe(true);
-    expect(
-      (builtinSwitch as HTMLButtonElement).disabled ||
-        builtinSwitch.getAttribute('aria-disabled') === 'true',
-    ).toBe(true);
+    fireEvent.click(screen.getByTestId('settings-voice-advanced-toggle'));
+    const legacyInput = await screen.findByLabelText('专有词与人名热词表');
+    fireEvent.change(legacyInput, { target: { value: 'Ailora, 热词恢复' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存热词表' }));
+    await waitFor(() => {
+      expect(legacyPatchSpy).toHaveBeenCalledWith({
+        hotwords: ['Ailora', '热词恢复'],
+        post_correction_enabled: true,
+      });
+    });
   });
 });

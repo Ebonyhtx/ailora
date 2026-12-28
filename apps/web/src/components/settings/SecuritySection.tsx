@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { isValidSvixWebhookSecret, normalizeEmailAddress, normalizeOrigin } from '@ailora/protocol';
-import { Copy, Globe, RefreshCw } from 'lucide-react';
+import { Copy, Globe } from 'lucide-react';
 import {
   AnimatedEye,
   AnimatedArrowLeft as ArrowLeft,
@@ -30,10 +30,8 @@ import type {
   EmailProviderKind,
   EmailTestConnectionPayload,
   EmailTestConnectionResult,
-  InboundEmailView,
   LocaleCode,
   BrowserSiteStateRecord,
-  PermissionActivityView,
   PersonalVaultItem,
   PersonalVaultPayload,
 } from '../../lib/types.js';
@@ -44,14 +42,10 @@ export interface SecuritySectionProps {
   readonly locale: LocaleCode;
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
   readonly authorizations?: readonly AutonomyGrantView[] | undefined;
-  readonly recentPermissionActivity?: readonly PermissionActivityView[] | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
   readonly browserSiteStates?: readonly BrowserSiteStateRecord[] | undefined;
   readonly onDeleteBrowserSiteState?: ((id: string) => Promise<void>) | undefined;
   readonly emailAccounts?: EmailAccountPayload | null | undefined;
-  readonly inboundEmails?: readonly InboundEmailView[] | undefined;
-  readonly inboundEmailsLoading?: boolean | undefined;
-  readonly onRefreshInboundEmails?: (() => Promise<void>) | undefined;
   readonly onPatchApprovalPolicy?:
     ((patch: { web_fetch?: 'auto' | 'ask' | undefined }) => Promise<void>) | undefined;
   readonly onRevokeAuthorization?: ((id: string) => Promise<void>) | undefined;
@@ -179,14 +173,10 @@ export function SecuritySection({
   locale,
   approvalPolicy,
   authorizations = [],
-  recentPermissionActivity = [],
   personalVault,
   browserSiteStates = [],
   onDeleteBrowserSiteState,
   emailAccounts,
-  inboundEmails = [],
-  inboundEmailsLoading = false,
-  onRefreshInboundEmails,
   onPatchApprovalPolicy,
   onRevokeAuthorization,
   onResetPermissions,
@@ -242,7 +232,6 @@ export function SecuritySection({
   const [showEmailWebhookSecret, setShowEmailWebhookSecret] = useState(false);
   const [emailBoundOwnersInput, setEmailBoundOwnersInput] = useState('');
   const [emailOwnerAutoRoute, setEmailOwnerAutoRoute] = useState(true);
-  const [emailInboundOpen, setEmailInboundOpen] = useState(false);
   const [emailSaving, setEmailSaving] = useState(false);
   const [emailTesting, setEmailTesting] = useState(false);
   const [emailTestingId, setEmailTestingId] = useState<string | null>(null);
@@ -691,14 +680,10 @@ export function SecuritySection({
         (GRANT_KIND_ORDER[left.kind] ?? 9) - (GRANT_KIND_ORDER[right.kind] ?? 9) ||
         right.created_at.localeCompare(left.created_at),
     );
-  const recentActivity = recentPermissionActivity.slice(0, 5);
   const emailPresetReady =
     emailProvider === 'smtp' &&
     !emailAdvancedTouched &&
     presetForEmailAddress(emailAddressInput) !== null;
-  const hasApiEmailAccount = emailItems.some(
-    (item) => item.provider === 'resend' || item.provider === 'agentmail',
-  );
   const editingEmailAccount =
     typeof emailView === 'object'
       ? emailItems.find((item) => item.id === emailView.editId)
@@ -886,39 +871,6 @@ export function SecuritySection({
             ))}
           </ul>
         )}
-        {recentActivity.length > 0 ? (
-          <Disclosure className="settings-capability-recent">
-            <DisclosureTrigger className="request-fold-trigger">
-              {({ open }) => (
-                <>
-                  <span>{copy.settings.security.permissionActivityTitle}</span>
-                  <ChevronDown
-                    size={16}
-                    aria-hidden="true"
-                    style={{ transform: open ? 'rotate(180deg)' : undefined }}
-                  />
-                </>
-              )}
-            </DisclosureTrigger>
-            <DisclosureContent>
-              <ul className="settings-capability-activity-list">
-                {recentActivity.map((item) => (
-                  <li key={item.id} className="settings-capability-activity-item">
-                    <span>{pickLocaleText(locale, item.summary_zh, item.summary_en)}</span>
-                    <time dateTime={item.created_at} className="settings-row-desc">
-                      {new Intl.DateTimeFormat(locale, {
-                        month: 'numeric',
-                        day: 'numeric',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      }).format(new Date(item.created_at))}
-                    </time>
-                  </li>
-                ))}
-              </ul>
-            </DisclosureContent>
-          </Disclosure>
-        ) : null}
         {onResetPermissions ? (
           <div className="settings-capability-footer">
             <button
@@ -1475,96 +1427,6 @@ export function SecuritySection({
             </div>
           </form>
         )}
-
-        {emailView === 'list' && (hasApiEmailAccount || inboundEmails.length > 0) ? (
-          <Disclosure
-            className="settings-email-advanced"
-            open={emailInboundOpen}
-            onOpenChange={setEmailInboundOpen}
-          >
-            <DisclosureTrigger className="settings-email-advanced-toggle">
-              {({ open }) => (
-                <>
-                  <span className="settings-email-advanced-label">
-                    {copy.settings.security.emailRecentInboundTitle}
-                    {inboundEmails.length > 0 ? ` (${inboundEmails.length})` : ''}
-                  </span>
-                  <ChevronDown
-                    size={16}
-                    aria-hidden="true"
-                    style={{ transform: open ? 'rotate(180deg)' : undefined }}
-                  />
-                </>
-              )}
-            </DisclosureTrigger>
-            <DisclosureContent>
-              <div className="settings-email-advanced-panel" data-testid="email-inbound-history">
-                {onRefreshInboundEmails ? (
-                  <div className="settings-email-inbound-toolbar">
-                    <button
-                      type="button"
-                      disabled={inboundEmailsLoading}
-                      onClick={() => void onRefreshInboundEmails()}
-                      className="settings-btn settings-btn-small"
-                    >
-                      <RefreshCw size={14} aria-hidden="true" />
-                      <span>{copy.settings.security.emailRecentInboundRefreshBtn}</span>
-                    </button>
-                  </div>
-                ) : null}
-                {inboundEmails.length === 0 ? (
-                  <p className="settings-row-desc">
-                    {copy.settings.security.emailRecentInboundEmpty}
-                  </p>
-                ) : (
-                  <ul className="settings-email-inbound-list">
-                    {inboundEmails.slice(0, 10).map((entry) => {
-                      const trustLabel =
-                        entry.sender_trust === 'owner_verified'
-                          ? copy.settings.security.emailTrustOwnerVerified
-                          : entry.sender_trust === 'owner_unverified'
-                            ? copy.settings.security.emailTrustOwnerUnverified
-                            : copy.settings.security.emailTrustExternal;
-                      const trustTone =
-                        entry.sender_trust === 'owner_verified'
-                          ? 'sage'
-                          : entry.sender_trust === 'owner_unverified'
-                            ? 'warn'
-                            : undefined;
-                      const dispLabel =
-                        entry.disposition === 'routed_branch'
-                          ? copy.settings.security.emailDispRoutedBranch
-                          : entry.disposition === 'routed_main'
-                            ? copy.settings.security.emailDispRoutedMain
-                            : entry.disposition === 'digest_only'
-                              ? copy.settings.security.emailDispDigestOnly
-                              : copy.settings.security.emailDispIgnored;
-                      return (
-                        <li key={entry.id} className="settings-email-inbound-item">
-                          <div className="settings-email-inbound-head">
-                            <span className="settings-row-title">
-                              {entry.subject || entry.from_address}
-                            </span>
-                            <div className="settings-email-badges">
-                              <span className="settings-email-badge" data-tone={trustTone}>
-                                {trustLabel}
-                              </span>
-                              <span className="settings-email-badge">{dispLabel}</span>
-                            </div>
-                          </div>
-                          <div className="settings-row-desc">
-                            {entry.from_address}
-                            {entry.snippet ? ` · ${entry.snippet}` : ''}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
-            </DisclosureContent>
-          </Disclosure>
-        ) : null}
 
         {emailView === 'list' ? (
           <p className="settings-footnote" style={{ marginBottom: 0 }}>

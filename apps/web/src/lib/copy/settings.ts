@@ -857,7 +857,7 @@ export const SETTINGS_ZH: SettingsCopy = {
     emailDispDigestOnly: '仅摘要',
     emailDispIgnored: '已忽略',
     emailPersonalMailboxMcpNote:
-      '如需整理你日常使用的 Gmail / 163 收件箱，请在「插件 → 外部工具服务」中连接对应邮箱服务。',
+      '收发记录请在顶部「信箱」查看和管理；如需整理你日常使用的 Gmail / 163 收件箱，请在「插件 → MCP 工具服务」中连接对应服务。',
     webConfirmOnTitle: '开启自动读网页？',
     webConfirmOffTitle: '关闭自动读网页？',
     webConfirmOnBody: '开启后，Ailora 可直接读取和检索公开网页；发信、删除与付款仍会先请你确认。',
@@ -1574,7 +1574,7 @@ export const SETTINGS_EN: SettingsCopy = {
     emailDispDigestOnly: 'Digest only',
     emailDispIgnored: 'Ignored',
     emailPersonalMailboxMcpNote:
-      'To organize your personal Gmail or everyday inbox, connect an email tool server under Plugins.',
+      'View and manage messages in the top Mailbox tab. To organize your personal Gmail or everyday inbox, connect an email server under Plugins → MCP tool servers.',
     webConfirmOnTitle: 'Turn on automatic web reading?',
     webConfirmOffTitle: 'Turn off automatic web reading?',
     webConfirmOnBody:

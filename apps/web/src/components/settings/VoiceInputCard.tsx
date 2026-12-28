@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
-  DEFAULT_BUILTIN_VOICE_HOTWORDS,
   VoiceStatusPayloadSchema,
   type VoiceMirrorSource,
   type VoiceStatusPayload,
 } from '@ailora/protocol';
 import { Download, LoaderCircle as Loader2, Mic } from 'lucide-react';
+import { AnimatedChevronDown as ChevronDown } from '../motion/icons/index.js';
+import {
+  Disclosure,
+  DisclosureContent,
+  DisclosureTrigger,
+} from '../motion-primitives/disclosure.js';
 import { Switch } from '../ui/Switch.js';
 import { Select } from '../ui/Select.js';
 import { ailoraApi } from '../../lib/api.js';
@@ -32,9 +37,9 @@ function parseHotwordsInput(raw: string): string[] {
 }
 
 /**
- * Local Voice Input configuration card embedded inside the existing Settings → Models tab (ADR-0095).
- * Displays honest local runtime & model bundle status, dual-source SHA-256 download controls,
- * idle memory auto-unload, light proofreading toggle, and user hotwords glossary.
+ * Local Voice Input configuration card embedded inside Settings → Models (ADR-0095, ADR-0110).
+ * Keeps L1 minimal (enable toggle, honest status, conditional setup download) while tucking
+ * personal hotwords and model maintenance inside a single collapsed L2 disclosure.
  */
 export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
   const copy = getSettingsCopy(locale).models;
@@ -42,6 +47,7 @@ export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
   const [status, setStatus] = useState<VoiceStatusPayload | null>(null);
   const [hotwordsText, setHotwordsText] = useState('');
   const [hotwordsDirty, setHotwordsDirty] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const hotwordsDirtyRef = useRef(false);
   const mountedRef = useRef(true);
@@ -186,12 +192,6 @@ export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
     }
   })();
 
-  const roleLabel = (role: 'vad' | 'streaming_draft' | 'final_asr') => {
-    if (role === 'vad') return copy.voiceBundleRoleVad;
-    if (role === 'streaming_draft') return copy.voiceBundleRoleDraft;
-    return copy.voiceBundleRoleFinal;
-  };
-
   const allInstalled =
     status.models.length > 0 && status.models.every((m) => !m.required || m.installed);
   const activeBundleLabel =
@@ -203,19 +203,15 @@ export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
         .replace('{bundle}', activeBundleLabel)
         .replace('{percent}', String(Math.round(status.download.percent)))
     : null;
-  const idleMinutesChoices = [5, 10, 15, 30];
-  if (!idleMinutesChoices.includes(status.config.idle_unload_minutes)) {
-    idleMinutesChoices.push(status.config.idle_unload_minutes);
-    idleMinutesChoices.sort((a, b) => a - b);
-  }
+  const needsModelSetup = status.models.length > 0 && (!allInstalled || status.download.active);
 
   return (
     <section
       className="settings-card settings-voice-card space-y-4"
       data-testid="settings-voice-card"
     >
-      <div className="settings-card-head settings-card-head-row">
-        <div className="min-w-0">
+      <div className="settings-card-head settings-card-head-row flex-nowrap items-start">
+        <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <Mic size={16} aria-hidden="true" className="shrink-0" />
             <h3 className="settings-card-title">{copy.voiceTitle}</h3>
@@ -229,12 +225,14 @@ export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
           </div>
           <p className="settings-card-desc mt-1">{copy.voiceDesc}</p>
         </div>
-        <Switch
-          checked={status.config.enabled}
-          disabled={busy}
-          ariaLabel={copy.voiceEnableLabel}
-          onCheckedChange={(checked) => void handlePatch({ enabled: checked })}
-        />
+        <div className="shrink-0 pt-0.5">
+          <Switch
+            checked={status.config.enabled}
+            disabled={busy}
+            ariaLabel={copy.voiceEnableLabel}
+            onCheckedChange={(checked) => void handlePatch({ enabled: checked })}
+          />
+        </div>
       </div>
 
       {status.state === 'runtime_missing' ? (
@@ -249,29 +247,8 @@ export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
         </div>
       ) : null}
 
-      {status.models.length > 0 ? (
+      {needsModelSetup ? (
         <div className="settings-voice-models space-y-2.5">
-          <div className="settings-voice-bundle-list">
-            {status.models.map((bundle) => (
-              <div key={bundle.id} className="settings-voice-bundle-row">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium truncate">{bundle.label}</div>
-                  <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                    {copy.voiceBundleSizeTemplate
-                      .replace('{role}', roleLabel(bundle.role))
-                      .replace('{size}', String(bundle.size_mb))}
-                  </div>
-                </div>
-                <span
-                  className="settings-voice-badge"
-                  data-tone={bundle.installed ? 'ok' : 'muted'}
-                >
-                  {bundle.installed ? copy.voiceBundleInstalled : copy.voiceBundleMissing}
-                </span>
-              </div>
-            ))}
-          </div>
-
           {status.download.active && progressText ? (
             <div className="space-y-1.5" role="status" aria-live="polite">
               <div className="flex items-center justify-between gap-2 text-xs">
@@ -319,134 +296,133 @@ export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
                 onClick={() => void handleDownload()}
               >
                 <Download size={14} aria-hidden="true" />
-                <span>{allInstalled ? copy.voiceRedownloadBtn : copy.voiceDownloadBtn}</span>
+                <span>{copy.voiceDownloadBtn}</span>
               </button>
             )}
           </div>
         </div>
       ) : null}
 
-      <div className="settings-voice-controls space-y-3">
-        <div className="settings-voice-control-row">
-          <div className="min-w-0">
-            <div className="text-xs font-medium">{copy.voicePostCorrectLabel}</div>
-            <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-              {copy.voicePostCorrectDesc}
-            </div>
-          </div>
-          <Switch
-            checked={status.config.post_correction_enabled}
-            disabled={busy || !status.config.enabled}
-            ariaLabel={copy.voicePostCorrectLabel}
-            onCheckedChange={(checked) => void handlePatch({ post_correction_enabled: checked })}
-          />
-        </div>
-
-        <div className="settings-voice-control-row settings-voice-control-row-stack">
-          <div className="min-w-0">
-            <div className="text-xs font-medium">{copy.voiceIdleUnloadLabel}</div>
-            <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-              {copy.voiceIdleUnloadDesc}
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <div className="w-28">
-              <Select
-                ariaLabel={copy.voiceIdleUnloadLabel}
-                value={String(status.config.idle_unload_minutes)}
-                disabled={busy || !status.config.enabled}
-                onChange={(val) =>
-                  void handlePatch({ idle_unload_minutes: Number.parseInt(val, 10) || 10 })
-                }
-                options={idleMinutesChoices.map((m) => ({
-                  value: String(m),
-                  label: copy.voiceIdleMinutesTemplate.replace('{minutes}', String(m)),
-                }))}
+      <Disclosure
+        className="settings-voice-advanced"
+        open={advancedOpen}
+        onOpenChange={setAdvancedOpen}
+      >
+        <DisclosureTrigger
+          className="settings-voice-advanced-toggle"
+          data-testid="settings-voice-advanced-toggle"
+        >
+          {({ open }) => (
+            <>
+              <ChevronDown
+                size={15}
+                aria-hidden="true"
+                style={{ transform: open ? 'rotate(180deg)' : undefined }}
               />
+              <span>{copy.voiceAdvancedLabel}</span>
+            </>
+          )}
+        </DisclosureTrigger>
+        <DisclosureContent>
+          <div className="settings-voice-advanced-panel space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor={hotwordsId} className="block text-xs font-medium">
+                {copy.voiceHotwordsLabel}
+              </label>
+              <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                {copy.voiceHotwordsDesc}
+              </p>
+              <div className="flex flex-col sm:flex-row sm:items-start gap-2">
+                <textarea
+                  id={hotwordsId}
+                  rows={2}
+                  className="ailora-field settings-voice-hotwords-input flex-1 min-w-0"
+                  value={hotwordsText}
+                  disabled={busy || !status.config.enabled}
+                  placeholder={copy.voiceHotwordsPlaceholder}
+                  onChange={(e) => {
+                    setHotwordsText(e.target.value);
+                    hotwordsDirtyRef.current = true;
+                    setHotwordsDirty(true);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="settings-btn settings-btn-quiet settings-btn-small shrink-0"
+                  disabled={busy || !hotwordsDirty || !status.config.enabled}
+                  onClick={() => {
+                    const parsed = parseHotwordsInput(hotwordsText);
+                    const needsDefaultRestore =
+                      parsed.length > 0 && !status.config.post_correction_enabled;
+                    void handlePatch({
+                      hotwords: parsed,
+                      ...(needsDefaultRestore ? { post_correction_enabled: true } : {}),
+                    });
+                  }}
+                >
+                  <span>{copy.voiceSaveHotwordsBtn}</span>
+                </button>
+              </div>
             </div>
-            {status.sidecar_alive ? (
-              <button
-                type="button"
-                className="settings-btn settings-btn-quiet settings-btn-small"
-                disabled={busy}
-                onClick={() => void handleUnload()}
-              >
-                <span>{copy.voiceUnloadNowBtn}</span>
-              </button>
+
+            {status.models.length > 0 && allInstalled ? (
+              <div className="settings-voice-maintenance space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span style={{ color: 'var(--ailora-text-secondary)' }}>
+                    {copy.voiceModelsReadySummary(status.models.length)}
+                  </span>
+                  {status.sidecar_alive ? (
+                    <button
+                      type="button"
+                      className="settings-btn settings-btn-quiet settings-btn-small"
+                      disabled={busy}
+                      onClick={() => void handleUnload()}
+                    >
+                      <span>{copy.voiceUnloadNowBtn}</span>
+                    </button>
+                  ) : null}
+                </div>
+                {!status.download.active ? (
+                  <div className="settings-voice-download-row">
+                    <div className="settings-voice-mirror">
+                      <Select
+                        ariaLabel={copy.voiceMirrorLabel}
+                        value={status.config.mirror}
+                        disabled={busy}
+                        onChange={(val) => void handlePatch({ mirror: val as VoiceMirrorSource })}
+                        options={[
+                          { value: 'modelscope', label: copy.voiceMirrorModelscope },
+                          { value: 'huggingface', label: copy.voiceMirrorHuggingface },
+                        ]}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="settings-btn settings-btn-quiet settings-btn-small"
+                      disabled={busy}
+                      onClick={() => void handleDownload()}
+                    >
+                      <Download size={14} aria-hidden="true" />
+                      <span>{copy.voiceRedownloadBtn}</span>
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : status.sidecar_alive ? (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  className="settings-btn settings-btn-quiet settings-btn-small"
+                  disabled={busy}
+                  onClick={() => void handleUnload()}
+                >
+                  <span>{copy.voiceUnloadNowBtn}</span>
+                </button>
+              </div>
             ) : null}
           </div>
-        </div>
-
-        <div className="settings-voice-control-row">
-          <div className="min-w-0">
-            <div className="text-xs font-medium">{copy.voiceAutoContextHotwordsLabel}</div>
-            <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-              {copy.voiceAutoContextHotwordsDesc}
-            </div>
-          </div>
-          <Switch
-            checked={status.config.auto_context_hotwords}
-            disabled={busy || !status.config.enabled || !status.config.post_correction_enabled}
-            ariaLabel={copy.voiceAutoContextHotwordsLabel}
-            onCheckedChange={(checked) => void handlePatch({ auto_context_hotwords: checked })}
-          />
-        </div>
-
-        <div className="settings-voice-control-row">
-          <div className="min-w-0">
-            <div className="text-xs font-medium">{copy.voiceBuiltinHotwordsLabel}</div>
-            <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-              {copy.voiceBuiltinHotwordsDescTemplate.replace(
-                '{count}',
-                String(DEFAULT_BUILTIN_VOICE_HOTWORDS.length),
-              )}
-            </div>
-          </div>
-          <Switch
-            checked={status.config.use_builtin_hotwords}
-            disabled={busy || !status.config.enabled || !status.config.post_correction_enabled}
-            ariaLabel={copy.voiceBuiltinHotwordsLabel}
-            onCheckedChange={(checked) => void handlePatch({ use_builtin_hotwords: checked })}
-          />
-        </div>
-
-        <div className="space-y-1.5">
-          <label htmlFor={hotwordsId} className="block text-xs font-medium">
-            {copy.voiceHotwordsLabel}
-          </label>
-          <p className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-            {copy.voiceHotwordsDesc}
-          </p>
-          {!status.config.post_correction_enabled ? (
-            <p className="text-xs" style={{ color: 'var(--ailora-accent-amber)' }}>
-              {copy.voiceHotwordsRequiresPolishNote}
-            </p>
-          ) : null}
-          <div className="flex flex-col sm:flex-row sm:items-start gap-2">
-            <textarea
-              id={hotwordsId}
-              rows={2}
-              className="ailora-field settings-voice-hotwords-input flex-1 min-w-0"
-              value={hotwordsText}
-              disabled={busy || !status.config.enabled}
-              placeholder={copy.voiceHotwordsPlaceholder}
-              onChange={(e) => {
-                setHotwordsText(e.target.value);
-                hotwordsDirtyRef.current = true;
-                setHotwordsDirty(true);
-              }}
-            />
-            <button
-              type="button"
-              className="settings-btn settings-btn-quiet settings-btn-small shrink-0"
-              disabled={busy || !hotwordsDirty || !status.config.enabled}
-              onClick={() => void handlePatch({ hotwords: parseHotwordsInput(hotwordsText) })}
-            >
-              <span>{copy.voiceSaveHotwordsBtn}</span>
-            </button>
-          </div>
-        </div>
-      </div>
+        </DisclosureContent>
+      </Disclosure>
     </section>
   );
 }

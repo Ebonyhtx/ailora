@@ -193,8 +193,9 @@ export class InboundEmailStore {
   constructor(private readonly db: DatabaseSync) {}
 
   getRow(id: string): InboundEmailRow | null {
-    const row = this.db.prepare('SELECT * FROM inbound_emails WHERE id = ?').get(id) as
-      InboundEmailRow | undefined;
+    const row = this.db
+      .prepare('SELECT * FROM inbound_emails WHERE id = ? AND deleted_at IS NULL')
+      .get(id) as InboundEmailRow | undefined;
     return row ?? null;
   }
 
@@ -254,6 +255,7 @@ export class InboundEmailStore {
        FROM inbound_emails ie
        JOIN threads t ON t.id = ie.routed_thread_id
        WHERE ie.account_id = ?
+         AND ie.deleted_at IS NULL
          AND ie.email_message_id IS NOT NULL
          AND LOWER(ie.email_message_id) = ?
          AND ie.sender_trust = 'owner_verified'
@@ -308,7 +310,7 @@ export class InboundEmailStore {
       .prepare(
         `SELECT email_message_id, references_json, from_address, to_addresses_json
          FROM inbound_emails
-         WHERE routed_thread_id = ? AND account_id = ? AND email_message_id IS NOT NULL
+         WHERE routed_thread_id = ? AND account_id = ? AND deleted_at IS NULL AND email_message_id IS NOT NULL
          ORDER BY received_at DESC, id DESC
          LIMIT 10`,
       )
@@ -471,7 +473,9 @@ export class InboundEmailStore {
 
   setRoutedMessageId(id: string, messageId: string): void {
     this.db
-      .prepare('UPDATE inbound_emails SET routed_message_id = ? WHERE id = ?')
+      .prepare(
+        'UPDATE inbound_emails SET routed_message_id = ? WHERE id = ? AND deleted_at IS NULL',
+      )
       .run(messageId, id);
   }
 
@@ -486,14 +490,14 @@ export class InboundEmailStore {
           .prepare(
             `UPDATE inbound_emails
              SET routed_thread_id = ?, routed_message_id = ?, disposition = 'routed_branch'
-             WHERE id = ? AND routed_thread_id = ?`,
+             WHERE id = ? AND routed_thread_id = ? AND deleted_at IS NULL`,
           )
           .run(threadId, messageId, id, expectedThreadId)
       : this.db
           .prepare(
             `UPDATE inbound_emails
              SET routed_thread_id = ?, routed_message_id = ?, disposition = 'routed_branch'
-             WHERE id = ?`,
+             WHERE id = ? AND deleted_at IS NULL`,
           )
           .run(threadId, messageId, id);
     return Number(res.changes) > 0;
@@ -504,7 +508,7 @@ export class InboundEmailStore {
       .prepare(
         `UPDATE inbound_emails
          SET routed_thread_id = ?, disposition = 'routed_branch'
-         WHERE id = ? AND routed_thread_id IS NULL`,
+         WHERE id = ? AND routed_thread_id IS NULL AND deleted_at IS NULL`,
       )
       .run(threadId, id);
     return Number(res.changes) > 0;
@@ -534,7 +538,7 @@ export class InboundEmailStore {
           .prepare(
             `UPDATE inbound_emails
              SET disposition = ?, routed_thread_id = ?, routed_message_id = ?
-             WHERE id = ? AND routed_thread_id = ?`,
+             WHERE id = ? AND routed_thread_id = ? AND deleted_at IS NULL`,
           )
           .run(
             nextDisposition,
@@ -547,7 +551,7 @@ export class InboundEmailStore {
           .prepare(
             `UPDATE inbound_emails
              SET disposition = ?, routed_thread_id = ?, routed_message_id = ?
-             WHERE id = ?`,
+             WHERE id = ? AND deleted_at IS NULL`,
           )
           .run(
             nextDisposition,
@@ -573,7 +577,9 @@ export class InboundEmailStore {
   }
 
   updateDisposition(id: string, disposition: EmailInboundDisposition): void {
-    this.db.prepare('UPDATE inbound_emails SET disposition = ? WHERE id = ?').run(disposition, id);
+    this.db
+      .prepare('UPDATE inbound_emails SET disposition = ? WHERE id = ? AND deleted_at IS NULL')
+      .run(disposition, id);
   }
 
   countUnhandled(accountId?: string | undefined): number {
@@ -582,13 +588,13 @@ export class InboundEmailStore {
         ? this.db
             .prepare(
               `SELECT COUNT(*) AS cnt FROM inbound_emails
-               WHERE account_id = ? AND disposition = 'digest_only' AND routed_thread_id IS NULL`,
+               WHERE account_id = ? AND deleted_at IS NULL AND disposition = 'digest_only' AND routed_thread_id IS NULL`,
             )
             .get(accountId)
         : this.db
             .prepare(
               `SELECT COUNT(*) AS cnt FROM inbound_emails
-               WHERE disposition = 'digest_only' AND routed_thread_id IS NULL`,
+               WHERE deleted_at IS NULL AND disposition = 'digest_only' AND routed_thread_id IS NULL`,
             )
             .get()
     ) as { cnt: number };
@@ -599,9 +605,13 @@ export class InboundEmailStore {
     const row = (
       accountId
         ? this.db
-            .prepare('SELECT COUNT(*) AS cnt FROM inbound_emails WHERE account_id = ?')
+            .prepare(
+              'SELECT COUNT(*) AS cnt FROM inbound_emails WHERE account_id = ? AND deleted_at IS NULL',
+            )
             .get(accountId)
-        : this.db.prepare('SELECT COUNT(*) AS cnt FROM inbound_emails').get()
+        : this.db
+            .prepare('SELECT COUNT(*) AS cnt FROM inbound_emails WHERE deleted_at IS NULL')
+            .get()
     ) as {
       cnt: number;
     };
@@ -631,7 +641,7 @@ export class InboundEmailStore {
             `SELECT ${selectCols}
              FROM inbound_emails ie
              LEFT JOIN threads t ON t.id = ie.routed_thread_id
-             WHERE ie.account_id = ?
+             WHERE ie.account_id = ? AND ie.deleted_at IS NULL
              ORDER BY ie.received_at DESC, ie.created_at DESC, ie.id DESC
              LIMIT ?`,
           )
@@ -641,11 +651,62 @@ export class InboundEmailStore {
             `SELECT ${selectCols}
              FROM inbound_emails ie
              LEFT JOIN threads t ON t.id = ie.routed_thread_id
+             WHERE ie.deleted_at IS NULL
              ORDER BY ie.received_at DESC, ie.created_at DESC, ie.id DESC
              LIMIT ?`,
           )
           .all(limit)) as unknown as InboundEmailRow[];
     return rows.map(rowToView);
+  }
+
+  deleteByIds(ids: readonly string[], nowMs = Date.now()): readonly string[] {
+    const uniqueIds = Array.from(
+      new Set(ids.map((id) => id.trim()).filter((id) => id.length > 0 && id.length <= 128)),
+    ).slice(0, 200);
+    if (uniqueIds.length === 0) return [];
+    const nowIso = new Date(nowMs).toISOString();
+    const placeholders = uniqueIds.map(() => '?').join(', ');
+    return withImmediateTxIfNeeded(this.db, () => {
+      const existing = (
+        this.db
+          .prepare(
+            `SELECT id FROM inbound_emails WHERE deleted_at IS NULL AND id IN (${placeholders})`,
+          )
+          .all(...uniqueIds) as Array<{ id: string }>
+      ).map((r) => r.id);
+      if (existing.length === 0) return [];
+      const existingPlaceholders = existing.map(() => '?').join(', ');
+      // ADR-0110: Scrub PII/body content while preserving replay-dedupe keys (`provider_event_id`,
+      // `svix_id`) and rolling rate-limit disposition so Svix retries cannot resurrect deleted mail.
+      this.db
+        .prepare(
+          `UPDATE inbound_emails
+           SET deleted_at = ?,
+               subject = '',
+               snippet = '',
+               body_text = '',
+               forwarded_excerpt = '',
+               attachments_json = '[]',
+               email_message_id = NULL,
+               in_reply_to = NULL,
+               references_json = '[]',
+               routed_thread_id = NULL,
+               routed_message_id = NULL
+           WHERE deleted_at IS NULL AND id IN (${existingPlaceholders})`,
+        )
+        .run(nowIso, ...existing);
+      appendEventLog(this.db, {
+        eventType: 'settings.updated',
+        entityType: 'inbound_email',
+        entityId: existing[0]!,
+        payload: {
+          action: 'deleted',
+          deleted_ids: existing,
+        },
+        createdAt: nowIso,
+      });
+      return existing;
+    });
   }
 }
 
@@ -771,5 +832,37 @@ export class OutboundEmailStore {
           )
           .all(limit)) as unknown as OutboundEmailRow[];
     return rows.map(outboundRowToView);
+  }
+
+  deleteByIds(ids: readonly string[], nowMs = Date.now()): readonly string[] {
+    const uniqueIds = Array.from(
+      new Set(ids.map((id) => id.trim()).filter((id) => id.length > 0 && id.length <= 128)),
+    ).slice(0, 200);
+    if (uniqueIds.length === 0) return [];
+    const nowIso = new Date(nowMs).toISOString();
+    const placeholders = uniqueIds.map(() => '?').join(', ');
+    return withImmediateTxIfNeeded(this.db, () => {
+      const existing = (
+        this.db
+          .prepare(`SELECT id FROM outbound_emails WHERE id IN (${placeholders})`)
+          .all(...uniqueIds) as Array<{ id: string }>
+      ).map((r) => r.id);
+      if (existing.length === 0) return [];
+      const existingPlaceholders = existing.map(() => '?').join(', ');
+      this.db
+        .prepare(`DELETE FROM outbound_emails WHERE id IN (${existingPlaceholders})`)
+        .run(...existing);
+      appendEventLog(this.db, {
+        eventType: 'settings.updated',
+        entityType: 'outbound_email',
+        entityId: existing[0]!,
+        payload: {
+          action: 'deleted',
+          deleted_ids: existing,
+        },
+        createdAt: nowIso,
+      });
+      return existing;
+    });
   }
 }

@@ -2504,6 +2504,33 @@
   min-height: 60px;
   resize: vertical;
 }
+.settings-voice-advanced {
+  padding-top: var(--ailora-space-8);
+  border-top: 1px solid var(--ailora-border-subtle);
+}
+.settings-voice-advanced-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ailora-space-6);
+  min-height: 36px;
+  padding: var(--ailora-space-4) var(--ailora-space-2);
+  border: 0;
+  background: transparent;
+  color: var(--ailora-text-secondary);
+  font-size: var(--ailora-text-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+.settings-voice-advanced-toggle:hover {
+  color: var(--ailora-text-primary);
+}
+.settings-voice-advanced-panel {
+  padding-top: var(--ailora-space-12);
+}
+.settings-voice-maintenance {
+  padding-top: var(--ailora-space-10);
+  border-top: 1px solid var(--ailora-border-subtle);
+}
 @media (max-width: 767px) {
   .settings-voice-control-row-stack {
     flex-direction: column;

@@ -11,7 +11,6 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
-  RotateCw,
   ShieldAlert,
   Trash2,
   X,
@@ -168,28 +167,15 @@ export function BrowserWorkspace({
     }
   }, []);
 
+  // ADR-0110: Cloud Browser workspace tracks managed cloud sessions only; local Chrome companion
+  // tabs live exclusively in the user's Chrome window and the Local Chrome tab below.
   const openSessions = useMemo(
     () =>
       sessions
-        .filter((s) => s.state !== 'closed')
+        .filter((s) => s.state !== 'closed' && s.provider !== 'extension-tab')
         .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)),
     [sessions],
   );
-
-  const recentClosedSessions = useMemo(() => {
-    const seen = new Set<string>();
-    const out: BrowserSessionRecord[] = [];
-    const sortedClosed = sessions
-      .filter((s) => s.state === 'closed' && s.url && s.url !== 'about:blank')
-      .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-    for (const s of sortedClosed) {
-      if (seen.has(s.url)) continue;
-      seen.add(s.url);
-      out.push(s);
-      if (out.length >= 4) break;
-    }
-    return out;
-  }, [sessions]);
 
   const activeOpenSession = useMemo(() => {
     if (openSessions.length === 0) return null;
@@ -358,30 +344,17 @@ export function BrowserWorkspace({
   );
   const handleActivateGrantedTab = useCallback(
     (grant: { readonly tab_id: string; readonly origin: string; readonly title: string }) => {
-      const existing = openSessions.find(
-        (s) => s.provider === 'extension-tab' && s.tab_id === grant.tab_id,
-      );
-      if (existing) {
-        onSelectSession(existing.id);
-        setNewTabMode(false);
-        setSubTab('sessions');
-        return;
-      }
       if (onUseExtensionTabInChat) {
         onUseExtensionTabInChat(grant);
         return;
       }
       if (onOpenExtensionTab) {
         void runPending(`ext:${grant.tab_id}`, async () => {
-          const res = await onOpenExtensionTab(grant.tab_id);
-          if (res !== false) {
-            setNewTabMode(false);
-            setSubTab('sessions');
-          }
+          await onOpenExtensionTab(grant.tab_id);
         });
       }
     },
-    [onOpenExtensionTab, onSelectSession, onUseExtensionTabInChat, openSessions, runPending],
+    [onOpenExtensionTab, onUseExtensionTabInChat, runPending],
   );
   const pairTail = pairResult ? pairResult.token.slice(-6) : '';
   const showStartPage = !activeOpenSession || newTabMode;
@@ -409,10 +382,6 @@ export function BrowserWorkspace({
                     const isSelected =
                       subTab === 'sessions' && !newTabMode && activeOpenSession?.id === session.id;
                     const label = session.title || session.site || bw.title;
-                    const providerLabel =
-                      session.provider === 'extension-tab'
-                        ? bw.providerLocalChrome
-                        : bw.providerCloud;
                     return (
                       <div
                         key={session.id}
@@ -422,7 +391,7 @@ export function BrowserWorkspace({
                         <button
                           type="button"
                           aria-current={isSelected ? 'true' : undefined}
-                          aria-label={`${label} · ${providerLabel}`}
+                          aria-label={`${label} · ${bw.providerCloud}`}
                           onClick={() => {
                             setSubTab('sessions');
                             setNewTabMode(false);
@@ -455,19 +424,17 @@ export function BrowserWorkspace({
                     );
                   })
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setSubTab('sessions')}
-                    className="browser-tab-chip cursor-pointer"
-                    data-active={subTab === 'sessions' ? 'true' : 'false'}
+                  <div
+                    className="inline-flex items-center gap-2 px-2.5 min-h-[40px] text-xs font-medium select-none"
+                    style={{ color: 'var(--ailora-text-secondary)' }}
                   >
                     <Globe
                       size={14}
                       aria-hidden="true"
                       style={{ color: 'var(--ailora-text-muted)' }}
                     />
-                    <span className="font-medium truncate">{bw.startPageTab}</span>
-                  </button>
+                    <span className="truncate">{bw.providerCloud}</span>
+                  </div>
                 )}
 
                 {openSessions.length > 0 ? (
@@ -702,8 +669,8 @@ export function BrowserWorkspace({
                     data-testid="browser-workspace-empty"
                     className="browser-start-page ailora-scroll"
                   >
-                    <div className="my-auto w-full max-w-[600px] space-y-6 text-center">
-                      <div className="space-y-2">
+                    <div className="my-auto w-full max-w-[540px] space-y-6 text-center">
+                      <div className="space-y-2.5">
                         <div
                           className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl"
                           style={{
@@ -717,7 +684,7 @@ export function BrowserWorkspace({
                         </div>
                         <h1 className="ailora-serif text-xl font-medium m-0">{bw.emptyTitle}</h1>
                         <p
-                          className="m-0 text-xs leading-relaxed max-w-[460px] mx-auto"
+                          className="m-0 text-xs leading-relaxed max-w-[440px] mx-auto"
                           style={{ color: 'var(--ailora-text-secondary)' }}
                         >
                           {bw.emptyBody}
@@ -726,7 +693,7 @@ export function BrowserWorkspace({
 
                       <form
                         onSubmit={handleOpenSubmit}
-                        className="flex items-center gap-2 rounded-full p-1.5 pl-4"
+                        className="flex items-center gap-1.5 sm:gap-2 rounded-full p-1.5 pl-3 sm:pl-4"
                         style={{
                           background: 'var(--ailora-surface-elevated)',
                           border: '1px solid var(--ailora-border-strong)',
@@ -734,7 +701,7 @@ export function BrowserWorkspace({
                         }}
                       >
                         <Globe
-                          size={16}
+                          size={15}
                           aria-hidden="true"
                           className="shrink-0"
                           style={{ color: 'var(--ailora-text-muted)' }}
@@ -748,13 +715,13 @@ export function BrowserWorkspace({
                           value={urlInput}
                           onChange={(e) => setUrlInput(e.target.value)}
                           placeholder={bw.urlPlaceholder}
-                          className="flex-1 min-w-0 min-h-[44px] border-0 bg-transparent px-1.5 py-2 text-sm outline-none"
+                          className="flex-1 min-w-0 min-h-[44px] border-0 bg-transparent px-1 sm:px-1.5 py-2 text-xs sm:text-sm outline-none"
                           style={{ color: 'var(--ailora-text-primary)' }}
                         />
                         <button
                           type="submit"
                           disabled={!urlInput.trim() || openingUrl}
-                          className="ailora-hit rounded-full px-4 py-2 text-xs sm:text-sm font-medium border-0 cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1.5 shrink-0"
+                          className="ailora-hit rounded-full px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium border-0 cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1 sm:gap-1.5 shrink-0"
                           style={{
                             background:
                               !urlInput.trim() || openingUrl
@@ -771,7 +738,7 @@ export function BrowserWorkspace({
                         </button>
                       </form>
 
-                      {/* Quick-launch saved login sites */}
+                      {/* Quick-launch saved cloud site logins only when present */}
                       {siteStates.length > 0 ? (
                         <div className="space-y-2.5 text-left pt-1">
                           <div
@@ -805,93 +772,6 @@ export function BrowserWorkspace({
                               </button>
                             ))}
                           </div>
-                        </div>
-                      ) : null}
-
-                      {/* Quick-launch connected local Chrome tabs */}
-                      {connectedGrants.length > 0 ? (
-                        <div className="space-y-2.5 text-left">
-                          <div
-                            className="text-xs font-medium px-1"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          >
-                            {bw.quickLocalTabsTitle}
-                          </div>
-                          <div className="flex flex-wrap gap-2">
-                            {connectedGrants.slice(0, 4).map((grant) => (
-                              <button
-                                key={grant.id}
-                                type="button"
-                                disabled={pendingIds.has(`ext:${grant.tab_id}`)}
-                                onClick={() => handleActivateGrantedTab(grant)}
-                                className="ailora-hit inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium border cursor-pointer disabled:opacity-45"
-                                style={{
-                                  background: 'var(--ailora-surface-elevated)',
-                                  borderColor: 'var(--ailora-border-subtle)',
-                                  color: 'var(--ailora-text-primary)',
-                                }}
-                              >
-                                <Link2
-                                  size={13}
-                                  aria-hidden="true"
-                                  style={{ color: 'var(--ailora-accent-sage)' }}
-                                />
-                                <span className="truncate max-w-[200px]">
-                                  {grant.title || grant.origin}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      ) : null}
-
-                      {/* Quiet recent closed history with 1-click reopen */}
-                      {recentClosedSessions.length > 0 ? (
-                        <div
-                          className="space-y-2 text-left pt-3"
-                          style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
-                        >
-                          <div
-                            className="text-xs font-medium px-1"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          >
-                            {bw.recentSessionsTitle}
-                          </div>
-                          <ul className="list-none m-0 p-0 space-y-1">
-                            {recentClosedSessions.map((closed) => (
-                              <li
-                                key={closed.id}
-                                className="flex items-center justify-between gap-3 rounded-xl px-2.5 py-1.5"
-                              >
-                                <div className="min-w-0 flex items-center gap-2">
-                                  <Globe
-                                    size={14}
-                                    aria-hidden="true"
-                                    className="shrink-0"
-                                    style={{ color: 'var(--ailora-text-muted)' }}
-                                  />
-                                  <span
-                                    className="text-xs truncate"
-                                    style={{ color: 'var(--ailora-text-secondary)' }}
-                                  >
-                                    {closed.title || closed.url}
-                                  </span>
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={pendingIds.has(`reopen:${closed.id}`)}
-                                  onClick={() =>
-                                    void handleQuickOpenUrl(closed.url, `reopen:${closed.id}`)
-                                  }
-                                  className="ailora-hit inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs border-0 bg-transparent cursor-pointer shrink-0 disabled:opacity-45"
-                                  style={{ color: 'var(--ailora-text-primary)' }}
-                                >
-                                  <RotateCw size={13} aria-hidden="true" />
-                                  <span>{bw.reopenBtn}</span>
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
                         </div>
                       ) : null}
                     </div>
@@ -1173,12 +1053,7 @@ export function BrowserWorkspace({
                           }}
                         >
                           {grants.map((grant, idx) => {
-                            const hasActiveSession = openSessions.some(
-                              (s) => s.provider === 'extension-tab' && s.tab_id === grant.tab_id,
-                            );
-                            const actionLabel = hasActiveSession
-                              ? bw.viewActiveExtensionTabBtn
-                              : bw.useExtensionTabInChatBtn;
+                            const actionLabel = bw.useExtensionTabInChatBtn;
                             return (
                               <li
                                 key={grant.id}
@@ -1214,11 +1089,7 @@ export function BrowserWorkspace({
                                       color: 'var(--ailora-text-primary)',
                                     }}
                                   >
-                                    {hasActiveSession ? (
-                                      <ArrowUpRight size={13} aria-hidden="true" />
-                                    ) : (
-                                      <MessageSquare size={13} aria-hidden="true" />
-                                    )}
+                                    <MessageSquare size={13} aria-hidden="true" />
                                     <span>{actionLabel}</span>
                                   </button>
                                 ) : null}

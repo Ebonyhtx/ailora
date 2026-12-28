@@ -32,7 +32,6 @@ import type {
   ActiveStreamSnapshot,
   ApiProtocol,
   AutonomyGrantView,
-  PermissionActivityView,
   ApprovalPolicyState,
   BackupPreviewPayload,
   BoardRecord,
@@ -61,7 +60,6 @@ import type {
   PairingInvitePayload,
   PersonalVaultPayload,
   EmailAccountPayload,
-  InboundEmailView,
   MailboxPayload,
   PresetAvatarId,
   ProviderKind,
@@ -417,15 +415,12 @@ export function App() {
   const [vaultCredentials, setVaultCredentials] = useState<VaultCredentialsPayload | null>(null);
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicyState | null>(null);
   const [authorizations, setAuthorizations] = useState<AutonomyGrantView[]>([]);
-  const [permissionActivity, setPermissionActivity] = useState<PermissionActivityView[]>([]);
   const [usageBreakdown, setUsageBreakdown] = useState<UsageBreakdownPayload | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageRange, setUsageRange] = useState<UsageRange>('30d');
   const [bundledCatalog, setBundledCatalog] = useState<BundledCatalogPayload | null>(null);
   const [personalVault, setPersonalVault] = useState<PersonalVaultPayload | null>(null);
   const [emailAccounts, setEmailAccounts] = useState<EmailAccountPayload | null>(null);
-  const [inboundEmails, setInboundEmails] = useState<InboundEmailView[]>([]);
-  const [inboundEmailsLoading, setInboundEmailsLoading] = useState(false);
   const [mailboxData, setMailboxData] = useState<MailboxPayload | null>(null);
   const [mailboxLoading, setMailboxLoading] = useState(false);
   const [mailboxError, setMailboxError] = useState(false);
@@ -435,7 +430,6 @@ export function App() {
   const applyMailboxPayload = useCallback((payload: MailboxPayload) => {
     hasMailboxDataRef.current = true;
     setMailboxData(payload);
-    setInboundEmails([...payload.inbound]);
     setEmailAccounts({
       vault_unlocked: payload.vault_unlocked,
       ...(payload.public_origin ? { public_origin: payload.public_origin } : {}),
@@ -832,7 +826,6 @@ export function App() {
         .listAuthorizations()
         .then((a) => {
           setAuthorizations(Array.isArray(a?.items) ? a.items : []);
-          setPermissionActivity(Array.isArray(a?.recent_activity) ? a.recent_activity : []);
         })
         .catch(() => undefined);
       void ailoraApi
@@ -856,10 +849,6 @@ export function App() {
       void ailoraApi
         .listEmailAccounts()
         .then((ea) => setEmailAccounts(ea))
-        .catch(() => undefined);
-      void ailoraApi
-        .listInboundEmails({ limit: 20 })
-        .then((res) => setInboundEmails(Array.isArray(res?.items) ? res.items : []))
         .catch(() => undefined);
       void ailoraApi
         .listPlugins()
@@ -2072,7 +2061,6 @@ export function App() {
               .listAuthorizations()
               .then((a) => {
                 setAuthorizations(Array.isArray(a?.items) ? a.items : []);
-                setPermissionActivity(Array.isArray(a?.recent_activity) ? a.recent_activity : []);
               })
               .catch(() => undefined);
           }
@@ -3221,9 +3209,6 @@ export function App() {
         setRuns(runRes.items);
         if (authRes) {
           setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
-          setPermissionActivity(
-            Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
-          );
         }
       } catch (err) {
         await loadMessagesForThread(activeThreadIdRef.current).catch(() => undefined);
@@ -3247,9 +3232,6 @@ export function App() {
       if (mcpRes) setMcpServers(mcpRes.items);
       if (authRes) {
         setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
-        setPermissionActivity(
-          Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
-        );
       }
       if (reqRes) setRequests(reqRes.items);
       if (runRes) setRuns(runRes.items);
@@ -4095,9 +4077,14 @@ export function App() {
             runCalmViewTransition(() => setWorkspaceView('browser'));
             void refreshBrowserWorkspace();
           }}
-          browserActiveCount={browserSessions.filter((s) => s.state !== 'closed').length}
+          browserActiveCount={
+            browserSessions.filter((s) => s.state !== 'closed' && s.provider !== 'extension-tab')
+              .length
+          }
           browserNeedsTakeover={browserSessions.some(
-            (s) => s.state === 'paused' || s.state === 'user_takeover',
+            (s) =>
+              s.provider !== 'extension-tab' &&
+              (s.state === 'paused' || s.state === 'user_takeover'),
           )}
           onOpenBoard={(boardId) => {
             setSelectedLibraryItemId(null);
@@ -4171,7 +4158,7 @@ export function App() {
             showReceiptEntry ? (messageId) => setReceiptMessageId(messageId) : undefined
           }
           showBrowserTab={false}
-          browserSessions={browserSessions}
+          browserSessions={browserSessions.filter((s) => s.provider !== 'extension-tab')}
           onChangeTab={setCompanionTab}
           onClose={() =>
             runCalmViewTransition(() => {
@@ -4412,6 +4399,29 @@ export function App() {
                   setSplitDocked(false);
                   runCalmViewTransition(() => setWorkspaceView('dialogue'));
                   handleSelectThread(res.thread_id);
+                }}
+                onDeleteEmails={async (kind, ids) => {
+                  try {
+                    if (kind === 'inbound') {
+                      if (ids.length === 1) {
+                        await ailoraApi.deleteMailboxInbound(ids[0]!);
+                      } else {
+                        await ailoraApi.batchDeleteMailboxInbound(ids);
+                      }
+                    } else if (ids.length === 1) {
+                      await ailoraApi.deleteMailboxOutbound(ids[0]!);
+                    } else {
+                      await ailoraApi.batchDeleteMailboxOutbound(ids);
+                    }
+                  } catch (err) {
+                    const status =
+                      err && typeof err === 'object' && 'status' in err
+                        ? (err as { status?: unknown }).status
+                        : undefined;
+                    if (status !== 404) throw err;
+                  } finally {
+                    await refreshMailbox().catch(() => undefined);
+                  }
                 }}
               />
             </SurfaceBoundary>
@@ -4897,17 +4907,6 @@ export function App() {
                 await refreshBrowserSiteStates();
               }}
               emailAccounts={emailAccounts}
-              inboundEmails={inboundEmails}
-              inboundEmailsLoading={inboundEmailsLoading}
-              onRefreshInboundEmails={async () => {
-                setInboundEmailsLoading(true);
-                try {
-                  const res = await ailoraApi.listInboundEmails({ limit: 20 });
-                  setInboundEmails(Array.isArray(res?.items) ? res.items : []);
-                } finally {
-                  setInboundEmailsLoading(false);
-                }
-              }}
               plugins={plugins}
               mcpServers={mcpServers}
               backupPreview={backupPreview}
@@ -5082,20 +5081,13 @@ export function App() {
               }}
               onDeleteEmailAccount={async (id) => {
                 await ailoraApi.deleteEmailAccount(id);
-                const [next, authRes, inboundRes] = await Promise.all([
+                const [next, authRes] = await Promise.all([
                   ailoraApi.listEmailAccounts().catch(() => null),
                   ailoraApi.listAuthorizations().catch(() => null),
-                  ailoraApi.listInboundEmails({ limit: 20 }).catch(() => null),
                 ]);
                 if (next) setEmailAccounts(next);
                 if (authRes) {
                   setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
-                  setPermissionActivity(
-                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
-                  );
-                }
-                if (inboundRes) {
-                  setInboundEmails(Array.isArray(inboundRes.items) ? inboundRes.items : []);
                 }
               }}
               onTestEmailAccount={(input) => ailoraApi.testEmailAccount(input)}
@@ -5114,9 +5106,6 @@ export function App() {
                 if (mcpList) setMcpServers(mcpList.items);
                 if (authRes) {
                   setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
-                  setPermissionActivity(
-                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
-                  );
                 }
                 return res;
               }}
@@ -5141,9 +5130,6 @@ export function App() {
                 if (mcpList) setMcpServers(mcpList.items);
                 if (authRes) {
                   setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
-                  setPermissionActivity(
-                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
-                  );
                 }
               }}
               onPluginComponentAction={async (name, type, key, action) => {
@@ -5157,9 +5143,6 @@ export function App() {
                 if (mcpList) setMcpServers(mcpList.items);
                 if (authRes) {
                   setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
-                  setPermissionActivity(
-                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
-                  );
                 }
               }}
               onCreateMcpServer={async (input) => {
@@ -5183,9 +5166,6 @@ export function App() {
                 else setMcpServers((prev) => prev.map((s) => (s.id === id ? updated : s)));
                 if (authRes) {
                   setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
-                  setPermissionActivity(
-                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
-                  );
                 }
                 return updated;
               }}
@@ -5201,9 +5181,6 @@ export function App() {
                 if (plList) setPlugins(plList.items);
                 if (authRes) {
                   setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
-                  setPermissionActivity(
-                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
-                  );
                 }
               }}
               onTestMcpServer={async (id) => {
@@ -5229,9 +5206,6 @@ export function App() {
                 if (mcpList) setMcpServers(mcpList.items);
                 if (authRes) {
                   setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
-                  setPermissionActivity(
-                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
-                  );
                 }
               }}
               onAuditPlugins={() => ailoraApi.auditPlugins()}
@@ -5239,23 +5213,16 @@ export function App() {
                 const next = await ailoraApi.patchApprovalPolicy(patch);
                 setApprovalPolicy(next);
               }}
-              recentPermissionActivity={permissionActivity}
               onRevokeAuthorization={async (id) => {
                 await ailoraApi.revokeAuthorization(id);
                 const res = await ailoraApi.listAuthorizations();
                 setAuthorizations(Array.isArray(res?.items) ? res.items : []);
-                setPermissionActivity(
-                  Array.isArray(res?.recent_activity) ? res.recent_activity : [],
-                );
               }}
               onResetPermissions={async () => {
                 const reset = await ailoraApi.resetPermissions();
                 if (reset?.approval_policy) setApprovalPolicy(reset.approval_policy);
                 const res = await ailoraApi.listAuthorizations();
                 setAuthorizations(Array.isArray(res?.items) ? res.items : []);
-                setPermissionActivity(
-                  Array.isArray(res?.recent_activity) ? res.recent_activity : [],
-                );
               }}
               onChangeUsageRange={async (nextRange) => {
                 setUsageRange(nextRange);
@@ -5312,9 +5279,6 @@ export function App() {
                 if (plRes) setPlugins(plRes.items);
                 if (authRes) {
                   setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
-                  setPermissionActivity(
-                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
-                  );
                 }
               }}
               onRestoreBackupArchive={async (input) => {
@@ -5332,9 +5296,6 @@ export function App() {
                   if (plRes) setPlugins(plRes.items);
                   if (authRes) {
                     setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
-                    setPermissionActivity(
-                      Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
-                    );
                   }
                 }
                 return res;
@@ -5365,7 +5326,6 @@ export function App() {
                 setLibraryItems([]);
                 setLibraryTrash(null);
                 setEmailAccounts(null);
-                setInboundEmails([]);
                 hasMailboxDataRef.current = false;
                 setMailboxData(null);
                 setMailboxError(false);

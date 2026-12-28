@@ -7,6 +7,7 @@ import {
   EmailTestConnectionInputSchema,
   EmailTestConnectionResultSchema,
   INBOUND_EMAIL_MAX_WEBHOOK_BYTES,
+  MailboxBatchDeleteSchema,
   type EmailInboundDisposition,
   type EmailInboundTrust,
 } from '@ailora/protocol';
@@ -703,6 +704,96 @@ export function registerEmailAccountRoutes(app: Hono<HonoEnv>, deps: Interaction
       });
     deps.onInboundEmailRouted?.(routePromise);
     return c.json({ ok: true, thread_id: resolution.threadId, created: true }, 201);
+  });
+
+  const deleteInboundEmails = (
+    ids: readonly string[],
+    actor: string,
+    requireFound: boolean,
+  ): { ok: true; deleted_count: number; deleted_ids: readonly string[] } => {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const deletedIds = withImmediateTx(deps.db, () => {
+      const removed = inboundStore.deleteByIds(ids, nowMs);
+      if (requireFound && removed.length === 0) {
+        throw new AiloraError('ERR_NOT_FOUND', `Inbound email "${ids[0] ?? ''}" not found`);
+      }
+      if (removed.length > 0) {
+        deps.attentionGate.resolveAttentionByDedupeKeys(
+          removed.map((deletedId) => `inbound_email:${deletedId}`),
+          nowIso,
+        );
+        appendAuditLog(deps.db, {
+          actor,
+          plane: 'interaction',
+          action: 'mailbox.inbound.deleted',
+          targetRef: removed[0]!,
+          metadata: { deleted_count: removed.length, deleted_ids: removed },
+          timestamp: nowIso,
+        });
+      }
+      return removed;
+    });
+    if (deletedIds.length > 0) {
+      deps.wsHub.flushPendingEvents();
+    }
+    return { ok: true, deleted_count: deletedIds.length, deleted_ids: deletedIds };
+  };
+
+  const deleteOutboundEmails = (
+    ids: readonly string[],
+    actor: string,
+    requireFound: boolean,
+  ): { ok: true; deleted_count: number; deleted_ids: readonly string[] } => {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const deletedIds = withImmediateTx(deps.db, () => {
+      const removed = outboundStore.deleteByIds(ids, nowMs);
+      if (requireFound && removed.length === 0) {
+        throw new AiloraError('ERR_NOT_FOUND', `Outbound email "${ids[0] ?? ''}" not found`);
+      }
+      if (removed.length > 0) {
+        appendAuditLog(deps.db, {
+          actor,
+          plane: 'interaction',
+          action: 'mailbox.outbound.deleted',
+          targetRef: removed[0]!,
+          metadata: { deleted_count: removed.length, deleted_ids: removed },
+          timestamp: nowIso,
+        });
+      }
+      return removed;
+    });
+    if (deletedIds.length > 0) {
+      deps.wsHub.flushPendingEvents();
+    }
+    return { ok: true, deleted_count: deletedIds.length, deleted_ids: deletedIds };
+  };
+
+  app.delete('/api/mailbox/inbound/:id', (c) => {
+    c.header('Cache-Control', 'no-store');
+    const id = c.req.param('id').trim();
+    if (!id) throw new AiloraError('ERR_VALIDATION', 'Inbound email id is required');
+    return c.json(deleteInboundEmails([id], c.get('session')?.deviceId ?? 'user', true));
+  });
+
+  app.post('/api/mailbox/inbound/batch-delete', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const body = await parseJsonRequest(c, MailboxBatchDeleteSchema);
+    return c.json(deleteInboundEmails(body.ids, c.get('session')?.deviceId ?? 'user', false));
+  });
+
+  app.delete('/api/mailbox/outbound/:id', (c) => {
+    c.header('Cache-Control', 'no-store');
+    const id = c.req.param('id').trim();
+    if (!id) throw new AiloraError('ERR_VALIDATION', 'Outbound email id is required');
+    return c.json(deleteOutboundEmails([id], c.get('session')?.deviceId ?? 'user', true));
+  });
+
+  app.post('/api/mailbox/outbound/batch-delete', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const body = await parseJsonRequest(c, MailboxBatchDeleteSchema);
+    return c.json(deleteOutboundEmails(body.ids, c.get('session')?.deviceId ?? 'user', false));
   });
 
   app.get('/api/email-accounts', (c) => {

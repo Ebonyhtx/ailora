@@ -17,6 +17,7 @@ import {
   ConnectorPolicyStore,
   EmailAccountStore,
   InboundEmailStore,
+  OutboundEmailStore,
   buildApprovalAutonomyOffers,
 } from '../approval/index.js';
 import { buildLegacyRememberGrant } from '../approval/autonomy-offers.js';
@@ -2953,5 +2954,322 @@ describe('ADR-0100 multi-provider EmailConnector & full webhook integration', ()
     });
     expect(explicitMailHotwords.join(' ')).not.toContain('SecretMailHotwordTerm');
     expect(explicitMailHotwords.join(' ')).not.toContain('EmailReplyOnlySecretTerm');
+  });
+
+  it('ADR-0110: supports authenticated single and batch deletion of inbound and outbound mailbox emails with PII-scrubbed replay tombstones, atomic attention cleanup, audit, and branch preservation', async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const h = createAppHarness({
+      apiHandler: async (req) => {
+        if (req.url.pathname.includes('/emails/receiving/email_del_webhook_01')) {
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              id: 'email_del_webhook_01',
+              from: 'owner@example.com',
+              to: ['ailora@mail.example.com'],
+              subject: 'Webhook Replay Guard Mail',
+              text: 'Sensitive owner body to scrub on delete.',
+              headers: {
+                'message-id': '<msg-del-replay-1@example.com>',
+                'authentication-results': 'mail.resend.com; spf=pass; dkim=pass; dmarc=pass',
+              },
+              authentication: { spf: 'pass', dkim: 'pass', dmarc: 'pass' },
+              attachments: [],
+              created_at: new Date().toISOString(),
+            }),
+          };
+        }
+        return { status: 200, headers: {}, body: '{}' };
+      },
+    });
+    const createRes = await h.app.request('/api/email-accounts', {
+      method: 'POST',
+      headers: h.authHeaders,
+      body: JSON.stringify({
+        provider: 'resend',
+        address: 'ailora@mail.example.com',
+        display_name: 'Ailora Desk',
+        auth_code: 're_delete_test_key',
+        inbound_enabled: true,
+        webhook_secret: WEBHOOK_SECRET,
+        bound_owner_emails: ['owner@example.com'],
+        owner_auto_route: true,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const account = ((await createRes.json()) as { item: EmailAccountView }).item;
+    const inboundStore = new InboundEmailStore(h.db);
+    const outboundStore = new OutboundEmailStore(h.db);
+
+    // 1. Real signed Svix owner webhook -> delete -> replay MUST return deduplicated=true & never resurrect!
+    const webhookPath = `/api/webhooks/email/${account.id}`;
+    const whBody = JSON.stringify({
+      type: 'email.received',
+      data: { email_id: 'email_del_webhook_01' },
+    });
+    const whHeaders = signSvix({ id: 'svix_del_replay_1', timestampSec: nowSec, rawBody: whBody });
+    const whRes1 = await h.app.request(webhookPath, {
+      method: 'POST',
+      headers: whHeaders,
+      body: whBody,
+    });
+    expect(whRes1.status).toBe(200);
+    const whBody1 = (await whRes1.json()) as { id: string; routed_thread_id?: string };
+    await h.flushRoutings();
+    const webhookBranchId = whBody1.routed_thread_id!;
+    expect(webhookBranchId).toMatch(/^thr_mail_/);
+
+    // Delete the webhook-delivered email -> PII/body scrubbed, branch preserved, tombstone kept.
+    const delWhRes = await h.app.request(`/api/mailbox/inbound/${whBody1.id}`, {
+      method: 'DELETE',
+      headers: h.authHeaders,
+    });
+    expect(delWhRes.status).toBe(200);
+    expect(delWhRes.headers.get('cache-control')).toContain('no-store');
+    const rawTombstone = h.db
+      .prepare(
+        `SELECT deleted_at, subject, body_text, snippet, forwarded_excerpt, attachments_json,
+                email_message_id, in_reply_to, references_json, routed_thread_id, routed_message_id
+         FROM inbound_emails WHERE id = ?`,
+      )
+      .get(whBody1.id) as {
+      deleted_at: string | null;
+      subject: string;
+      body_text: string;
+      snippet: string;
+      forwarded_excerpt: string;
+      attachments_json: string;
+      email_message_id: string | null;
+      in_reply_to: string | null;
+      references_json: string;
+      routed_thread_id: string | null;
+      routed_message_id: string | null;
+    };
+    expect(rawTombstone.deleted_at).not.toBeNull();
+    expect(rawTombstone.subject).toBe('');
+    expect(rawTombstone.body_text).toBe('');
+    expect(rawTombstone.snippet).toBe('');
+    expect(rawTombstone.forwarded_excerpt).toBe('');
+    expect(rawTombstone.attachments_json).toBe('[]');
+    expect(rawTombstone.email_message_id).toBeNull();
+    expect(rawTombstone.in_reply_to).toBeNull();
+    expect(rawTombstone.references_json).toBe('[]');
+    expect(rawTombstone.routed_thread_id).toBeNull();
+    expect(rawTombstone.routed_message_id).toBeNull();
+    // Rolling hourly auto-route cap MUST still count the deleted routed email.
+    expect(
+      inboundStore.countRecentRoutedForAccount(
+        account.id,
+        new Date(Date.now() - 3_600_000).toISOString(),
+      ),
+    ).toBeGreaterThanOrEqual(1);
+    // Branch thread MUST survive email cleanup.
+    expect(h.db.prepare('SELECT id FROM threads WHERE id = ?').get(webhookBranchId)).toBeTruthy();
+
+    // Replay the exact signed Svix webhook (and a retry with a newer timestamp + same svix-id):
+    // MUST deduplicate cleanly, never resurrect the email, and never open a duplicate branch!
+    const replayRes = await h.app.request(webhookPath, {
+      method: 'POST',
+      headers: signSvix({ id: 'svix_del_replay_1', timestampSec: nowSec + 5, rawBody: whBody }),
+      body: whBody,
+    });
+    expect(replayRes.status).toBe(200);
+    expect(await replayRes.json()).toMatchObject({ ok: true, deduplicated: true, id: whBody1.id });
+    expect(inboundStore.countAll(account.id)).toBe(0);
+    const branchCountAfterReplay = (
+      h.db.prepare("SELECT COUNT(*) AS cnt FROM threads WHERE kind = 'branch'").get() as {
+        cnt: number;
+      }
+    ).cnt;
+    expect(branchCountAfterReplay).toBe(1);
+
+    const m1 = inboundStore.recordIfNew({
+      accountId: account.id,
+      provider: 'resend',
+      providerEventId: 'evt_del_1',
+      fromAddress: 'a@example.org',
+      toAddresses: ['ailora@mail.example.com'],
+      subject: 'Mail One',
+      snippet: 'One',
+      bodyText: 'One',
+      authSpf: 'pass',
+      authDkim: 'pass',
+      authDmarc: 'pass',
+      senderTrust: 'external_untrusted',
+      disposition: 'digest_only',
+      receivedAt: '2026-12-28T01:00:00.000Z',
+    }).row;
+    const m2 = inboundStore.recordIfNew({
+      accountId: account.id,
+      provider: 'resend',
+      providerEventId: 'evt_del_2',
+      fromAddress: 'b@example.org',
+      toAddresses: ['ailora@mail.example.com'],
+      subject: 'Mail Two',
+      snippet: 'Two',
+      bodyText: 'Two',
+      authSpf: 'pass',
+      authDkim: 'pass',
+      authDmarc: 'pass',
+      senderTrust: 'external_untrusted',
+      disposition: 'digest_only',
+      receivedAt: '2026-12-28T01:01:00.000Z',
+    }).row;
+    const m3 = inboundStore.recordIfNew({
+      accountId: account.id,
+      provider: 'resend',
+      providerEventId: 'evt_del_3',
+      fromAddress: 'owner@example.com',
+      toAddresses: ['ailora@mail.example.com'],
+      subject: 'Mail Three',
+      snippet: 'Three',
+      bodyText: 'Three',
+      authSpf: 'pass',
+      authDkim: 'pass',
+      authDmarc: 'pass',
+      senderTrust: 'owner_verified',
+      disposition: 'routed_branch',
+      receivedAt: '2026-12-28T01:02:00.000Z',
+    }).row;
+    // Seed open digest attention rows for m1 & m2 to verify atomic resolution on delete.
+    h.db
+      .prepare(
+        `INSERT INTO attention_queue (
+           id, kind, ref_id, title, urgency, actionability,
+           surface_target, created_at, dedupe_key
+         ) VALUES
+           ('att_del_1', 'digest', ?, 'Mail One', 0.3, 0.3, 'digest', '2026-12-28T01:00:05.000Z', ?),
+           ('att_del_2', 'digest', ?, 'Mail Two', 0.3, 0.3, 'digest', '2026-12-28T01:01:05.000Z', ?)`,
+      )
+      .run(m1.id, `inbound_email:${m1.id}`, m2.id, `inbound_email:${m2.id}`);
+
+    h.db
+      .prepare(
+        `INSERT INTO threads (id, kind, title, created_at, updated_at)
+         VALUES ('thr_mail_keep', 'branch', 'Mail Three', '2026-12-28T01:02:01.000Z', '2026-12-28T01:02:01.000Z')`,
+      )
+      .run();
+    inboundStore.claimBranchRoute(m3.id, 'thr_mail_keep');
+
+    const o1 = outboundStore.recordSent({
+      accountId: account.id,
+      provider: 'resend',
+      fromAddress: 'ailora@mail.example.com',
+      toAddresses: ['owner@example.com'],
+      subject: 'Sent One',
+      bodyPreview: 'Body 1',
+      threadId: 'thr_mail_keep',
+    });
+    const o2 = outboundStore.recordSent({
+      accountId: account.id,
+      provider: 'resend',
+      fromAddress: 'ailora@mail.example.com',
+      toAddresses: ['owner@example.com'],
+      subject: 'Sent Two',
+      bodyPreview: 'Body 2',
+      threadId: null,
+    });
+
+    // Unauthenticated delete is rejected.
+    const unauthRes = await h.app.request(`/api/mailbox/inbound/${m1.id}`, { method: 'DELETE' });
+    expect(unauthRes.status).toBe(401);
+
+    // Single inbound delete succeeds, resolves attention atomically, audits, and returns 404 on repeat.
+    const delOneRes = await h.app.request(`/api/mailbox/inbound/${m1.id}`, {
+      method: 'DELETE',
+      headers: h.authHeaders,
+    });
+    expect(delOneRes.status).toBe(200);
+    expect(delOneRes.headers.get('cache-control')).toContain('no-store');
+    expect(await delOneRes.json()).toEqual({
+      ok: true,
+      deleted_count: 1,
+      deleted_ids: [m1.id],
+    });
+    const att1After = h.db
+      .prepare('SELECT resolved_at FROM attention_queue WHERE id = ?')
+      .get('att_del_1') as { resolved_at: string | null };
+    expect(att1After.resolved_at).not.toBeNull();
+    const delRepeat = await h.app.request(`/api/mailbox/inbound/${m1.id}`, {
+      method: 'DELETE',
+      headers: h.authHeaders,
+    });
+    expect(delRepeat.status).toBe(404);
+
+    // Validation bounds: empty array, whitespace-only ID, and >200 IDs all fail with 400.
+    const emptyBatch = await h.app.request('/api/mailbox/inbound/batch-delete', {
+      method: 'POST',
+      headers: h.authHeaders,
+      body: JSON.stringify({ ids: [] }),
+    });
+    expect(emptyBatch.status).toBe(400);
+    const blankIdBatch = await h.app.request('/api/mailbox/inbound/batch-delete', {
+      method: 'POST',
+      headers: h.authHeaders,
+      body: JSON.stringify({ ids: ['   '] }),
+    });
+    expect(blankIdBatch.status).toBe(400);
+    const hugeBatch = await h.app.request('/api/mailbox/inbound/batch-delete', {
+      method: 'POST',
+      headers: h.authHeaders,
+      body: JSON.stringify({ ids: Array.from({ length: 201 }, (_, i) => `inb_${i}`) }),
+    });
+    expect(hugeBatch.status).toBe(400);
+
+    // Batch inbound delete deduplicates IDs, ignores missing IDs, resolves attention, and preserves branch threads.
+    const batchInRes = await h.app.request('/api/mailbox/inbound/batch-delete', {
+      method: 'POST',
+      headers: h.authHeaders,
+      body: JSON.stringify({ ids: [m2.id, m2.id, m3.id, 'inb_nonexistent'] }),
+    });
+    expect(batchInRes.status).toBe(200);
+    expect(batchInRes.headers.get('cache-control')).toContain('no-store');
+    const batchInBody = (await batchInRes.json()) as {
+      ok: boolean;
+      deleted_count: number;
+      deleted_ids: string[];
+    };
+    expect(batchInBody.ok).toBe(true);
+    expect(batchInBody.deleted_count).toBe(2);
+    expect(batchInBody.deleted_ids.sort()).toEqual([m2.id, m3.id].sort());
+    const att2After = h.db
+      .prepare('SELECT resolved_at FROM attention_queue WHERE id = ?')
+      .get('att_del_2') as { resolved_at: string | null };
+    expect(att2After.resolved_at).not.toBeNull();
+    expect(h.db.prepare('SELECT id FROM threads WHERE id = ?').get('thr_mail_keep')).toBeTruthy();
+
+    // Single + batch outbound delete clean up Sent ledger & audit logs.
+    const delOut1 = await h.app.request(`/api/mailbox/outbound/${o1.id}`, {
+      method: 'DELETE',
+      headers: h.authHeaders,
+    });
+    expect(delOut1.status).toBe(200);
+    expect(delOut1.headers.get('cache-control')).toContain('no-store');
+    const batchOut = await h.app.request('/api/mailbox/outbound/batch-delete', {
+      method: 'POST',
+      headers: h.authHeaders,
+      body: JSON.stringify({ ids: [o2.id] }),
+    });
+    expect(batchOut.status).toBe(200);
+
+    const mailboxAfter = await h.app.request('/api/mailbox', { headers: h.authHeaders });
+    const afterBody = (await mailboxAfter.json()) as {
+      inbound: unknown[];
+      outbound: unknown[];
+      summary: { inbound_count: number; outbound_count: number };
+    };
+    expect(afterBody.inbound).toHaveLength(0);
+    expect(afterBody.outbound).toHaveLength(0);
+    expect(afterBody.summary.inbound_count).toBe(0);
+    expect(afterBody.summary.outbound_count).toBe(0);
+
+    const auditActions = (
+      h.db
+        .prepare("SELECT action FROM audit_logs WHERE action LIKE 'mailbox.%.deleted'")
+        .all() as Array<{ action: string }>
+    ).map((r) => r.action);
+    expect(auditActions).toContain('mailbox.inbound.deleted');
+    expect(auditActions).toContain('mailbox.outbound.deleted');
   });
 });

@@ -1402,6 +1402,48 @@ export const ailoraApi = {
     });
   },
 
+  deleteMailboxInbound(inboundId: string): Promise<{
+    readonly ok: true;
+    readonly deleted_count: number;
+    readonly deleted_ids: readonly string[];
+  }> {
+    return requestJson(`/api/mailbox/inbound/${encodeURIComponent(inboundId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  batchDeleteMailboxInbound(ids: readonly string[]): Promise<{
+    readonly ok: true;
+    readonly deleted_count: number;
+    readonly deleted_ids: readonly string[];
+  }> {
+    return requestJson('/api/mailbox/inbound/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+  },
+
+  deleteMailboxOutbound(outboundId: string): Promise<{
+    readonly ok: true;
+    readonly deleted_count: number;
+    readonly deleted_ids: readonly string[];
+  }> {
+    return requestJson(`/api/mailbox/outbound/${encodeURIComponent(outboundId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  batchDeleteMailboxOutbound(ids: readonly string[]): Promise<{
+    readonly ok: true;
+    readonly deleted_count: number;
+    readonly deleted_ids: readonly string[];
+  }> {
+    return requestJson('/api/mailbox/outbound/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+  },
+
   createEmailAccount(input: EmailAccountCreatePayload): Promise<{ item: EmailAccountView }> {
     return requestJson('/api/email-accounts', {
       method: 'POST',

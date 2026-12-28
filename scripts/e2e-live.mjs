@@ -3467,12 +3467,13 @@ async function main() {
       await settingsDialog
         .getByText('只读 · smoke-reset.example', { exact: true })
         .waitFor({ state: 'visible', timeout: 6_000 });
-      const activityFold = settingsDialog.getByText('最近自己做过的事', { exact: true });
-      await activityFold.waitFor({ state: 'visible', timeout: 5_000 });
-      await activityFold.click();
-      await settingsDialog
-        .getByText('自己读取了 smoke-perm.example', { exact: true })
-        .waitFor({ state: 'visible', timeout: 5_000 });
+      // ADR-0110: Settings strictly shows standing grants, never duplicated recent activity logs.
+      const leakedActivity = await settingsDialog
+        .getByText('最近自己做过的事', { exact: true })
+        .count();
+      if (leakedActivity !== 0) {
+        throw new Error('Settings should not render redundant 最近自己做过的事 activity list');
+      }
       await page.waitForTimeout(260);
       await page.screenshot({
         path: join(screenshotsDir, 'S13-04-settings-capability-row.png'),

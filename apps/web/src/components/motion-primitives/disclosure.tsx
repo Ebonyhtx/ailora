@@ -57,9 +57,11 @@ export function Disclosure({
 export function DisclosureTrigger({
   children,
   className,
+  'data-testid': dataTestId,
 }: {
   readonly children: ReactNode | ((state: { readonly open: boolean }) => ReactNode);
   readonly className?: string | undefined;
+  readonly 'data-testid'?: string | undefined;
 }) {
   const { open, toggle, panelId } = useDisclosure();
   return (
@@ -67,6 +69,7 @@ export function DisclosureTrigger({
       type="button"
       aria-expanded={open}
       aria-controls={panelId}
+      data-testid={dataTestId}
       onClick={toggle}
       className={cn(className)}
     >

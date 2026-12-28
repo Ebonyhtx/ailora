@@ -1482,6 +1482,10 @@
     background: var(--ailora-surface-subtle);
     border-bottom: 1px solid var(--ailora-border-subtle);
   }
+  .mailbox-topbar-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
   .mailbox-address-pill {
     margin-inline-end: auto;
   }
@@ -1500,10 +1504,12 @@
     .mailbox-desk-topbar[data-mobile-hidden='true'] {
       display: none;
     }
-    .mailbox-address-pill {
+    .mailbox-topbar-meta {
       grid-column: 1 / -1;
       grid-row: 2;
       width: 100%;
+    }
+    .mailbox-address-pill {
       margin-inline-end: 0;
     }
     .mailbox-topbar-actions {
@@ -1518,11 +1524,47 @@
     flex: 1 1 auto;
     min-height: 0;
   }
-  .mailbox-list-pane {
+  .mailbox-list-col {
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
     border-inline-end: 1px solid var(--ailora-border-subtle);
     background: var(--ailora-surface-paper);
-    overflow-y: auto;
     max-height: calc(100dvh - 188px);
+  }
+  .mailbox-manage-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ailora-space-8);
+    padding: var(--ailora-space-8) var(--ailora-space-12);
+    background: var(--ailora-surface-subtle);
+    border-bottom: 1px solid var(--ailora-border-subtle);
+    flex-shrink: 0;
+  }
+  .mailbox-check-box {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: var(--ailora-radius-xs);
+    border: 1.5px solid var(--ailora-border-strong);
+    background: var(--ailora-surface-elevated);
+    color: var(--ailora-accent-seal-ink);
+    flex-shrink: 0;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease;
+  }
+  .mailbox-check-box[data-checked='true'] {
+    background: var(--ailora-accent-seal);
+    border-color: var(--ailora-accent-seal);
+  }
+  .mailbox-list-pane {
+    overflow-y: auto;
+    min-height: 0;
     scrollbar-gutter: stable;
     overscroll-behavior: contain;
   }
@@ -1581,8 +1623,11 @@
     .mailbox-desk-split {
       grid-template-columns: minmax(0, 1fr);
     }
-    .mailbox-list-pane {
+    .mailbox-list-col {
       border-inline-end: 0;
+      max-height: none;
+    }
+    .mailbox-list-pane {
       max-height: none;
     }
     .mailbox-detail-pane {

@@ -8,7 +8,6 @@ import type {
   ApiProtocol,
   ApprovalPolicyState,
   AutonomyGrantView,
-  PermissionActivityView,
   BackupPreviewPayload,
   BackupRestoreResult,
   BackupScope,
@@ -29,7 +28,6 @@ import type {
   EmailAccountView,
   EmailTestConnectionPayload,
   EmailTestConnectionResult,
-  InboundEmailView,
   PluginAuditResult,
   PluginComponentType,
   PluginRecord,
@@ -104,15 +102,11 @@ export interface SettingsDialogProps {
   readonly browserSiteStates?: readonly BrowserSiteStateRecord[] | undefined;
   readonly onDeleteBrowserSiteState?: ((id: string) => Promise<void>) | undefined;
   readonly emailAccounts?: EmailAccountPayload | null | undefined;
-  readonly inboundEmails?: readonly InboundEmailView[] | undefined;
-  readonly inboundEmailsLoading?: boolean | undefined;
-  readonly onRefreshInboundEmails?: (() => Promise<void>) | undefined;
   readonly plugins?: readonly PluginRecord[] | undefined;
   readonly mcpServers?: readonly McpServerRecord[] | undefined;
   readonly backupPreview?: BackupPreviewPayload | null | undefined;
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
   readonly authorizations?: readonly AutonomyGrantView[] | undefined;
-  readonly recentPermissionActivity?: readonly PermissionActivityView[] | undefined;
   readonly usageBreakdown?: UsageBreakdownPayload | null | undefined;
   readonly usageLoading?: boolean | undefined;
   readonly usageRange?: UsageRange | undefined;
@@ -328,15 +322,11 @@ export function SettingsDialog({
   browserSiteStates = [],
   onDeleteBrowserSiteState,
   emailAccounts = null,
-  inboundEmails,
-  inboundEmailsLoading = false,
-  onRefreshInboundEmails,
   plugins = [],
   mcpServers,
   backupPreview = null,
   approvalPolicy = null,
   authorizations = [],
-  recentPermissionActivity = [],
   usageBreakdown = null,
   usageLoading = false,
   usageRange = '30d',
@@ -581,14 +571,10 @@ export function SettingsDialog({
           locale={locale}
           approvalPolicy={approvalPolicy}
           authorizations={authorizations}
-          recentPermissionActivity={recentPermissionActivity}
           personalVault={personalVault}
           browserSiteStates={browserSiteStates}
           onDeleteBrowserSiteState={onDeleteBrowserSiteState}
           emailAccounts={emailAccounts}
-          inboundEmails={inboundEmails}
-          inboundEmailsLoading={inboundEmailsLoading}
-          onRefreshInboundEmails={onRefreshInboundEmails}
           onPatchApprovalPolicy={onPatchApprovalPolicy}
           onRevokeAuthorization={onRevokeAuthorization}
           onResetPermissions={onResetPermissions}

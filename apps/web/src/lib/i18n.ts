@@ -169,6 +169,20 @@ export interface CopyBundle {
     readonly authFailed: string;
     readonly authNone: string;
     readonly authUnknown: string;
+    readonly manageBtn: string;
+    readonly doneManageBtn: string;
+    readonly selectAllBtn: string;
+    readonly clearSelectionBtn: string;
+    readonly selectedCountLabel: (count: number) => string;
+    readonly selectEmailAria: (subject: string) => string;
+    readonly deleteOneBtn: string;
+    readonly deleteOneAria: (subject: string) => string;
+    readonly deleteSelectedBtn: (count: number) => string;
+    readonly confirmDeleteBtn: string;
+    readonly cancelDeleteBtn: string;
+    readonly deletingBtn: string;
+    readonly deleteError: string;
+    readonly deletedNotice: (count: number) => string;
   };
   readonly navSearch: string;
   readonly navSettings: string;
@@ -678,6 +692,21 @@ const ZH: CopyBundle = {
     authFailed: '未通过',
     authNone: '无记录',
     authUnknown: '未知',
+    manageBtn: '批量管理',
+    doneManageBtn: '完成',
+    selectAllBtn: '全选',
+    clearSelectionBtn: '取消全选',
+    selectedCountLabel: (count: number) => `已选 ${count} 封`,
+    selectEmailAria: (subject: string) => `选择邮件：${subject}`,
+    deleteOneBtn: '删除',
+    deleteOneAria: (subject: string) => `删除邮件：${subject}`,
+    deleteSelectedBtn: (count: number) => `删除所选 (${count})`,
+    confirmDeleteBtn: '确认删除',
+    cancelDeleteBtn: '取消',
+    deletingBtn: '正在删除…',
+    deleteError: '删除邮件失败，请稍后再试。',
+    deletedNotice: (count: number) =>
+      count === 1 ? '已删除 1 封邮件。' : `已删除 ${count} 封邮件。`,
   },
   navSearch: '翻找',
   navSettings: '设置',
@@ -1284,6 +1313,21 @@ const EN: CopyBundle = {
     authFailed: 'Failed',
     authNone: 'None',
     authUnknown: 'Unknown',
+    manageBtn: 'Manage',
+    doneManageBtn: 'Done',
+    selectAllBtn: 'Select all',
+    clearSelectionBtn: 'Clear',
+    selectedCountLabel: (count: number) => `${count} selected`,
+    selectEmailAria: (subject: string) => `Select email: ${subject}`,
+    deleteOneBtn: 'Delete',
+    deleteOneAria: (subject: string) => `Delete email: ${subject}`,
+    deleteSelectedBtn: (count: number) => `Delete (${count})`,
+    confirmDeleteBtn: 'Confirm delete',
+    cancelDeleteBtn: 'Cancel',
+    deletingBtn: 'Deleting…',
+    deleteError: 'Could not delete email right now. Please try again.',
+    deletedNotice: (count: number) =>
+      count === 1 ? 'Deleted 1 email.' : `Deleted ${count} emails.`,
   },
   navSearch: 'Search',
   navSettings: 'Settings',

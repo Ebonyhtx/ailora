@@ -1889,7 +1889,8 @@ describe('Ailora v9.0 Web App', () => {
       expect(within(dlg).getByText('Ailora 自己会做的事')).toBeTruthy();
       expect(within(dlg).getByText(/只读 · example\.com/)).toBeTruthy();
       expect(within(dlg).getAllByText(/已用 2\/200 次 · 剩余 198 次/).length).toBeGreaterThan(0);
-      expect(within(dlg).getByText('最近自己做过的事')).toBeTruthy();
+      // ADR-0110: Settings strictly shows standing grants, not duplicated recent activity logs.
+      expect(within(dlg).queryByText('最近自己做过的事')).toBeNull();
       expect(within(dlg).queryByText('长期放行')).toBeNull();
       expect(within(dlg).queryByText('已记住的放行')).toBeNull();
     });
@@ -2078,15 +2079,6 @@ describe('Ailora v9.0 Web App', () => {
             last_used_at: null,
           },
         ]}
-        recentPermissionActivity={[
-          {
-            id: 'act_1',
-            event_kind: 'auto',
-            summary_zh: '自己读取了 example.com',
-            summary_en: 'Read example.com on its own',
-            created_at: nowIso,
-          },
-        ]}
         onRevokeAuthorization={onRevokeAuthorization}
         onResetPermissions={onResetPermissions}
         onNotify={onNotify}
@@ -2103,11 +2095,7 @@ describe('Ailora v9.0 Web App', () => {
     expect(screen.queryByText(/package:pnpm/)).toBeNull();
     expect(screen.getByText('网站 · shop.example.com（查看页面）')).toBeTruthy();
     expect(screen.getByText('项目 · 阅读应用（读写、测试、提交）')).toBeTruthy();
-    const activityTrigger = screen.getByRole('button', { name: '最近自己做过的事' });
-    expect(activityTrigger.getAttribute('aria-expanded')).toBe('false');
-    expect(screen.queryByText('自己读取了 example.com')).toBeNull();
-    fireEvent.click(activityTrigger);
-    expect(await screen.findByText('自己读取了 example.com')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '最近自己做过的事' })).toBeNull();
 
     const revokeButtons = screen.getAllByRole('button', { name: '收回' });
     expect(revokeButtons).toHaveLength(3);

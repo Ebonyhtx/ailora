@@ -6,6 +6,7 @@ import {
   Copy,
   GitBranch,
   Inbox,
+  ListChecks,
   Mail,
   Paperclip,
   RefreshCw,
@@ -14,6 +15,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {
@@ -38,6 +40,8 @@ export interface MailboxWorkspaceProps {
   readonly onSetupInChat: () => void;
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenInboundBranch: (inboundId: string) => Promise<void>;
+  readonly onDeleteEmails?:
+    ((kind: 'inbound' | 'outbound', ids: readonly string[]) => Promise<void>) | undefined;
 }
 
 type MailboxTab = 'inbox' | 'sent';
@@ -84,6 +88,7 @@ export function MailboxWorkspace({
   onSetupInChat,
   onOpenThread,
   onOpenInboundBranch,
+  onDeleteEmails,
 }: MailboxWorkspaceProps) {
   const m = copy.mailbox;
   const tabsBaseId = useId();
@@ -94,7 +99,13 @@ export function MailboxWorkspace({
   const [refreshing, setRefreshing] = useState(false);
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [authDetailsOpen, setAuthDetailsOpen] = useState(false);
+  const [manageMode, setManageMode] = useState(false);
+  const [selectedBatchIds, setSelectedBatchIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [confirmSingleDeleteId, setConfirmSingleDeleteId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const tabButtonRefs = useRef<Record<MailboxTab, HTMLButtonElement | null>>({
     inbox: null,
@@ -117,18 +128,45 @@ export function MailboxWorkspace({
   useEffect(() => {
     setAuthDetailsOpen(false);
     setActionError(null);
+    setConfirmSingleDeleteId(null);
   }, [selectedId, tab]);
+
+  useEffect(() => {
+    setManageMode(false);
+    setSelectedBatchIds(new Set());
+    setConfirmBulkDelete(false);
+  }, [tab]);
 
   useEffect(() => {
     if (activeList.length === 0) {
       setSelectedId(null);
       setMobileDetailOpen(false);
+      setManageMode(false);
+      setSelectedBatchIds(new Set());
+      setConfirmBulkDelete(false);
       return;
     }
-    if (!selectedId || !activeList.some((entry) => entry.id === selectedId)) {
+    const validIds = new Set(activeList.map((entry) => entry.id));
+    setSelectedBatchIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+    if (!selectedId || !validIds.has(selectedId)) {
       setSelectedId(activeList[0]!.id);
     }
   }, [activeList, selectedId]);
+
+  useEffect(() => {
+    if (selectedBatchIds.size === 0) {
+      setConfirmBulkDelete(false);
+    }
+  }, [selectedBatchIds.size]);
 
   const selectedInbound: InboundEmailView | null =
     tab === 'inbox'
@@ -140,14 +178,98 @@ export function MailboxWorkspace({
       : null;
 
   const copyTimerRef = useRef<number | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const deletingRef = useRef(false);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
     };
   }, []);
+
+  const flashNotice = useCallback((text: string) => {
+    setActionNotice(text);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setActionNotice(null);
+      noticeTimerRef.current = null;
+    }, 3200);
+  }, []);
+
+  const toggleBatchItem = useCallback((id: string) => {
+    setConfirmBulkDelete(false);
+    setSelectedBatchIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const allSelectedInTab =
+    activeList.length > 0 && activeList.every((entry) => selectedBatchIds.has(entry.id));
+
+  const handleToggleSelectAll = useCallback(() => {
+    setConfirmBulkDelete(false);
+    if (allSelectedInTab) {
+      setSelectedBatchIds(new Set());
+    } else {
+      setSelectedBatchIds(new Set(activeList.map((entry) => entry.id)));
+    }
+  }, [activeList, allSelectedInTab]);
+
+  const handleDeleteIds = useCallback(
+    async (ids: readonly string[]) => {
+      if (!onDeleteEmails || ids.length === 0 || deletingRef.current) return;
+      deletingRef.current = true;
+      setDeleting(true);
+      setActionError(null);
+      const kind: 'inbound' | 'outbound' = tab === 'inbox' ? 'inbound' : 'outbound';
+      const deletedSet = new Set(ids);
+      const activeDetailId = tab === 'inbox' ? selectedInbound?.id : selectedOutbound?.id;
+      try {
+        await onDeleteEmails(kind, ids);
+        setConfirmSingleDeleteId(null);
+        setConfirmBulkDelete(false);
+        setSelectedBatchIds((prev) => {
+          if (prev.size === 0) return prev;
+          const next = new Set(prev);
+          for (const id of ids) next.delete(id);
+          return next;
+        });
+        if (mobileDetailOpen && activeDetailId && deletedSet.has(activeDetailId)) {
+          setMobileDetailOpen(false);
+        }
+        if (manageMode && ids.length >= activeList.length) {
+          setManageMode(false);
+        }
+        flashNotice(m.deletedNotice(ids.length));
+      } catch {
+        setActionError(m.deleteError);
+      } finally {
+        deletingRef.current = false;
+        setDeleting(false);
+      }
+    },
+    [
+      activeList.length,
+      flashNotice,
+      m,
+      manageMode,
+      mobileDetailOpen,
+      onDeleteEmails,
+      selectedInbound?.id,
+      selectedOutbound?.id,
+      tab,
+    ],
+  );
 
   const handleCopyAddress = useCallback(async () => {
     if (!activeAddress) return;
@@ -288,6 +410,21 @@ export function MailboxWorkspace({
               }}
             >
               {actionError}
+            </div>
+          ) : null}
+
+          {actionNotice ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mb-3 rounded-2xl px-4 py-2.5 text-xs"
+              style={{
+                background: 'var(--ailora-surface-elevated)',
+                border: '1px solid var(--ailora-border-subtle)',
+                color: 'var(--ailora-text-secondary)',
+              }}
+            >
+              {actionNotice}
             </div>
           ) : null}
 
@@ -506,58 +643,93 @@ export function MailboxWorkspace({
                   })}
                 </div>
 
-                {activeAddress ? (
-                  <div
-                    className="mailbox-address-pill inline-flex items-center justify-between lg:justify-start gap-2 rounded-full pl-3 pr-1 py-0.5 max-w-full min-w-0"
-                    style={{
-                      background: 'var(--ailora-surface-paper)',
-                      border: '1px solid var(--ailora-border-subtle)',
-                    }}
-                  >
-                    <div className="inline-flex items-center gap-2 min-w-0">
-                      <span
-                        aria-hidden="true"
-                        className="inline-block h-2 w-2 rounded-full shrink-0"
+                {activeAddress || (onDeleteEmails && activeList.length > 0) ? (
+                  <div className="mailbox-topbar-meta flex items-center gap-2 min-w-0">
+                    {activeAddress ? (
+                      <div
+                        className="mailbox-address-pill inline-flex items-center justify-between lg:justify-start gap-2 rounded-full pl-3 pr-1 py-0.5 flex-1 lg:flex-initial max-w-full min-w-0"
                         style={{
-                          background: activeAccount?.inbound_enabled
-                            ? 'var(--ailora-accent-sage)'
-                            : 'var(--ailora-accent-amber)',
+                          background: 'var(--ailora-surface-paper)',
+                          border: '1px solid var(--ailora-border-subtle)',
                         }}
-                        title={
-                          activeAccount?.inbound_enabled
-                            ? m.badgeBidirectional
-                            : m.inboundDisabledHint
-                        }
-                      />
-                      <span
-                        className="text-xs font-medium truncate"
-                        style={{ color: 'var(--ailora-text-primary)' }}
-                        data-testid="mailbox-active-address"
                       >
-                        {activeAddress}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyAddress()}
-                      aria-label={copiedAddr ? m.copiedAddressToast : m.copyAddressBtn}
-                      title={copiedAddr ? m.copiedAddressToast : m.copyAddressBtn}
-                      className="ailora-hit inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs border-0 bg-transparent cursor-pointer shrink-0"
-                      style={{ color: 'var(--ailora-text-secondary)' }}
-                    >
-                      {copiedAddr ? (
-                        <Check
-                          size={14}
-                          style={{ color: 'var(--ailora-accent-sage)' }}
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Copy size={14} aria-hidden="true" />
-                      )}
-                      <span className="hidden sm:inline">
-                        {copiedAddr ? m.copiedAddressToast : m.copyAddressBtn}
-                      </span>
-                    </button>
+                        <div className="inline-flex items-center gap-2 min-w-0">
+                          <span
+                            aria-hidden="true"
+                            className="inline-block h-2 w-2 rounded-full shrink-0"
+                            style={{
+                              background: activeAccount?.inbound_enabled
+                                ? 'var(--ailora-accent-sage)'
+                                : 'var(--ailora-accent-amber)',
+                            }}
+                            title={
+                              activeAccount?.inbound_enabled
+                                ? m.badgeBidirectional
+                                : m.inboundDisabledHint
+                            }
+                          />
+                          <span
+                            className="text-xs font-medium truncate"
+                            style={{ color: 'var(--ailora-text-primary)' }}
+                            data-testid="mailbox-active-address"
+                          >
+                            {activeAddress}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyAddress()}
+                          aria-label={copiedAddr ? m.copiedAddressToast : m.copyAddressBtn}
+                          title={copiedAddr ? m.copiedAddressToast : m.copyAddressBtn}
+                          className="ailora-hit inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs border-0 bg-transparent cursor-pointer shrink-0"
+                          style={{ color: 'var(--ailora-text-secondary)' }}
+                        >
+                          {copiedAddr ? (
+                            <Check
+                              size={14}
+                              style={{ color: 'var(--ailora-accent-sage)' }}
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Copy size={14} aria-hidden="true" />
+                          )}
+                          <span className="hidden sm:inline">
+                            {copiedAddr ? m.copiedAddressToast : m.copyAddressBtn}
+                          </span>
+                        </button>
+                      </div>
+                    ) : null}
+
+                    {onDeleteEmails && activeList.length > 0 ? (
+                      <button
+                        type="button"
+                        aria-pressed={manageMode}
+                        data-testid="mailbox-manage-toggle"
+                        onClick={() => {
+                          if (manageMode) {
+                            setManageMode(false);
+                            setSelectedBatchIds(new Set());
+                            setConfirmBulkDelete(false);
+                          } else {
+                            setManageMode(true);
+                            setMobileDetailOpen(false);
+                          }
+                        }}
+                        className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer shrink-0 ml-auto"
+                        style={{
+                          background: manageMode
+                            ? 'var(--ailora-surface-elevated)'
+                            : 'var(--ailora-surface-paper)',
+                          borderColor: manageMode
+                            ? 'var(--ailora-border-strong)'
+                            : 'var(--ailora-border-subtle)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        <ListChecks size={14} aria-hidden="true" />
+                        <span>{manageMode ? m.doneManageBtn : m.manageBtn}</span>
+                      </button>
+                    ) : null}
                   </div>
                 ) : null}
 
@@ -621,154 +793,285 @@ export function MailboxWorkspace({
                   </div>
                 ) : (
                   <div className="mailbox-desk-split">
-                    {/* Left Rail: Flat hairline-separated list */}
-                    <ul
-                      className={`list-none p-0 m-0 mailbox-list-pane ailora-scroll ${mobileDetailOpen ? 'hidden lg:block' : 'block'}`}
-                      data-testid="mailbox-list"
+                    {/* Left Rail: Optional calm batch-manage bar + flat hairline-separated list */}
+                    <div
+                      className={`mailbox-list-col ${mobileDetailOpen ? 'hidden lg:flex' : 'flex'}`}
                     >
-                      {tab === 'inbox'
-                        ? inbound.map((entry) => {
-                            const isSelected = selectedInbound?.id === entry.id;
-                            return (
-                              <li key={entry.id}>
+                      {manageMode && onDeleteEmails ? (
+                        <div className="mailbox-manage-bar" data-testid="mailbox-manage-bar">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <button
+                              type="button"
+                              onClick={handleToggleSelectAll}
+                              className="ailora-hit rounded-full px-2.5 py-1 text-xs font-medium border cursor-pointer shrink-0"
+                              style={{
+                                background: 'var(--ailora-surface-elevated)',
+                                borderColor: 'var(--ailora-border-subtle)',
+                                color: 'var(--ailora-text-primary)',
+                              }}
+                            >
+                              {allSelectedInTab ? m.clearSelectionBtn : m.selectAllBtn}
+                            </button>
+                            <span
+                              className="text-xs tabular-nums truncate"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                              aria-live="polite"
+                            >
+                              {m.selectedCountLabel(selectedBatchIds.size)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {confirmBulkDelete && selectedBatchIds.size > 0 ? (
+                              <>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setSelectedId(entry.id);
-                                    setMobileDetailOpen(true);
+                                  disabled={deleting || selectedBatchIds.size === 0}
+                                  data-testid="mailbox-bulk-delete-confirm"
+                                  onClick={() => void handleDeleteIds(Array.from(selectedBatchIds))}
+                                  className="ailora-hit rounded-full px-3 py-1 text-xs font-medium border-0 cursor-pointer disabled:opacity-45"
+                                  style={{
+                                    background: 'var(--ailora-accent-seal)',
+                                    color: 'var(--ailora-accent-seal-ink)',
                                   }}
-                                  aria-current={isSelected ? 'true' : undefined}
-                                  data-selected={isSelected ? 'true' : 'false'}
-                                  className="mailbox-row-btn"
-                                  data-testid="mailbox-inbound-row"
                                 >
-                                  <div className="flex items-start gap-3">
-                                    <span
-                                      aria-hidden="true"
-                                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-medium mt-0.5"
-                                      style={{
-                                        background: isSelected
-                                          ? 'var(--ailora-surface-subtle)'
-                                          : 'color-mix(in srgb, var(--ailora-text-primary) 6%, transparent)',
-                                        color: 'var(--ailora-text-secondary)',
-                                      }}
-                                    >
-                                      {senderInitial(entry.from_address)}
-                                    </span>
-                                    <div className="min-w-0 flex-1 space-y-1">
-                                      <div className="flex items-center justify-between gap-2">
+                                  {deleting ? m.deletingBtn : m.confirmDeleteBtn}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deleting}
+                                  onClick={() => setConfirmBulkDelete(false)}
+                                  className="ailora-hit rounded-full px-2.5 py-1 text-xs border cursor-pointer"
+                                  style={{
+                                    background: 'var(--ailora-surface-elevated)',
+                                    borderColor: 'var(--ailora-border-subtle)',
+                                    color: 'var(--ailora-text-secondary)',
+                                  }}
+                                >
+                                  {m.cancelDeleteBtn}
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={selectedBatchIds.size === 0 || deleting}
+                                data-testid="mailbox-bulk-delete-btn"
+                                onClick={() => setConfirmBulkDelete(true)}
+                                className="ailora-hit inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium border-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                                style={{
+                                  background:
+                                    selectedBatchIds.size > 0
+                                      ? 'var(--ailora-accent-seal)'
+                                      : 'var(--ailora-surface-subtle)',
+                                  color:
+                                    selectedBatchIds.size > 0
+                                      ? 'var(--ailora-accent-seal-ink)'
+                                      : 'var(--ailora-text-muted)',
+                                }}
+                              >
+                                <Trash2 size={13} aria-hidden="true" />
+                                <span>{m.deleteSelectedBtn(selectedBatchIds.size)}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      <ul
+                        className="list-none p-0 m-0 mailbox-list-pane ailora-scroll flex-1"
+                        data-testid="mailbox-list"
+                      >
+                        {tab === 'inbox'
+                          ? inbound.map((entry) => {
+                              const isSelected = selectedInbound?.id === entry.id;
+                              const isChecked = selectedBatchIds.has(entry.id);
+                              const rowSubject = entry.subject || m.noSubject;
+                              return (
+                                <li key={entry.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (manageMode) {
+                                        toggleBatchItem(entry.id);
+                                      } else {
+                                        setSelectedId(entry.id);
+                                        setMobileDetailOpen(true);
+                                      }
+                                    }}
+                                    aria-current={!manageMode && isSelected ? 'true' : undefined}
+                                    aria-pressed={manageMode ? isChecked : undefined}
+                                    aria-label={
+                                      manageMode ? m.selectEmailAria(rowSubject) : undefined
+                                    }
+                                    data-selected={
+                                      (manageMode ? isChecked : isSelected) ? 'true' : 'false'
+                                    }
+                                    className="mailbox-row-btn"
+                                    data-testid="mailbox-inbound-row"
+                                  >
+                                    <div className="flex items-start gap-3">
+                                      {manageMode ? (
                                         <span
-                                          className="text-xs font-medium truncate"
-                                          style={{ color: 'var(--ailora-text-secondary)' }}
+                                          aria-hidden="true"
+                                          className="mailbox-check-box mt-1"
+                                          data-checked={isChecked ? 'true' : 'false'}
                                         >
-                                          {entry.from_address}
+                                          {isChecked ? <Check size={12} strokeWidth={2.5} /> : null}
                                         </span>
+                                      ) : (
                                         <span
-                                          className="text-xs shrink-0 tabular-nums"
-                                          style={{ color: 'var(--ailora-text-muted)' }}
+                                          aria-hidden="true"
+                                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-medium mt-0.5"
+                                          style={{
+                                            background: isSelected
+                                              ? 'var(--ailora-surface-subtle)'
+                                              : 'color-mix(in srgb, var(--ailora-text-primary) 6%, transparent)',
+                                            color: 'var(--ailora-text-secondary)',
+                                          }}
                                         >
-                                          {formatMailTimestamp(entry.received_at, locale, timezone)}
+                                          {senderInitial(entry.from_address)}
                                         </span>
-                                      </div>
-                                      <div
-                                        className="ailora-serif text-sm font-medium line-clamp-1"
-                                        style={{ color: 'var(--ailora-text-primary)' }}
-                                      >
-                                        {entry.subject || m.noSubject}
-                                      </div>
-                                      {entry.snippet ? (
-                                        <div
-                                          className="text-xs line-clamp-2 leading-relaxed"
-                                          style={{ color: 'var(--ailora-text-muted)' }}
-                                        >
-                                          {entry.snippet}
-                                        </div>
-                                      ) : null}
-                                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                                        {renderTrustBadge(entry.sender_trust)}
-                                        {entry.routed_thread_id ? (
+                                      )}
+                                      <div className="min-w-0 flex-1 space-y-1">
+                                        <div className="flex items-center justify-between gap-2">
                                           <span
-                                            className="rounded-full px-2 py-0.5 text-xs"
-                                            style={{
-                                              background: 'var(--ailora-surface-subtle)',
-                                              color: 'var(--ailora-text-secondary)',
-                                            }}
+                                            className="text-xs font-medium truncate"
+                                            style={{ color: 'var(--ailora-text-secondary)' }}
                                           >
-                                            {m.inBranchBadge}
+                                            {entry.from_address}
                                           </span>
+                                          <span
+                                            className="text-xs shrink-0 tabular-nums"
+                                            style={{ color: 'var(--ailora-text-muted)' }}
+                                          >
+                                            {formatMailTimestamp(
+                                              entry.received_at,
+                                              locale,
+                                              timezone,
+                                            )}
+                                          </span>
+                                        </div>
+                                        <div
+                                          className="ailora-serif text-sm font-medium line-clamp-1"
+                                          style={{ color: 'var(--ailora-text-primary)' }}
+                                        >
+                                          {rowSubject}
+                                        </div>
+                                        {entry.snippet ? (
+                                          <div
+                                            className="text-xs line-clamp-2 leading-relaxed"
+                                            style={{ color: 'var(--ailora-text-muted)' }}
+                                          >
+                                            {entry.snippet}
+                                          </div>
+                                        ) : null}
+                                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                          {renderTrustBadge(entry.sender_trust)}
+                                          {entry.routed_thread_id ? (
+                                            <span
+                                              className="rounded-full px-2 py-0.5 text-xs"
+                                              style={{
+                                                background: 'var(--ailora-surface-subtle)',
+                                                color: 'var(--ailora-text-secondary)',
+                                              }}
+                                            >
+                                              {m.inBranchBadge}
+                                            </span>
+                                          ) : null}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </button>
+                                </li>
+                              );
+                            })
+                          : outbound.map((entry) => {
+                              const isSelected = selectedOutbound?.id === entry.id;
+                              const isChecked = selectedBatchIds.has(entry.id);
+                              const primaryTo = entry.to_addresses.join(', ');
+                              const rowSubject = entry.subject || m.noSubject;
+                              return (
+                                <li key={entry.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (manageMode) {
+                                        toggleBatchItem(entry.id);
+                                      } else {
+                                        setSelectedId(entry.id);
+                                        setMobileDetailOpen(true);
+                                      }
+                                    }}
+                                    aria-current={!manageMode && isSelected ? 'true' : undefined}
+                                    aria-pressed={manageMode ? isChecked : undefined}
+                                    aria-label={
+                                      manageMode ? m.selectEmailAria(rowSubject) : undefined
+                                    }
+                                    data-selected={
+                                      (manageMode ? isChecked : isSelected) ? 'true' : 'false'
+                                    }
+                                    className="mailbox-row-btn"
+                                    data-testid="mailbox-outbound-row"
+                                  >
+                                    <div className="flex items-start gap-3">
+                                      {manageMode ? (
+                                        <span
+                                          aria-hidden="true"
+                                          className="mailbox-check-box mt-1"
+                                          data-checked={isChecked ? 'true' : 'false'}
+                                        >
+                                          {isChecked ? <Check size={12} strokeWidth={2.5} /> : null}
+                                        </span>
+                                      ) : (
+                                        <span
+                                          aria-hidden="true"
+                                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-medium mt-0.5"
+                                          style={{
+                                            background: isSelected
+                                              ? 'var(--ailora-surface-subtle)'
+                                              : 'color-mix(in srgb, var(--ailora-text-primary) 6%, transparent)',
+                                            color: 'var(--ailora-text-secondary)',
+                                          }}
+                                        >
+                                          {senderInitial(primaryTo)}
+                                        </span>
+                                      )}
+                                      <div className="min-w-0 flex-1 space-y-1">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span
+                                            className="text-xs font-medium truncate"
+                                            style={{ color: 'var(--ailora-text-secondary)' }}
+                                          >
+                                            {primaryTo}
+                                          </span>
+                                          <span
+                                            className="text-xs shrink-0 tabular-nums"
+                                            style={{ color: 'var(--ailora-text-muted)' }}
+                                          >
+                                            {formatMailTimestamp(entry.sent_at, locale, timezone)}
+                                          </span>
+                                        </div>
+                                        <div
+                                          className="ailora-serif text-sm font-medium line-clamp-1"
+                                          style={{ color: 'var(--ailora-text-primary)' }}
+                                        >
+                                          {rowSubject}
+                                        </div>
+                                        {entry.body_preview ? (
+                                          <div
+                                            className="text-xs line-clamp-2 leading-relaxed"
+                                            style={{ color: 'var(--ailora-text-muted)' }}
+                                          >
+                                            {entry.body_preview}
+                                          </div>
                                         ) : null}
                                       </div>
                                     </div>
-                                  </div>
-                                </button>
-                              </li>
-                            );
-                          })
-                        : outbound.map((entry) => {
-                            const isSelected = selectedOutbound?.id === entry.id;
-                            const primaryTo = entry.to_addresses.join(', ');
-                            return (
-                              <li key={entry.id}>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedId(entry.id);
-                                    setMobileDetailOpen(true);
-                                  }}
-                                  aria-current={isSelected ? 'true' : undefined}
-                                  data-selected={isSelected ? 'true' : 'false'}
-                                  className="mailbox-row-btn"
-                                  data-testid="mailbox-outbound-row"
-                                >
-                                  <div className="flex items-start gap-3">
-                                    <span
-                                      aria-hidden="true"
-                                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-medium mt-0.5"
-                                      style={{
-                                        background: isSelected
-                                          ? 'var(--ailora-surface-subtle)'
-                                          : 'color-mix(in srgb, var(--ailora-text-primary) 6%, transparent)',
-                                        color: 'var(--ailora-text-secondary)',
-                                      }}
-                                    >
-                                      {senderInitial(primaryTo)}
-                                    </span>
-                                    <div className="min-w-0 flex-1 space-y-1">
-                                      <div className="flex items-center justify-between gap-2">
-                                        <span
-                                          className="text-xs font-medium truncate"
-                                          style={{ color: 'var(--ailora-text-secondary)' }}
-                                        >
-                                          {primaryTo}
-                                        </span>
-                                        <span
-                                          className="text-xs shrink-0 tabular-nums"
-                                          style={{ color: 'var(--ailora-text-muted)' }}
-                                        >
-                                          {formatMailTimestamp(entry.sent_at, locale, timezone)}
-                                        </span>
-                                      </div>
-                                      <div
-                                        className="ailora-serif text-sm font-medium line-clamp-1"
-                                        style={{ color: 'var(--ailora-text-primary)' }}
-                                      >
-                                        {entry.subject || m.noSubject}
-                                      </div>
-                                      {entry.body_preview ? (
-                                        <div
-                                          className="text-xs line-clamp-2 leading-relaxed"
-                                          style={{ color: 'var(--ailora-text-muted)' }}
-                                        >
-                                          {entry.body_preview}
-                                        </div>
-                                      ) : null}
-                                    </div>
-                                  </div>
-                                </button>
-                              </li>
-                            );
-                          })}
-                    </ul>
+                                  </button>
+                                </li>
+                              );
+                            })}
+                      </ul>
+                    </div>
 
                     {/* Right Reading Canvas: Open literary Cotton Paper letter sheet (no box-in-box) */}
                     <div
@@ -877,6 +1180,57 @@ export function MailboxWorkspace({
                               >
                                 <span>{m.authCheckTitle}</span>
                               </button>
+
+                              {onDeleteEmails ? (
+                                confirmSingleDeleteId === selectedInbound.id ? (
+                                  <div className="inline-flex items-center gap-1.5 ml-auto">
+                                    <button
+                                      type="button"
+                                      disabled={deleting}
+                                      data-testid="mailbox-delete-confirm"
+                                      onClick={() => void handleDeleteIds([selectedInbound.id])}
+                                      className="ailora-hit rounded-full px-3.5 py-2 text-xs font-medium border-0 cursor-pointer disabled:opacity-45"
+                                      style={{
+                                        background: 'var(--ailora-accent-seal)',
+                                        color: 'var(--ailora-accent-seal-ink)',
+                                      }}
+                                    >
+                                      {deleting ? m.deletingBtn : m.confirmDeleteBtn}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={deleting}
+                                      onClick={() => setConfirmSingleDeleteId(null)}
+                                      className="ailora-hit rounded-full px-3 py-2 text-xs border cursor-pointer"
+                                      style={{
+                                        background: 'var(--ailora-surface-paper)',
+                                        borderColor: 'var(--ailora-border-subtle)',
+                                        color: 'var(--ailora-text-secondary)',
+                                      }}
+                                    >
+                                      {m.cancelDeleteBtn}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    aria-label={m.deleteOneAria(
+                                      selectedInbound.subject || m.noSubject,
+                                    )}
+                                    data-testid="mailbox-delete-one"
+                                    onClick={() => setConfirmSingleDeleteId(selectedInbound.id)}
+                                    className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-xs border cursor-pointer ml-auto"
+                                    style={{
+                                      background: 'transparent',
+                                      borderColor: 'var(--ailora-border-subtle)',
+                                      color: 'var(--ailora-text-secondary)',
+                                    }}
+                                  >
+                                    <Trash2 size={14} aria-hidden="true" />
+                                    <span>{m.deleteOneBtn}</span>
+                                  </button>
+                                )
+                              ) : null}
                             </div>
 
                             {authDetailsOpen ? (
@@ -1054,21 +1408,73 @@ export function MailboxWorkspace({
                               ) : null}
                             </dl>
 
-                            {selectedOutbound.thread_id ? (
-                              <div className="pt-1">
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenThread(selectedOutbound.thread_id!)}
-                                  className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium border cursor-pointer"
-                                  style={{
-                                    background: 'var(--ailora-surface-paper)',
-                                    borderColor: 'var(--ailora-border-subtle)',
-                                    color: 'var(--ailora-text-primary)',
-                                  }}
-                                >
-                                  <span>{m.openSourceThreadBtn}</span>
-                                  <ArrowUpRight size={15} aria-hidden="true" />
-                                </button>
+                            {selectedOutbound.thread_id || onDeleteEmails ? (
+                              <div className="flex flex-wrap items-center gap-2 pt-1">
+                                {selectedOutbound.thread_id ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenThread(selectedOutbound.thread_id!)}
+                                    className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium border cursor-pointer"
+                                    style={{
+                                      background: 'var(--ailora-surface-paper)',
+                                      borderColor: 'var(--ailora-border-subtle)',
+                                      color: 'var(--ailora-text-primary)',
+                                    }}
+                                  >
+                                    <span>{m.openSourceThreadBtn}</span>
+                                    <ArrowUpRight size={15} aria-hidden="true" />
+                                  </button>
+                                ) : null}
+                                {onDeleteEmails ? (
+                                  confirmSingleDeleteId === selectedOutbound.id ? (
+                                    <div className="inline-flex items-center gap-1.5 ml-auto">
+                                      <button
+                                        type="button"
+                                        disabled={deleting}
+                                        data-testid="mailbox-delete-confirm"
+                                        onClick={() => void handleDeleteIds([selectedOutbound.id])}
+                                        className="ailora-hit rounded-full px-3.5 py-2 text-xs font-medium border-0 cursor-pointer disabled:opacity-45"
+                                        style={{
+                                          background: 'var(--ailora-accent-seal)',
+                                          color: 'var(--ailora-accent-seal-ink)',
+                                        }}
+                                      >
+                                        {deleting ? m.deletingBtn : m.confirmDeleteBtn}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={deleting}
+                                        onClick={() => setConfirmSingleDeleteId(null)}
+                                        className="ailora-hit rounded-full px-3 py-2 text-xs border cursor-pointer"
+                                        style={{
+                                          background: 'var(--ailora-surface-paper)',
+                                          borderColor: 'var(--ailora-border-subtle)',
+                                          color: 'var(--ailora-text-secondary)',
+                                        }}
+                                      >
+                                        {m.cancelDeleteBtn}
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      aria-label={m.deleteOneAria(
+                                        selectedOutbound.subject || m.noSubject,
+                                      )}
+                                      data-testid="mailbox-delete-one"
+                                      onClick={() => setConfirmSingleDeleteId(selectedOutbound.id)}
+                                      className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-xs border cursor-pointer ml-auto"
+                                      style={{
+                                        background: 'transparent',
+                                        borderColor: 'var(--ailora-border-subtle)',
+                                        color: 'var(--ailora-text-secondary)',
+                                      }}
+                                    >
+                                      <Trash2 size={14} aria-hidden="true" />
+                                      <span>{m.deleteOneBtn}</span>
+                                    </button>
+                                  )
+                                ) : null}
                               </div>
                             ) : null}
                           </header>

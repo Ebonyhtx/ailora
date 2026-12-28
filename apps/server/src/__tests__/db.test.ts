@@ -16,7 +16,15 @@ describe('apps/server SQLite DB & migrations', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       const first = runMigrations(db);
-      expect(first.map((m) => m.version)).toEqual(['0001', '0002', '0003', '0004', '0005', '0006']);
+      expect(first.map((m) => m.version)).toEqual([
+        '0001',
+        '0002',
+        '0003',
+        '0004',
+        '0005',
+        '0006',
+        '0007',
+      ]);
 
       const second = runMigrations(db);
       expect(second).toEqual([]);
@@ -25,7 +33,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0006');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0007');
 
       const userStateColumns = (
         db.prepare('PRAGMA table_info(user_state)').all() as Array<{ name: string }>

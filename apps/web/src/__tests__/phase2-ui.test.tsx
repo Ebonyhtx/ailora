@@ -559,30 +559,11 @@ describe('ADR-0100 dedicated Resend/AgentMail channel & owner binding UI', () =>
     );
   });
 
-  it('shows full dedicated address, bidirectional badges, recent inbound list, and zero acronym leaks in EN', () => {
+  it('shows full dedicated address, bidirectional badges, zero duplicate inbound list, and zero acronym leaks in EN', () => {
     const { container } = render(
       <SecuritySection
         locale="en-US"
         emailAccounts={{ vault_unlocked: true, items: [resendAccount] }}
-        inboundEmails={[
-          {
-            id: 'inb_1',
-            account_id: 'eml_resend_1',
-            provider: 'resend',
-            from_address: 'owner@example.com',
-            to_addresses: ['ailora@mail.example.com'],
-            subject: 'Forward: Q4 notes',
-            snippet: 'Please summarize this email',
-            auth_spf: 'pass',
-            auth_dkim: 'pass',
-            auth_dmarc: 'pass',
-            sender_trust: 'owner_verified',
-            disposition: 'routed_main',
-            routed_message_id: 'msg_1',
-            received_at: '2026-12-27T05:00:00.000Z',
-            created_at: '2026-12-27T05:00:01.000Z',
-          },
-        ]}
         onUpdateEmailAccount={vi.fn(async () => resendAccount)}
         onDeleteEmailAccount={vi.fn(async () => undefined)}
         onTestEmailAccount={vi.fn(async () => ({ ok: true, message: 'ok' }))}
@@ -595,11 +576,9 @@ describe('ADR-0100 dedicated Resend/AgentMail channel & owner binding UI', () =>
     expect(container.textContent).toContain('Send & receive');
     expect(container.textContent).not.toMatch(/[\u3400-\u9fff]/);
     expect(container.textContent).not.toMatch(/\b(?:SMTP|TLS)\b/i);
-
-    fireEvent.click(screen.getByRole('button', { name: /Recent incoming mail/i }));
-    expect(screen.getByTestId('email-inbound-history').textContent).toContain('Forward: Q4 notes');
-    expect(screen.getByTestId('email-inbound-history').textContent).toContain('Verified owner');
-    expect(screen.getByTestId('email-inbound-history').textContent).toContain('In main thread');
+    // ADR-0110: Recent incoming mail belongs exclusively in top-capsule Mailbox, never duplicated in Settings.
+    expect(screen.queryByRole('button', { name: /Recent incoming mail/i })).toBeNull();
+    expect(screen.queryByTestId('email-inbound-history')).toBeNull();
   });
 
   it('resets stale API host/port and hides saved signing-secret hint when switching providers in edit mode', () => {
@@ -653,6 +632,7 @@ describe('ADR-0100 dedicated Resend/AgentMail channel & owner binding UI', () =>
     const onOpenSettings = vi.fn();
     const onOpenThread = vi.fn();
     const onOpenInboundBranch = vi.fn(async () => undefined);
+    const onDeleteEmails = vi.fn(async () => undefined);
     const onRefresh = vi.fn(async () => undefined);
 
     // 1. Unconfigured zero-account state surfaces Chat-First setup CTA.
@@ -814,6 +794,7 @@ describe('ADR-0100 dedicated Resend/AgentMail channel & owner binding UI', () =>
         onSetupInChat={onSetupInChat}
         onOpenThread={onOpenThread}
         onOpenInboundBranch={onOpenInboundBranch}
+        onDeleteEmails={onDeleteEmails}
       />,
     );
 
@@ -825,13 +806,44 @@ describe('ADR-0100 dedicated Resend/AgentMail channel & owner binding UI', () =>
     fireEvent.click(branchBtn);
     expect(onOpenThread).toHaveBeenCalledWith('thr_mail_1');
 
-    // Clicking unrouted external email switches detail and hands off to a fresh branch.
+    // ADR-0110: Single-email inline delete confirmation in reading pane.
+    fireEvent.click(screen.getByTestId('mailbox-delete-one'));
+    fireEvent.click(screen.getByTestId('mailbox-delete-confirm'));
+    await waitFor(() => {
+      expect(onDeleteEmails).toHaveBeenCalledWith('inbound', ['inb_1']);
+    });
+
+    // ADR-0110: Progressive-disclosure batch manage mode (select all + confirmed batch delete).
+    onDeleteEmails.mockClear();
+    fireEvent.click(screen.getByTestId('mailbox-manage-toggle'));
+    expect(screen.getByTestId('mailbox-manage-bar')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: copy.mailbox.selectAllBtn }));
+    fireEvent.click(screen.getByTestId('mailbox-bulk-delete-btn'));
+    fireEvent.click(screen.getByTestId('mailbox-bulk-delete-confirm'));
+    await waitFor(() => {
+      expect(onDeleteEmails).toHaveBeenCalledWith('inbound', ['inb_1', 'inb_2']);
+    });
+    // Deleting all items in the tab exits manage mode cleanly automatically.
+    await waitFor(() => {
+      expect(screen.queryByTestId('mailbox-manage-bar')).toBeNull();
+    });
+
+    // Clicking unrouted external email switches detail (mobile detail open), hands off to a fresh branch,
+    // and deleting that currently viewed email cleanly returns mobile detail view back to list.
     const rows = screen.getAllByTestId('mailbox-inbound-row');
     fireEvent.click(rows[1]!);
+    expect(screen.getByTestId('mailbox-detail').className).toContain('block');
     fireEvent.click(screen.getByTestId('mailbox-branch-action'));
     expect(onOpenInboundBranch).toHaveBeenCalledWith('inb_2');
+    onDeleteEmails.mockClear();
+    fireEvent.click(screen.getByTestId('mailbox-delete-one'));
+    fireEvent.click(screen.getByTestId('mailbox-delete-confirm'));
+    await waitFor(() => {
+      expect(onDeleteEmails).toHaveBeenCalledWith('inbound', ['inb_2']);
+      expect(screen.getByTestId('mailbox-detail').className).toContain('hidden lg:block');
+    });
 
-    // Switching to Sent tab via keyboard ArrowRight shows sent reply and source-thread jump.
+    // Switching to Sent tab via keyboard ArrowRight shows sent reply, source-thread jump, and delete.
     const inboxTab = screen.getByRole('tab', { name: /收件箱/ });
     const sentTab = screen.getByRole('tab', { name: /已发送/ });
     inboxTab.focus();
@@ -841,5 +853,11 @@ describe('ADR-0100 dedicated Resend/AgentMail channel & owner binding UI', () =>
     expect(screen.getByTestId('mailbox-outbound-row')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: copy.mailbox.openSourceThreadBtn }));
     expect(onOpenThread).toHaveBeenLastCalledWith('thr_mail_1');
+    onDeleteEmails.mockClear();
+    fireEvent.click(screen.getByTestId('mailbox-delete-one'));
+    fireEvent.click(screen.getByTestId('mailbox-delete-confirm'));
+    await waitFor(() => {
+      expect(onDeleteEmails).toHaveBeenCalledWith('outbound', ['out_1']);
+    });
   });
 });

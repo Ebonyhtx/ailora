@@ -348,6 +348,22 @@ export const MailboxPayloadSchema = z
   .strict();
 export type MailboxPayload = z.infer<typeof MailboxPayloadSchema>;
 
+export const MailboxBatchDeleteSchema = z
+  .object({
+    ids: z.array(z.string().trim().min(1).max(128)).min(1).max(200),
+  })
+  .strict();
+export type MailboxBatchDeleteInput = z.infer<typeof MailboxBatchDeleteSchema>;
+
+export const MailboxDeleteResultSchema = z
+  .object({
+    ok: z.literal(true),
+    deleted_count: z.number().int().nonnegative(),
+    deleted_ids: z.array(z.string().min(1).max(128)),
+  })
+  .strict();
+export type MailboxDeleteResult = z.infer<typeof MailboxDeleteResultSchema>;
+
 const SAFE_EMAIL_MESSAGE_ID_RE = /^[!-;=?-~]{1,320}$/;
 
 /**
