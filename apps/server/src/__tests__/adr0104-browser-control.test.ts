@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import vm from 'node:vm';
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
+import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import {
   AiloraError,
@@ -3446,7 +3447,9 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
     const scheduledTimeouts: Array<() => void> = [];
     const chromeMock = {
       runtime: {
-        getManifest: () => ({ version: '1.1.0' }),
+        getManifest: () => ({ version: '1.2.0' }),
+        getURL: (path: string) => `chrome-extension://test/${path}`,
+        sendMessage: async () => undefined,
         onMessage: {
           addListener: (fn: typeof messageListener) => {
             messageListener = fn;
@@ -3533,17 +3536,23 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
     const res1 = await connectP1;
     expect(res1['ok']).toBe(false);
 
-    // 2. Fresh connect opens socket, sends hello, emits heartbeat, reannounces tab 10, and sends revoke_tab for offline-closed tab 11.
+    // 2. Fresh connect opens socket, sends hello, waits for hello_ack (ADR-0107), emits heartbeat, reannounces tab 10, and sends revoke_tab for offline-closed tab 11.
     const connectP2 = sendMsg('connect');
     await new Promise((r) => setTimeout(r, 15));
     const ws2 = FakeWs.instances[FakeWs.instances.length - 1]!;
+    let settledBeforeAck = false;
+    void connectP2.then(() => {
+      settledBeforeAck = true;
+    });
     ws2.emit('open');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ws2.sent[0]?.['type']).toBe('hello');
+    expect(settledBeforeAck).toBe(false);
+    ws2.emit('message', { data: JSON.stringify({ type: 'hello_ack', token_id: 'tok_1' }) });
     expect((await connectP2)['ok']).toBe(true);
     expect(createdAlarms).toContain('ailora-bridge-keepalive');
-    expect(ws2.sent[0]?.['type']).toBe('hello');
     scheduledIntervals[scheduledIntervals.length - 1]!();
     expect(ws2.sent.some((f) => f['type'] === 'heartbeat')).toBe(true);
-    ws2.emit('message', { data: JSON.stringify({ type: 'hello_ack', token_id: 'tok_1' }) });
     await new Promise((r) => setTimeout(r, 20));
     expect(ws2.sent.some((f) => f['type'] === 'grant_tab' && f['tab_id'] === '10')).toBe(true);
     expect(ws2.sent.some((f) => f['type'] === 'revoke_tab' && f['tab_id'] === '11')).toBe(true);
@@ -4566,5 +4575,610 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
 
     unsub();
     await engine.close('brs_resize_recovery');
+  });
+
+  it('preserves 1920x1080 desktop screen metrics on resizeViewport and tab viewport sync (ADR-0107)', async () => {
+    const metricsOverrides: Array<Record<string, unknown>> = [];
+    let pageCounter = 0;
+
+    const engine = new PlaywrightCdpBrowserEngine({
+      loadPlaywright: (async () => ({
+        chromium: {
+          connectOverCDP: async () => ({
+            newContext: async () => ({
+              on: () => undefined,
+              newPage: async () => {
+                const idx = pageCounter++;
+                let vp = { width: 1280, height: 800 };
+                return {
+                  url: () => `https://example.com/p${idx}`,
+                  title: async () => `Page ${idx}`,
+                  content: async () => '<html><body>ok</body></html>',
+                  innerText: async () => 'ok',
+                  viewportSize: () => vp,
+                  setViewportSize: async (sz: { width: number; height: number }) => {
+                    vp = { ...sz };
+                  },
+                  mainFrame: () => ({ id: `main_${idx}` }),
+                  locator: () => ({
+                    count: async () => 0,
+                    first: () => ({}) as never,
+                    click: async () => undefined,
+                    fill: async () => undefined,
+                    type: async () => undefined,
+                    press: async () => undefined,
+                  }),
+                  keyboard: { press: async () => undefined, insertText: async () => undefined },
+                  mouse: { wheel: async () => undefined },
+                  evaluate: async () => undefined,
+                  screenshot: async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+                  waitForSelector: async () => undefined,
+                  reload: async () => undefined,
+                  goto: async () => ({ status: () => 200 }),
+                  setContent: async () => undefined,
+                  on: () => undefined,
+                  setDefaultTimeout: () => undefined,
+                  close: async () => undefined,
+                };
+              },
+              newCDPSession: async () => ({
+                send: async (method: string, params?: Record<string, unknown>) => {
+                  if (method === 'Emulation.setDeviceMetricsOverride' && params) {
+                    metricsOverrides.push(params);
+                  }
+                  return undefined;
+                },
+                on: () => undefined,
+                off: () => undefined,
+                detach: async () => undefined,
+              }),
+              route: async () => undefined,
+              routeWebSocket: async () => undefined,
+              close: async () => undefined,
+            }),
+            close: async () => undefined,
+          }),
+        },
+      })) as unknown as PlaywrightLoader,
+    });
+
+    await engine.open({
+      sessionId: 'brs_screen_metrics',
+      runId: 'run_screen_metrics',
+      dataDir: tmpdir(),
+      cdpUrl: 'http://127.0.0.1:9222',
+      initialGuardMode: 'unguarded',
+    });
+
+    await engine.resizeViewport('brs_screen_metrics', 1438, 714);
+    expect(metricsOverrides).toHaveLength(1);
+    expect(metricsOverrides[0]).toEqual({
+      mobile: false,
+      width: 1438,
+      height: 714,
+      deviceScaleFactor: 1,
+      screenWidth: 1920,
+      screenHeight: 1080,
+      screenOrientation: { angle: 0, type: 'landscapePrimary' },
+    });
+
+    // Opening a second tab syncs viewport AND re-asserts desktop screen dimensions.
+    await engine.openTab('brs_screen_metrics', 'https://example.com/p1');
+    expect(metricsOverrides.length).toBeGreaterThanOrEqual(2);
+    expect(metricsOverrides.at(-1)).toEqual({
+      mobile: false,
+      width: 1438,
+      height: 714,
+      deviceScaleFactor: 1,
+      screenWidth: 1920,
+      screenHeight: 1080,
+      screenOrientation: { angle: 0, type: 'landscapePrimary' },
+    });
+
+    // Portrait viewport keeps monitor screen >= 1920x1080 with portrait orientation.
+    await engine.resizeViewport('brs_screen_metrics', 420, 780);
+    expect(metricsOverrides.at(-1)).toEqual({
+      mobile: false,
+      width: 420,
+      height: 780,
+      deviceScaleFactor: 1,
+      screenWidth: 1920,
+      screenHeight: 1080,
+      screenOrientation: { angle: 0, type: 'portraitPrimary' },
+    });
+
+    await engine.close('brs_screen_metrics');
+  });
+
+  it('prefers browserTimezone/browserLocale overrides over user_state without mutating user profile (ADR-0107)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-tz-override-'));
+    const db = openAiloraDatabase({ dbPath: join(dir, 'ailora.db') });
+    runMigrations(db);
+    try {
+      db.prepare('UPDATE user_state SET locale = ?, timezone = ? WHERE id = 1').run(
+        'zh-CN',
+        'Asia/Shanghai',
+      );
+      let capturedOpen: { locale?: string | undefined; timezoneId?: string | undefined } = {};
+      const emptySnap: BrowserSnapshot = {
+        url: 'https://example.com/',
+        title: 'Example',
+        text: 'Example',
+        is_login_page: false,
+        has_captcha: false,
+        looks_like_payment: false,
+      };
+      const fakeEngine: ManagedBrowserEngine = {
+        supportsLocalLaunch: true,
+        open: async (input) => {
+          capturedOpen = { locale: input.locale, timezoneId: input.timezoneId };
+        },
+        navigate: async (): Promise<BrowserNavigateResult> => ({
+          url: emptySnap.url,
+          title: emptySnap.title,
+          status: 200,
+          snapshot: emptySnap,
+        }),
+        snapshot: async () => emptySnap,
+        click: async () => emptySnap,
+        type: async () => emptySnap,
+        scroll: async () => emptySnap,
+        handback: async () => emptySnap,
+        screenshot: async () => ({
+          data: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+          mimeType: 'image/png',
+        }),
+        close: async () => undefined,
+      };
+      const approvalGate = new ApprovalGate(db);
+      const connectorPolicy = new ConnectorPolicyStore(db);
+      const manager = new BrowserSessionManager({
+        db,
+        dataDir: dir,
+        approvalGate,
+        connectorPolicy,
+        managedEngine: fakeEngine,
+        browserTimezone: 'Asia/Tokyo',
+        browserLocale: 'ja-JP',
+        validateRequestUrl: async () => undefined,
+      });
+      await manager.openSession({
+        provider: 'server-headless',
+        url: 'https://example.com/',
+        actor: 'user',
+      });
+      expect(capturedOpen).toEqual({ locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
+      const userRow = db.prepare('SELECT locale, timezone FROM user_state WHERE id = 1').get() as {
+        locale: string;
+        timezone: string;
+      };
+      expect(userRow).toEqual({ locale: 'zh-CN', timezone: 'Asia/Shanghai' });
+
+      // Invalid explicit browserTimezone/browserLocale MUST fail closed (undefined) without
+      // falling back to user_state or host timezone.
+      capturedOpen = {};
+      const invalidOverrideManager = new BrowserSessionManager({
+        db,
+        dataDir: dir,
+        approvalGate,
+        connectorPolicy,
+        managedEngine: fakeEngine,
+        browserTimezone: '+09:00',
+        browserLocale: 'x-private',
+        validateRequestUrl: async () => undefined,
+      });
+      await invalidOverrideManager.openSession({
+        provider: 'server-headless',
+        url: 'https://example.com/',
+        actor: 'user',
+      });
+      expect(capturedOpen).toEqual({ locale: undefined, timezoneId: undefined });
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('embeds non-secret server-defaults.json in extension.zip, emits browser.bridge.updated, and supports authenticated /browser-bridge side-panel chat (ADR-0107)', async () => {
+    const h = createHarness();
+    const runStore = new RunStore(h.db);
+    const gateway = new ModelGateway({
+      db: h.db,
+      vault: h.vault,
+      catalog: {
+        balanced: [
+          {
+            provider: 'openai',
+            modelId: 'adr0107-mock',
+            credentialHandle: 'cred://openai',
+            inputCostPer1M: 0.5,
+            outputCostPer1M: 1.0,
+          },
+        ],
+      },
+      resolveLanguageModel: () =>
+        new MockLanguageModelV4({
+          doStream: async () => ({
+            stream: new ReadableStream({
+              start(controller) {
+                controller.enqueue({ type: 'text-start', id: 't1' });
+                controller.enqueue({ type: 'text-delta', id: 't1', delta: 'Side panel reply ok!' });
+                controller.enqueue({ type: 'text-end', id: 't1' });
+                controller.enqueue({
+                  type: 'finish',
+                  finishReason: { unified: 'stop', raw: 'stop' },
+                  usage: {
+                    inputTokens: {
+                      total: 10,
+                      noCache: 10,
+                      cacheRead: 0,
+                      cacheWrite: 0,
+                    },
+                    outputTokens: { total: 5, text: 5, reasoning: 0 },
+                  },
+                });
+                controller.close();
+              },
+            }),
+          }),
+        }),
+    });
+    const steward = new MemorySteward(h.db, gateway);
+    const projector = new IdentityAndMarkdownProjector(h.db, steward);
+    const attentionGate = new AttentionGate(h.db, { dataDir: h.dir });
+    const router = new MainTurnRouter(h.db, runStore, steward, gateway, h.wsHub, undefined, {
+      dataDir: h.dir,
+      projector,
+    });
+    const { app, injectWebSocket } = createInteractionApp({
+      db: h.db,
+      auth: h.auth,
+      router,
+      runStore,
+      approvalGate: h.approvalGate,
+      wsHub: h.wsHub,
+      steward,
+      projector,
+      attentionGate,
+      gateway,
+      publicOrigin: 'https://ailora.example.test',
+      browserSessionManager: h.manager,
+    });
+    const server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
+    injectWebSocket(server);
+    await new Promise<void>((resolveReady) => {
+      if (server.listening) resolveReady();
+      else server.once('listening', () => resolveReady());
+    });
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    try {
+      // 1. extension.zip packs non-secret server-defaults.json derived from publicOrigin with zero secrets.
+      const zipRes = await app.request('/api/browser/bridge/extension.zip', {
+        headers: { authorization: `Bearer ${h.creds.deviceToken}` },
+      });
+      expect(zipRes.status).toBe(200);
+      const entries = readZipArchive(Buffer.from(await zipRes.arrayBuffer()));
+      const defaultsEntry = entries.find((e) => e.path === 'ailora-browser/server-defaults.json');
+      expect(defaultsEntry).toBeDefined();
+      const defaultsRaw = defaultsEntry!.data.toString('utf8');
+      expect(JSON.parse(defaultsRaw)).toEqual({
+        app_origin: 'https://ailora.example.test',
+        bridge_url: 'wss://ailora.example.test/browser-bridge',
+      });
+      expect(defaultsRaw).not.toContain('brg_');
+      expect(defaultsRaw).not.toContain(h.creds.deviceToken);
+
+      // 2. Observe browser.bridge.updated events flushed live to wsHub subscribers via HTTP pair route.
+      const wsEvents: string[] = [];
+      const observerSink = {
+        readyState: 1,
+        send: (data: string) => wsEvents.push(data),
+      };
+      h.wsHub.addClient(observerSink);
+
+      const pairRes = await app.request('/api/browser/bridge/pair', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${h.creds.deviceToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ label: 'ADR-0107 Test' }),
+      });
+      expect(pairRes.status).toBe(201);
+      const pair = (await pairRes.json()) as { id: string; token: string };
+      expect(wsEvents.some((raw) => raw.includes('"browser.bridge.updated"'))).toBe(true);
+
+      // 3. Connect real WebSocket to /browser-bridge and test auth gating + chat_sync + chat_send + chat_stop.
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/browser-bridge`);
+      const frames: Array<Record<string, unknown>> = [];
+      const waitForFrame = (
+        predicate: (frame: Record<string, unknown>) => boolean,
+        timeoutMs = 8000,
+      ): Promise<Record<string, unknown>> =>
+        new Promise((resolveFrame, rejectFrame) => {
+          const existingIdx = frames.findIndex(predicate);
+          if (existingIdx >= 0) {
+            resolveFrame(frames.splice(existingIdx, 1)[0]!);
+            return;
+          }
+          const timer = setTimeout(() => {
+            ws.removeEventListener('message', onMsg);
+            rejectFrame(new Error('Timed out waiting for /browser-bridge frame'));
+          }, timeoutMs);
+          const onMsg = (evt: MessageEvent) => {
+            const parsed = JSON.parse(String(evt.data)) as Record<string, unknown>;
+            if (predicate(parsed)) {
+              clearTimeout(timer);
+              ws.removeEventListener('message', onMsg);
+              resolveFrame(parsed);
+            } else {
+              frames.push(parsed);
+            }
+          };
+          ws.addEventListener('message', onMsg);
+        });
+
+      await new Promise<void>((resolveOpen, rejectOpen) => {
+        ws.addEventListener('open', () => resolveOpen(), { once: true });
+        ws.addEventListener('error', (e) => rejectOpen(e), { once: true });
+      });
+
+      // Unauthenticated chat_sync MUST fail closed before hello.
+      ws.send(JSON.stringify({ type: 'chat_sync' }));
+      const unauthErr = await waitForFrame((f) => f['type'] === 'error');
+      expect(unauthErr['code']).toBe('ERR_AUTH_UNAUTHENTICATED');
+
+      // Authenticate via hello -> hello_ack.
+      ws.send(JSON.stringify({ type: 'hello', token: pair.token }));
+      const helloAck = await waitForFrame((f) => f['type'] === 'hello_ack');
+      expect(helloAck['token_id']).toBe(pair.id);
+
+      // Grant tab and verify browser.bridge.updated + chat prompt preference line.
+      ws.send(
+        JSON.stringify({
+          type: 'grant_tab',
+          tab_id: 'tab_42',
+          origin: 'https://console.example.test',
+          title: 'Console Tab',
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 40));
+      const capLine = formatBrowserCapabilitiesLine(h.manager.getRuntimeStatus());
+      expect(capLine).toContain('provider="extension-tab"');
+      expect(capLine).toContain('tab_id=tab_42');
+
+      // chat_sync returns thread_main history and pending_approvals array.
+      ws.send(JSON.stringify({ type: 'chat_sync', thread_id: 'thread_main', limit: 20 }));
+      const history = await waitForFrame((f) => f['type'] === 'chat_history');
+      expect(history['thread_id']).toBe('thread_main');
+      expect(Array.isArray(history['messages'])).toBe(true);
+      expect(Array.isArray(history['pending_approvals'])).toBe(true);
+
+      // Invalid thread rejected fail-closed.
+      ws.send(JSON.stringify({ type: 'chat_sync', thread_id: 'thr_nonexistent' }));
+      const notFound = await waitForFrame(
+        (f) => f['type'] === 'error' && f['code'] === 'ERR_NOT_FOUND',
+      );
+      expect(notFound['code']).toBe('ERR_NOT_FOUND');
+
+      // Archived branch and inbound-email-tainted branch MUST both be rejected fail-closed (ADR-0107 R1 BLOCK-3).
+      const nowIso = new Date().toISOString();
+      h.db
+        .prepare(
+          `INSERT INTO threads (id, kind, title, parent_thread_id, parent_message_id, pinned, archived_at, created_at, updated_at)
+           VALUES ('thr_archived', 'branch', 'Archived', 'thread_main', NULL, 0, ?, ?, ?)`,
+        )
+        .run(nowIso, nowIso, nowIso);
+      h.db
+        .prepare(
+          `INSERT INTO threads (id, kind, title, parent_thread_id, parent_message_id, pinned, archived_at, created_at, updated_at)
+           VALUES ('thr_email_tainted', 'branch', 'Email Branch', 'thread_main', NULL, 0, NULL, ?, ?)`,
+        )
+        .run(nowIso, nowIso);
+      h.db
+        .prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+           VALUES ('msg_email_1', 'thr_email_tainted', 'user', ?, NULL, NULL, 0, ?)`,
+        )
+        .run(
+          JSON.stringify({ text: 'Untrusted email', email_source: { from: 'a@b.test' } }),
+          nowIso,
+        );
+      ws.send(JSON.stringify({ type: 'chat_sync', thread_id: 'thr_archived' }));
+      expect(
+        (await waitForFrame((f) => f['type'] === 'error' && f['code'] === 'ERR_NOT_FOUND'))['code'],
+      ).toBe('ERR_NOT_FOUND');
+      ws.send(
+        JSON.stringify({ type: 'chat_send', thread_id: 'thr_email_tainted', text: 'hijack' }),
+      );
+      expect(
+        (await waitForFrame((f) => f['type'] === 'error' && f['code'] === 'ERR_NOT_FOUND'))['code'],
+      ).toBe('ERR_NOT_FOUND');
+
+      // Oversized chat/control frame (> 64 KB) rejected fail-closed, while >64 KB screenshot action_result succeeds (R1 BLOCK-1).
+      ws.send(JSON.stringify({ type: 'chat_send', text: 'x'.repeat(70_000) }));
+      const tooBig = await waitForFrame(
+        (f) => f['type'] === 'error' && f['code'] === 'ERR_VALIDATION',
+      );
+      expect(tooBig['code']).toBe('ERR_VALIDATION');
+
+      const largePngB64 = 'A'.repeat(260_000);
+      const actionPromise = h.manager.bridge.dispatchAction({
+        tabId: 'tab_42',
+        action: 'screenshot',
+      });
+      const actionFrame = await waitForFrame(
+        (f) => f['type'] === 'action' && f['action'] === 'screenshot',
+      );
+      ws.send(
+        JSON.stringify({
+          type: 'action_result',
+          request_id: actionFrame['request_id'],
+          ok: true,
+          result: { screenshot_b64: largePngB64, mime_type: 'image/png' },
+        }),
+      );
+      const screenshotActionResult = await actionPromise;
+      expect(screenshotActionResult['screenshot_b64']).toBe(largePngB64);
+
+      // Cross-thread delta and global browser.session.updated MUST NOT leak to thread_main bridge socket (R1 BLOCK-3).
+      frames.length = 0;
+      h.wsHub.broadcastFrame({
+        kind: 'chat.delta',
+        stream_id: 'str_other',
+        thread_id: 'thr_email_tainted',
+        chunk_seq: 0,
+        text: 'SECRET_OTHER_THREAD',
+        done: true,
+      });
+      h.wsHub.broadcastFrame({
+        kind: 'progress.state',
+        state: 'working',
+        updated_at: nowIso,
+        active_run_id: 'run_secret',
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(frames.some((f) => JSON.stringify(f).includes('SECRET_OTHER_THREAD'))).toBe(false);
+      expect(frames.some((f) => JSON.stringify(f).includes('run_secret'))).toBe(false);
+
+      // chat_send executes handleUserTurn, streams schema-valid chat.delta (text/done) + sanitized message.created, and returns chat_ack.
+      const seenChatEvents: Array<Record<string, unknown>> = [];
+      const captureEvents = (evt: MessageEvent) => {
+        const parsed = JSON.parse(String(evt.data)) as Record<string, unknown>;
+        if (parsed['type'] === 'chat_event') seenChatEvents.push(parsed);
+      };
+      ws.addEventListener('message', captureEvents);
+      ws.send(
+        JSON.stringify({
+          type: 'chat_send',
+          request_id: 'req_sp_1',
+          thread_id: 'thread_main',
+          text: 'Hello from side panel',
+          active_tab_id: 'tab_42',
+        }),
+      );
+      const ack = await waitForFrame(
+        (f) => f['type'] === 'chat_ack' && f['request_id'] === 'req_sp_1',
+      );
+      ws.removeEventListener('message', captureEvents);
+      expect(typeof ack['user_message_id']).toBe('string');
+      // Verify real streamed chat.delta used schema field `text` (R1 BLOCK-2).
+      expect(
+        seenChatEvents.some((ev) => {
+          const inner = ev['frame'] as Record<string, unknown> | undefined;
+          return (
+            inner?.['kind'] === 'chat.delta' &&
+            inner?.['thread_id'] === 'thread_main' &&
+            typeof inner?.['text'] === 'string' &&
+            (inner['text'] as string).includes('Side panel reply ok!')
+          );
+        }),
+      ).toBe(true);
+      // Verify projected message.created omits raw `content` payload (R1 BLOCK-3).
+      const msgCreatedEvt = seenChatEvents.find((ev) => {
+        const inner = ev['frame'] as {
+          kind?: string;
+          event?: { event_type?: string; payload?: Record<string, unknown> };
+        };
+        return inner?.kind === 'event' && inner?.event?.event_type === 'message.created';
+      });
+      expect(msgCreatedEvt).toBeDefined();
+      const projectedPayload = (
+        msgCreatedEvt!['frame'] as { event: { payload: Record<string, unknown> } }
+      ).event.payload;
+      expect(projectedPayload['content']).toBeUndefined();
+
+      // Subsequent chat_sync shows both the user turn and Ailora's reply.
+      ws.send(JSON.stringify({ type: 'chat_sync', thread_id: 'thread_main', limit: 20 }));
+      const historyAfter = await waitForFrame(
+        (f) =>
+          f['type'] === 'chat_history' &&
+          Array.isArray(f['messages']) &&
+          (f['messages'] as Array<{ text: string }>).some((m) =>
+            m.text.includes('Side panel reply ok!'),
+          ),
+      );
+      const msgs = historyAfter['messages'] as Array<{ role: string; text: string }>;
+      expect(msgs.some((m) => m.role === 'user' && m.text === 'Hello from side panel')).toBe(true);
+      expect(msgs.some((m) => m.role === 'ailora' && m.text.includes('Side panel reply ok!'))).toBe(
+        true,
+      );
+
+      // chat_stop returns chat_ack cleanly.
+      ws.send(JSON.stringify({ type: 'chat_stop', thread_id: 'thread_main' }));
+      const stopAck = await waitForFrame(
+        (f) => f['type'] === 'chat_ack' && f['thread_id'] === 'thread_main',
+      );
+      expect(stopAck['thread_id']).toBe('thread_main');
+
+      // Invalid grant_tab origin returns structured ERR_VALIDATION instead of throwing unhandled.
+      ws.send(
+        JSON.stringify({
+          type: 'grant_tab',
+          tab_id: 'tab_bad',
+          origin: 'chrome://settings',
+          title: 'Settings',
+        }),
+      );
+      const badGrantErr = await waitForFrame(
+        (f) => f['type'] === 'error' && f['code'] === 'ERR_VALIDATION',
+      );
+      expect(badGrantErr['code']).toBe('ERR_VALIDATION');
+
+      // Closing WS detaches the bridge chatSink from wsHub cleanly.
+      const countBeforeClose = h.wsHub.clientCount;
+      expect(countBeforeClose).toBe(2); // observerSink + bridge chatSink
+      ws.close();
+      await new Promise((r) => setTimeout(r, 80));
+      h.wsHub.removeClient(observerSink);
+      expect(h.wsHub.clientCount).toBe(0);
+
+      // R2 Major-1: live connected /browser-bridge socket MUST detach and close with 1008 when its token expires.
+      const shortPair = h.manager.bridge.createPairingToken(
+        'Short TTL',
+        'user',
+        Date.now(),
+        60_000,
+      );
+      // Set expires_at 120ms in the future BEFORE connecting so attachConnection schedules its expiry timer.
+      h.db
+        .prepare('UPDATE browser_bridge_tokens SET expires_at = ? WHERE id = ?')
+        .run(new Date(Date.now() + 120).toISOString(), shortPair.id);
+      const wsShort = new WebSocket(`ws://127.0.0.1:${port}/browser-bridge`);
+      let shortCloseCode: number | null = null;
+      const shortClosed = new Promise<void>((resolveClosed) => {
+        wsShort.addEventListener(
+          'close',
+          (evt) => {
+            shortCloseCode = evt.code;
+            resolveClosed();
+          },
+          { once: true },
+        );
+      });
+      await new Promise<void>((resolveOpen, rejectOpen) => {
+        wsShort.addEventListener('open', () => resolveOpen(), { once: true });
+        wsShort.addEventListener('error', (e) => rejectOpen(e), { once: true });
+      });
+      const shortHelloAck = new Promise<void>((resolveAck) => {
+        wsShort.addEventListener('message', (evt) => {
+          const parsed = JSON.parse(String(evt.data)) as Record<string, unknown>;
+          if (parsed['type'] === 'hello_ack') resolveAck();
+        });
+      });
+      wsShort.send(JSON.stringify({ type: 'hello', token: shortPair.token }));
+      await shortHelloAck;
+      expect(h.manager.bridge.isConnected(shortPair.id)).toBe(true);
+      expect(h.wsHub.clientCount).toBe(1);
+      await shortClosed;
+      expect(shortCloseCode).toBe(1008);
+      expect(h.manager.bridge.isConnected(shortPair.id)).toBe(false);
+      expect(h.wsHub.clientCount).toBe(0);
+    } finally {
+      await new Promise<void>((res) => server.close(() => res()));
+      h.cleanup();
+    }
   });
 });

@@ -3,44 +3,157 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Ailora Browser Bridge</title>
+    <title>Ailora</title>
     <link rel="stylesheet" href="sidepanel.css" />
   </head>
   <body>
-    <main>
-      <header>
-        <h1>Ailora</h1>
-        <p class="muted">只在你明确授权的标签页里工作</p>
+    <div class="sp-shell">
+      <header class="sp-header">
+        <div class="sp-brand">
+          <span class="sp-seal" aria-hidden="true">笺</span>
+          <div class="sp-brand-meta">
+            <h1>Ailora</h1>
+            <p id="status" class="sp-status" role="status" data-state="idle">正在检查连接…</p>
+          </div>
+        </div>
+        <div class="sp-header-actions">
+          <button id="openDesk" class="sp-ghost-btn" type="button" title="打开 Ailora 工作台">
+            工作台 ↗
+          </button>
+          <button
+            id="settingsToggle"
+            class="sp-ghost-btn"
+            type="button"
+            aria-expanded="false"
+            aria-controls="settingsDrawer"
+          >
+            设置
+          </button>
+        </div>
       </header>
-      <section class="card">
-        <label for="bridgeUrl">本机连接地址</label>
-        <input id="bridgeUrl" type="url" placeholder="ws://127.0.0.1:8080/browser-bridge" />
-        <label for="pairingToken">配对令牌（由 Ailora 一次性生成）</label>
+
+      <div id="noticeBanner" class="sp-notice" role="alert" hidden>
+        <span id="noticeText" class="sp-notice-text"></span>
+        <button id="noticeDismiss" class="sp-notice-close" type="button" aria-label="关闭提示">
+          ×
+        </button>
+      </div>
+
+      <section id="settingsDrawer" class="sp-drawer" hidden>
+        <div class="sp-drawer-head">
+          <h2>连接与配对设置</h2>
+          <span id="drawerOriginHint" class="sp-muted sp-xs"></span>
+        </div>
+        <label for="bridgeUrl">连接地址</label>
+        <input id="bridgeUrl" type="url" placeholder="wss://your-ailora-host/browser-bridge" />
+        <label for="pairingToken">配对令牌（可选，手动模式使用）</label>
         <input id="pairingToken" type="password" autocomplete="off" placeholder="brg_..." />
-        <div class="row">
-          <button id="save">保存</button>
-          <button id="connect" class="primary">连接</button>
-          <button id="disconnect">断开</button>
-          <button id="revokeToken" class="danger">撤销配对令牌</button>
+        <div class="sp-row">
+          <button id="save" type="button">保存</button>
+          <button id="connect" class="sp-primary-btn" type="button">连接</button>
+          <button id="disconnect" type="button">断开</button>
+          <button id="revokeToken" class="sp-danger-btn" type="button">撤销配对令牌</button>
         </div>
-        <p id="status" class="status" role="status"></p>
-        <p class="muted small">
-          撤销配对令牌会立即使本扩展在本机失效，并清除浏览器中保存的令牌；可在 Ailora 中重新生成。
+        <p class="sp-muted sp-xs">
+          常规使用无需手动填写配对码；撤销令牌会立即断开并清除浏览器中保存的令牌与全部站点权限。
         </p>
       </section>
-      <section class="card">
-        <h2>当前标签页</h2>
-        <p id="tabInfo" class="muted">正在读取当前标签页…</p>
-        <div class="row">
-          <button id="grant" class="primary">让 Ailora 使用此标签页</button>
-          <button id="revoke">收回此标签页</button>
+
+      <section id="onboardingCard" class="sp-onboarding">
+        <div class="sp-onboarding-inner">
+          <div class="sp-onboarding-seal" aria-hidden="true">笺</div>
+          <h2>在浏览器侧栏直接与 Ailora 对话</h2>
+          <p class="sp-muted sp-sm">
+            一键连接你在浏览器里已登录的 Ailora。你可以随时在这里提问，并按需把当前网页标签页借给
+            Ailora 协同操作。
+          </p>
+          <p id="targetServerHint" class="sp-server-pill"></p>
+          <button id="autoPair" class="sp-primary-btn sp-wide-btn" type="button" disabled>
+            一键连接 Ailora
+          </button>
+          <button id="openManualSettings" class="sp-link-btn" type="button">
+            手动填写连接地址或配对码
+          </button>
+          <p class="sp-muted sp-xs">
+            绝不导出 Cookie，也不会读取未授权标签页。需要确认的敏感操作始终回到 Ailora 主页由你决定。
+          </p>
         </div>
-        <p class="muted small">
-          授权仅作用于当前标签页与站点；不会导出 Cookie，也不会读取其他标签页。任务结束可在
-          Ailora 中停止，或在此收回授权。
-        </p>
       </section>
-    </main>
+
+      <section id="companionView" class="sp-companion" hidden>
+        <section class="sp-tab-card" aria-label="当前标签页权限">
+          <div class="sp-tab-row">
+            <div class="sp-tab-meta">
+              <div class="sp-tab-heading">
+                <span class="sp-tab-label">当前标签页</span>
+                <span id="tabBadge" class="sp-tab-badge" data-granted="false">未共享</span>
+              </div>
+              <p id="tabInfo" class="sp-tab-info">正在读取当前标签页…</p>
+            </div>
+            <div class="sp-tab-actions">
+              <button id="grant" class="sp-primary-btn sp-compact-btn" type="button">
+                授权此标签页
+              </button>
+              <button id="revoke" class="sp-compact-btn" type="button" hidden>收回授权</button>
+            </div>
+          </div>
+        </section>
+
+        <div id="approvalBar" class="sp-approval-bar" hidden>
+          <div class="sp-approval-copy">
+            <strong id="approvalTitle">有待你确认的操作</strong>
+            <p id="approvalSummary" class="sp-xs sp-muted"></p>
+          </div>
+          <button id="openApprovals" class="sp-primary-btn sp-compact-btn" type="button">
+            去 Ailora 确认 ↗
+          </button>
+        </div>
+
+        <section class="sp-chat-scroll" id="chatScroll" aria-label="对话记录">
+          <div id="chatEmpty" class="sp-chat-empty">
+            <p class="sp-empty-title">随时开口，Ailora 在旁</p>
+            <p class="sp-muted sp-xs">
+              授权上方当前标签页后，可以直接让 Ailora 总结内容、核对表单或代你操作页面。
+            </p>
+            <div class="sp-chips">
+              <button
+                class="sp-chip"
+                type="button"
+                data-prompt="帮我总结一下我当前打开的这个页面重点内容。"
+              >
+                总结当前页面
+              </button>
+              <button
+                class="sp-chip"
+                type="button"
+                data-prompt="看一下我当前打开的标签页里有哪些待办或需要注意的地方。"
+              >
+                检查当前页面
+              </button>
+            </div>
+          </div>
+          <div id="chatMessages" class="sp-messages" role="log" aria-live="polite"></div>
+        </section>
+
+        <form id="chatForm" class="sp-composer">
+          <div class="sp-composer-box">
+            <textarea
+              id="chatInput"
+              rows="1"
+              maxlength="16000"
+              placeholder="和 Ailora 对话，或让它协助操作当前网页…"
+            ></textarea>
+            <div class="sp-composer-actions">
+              <button id="chatStop" class="sp-compact-btn" type="button" hidden>停止</button>
+              <button id="chatSend" class="sp-primary-btn sp-compact-btn" type="submit">发送</button>
+            </div>
+          </div>
+          <p id="composerHint" class="sp-composer-hint">
+            当前标签页未共享 · 仅纯对话（点上方「授权此标签页」即可协同浏览）
+          </p>
+        </form>
+      </section>
+    </div>
     <script type="module" src="sidepanel.js"></script>
   </body>
 </html>

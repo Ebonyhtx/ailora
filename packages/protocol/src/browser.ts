@@ -845,8 +845,47 @@ export const BrowserBridgeClientFrameSchema = z.discriminatedUnion('type', [
       ts: z.number().int().positive().optional(),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal('chat_sync'),
+      thread_id: z.string().min(1).max(128).optional(),
+      limit: z.number().int().min(1).max(60).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('chat_send'),
+      request_id: z.string().min(1).max(128).optional(),
+      thread_id: z.string().min(1).max(128).optional(),
+      text: z.string().min(1).max(16_000),
+      active_tab_id: z.string().min(1).max(128).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('chat_stop'),
+      thread_id: z.string().min(1).max(128).optional(),
+    })
+    .strict(),
 ]);
 export type BrowserBridgeClientFrame = z.infer<typeof BrowserBridgeClientFrameSchema>;
+
+export const BrowserBridgeChatMessageSchema = z
+  .object({
+    id: z.string().min(1),
+    role: z.enum(['user', 'ailora', 'system']),
+    text: z.string(),
+    created_at: z.string(),
+  })
+  .strict();
+
+export const BrowserBridgePendingApprovalSchema = z
+  .object({
+    id: z.string().min(1),
+    summary: z.string(),
+    kind: z.string(),
+  })
+  .strict();
 
 export const BrowserBridgeServerFrameSchema = z.discriminatedUnion('type', [
   z
@@ -881,6 +920,7 @@ export const BrowserBridgeServerFrameSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('error'),
+      request_id: z.string().min(1).max(128).optional(),
       code: z.string().min(1),
       message: z.string().min(1).max(500),
     })
@@ -889,6 +929,28 @@ export const BrowserBridgeServerFrameSchema = z.discriminatedUnion('type', [
     .object({
       type: z.literal('pong'),
       ts: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('chat_history'),
+      thread_id: z.string().min(1),
+      messages: z.array(BrowserBridgeChatMessageSchema),
+      pending_approvals: z.array(BrowserBridgePendingApprovalSchema),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('chat_ack'),
+      request_id: z.string().min(1).max(128).optional(),
+      thread_id: z.string().min(1),
+      user_message_id: z.string().min(1).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('chat_event'),
+      frame: z.record(z.unknown()),
     })
     .strict(),
 ]);

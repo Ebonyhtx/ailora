@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* global chrome, document */
+/* global chrome, document, window */
 /**
  * Ailora Browser Extension E2E (Chrome/Edge MV3, loopback only).
  *
@@ -520,45 +520,176 @@ async function main() {
     assert(extensionId, 'missing extension id');
     report.checks.extension_loaded = true;
 
-    // Stub native permission prompts / tab scripting while keeping tabs/storage/WS wiring real.
-    await sw.evaluate(() => {
-      const state = { requested: [], removed: [], scripting: 0 };
-      globalThis.__ailoraExtE2E = state;
-      chrome.permissions.request = async (perm) => {
-        state.requested.push(perm);
-        return true;
-      };
-      chrome.permissions.remove = async (perm) => {
-        state.removed.push(perm);
-        return true;
-      };
-      chrome.scripting.executeScript = async () => {
-        state.scripting += 1;
-        return [
-          {
-            result: {
-              text: 'Extension E2E target body',
-              is_login_page: false,
-              has_captcha: false,
-              looks_like_payment: false,
-            },
-          },
-        ];
-      };
+    const autoPairToken = await fetchJson(`${baseUrl}/api/browser/bridge/pair`, {
+      method: 'POST',
+      headers: bearerHeaders,
+      body: JSON.stringify({ label: 'Extension E2E AutoPair' }),
     });
+    assert(
+      typeof autoPairToken.token === 'string' && autoPairToken.token.startsWith('brg_'),
+      'missing auto-pair bridge token',
+    );
+
+    // Stub native permission prompts / tab scripting while keeping tabs/storage/WS wiring real.
+    await sw.evaluate(
+      ({ expectedOrigin, token }) => {
+        const state = {
+          requested: [],
+          removed: [],
+          scripting: 0,
+          revokedOrigins: new Set(),
+          autoPairOrigin: expectedOrigin,
+          autoPairToken: token,
+        };
+        globalThis.__ailoraExtE2E = state;
+        chrome.permissions.contains = async (perm) => {
+          const origin = Array.isArray(perm?.origins) ? perm.origins[0] : '';
+          return Boolean(origin && !state.revokedOrigins.has(origin));
+        };
+        chrome.permissions.request = async (perm) => {
+          state.requested.push(perm);
+          if (Array.isArray(perm?.origins)) {
+            for (const o of perm.origins) state.revokedOrigins.delete(o);
+          }
+          return true;
+        };
+        chrome.permissions.remove = async (perm) => {
+          state.removed.push(perm);
+          if (Array.isArray(perm?.origins)) {
+            for (const o of perm.origins) state.revokedOrigins.add(o);
+          }
+          return true;
+        };
+        chrome.scripting.executeScript = async (details) => {
+          state.scripting += 1;
+          if (
+            Array.isArray(details?.args) &&
+            details.args[0] === state.autoPairOrigin &&
+            state.autoPairToken
+          ) {
+            return [{ result: { ok: true, token: state.autoPairToken } }];
+          }
+          return [
+            {
+              result: {
+                text: 'Extension E2E target body',
+                is_login_page: false,
+                has_captcha: false,
+                looks_like_payment: false,
+              },
+            },
+          ];
+        };
+      },
+      { expectedOrigin: baseUrl, token: autoPairToken.token },
+    );
 
     const side = await context.newPage();
+    await side.setViewportSize({ width: 390, height: 740 });
+    await side.addInitScript(() => {
+      const sideState = { requested: [], events: [], syncCalls: [], inClickTurn: false };
+      window.__ailoraSideE2E = sideState;
+      window.__ailoraSideE2E.runClick = (id) => {
+        const el = document.getElementById(id);
+        if (!el) throw new Error(`Missing element #${id}`);
+        sideState.inClickTurn = true;
+        try {
+          el.click();
+        } finally {
+          sideState.inClickTurn = false;
+        }
+      };
+      const patchChrome = () => {
+        if (!window.chrome || !window.chrome.permissions || !window.chrome.runtime) return;
+        const origSendMessage = window.chrome.runtime.sendMessage.bind(window.chrome.runtime);
+        window.chrome.permissions.request = (perm) => {
+          const origin = Array.isArray(perm?.origins) ? perm.origins[0] : '';
+          sideState.requested.push(perm);
+          sideState.events.push(`perm_request:${origin}`);
+          sideState.syncCalls.push({ origin, syncInClickTurn: sideState.inClickTurn === true });
+          return Promise.resolve(true);
+        };
+        window.chrome.runtime.sendMessage = (msg, ...rest) => {
+          if (msg && typeof msg === 'object' && typeof msg.type === 'string') {
+            sideState.events.push(`send:${msg.type}`);
+          }
+          return origSendMessage(msg, ...rest);
+        };
+      };
+      patchChrome();
+    });
     await side.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-    await side.locator('#bridgeUrl').waitFor({ state: 'visible', timeout: 10_000 });
+    await side.locator('#autoPair').waitFor({ state: 'visible', timeout: 10_000 });
+    await waitFor(
+      async () => !(await side.locator('#autoPair').isDisabled()),
+      6000,
+      'autoPair enabled after init hydration',
+    );
     await side.locator('#status').waitFor({ state: 'visible', timeout: 10_000 });
+    await side
+      .screenshot({ path: join(opts.outDir, 'sidepanel-onboarding.png') })
+      .catch(() => undefined);
     const swEvaluate = async (fn, arg) => {
       sw = context.serviceWorkers()[0] ?? sw;
       return sw.evaluate(fn, arg);
     };
     const storageSnapshot = () => swEvaluate(() => chrome.storage.local.get(null));
-    const stubState = () => swEvaluate(() => globalThis.__ailoraExtE2E);
+    const stubState = () =>
+      swEvaluate(() => ({
+        requested: globalThis.__ailoraExtE2E.requested,
+        removed: globalThis.__ailoraExtE2E.removed,
+        scripting: globalThis.__ailoraExtE2E.scripting,
+      }));
+    const sideStubState = () =>
+      side.evaluate(() => ({
+        requested: window.__ailoraSideE2E.requested,
+        events: window.__ailoraSideE2E.events,
+        syncCalls: window.__ailoraSideE2E.syncCalls,
+      }));
 
-    // 1) Connect to the real Ailora server through the sidepanel UI.
+    // 0) Visual QA capture with Settings drawer open over onboarding card (verifies zero Flexbox clipping).
+    await side.locator('#settingsToggle').click();
+    await side.locator('#bridgeUrl').waitFor({ state: 'visible', timeout: 5000 });
+    await side
+      .screenshot({ path: join(opts.outDir, 'sidepanel-drawer-open.png') })
+      .catch(() => undefined);
+
+    // 0b) Test 1-click #autoPair against real Ailora desk tab + same-tick sync permission + temp permission drop.
+    const ailoraTab = await context.newPage();
+    await ailoraTab.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+    await side.locator('#bridgeUrl').fill(`ws://127.0.0.1:${opts.port}/browser-bridge`);
+    await side.locator('#save').click();
+    await side.evaluate(() => window.__ailoraSideE2E.runClick('autoPair'));
+    await waitFor(
+      async () => (await side.locator('#status').textContent())?.includes('已连接到本机 Ailora'),
+      8000,
+      'autoPair real server connected status',
+    );
+    const autoPairSideStubs = await sideStubState();
+    const autoPairPermCall = autoPairSideStubs.syncCalls.find((c) => c.origin === `${baseUrl}/*`);
+    assert(
+      autoPairPermCall && autoPairPermCall.syncInClickTurn === true,
+      `#autoPair must invoke chrome.permissions.request synchronously in click turn (${JSON.stringify(autoPairSideStubs.syncCalls)})`,
+    );
+    const autoPairSwStubs = await stubState();
+    assert(
+      autoPairSwStubs.removed.some(
+        (p) => Array.isArray(p.origins) && p.origins.includes(`${baseUrl}/*`),
+      ),
+      'autoPair did not immediately drop temporary appOrigin host permission',
+    );
+    report.checks.auto_pair_sync_and_cleanup = true;
+    await ailoraTab.close().catch(() => undefined);
+
+    // Disconnect autoPairToken first, then switch to manual pair token to test Settings drawer connect + server revoke flow.
+    await side.locator('#settingsToggle').click();
+    await side.locator('#disconnect').waitFor({ state: 'visible', timeout: 5000 });
+    await side.locator('#disconnect').click();
+    await waitFor(
+      async () => (await side.locator('#status').textContent())?.includes('已断开连接'),
+      6000,
+      'disconnect before switching to manual pair token',
+    );
     await side.locator('#bridgeUrl').fill(`ws://127.0.0.1:${opts.port}/browser-bridge`);
     await side.locator('#pairingToken').fill(pair.token);
     await side.locator('#connect').click();
@@ -567,6 +698,7 @@ async function main() {
       8000,
       'sidepanel real server connected status',
     );
+    await side.locator('#companionView').waitFor({ state: 'visible', timeout: 5000 });
     const bridgeStatus = await fetchJson(`${baseUrl}/api/browser/bridge/status`, {
       headers: { authorization: `Bearer ${redeemed.device_token}` },
     });
@@ -589,13 +721,19 @@ async function main() {
       return found ? { id: String(found.id), url: found.url, title: found.title } : null;
     }, targetUrl);
     assert(targetTab, 'target tab not found via chrome.tabs');
-
-    // 2) Explicit tab grant from sidepanel UI.
-    await side.evaluate(() => document.getElementById('grant').click());
     await waitFor(
-      async () => (await side.locator('#status').textContent())?.includes('已授权'),
+      async () =>
+        (await side.locator('#tabInfo').textContent())?.includes(`127.0.0.1:${targetServer.port}`),
+      6000,
+      'sidepanel active tab info sync',
+    );
+
+    // 2) Explicit tab grant from sidepanel UI — verifies SAME-TICK MV3 Rule 20 synchronous permission request.
+    await side.evaluate(() => window.__ailoraSideE2E.runClick('grant'));
+    await waitFor(
+      async () => (await side.locator('#tabBadge').textContent())?.includes('已共享'),
       8000,
-      'tab grant status',
+      'tab grant badge',
     );
     const grantsAfter = await fetchJson(`${baseUrl}/api/browser/bridge/status`, {
       headers: { authorization: `Bearer ${redeemed.device_token}` },
@@ -612,15 +750,50 @@ async function main() {
         storedAfterGrant.grantedOrigins[targetTab.id] === `http://127.0.0.1:${targetServer.port}`,
       'extension storage missing granted origin',
     );
+    const sideStubs = await sideStubState();
+    const expectedOriginPattern = `http://127.0.0.1:${targetServer.port}/*`;
+    const grantSyncCall = sideStubs.syncCalls.find((c) => c.origin === expectedOriginPattern);
+    assert(
+      grantSyncCall && grantSyncCall.syncInClickTurn === true,
+      `#grant must invoke chrome.permissions.request synchronously in click turn (${JSON.stringify(sideStubs.syncCalls)})`,
+    );
     let stubs = await stubState();
     assert(
-      stubs.requested.some(
-        (p) =>
-          Array.isArray(p.origins) && p.origins.includes(`http://127.0.0.1:${targetServer.port}/*`),
-      ),
-      'grant did not request the exact origin host permission',
+      stubs.requested.length === 0,
+      'service worker should not fall back to async permissions.request when sidepanel requested synchronously',
     );
     report.checks.tab_granted = true;
+    report.checks.sync_permission_request = true;
+
+    await side
+      .screenshot({ path: join(opts.outDir, 'sidepanel-connected.png') })
+      .catch(() => undefined);
+
+    // 2b) Side-panel chat sync & send over authenticated /browser-bridge WSS.
+    await side.locator('#chatInput').fill('Side Panel E2E ping');
+    await side.locator('#chatSend').click();
+    await waitFor(
+      async () => {
+        const res = await fetchJson(`${baseUrl}/api/threads/thread_main/messages`, {
+          headers: { authorization: `Bearer ${redeemed.device_token}` },
+        });
+        return (res.items ?? []).some(
+          (item) =>
+            item.role === 'user' &&
+            typeof item.content_json === 'string' &&
+            item.content_json.includes('Side Panel E2E ping'),
+        );
+      },
+      8000,
+      'sidepanel chat message persisted to thread_main',
+    );
+    await waitFor(
+      async () =>
+        (await side.locator('#chatMessages').textContent())?.includes('Side Panel E2E ping'),
+      8000,
+      'sidepanel chat bubble rendered',
+    );
+    report.checks.sidepanel_chat_send = true;
 
     // 3) Server-initiated token revoke clears local token, tracked grants, and host permissions.
     await fetchJson(`${baseUrl}/api/browser/bridge/tokens/${pair.id}/revoke`, {
@@ -646,13 +819,24 @@ async function main() {
     );
     report.checks.server_token_revoke_cleanup = true;
 
-    // 4) Mock bridge: grant/action/revoke_tab/disconnect/revoke_token round trips.
+    // 4) Mock bridge: hello_ack gating, grant/action/revoke_tab/disconnect/revoke_token round trips.
+    await swEvaluate((originPattern) => {
+      globalThis.__ailoraExtE2E.revokedOrigins.delete(originPattern);
+    }, expectedOriginPattern);
     mockBridge = await createMockBridgeWsServer();
+    if (await side.locator('#settingsDrawer').isHidden()) {
+      await side.locator('#settingsToggle').click();
+    }
     await side.locator('#bridgeUrl').fill(`ws://127.0.0.1:${mockBridge.port}/browser-bridge`);
     await side.locator('#pairingToken').fill('mock-token-e2e');
     await side.locator('#connect').click();
     const hello = await mockBridge.waitForFrame((frame) => frame.type === 'hello');
     assert(hello.frame.token === 'mock-token-e2e', 'mock bridge hello token mismatch');
+    // Must NOT report connected before server sends hello_ack!
+    const preAckStatus = await side.evaluate(() => chrome.runtime.sendMessage({ type: 'status' }));
+    assert(preAckStatus.connected === false, 'extension reported connected before hello_ack');
+    report.checks.hello_ack_gated = true;
+
     const mockConn = hello.conn;
     mockConn.send({ type: 'hello_ack', token_id: 'btok_mock_e2e', ws_path: '/browser-bridge' });
     await waitFor(
@@ -717,6 +901,51 @@ async function main() {
     await sendAction({ request_id: 'req_scroll_1', action: 'scroll', direction: 'down' });
     report.checks.mock_actions_round_trip = Object.keys(actionResults).length === 5;
 
+    // 4b) Verify live streamed chat.delta (`text` + `done`) renders in Side Panel (R1 BLOCK-2).
+    mockConn.send({
+      type: 'chat_history',
+      thread_id: 'thread_main',
+      messages: [
+        {
+          id: 'msg_u1',
+          role: 'user',
+          text: '帮我看看这个页面有什么重点？',
+          created_at: new Date().toISOString(),
+        },
+      ],
+      pending_approvals: [],
+    });
+    mockConn.send({
+      type: 'chat_event',
+      frame: {
+        kind: 'chat.delta',
+        stream_id: 'str_e2e_1',
+        thread_id: 'thread_main',
+        chunk_seq: 0,
+        text: '你好，',
+        done: false,
+      },
+    });
+    mockConn.send({
+      type: 'chat_event',
+      frame: {
+        kind: 'chat.delta',
+        stream_id: 'str_e2e_1',
+        thread_id: 'thread_main',
+        chunk_seq: 1,
+        text: '已看到当前共享页面。',
+        done: true,
+      },
+    });
+    await waitFor(
+      async () =>
+        (await side.locator('#chatMessages').textContent())?.includes('你好，已看到当前共享页面。'),
+      5000,
+      'sidepanel streamed chat.delta text rendered',
+    );
+    await side.screenshot({ path: join(opts.outDir, 'sidepanel-chat.png') }).catch(() => undefined);
+    report.checks.sidepanel_stream_delta_rendered = true;
+
     // tab revoke
     await targetPage.bringToFront();
     await side.evaluate(() => document.getElementById('revoke').click());
@@ -733,6 +962,9 @@ async function main() {
     report.checks.tab_revoke_cleanup = true;
 
     // disconnect cleanup (token remains stored)
+    if (await side.locator('#settingsDrawer').isHidden()) {
+      await side.locator('#settingsToggle').click();
+    }
     await side.locator('#disconnect').click();
     await waitFor(() => !mockConn.open, 5000, 'mock bridge socket close after disconnect');
     await waitFor(
@@ -757,6 +989,9 @@ async function main() {
       6000,
       'mock bridge reconnect status',
     );
+    if (await side.locator('#settingsDrawer').isHidden()) {
+      await side.locator('#settingsToggle').click();
+    }
     side.once('dialog', (dialog) => {
       void dialog.accept();
     });

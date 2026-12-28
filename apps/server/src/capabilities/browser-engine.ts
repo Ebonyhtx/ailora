@@ -1298,6 +1298,32 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     });
   }
 
+  private async restoreDesktopScreenMetrics(
+    active: ActivePageSession,
+    page: PlaywrightPage,
+    width: number,
+    height: number,
+  ): Promise<void> {
+    const cdp = active.cdpByPage.get(page);
+    if (!cdp || page.isClosed?.()) return;
+    const screenWidth = Math.max(DEFAULT_SCREEN_SIZE.width, width);
+    const screenHeight = Math.max(DEFAULT_SCREEN_SIZE.height, height);
+    await cdp
+      .send('Emulation.setDeviceMetricsOverride', {
+        mobile: false,
+        width,
+        height,
+        deviceScaleFactor: 1,
+        screenWidth,
+        screenHeight,
+        screenOrientation:
+          width >= height
+            ? { angle: 0, type: 'landscapePrimary' }
+            : { angle: 0, type: 'portraitPrimary' },
+      })
+      .catch(() => undefined);
+  }
+
   private async syncPageViewport(active: ActivePageSession, page: PlaywrightPage): Promise<void> {
     if (typeof page.setViewportSize !== 'function' || page.isClosed?.()) return;
     const curSize = page.viewportSize?.();
@@ -1306,7 +1332,17 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       curSize.width !== active.viewportSize.width ||
       curSize.height !== active.viewportSize.height
     ) {
-      await page.setViewportSize(active.viewportSize).catch(() => undefined);
+      try {
+        await page.setViewportSize(active.viewportSize);
+        await this.restoreDesktopScreenMetrics(
+          active,
+          page,
+          active.viewportSize.width,
+          active.viewportSize.height,
+        );
+      } catch {
+        // Ignore transient viewport sync failures while a page is closing.
+      }
     }
   }
 
@@ -2118,6 +2154,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       }
       try {
         await targetPage.setViewportSize({ width: clampedWidth, height: clampedHeight });
+        await this.restoreDesktopScreenMetrics(active, targetPage, clampedWidth, clampedHeight);
         active.viewportSize = { width: clampedWidth, height: clampedHeight };
       } finally {
         // Restart live streaming even if setViewportSize threw transiently; if a concurrent

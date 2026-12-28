@@ -41,13 +41,26 @@ interface PendingRequest {
 interface BridgeConnection {
   tokenId: string;
   send(frame: BrowserBridgeServerFrame): void;
-  close?: ((reason?: string) => void) | undefined;
+  close?: ((reason?: string, code?: number) => void) | undefined;
+  expiresAtMs: number;
+  expiryTimer?: ReturnType<typeof setTimeout> | undefined;
   pending: Map<string, PendingRequest>;
 }
 
 function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
+
+export type BrowserExtensionBridgeChangeListener = (
+  reason:
+    | 'token_created'
+    | 'token_revoked'
+    | 'connected'
+    | 'disconnected'
+    | 'tab_granted'
+    | 'tab_revoked',
+  tokenId?: string,
+) => void;
 
 /**
  * Local/remote extension bridge transport (`ADR-0023`): pairing tokens are hashed at rest,
@@ -56,8 +69,29 @@ function sha256Hex(text: string): string {
  */
 export class BrowserExtensionBridge {
   private readonly connections = new Map<string, BridgeConnection>();
+  private readonly changeListeners = new Set<BrowserExtensionBridgeChangeListener>();
 
   constructor(private readonly db: DatabaseSync) {}
+
+  addChangeListener(listener: BrowserExtensionBridgeChangeListener): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  private notifyChanged(
+    reason: Parameters<BrowserExtensionBridgeChangeListener>[0],
+    tokenId?: string,
+  ): void {
+    for (const listener of this.changeListeners) {
+      try {
+        listener(reason, tokenId);
+      } catch {
+        // Isolate observer failures from bridge operations.
+      }
+    }
+  }
 
   createPairingToken(
     label: string,
@@ -88,13 +122,15 @@ export class BrowserExtensionBridge {
         timestamp: nowIso,
       });
     });
-    return BrowserBridgePairResponseSchema.parse({
+    const response = BrowserBridgePairResponseSchema.parse({
       id,
       label: cleanLabel,
       token: rawToken,
       expires_at: expiresAt,
       ws_path: '/browser-bridge',
     });
+    this.notifyChanged('token_created', id);
+    return response;
   }
 
   verifyToken(rawToken: string, nowMs = Date.now()): string | null {
@@ -140,8 +176,9 @@ export class BrowserExtensionBridge {
         // The socket may already be closing; the token is still revoked and closed below.
       }
     }
-    this.detachConnection(tokenId);
+    this.detachConnectionInternal(tokenId, undefined, false);
     connection?.close?.();
+    this.notifyChanged('token_revoked', tokenId);
   }
 
   grantTab(
@@ -165,7 +202,7 @@ export class BrowserExtensionBridge {
     }
     const id = `btab_${randomUUID().slice(0, 12)}`;
     const title = (input.title ?? originUrl.hostname).slice(0, 200);
-    return withImmediateTx(this.db, () => {
+    const granted = withImmediateTx(this.db, () => {
       const activeRows = this.db
         .prepare(
           `SELECT id, origin FROM browser_tab_grants
@@ -215,6 +252,20 @@ export class BrowserExtensionBridge {
       });
       return { id, tabId: input.tabId, origin: originUrl.origin, title };
     });
+    this.notifyChanged('tab_granted', tokenId);
+    return granted;
+  }
+
+  /** Promotes an already-granted tab owned by `tokenId` to most-recently-active without mutating grants. */
+  touchActiveGrant(tokenId: string, tabId: string, nowIso = new Date().toISOString()): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE browser_tab_grants
+         SET granted_at = ?
+         WHERE token_id = ? AND tab_id = ? AND revoked_at IS NULL`,
+      )
+      .run(nowIso, tokenId, tabId);
+    return Number(result.changes ?? 0) > 0;
   }
 
   revokeTab(tokenId: string, tabId: string, nowIso = new Date().toISOString()): void {
@@ -234,6 +285,7 @@ export class BrowserExtensionBridge {
         timestamp: nowIso,
       });
     });
+    this.notifyChanged('tab_revoked', tokenId);
   }
 
   listActiveGrants(tokenId?: string): readonly TabGrantRow[] {
@@ -287,46 +339,128 @@ export class BrowserExtensionBridge {
   attachConnection(
     tokenId: string,
     send: (frame: BrowserBridgeServerFrame) => void,
-    close?: (reason?: string) => void,
+    close?: (reason?: string, code?: number) => void,
+    nowMs = Date.now(),
   ): unknown {
+    const tokenRow = this.db
+      .prepare('SELECT expires_at, revoked_at FROM browser_bridge_tokens WHERE id = ?')
+      .get(tokenId) as { expires_at: string; revoked_at: string | null } | undefined;
+    const expiresAtMs = tokenRow && !tokenRow.revoked_at ? Date.parse(tokenRow.expires_at) : 0;
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs) {
+      try {
+        send({
+          type: 'error',
+          code: 'ERR_AUTH_UNAUTHENTICATED',
+          message: 'Pairing token expired',
+        });
+      } catch {
+        // Ignore send errors on closing socket.
+      }
+      try {
+        close?.('Pairing token expired', 1008);
+      } catch {
+        // Ignore close errors.
+      }
+      return null;
+    }
+
     const previous = this.connections.get(tokenId);
     const connection: BridgeConnection = {
       tokenId,
       send,
       ...(close ? { close } : {}),
+      expiresAtMs,
       pending: new Map(),
     };
     this.connections.set(tokenId, connection);
+    const remainingMs = Math.max(0, expiresAtMs - nowMs);
+    const timer = setTimeout(
+      () => {
+        this.expireConnection(tokenId, connection);
+      },
+      Math.min(remainingMs, 0x7fff_ffff),
+    );
+    if (typeof timer.unref === 'function') timer.unref();
+    connection.expiryTimer = timer;
     if (previous) {
+      if (previous.expiryTimer) {
+        clearTimeout(previous.expiryTimer);
+        previous.expiryTimer = undefined;
+      }
       this.rejectAll(previous, 'Extension reconnected');
       try {
-        previous.close?.('Replaced by newer connection');
+        previous.close?.('Replaced by newer connection', 1000);
       } catch {
         // Ignore close errors on superseded socket.
       }
     }
     send({ type: 'hello_ack', token_id: tokenId, ws_path: '/browser-bridge' });
+    this.notifyChanged('connected', tokenId);
     return connection;
   }
 
+  private expireConnection(tokenId: string, expectedConnection: BridgeConnection): void {
+    const current = this.connections.get(tokenId);
+    if (!current || current !== expectedConnection) return;
+    this.detachConnectionInternal(tokenId, expectedConnection, true);
+    try {
+      expectedConnection.send({
+        type: 'error',
+        code: 'ERR_AUTH_UNAUTHENTICATED',
+        message: 'Pairing token expired',
+      });
+    } catch {
+      // Socket may already be closing.
+    }
+    try {
+      expectedConnection.close?.('Pairing token expired', 1008);
+    } catch {
+      // Ignore close errors on expired socket.
+    }
+  }
+
   detachConnection(tokenId: string, expectedConnection?: unknown): void {
+    this.detachConnectionInternal(tokenId, expectedConnection, true);
+  }
+
+  private detachConnectionInternal(
+    tokenId: string,
+    expectedConnection: unknown,
+    notify: boolean,
+  ): void {
     const connection = this.connections.get(tokenId);
     if (!connection) return;
     if (expectedConnection !== undefined && connection !== expectedConnection) {
       return;
     }
+    if (connection.expiryTimer) {
+      clearTimeout(connection.expiryTimer);
+      connection.expiryTimer = undefined;
+    }
     this.rejectAll(connection, 'Extension disconnected');
     this.connections.delete(tokenId);
+    if (notify) {
+      this.notifyChanged('disconnected', tokenId);
+    }
   }
 
-  isConnected(tokenId: string): boolean {
-    return this.connections.has(tokenId);
+  isActiveConnection(tokenId: string, expectedConnection?: unknown, nowMs = Date.now()): boolean {
+    const connection = this.connections.get(tokenId);
+    if (!connection) return false;
+    if (expectedConnection !== undefined && connection !== expectedConnection) return false;
+    if (nowMs >= connection.expiresAtMs) {
+      this.expireConnection(tokenId, connection);
+      return false;
+    }
+    return true;
+  }
+
+  isConnected(tokenId: string, nowMs = Date.now()): boolean {
+    return this.isActiveConnection(tokenId, undefined, nowMs);
   }
 
   handleClientFrame(tokenId: string, rawFrame: unknown, expectedConnection?: unknown): void {
-    const activeConnection = this.connections.get(tokenId);
-    if (!activeConnection) return;
-    if (expectedConnection !== undefined && activeConnection !== expectedConnection) return;
+    if (!this.isActiveConnection(tokenId, expectedConnection)) return;
     const parsed = BrowserBridgeClientFrameSchema.safeParse(rawFrame);
     if (!parsed.success) return;
     const frame = parsed.data;

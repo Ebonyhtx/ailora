@@ -77,6 +77,36 @@ const EnvSchema = z.object({
       return normalized;
     })
     .optional(),
+  AILORA_BROWSER_TIMEZONE: z
+    .string()
+    .max(128)
+    .transform((raw, ctx) => {
+      const normalized = normalizeBrowserTimezone(raw);
+      if (!normalized) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'AILORA_BROWSER_TIMEZONE must be a valid canonical IANA timezone ID',
+        });
+        return z.NEVER;
+      }
+      return normalized;
+    })
+    .optional(),
+  AILORA_BROWSER_LOCALE: z
+    .string()
+    .max(64)
+    .transform((raw, ctx) => {
+      const normalized = normalizeBrowserLocale(raw);
+      if (!normalized) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'AILORA_BROWSER_LOCALE must be a valid canonical BCP-47 locale tag',
+        });
+        return z.NEVER;
+      }
+      return normalized;
+    })
+    .optional(),
   AILORA_BUNDLE_ORIGIN: z.string().optional(),
   AILORA_BUNDLE_PREVIEW_MODE: BundlePreviewModeSchema.default('auto'),
   AILORA_BUNDLE_PREVIEW_SECRET: z.string().optional(),
@@ -131,6 +161,10 @@ export interface ServerConfig {
   readonly browserDisplayMode: 'auto' | 'xvfb' | 'headless';
   /** Optional browser-only upstream HTTP proxy URL (`AILORA_BROWSER_PROXY_URL`), chained strictly after SSRF checks. */
   readonly browserProxyUrl: string | undefined;
+  /** Optional browser-only canonical IANA timezone override (`AILORA_BROWSER_TIMEZONE`, ADR-0107). */
+  readonly browserTimezone: string | undefined;
+  /** Optional browser-only canonical BCP-47 locale override (`AILORA_BROWSER_LOCALE`, ADR-0107). */
+  readonly browserLocale: string | undefined;
   /** Parsed per-bundle base origin (`AILORA_BUNDLE_ORIGIN` or local `*.bundle.localhost`). */
   readonly bundleOrigin: ParsedBundleOrigin | undefined;
   readonly bundlePreviewMode: 'per_bundle' | 'opaque_fallback' | 'auto';
@@ -281,6 +315,65 @@ export function normalizeHttpProxyUrl(raw: string): string | undefined {
   return parsed.toString();
 }
 
+/**
+ * Validates a canonical IANA timezone ID accepted by Chromium CDP
+ * `Emulation.setTimezoneOverride` (ADR-0107). Rejects control bytes, `'local'`,
+ * fixed offsets (`+08:00`, `Z`), and non-IANA strings.
+ */
+export function normalizeBrowserTimezone(raw: string): string | undefined {
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/u.test(raw)) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128) return undefined;
+  if (trimmed.toLowerCase() === 'local') return undefined;
+  if (!/^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/.test(trimmed) || /^Z$/i.test(trimmed)) {
+    return undefined;
+  }
+  try {
+    const canonical = new Intl.DateTimeFormat('en-US', {
+      timeZone: trimmed,
+    }).resolvedOptions().timeZone;
+    if (
+      !canonical ||
+      !/^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/.test(canonical) ||
+      /^Z$/i.test(canonical)
+    ) {
+      return undefined;
+    }
+    return canonical;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Validates a canonical BCP-47 locale tag for Chromium `Accept-Language` / `navigator.language`
+ * (ADR-0107). Rejects control bytes, extension/private-use singleton subtags (`-u-`, `-t-`, `-x-`),
+ * and malformed tags.
+ */
+export function normalizeBrowserLocale(raw: string): string | undefined {
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/u.test(raw)) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64) return undefined;
+  const normalized = trimmed.replace(/_/g, '-');
+  if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(normalized)) return undefined;
+  if (/(?:^|-)[A-Za-z0-9](?:-|$)/.test(normalized)) return undefined;
+  try {
+    const canonical = Intl.getCanonicalLocales(normalized)[0];
+    if (
+      !canonical ||
+      !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(canonical) ||
+      /(?:^|-)[A-Za-z0-9](?:-|$)/.test(canonical)
+    ) {
+      return undefined;
+    }
+    return canonical;
+  } catch {
+    return undefined;
+  }
+}
+
 /** True for loopback-only hostnames/addresses (`127.0.0.0/8`, `::1`, `localhost`). */
 export function isLoopbackHost(rawHost: string): boolean {
   const host = rawHost
@@ -332,6 +425,8 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     AILORA_BROWSER_NO_SANDBOX: emptyToUndefined(rawEnv['AILORA_BROWSER_NO_SANDBOX']),
     AILORA_BROWSER_DISPLAY_MODE: emptyToUndefined(rawEnv['AILORA_BROWSER_DISPLAY_MODE']),
     AILORA_BROWSER_PROXY_URL: emptyToUndefined(rawEnv['AILORA_BROWSER_PROXY_URL']),
+    AILORA_BROWSER_TIMEZONE: emptyToUndefined(rawEnv['AILORA_BROWSER_TIMEZONE']),
+    AILORA_BROWSER_LOCALE: emptyToUndefined(rawEnv['AILORA_BROWSER_LOCALE']),
     AILORA_BUNDLE_ORIGIN: emptyToUndefined(rawEnv['AILORA_BUNDLE_ORIGIN']),
     AILORA_BUNDLE_PREVIEW_MODE: emptyToUndefined(rawEnv['AILORA_BUNDLE_PREVIEW_MODE']),
     AILORA_BUNDLE_PREVIEW_SECRET: emptyToUndefined(rawEnv['AILORA_BUNDLE_PREVIEW_SECRET']),
@@ -575,6 +670,8 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     browserNoSandbox: data.AILORA_BROWSER_NO_SANDBOX ?? false,
     browserDisplayMode: data.AILORA_BROWSER_DISPLAY_MODE,
     browserProxyUrl: data.AILORA_BROWSER_PROXY_URL,
+    browserTimezone: data.AILORA_BROWSER_TIMEZONE,
+    browserLocale: data.AILORA_BROWSER_LOCALE,
     bundleOrigin,
     bundlePreviewMode: data.AILORA_BUNDLE_PREVIEW_MODE,
     bundlePreviewSecret: data.AILORA_BUNDLE_PREVIEW_SECRET,

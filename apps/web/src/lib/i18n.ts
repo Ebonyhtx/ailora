@@ -595,8 +595,8 @@ const ZH: CopyBundle = {
     pairStep1:
       '1. 点上方「下载扩展包 (.zip)」并解压，在电脑 Chrome 打开 chrome://extensions，开启开发者模式并加载解压文件夹。',
     pairStep2:
-      '2. 点上方「生成一次配对码」并一键复制配对信息，在 Chrome 扩展侧栏粘贴进配对框并点「连接」。',
-    pairStep3: '3. 切到你想共享的网页标签，点「让 Ailora 使用此标签页」即可，随时可收回。',
+      '2. 点 Chrome 右上角 Ailora 图标打开侧栏，点「一键连接 Ailora」即可自动完成配对（也可点上方生成配对码手动填入）。',
+    pairStep3: '3. 直接在侧栏和 Ailora 对话；切到想共享的网页点「授权此标签页」，随时可收回。',
     connectedBadge: '已连接',
     offlineBadge: '未连接',
     grantedTabsHeading: '已授权的本机标签页',
@@ -1190,8 +1190,9 @@ const EN: CopyBundle = {
     pairStep1:
       '1. Click Download extension (.zip) above and unzip it, then open chrome://extensions, turn on Developer mode, and load the unzipped folder.',
     pairStep2:
-      '2. Click Generate pairing code above, copy the pairing bundle, paste it into the extension side panel, and click Connect.',
-    pairStep3: '3. Open the tab you want to share and click Grant this tab. Revoke anytime.',
+      '2. Click the Ailora icon in Chrome to open the Side Panel and click One-click connect (or generate a manual pairing code above).',
+    pairStep3:
+      '3. Chat right in the Side Panel, and click Grant this tab on any webpage you want Ailora to work on. Revoke anytime.',
     connectedBadge: 'Connected',
     offlineBadge: 'Offline',
     grantedTabsHeading: 'Granted local tabs',

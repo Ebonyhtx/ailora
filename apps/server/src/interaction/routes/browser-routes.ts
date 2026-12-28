@@ -370,6 +370,7 @@ export function registerBrowserRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     const label = typeof rawBody['label'] === 'string' ? rawBody['label'] : 'Browser Extension';
     const session = c.get('session');
     const pairing = deps.browserSessionManager.bridge.createPairingToken(label, session.deviceId);
+    deps.wsHub.flushPendingEvents();
     return c.json(pairing, 201);
   });
 
@@ -386,11 +387,14 @@ export function registerBrowserRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       throw new AiloraError('ERR_BROWSER_BRIDGE_UNAVAILABLE', 'BrowserBridge is not attached');
     }
     deps.browserSessionManager.bridge.revokeToken(c.req.param('id'), c.get('session').deviceId);
+    deps.wsHub.flushPendingEvents();
     return c.json({ ok: true });
   });
 
   app.get('/api/browser/bridge/extension.zip', () => {
-    const zipBytes = buildBrowserExtensionZip();
+    const zipBytes = buildBrowserExtensionZip(undefined, {
+      appOrigin: deps.publicOrigin ?? deps.bundleMainOrigin,
+    });
     return new Response(new Uint8Array(zipBytes), {
       status: 200,
       headers: {

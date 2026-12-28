@@ -474,7 +474,9 @@ export function formatBrowserCapabilitiesLine(
       'runtime://browser-extension-tabs',
       tabEntries.join(' | '),
     );
-    parts.push(`granted_local_tabs (untrusted titles): ${wrappedTabs}`);
+    parts.push(
+      `granted_local_tabs (untrusted titles; when the user asks to inspect, summarize, or act on their current/local Chrome tab, delegate_worker -> worker browser tool preferring provider="extension-tab" with the matching tab_id): ${wrappedTabs}`,
+    );
   }
   return parts.join('; ');
 }

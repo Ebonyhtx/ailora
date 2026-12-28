@@ -15,8 +15,44 @@ export const BROWSER_EXTENSION_BUNDLE_FILES: readonly string[] = [
   'sidepanel.html',
   'sidepanel.js',
   'sidepanel.css',
+  'server-defaults.json',
   'README.md',
 ];
+
+export interface ExtensionServerDefaults {
+  readonly app_origin: string;
+  readonly bridge_url: string;
+}
+
+export interface BuildBrowserExtensionZipOptions {
+  /** Optional non-secret public origin of this Ailora instance baked into `server-defaults.json` (ADR-0107). */
+  readonly appOrigin?: string | undefined;
+}
+
+/**
+ * Derives non-secret connection defaults (`app_origin`, `bridge_url`) for the downloadable
+ * Chrome extension ZIP from the server's configured public origin. Never embeds tokens or
+ * credentials, and rejects non-HTTP(S) origins or embedded userinfo.
+ */
+export function buildExtensionServerDefaults(
+  appOrigin?: string | undefined,
+): ExtensionServerDefaults | null {
+  const raw = appOrigin?.trim();
+  if (!raw) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+  const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+  return {
+    app_origin: parsed.origin,
+    bridge_url: `${wsProtocol}//${parsed.host}/browser-bridge`,
+  };
+}
 
 export function resolveBrowserExtensionDir(explicitDir?: string): string | null {
   const candidates: string[] = [];
@@ -46,7 +82,10 @@ export function resolveBrowserExtensionDir(explicitDir?: string): string | null 
  * Browser Bridge extension under `ailora-browser/` so remote users can download and
  * load it in `chrome://extensions` without cloning the repository.
  */
-export function buildBrowserExtensionZip(explicitDir?: string): Buffer {
+export function buildBrowserExtensionZip(
+  explicitDir?: string,
+  options?: BuildBrowserExtensionZipOptions,
+): Buffer {
   const rootDir = resolveBrowserExtensionDir(explicitDir);
   if (!rootDir) {
     throw new AiloraError(
@@ -54,6 +93,7 @@ export function buildBrowserExtensionZip(explicitDir?: string): Buffer {
       'Browser extension bundle files are unavailable on this server',
     );
   }
+  const synthesizedDefaults = buildExtensionServerDefaults(options?.appOrigin);
   const entries: ZipInputEntry[] = [];
   for (const name of BROWSER_EXTENSION_BUNDLE_FILES) {
     const filePath = join(rootDir, name);
@@ -69,9 +109,13 @@ export function buildBrowserExtensionZip(explicitDir?: string): Buffer {
         `Browser extension entry must be a regular file: ${name}`,
       );
     }
+    const data =
+      name === 'server-defaults.json' && synthesizedDefaults
+        ? Buffer.from(`${JSON.stringify(synthesizedDefaults, null, 2)}\n`, 'utf8')
+        : readFileSync(filePath);
     entries.push({
       path: `ailora-browser/${name}`,
-      data: readFileSync(filePath),
+      data,
       mtime: stat.mtime,
     });
   }

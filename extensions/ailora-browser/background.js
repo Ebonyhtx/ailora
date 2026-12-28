@@ -5,17 +5,24 @@
  */
 
 const HEARTBEAT_INTERVAL_MS = 20_000;
+const HELLO_TIMEOUT_MS = 10_000;
 const KEEPALIVE_ALARM_NAME = 'ailora-bridge-keepalive';
 const RECONNECT_DELAYS_MS = [2000, 4000, 8000, 15000, 30000];
+const FALLBACK_DEFAULTS = {
+  appOrigin: 'http://127.0.0.1:8080',
+  bridgeUrl: 'ws://127.0.0.1:8080/browser-bridge',
+};
 
 let socket = null;
-let connectedToken = null;
+let socketAuthenticated = false;
 let tokenRevokeResolver = null;
+let localRevokeInProgress = false;
 let heartbeatTimer = null;
 let reconnectTimer = null;
 let reconnectAttempt = 0;
 let manualDisconnect = false;
 let connectEpoch = 0;
+let cachedDefaults = null;
 
 // MV3 best practice: ensure clicking the toolbar action icon opens the Side Panel directly.
 if (chrome.sidePanel && typeof chrome.sidePanel.setPanelBehavior === 'function') {
@@ -64,14 +71,87 @@ async function syncKeepaliveAlarm(enabled) {
   }
 }
 
+function deriveAppOriginFromBridgeUrl(bridgeUrl) {
+  if (typeof bridgeUrl !== 'string' || !bridgeUrl.trim()) return '';
+  try {
+    const parsed = new URL(bridgeUrl.trim());
+    if (parsed.protocol === 'wss:') return `https://${parsed.host}`;
+    if (parsed.protocol === 'ws:') return `http://${parsed.host}`;
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
+  } catch {
+    // Ignore malformed bridge URL.
+  }
+  return '';
+}
+
+function deriveBridgeUrlFromAppOrigin(appOrigin) {
+  if (typeof appOrigin !== 'string' || !appOrigin.trim()) return '';
+  try {
+    const parsed = new URL(appOrigin.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (parsed.username || parsed.password) return '';
+    const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${wsProto}//${parsed.host}/browser-bridge`;
+  } catch {
+    return '';
+  }
+}
+
+async function loadServerDefaults() {
+  if (cachedDefaults) return cachedDefaults;
+  try {
+    const res = await fetch(chrome.runtime.getURL('server-defaults.json'));
+    if (res.ok) {
+      const json = await res.json();
+      const appOrigin =
+        typeof json?.app_origin === 'string' && /^https?:\/\//.test(json.app_origin.trim())
+          ? new URL(json.app_origin.trim()).origin
+          : FALLBACK_DEFAULTS.appOrigin;
+      const bridgeUrl =
+        typeof json?.bridge_url === 'string' && /^wss?:\/\//.test(json.bridge_url.trim())
+          ? json.bridge_url.trim()
+          : deriveBridgeUrlFromAppOrigin(appOrigin) || FALLBACK_DEFAULTS.bridgeUrl;
+      cachedDefaults = { appOrigin, bridgeUrl };
+      return cachedDefaults;
+    }
+  } catch {
+    // Fall back to loopback defaults when server-defaults.json is unreadable.
+  }
+  cachedDefaults = { ...FALLBACK_DEFAULTS };
+  return cachedDefaults;
+}
+
+function broadcastToPanel(payload) {
+  try {
+    const result = chrome.runtime.sendMessage(payload);
+    if (result && typeof result.catch === 'function') {
+      result.catch(() => undefined);
+    }
+  } catch {
+    // Side panel is not open; safe to ignore.
+  }
+}
+
 async function loadConfig() {
-  const stored = await chrome.storage.local.get(['bridgeUrl', 'pairingToken', 'autoConnect']);
+  const defaults = await loadServerDefaults();
+  const stored = await chrome.storage.local.get([
+    'appOrigin',
+    'bridgeUrl',
+    'pairingToken',
+    'autoConnect',
+  ]);
+  const bridgeUrl =
+    typeof stored.bridgeUrl === 'string' && stored.bridgeUrl.trim()
+      ? stored.bridgeUrl.trim()
+      : defaults.bridgeUrl;
+  const appOrigin =
+    typeof stored.appOrigin === 'string' && /^https?:\/\//.test(stored.appOrigin.trim())
+      ? new URL(stored.appOrigin.trim()).origin
+      : deriveAppOriginFromBridgeUrl(bridgeUrl) || defaults.appOrigin;
   return {
-    bridgeUrl:
-      typeof stored.bridgeUrl === 'string'
-        ? stored.bridgeUrl
-        : 'ws://127.0.0.1:8080/browser-bridge',
-    pairingToken: typeof stored.pairingToken === 'string' ? stored.pairingToken : '',
+    appOrigin,
+    bridgeUrl,
+    pairingToken: typeof stored.pairingToken === 'string' ? stored.pairingToken.trim() : '',
     autoConnect: stored.autoConnect === true,
   };
 }
@@ -111,7 +191,7 @@ async function clearLocalPairingState() {
   const grantedOrigins = await loadGrantedOrigins();
   await removeOriginPermissions(Object.values(grantedOrigins));
   await chrome.storage.local.remove(['pairingToken', 'grantedOrigins', 'autoConnect']);
-  connectedToken = null;
+  socketAuthenticated = false;
   if (socket) {
     const activeSocket = socket;
     socket = null;
@@ -759,6 +839,7 @@ async function connect(options = {}) {
   }
   clearReconnectTimer();
   stopHeartbeat();
+  socketAuthenticated = false;
   if (socket) {
     const prevSocket = socket;
     socket = null;
@@ -770,7 +851,15 @@ async function connect(options = {}) {
   }
   return await new Promise((resolve) => {
     let settled = false;
+    let helloTimer = null;
+    const clearHelloTimer = () => {
+      if (helloTimer !== null) {
+        clearTimeout(helloTimer);
+        helloTimer = null;
+      }
+    };
     const resolveOnce = (result) => {
+      clearHelloTimer();
       if (settled) return;
       settled = true;
       resolve(result);
@@ -779,12 +868,11 @@ async function connect(options = {}) {
     try {
       currentSocket = new WebSocket(config.bridgeUrl);
     } catch {
-      resolveOnce({ ok: false, error: '无法连接到本机 Ailora' });
+      resolveOnce({ ok: false, error: '无法连接到 Ailora，请检查地址' });
       if (epoch === connectEpoch && !manualDisconnect) void scheduleReconnect(epoch);
       return;
     }
     socket = currentSocket;
-    connectedToken = config.pairingToken;
     currentSocket.addEventListener('open', () => {
       if (socket !== currentSocket || epoch !== connectEpoch || manualDisconnect) {
         resolveOnce({ ok: false, error: '连接已取消' });
@@ -795,24 +883,47 @@ async function connect(options = {}) {
         }
         return;
       }
+      helloTimer = setTimeout(() => {
+        if (socket === currentSocket && !socketAuthenticated) {
+          resolveOnce({ ok: false, error: 'Ailora 握手超时，请检查配对令牌或网络' });
+          try {
+            currentSocket.close();
+          } catch {
+            // ignore
+          }
+        }
+      }, HELLO_TIMEOUT_MS);
       safeSend({
         type: 'hello',
         token: config.pairingToken,
         extension_version: chrome.runtime.getManifest().version,
       });
-      startHeartbeat(currentSocket);
-      resolveOnce({ ok: true });
     });
     currentSocket.addEventListener('error', () => {
-      resolveOnce({ ok: false, error: '无法连接到本机 Ailora' });
+      resolveOnce({ ok: false, error: '无法连接到 Ailora，请检查服务是否在线' });
       if (socket !== currentSocket) return;
     });
     currentSocket.addEventListener('close', (event) => {
-      resolveOnce({ ok: false, error: '连接已关闭' });
+      const wasAuthError = Boolean(event && event.code === 1008);
+      resolveOnce({
+        ok: false,
+        error: wasAuthError ? '配对令牌无效或已过期，请重新连接' : '连接已关闭',
+      });
       if (socket !== currentSocket) return;
       stopHeartbeat();
+      socketAuthenticated = false;
       socket = null;
-      if (event && event.code === 1008) {
+      void loadConfig()
+        .then((cfg) => {
+          broadcastToPanel({
+            type: 'bridge_status',
+            connected: false,
+            hasToken: Boolean(cfg.pairingToken),
+            authError: wasAuthError,
+          });
+        })
+        .catch(() => undefined);
+      if (wasAuthError) {
         connectEpoch += 1;
         manualDisconnect = true;
         clearReconnectTimer();
@@ -836,15 +947,75 @@ async function connect(options = {}) {
         return;
       }
       if (frame.type === 'hello_ack') {
+        socketAuthenticated = true;
         reconnectAttempt = 0;
+        startHeartbeat(currentSocket);
+        resolveOnce({ ok: true });
+        broadcastToPanel({
+          type: 'bridge_status',
+          connected: true,
+          hasToken: true,
+        });
         await reannounceGrantedTabs(currentSocket);
+        return;
+      }
+      if (frame.type === 'error') {
+        if (!socketAuthenticated) {
+          const authMessage =
+            frame.code === 'ERR_AUTH_UNAUTHENTICATED'
+              ? '配对令牌无效或已过期，请重新连接'
+              : frame.message || '配对校验失败';
+          resolveOnce({ ok: false, error: authMessage });
+        } else {
+          broadcastToPanel({
+            type: 'bridge_error',
+            code: frame.code,
+            message: frame.message,
+            request_id: frame.request_id,
+          });
+        }
         return;
       }
       if (frame.type === 'token_revoked') {
         const resolveRevoke = tokenRevokeResolver;
         tokenRevokeResolver = null;
+        const initiatedLocally = localRevokeInProgress;
         await clearLocalPairingState();
+        broadcastToPanel({
+          type: 'bridge_status',
+          connected: false,
+          hasToken: false,
+          revoked: !initiatedLocally,
+        });
         if (resolveRevoke) resolveRevoke(true);
+        return;
+      }
+      if (!socketAuthenticated) {
+        return;
+      }
+      if (frame.type === 'chat_history') {
+        broadcastToPanel({
+          type: 'bridge_chat_history',
+          thread_id: frame.thread_id,
+          messages: frame.messages,
+          pending_approvals: frame.pending_approvals,
+        });
+        return;
+      }
+      if (frame.type === 'chat_ack') {
+        broadcastToPanel({
+          type: 'bridge_chat_ack',
+          request_id: frame.request_id,
+          thread_id: frame.thread_id,
+          user_message_id: frame.user_message_id,
+        });
+        return;
+      }
+      if (frame.type === 'chat_event') {
+        broadcastToPanel({
+          type: 'bridge_chat_event',
+          frame: frame.frame,
+        });
         return;
       }
       if (frame.type === 'action') {
@@ -874,6 +1045,7 @@ async function disconnect() {
   manualDisconnect = true;
   clearReconnectTimer();
   stopHeartbeat();
+  socketAuthenticated = false;
   await chrome.storage.local.set({ autoConnect: false });
   await syncKeepaliveAlarm(false);
   if (socket) {
@@ -885,81 +1057,360 @@ async function disconnect() {
       // ignore
     }
   }
-  connectedToken = null;
+  const config = await loadConfig();
+  broadcastToPanel({
+    type: 'bridge_status',
+    connected: false,
+    hasToken: Boolean(config.pairingToken),
+    reason: 'disconnected',
+  });
   return { ok: true };
 }
 
 async function revokeToken() {
-  connectEpoch += 1;
-  manualDisconnect = true;
-  clearReconnectTimer();
-  stopHeartbeat();
-  await syncKeepaliveAlarm(false);
-  const hadOpenSocket = Boolean(socket && socket.readyState === WebSocket.OPEN);
-  let acked = false;
-  if (hadOpenSocket) {
-    acked = await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        if (tokenRevokeResolver === resolveAck) tokenRevokeResolver = null;
-        resolve(false);
-      }, 3000);
-      function resolveAck(value) {
-        clearTimeout(timer);
-        resolve(value);
-      }
-      tokenRevokeResolver = resolveAck;
-      safeSend({ type: 'revoke_token' });
+  localRevokeInProgress = true;
+  try {
+    connectEpoch += 1;
+    manualDisconnect = true;
+    clearReconnectTimer();
+    stopHeartbeat();
+    await syncKeepaliveAlarm(false);
+    const hadOpenSocket = Boolean(
+      socket && socket.readyState === WebSocket.OPEN && socketAuthenticated,
+    );
+    let acked = false;
+    if (hadOpenSocket) {
+      acked = await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          if (tokenRevokeResolver === resolveAck) tokenRevokeResolver = null;
+          resolve(false);
+        }, 3000);
+        function resolveAck(value) {
+          clearTimeout(timer);
+          resolve(value);
+        }
+        tokenRevokeResolver = resolveAck;
+        safeSend({ type: 'revoke_token' });
+      });
+    }
+    await clearLocalPairingState();
+    broadcastToPanel({
+      type: 'bridge_status',
+      connected: false,
+      hasToken: false,
+      revoked: false,
     });
+    if (!hadOpenSocket) {
+      return { ok: true, warning: '当前离线，已清除本机配对令牌与站点权限' };
+    }
+    return acked
+      ? { ok: true }
+      : { ok: true, warning: '服务器未确认撤销，本机配对令牌与站点权限已清除' };
+  } finally {
+    localRevokeInProgress = false;
   }
-  await disconnect();
-  const grantedOrigins = await loadGrantedOrigins();
-  await removeOriginPermissions(Object.values(grantedOrigins));
-  await chrome.storage.local.remove(['pairingToken', 'grantedOrigins', 'autoConnect']);
-  if (!hadOpenSocket) {
-    return { ok: true, warning: '当前离线，已清除本机配对令牌与站点权限' };
-  }
-  return acked
-    ? { ok: true }
-    : { ok: true, warning: '服务器未确认撤销，本机配对令牌与站点权限已清除' };
 }
 
-async function grantCurrentTab() {
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  const tab = tabs[0];
-  if (!tab || typeof tab.id !== 'number') {
-    return { ok: false, error: '未找到当前标签页' };
-  }
-  const origin = tab.url ? new URL(tab.url).origin : '';
-  if (!origin || !/^https?:/.test(origin)) {
-    return { ok: false, error: '仅支持授权 http/https 标签页' };
-  }
-  const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
-  if (!granted) return { ok: false, error: '未授予站点权限' };
-  const grantedOrigins = await loadGrantedOrigins();
-  const tabKey = String(tab.id);
-  const previousOrigin = grantedOrigins[tabKey];
-  grantedOrigins[tabKey] = origin;
-  await saveGrantedOrigins(grantedOrigins);
-  if (
-    previousOrigin &&
-    previousOrigin !== origin &&
-    !Object.values(grantedOrigins).includes(previousOrigin)
-  ) {
-    await removeOriginPermissions([previousOrigin]);
-  }
-  safeSend({
-    type: 'grant_tab',
-    tab_id: tabKey,
-    origin,
-    title: tab.title || origin,
+async function waitForTabLoadComplete(tabId, timeoutMs = 15_000) {
+  const existing = await chrome.tabs.get(tabId).catch(() => null);
+  if (existing && existing.status === 'complete') return existing;
+  return await new Promise((resolve) => {
+    let settled = false;
+    const finish = (tab) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      resolve(tab);
+    };
+    const onUpdated = (updatedId, changeInfo, tab) => {
+      if (updatedId === tabId && changeInfo.status === 'complete') {
+        finish(tab);
+      }
+    };
+    const timer = setTimeout(async () => {
+      const latest = await chrome.tabs.get(tabId).catch(() => null);
+      finish(latest);
+    }, timeoutMs);
+    chrome.tabs.onUpdated.addListener(onUpdated);
   });
-  await showIndicator(tab.id, true, origin);
-  return { ok: true, tabId: tabKey, origin, title: tab.title || origin };
 }
 
-async function revokeCurrentTab() {
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  const tab = tabs[0];
+async function autoPairFromAiloraTab(payload = {}) {
+  const config = await loadConfig();
+  const rawOrigin =
+    typeof payload.appOrigin === 'string' && payload.appOrigin.trim()
+      ? payload.appOrigin.trim()
+      : config.appOrigin;
+  let parsedOrigin;
+  try {
+    parsedOrigin = new URL(rawOrigin);
+  } catch {
+    return { ok: false, error: '无效的 Ailora 地址，请先在设置中确认连接地址' };
+  }
+  if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+    return { ok: false, error: '仅支持 http/https 的 Ailora 地址' };
+  }
+  const appOrigin = parsedOrigin.origin;
+  const bridgeUrl = deriveBridgeUrlFromAppOrigin(appOrigin);
+  if (!bridgeUrl) {
+    return { ok: false, error: '无法从当前地址推导连接地址' };
+  }
+
+  let hasPerm = false;
+  try {
+    hasPerm = await chrome.permissions.contains({ origins: [`${appOrigin}/*`] });
+  } catch {
+    hasPerm = false;
+  }
+  if (!hasPerm) {
+    return { ok: false, error: '需要先授予一次访问 Ailora 页面的临时权限才能自动连接' };
+  }
+
+  let openedNewTab = false;
+  let previousActiveTabId = null;
+  let targetTab = null;
+  try {
+    const [currentActive] = await chrome.tabs.query({ active: true, currentWindow: true });
+    previousActiveTabId = typeof currentActive?.id === 'number' ? currentActive.id : null;
+    const allTabs = await chrome.tabs.query({});
+    const matchingTabs = allTabs.filter(
+      (t) =>
+        typeof t.id === 'number' &&
+        typeof t.url === 'string' &&
+        (t.url === appOrigin || t.url.startsWith(`${appOrigin}/`)) &&
+        !t.url.startsWith(`${appOrigin}/bundle-preview/`),
+    );
+    targetTab = matchingTabs.find((t) => t.status === 'complete') ?? matchingTabs[0] ?? null;
+
+    if (!targetTab) {
+      openedNewTab = true;
+      targetTab = await chrome.tabs.create({ url: appOrigin, active: true });
+    }
+    if (!targetTab || typeof targetTab.id !== 'number') {
+      return { ok: false, error: '无法打开 Ailora 页面，请手动打开后再试' };
+    }
+    const loadedTab = await waitForTabLoadComplete(targetTab.id, 15_000);
+    if (!loadedTab || typeof loadedTab.url !== 'string') {
+      return { ok: false, error: 'Ailora 页面加载超时，请确认已登录 Ailora 后重试' };
+    }
+    let loadedOrigin = '';
+    try {
+      loadedOrigin = new URL(loadedTab.url).origin;
+    } catch {
+      loadedOrigin = '';
+    }
+    if (loadedOrigin !== appOrigin) {
+      await chrome.tabs.update(loadedTab.id, { active: true }).catch(() => undefined);
+      return {
+        ok: false,
+        needsLogin: true,
+        error: '请先在打开的页面完成登录，完成后回到侧栏再点一次「一键连接 Ailora」',
+      };
+    }
+
+    const execResults = await chrome.scripting.executeScript({
+      target: { tabId: loadedTab.id },
+      args: [appOrigin],
+      func: async (expectedOrigin) => {
+        if (window.location.origin !== expectedOrigin) {
+          return { ok: false, needsLogin: true };
+        }
+        try {
+          const res = await fetch('/api/browser/bridge/pair', {
+            method: 'POST',
+            credentials: 'same-origin',
+            redirect: 'manual',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ label: 'Chrome 侧栏助手' }),
+          });
+          if (
+            res.type === 'opaqueredirect' ||
+            (res.status >= 300 && res.status < 400) ||
+            res.status === 401 ||
+            res.status === 403
+          ) {
+            return { ok: false, needsLogin: true, status: res.status };
+          }
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data || typeof data.token !== 'string') {
+            return {
+              ok: false,
+              error:
+                (data && data.error && data.error.message) || `自动配对失败（HTTP ${res.status}）`,
+            };
+          }
+          return { ok: true, token: data.token };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : '与 Ailora 通信失败',
+          };
+        }
+      },
+    });
+    const pairResult = execResults?.[0]?.result;
+    if (!pairResult || pairResult.ok !== true || typeof pairResult.token !== 'string') {
+      if (pairResult?.needsLogin) {
+        await chrome.tabs.update(loadedTab.id, { active: true }).catch(() => undefined);
+        return {
+          ok: false,
+          needsLogin: true,
+          error: '请先在 Ailora 标签页完成登录，然后回到侧栏再点一次「一键连接 Ailora」',
+        };
+      }
+      return {
+        ok: false,
+        error: pairResult?.error || '自动配对未返回令牌，可在「设置」里手动粘贴配对码',
+      };
+    }
+
+    await chrome.storage.local.set({
+      appOrigin,
+      bridgeUrl,
+      pairingToken: pairResult.token,
+      autoConnect: true,
+    });
+    if (openedNewTab && previousActiveTabId !== null && previousActiveTabId !== loadedTab.id) {
+      await chrome.tabs.update(previousActiveTabId, { active: true }).catch(() => undefined);
+    }
+    return await connect();
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? `自动配对失败：${err.message}`
+          : '自动配对失败，请确认已在浏览器登录 Ailora',
+    };
+  } finally {
+    // Drop temporary pairing permission immediately unless user explicitly granted appOrigin as a tab.
+    const grantedOrigins = await loadGrantedOrigins();
+    if (!Object.values(grantedOrigins).includes(appOrigin)) {
+      await removeOriginPermissions([appOrigin]);
+    }
+  }
+}
+
+async function cleanupUnusedRequestedOrigin(origin) {
+  if (!origin || !/^https?:\/\//.test(origin)) return;
+  const grantedOrigins = await loadGrantedOrigins();
+  if (!Object.values(grantedOrigins).includes(origin)) {
+    await removeOriginPermissions([origin]);
+  }
+}
+
+async function grantCurrentTab(payload = {}) {
+  const preRequestedOrigin =
+    typeof payload.origin === 'string' && /^https?:\/\//.test(payload.origin) ? payload.origin : '';
+  let requestedOrigin = preRequestedOrigin;
+  let committedOrigin = '';
+  try {
+    let tab = null;
+    if (typeof payload.tabId === 'number' || typeof payload.tabId === 'string') {
+      const numericId = Number(payload.tabId);
+      if (Number.isInteger(numericId) && numericId >= 0) {
+        tab = await chrome.tabs.get(numericId).catch(() => null);
+      }
+    }
+    if (!tab) {
+      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+      tab = tabs[0] ?? null;
+    }
+    if (!tab || typeof tab.id !== 'number') {
+      return { ok: false, error: '未找到当前标签页' };
+    }
+    let origin = '';
+    try {
+      origin = tab.url ? new URL(tab.url).origin : '';
+    } catch {
+      origin = '';
+    }
+    if (!origin || !/^https?:/.test(origin)) {
+      return { ok: false, error: '仅支持授权 http/https 标签页' };
+    }
+    if (preRequestedOrigin && preRequestedOrigin !== origin) {
+      return { ok: false, error: '当前标签页地址已变化，请重新点击授权' };
+    }
+
+    let hasPerm = false;
+    try {
+      hasPerm = await chrome.permissions.contains({ origins: [`${origin}/*`] });
+    } catch {
+      hasPerm = false;
+    }
+    if (!hasPerm) {
+      // Fallback for callers that invoke grant_tab directly without pre-requesting in Side Panel.
+      try {
+        hasPerm = await chrome.permissions.request({ origins: [`${origin}/*`] });
+        if (hasPerm) requestedOrigin = origin;
+      } catch {
+        return { ok: false, error: '请在侧栏中重新点击授权按钮以允许访问此网站' };
+      }
+    }
+    if (!hasPerm) return { ok: false, error: '未授予站点权限' };
+
+    if (!socket || socket.readyState !== WebSocket.OPEN || !socketAuthenticated) {
+      const config = await loadConfig();
+      if (config.pairingToken) {
+        const reconn = await connect();
+        if (!reconn || !reconn.ok) {
+          return {
+            ok: false,
+            error: (reconn && reconn.error) || '尚未连接到 Ailora，请先连接后再授权标签页',
+          };
+        }
+      } else {
+        return { ok: false, error: '尚未连接到 Ailora，请先点击「一键连接 Ailora」' };
+      }
+    }
+
+    const grantedOrigins = await loadGrantedOrigins();
+    const tabKey = String(tab.id);
+    const previousOrigin = grantedOrigins[tabKey];
+    grantedOrigins[tabKey] = origin;
+    await saveGrantedOrigins(grantedOrigins);
+    committedOrigin = origin;
+    if (
+      previousOrigin &&
+      previousOrigin !== origin &&
+      !Object.values(grantedOrigins).includes(previousOrigin)
+    ) {
+      await removeOriginPermissions([previousOrigin]);
+    }
+    safeSend({
+      type: 'grant_tab',
+      tab_id: tabKey,
+      origin,
+      title: tab.title || origin,
+    });
+    await showIndicator(tab.id, true, origin);
+    broadcastToPanel({
+      type: 'bridge_status',
+      connected: true,
+      hasToken: true,
+      grantedOrigins,
+    });
+    return { ok: true, tabId: tabKey, origin, title: tab.title || origin };
+  } finally {
+    if (requestedOrigin && requestedOrigin !== committedOrigin) {
+      await cleanupUnusedRequestedOrigin(requestedOrigin);
+    }
+  }
+}
+
+async function revokeCurrentTab(payload = {}) {
+  let tab = null;
+  if (typeof payload.tabId === 'number' || typeof payload.tabId === 'string') {
+    const numericId = Number(payload.tabId);
+    if (Number.isInteger(numericId) && numericId >= 0) {
+      tab = await chrome.tabs.get(numericId).catch(() => null);
+    }
+  }
+  if (!tab) {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    tab = tabs[0] ?? null;
+  }
   if (!tab || typeof tab.id !== 'number') return { ok: false, error: '未找到当前标签页' };
   const tabKey = String(tab.id);
   safeSend({ type: 'revoke_tab', tab_id: tabKey });
@@ -981,7 +1432,50 @@ async function revokeCurrentTab() {
   await saveGrantedOrigins(grantedOrigins);
   const remaining = new Set(Object.values(grantedOrigins));
   await removeOriginPermissions([...candidates].filter((origin) => !remaining.has(origin)));
+  const config = await loadConfig();
+  broadcastToPanel({
+    type: 'bridge_status',
+    connected: Boolean(socket && socket.readyState === WebSocket.OPEN && socketAuthenticated),
+    hasToken: Boolean(config.pairingToken),
+    grantedOrigins,
+  });
   return { ok: true };
+}
+
+async function ensureConnectedForChat() {
+  if (socket && socket.readyState === WebSocket.OPEN && socketAuthenticated) {
+    return { ok: true };
+  }
+  const config = await loadConfig();
+  if (!config.pairingToken) {
+    return { ok: false, error: '请先连接 Ailora' };
+  }
+  return await connect();
+}
+
+async function openOrFocusAiloraTab() {
+  const config = await loadConfig();
+  const appOrigin = config.appOrigin;
+  if (!appOrigin || !/^https?:\/\//.test(appOrigin)) {
+    return { ok: false, error: '尚未配置有效的 Ailora 地址' };
+  }
+  const allTabs = await chrome.tabs.query({});
+  const existing = allTabs.find(
+    (t) =>
+      typeof t.id === 'number' &&
+      typeof t.url === 'string' &&
+      (t.url === appOrigin || t.url.startsWith(`${appOrigin}/`)) &&
+      !t.url.startsWith(`${appOrigin}/bundle-preview/`),
+  );
+  if (existing) {
+    await chrome.tabs.update(existing.id, { active: true });
+    if (typeof existing.windowId === 'number' && chrome.windows?.update) {
+      await chrome.windows.update(existing.windowId, { focused: true }).catch(() => undefined);
+    }
+    return { ok: true, tabId: existing.id };
+  }
+  const created = await chrome.tabs.create({ url: appOrigin, active: true });
+  return { ok: true, tabId: created?.id };
 }
 
 async function cleanupClosedTab(tabKey) {
@@ -994,6 +1488,13 @@ async function cleanupClosedTab(tabKey) {
   if (!Object.values(grantedOrigins).includes(origin)) {
     await removeOriginPermissions([origin]);
   }
+  const config = await loadConfig();
+  broadcastToPanel({
+    type: 'bridge_status',
+    connected: Boolean(socket && socket.readyState === WebSocket.OPEN && socketAuthenticated),
+    hasToken: Boolean(config.pairingToken),
+    grantedOrigins,
+  });
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -1020,13 +1521,53 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     connect: () => connect(),
     disconnect,
     revoke_token: revokeToken,
-    grant_tab: grantCurrentTab,
-    revoke_tab: revokeCurrentTab,
+    auto_pair: () => autoPairFromAiloraTab(message),
+    grant_tab: () => grantCurrentTab(message),
+    revoke_tab: () => revokeCurrentTab(message),
+    open_ailora: () => openOrFocusAiloraTab(),
+    chat_sync: async () => {
+      const ready = await ensureConnectedForChat();
+      if (!ready.ok) return ready;
+      safeSend({
+        type: 'chat_sync',
+        thread_id: typeof message.threadId === 'string' ? message.threadId : 'thread_main',
+        ...(typeof message.limit === 'number' ? { limit: message.limit } : {}),
+      });
+      return { ok: true };
+    },
+    chat_send: async () => {
+      const text = typeof message.text === 'string' ? message.text.trim() : '';
+      if (!text) return { ok: false, error: '请输入消息内容' };
+      const ready = await ensureConnectedForChat();
+      if (!ready.ok) return ready;
+      safeSend({
+        type: 'chat_send',
+        ...(typeof message.requestId === 'string' ? { request_id: message.requestId } : {}),
+        thread_id: typeof message.threadId === 'string' ? message.threadId : 'thread_main',
+        text,
+        ...(message.activeTabId ? { active_tab_id: String(message.activeTabId) } : {}),
+      });
+      return { ok: true };
+    },
+    chat_stop: async () => {
+      if (socket && socket.readyState === WebSocket.OPEN && socketAuthenticated) {
+        safeSend({
+          type: 'chat_stop',
+          thread_id: typeof message.threadId === 'string' ? message.threadId : 'thread_main',
+        });
+      }
+      return { ok: true };
+    },
     status: async () => {
       const config = await loadConfig();
+      const grantedOrigins = await loadGrantedOrigins();
       return {
-        connected: Boolean(socket && socket.readyState === WebSocket.OPEN),
-        hasToken: Boolean(config.pairingToken || connectedToken),
+        connected: Boolean(socket && socket.readyState === WebSocket.OPEN && socketAuthenticated),
+        hasToken: Boolean(config.pairingToken),
+        autoConnect: config.autoConnect,
+        appOrigin: config.appOrigin,
+        bridgeUrl: config.bridgeUrl,
+        grantedOrigins,
       };
     },
   };

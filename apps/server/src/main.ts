@@ -558,7 +558,10 @@ export function startAiloraServer(
       : {}),
     ...(config.browserCdpUrl ? { cdpUrl: config.browserCdpUrl } : {}),
     ...(config.browserCdpToken ? { cdpToken: config.browserCdpToken } : {}),
+    ...(config.browserTimezone ? { browserTimezone: config.browserTimezone } : {}),
+    ...(config.browserLocale ? { browserLocale: config.browserLocale } : {}),
     browserEnabled: config.browserEnabled,
+    onBridgeUpdated: () => wsHub.flushPendingEvents(),
     resolveCredentialSecret: (handle) => vault.getSecretForNamespace(handle, 'personal'),
     registerSecret: (secret) => redactor.registerSecret(secret),
     saveBrowserSiteSecret: (handle, plaintext) => {

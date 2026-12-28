@@ -8,8 +8,11 @@ import {
   AgentToolProfileSchema,
   ApiErrorEnvelopeSchema,
   BoardBridgeEnvelopeSchema,
+  BrowserBridgeClientFrameSchema,
   BrowserBridgeHelloSchema,
+  BrowserBridgeServerFrameSchema,
   BrowserLiveClientFrameSchema,
+  EventTypeSchema,
   encodeBrowserLiveBinaryFrame,
   decodeBrowserLiveBinaryFrame,
   BROWSER_LIVE_BINARY_HEADER_BYTES,
@@ -2971,6 +2974,80 @@ describe('@ailora/protocol ADR-0069 Phase 3 evaluator, carrier floor & plugin sc
     ).toBe(true);
     expect(
       BrowserBridgeHelloSchema.safeParse({ type: 'hello', token: 't'.repeat(64) }).success,
+    ).toBe(true);
+
+    // ADR-0107: bridge real-time sync event + authenticated side-panel chat frames
+    expect(EventTypeSchema.safeParse('browser.bridge.updated').success).toBe(true);
+    expect(
+      BrowserBridgeClientFrameSchema.safeParse({
+        type: 'chat_sync',
+        thread_id: 'thread_main',
+        limit: 30,
+      }).success,
+    ).toBe(true);
+    expect(
+      BrowserBridgeClientFrameSchema.safeParse({
+        type: 'chat_sync',
+        limit: 120,
+      }).success,
+    ).toBe(false);
+    expect(
+      BrowserBridgeClientFrameSchema.safeParse({
+        type: 'chat_send',
+        request_id: 'req_1',
+        thread_id: 'thread_main',
+        text: 'Summarize this tab',
+        active_tab_id: '42',
+      }).success,
+    ).toBe(true);
+    expect(
+      BrowserBridgeClientFrameSchema.safeParse({
+        type: 'chat_send',
+        text: '',
+      }).success,
+    ).toBe(false);
+    expect(
+      BrowserBridgeClientFrameSchema.safeParse({
+        type: 'chat_stop',
+        thread_id: 'thread_main',
+      }).success,
+    ).toBe(true);
+    expect(
+      BrowserBridgeServerFrameSchema.safeParse({
+        type: 'chat_history',
+        thread_id: 'thread_main',
+        messages: [
+          {
+            id: 'msg_1',
+            role: 'user',
+            text: 'hi',
+            created_at: '2026-12-28T00:00:00.000Z',
+          },
+        ],
+        pending_approvals: [{ id: 'apr_1', summary: 'Send email', kind: 'email' }],
+      }).success,
+    ).toBe(true);
+    expect(
+      BrowserBridgeServerFrameSchema.safeParse({
+        type: 'chat_ack',
+        request_id: 'req_1',
+        thread_id: 'thread_main',
+        user_message_id: 'msg_1',
+      }).success,
+    ).toBe(true);
+    expect(
+      BrowserBridgeServerFrameSchema.safeParse({
+        type: 'chat_event',
+        frame: { kind: 'chat.delta', text: 'hello', done: false },
+      }).success,
+    ).toBe(true);
+    expect(
+      BrowserBridgeServerFrameSchema.safeParse({
+        type: 'error',
+        request_id: 'req_1',
+        code: 'ERR_VALIDATION',
+        message: 'bad frame',
+      }).success,
     ).toBe(true);
 
     const component = {

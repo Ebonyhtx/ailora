@@ -57,6 +57,7 @@ import {
   type BrowserTargetSpec,
   type ManagedBrowserEngine,
 } from '../capabilities/index.js';
+import { normalizeBrowserLocale, normalizeBrowserTimezone } from '../config/env.js';
 import type { SandboxBrokerClient } from '../capabilities/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import { projectModelText } from '../llm/index.js';
@@ -129,6 +130,12 @@ export interface BrowserSessionManagerOptions {
   readonly canLoadBrowserSiteSecrets?: (() => boolean) | undefined;
   /** Optional override for DNS-resolved browser URL validation (defaults to validateBrowserRequestUrl in production). */
   readonly validateRequestUrl?: ((url: string) => Promise<void>) | undefined;
+  /** Optional browser-only canonical IANA timezone override (`AILORA_BROWSER_TIMEZONE`, ADR-0107). */
+  readonly browserTimezone?: string | undefined;
+  /** Optional browser-only canonical BCP-47 locale override (`AILORA_BROWSER_LOCALE`, ADR-0107). */
+  readonly browserLocale?: string | undefined;
+  /** Optional callback triggered immediately after a `browser.bridge.updated` event is logged (ADR-0107). */
+  readonly onBridgeUpdated?: ((reason: string) => void) | undefined;
 }
 
 /**
@@ -396,6 +403,27 @@ export class BrowserSessionManager implements BrowserSessionPort {
     this.engine = options.managedEngine ?? new PlaywrightCdpBrowserEngine();
     this.bridge = options.bridge ?? new BrowserExtensionBridge(options.db);
     this.preapprovalStore = options.preapprovalStore ?? new PreapprovalStore(options.db);
+    this.bridge.addChangeListener((reason, tokenId) => {
+      try {
+        appendEventLog(this.options.db, {
+          eventType: 'browser.bridge.updated',
+          entityType: 'browser_bridge',
+          entityId: tokenId ?? 'bridge',
+          payload: {
+            reason,
+            ...(tokenId ? { token_id: tokenId } : {}),
+          },
+          createdAt: new Date(this.nowMs()).toISOString(),
+        });
+      } catch {
+        // Ignore if a test fixture already closed the database during teardown.
+      }
+      try {
+        this.options.onBridgeUpdated?.(reason);
+      } catch {
+        // Isolate observer callback failures.
+      }
+    });
   }
 
   private nowMs(): number {
@@ -2890,9 +2918,10 @@ export class BrowserSessionManager implements BrowserSessionPort {
   }
 
   /**
-   * Resolves validated user locale & IANA timezone from `user_state` so managed Chrome
-   * contexts present coherent `Accept-Language` and timezone defaults without throwing
-   * on unconfigured or malformed settings.
+   * Resolves validated locale & IANA timezone for managed Chrome contexts (ADR-0107).
+   * Explicit browser-scoped env overrides (`AILORA_BROWSER_LOCALE` / `AILORA_BROWSER_TIMEZONE`)
+   * take precedence over `user_state` so proxied regional exits stay coherent without altering
+   * Ailora's UI language or user profile settings.
    */
   private resolveBrowserUserContext(): {
     readonly locale?: string | undefined;
@@ -2909,52 +2938,26 @@ export class BrowserSessionManager implements BrowserSessionPort {
     } catch {
       // Lightweight fixtures without user_state fall back cleanly.
     }
-    let locale: string | undefined;
-    if (rawLocale) {
-      const normalizedLocale = rawLocale.replace(/_/g, '-');
-      if (/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(normalizedLocale)) {
-        try {
-          const canonical = Intl.getCanonicalLocales(normalizedLocale)[0];
-          if (
-            canonical &&
-            /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(canonical) &&
-            !/-(?:u|t|x)-/i.test(canonical)
-          ) {
-            locale = canonical;
-          }
-        } catch {
-          locale = undefined;
-        }
-      }
-    }
+    const explicitLocale =
+      typeof this.options.browserLocale === 'string' && this.options.browserLocale.trim().length > 0
+        ? this.options.browserLocale.trim()
+        : undefined;
+    const locale = explicitLocale
+      ? normalizeBrowserLocale(explicitLocale)
+      : rawLocale
+        ? normalizeBrowserLocale(rawLocale)
+        : undefined;
+    const explicitTz =
+      typeof this.options.browserTimezone === 'string' &&
+      this.options.browserTimezone.trim().length > 0
+        ? this.options.browserTimezone.trim()
+        : undefined;
     const candidateTz =
-      rawTimezone && rawTimezone.toLowerCase() !== 'local'
+      explicitTz ??
+      (rawTimezone && rawTimezone.toLowerCase() !== 'local'
         ? rawTimezone
-        : Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
-    let timezoneId: string | undefined;
-    // Chromium CDP Emulation.setTimezoneOverride requires a canonical case-sensitive ICU/IANA
-    // zone ID and rejects fixed-offset strings (+08:00, -05:00, Z) or non-canonical aliases
-    // (asia/shanghai, GMT+0) that Node Intl accepts.
-    if (
-      candidateTz &&
-      /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/.test(candidateTz) &&
-      !/^Z$/i.test(candidateTz)
-    ) {
-      try {
-        const canonicalTz = new Intl.DateTimeFormat('en-US', {
-          timeZone: candidateTz,
-        }).resolvedOptions().timeZone;
-        if (
-          canonicalTz &&
-          /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/.test(canonicalTz) &&
-          !/^Z$/i.test(canonicalTz)
-        ) {
-          timezoneId = canonicalTz;
-        }
-      } catch {
-        timezoneId = undefined;
-      }
-    }
+        : Intl.DateTimeFormat().resolvedOptions().timeZone || undefined);
+    const timezoneId = candidateTz ? normalizeBrowserTimezone(candidateTz) : undefined;
     return {
       ...(locale ? { locale } : {}),
       ...(timezoneId ? { timezoneId } : {}),

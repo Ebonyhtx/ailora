@@ -1773,6 +1773,15 @@ export function App() {
     return undefined;
   }, [authStatus, deskHydrated, wsStatus]);
 
+  const refreshBrowserBridgeStatus = useCallback(async () => {
+    try {
+      const res = await ailoraApi.getBrowserBridgeStatus();
+      setBrowserBridgeStatus(res);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
   // Process server sync events (via WS multiplexer or fallback delta polling)
   const handleSyncEvent = useCallback(
     (evt: EventLogEntry) => {
@@ -1907,6 +1916,10 @@ export function App() {
             void loadMessagesForThread(activeThreadIdRef.current);
           });
         }
+      } else if (t === 'browser.bridge.updated') {
+        scheduleCoalescedRefresh('browserBridge', () => {
+          void refreshBrowserBridgeStatus();
+        });
       } else if (t === 'browser.session.updated') {
         scheduleCoalescedRefresh('browserSessions', () => {
           void ailoraApi
@@ -2085,6 +2098,7 @@ export function App() {
       applyRunnerDevicesPayload,
       cancelCoalescedRefresh,
       loadMessagesForThread,
+      refreshBrowserBridgeStatus,
       refreshMailbox,
       scheduleCoalescedRefresh,
     ],
@@ -3496,15 +3510,6 @@ export function App() {
     () => new Set(browserSiteStates.map((item) => item.origin)),
     [browserSiteStates],
   );
-
-  const refreshBrowserBridgeStatus = useCallback(async () => {
-    try {
-      const res = await ailoraApi.getBrowserBridgeStatus();
-      setBrowserBridgeStatus(res);
-    } catch {
-      // ignore transient errors
-    }
-  }, []);
 
   const refreshBrowserWorkspace = useCallback(async () => {
     await Promise.all([

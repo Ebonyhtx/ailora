@@ -20,7 +20,11 @@ import {
   type LocalPlaywrightBrowser,
   type XvfbStartOptions,
 } from '../capabilities/index.js';
-import { loadServerConfig } from '../config/env.js';
+import {
+  loadServerConfig,
+  normalizeBrowserLocale,
+  normalizeBrowserTimezone,
+} from '../config/env.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { startAiloraServer } from '../main.js';
 import { BrowserSessionManager, isPrivateOrLocalUrl } from '../orchestrator/index.js';
@@ -1150,5 +1154,45 @@ describe('ADR-0092 local Playwright browser driver & zero-Docker server', () => 
       await ssrfProxy.close();
       await new Promise<void>((r) => mockUpstream.close(() => r()));
     }
+  });
+
+  it('strictly validates AILORA_BROWSER_TIMEZONE and AILORA_BROWSER_LOCALE overrides (ADR-0107)', () => {
+    expect(normalizeBrowserTimezone('Asia/Tokyo')).toBe('Asia/Tokyo');
+    expect(normalizeBrowserTimezone('asia/tokyo')).toBe('Asia/Tokyo');
+    expect(normalizeBrowserTimezone('UTC')).toBe('UTC');
+    expect(normalizeBrowserLocale('ja-JP')).toBe('ja-JP');
+    expect(normalizeBrowserLocale('en_us')).toBe('en-US');
+    expect(normalizeBrowserLocale('zh-Hans-CN')).toBe('zh-Hans-CN');
+
+    for (const badTz of ['local', '+09:00', '-05:00', 'Z', 'Mars/Olympus', 'Asia/Tokyo\n']) {
+      expect(normalizeBrowserTimezone(badTz)).toBeUndefined();
+      if (badTz.trim() === badTz) {
+        expect(() =>
+          loadServerConfig({ NODE_ENV: 'test', AILORA_BROWSER_TIMEZONE: badTz }),
+        ).toThrow(/Invalid server environment configuration/);
+      }
+    }
+    for (const badLocale of [
+      'en-US-u-ca-gregory',
+      'en-US-x-private',
+      'x-default',
+      'en-US;q=0.9',
+      'ja-JP\r',
+    ]) {
+      expect(normalizeBrowserLocale(badLocale)).toBeUndefined();
+      if (badLocale.trim() === badLocale) {
+        expect(() =>
+          loadServerConfig({ NODE_ENV: 'test', AILORA_BROWSER_LOCALE: badLocale }),
+        ).toThrow(/Invalid server environment configuration/);
+      }
+    }
+
+    const cfg = loadServerConfig({
+      NODE_ENV: 'test',
+      AILORA_BROWSER_TIMEZONE: 'asia/tokyo',
+      AILORA_BROWSER_LOCALE: 'ja_jp',
+    });
+    expect(cfg.browserTimezone).toBe('Asia/Tokyo');
+    expect(cfg.browserLocale).toBe('ja-JP');
   });
 });

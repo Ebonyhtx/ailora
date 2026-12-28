@@ -10,9 +10,11 @@ import type { Logger } from 'pino';
 
 import {
   AiloraError,
+  BrowserBridgeClientFrameSchema,
   BrowserBridgeHelloSchema,
   safeJsonParse,
   type AgentProfileCard,
+  type BrowserBridgeServerFrame,
   type DiskHealth,
   type EmailAuthVerdict,
   type EmailProvider,
@@ -23,6 +25,7 @@ import {
   type McpOAuthStartResponse,
   type BundlePreviewMode,
   type SandboxRuntimeStatus,
+  type WsServerFrame,
 } from '@ailora/protocol';
 import { ConnectorPolicyStore, PreapprovalStore, type ApprovalGate } from '../approval/index.js';
 import { PluginService } from '../db/index.js';
@@ -98,7 +101,7 @@ import { registerLibraryRoutes } from './routes/library-routes.js';
 import { registerWorkspaceRoutes } from './routes/workspace-routes.js';
 import { registerIdentityMemoryRoutes } from './routes/identity-memory-routes.js';
 import { registerSearchRoutes } from './routes/search-routes.js';
-import { registerThreadsRoutes } from './routes/threads-routes.js';
+import { readThreadMessagesPayload, registerThreadsRoutes } from './routes/threads-routes.js';
 import { registerApprovalsRoutes } from './routes/approvals-routes.js';
 import { registerSettingsCharRoutes } from './routes/settings-char-routes.js';
 import { registerModelsRoutes } from './routes/models-routes.js';
@@ -762,55 +765,220 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   );
 
   // Chrome/Edge MV3 extension bridge: pairing token is verified inside the first `hello` frame.
+  const MAX_BRIDGE_CONTROL_FRAME_BYTES = 64 * 1024;
+  // Extension-tab PNG screenshots (captureVisibleTab) and large CJK/ARIA snapshots legitimately
+  // exceed 64 KiB; enforce a strict 8 MiB ceiling specifically for authenticated `action_result` frames.
+  const MAX_BRIDGE_ACTION_RESULT_BYTES = 8 * 1024 * 1024;
+  const extractBridgeMessageText = (row: Record<string, unknown>): string => {
+    const content =
+      typeof row['content_json'] === 'string'
+        ? safeJsonParse<Record<string, unknown>>(row['content_json'])
+        : null;
+    if (!content || typeof content !== 'object') return '';
+    if (typeof content['text'] === 'string' && content['text'].trim()) {
+      return content['text'].trim();
+    }
+    const summary = typeof content['summary'] === 'string' ? content['summary'].trim() : '';
+    const title = typeof content['title'] === 'string' ? content['title'].trim() : '';
+    if (title && summary && summary !== title) return `${title}：${summary}`;
+    return summary || title || '';
+  };
+  const readPendingBridgeApprovals = (threadId: string) => {
+    const nowIso = new Date().toISOString();
+    const rows = deps.db
+      .prepare(
+        `SELECT a.id, a.impact_summary, a.connector, a.use_case
+         FROM approvals a
+         LEFT JOIN messages m ON m.id = a.card_message_id
+         LEFT JOIN runs r ON r.id = a.run_id
+         WHERE a.status = 'pending'
+           AND a.dismissed_at IS NULL
+           AND (a.expires_at IS NULL OR a.expires_at > ?)
+           AND COALESCE(m.thread_id, r.thread_id) = ?
+         ORDER BY a.created_at DESC
+         LIMIT 20`,
+      )
+      .all(nowIso, threadId) as Array<{
+      id: string;
+      impact_summary: string;
+      connector: string;
+      use_case: string;
+    }>;
+    return rows.map((row) => ({
+      id: row.id,
+      summary: row.impact_summary || `${row.connector} · ${row.use_case}`,
+      kind: row.connector || 'approval',
+    }));
+  };
+  const isAccessibleChatThread = (threadId: string): boolean => {
+    const row = deps.db
+      .prepare(
+        `SELECT id, kind
+         FROM threads
+         WHERE id = ?
+           AND kind IN ('main', 'branch')
+           AND archived_at IS NULL`,
+      )
+      .get(threadId) as { id?: string; kind?: string } | undefined;
+    if (!row?.id) return false;
+    if (row.kind === 'branch') {
+      try {
+        const linkedInbound = deps.db
+          .prepare('SELECT 1 FROM inbound_emails WHERE routed_thread_id = ? LIMIT 1')
+          .get(threadId);
+        if (linkedInbound) return false;
+      } catch {
+        // Minimal test harnesses without inbound_emails table.
+      }
+      const hasEmailMsg = deps.db
+        .prepare(
+          `SELECT 1 FROM messages
+           WHERE thread_id = ? AND json_extract(content_json, '$.email_source') IS NOT NULL
+           LIMIT 1`,
+        )
+        .get(threadId);
+      if (hasEmailMsg) return false;
+    }
+    return true;
+  };
+  const resolveEventThreadId = (event: {
+    readonly entity_type?: string | undefined;
+    readonly entity_id?: string | undefined;
+    readonly payload?: Record<string, unknown> | undefined;
+  }): string | null => {
+    const payload = event.payload;
+    if (typeof payload?.['thread_id'] === 'string' && payload['thread_id']) {
+      return payload['thread_id'];
+    }
+    const messageId =
+      typeof payload?.['message_id'] === 'string' && payload['message_id']
+        ? payload['message_id']
+        : event.entity_type === 'message' && typeof event.entity_id === 'string'
+          ? event.entity_id
+          : null;
+    if (messageId) {
+      const msgRow = deps.db
+        .prepare('SELECT thread_id FROM messages WHERE id = ?')
+        .get(messageId) as { thread_id?: string } | undefined;
+      if (typeof msgRow?.thread_id === 'string') return msgRow.thread_id;
+    }
+    const approvalId =
+      typeof payload?.['approval_id'] === 'string' && payload['approval_id']
+        ? payload['approval_id']
+        : event.entity_type === 'approval' && typeof event.entity_id === 'string'
+          ? event.entity_id
+          : null;
+    if (approvalId) {
+      const aprRow = deps.db
+        .prepare(
+          `SELECT m.thread_id
+           FROM approvals a
+           LEFT JOIN messages m ON m.id = a.card_message_id
+           WHERE a.id = ?`,
+        )
+        .get(approvalId) as { thread_id?: string | null } | undefined;
+      if (typeof aprRow?.thread_id === 'string') return aprRow.thread_id;
+    }
+    return null;
+  };
+
   app.get(
     '/browser-bridge',
     upgradeWebSocket(() => {
       let tokenId: string | null = null;
       let attachedConn: unknown = null;
+      let subscribedThreadId = 'thread_main';
+      let chatSink: WsSendSink | null = null;
+      let detached = false;
+      const safeSendFrame = (
+        ws: { send(data: string): void },
+        frame: BrowserBridgeServerFrame,
+      ): void => {
+        try {
+          ws.send(JSON.stringify(frame));
+        } catch {
+          // Socket may already be closing.
+        }
+      };
       const detach = () => {
+        if (detached) return;
+        detached = true;
+        if (chatSink) {
+          deps.wsHub.removeClient(chatSink);
+          chatSink = null;
+        }
         if (tokenId && deps.browserSessionManager) {
           deps.browserSessionManager.bridge.detachConnection(tokenId, attachedConn ?? undefined);
+          deps.wsHub.flushPendingEvents();
         }
       };
       return {
         onMessage(evt, ws) {
           if (!deps.browserSessionManager) {
-            ws.send(
-              JSON.stringify({
-                type: 'error',
-                code: 'ERR_BROWSER_BRIDGE_UNAVAILABLE',
-                message: 'Browser session manager is not attached',
-              }),
-            );
+            safeSendFrame(ws, {
+              type: 'error',
+              code: 'ERR_BROWSER_BRIDGE_UNAVAILABLE',
+              message: 'Browser session manager is not attached',
+            });
+            return;
+          }
+          const rawText = typeof evt.data === 'string' ? evt.data : String(evt.data);
+          const byteLen = Buffer.byteLength(rawText, 'utf8');
+          if (!tokenId && byteLen > MAX_BRIDGE_CONTROL_FRAME_BYTES) {
+            safeSendFrame(ws, {
+              type: 'error',
+              code: 'ERR_VALIDATION',
+              message: 'Bridge frame exceeds maximum size',
+            });
+            return;
+          }
+          if (byteLen > MAX_BRIDGE_ACTION_RESULT_BYTES) {
+            if (tokenId) {
+              const prefix = rawText.slice(0, 512);
+              const reqMatch = /"request_id"\s*:\s*"([^"]{1,128})"/.exec(prefix);
+              if (reqMatch?.[1] && /"type"\s*:\s*"action_result"/.test(prefix)) {
+                deps.browserSessionManager.bridge.handleClientFrame(
+                  tokenId,
+                  {
+                    type: 'action_result',
+                    request_id: reqMatch[1],
+                    ok: false,
+                    error: 'Extension action_result exceeds maximum size',
+                  },
+                  attachedConn ?? undefined,
+                );
+              }
+            }
+            safeSendFrame(ws, {
+              type: 'error',
+              code: 'ERR_VALIDATION',
+              message: 'Bridge frame exceeds maximum size',
+            });
             return;
           }
           let raw: unknown;
           try {
-            raw = JSON.parse(typeof evt.data === 'string' ? evt.data : String(evt.data));
+            raw = JSON.parse(rawText);
           } catch {
             return;
           }
           if (!tokenId) {
             const hello = BrowserBridgeHelloSchema.safeParse(raw);
             if (!hello.success) {
-              ws.send(
-                JSON.stringify({
-                  type: 'error',
-                  code: 'ERR_AUTH_UNAUTHENTICATED',
-                  message: 'Send a hello frame with pairing token first',
-                }),
-              );
+              safeSendFrame(ws, {
+                type: 'error',
+                code: 'ERR_AUTH_UNAUTHENTICATED',
+                message: 'Send a hello frame with pairing token first',
+              });
               return;
             }
             const verified = deps.browserSessionManager.bridge.verifyToken(hello.data.token);
             if (!verified) {
-              ws.send(
-                JSON.stringify({
-                  type: 'error',
-                  code: 'ERR_AUTH_UNAUTHENTICATED',
-                  message: 'Invalid or expired pairing token',
-                }),
-              );
+              safeSendFrame(ws, {
+                type: 'error',
+                code: 'ERR_AUTH_UNAUTHENTICATED',
+                message: 'Invalid or expired pairing token',
+              });
               ws.close(1008, 'Unauthorized');
               return;
             }
@@ -818,17 +986,316 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
             attachedConn = deps.browserSessionManager.bridge.attachConnection(
               tokenId,
               (frame) => {
-                ws.send(JSON.stringify(frame));
+                safeSendFrame(ws, frame);
               },
-              (reason?: string) => ws.close(1000, reason ?? 'Pairing token revoked'),
+              (reason?: string, code?: number) => {
+                detach();
+                ws.close(code ?? 1000, reason ?? 'Pairing token revoked');
+              },
             );
+            deps.wsHub.flushPendingEvents();
+            if (detached || !attachedConn) return;
+            const activeTokenId = tokenId;
+            const activeConnRef = attachedConn;
+            chatSink = {
+              readyState: 1,
+              send(encoded: string) {
+                if (
+                  detached ||
+                  !deps.browserSessionManager?.bridge.isActiveConnection(
+                    activeTokenId,
+                    activeConnRef,
+                  )
+                ) {
+                  return;
+                }
+                const parsedFrame = safeJsonParse<WsServerFrame>(encoded);
+                if (!parsedFrame || typeof parsedFrame !== 'object') return;
+                const kind = parsedFrame.kind;
+                if (kind === 'chat.delta' || kind === 'chat.error' || kind === 'system.notice') {
+                  if (parsedFrame.thread_id !== subscribedThreadId) return;
+                  safeSendFrame(ws, {
+                    type: 'chat_event',
+                    frame: parsedFrame as unknown as Record<string, unknown>,
+                  });
+                  return;
+                }
+                if (kind === 'event' && parsedFrame.event) {
+                  const eventType = parsedFrame.event.event_type;
+                  const payload = parsedFrame.event.payload;
+                  if (eventType === 'message.created' || eventType === 'message.updated') {
+                    if (payload?.['thread_id'] !== subscribedThreadId) return;
+                    safeSendFrame(ws, {
+                      type: 'chat_event',
+                      frame: {
+                        kind: 'event',
+                        event: {
+                          event_type: eventType,
+                          entity_id: parsedFrame.event.entity_id,
+                          payload: {
+                            thread_id: subscribedThreadId,
+                            ...(typeof payload['role'] === 'string'
+                              ? { role: payload['role'] }
+                              : {}),
+                          },
+                        },
+                      },
+                    });
+                    return;
+                  }
+                  if (eventType === 'card.updated' || eventType === 'approval.dismissed') {
+                    const eventThreadId = resolveEventThreadId(parsedFrame.event);
+                    if (eventThreadId !== subscribedThreadId) return;
+                    safeSendFrame(ws, {
+                      type: 'chat_event',
+                      frame: {
+                        kind: 'event',
+                        event: {
+                          event_type: eventType,
+                          payload: { thread_id: subscribedThreadId },
+                        },
+                      },
+                    });
+                    return;
+                  }
+                  if (eventType === 'browser.bridge.updated') {
+                    const eventTokenId = payload?.['token_id'];
+                    if (eventTokenId !== undefined && eventTokenId !== activeTokenId) return;
+                    safeSendFrame(ws, {
+                      type: 'chat_event',
+                      frame: {
+                        kind: 'event',
+                        event: {
+                          event_type: 'browser.bridge.updated',
+                          payload: {
+                            ...(typeof payload?.['reason'] === 'string'
+                              ? { reason: payload['reason'] }
+                              : {}),
+                          },
+                        },
+                      },
+                    });
+                  }
+                }
+              },
+            };
+            deps.wsHub.addClient(chatSink);
             return;
           }
-          deps.browserSessionManager.bridge.handleClientFrame(
-            tokenId,
-            raw,
-            attachedConn ?? undefined,
-          );
+          if (
+            !deps.browserSessionManager.bridge.isActiveConnection(
+              tokenId,
+              attachedConn ?? undefined,
+            )
+          ) {
+            return;
+          }
+          const rawObj =
+            raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined;
+          if (rawObj?.['type'] !== 'action_result' && byteLen > MAX_BRIDGE_CONTROL_FRAME_BYTES) {
+            const reqId =
+              typeof rawObj?.['request_id'] === 'string' && rawObj['request_id'].trim()
+                ? rawObj['request_id'].trim().slice(0, 128)
+                : undefined;
+            safeSendFrame(ws, {
+              type: 'error',
+              ...(reqId ? { request_id: reqId } : {}),
+              code: 'ERR_VALIDATION',
+              message: 'Bridge frame exceeds maximum size',
+            });
+            return;
+          }
+          const parsedClient = BrowserBridgeClientFrameSchema.safeParse(raw);
+          if (!parsedClient.success) {
+            if (typeof rawObj?.['type'] === 'string' && rawObj['type'].startsWith('chat_')) {
+              const reqId =
+                typeof rawObj['request_id'] === 'string' && rawObj['request_id'].trim()
+                  ? rawObj['request_id'].trim().slice(0, 128)
+                  : undefined;
+              safeSendFrame(ws, {
+                type: 'error',
+                ...(reqId ? { request_id: reqId } : {}),
+                code: 'ERR_VALIDATION',
+                message: 'Invalid chat bridge frame',
+              });
+            }
+            return;
+          }
+          const frame = parsedClient.data;
+          try {
+            if (frame.type === 'chat_sync') {
+              const targetThreadId = frame.thread_id ?? 'thread_main';
+              if (!isAccessibleChatThread(targetThreadId)) {
+                safeSendFrame(ws, {
+                  type: 'error',
+                  code: 'ERR_NOT_FOUND',
+                  message: `Thread "${targetThreadId}" not found`,
+                });
+                return;
+              }
+              subscribedThreadId = targetThreadId;
+              const payload = readThreadMessagesPayload(routeDeps, targetThreadId, {
+                limit: frame.limit ?? 30,
+              });
+              const messages = payload.items
+                .map((row) => {
+                  const roleRaw = row['role'];
+                  const role: 'user' | 'ailora' | 'system' =
+                    roleRaw === 'user' ? 'user' : roleRaw === 'ailora' ? 'ailora' : 'system';
+                  const text = extractBridgeMessageText(row);
+                  return {
+                    id: String(row['id'] ?? ''),
+                    role,
+                    text,
+                    created_at: String(row['created_at'] ?? new Date().toISOString()),
+                  };
+                })
+                .filter((item) => item.id.length > 0 && item.text.length > 0);
+              safeSendFrame(ws, {
+                type: 'chat_history',
+                thread_id: targetThreadId,
+                messages,
+                pending_approvals: readPendingBridgeApprovals(targetThreadId),
+              });
+              if (payload.active_stream?.text) {
+                safeSendFrame(ws, {
+                  type: 'chat_event',
+                  frame: {
+                    kind: 'chat.delta',
+                    stream_id: payload.active_stream.stream_id,
+                    thread_id: targetThreadId,
+                    chunk_seq: 0,
+                    text: payload.active_stream.text,
+                    done: false,
+                    snapshot: true,
+                  },
+                });
+              }
+              return;
+            }
+            if (frame.type === 'chat_send') {
+              if (drainState.draining) {
+                safeSendFrame(ws, {
+                  type: 'error',
+                  ...(frame.request_id ? { request_id: frame.request_id } : {}),
+                  code: 'ERR_CONFLICT',
+                  message: 'Ailora is draining; no new work is being accepted',
+                });
+                return;
+              }
+              const targetThreadId = frame.thread_id ?? subscribedThreadId;
+              const trimmedText = frame.text.trim();
+              if (!trimmedText) {
+                safeSendFrame(ws, {
+                  type: 'error',
+                  ...(frame.request_id ? { request_id: frame.request_id } : {}),
+                  code: 'ERR_VALIDATION',
+                  message: 'Message text is required',
+                });
+                return;
+              }
+              if (!isAccessibleChatThread(targetThreadId)) {
+                safeSendFrame(ws, {
+                  type: 'error',
+                  ...(frame.request_id ? { request_id: frame.request_id } : {}),
+                  code: 'ERR_NOT_FOUND',
+                  message: `Thread "${targetThreadId}" not found`,
+                });
+                return;
+              }
+              subscribedThreadId = targetThreadId;
+              if (frame.active_tab_id) {
+                deps.browserSessionManager.bridge.touchActiveGrant(tokenId, frame.active_tab_id);
+              }
+              const activeTokenId = tokenId;
+              const activeConn = attachedConn;
+              void deps.router
+                .handleUserTurn({
+                  threadId: targetThreadId,
+                  text: trimmedText,
+                  traceId: `brg_${randomUUID().slice(0, 12)}`,
+                })
+                .then(
+                  (outcome) => {
+                    if (
+                      detached ||
+                      !deps.browserSessionManager?.bridge.isActiveConnection(
+                        activeTokenId,
+                        activeConn ?? undefined,
+                      )
+                    ) {
+                      return;
+                    }
+                    safeSendFrame(ws, {
+                      type: 'chat_ack',
+                      ...(frame.request_id ? { request_id: frame.request_id } : {}),
+                      thread_id: targetThreadId,
+                      user_message_id: outcome.userMessage.id,
+                    });
+                  },
+                  (err: unknown) => {
+                    if (!(err instanceof AiloraError)) {
+                      logger.error(
+                        { err, threadId: targetThreadId },
+                        'Bridge chat_send turn failed',
+                      );
+                    }
+                    if (
+                      detached ||
+                      !deps.browserSessionManager?.bridge.isActiveConnection(
+                        activeTokenId,
+                        activeConn ?? undefined,
+                      )
+                    ) {
+                      return;
+                    }
+                    safeSendFrame(ws, {
+                      type: 'error',
+                      ...(frame.request_id ? { request_id: frame.request_id } : {}),
+                      code: err instanceof AiloraError ? err.code : 'ERR_INTERNAL',
+                      message:
+                        err instanceof AiloraError
+                          ? err.message.slice(0, 500)
+                          : 'Internal server error',
+                    });
+                  },
+                );
+              return;
+            }
+            if (frame.type === 'chat_stop') {
+              const targetThreadId = frame.thread_id ?? subscribedThreadId;
+              if (!isAccessibleChatThread(targetThreadId)) {
+                safeSendFrame(ws, {
+                  type: 'error',
+                  code: 'ERR_NOT_FOUND',
+                  message: `Thread "${targetThreadId}" not found`,
+                });
+                return;
+              }
+              deps.router.stopThreadGeneration(targetThreadId);
+              safeSendFrame(ws, {
+                type: 'chat_ack',
+                thread_id: targetThreadId,
+              });
+              return;
+            }
+            deps.browserSessionManager.bridge.handleClientFrame(
+              tokenId,
+              raw,
+              attachedConn ?? undefined,
+            );
+            deps.wsHub.flushPendingEvents();
+          } catch (err) {
+            if (!(err instanceof AiloraError)) {
+              logger.error({ err }, 'Bridge frame handling failed');
+            }
+            safeSendFrame(ws, {
+              type: 'error',
+              code: err instanceof AiloraError ? err.code : 'ERR_INTERNAL',
+              message:
+                err instanceof AiloraError ? err.message.slice(0, 500) : 'Internal server error',
+            });
+          }
         },
         onClose: detach,
         onError: detach,
