@@ -48,7 +48,7 @@ echo "==> [1/6] Checking system packages (git, curl, python3-venv, qrencode, CJK
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq ca-certificates curl gnupg git python3 python3-venv python3-pip qrencode fonts-noto-cjk >/dev/null
+  apt-get install -y -qq ca-certificates curl gnupg git python3 python3-venv python3-pip qrencode fonts-noto-cjk xvfb >/dev/null
   if [[ "${INSTALL_DEV_TOOLCHAINS}" == "true" ]]; then
     echo "==> Installing out-of-the-box Go, Rust, C/C++ build tools & ffmpeg..."
     apt-get install -y -qq build-essential pkg-config golang-go rustc cargo ffmpeg >/dev/null

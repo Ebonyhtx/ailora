@@ -4,6 +4,7 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Download,
   Globe,
   KeyRound,
   Link2,
@@ -13,6 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { ailoraApi } from '../lib/api.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {
   BrowserBridgePairResponse,
@@ -44,6 +46,7 @@ export interface BrowserWorkspaceProps {
   readonly onDeleteSiteState: (id: string) => Promise<void>;
   readonly onCreateBridgePair: () => Promise<BrowserBridgePairResponse | null>;
   readonly onRevokeBridgeToken: (id: string) => Promise<boolean | void>;
+  readonly onDownloadExtension?: (() => Promise<void>) | undefined;
   readonly onRefresh: () => Promise<void>;
   readonly onRefreshBridge?: (() => Promise<void>) | undefined;
 }
@@ -86,6 +89,7 @@ export function BrowserWorkspace({
   onDeleteSiteState,
   onCreateBridgePair,
   onRevokeBridgeToken,
+  onDownloadExtension,
   onRefresh,
   onRefreshBridge,
 }: BrowserWorkspaceProps) {
@@ -99,6 +103,8 @@ export function BrowserWorkspace({
   const [savingLogin, setSavingLogin] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [pairBusy, setPairBusy] = useState(false);
+  const [downloadingExtension, setDownloadingExtension] = useState(false);
+  const [extensionDownloadError, setExtensionDownloadError] = useState<string | null>(null);
   const [pairResult, setPairResult] = useState<BrowserBridgePairResponse | null>(null);
   const [copiedPair, setCopiedPair] = useState(false);
   const [pairDetailsOpen, setPairDetailsOpen] = useState(false);
@@ -253,6 +259,33 @@ export function BrowserWorkspace({
       setRefreshing(false);
     }
   }, [onRefresh]);
+
+  const handleDownloadExtension = useCallback(async () => {
+    setDownloadingExtension(true);
+    setExtensionDownloadError(null);
+    try {
+      if (onDownloadExtension) {
+        await onDownloadExtension();
+        return;
+      }
+      const { blob, filename } = await ailoraApi.downloadBrowserExtensionZip();
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      }
+    } catch {
+      setExtensionDownloadError(bw.downloadExtensionFailed);
+    } finally {
+      setDownloadingExtension(false);
+    }
+  }, [bw.downloadExtensionFailed, onDownloadExtension]);
 
   const handleGeneratePair = useCallback(async () => {
     setPairBusy(true);
@@ -897,20 +930,53 @@ export function BrowserWorkspace({
                         {bw.localChromeDesc}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      disabled={pairBusy}
-                      onClick={() => void handleGeneratePair()}
-                      className="ailora-hit rounded-full px-4 py-2 text-xs font-medium border-0 cursor-pointer inline-flex items-center gap-1.5 shrink-0"
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        data-testid="browser-download-extension"
+                        disabled={downloadingExtension}
+                        onClick={() => void handleDownloadExtension()}
+                        className="ailora-hit rounded-full px-3.5 py-2 text-xs font-medium border cursor-pointer inline-flex items-center gap-1.5 shrink-0"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          borderColor: 'var(--ailora-border-subtle)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        <Download size={15} aria-hidden="true" />
+                        <span>
+                          {downloadingExtension ? bw.downloadingExtension : bw.downloadExtensionBtn}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={pairBusy}
+                        onClick={() => void handleGeneratePair()}
+                        className="ailora-hit rounded-full px-4 py-2 text-xs font-medium border-0 cursor-pointer inline-flex items-center gap-1.5 shrink-0"
+                        style={{
+                          background: 'var(--ailora-accent-seal)',
+                          color: 'var(--ailora-accent-seal-ink)',
+                        }}
+                      >
+                        <Link2 size={15} aria-hidden="true" />
+                        <span>{bw.generatePairBtn}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {extensionDownloadError ? (
+                    <div
+                      role="alert"
+                      className="rounded-xl px-3.5 py-2.5 text-xs"
                       style={{
-                        background: 'var(--ailora-accent-seal)',
-                        color: 'var(--ailora-accent-seal-ink)',
+                        background: 'var(--ailora-surface-paper)',
+                        border: '1px solid var(--ailora-accent-seal)',
+                        color: 'var(--ailora-accent-seal)',
                       }}
                     >
-                      <Link2 size={15} aria-hidden="true" />
-                      <span>{bw.generatePairBtn}</span>
-                    </button>
-                  </div>
+                      {extensionDownloadError}
+                    </div>
+                  ) : null}
 
                   {pairResult ? (
                     <div
@@ -978,7 +1044,7 @@ export function BrowserWorkspace({
                   ) : null}
 
                   <div
-                    className="rounded-2xl p-4 space-y-1.5 text-xs"
+                    className="rounded-2xl p-4 space-y-2 text-xs"
                     style={{
                       background: 'var(--ailora-surface-paper)',
                       border: '1px solid var(--ailora-border-subtle)',
@@ -988,9 +1054,11 @@ export function BrowserWorkspace({
                     <div className="font-medium" style={{ color: 'var(--ailora-text-primary)' }}>
                       {bw.pairStepsTitle}
                     </div>
-                    <p className="m-0">{bw.pairStep1}</p>
-                    <p className="m-0">{bw.pairStep2}</p>
-                    <p className="m-0">{bw.pairStep3}</p>
+                    <ol className="m-0 pl-0 list-none space-y-2 leading-relaxed">
+                      <li className="pl-4 -indent-4">{bw.pairStep1}</li>
+                      <li className="pl-4 -indent-4">{bw.pairStep2}</li>
+                      <li className="pl-4 -indent-4">{bw.pairStep3}</li>
+                    </ol>
                   </div>
 
                   {tokens.length > 0 ? (

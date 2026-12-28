@@ -952,6 +952,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
           ...(browserUserContext.locale ? { locale: browserUserContext.locale } : {}),
           ...(browserUserContext.timezoneId ? { timezoneId: browserUserContext.timezoneId } : {}),
           validateRequestUrl: this.options.validateRequestUrl ?? validateBrowserRequestUrl,
+          initialGuardMode: standaloneUserSession ? 'unguarded' : 'guarded',
           onDownload: (download) => {
             const dlIso = new Date(this.nowMs()).toISOString();
             this.recordEvent(
@@ -966,7 +967,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
           },
         });
         if (standaloneUserSession) {
-          this.engine.setGuardMode?.(sessionId, 'unguarded');
+          await this.engine.setGuardMode?.(sessionId, 'unguarded');
         }
       }
       let row = this.updateSessionRow(
@@ -2432,7 +2433,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
         { state: 'user_takeover', control_actor: 'user' },
         nowIso,
       );
-      this.engine.setGuardMode?.(updated.id, 'unguarded');
+      await this.engine.setGuardMode?.(updated.id, 'unguarded');
       this.recordEvent(row.id, actor, 'takeover', updated.url, true, {}, nowIso);
       const session = this.emitUpdate(updated, 'takeover', {}, nowIso);
       return { ok: true, session, needs_takeover: true };
@@ -2526,7 +2527,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       if (snapshot.url && snapshot.url !== 'about:blank') {
         await this.assertUrlAllowed(row, snapshot.url, 'agent');
       }
-      this.engine.setGuardMode?.(row.id, 'guarded');
+      await this.engine.setGuardMode?.(row.id, 'guarded');
       this.updateSessionRow(
         row.id,
         { state: 'agent_control', control_actor: 'agent', pause_reason: null },
@@ -2575,7 +2576,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
         { state: 'agent_control', control_actor: 'agent', pause_reason: null },
         nowIso,
       );
-      this.engine.setGuardMode?.(ready.id, 'guarded');
+      await this.engine.setGuardMode?.(ready.id, 'guarded');
       this.recordEvent(row.id, 'user', 'handback', safeSnapshot.url, true, {}, nowIso);
       const session = this.emitUpdate(ready, 'handback', {}, nowIso);
       const safe = parseSnapshot(ready.last_snapshot_json) ?? safeSnapshot;

@@ -4,23 +4,75 @@
  * No cookie export, no all-tabs control, and no reading of unrelated tabs exists here.
  */
 
+const HEARTBEAT_INTERVAL_MS = 20_000;
+const KEEPALIVE_ALARM_NAME = 'ailora-bridge-keepalive';
+const RECONNECT_DELAYS_MS = [2000, 4000, 8000, 15000, 30000];
+
 let socket = null;
 let connectedToken = null;
 let tokenRevokeResolver = null;
+let heartbeatTimer = null;
+let reconnectTimer = null;
+let reconnectAttempt = 0;
+let manualDisconnect = false;
+let connectEpoch = 0;
 
 // MV3 best practice: ensure clicking the toolbar action icon opens the Side Panel directly.
 if (chrome.sidePanel && typeof chrome.sidePanel.setPanelBehavior === 'function') {
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
 }
 
+function stopHeartbeat() {
+  if (heartbeatTimer !== null) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+}
+
+function startHeartbeat(targetSocket) {
+  stopHeartbeat();
+  heartbeatTimer = setInterval(() => {
+    if (socket !== targetSocket || targetSocket.readyState !== WebSocket.OPEN) {
+      stopHeartbeat();
+      return;
+    }
+    try {
+      targetSocket.send(JSON.stringify({ type: 'heartbeat', ts: Date.now() }));
+    } catch {
+      stopHeartbeat();
+    }
+  }, HEARTBEAT_INTERVAL_MS);
+}
+
+function clearReconnectTimer() {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+async function syncKeepaliveAlarm(enabled) {
+  if (!chrome.alarms) return;
+  try {
+    if (enabled) {
+      await chrome.alarms.create(KEEPALIVE_ALARM_NAME, { periodInMinutes: 1 });
+    } else {
+      await chrome.alarms.clear(KEEPALIVE_ALARM_NAME);
+    }
+  } catch {
+    // Ignore alarms API errors in restricted test environments.
+  }
+}
+
 async function loadConfig() {
-  const stored = await chrome.storage.local.get(['bridgeUrl', 'pairingToken']);
+  const stored = await chrome.storage.local.get(['bridgeUrl', 'pairingToken', 'autoConnect']);
   return {
     bridgeUrl:
       typeof stored.bridgeUrl === 'string'
         ? stored.bridgeUrl
         : 'ws://127.0.0.1:8080/browser-bridge',
     pairingToken: typeof stored.pairingToken === 'string' ? stored.pairingToken : '',
+    autoConnect: stored.autoConnect === true,
   };
 }
 
@@ -51,9 +103,14 @@ async function removeOriginPermissions(origins) {
 }
 
 async function clearLocalPairingState() {
+  connectEpoch += 1;
+  manualDisconnect = true;
+  clearReconnectTimer();
+  stopHeartbeat();
+  await syncKeepaliveAlarm(false);
   const grantedOrigins = await loadGrantedOrigins();
   await removeOriginPermissions(Object.values(grantedOrigins));
-  await chrome.storage.local.remove(['pairingToken', 'grantedOrigins']);
+  await chrome.storage.local.remove(['pairingToken', 'grantedOrigins', 'autoConnect']);
   connectedToken = null;
   if (socket) {
     const activeSocket = socket;
@@ -589,86 +646,255 @@ async function snapshotTab(tabId, expectedOrigin) {
   };
 }
 
-function connect() {
-  return loadConfig().then(
-    (config) =>
-      new Promise((resolve) => {
-        if (!config.pairingToken) {
-          resolve({ ok: false, error: '请先在侧栏粘贴配对令牌' });
-          return;
-        }
-        if (socket) {
-          try {
-            socket.close();
-          } catch {
-            // ignore
-          }
-        }
-        socket = new WebSocket(config.bridgeUrl);
-        connectedToken = config.pairingToken;
-        socket.addEventListener('open', () => {
-          safeSend({
-            type: 'hello',
-            token: config.pairingToken,
-            extension_version: chrome.runtime.getManifest().version,
-          });
-          resolve({ ok: true });
-        });
-        socket.addEventListener('error', () =>
-          resolve({ ok: false, error: '无法连接到本机 Ailora' }),
-        );
-        socket.addEventListener('close', () => resolve({ ok: false, error: '连接已关闭' }));
-        socket.addEventListener('message', async (event) => {
-          let frame;
-          try {
-            frame = JSON.parse(String(event.data));
-          } catch {
-            return;
-          }
-          if (frame.type === 'token_revoked') {
-            const resolveRevoke = tokenRevokeResolver;
-            tokenRevokeResolver = null;
-            await clearLocalPairingState();
-            if (resolveRevoke) resolveRevoke(true);
-            return;
-          }
-          if (frame.type === 'action') {
-            try {
-              const result = await executeAction(frame.tab_id, frame);
-              safeSend({
-                type: 'action_result',
-                request_id: frame.request_id,
-                ok: true,
-                result,
-              });
-            } catch (err) {
-              safeSend({
-                type: 'action_result',
-                request_id: frame.request_id,
-                ok: false,
-                error: err instanceof Error ? err.message : 'Action failed',
-              });
-            }
-          }
-        });
-      }),
-  );
+async function scheduleReconnect(expectedEpoch = connectEpoch) {
+  clearReconnectTimer();
+  const config = await loadConfig();
+  if (
+    expectedEpoch !== connectEpoch ||
+    manualDisconnect ||
+    !config.autoConnect ||
+    !config.pairingToken
+  ) {
+    if (manualDisconnect || !config.autoConnect || !config.pairingToken) {
+      await syncKeepaliveAlarm(false);
+    }
+    return;
+  }
+  if (
+    socket &&
+    (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)
+  ) {
+    return;
+  }
+  const delay = RECONNECT_DELAYS_MS[Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)];
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (expectedEpoch !== connectEpoch || manualDisconnect) return;
+    void connect({ fromAutoReconnect: true, expectedEpoch });
+  }, delay);
 }
 
-async function disconnect() {
-  if (socket) {
+async function reannounceGrantedTabs(targetSocket) {
+  if (socket !== targetSocket || targetSocket.readyState !== WebSocket.OPEN) return;
+  const grantedOrigins = await loadGrantedOrigins();
+  const entries = Object.entries(grantedOrigins);
+  if (entries.length === 0) return;
+  const staleOrigins = new Set();
+  let mutated = false;
+  for (const [tabKey, grantedOrigin] of entries) {
+    const tabIdNum = Number(tabKey);
+    if (!Number.isInteger(tabIdNum) || tabIdNum < 0) {
+      delete grantedOrigins[tabKey];
+      staleOrigins.add(grantedOrigin);
+      mutated = true;
+      if (socket === targetSocket && targetSocket.readyState === WebSocket.OPEN) {
+        safeSend({ type: 'revoke_tab', tab_id: tabKey });
+      }
+      continue;
+    }
     try {
-      socket.close();
+      const tab = await assertTabMatchesGrantedOrigin(tabIdNum, grantedOrigin);
+      if (socket !== targetSocket || targetSocket.readyState !== WebSocket.OPEN) return;
+      safeSend({
+        type: 'grant_tab',
+        tab_id: tabKey,
+        origin: grantedOrigin,
+        title: tab.title || grantedOrigin,
+      });
+      await showIndicator(tabIdNum, true, grantedOrigin);
+    } catch {
+      delete grantedOrigins[tabKey];
+      staleOrigins.add(grantedOrigin);
+      mutated = true;
+      if (socket === targetSocket && targetSocket.readyState === WebSocket.OPEN) {
+        safeSend({ type: 'revoke_tab', tab_id: tabKey });
+      }
+    }
+  }
+  if (mutated) {
+    await saveGrantedOrigins(grantedOrigins);
+    const remaining = new Set(Object.values(grantedOrigins));
+    await removeOriginPermissions([...staleOrigins].filter((origin) => !remaining.has(origin)));
+  }
+}
+
+async function connect(options = {}) {
+  const fromAutoReconnect = options && options.fromAutoReconnect === true;
+  const epoch = fromAutoReconnect
+    ? typeof options.expectedEpoch === 'number'
+      ? options.expectedEpoch
+      : connectEpoch
+    : ++connectEpoch;
+  if (!fromAutoReconnect) {
+    manualDisconnect = false;
+    reconnectAttempt = 0;
+  }
+  const config = await loadConfig();
+  if (epoch !== connectEpoch || manualDisconnect) {
+    return { ok: false, error: '已断开连接' };
+  }
+  if (!config.pairingToken) {
+    return { ok: false, error: '请先在侧栏粘贴配对令牌' };
+  }
+  if (fromAutoReconnect && !config.autoConnect) {
+    return { ok: false, error: '已断开连接' };
+  }
+  if (
+    fromAutoReconnect &&
+    socket &&
+    (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)
+  ) {
+    return { ok: true };
+  }
+  if (!fromAutoReconnect) {
+    await chrome.storage.local.set({ autoConnect: true });
+    if (epoch !== connectEpoch || manualDisconnect) {
+      return { ok: false, error: '已断开连接' };
+    }
+    await syncKeepaliveAlarm(true);
+    if (epoch !== connectEpoch || manualDisconnect) {
+      return { ok: false, error: '已断开连接' };
+    }
+  }
+  clearReconnectTimer();
+  stopHeartbeat();
+  if (socket) {
+    const prevSocket = socket;
+    socket = null;
+    try {
+      prevSocket.close();
     } catch {
       // ignore
     }
   }
-  socket = null;
+  return await new Promise((resolve) => {
+    let settled = false;
+    const resolveOnce = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    let currentSocket;
+    try {
+      currentSocket = new WebSocket(config.bridgeUrl);
+    } catch {
+      resolveOnce({ ok: false, error: '无法连接到本机 Ailora' });
+      if (epoch === connectEpoch && !manualDisconnect) void scheduleReconnect(epoch);
+      return;
+    }
+    socket = currentSocket;
+    connectedToken = config.pairingToken;
+    currentSocket.addEventListener('open', () => {
+      if (socket !== currentSocket || epoch !== connectEpoch || manualDisconnect) {
+        resolveOnce({ ok: false, error: '连接已取消' });
+        try {
+          currentSocket.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      safeSend({
+        type: 'hello',
+        token: config.pairingToken,
+        extension_version: chrome.runtime.getManifest().version,
+      });
+      startHeartbeat(currentSocket);
+      resolveOnce({ ok: true });
+    });
+    currentSocket.addEventListener('error', () => {
+      resolveOnce({ ok: false, error: '无法连接到本机 Ailora' });
+      if (socket !== currentSocket) return;
+    });
+    currentSocket.addEventListener('close', (event) => {
+      resolveOnce({ ok: false, error: '连接已关闭' });
+      if (socket !== currentSocket) return;
+      stopHeartbeat();
+      socket = null;
+      if (event && event.code === 1008) {
+        connectEpoch += 1;
+        manualDisconnect = true;
+        clearReconnectTimer();
+        void chrome.storage.local.set({ autoConnect: false }).catch(() => undefined);
+        void syncKeepaliveAlarm(false);
+        return;
+      }
+      if (epoch === connectEpoch && !manualDisconnect) {
+        void scheduleReconnect(epoch);
+      }
+    });
+    currentSocket.addEventListener('message', async (event) => {
+      if (socket !== currentSocket) return;
+      let frame;
+      try {
+        frame = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      if (frame.type === 'pong') {
+        return;
+      }
+      if (frame.type === 'hello_ack') {
+        reconnectAttempt = 0;
+        await reannounceGrantedTabs(currentSocket);
+        return;
+      }
+      if (frame.type === 'token_revoked') {
+        const resolveRevoke = tokenRevokeResolver;
+        tokenRevokeResolver = null;
+        await clearLocalPairingState();
+        if (resolveRevoke) resolveRevoke(true);
+        return;
+      }
+      if (frame.type === 'action') {
+        try {
+          const result = await executeAction(frame.tab_id, frame);
+          safeSend({
+            type: 'action_result',
+            request_id: frame.request_id,
+            ok: true,
+            result,
+          });
+        } catch (err) {
+          safeSend({
+            type: 'action_result',
+            request_id: frame.request_id,
+            ok: false,
+            error: err instanceof Error ? err.message : 'Action failed',
+          });
+        }
+      }
+    });
+  });
+}
+
+async function disconnect() {
+  connectEpoch += 1;
+  manualDisconnect = true;
+  clearReconnectTimer();
+  stopHeartbeat();
+  await chrome.storage.local.set({ autoConnect: false });
+  await syncKeepaliveAlarm(false);
+  if (socket) {
+    const activeSocket = socket;
+    socket = null;
+    try {
+      activeSocket.close();
+    } catch {
+      // ignore
+    }
+  }
   connectedToken = null;
   return { ok: true };
 }
 
 async function revokeToken() {
+  connectEpoch += 1;
+  manualDisconnect = true;
+  clearReconnectTimer();
+  stopHeartbeat();
+  await syncKeepaliveAlarm(false);
   const hadOpenSocket = Boolean(socket && socket.readyState === WebSocket.OPEN);
   let acked = false;
   if (hadOpenSocket) {
@@ -688,7 +914,7 @@ async function revokeToken() {
   await disconnect();
   const grantedOrigins = await loadGrantedOrigins();
   await removeOriginPermissions(Object.values(grantedOrigins));
-  await chrome.storage.local.remove(['pairingToken', 'grantedOrigins']);
+  await chrome.storage.local.remove(['pairingToken', 'grantedOrigins', 'autoConnect']);
   if (!hadOpenSocket) {
     return { ok: true, warning: '当前离线，已清除本机配对令牌与站点权限' };
   }
@@ -774,10 +1000,24 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   void cleanupClosedTab(String(tabId));
 });
 
+if (chrome.alarms && chrome.alarms.onAlarm) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm && alarm.name === KEEPALIVE_ALARM_NAME) {
+      void connect({ fromAutoReconnect: true });
+    }
+  });
+}
+
+if (chrome.runtime.onStartup) {
+  chrome.runtime.onStartup.addListener(() => {
+    void connect({ fromAutoReconnect: true });
+  });
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return false;
   const handlers = {
-    connect,
+    connect: () => connect(),
     disconnect,
     revoke_token: revokeToken,
     grant_tab: grantCurrentTab,
@@ -792,10 +1032,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   };
   const handler = handlers[message.type];
   if (!handler) return false;
-  Promise.resolve(handler())
-    .then((result) => sendResponse(result))
-    .catch((err) =>
-      sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Failed' }),
-    );
+  (async () => {
+    try {
+      const result = await handler();
+      sendResponse(result);
+    } catch (err) {
+      sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Failed' });
+    }
+  })();
   return true;
 });

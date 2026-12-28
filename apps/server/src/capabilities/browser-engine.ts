@@ -228,6 +228,7 @@ type PlaywrightContext = {
   close(): Promise<void>;
   newCDPSession?(page: PlaywrightPage): Promise<PlaywrightCdpSession>;
   route?(url: string, handler: PlaywrightRouteHandler): Promise<void>;
+  unroute?(url: string, handler?: PlaywrightRouteHandler): Promise<void>;
   routeWebSocket?(url: string, handler: PlaywrightWebSocketRouteHandler): Promise<void>;
   storageState?(): Promise<unknown>;
   cookies?(urls?: string | readonly string[]): Promise<readonly unknown[]>;
@@ -352,6 +353,8 @@ export interface ManagedBrowserEngine {
     readonly onConnected?: (() => void) | undefined;
     /** Optional per-request network SSRF guard invoked on every live browser HTTP(S) request. */
     readonly validateRequestUrl?: ((url: string) => Promise<void>) | undefined;
+    /** Optional initial guard mode (`unguarded` for standalone user sessions; default `guarded`; ADR-0105). */
+    readonly initialGuardMode?: BrowserEffectGuardMode | undefined;
   }): Promise<void>;
   navigate(sessionId: string, url: string): Promise<BrowserNavigateResult>;
   snapshot(sessionId: string): Promise<BrowserSnapshot>;
@@ -396,8 +399,9 @@ export interface ManagedBrowserEngine {
   /**
    * Switches whether session-level external effects are blocked while no explicit action
    * guard is active. Managed sessions start in `guarded`; user takeover sets `unguarded`.
+   * May return a Promise when detaching/re-arming Playwright Fetch route interception (ADR-0105).
    */
-  setGuardMode?(sessionId: string, mode: BrowserEffectGuardMode): void;
+  setGuardMode?(sessionId: string, mode: BrowserEffectGuardMode): Promise<void> | void;
   /**
    * Structured effects observed or blocked during the most recent click/type. Engines that
    * cannot report structured effects (for example bridge tabs) return null, which callers
@@ -453,6 +457,12 @@ interface ActivePageSession {
   cdp: PlaywrightCdpSession | null;
   readonly cdpByPage: WeakMap<PlaywrightPage, PlaywrightCdpSession>;
   supportsStructuredGuards: boolean;
+  readonly canSkipFetchRouteInUnguarded: boolean;
+  readonly httpRouteHandler: PlaywrightRouteHandler | null;
+  httpRouteActive: boolean;
+  webSocketBoundaryReady: boolean;
+  popupBoundaryReady: boolean;
+  routeOpChain: Promise<void>;
   readonly knownPages: WeakSet<PlaywrightPage>;
   readonly attachedPages: WeakSet<PlaywrightPage>;
   readonly deferredContextPages: Set<PlaywrightPage>;
@@ -880,6 +890,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
     readonly onConnected?: (() => void) | undefined;
     readonly validateRequestUrl?: ((url: string) => Promise<void>) | undefined;
+    readonly initialGuardMode?: BrowserEffectGuardMode | undefined;
   }): Promise<void> {
     const trimmedCdpUrl = input.cdpUrl.trim();
     const isLocalBrowser = !trimmedCdpUrl && Boolean(this.localDriver);
@@ -950,6 +961,15 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       let routeBoundaryReady = false;
       let webSocketBoundaryReady = false;
       let popupBoundaryReady = false;
+      const initialGuardMode: BrowserEffectGuardMode = input.initialGuardMode ?? 'guarded';
+      const usingDefaultRequestValidator =
+        !input.validateRequestUrl || input.validateRequestUrl === validateBrowserRequestUrl;
+      // ADR-0105: when LocalPlaywrightBrowserDriver's loopback DNS-pinned SSRF proxy enforces
+      // 100% of HTTP/HTTPS/WS egress structurally at the TCP socket layer, unguarded human
+      // takeover does not need CDP `Fetch.enable` (`context.route('**/*')`) intercepting every
+      // subresource request. Remote CDP sidecars and custom test validators always keep routes armed.
+      const canSkipFetchRouteInUnguarded = isLocalBrowser && usingDefaultRequestValidator;
+      const requestValidator = input.validateRequestUrl ?? validateBrowserRequestUrl;
       const cdpByPage = new WeakMap<PlaywrightPage, PlaywrightCdpSession>();
       if (cdp) cdpByPage.set(page, cdp);
       const active: ActivePageSession = {
@@ -966,7 +986,13 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         cdp,
         cdpByPage,
         supportsStructuredGuards: false,
-        guardMode: 'guarded',
+        canSkipFetchRouteInUnguarded,
+        httpRouteHandler: null,
+        httpRouteActive: false,
+        webSocketBoundaryReady: false,
+        popupBoundaryReady: false,
+        routeOpChain: Promise.resolve(),
+        guardMode: initialGuardMode,
         actionGuard: null,
         lastActionEffects: null,
         blockedNavigationUrls: new Map(),
@@ -998,36 +1024,38 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       } catch {
         popupBoundaryReady = false;
       }
-      const requestValidator = input.validateRequestUrl ?? validateBrowserRequestUrl;
-      if (typeof context.route === 'function') {
+      const httpRouteHandler: PlaywrightRouteHandler = async (route) => {
+        const requestUrl = route.request().url();
         try {
-          await context.route('**/*', async (route) => {
-            const requestUrl = route.request().url();
-            try {
-              await requestValidator(requestUrl);
-            } catch {
-              await route.abort('blockedbyclient').catch(() => undefined);
-              return;
-            }
-            const method = route.request().method().toUpperCase();
-            if (!SAFE_HTTP_METHODS.has(method)) {
-              const allowed = this.recordHostEffect(active, 'unsafe_http_method');
-              if (!allowed) {
-                await route.abort('blockedbyclient').catch(() => undefined);
-                return;
-              }
-            }
-            if (active.blockedNavigationUrls.has(requestUrl)) {
-              active.blockedNavigationUrls.delete(requestUrl);
-              await route.abort('blockedbyclient').catch(() => undefined);
-              return;
-            }
-            // Let Chromium execute redirects, SOP/CORS, cookies, page.url(), streaming, and
-            // downloads natively via route.continue(): multi-hop redirect & DNS-rebinding SSRF
-            // enforcement lives structurally in ailora-browser's loopback DNS-pinned SSRF proxy
-            // (`deploy/browser-sidecar/ssrf-proxy.mjs`), avoiding cross-origin fulfillment UXSS.
-            await route.continue().catch(() => undefined);
-          });
+          await requestValidator(requestUrl);
+        } catch {
+          await route.abort('blockedbyclient').catch(() => undefined);
+          return;
+        }
+        const method = route.request().method().toUpperCase();
+        if (!SAFE_HTTP_METHODS.has(method)) {
+          const allowed = this.recordHostEffect(active, 'unsafe_http_method');
+          if (!allowed) {
+            await route.abort('blockedbyclient').catch(() => undefined);
+            return;
+          }
+        }
+        if (active.blockedNavigationUrls.has(requestUrl)) {
+          active.blockedNavigationUrls.delete(requestUrl);
+          await route.abort('blockedbyclient').catch(() => undefined);
+          return;
+        }
+        // Let Chromium execute redirects, SOP/CORS, cookies, page.url(), streaming, and
+        // downloads natively via route.continue(): multi-hop redirect & DNS-rebinding SSRF
+        // enforcement lives structurally in the loopback DNS-pinned SSRF proxy.
+        await route.continue().catch(() => undefined);
+      };
+      (active as { httpRouteHandler: PlaywrightRouteHandler | null }).httpRouteHandler =
+        httpRouteHandler;
+      const skipInitialRoutes = initialGuardMode === 'unguarded' && canSkipFetchRouteInUnguarded;
+      if (!skipInitialRoutes && typeof context.route === 'function') {
+        try {
+          await context.route('**/*', httpRouteHandler);
           routeBoundaryReady = true;
         } catch {
           routeBoundaryReady = false;
@@ -1035,8 +1063,10 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       }
       // WebSocket handshakes are GET upgrades and never hit the non-safe HTTP method route.
       // Fail closed if the target URL is missing or violates SSRF (even in unguarded human
-      // takeover mode so pages cannot connect to local CDP ports), then apply the effect guard.
-      if (typeof context.routeWebSocket === 'function') {
+      // takeover mode on remote CDP sidecars so pages cannot connect to local CDP ports),
+      // then apply the effect guard. Standalone local-proxy user sessions rely on the
+      // structural TCP-layer SSRF proxy and cannot hand back to an agent.
+      if (!skipInitialRoutes && typeof context.routeWebSocket === 'function') {
         try {
           await context.routeWebSocket('**/*', async (webSocket) => {
             const wsUrl = typeof webSocket.url === 'function' ? webSocket.url() : '';
@@ -1072,6 +1102,9 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
           webSocketBoundaryReady = false;
         }
       }
+      active.httpRouteActive = routeBoundaryReady;
+      active.webSocketBoundaryReady = webSocketBoundaryReady;
+      active.popupBoundaryReady = popupBoundaryReady;
       active.supportsStructuredGuards =
         cdp !== null && routeBoundaryReady && webSocketBoundaryReady && popupBoundaryReady;
       this.sessions.set(input.sessionId, active);
@@ -1082,7 +1115,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     }
   }
 
-  setGuardMode(sessionId: string, mode: BrowserEffectGuardMode): void {
+  setGuardMode(sessionId: string, mode: BrowserEffectGuardMode): Promise<void> | void {
     const active = this.sessions.get(sessionId);
     if (!active) return;
     active.guardMode = mode;
@@ -1097,6 +1130,44 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         void active.page.screencast?.hideActions?.().catch(() => undefined);
       }
     }
+    if (!active.canSkipFetchRouteInUnguarded || !active.httpRouteHandler) {
+      return;
+    }
+    const handler = active.httpRouteHandler;
+    const nextOp = active.routeOpChain
+      .catch(() => undefined)
+      .then(async () => {
+        if (this.sessions.get(sessionId) !== active) return;
+        const desiredMode = active.guardMode;
+        if (desiredMode === 'unguarded') {
+          if (active.httpRouteActive && typeof active.context.unroute === 'function') {
+            active.httpRouteActive = false;
+            active.supportsStructuredGuards = false;
+            await active.context.unroute('**/*', handler).catch(() => undefined);
+          }
+          return;
+        }
+        if (!active.httpRouteActive && typeof active.context.route === 'function') {
+          try {
+            await active.context.route('**/*', handler);
+            if (active.guardMode === 'guarded' && this.sessions.get(sessionId) === active) {
+              active.httpRouteActive = true;
+              active.supportsStructuredGuards =
+                active.cdp !== null &&
+                active.httpRouteActive &&
+                active.webSocketBoundaryReady &&
+                active.popupBoundaryReady;
+            } else if (typeof active.context.unroute === 'function') {
+              await active.context.unroute('**/*', handler).catch(() => undefined);
+            }
+          } catch {
+            active.httpRouteActive = false;
+            active.supportsStructuredGuards = false;
+          }
+        }
+      });
+    active.routeOpChain = nextOp;
+    return nextOp;
   }
 
   private attachPageListeners(

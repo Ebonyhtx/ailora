@@ -41,7 +41,7 @@ interface PendingRequest {
 interface BridgeConnection {
   tokenId: string;
   send(frame: BrowserBridgeServerFrame): void;
-  close?: (() => void) | undefined;
+  close?: ((reason?: string) => void) | undefined;
   pending: Map<string, PendingRequest>;
 }
 
@@ -166,6 +166,39 @@ export class BrowserExtensionBridge {
     const id = `btab_${randomUUID().slice(0, 12)}`;
     const title = (input.title ?? originUrl.hostname).slice(0, 200);
     return withImmediateTx(this.db, () => {
+      const activeRows = this.db
+        .prepare(
+          `SELECT id, origin FROM browser_tab_grants
+           WHERE token_id = ? AND tab_id = ? AND revoked_at IS NULL
+           ORDER BY granted_at DESC`,
+        )
+        .all(tokenId, input.tabId) as unknown as Array<{
+        readonly id: string;
+        readonly origin: string;
+      }>;
+      const matching = activeRows.find((r) => r.origin === originUrl.origin);
+      if (matching) {
+        this.db
+          .prepare(`UPDATE browser_tab_grants SET title = ?, granted_at = ? WHERE id = ?`)
+          .run(title, nowIso, matching.id);
+        if (activeRows.length > 1) {
+          this.db
+            .prepare(
+              `UPDATE browser_tab_grants SET revoked_at = COALESCE(revoked_at, ?)
+               WHERE token_id = ? AND tab_id = ? AND revoked_at IS NULL AND id <> ?`,
+            )
+            .run(nowIso, tokenId, input.tabId, matching.id);
+        }
+        return { id: matching.id, tabId: input.tabId, origin: originUrl.origin, title };
+      }
+      if (activeRows.length > 0) {
+        this.db
+          .prepare(
+            `UPDATE browser_tab_grants SET revoked_at = COALESCE(revoked_at, ?)
+             WHERE token_id = ? AND tab_id = ? AND revoked_at IS NULL`,
+          )
+          .run(nowIso, tokenId, input.tabId);
+      }
       this.db
         .prepare(
           `INSERT INTO browser_tab_grants (id, token_id, tab_id, origin, title, granted_at, revoked_at)
@@ -254,10 +287,9 @@ export class BrowserExtensionBridge {
   attachConnection(
     tokenId: string,
     send: (frame: BrowserBridgeServerFrame) => void,
-    close?: () => void,
-  ): void {
+    close?: (reason?: string) => void,
+  ): unknown {
     const previous = this.connections.get(tokenId);
-    if (previous) this.rejectAll(previous, 'Extension reconnected');
     const connection: BridgeConnection = {
       tokenId,
       send,
@@ -265,12 +297,24 @@ export class BrowserExtensionBridge {
       pending: new Map(),
     };
     this.connections.set(tokenId, connection);
+    if (previous) {
+      this.rejectAll(previous, 'Extension reconnected');
+      try {
+        previous.close?.('Replaced by newer connection');
+      } catch {
+        // Ignore close errors on superseded socket.
+      }
+    }
     send({ type: 'hello_ack', token_id: tokenId, ws_path: '/browser-bridge' });
+    return connection;
   }
 
-  detachConnection(tokenId: string): void {
+  detachConnection(tokenId: string, expectedConnection?: unknown): void {
     const connection = this.connections.get(tokenId);
     if (!connection) return;
+    if (expectedConnection !== undefined && connection !== expectedConnection) {
+      return;
+    }
     this.rejectAll(connection, 'Extension disconnected');
     this.connections.delete(tokenId);
   }
@@ -279,8 +323,10 @@ export class BrowserExtensionBridge {
     return this.connections.has(tokenId);
   }
 
-  handleClientFrame(tokenId: string, rawFrame: unknown): void {
-    if (!this.connections.has(tokenId)) return;
+  handleClientFrame(tokenId: string, rawFrame: unknown, expectedConnection?: unknown): void {
+    const activeConnection = this.connections.get(tokenId);
+    if (!activeConnection) return;
+    if (expectedConnection !== undefined && activeConnection !== expectedConnection) return;
     const parsed = BrowserBridgeClientFrameSchema.safeParse(rawFrame);
     if (!parsed.success) return;
     const frame = parsed.data;

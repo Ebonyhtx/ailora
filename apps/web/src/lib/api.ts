@@ -682,6 +682,27 @@ export const ailoraApi = {
     });
   },
 
+  async downloadBrowserExtensionZip(): Promise<{
+    readonly blob: Blob;
+    readonly filename: string;
+  }> {
+    const res = await fetch('/api/browser/bridge/extension.zip', {
+      method: 'GET',
+      credentials: 'include',
+      headers: {
+        'x-ailora-client': 'web-pwa',
+      },
+    });
+    if (!res.ok) {
+      throw new ApiRequestError('ERR_HTTP', `HTTP ${res.status}`, res.status, res.status >= 500);
+    }
+    const cd = res.headers.get('content-disposition') ?? '';
+    const match = /filename="([^"]+)"/.exec(cd);
+    const filename = match?.[1] ?? 'ailora-chrome-extension.zip';
+    const blob = await res.blob();
+    return { blob, filename };
+  },
+
   getRequestDetail(id: string): Promise<RequestDetailPayload> {
     return requestJson(`/api/requests/${encodeURIComponent(id)}`);
   },

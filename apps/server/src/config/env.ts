@@ -31,6 +31,8 @@ const BooleanEnvSchema = z
     message: 'Expected a boolean value (true/false/1/0)',
   });
 
+const BrowserDisplayModeSchema = z.enum(['auto', 'xvfb', 'headless']);
+
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   AILORA_PORT: z.coerce.number().int().min(1).max(65535).default(8080),
@@ -59,6 +61,7 @@ const EnvSchema = z.object({
     .max(3_600_000)
     .default(300_000),
   AILORA_BROWSER_NO_SANDBOX: BooleanEnvSchema,
+  AILORA_BROWSER_DISPLAY_MODE: BrowserDisplayModeSchema.default('auto'),
   AILORA_BUNDLE_ORIGIN: z.string().optional(),
   AILORA_BUNDLE_PREVIEW_MODE: BundlePreviewModeSchema.default('auto'),
   AILORA_BUNDLE_PREVIEW_SECRET: z.string().optional(),
@@ -109,6 +112,8 @@ export interface ServerConfig {
   readonly browserIdleTimeoutMs: number;
   /** Opt-in flag to disable Chromium's OS sandbox only in restricted container environments. */
   readonly browserNoSandbox: boolean;
+  /** Cloud browser display mode on Linux (`auto` uses on-demand Xvfb headed Chrome when installed; ADR-0105). */
+  readonly browserDisplayMode: 'auto' | 'xvfb' | 'headless';
   /** Parsed per-bundle base origin (`AILORA_BUNDLE_ORIGIN` or local `*.bundle.localhost`). */
   readonly bundleOrigin: ParsedBundleOrigin | undefined;
   readonly bundlePreviewMode: 'per_bundle' | 'opaque_fallback' | 'auto';
@@ -214,6 +219,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     AILORA_BROWSER_EXECUTABLE: emptyToUndefined(rawEnv['AILORA_BROWSER_EXECUTABLE']),
     AILORA_BROWSER_IDLE_TIMEOUT_MS: emptyToUndefined(rawEnv['AILORA_BROWSER_IDLE_TIMEOUT_MS']),
     AILORA_BROWSER_NO_SANDBOX: emptyToUndefined(rawEnv['AILORA_BROWSER_NO_SANDBOX']),
+    AILORA_BROWSER_DISPLAY_MODE: emptyToUndefined(rawEnv['AILORA_BROWSER_DISPLAY_MODE']),
     AILORA_BUNDLE_ORIGIN: emptyToUndefined(rawEnv['AILORA_BUNDLE_ORIGIN']),
     AILORA_BUNDLE_PREVIEW_MODE: emptyToUndefined(rawEnv['AILORA_BUNDLE_PREVIEW_MODE']),
     AILORA_BUNDLE_PREVIEW_SECRET: emptyToUndefined(rawEnv['AILORA_BUNDLE_PREVIEW_SECRET']),
@@ -455,6 +461,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     browserExecutablePath: data.AILORA_BROWSER_EXECUTABLE,
     browserIdleTimeoutMs: data.AILORA_BROWSER_IDLE_TIMEOUT_MS,
     browserNoSandbox: data.AILORA_BROWSER_NO_SANDBOX ?? false,
+    browserDisplayMode: data.AILORA_BROWSER_DISPLAY_MODE,
     bundleOrigin,
     bundlePreviewMode: data.AILORA_BUNDLE_PREVIEW_MODE,
     bundlePreviewSecret: data.AILORA_BUNDLE_PREVIEW_SECRET,

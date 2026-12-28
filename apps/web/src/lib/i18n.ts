@@ -83,6 +83,9 @@ export interface CopyBundle {
     readonly loginsExpiresAt: (date: string) => string;
     readonly localChromeHeading: string;
     readonly localChromeDesc: string;
+    readonly downloadExtensionBtn: string;
+    readonly downloadingExtension: string;
+    readonly downloadExtensionFailed: string;
     readonly generatePairBtn: string;
     readonly pairCodeReady: string;
     readonly pairCodeMasked: (tail: string) => string;
@@ -578,6 +581,9 @@ const ZH: CopyBundle = {
     localChromeHeading: '连接你电脑上的原生 Chrome',
     localChromeDesc:
       '遇到需要家宽网络或你本机已登录的网站，可以把当前电脑 Chrome 里你手动授权的单个标签页借给 Ailora 使用。',
+    downloadExtensionBtn: '下载扩展包 (.zip)',
+    downloadingExtension: '打包下载中…',
+    downloadExtensionFailed: '下载扩展包失败，请稍后重试。',
     generatePairBtn: '生成一次配对码',
     pairCodeReady: '配对信息已生成（24 小时内有效）',
     pairCodeMasked: (tail: string) =>
@@ -586,7 +592,8 @@ const ZH: CopyBundle = {
     copyPairBundleBtn: '一键复制配对信息',
     copiedPairBundle: '已复制，去 Chrome 扩展侧栏粘贴点「连接」即可',
     pairStepsTitle: '三步连上本机 Chrome',
-    pairStep1: '1. 在电脑 Chrome 打开扩展管理页，开启开发者模式并加载 Ailora 扩展文件夹。',
+    pairStep1:
+      '1. 点上方「下载扩展包 (.zip)」并解压，在电脑 Chrome 打开 chrome://extensions，开启开发者模式并加载解压文件夹。',
     pairStep2:
       '2. 点上方「生成一次配对码」并一键复制配对信息，在 Chrome 扩展侧栏粘贴进配对框并点「连接」。',
     pairStep3: '3. 切到你想共享的网页标签，点「让 Ailora 使用此标签页」即可，随时可收回。',
@@ -1169,6 +1176,9 @@ const EN: CopyBundle = {
     localChromeHeading: 'Connect your local Chrome',
     localChromeDesc:
       'When a site requires your home network or an already signed-in local tab, grant a single tab from your computer Chrome.',
+    downloadExtensionBtn: 'Download extension (.zip)',
+    downloadingExtension: 'Downloading…',
+    downloadExtensionFailed: 'Could not download the extension bundle. Try again.',
     generatePairBtn: 'Generate pairing code',
     pairCodeReady: 'Pairing details ready (valid for 24 hours)',
     pairCodeMasked: (tail: string) =>
@@ -1178,7 +1188,7 @@ const EN: CopyBundle = {
     copiedPairBundle: 'Copied - paste into the Chrome extension side panel and click Connect',
     pairStepsTitle: 'Connect in 3 steps',
     pairStep1:
-      '1. Open chrome://extensions, turn on Developer mode, and load the Ailora extension folder.',
+      '1. Click Download extension (.zip) above and unzip it, then open chrome://extensions, turn on Developer mode, and load the unzipped folder.',
     pairStep2:
       '2. Click Generate pairing code above, copy the pairing bundle, paste it into the extension side panel, and click Connect.',
     pairStep3: '3. Open the tab you want to share and click Grant this tab. Revoke anytime.',

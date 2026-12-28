@@ -9,12 +9,15 @@ import {
   LocalPlaywrightBrowserDriver,
   PlaywrightCdpBrowserEngine,
   buildLocalChromiumLaunchArgs,
+  buildXauthorityRecord,
   listSystemBrowserCandidates,
   resolveLocalBrowserExecutable,
+  resolveXvfbExecutable,
   startLocalBrowserSsrfProxy,
   validateBrowserProxyTarget,
   validateBrowserRequestUrl,
   type LocalPlaywrightBrowser,
+  type XvfbStartOptions,
 } from '../capabilities/index.js';
 import { loadServerConfig } from '../config/env.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
@@ -645,5 +648,294 @@ describe('ADR-0092 local Playwright browser driver & zero-Docker server', () => 
     expect(readFileSync(sealKeyPath, 'utf8')).toBe(firstSeal);
     const res2 = await fetch(`http://127.0.0.1:${handle2.port}/healthz`);
     expect(res2.status).toBe(200);
+  });
+
+  it('launches headed native Chrome on Linux via on-demand Xvfb with private Xauthority and cleans up on reclaim/disconnect/failure (ADR-0105)', async () => {
+    const cookie = Buffer.from('0123456789abcdef0123456789abcdef', 'hex');
+    const authRecord = buildXauthorityRecord(cookie);
+    expect(authRecord.readUInt16BE(0)).toBe(0xffff); // FamilyWild
+    expect(authRecord.readUInt16BE(2)).toBe(0);
+    expect(authRecord.readUInt16BE(4)).toBe(0);
+    expect(authRecord.readUInt16BE(6)).toBe('MIT-MAGIC-COOKIE-1'.length);
+    expect(authRecord.subarray(8, 26).toString('ascii')).toBe('MIT-MAGIC-COOKIE-1');
+    expect(authRecord.readUInt16BE(26)).toBe(16);
+    expect(authRecord.subarray(28, 44).equals(cookie)).toBe(true);
+
+    expect(
+      resolveXvfbExecutable({
+        platform: 'linux',
+        fileExists: (p) => p === '/usr/bin/Xvfb',
+      }),
+    ).toBe('/usr/bin/Xvfb');
+    expect(
+      resolveXvfbExecutable({
+        platform: 'win32',
+        fileExists: () => true,
+      }),
+    ).toBeNull();
+
+    const xvfbStarts: XvfbStartOptions[] = [];
+    const xvfbClosed: number[] = [];
+    const launchCalls: Array<Record<string, unknown>> = [];
+    const disconnectHandlers: Array<() => void> = [];
+    const logs: Array<{ level: string; msg: string; fields: Record<string, unknown> }> = [];
+    let xvfbSeq = 0;
+
+    const driver = new LocalPlaywrightBrowserDriver({
+      platform: 'linux',
+      displayMode: 'auto',
+      idleTimeoutMs: 35,
+      env: { PATH: '/usr/bin', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':99' },
+      fileExists: (p) => p === '/usr/bin/google-chrome-stable' || p === '/usr/bin/Xvfb',
+      startProxy: async () => ({ host: '127.0.0.1', port: 44111, close: async () => undefined }),
+      startXvfb: async (opts) => {
+        const id = ++xvfbSeq;
+        xvfbStarts.push(opts);
+        return {
+          display: `:${90 + id}`,
+          xauthorityPath: `/tmp/ailora-xvfb-${id}/Xauthority`,
+          close: async () => {
+            xvfbClosed.push(id);
+          },
+        };
+      },
+      loadPlaywright: async () => ({
+        chromium: {
+          launch: async (opts = {}) => {
+            launchCalls.push(opts);
+            let connected = true;
+            return {
+              newContext: async () => ({}),
+              close: async () => {
+                connected = false;
+              },
+              isConnected: () => connected,
+              on: (event, listener) => {
+                if (event === 'disconnected') {
+                  disconnectHandlers.push(() => {
+                    connected = false;
+                    listener();
+                  });
+                }
+              },
+            };
+          },
+        },
+      }),
+      onLog: (level, fields, msg) => logs.push({ level, msg, fields }),
+    });
+    cleanups.push(() => driver.dispose());
+
+    const lease1 = await driver.acquire();
+    expect(xvfbStarts).toHaveLength(1);
+    expect(xvfbStarts[0]?.executablePath).toBe('/usr/bin/Xvfb');
+    expect(xvfbStarts[0]?.width).toBe(1440);
+    expect(xvfbStarts[0]?.height).toBe(960);
+    expect(launchCalls[0]?.['headless']).toBe(false);
+    const launchEnv = launchCalls[0]?.['env'] as Record<string, string>;
+    expect(launchEnv['DISPLAY']).toBe(':91');
+    expect(launchEnv['XAUTHORITY']).toBe('/tmp/ailora-xvfb-1/Xauthority');
+    expect(launchEnv['WAYLAND_DISPLAY']).toBeUndefined();
+    const launchArgs = launchCalls[0]?.['args'] as string[];
+    expect(launchArgs).toContain('--window-size=1440,960');
+    expect(launchArgs).toContain('--window-position=0,0');
+    expect(
+      logs.some((l) => l.msg === 'browser.local.started' && l.fields['display_mode'] === 'xvfb'),
+    ).toBe(true);
+
+    // Unexpected browser disconnect must also tear down Xvfb.
+    disconnectHandlers[0]!();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(xvfbClosed).toEqual([1]);
+    lease1.release();
+
+    // Next acquire starts a fresh Xvfb and tears it down on idle reclaim.
+    const lease2 = await driver.acquire();
+    expect(xvfbStarts).toHaveLength(2);
+    lease2.release();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(xvfbClosed).toEqual([1, 2]);
+  });
+
+  it('respects displayMode auto fallback, xvfb fail-closed, headless opt-out, and skips Xvfb for headless-shell (ADR-0105)', async () => {
+    const warnLogs: string[] = [];
+    const autoFallbackLaunches: Array<Record<string, unknown>> = [];
+    const autoDriver = new LocalPlaywrightBrowserDriver({
+      platform: 'linux',
+      displayMode: 'auto',
+      fileExists: (p) => p === '/usr/bin/google-chrome-stable' || p === '/usr/bin/Xvfb',
+      startProxy: async () => ({ host: '127.0.0.1', port: 44201, close: async () => undefined }),
+      startXvfb: async () => {
+        throw new Error('xvfb spawn failed');
+      },
+      loadPlaywright: async () => ({
+        chromium: {
+          launch: async (opts = {}) => {
+            autoFallbackLaunches.push(opts);
+            return { newContext: async () => ({}), close: async () => undefined };
+          },
+        },
+      }),
+      onLog: (level, _fields, msg) => {
+        if (level === 'warn') warnLogs.push(msg);
+      },
+    });
+    cleanups.push(() => autoDriver.dispose());
+    const lAuto = await autoDriver.acquire();
+    expect(autoFallbackLaunches[0]?.['headless']).toBe(true);
+    expect(warnLogs).toContain('browser.local.xvfb_fallback');
+    lAuto.release();
+
+    // displayMode=xvfb fails closed when Xvfb binary is missing.
+    let proxyClosedOnMissingXvfb = false;
+    const strictDriver = new LocalPlaywrightBrowserDriver({
+      platform: 'linux',
+      displayMode: 'xvfb',
+      fileExists: (p) => p === '/usr/bin/google-chrome-stable',
+      startProxy: async () => ({
+        host: '127.0.0.1',
+        port: 44202,
+        close: async () => {
+          proxyClosedOnMissingXvfb = true;
+        },
+      }),
+      loadPlaywright: async () => ({
+        chromium: {
+          launch: async () => ({ newContext: async () => ({}), close: async () => undefined }),
+        },
+      }),
+    });
+    await expect(strictDriver.acquire()).rejects.toThrow(/AILORA_BROWSER_DISPLAY_MODE=xvfb/);
+    expect(proxyClosedOnMissingXvfb).toBe(true);
+
+    // displayMode=headless skips Xvfb even when /usr/bin/Xvfb exists; headless_shell also skips Xvfb.
+    let xvfbCalls = 0;
+    const headlessLaunches: Array<Record<string, unknown>> = [];
+    const headlessDriver = new LocalPlaywrightBrowserDriver({
+      platform: 'linux',
+      displayMode: 'headless',
+      fileExists: (p) => p === '/usr/bin/google-chrome-stable' || p === '/usr/bin/Xvfb',
+      startProxy: async () => ({ host: '127.0.0.1', port: 44203, close: async () => undefined }),
+      startXvfb: async () => {
+        xvfbCalls += 1;
+        return { display: ':99', xauthorityPath: '/tmp/x', close: async () => undefined };
+      },
+      loadPlaywright: async () => ({
+        chromium: {
+          launch: async (opts = {}) => {
+            headlessLaunches.push(opts);
+            return { newContext: async () => ({}), close: async () => undefined };
+          },
+        },
+      }),
+    });
+    cleanups.push(() => headlessDriver.dispose());
+    const lHeadless = await headlessDriver.acquire();
+    expect(xvfbCalls).toBe(0);
+    expect(headlessLaunches[0]?.['headless']).toBe(true);
+    lHeadless.release();
+
+    // Launch failure closes both Xvfb and SSRF proxy cleanly.
+    let xvfbCleanedOnLaunchErr = false;
+    let proxyCleanedOnLaunchErr = false;
+    const failingLaunchDriver = new LocalPlaywrightBrowserDriver({
+      platform: 'linux',
+      displayMode: 'auto',
+      fileExists: (p) => p === '/usr/bin/google-chrome-stable' || p === '/usr/bin/Xvfb',
+      startProxy: async () => ({
+        host: '127.0.0.1',
+        port: 44204,
+        close: async () => {
+          proxyCleanedOnLaunchErr = true;
+        },
+      }),
+      startXvfb: async () => ({
+        display: ':98',
+        xauthorityPath: '/tmp/x98',
+        close: async () => {
+          xvfbCleanedOnLaunchErr = true;
+        },
+      }),
+      loadPlaywright: async () => ({
+        chromium: {
+          launch: async () => {
+            throw new Error('chrome crashed on startup');
+          },
+        },
+      }),
+    });
+    await expect(failingLaunchDriver.acquire()).rejects.toThrow(
+      /Failed to launch local headed browser/,
+    );
+    expect(xvfbCleanedOnLaunchErr).toBe(true);
+    expect(proxyCleanedOnLaunchErr).toBe(true);
+
+    // headless_shell skips Xvfb in auto mode and fails closed in strict xvfb mode.
+    let shellXvfbCalls = 0;
+    const shellAutoLaunches: Array<Record<string, unknown>> = [];
+    const shellAutoDriver = new LocalPlaywrightBrowserDriver({
+      platform: 'linux',
+      displayMode: 'auto',
+      executablePath: '/opt/pw/chromium_headless_shell-1100/chrome-linux/headless_shell',
+      fileExists: (p) =>
+        p === '/opt/pw/chromium_headless_shell-1100/chrome-linux/headless_shell' ||
+        p === '/usr/bin/Xvfb',
+      startProxy: async () => ({ host: '127.0.0.1', port: 44205, close: async () => undefined }),
+      startXvfb: async () => {
+        shellXvfbCalls += 1;
+        return { display: ':97', xauthorityPath: '/tmp/x97', close: async () => undefined };
+      },
+      loadPlaywright: async () => ({
+        chromium: {
+          launch: async (opts = {}) => {
+            shellAutoLaunches.push(opts);
+            return { newContext: async () => ({}), close: async () => undefined };
+          },
+        },
+      }),
+    });
+    cleanups.push(() => shellAutoDriver.dispose());
+    const lShell = await shellAutoDriver.acquire();
+    expect(shellXvfbCalls).toBe(0);
+    expect(shellAutoLaunches[0]?.['headless']).toBe(true);
+    lShell.release();
+
+    let shellStrictProxyClosed = false;
+    const shellStrictDriver = new LocalPlaywrightBrowserDriver({
+      platform: 'linux',
+      displayMode: 'xvfb',
+      executablePath: '/opt/pw/chromium_headless_shell-1100/chrome-linux/headless_shell',
+      fileExists: (p) =>
+        p === '/opt/pw/chromium_headless_shell-1100/chrome-linux/headless_shell' ||
+        p === '/usr/bin/Xvfb',
+      startProxy: async () => ({
+        host: '127.0.0.1',
+        port: 44206,
+        close: async () => {
+          shellStrictProxyClosed = true;
+        },
+      }),
+      loadPlaywright: async () => ({
+        chromium: {
+          launch: async () => ({ newContext: async () => ({}), close: async () => undefined }),
+        },
+      }),
+    });
+    await expect(shellStrictDriver.acquire()).rejects.toThrow(/not chromium_headless_shell/);
+    expect(shellStrictProxyClosed).toBe(true);
+
+    // ServerConfig parses AILORA_BROWSER_DISPLAY_MODE accurately.
+    expect(loadServerConfig({ NODE_ENV: 'test' }).browserDisplayMode).toBe('auto');
+    expect(
+      loadServerConfig({ NODE_ENV: 'test', AILORA_BROWSER_DISPLAY_MODE: 'xvfb' })
+        .browserDisplayMode,
+    ).toBe('xvfb');
+    expect(
+      loadServerConfig({ NODE_ENV: 'test', AILORA_BROWSER_DISPLAY_MODE: 'headless' })
+        .browserDisplayMode,
+    ).toBe('headless');
+    expect(() =>
+      loadServerConfig({ NODE_ENV: 'test', AILORA_BROWSER_DISPLAY_MODE: 'wayland' }),
+    ).toThrow(/Invalid server environment configuration/);
   });
 });

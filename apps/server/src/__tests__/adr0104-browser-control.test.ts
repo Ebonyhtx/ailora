@@ -34,6 +34,8 @@ import {
   type ManagedBrowserEngine,
   type PlaywrightLoader,
 } from '../capabilities/index.js';
+import { BROWSER_EXTENSION_BUNDLE_FILES } from '../config/extension-bundle.js';
+import { readZipArchive } from '../config/zip.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import {
   AILORA_SELF_KNOWLEDGE_CONTRACT,
@@ -3081,6 +3083,530 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
       expect(verifierPrompt).not.toContain('tab-priv-7');
 
       await manager.closeSession(userSess.id, 'test_done');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('skips redundant Fetch routing in local SSRF-proxied takeover, re-arms on handback, and keeps remote CDP routes armed (ADR-0105)', async () => {
+    const createMockBrowser = (failSecondRoute = false) => {
+      let routeCalls = 0;
+      let unrouteCalls = 0;
+      let routeWsCalls = 0;
+      let clickCalls = 0;
+      const makeLocator = () => ({
+        count: async () => 1,
+        first: () => makeLocator(),
+        click: async () => {
+          clickCalls += 1;
+        },
+        fill: async () => undefined,
+        hover: async () => undefined,
+        selectOption: async () => [],
+      });
+      const fakePage = {
+        goto: async () => ({ status: () => 200 }),
+        setContent: async () => undefined,
+        url: () => 'https://example.com/',
+        title: async () => 'Example',
+        content: async () => '<html><body>ok</body></html>',
+        innerText: async () => 'ok',
+        click: async () => {
+          clickCalls += 1;
+        },
+        fill: async () => undefined,
+        locator: () => makeLocator(),
+        screenshot: async () => Buffer.from('img'),
+        mouse: { wheel: async () => undefined },
+        keyboard: { press: async () => undefined, insertText: async () => undefined },
+        setDefaultTimeout: () => undefined,
+        on: () => undefined,
+        isClosed: () => false,
+      };
+      const browser = {
+        version: () => '159.0.0.0',
+        close: async () => undefined,
+        newContext: async () => ({
+          newPage: async () => fakePage,
+          close: async () => undefined,
+          newCDPSession: async () => ({ send: async () => ({}), on: () => undefined }),
+          on: () => undefined,
+          route: async () => {
+            routeCalls += 1;
+            if (failSecondRoute && routeCalls >= 2) {
+              throw new Error('re-route failed');
+            }
+          },
+          unroute: async () => {
+            unrouteCalls += 1;
+          },
+          routeWebSocket: async () => {
+            routeWsCalls += 1;
+          },
+        }),
+      };
+      return {
+        browser,
+        counts: () => ({ routeCalls, unrouteCalls, routeWsCalls, clickCalls }),
+      };
+    };
+
+    // 1. Standalone user session on local SSRF-proxied driver skips Fetch/WS routes altogether.
+    const standaloneMock = createMockBrowser();
+    const localEngine = new PlaywrightCdpBrowserEngine({
+      localDriver: {
+        acquire: async () => ({ browser: standaloneMock.browser, release: () => undefined }),
+        dispose: async () => undefined,
+      },
+    });
+    await localEngine.open({
+      sessionId: 'sess_local_user',
+      runId: 'user_sess_local_user',
+      dataDir: tmpdir(),
+      cdpUrl: '',
+      initialGuardMode: 'unguarded',
+      skipUserAgentOverride: true,
+    });
+    expect(standaloneMock.counts()).toEqual({
+      routeCalls: 0,
+      unrouteCalls: 0,
+      routeWsCalls: 0,
+      clickCalls: 0,
+    });
+    await localEngine.close('sess_local_user');
+
+    // 2. Agent session on local SSRF-proxied driver arms routes, unroutes on takeover, re-arms on handback,
+    //    and serializes rapid interleaved unguarded -> guarded -> unguarded transitions cleanly.
+    const agentMock = createMockBrowser();
+    const agentLocalEngine = new PlaywrightCdpBrowserEngine({
+      localDriver: {
+        acquire: async () => ({ browser: agentMock.browser, release: () => undefined }),
+        dispose: async () => undefined,
+      },
+    });
+    await agentLocalEngine.open({
+      sessionId: 'sess_local_agent',
+      runId: 'run_local_agent',
+      dataDir: tmpdir(),
+      cdpUrl: '',
+      initialGuardMode: 'guarded',
+      skipUserAgentOverride: true,
+    });
+    expect(agentMock.counts()).toEqual({
+      routeCalls: 1,
+      unrouteCalls: 0,
+      routeWsCalls: 1,
+      clickCalls: 0,
+    });
+    await agentLocalEngine.setGuardMode('sess_local_agent', 'unguarded');
+    expect(agentMock.counts()).toEqual({
+      routeCalls: 1,
+      unrouteCalls: 1,
+      routeWsCalls: 1,
+      clickCalls: 0,
+    });
+    await agentLocalEngine.setGuardMode('sess_local_agent', 'guarded');
+    expect(agentMock.counts()).toEqual({
+      routeCalls: 2,
+      unrouteCalls: 1,
+      routeWsCalls: 1,
+      clickCalls: 0,
+    });
+    // Rapid overlapping toggle settles deterministically in the final requested mode ('guarded').
+    const p1 = agentLocalEngine.setGuardMode('sess_local_agent', 'unguarded');
+    const p2 = agentLocalEngine.setGuardMode('sess_local_agent', 'guarded');
+    await Promise.all([p1, p2]);
+    await agentLocalEngine.click('sess_local_agent', '#ok', { allowed_effects: ['read_only'] });
+    expect(agentMock.counts().clickCalls).toBe(1);
+    await agentLocalEngine.close('sess_local_agent');
+
+    // 3. Re-arm failure on handback fails closed: guarded click is refused (0 real clicks) and reports blocked unknown effect.
+    const failRearmMock = createMockBrowser(true);
+    const failRearmEngine = new PlaywrightCdpBrowserEngine({
+      localDriver: {
+        acquire: async () => ({ browser: failRearmMock.browser, release: () => undefined }),
+        dispose: async () => undefined,
+      },
+    });
+    await failRearmEngine.open({
+      sessionId: 'sess_fail_rearm',
+      runId: 'run_fail_rearm',
+      dataDir: tmpdir(),
+      cdpUrl: '',
+      initialGuardMode: 'guarded',
+      skipUserAgentOverride: true,
+    });
+    await failRearmEngine.setGuardMode('sess_fail_rearm', 'unguarded');
+    await failRearmEngine.setGuardMode('sess_fail_rearm', 'guarded');
+    await failRearmEngine.click('sess_fail_rearm', '#submit', { allowed_effects: ['read_only'] });
+    expect(failRearmMock.counts().clickCalls).toBe(0);
+    expect(failRearmEngine.consumeActionEffects('sess_fail_rearm')).toEqual({
+      effects: ['unknown'],
+      blocked: true,
+    });
+    await failRearmEngine.close('sess_fail_rearm');
+
+    // 4. Custom validateRequestUrl keeps routes armed on localDriver even in unguarded mode.
+    const customValMock = createMockBrowser();
+    const customValEngine = new PlaywrightCdpBrowserEngine({
+      localDriver: {
+        acquire: async () => ({ browser: customValMock.browser, release: () => undefined }),
+        dispose: async () => undefined,
+      },
+    });
+    await customValEngine.open({
+      sessionId: 'sess_custom_val',
+      runId: 'user_sess_custom_val',
+      dataDir: tmpdir(),
+      cdpUrl: '',
+      initialGuardMode: 'unguarded',
+      validateRequestUrl: async () => undefined,
+      skipUserAgentOverride: true,
+    });
+    expect(customValMock.counts()).toEqual({
+      routeCalls: 1,
+      unrouteCalls: 0,
+      routeWsCalls: 1,
+      clickCalls: 0,
+    });
+    await customValEngine.close('sess_custom_val');
+
+    // 5. Remote CDP sidecar sessions keep routes armed even when opened unguarded or switched to takeover.
+    const remoteMock = createMockBrowser();
+    const remoteEngine = new PlaywrightCdpBrowserEngine(async () => ({
+      chromium: {
+        connectOverCDP: async () => remoteMock.browser as never,
+      },
+    }));
+    await remoteEngine.open({
+      sessionId: 'sess_remote_cdp',
+      runId: 'user_sess_remote_cdp',
+      dataDir: tmpdir(),
+      cdpUrl: 'http://127.0.0.1:9222',
+      initialGuardMode: 'unguarded',
+      skipUserAgentOverride: true,
+    });
+    expect(remoteMock.counts()).toEqual({
+      routeCalls: 1,
+      unrouteCalls: 0,
+      routeWsCalls: 1,
+      clickCalls: 0,
+    });
+    await remoteEngine.setGuardMode('sess_remote_cdp', 'unguarded');
+    expect(remoteMock.counts()).toEqual({
+      routeCalls: 1,
+      unrouteCalls: 0,
+      routeWsCalls: 1,
+      clickCalls: 0,
+    });
+    await remoteEngine.close('sess_remote_cdp');
+  });
+
+  it('keeps BrowserExtensionBridge grants idempotent on reconnect and prevents superseded sockets from evicting new live sockets (ADR-0105)', () => {
+    const h = createHarness();
+    try {
+      const pair = h.manager.bridge.createPairingToken('Reconnect Test', h.creds.deviceId);
+      const sentA: unknown[] = [];
+      const sentB: unknown[] = [];
+      let closedAReason: string | undefined;
+      let closedB = false;
+
+      const connA = h.manager.bridge.attachConnection(
+        pair.id,
+        (f) => sentA.push(f),
+        (reason) => {
+          closedAReason = reason ?? 'closed';
+        },
+      );
+      // Repeated grant_tab for same (token, tab, origin) must update in place without duplicate rows or audit spam.
+      const g1 = h.manager.bridge.grantTab(pair.id, {
+        tabId: '42',
+        origin: 'https://github.com',
+        title: 'GitHub',
+      });
+      const g2 = h.manager.bridge.grantTab(pair.id, {
+        tabId: '42',
+        origin: 'https://github.com',
+        title: 'GitHub Updated',
+      });
+      expect(g2.id).toBe(g1.id);
+      expect(h.manager.bridge.listConnectedGrants()).toHaveLength(1);
+      expect(h.manager.bridge.listConnectedGrants()[0]?.title).toBe('GitHub Updated');
+      const auditCount = (
+        h.db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'browser.bridge.tab.granted'`,
+          )
+          .get() as { cnt: number }
+      ).cnt;
+      expect(auditCount).toBe(1);
+
+      // Origin change on the same tab supersedes the previous active row.
+      const g3 = h.manager.bridge.grantTab(pair.id, {
+        tabId: '42',
+        origin: 'https://docs.github.com',
+        title: 'GitHub Docs',
+      });
+      expect(g3.id).not.toBe(g1.id);
+      expect(h.manager.bridge.listConnectedGrants()).toHaveLength(1);
+      expect(h.manager.bridge.listConnectedGrants()[0]?.origin).toBe('https://docs.github.com');
+
+      // Overlapping reconnect replaces connA cleanly; late detach/frame from connA MUST NOT evict connB.
+      const connB = h.manager.bridge.attachConnection(
+        pair.id,
+        (f) => sentB.push(f),
+        () => {
+          closedB = true;
+        },
+      );
+      expect(closedAReason).toBe('Replaced by newer connection');
+      expect(closedB).toBe(false);
+      h.manager.bridge.detachConnection(pair.id, connA);
+      expect(h.manager.bridge.isConnected(pair.id)).toBe(true);
+      // Stale frame from connA is ignored; heartbeat from connB receives pong.
+      h.manager.bridge.handleClientFrame(pair.id, { type: 'heartbeat', ts: 111 }, connA);
+      expect(sentB.some((f) => (f as { type?: string }).type === 'pong')).toBe(false);
+      h.manager.bridge.handleClientFrame(pair.id, { type: 'heartbeat', ts: 222 }, connB);
+      expect(sentB.some((f) => (f as { type?: string }).type === 'pong')).toBe(true);
+      h.manager.bridge.detachConnection(pair.id, connB);
+      expect(h.manager.bridge.isConnected(pair.id)).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('verifies MV3 background.js heartbeat, alarms watchdog, 1008 stop, connectEpoch race settlement, and offline tab prune revoke (ADR-0105)', async () => {
+    const bgSource = readFileSync(
+      resolve(process.cwd(), '..', '..', 'extensions', 'ailora-browser', 'background.js'),
+      'utf8',
+    );
+    const store: Record<string, unknown> = {
+      bridgeUrl: 'wss://ailora.example/browser-bridge',
+      pairingToken: 'brg_test_token',
+      grantedOrigins: { '10': 'https://valid.example', '11': 'https://closed.example' },
+    };
+    const removedPerms: string[][] = [];
+    const createdAlarms: string[] = [];
+    const clearedAlarms: string[] = [];
+    let alarmListener: ((alarm: { name: string }) => void) | undefined;
+    let messageListener:
+      | ((msg: { type: string }, sender: unknown, sendResponse: (r: unknown) => void) => boolean)
+      | undefined;
+
+    class FakeWs {
+      static OPEN = 1;
+      static CONNECTING = 0;
+      static CLOSED = 3;
+      static instances: FakeWs[] = [];
+      readyState = FakeWs.CONNECTING;
+      sent: Array<Record<string, unknown>> = [];
+      closed = false;
+      private readonly listeners = new Map<string, Array<(evt: unknown) => void>>();
+      constructor(public readonly url: string) {
+        FakeWs.instances.push(this);
+      }
+      addEventListener(type: string, fn: (evt: unknown) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      send(raw: string) {
+        this.sent.push(JSON.parse(raw) as Record<string, unknown>);
+      }
+      close() {
+        if (this.closed) return;
+        this.closed = true;
+        this.readyState = FakeWs.CLOSED;
+        this.emit('close', { code: 1000 });
+      }
+      emit(type: string, evt: unknown = {}) {
+        if (type === 'open') this.readyState = FakeWs.OPEN;
+        if (type === 'close') this.readyState = FakeWs.CLOSED;
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn(evt);
+        }
+      }
+    }
+
+    const scheduledIntervals: Array<() => void> = [];
+    const scheduledTimeouts: Array<() => void> = [];
+    const chromeMock = {
+      runtime: {
+        getManifest: () => ({ version: '1.1.0' }),
+        onMessage: {
+          addListener: (fn: typeof messageListener) => {
+            messageListener = fn;
+          },
+        },
+        onStartup: { addListener: () => undefined },
+      },
+      storage: {
+        local: {
+          get: async (keys: string[]) => {
+            const out: Record<string, unknown> = {};
+            for (const k of keys) out[k] = store[k];
+            return out;
+          },
+          set: async (patch: Record<string, unknown>) => {
+            Object.assign(store, patch);
+          },
+          remove: async (keys: string[]) => {
+            for (const k of keys) delete store[k];
+          },
+        },
+      },
+      alarms: {
+        create: async (name: string) => {
+          createdAlarms.push(name);
+        },
+        clear: async (name: string) => {
+          clearedAlarms.push(name);
+        },
+        onAlarm: {
+          addListener: (fn: (alarm: { name: string }) => void) => {
+            alarmListener = fn;
+          },
+        },
+      },
+      tabs: {
+        get: async (id: number) => {
+          if (id === 10) return { id: 10, url: 'https://valid.example/app', title: 'Valid App' };
+          throw new Error('No tab with id');
+        },
+        onRemoved: { addListener: () => undefined },
+      },
+      permissions: {
+        remove: async (perm: { origins: string[] }) => {
+          removedPerms.push(perm.origins);
+        },
+      },
+      action: {
+        setBadgeText: async () => undefined,
+        setBadgeBackgroundColor: async () => undefined,
+      },
+      scripting: { executeScript: async () => [{ result: {} }] },
+      sidePanel: { setPanelBehavior: async () => undefined },
+    };
+
+    const ctx = vm.createContext({
+      chrome: chromeMock,
+      WebSocket: FakeWs,
+      URL,
+      setInterval: (fn: () => void) => {
+        scheduledIntervals.push(fn);
+        return scheduledIntervals.length;
+      },
+      clearInterval: () => undefined,
+      setTimeout: (fn: () => void) => {
+        scheduledTimeouts.push(fn);
+        return scheduledTimeouts.length;
+      },
+      clearTimeout: () => undefined,
+    });
+    vm.runInContext(bgSource, ctx);
+
+    const sendMsg = (type: string) =>
+      new Promise<Record<string, unknown>>((resolveMsg) => {
+        messageListener!({ type }, {}, (r) => resolveMsg(r as Record<string, unknown>));
+      });
+
+    // 1. Superseded CONNECTING socket settles connect() Promise cleanly instead of hanging.
+    const connectP1 = sendMsg('connect');
+    await new Promise((r) => setTimeout(r, 15));
+    expect(FakeWs.instances).toHaveLength(1);
+    const disconnectRes = await sendMsg('disconnect');
+    expect(disconnectRes['ok']).toBe(true);
+    const res1 = await connectP1;
+    expect(res1['ok']).toBe(false);
+
+    // 2. Fresh connect opens socket, sends hello, emits heartbeat, reannounces tab 10, and sends revoke_tab for offline-closed tab 11.
+    const connectP2 = sendMsg('connect');
+    await new Promise((r) => setTimeout(r, 15));
+    const ws2 = FakeWs.instances[FakeWs.instances.length - 1]!;
+    ws2.emit('open');
+    expect((await connectP2)['ok']).toBe(true);
+    expect(createdAlarms).toContain('ailora-bridge-keepalive');
+    expect(ws2.sent[0]?.['type']).toBe('hello');
+    scheduledIntervals[scheduledIntervals.length - 1]!();
+    expect(ws2.sent.some((f) => f['type'] === 'heartbeat')).toBe(true);
+    ws2.emit('message', { data: JSON.stringify({ type: 'hello_ack', token_id: 'tok_1' }) });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ws2.sent.some((f) => f['type'] === 'grant_tab' && f['tab_id'] === '10')).toBe(true);
+    expect(ws2.sent.some((f) => f['type'] === 'revoke_tab' && f['tab_id'] === '11')).toBe(true);
+    expect(removedPerms.flat()).toContain('https://closed.example/*');
+
+    // 3. Transient close triggers backoff reconnect, and alarm watchdog reconnects when offline.
+    ws2.emit('close', { code: 1006 });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(scheduledTimeouts.length).toBeGreaterThan(0);
+    scheduledTimeouts[scheduledTimeouts.length - 1]!();
+    await new Promise((r) => setTimeout(r, 15));
+    const ws3 = FakeWs.instances[FakeWs.instances.length - 1]!;
+    expect(ws3).not.toBe(ws2);
+
+    // 4. Close code 1008 (Unauthorized) permanently disables autoConnect & alarm watchdog.
+    ws3.emit('close', { code: 1008 });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(store['autoConnect']).toBe(false);
+    expect(clearedAlarms).toContain('ailora-bridge-keepalive');
+    const countBeforeAlarm = FakeWs.instances.length;
+    alarmListener!({ name: 'ailora-bridge-keepalive' });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(FakeWs.instances).toHaveLength(countBeforeAlarm);
+  });
+
+  it('serves an authenticated downloadable MV3 Chrome extension ZIP bundle (ADR-0105)', async () => {
+    const h = createHarness();
+    try {
+      const runStore = new RunStore(h.db);
+      const gateway = new ModelGateway({ db: h.db, vault: h.vault, catalog: {} });
+      const steward = new MemorySteward(h.db, gateway);
+      const projector = new IdentityAndMarkdownProjector(h.db, steward);
+      const attentionGate = new AttentionGate(h.db, { dataDir: h.dir });
+      const router = new MainTurnRouter(h.db, runStore, steward, gateway, h.wsHub, undefined, {
+        dataDir: h.dir,
+        projector,
+      });
+      const { app } = createInteractionApp({
+        db: h.db,
+        auth: h.auth,
+        router,
+        runStore,
+        approvalGate: h.approvalGate,
+        wsHub: h.wsHub,
+        steward,
+        projector,
+        attentionGate,
+        gateway,
+        browserSessionManager: h.manager,
+      });
+
+      const unauthRes = await app.request('/api/browser/bridge/extension.zip');
+      expect(unauthRes.status).toBe(401);
+
+      const authRes = await app.request('/api/browser/bridge/extension.zip', {
+        headers: { authorization: `Bearer ${h.creds.deviceToken}` },
+      });
+      expect(authRes.status).toBe(200);
+      expect(authRes.headers.get('content-type')).toBe('application/zip');
+      expect(authRes.headers.get('content-disposition')).toContain('ailora-chrome-extension.zip');
+      expect(authRes.headers.get('cache-control')).toBe('no-store');
+
+      const entries = readZipArchive(Buffer.from(await authRes.arrayBuffer()));
+      const paths = entries.map((e) => e.path).sort();
+      expect(paths).toEqual(
+        BROWSER_EXTENSION_BUNDLE_FILES.map((name) => `ailora-browser/${name}`).sort(),
+      );
+      const manifestEntry = entries.find((e) => e.path === 'ailora-browser/manifest.json');
+      expect(manifestEntry).toBeDefined();
+      const manifest = JSON.parse(manifestEntry!.data.toString('utf8')) as {
+        manifest_version: number;
+        version: string;
+        permissions: string[];
+      };
+      expect(manifest.manifest_version).toBe(3);
+      expect(manifest.permissions).toContain('alarms');
+      expect(manifest.permissions).not.toContain('debugger');
     } finally {
       h.cleanup();
     }

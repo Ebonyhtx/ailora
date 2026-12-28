@@ -21,6 +21,7 @@ COPY packages packages
 COPY apps/server apps/server
 COPY apps/web apps/web
 COPY docs/skills docs/skills
+COPY extensions/ailora-browser extensions/ailora-browser
 COPY scripts/generate-theme-css.mjs scripts/
 RUN pnpm --filter @ailora/protocol build \
   && pnpm --filter @ailora/design-tokens build \
@@ -30,7 +31,8 @@ RUN pnpm --filter @ailora/protocol build \
 RUN pnpm --filter @ailora/server --prod --legacy deploy /out/server \
   && test -f /out/server/dist/main.js \
   && test -d /out/server/dist/db/migrations \
-  && test -d /out/server/dist/docs/skills
+  && test -d /out/server/dist/docs/skills \
+  && test -f /out/server/dist/extensions/ailora-browser/manifest.json
 
 FROM gcr.io/distroless/nodejs24-debian12:nonroot AS runtime
 WORKDIR /app

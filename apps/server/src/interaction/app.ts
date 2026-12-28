@@ -766,9 +766,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     '/browser-bridge',
     upgradeWebSocket(() => {
       let tokenId: string | null = null;
+      let attachedConn: unknown = null;
       const detach = () => {
         if (tokenId && deps.browserSessionManager) {
-          deps.browserSessionManager.bridge.detachConnection(tokenId);
+          deps.browserSessionManager.bridge.detachConnection(tokenId, attachedConn ?? undefined);
         }
       };
       return {
@@ -814,16 +815,20 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
               return;
             }
             tokenId = verified;
-            deps.browserSessionManager.bridge.attachConnection(
+            attachedConn = deps.browserSessionManager.bridge.attachConnection(
               tokenId,
               (frame) => {
                 ws.send(JSON.stringify(frame));
               },
-              () => ws.close(1000, 'Pairing token revoked'),
+              (reason?: string) => ws.close(1000, reason ?? 'Pairing token revoked'),
             );
             return;
           }
-          deps.browserSessionManager.bridge.handleClientFrame(tokenId, raw);
+          deps.browserSessionManager.bridge.handleClientFrame(
+            tokenId,
+            raw,
+            attachedConn ?? undefined,
+          );
         },
         onClose: detach,
         onError: detach,

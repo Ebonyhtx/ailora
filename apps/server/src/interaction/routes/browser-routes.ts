@@ -7,6 +7,7 @@ import {
   BrowserLiveClientFrameSchema,
   BrowserProviderSchema,
 } from '@ailora/protocol';
+import { buildBrowserExtensionZip } from '../../config/extension-bundle.js';
 import { withImmediateTx } from '../../db/index.js';
 import { enqueueSteer } from '../../orchestrator/index.js';
 import { resolveSafeDataPath } from '../library-fs.js';
@@ -376,6 +377,19 @@ export function registerBrowserRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     }
     deps.browserSessionManager.bridge.revokeToken(c.req.param('id'), c.get('session').deviceId);
     return c.json({ ok: true });
+  });
+
+  app.get('/api/browser/bridge/extension.zip', () => {
+    const zipBytes = buildBrowserExtensionZip();
+    return new Response(new Uint8Array(zipBytes), {
+      status: 200,
+      headers: {
+        'content-type': 'application/zip',
+        'content-disposition': 'attachment; filename="ailora-chrome-extension.zip"',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      },
+    });
   });
 }
 

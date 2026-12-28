@@ -535,6 +535,7 @@ export function startAiloraServer(
           executablePath: config.browserExecutablePath,
           idleTimeoutMs: config.browserIdleTimeoutMs,
           noSandbox: config.browserNoSandbox,
+          displayMode: config.browserDisplayMode,
           onLog: (level, fields, message) => {
             if (level === 'warn') logger.warn(fields, message);
             else logger.info(fields, message);

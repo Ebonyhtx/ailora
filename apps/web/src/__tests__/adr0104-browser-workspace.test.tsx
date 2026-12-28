@@ -1051,4 +1051,93 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
       vi.useRealTimers();
     }
   });
+
+  it('downloads the MV3 extension zip from the Local Chrome tab and surfaces errors honestly (ADR-0105)', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([0x50, 0x4b, 0x05, 0x06]), {
+          status: 200,
+          headers: {
+            'content-type': 'application/zip',
+            'content-disposition': 'attachment; filename="ailora-chrome-extension.zip"',
+          },
+        }),
+      )
+      .mockResolvedValueOnce(new Response('unavailable', { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const createObjectURLSpy = vi.fn(() => 'blob:ailora-ext-test');
+    const revokeObjectURLSpy = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectURLSpy,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeObjectURLSpy,
+    });
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+
+    try {
+      render(
+        <BrowserWorkspace
+          copy={copy}
+          locale="zh-CN"
+          docked={false}
+          sessions={[]}
+          selectedSessionId={null}
+          siteStates={[]}
+          bridgeStatus={{ grants: [], tokens: [] }}
+          busy={false}
+          onSelectSession={vi.fn()}
+          onOpenUrl={vi.fn()}
+          onOpenExtensionTab={vi.fn()}
+          onSessionAction={vi.fn()}
+          onSaveLogin={vi.fn()}
+          onDeleteSiteState={vi.fn()}
+          onCreateBridgePair={vi.fn().mockResolvedValue(null)}
+          onRevokeBridgeToken={vi.fn()}
+          onRefresh={vi.fn()}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('tab', { name: copy.browserWorkspace.tabLocalChrome }));
+      const dlBtn = screen.getByTestId('browser-download-extension');
+      fireEvent.click(dlBtn);
+
+      await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/browser/bridge/extension.zip',
+        expect.objectContaining({ method: 'GET', credentials: 'include' }),
+      );
+      expect(createObjectURLSpy).toHaveBeenCalledTimes(1);
+
+      // Failed download surfaces honest alert.
+      fireEvent.click(dlBtn);
+      await waitFor(() =>
+        expect(screen.getByRole('alert').textContent).toContain(
+          copy.browserWorkspace.downloadExtensionFailed,
+        ),
+      );
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        writable: true,
+        value: origCreateObjectURL,
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        writable: true,
+        value: origRevokeObjectURL,
+      });
+      clickSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -7,8 +7,19 @@
  * DNS-pinned SSRF proxy (`browser-ssrf-proxy.ts`), serializes concurrent launches via
  * single-flight, and automatically reclaims both Chromium and the proxy after idle timeout.
  */
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
 import { buildBrowserChildEnv } from '../config/child-env.js';
@@ -361,8 +372,266 @@ export function hasLocalBrowserExecutable(options: LocalBrowserDiscoveryOptions 
   return findPlaywrightHeadlessShellInCache(cacheRoot, platform, fileExists) !== null;
 }
 
-export function buildLocalChromiumLaunchArgs(proxyPort: number): string[] {
-  return [
+export type LocalBrowserDisplayMode = 'auto' | 'xvfb' | 'headless';
+
+export interface XvfbHandle {
+  readonly display: string;
+  readonly xauthorityPath: string;
+  close(): Promise<void>;
+}
+
+export interface XvfbStartOptions {
+  readonly executablePath: string;
+  readonly width: number;
+  readonly height: number;
+  readonly colorDepth?: number | undefined;
+  readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly timeoutMs?: number | undefined;
+}
+
+const DEFAULT_XVFB_SCREEN = { width: 1440, height: 960, colorDepth: 24 } as const;
+const DEFAULT_XVFB_STARTUP_TIMEOUT_MS = 5_000;
+const XVFB_CANDIDATE_PATHS: readonly string[] = ['/usr/bin/Xvfb', '/usr/local/bin/Xvfb'];
+
+/**
+ * Pure-FS lookup for an installed Linux Xvfb binary (no shell exec).
+ */
+export function resolveXvfbExecutable(
+  options: {
+    readonly explicitXvfbPath?: string | undefined;
+    readonly platform?: NodeJS.Platform | undefined;
+    readonly fileExists?: ((path: string) => boolean) | undefined;
+  } = {},
+): string | null {
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'linux') return null;
+  const fileExists = options.fileExists ?? existsSync;
+  const explicit = options.explicitXvfbPath?.trim();
+  if (explicit) {
+    return fileExists(explicit) ? explicit : null;
+  }
+  for (const candidate of XVFB_CANDIDATE_PATHS) {
+    if (fileExists(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Encodes a single `FamilyWild` (`0xffff`) `MIT-MAGIC-COOKIE-1` Xauthority entry so Xvfb
+ * and the paired local Chromium process authenticate exclusively over a private cookie even
+ * when the display number is dynamically assigned via `-displayfd 1`.
+ */
+export function buildXauthorityRecord(cookie: Buffer): Buffer {
+  const authName = Buffer.from('MIT-MAGIC-COOKIE-1', 'ascii');
+  const buf = Buffer.alloc(10 + authName.length + cookie.length);
+  let offset = 0;
+  buf.writeUInt16BE(0xffff, offset); // FamilyWild
+  offset += 2;
+  buf.writeUInt16BE(0, offset); // empty address
+  offset += 2;
+  buf.writeUInt16BE(0, offset); // empty display number (matches any -displayfd display)
+  offset += 2;
+  buf.writeUInt16BE(authName.length, offset);
+  offset += 2;
+  authName.copy(buf, offset);
+  offset += authName.length;
+  buf.writeUInt16BE(cookie.length, offset);
+  offset += 2;
+  cookie.copy(buf, offset);
+  return buf;
+}
+
+/**
+ * Spawns an isolated, loopback-free (`-nolisten tcp`) on-demand `Xvfb` display authenticated
+ * with a private `0o600` Xauthority cookie inside a `0o700` temp directory (ADR-0105).
+ */
+export function startLocalXvfb(options: XvfbStartOptions): Promise<XvfbHandle> {
+  const colorDepth = options.colorDepth ?? DEFAULT_XVFB_SCREEN.colorDepth;
+  const timeoutMs = Math.max(500, options.timeoutMs ?? DEFAULT_XVFB_STARTUP_TIMEOUT_MS);
+  let authDir: string;
+  let xauthorityPath: string;
+  try {
+    authDir = mkdtempSync(join(tmpdir(), 'ailora-xvfb-'));
+    try {
+      chmodSync(authDir, 0o700);
+    } catch {
+      // Non-POSIX filesystems ignore chmod.
+    }
+    xauthorityPath = join(authDir, 'Xauthority');
+    writeFileSync(xauthorityPath, buildXauthorityRecord(randomBytes(16)), { mode: 0o600 });
+  } catch (err) {
+    try {
+      if (authDir!) rmSync(authDir!, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup errors.
+    }
+    return Promise.reject(err);
+  }
+
+  const childEnv = buildBrowserChildEnv(options.env ?? process.env);
+  delete childEnv['DISPLAY'];
+  delete childEnv['WAYLAND_DISPLAY'];
+
+  const args = [
+    '-displayfd',
+    '1',
+    '-screen',
+    '0',
+    `${options.width}x${options.height}x${colorDepth}`,
+    '-nolisten',
+    'tcp',
+    '-auth',
+    xauthorityPath,
+    '+extension',
+    'GLX',
+    '+extension',
+    'RANDR',
+  ];
+
+  return new Promise<XvfbHandle>((resolveStart, rejectStart) => {
+    let settled = false;
+    let exited = false;
+    let stdoutBuf = '';
+    let stderrBuf = '';
+
+    let child;
+    try {
+      child = spawn(options.executablePath, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: childEnv,
+        shell: false,
+        detached: false,
+      });
+    } catch (err) {
+      rmSync(authDir, { recursive: true, force: true });
+      rejectStart(err);
+      return;
+    }
+
+    const cleanupAuthDir = (): void => {
+      try {
+        rmSync(authDir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup errors.
+      }
+    };
+
+    let closePromise: Promise<void> | null = null;
+    const closeHandle = (): Promise<void> => {
+      if (closePromise) return closePromise;
+      closePromise = new Promise<void>((resolveClose) => {
+        if (exited || child.exitCode !== null || child.signalCode !== null) {
+          cleanupAuthDir();
+          resolveClose();
+          return;
+        }
+        let finished = false;
+        const finish = (): void => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(killTimer);
+          cleanupAuthDir();
+          resolveClose();
+        };
+        const killTimer = setTimeout(() => {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+          finish();
+        }, 2_000);
+        killTimer.unref?.();
+        child.once('exit', finish);
+        child.once('error', finish);
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          finish();
+        }
+      });
+      return closePromise;
+    };
+
+    const failStart = (message: string, cause?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(startupTimer);
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      cleanupAuthDir();
+      rejectStart(new Error(message, cause !== undefined ? { cause } : undefined));
+    };
+
+    const startupTimer = setTimeout(() => {
+      failStart(`Xvfb did not become ready within ${timeoutMs}ms`);
+    }, timeoutMs);
+    startupTimer.unref?.();
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      stdoutBuf += chunk.toString('utf8');
+      if (stdoutBuf.length > 256) {
+        failStart('Xvfb wrote unexpected stdout output before reporting display number');
+        return;
+      }
+      const nlIndex = stdoutBuf.indexOf('\n');
+      if (nlIndex === -1) return;
+      const rawDisplay = stdoutBuf.slice(0, nlIndex).trim();
+      if (!/^\d{1,5}$/.test(rawDisplay)) {
+        failStart(`Xvfb reported invalid display number: "${rawDisplay}"`);
+        return;
+      }
+      const num = Number.parseInt(rawDisplay, 10);
+      if (!Number.isInteger(num) || num < 0 || num > 65_535) {
+        failStart(`Xvfb display number out of range: "${rawDisplay}"`);
+        return;
+      }
+      settled = true;
+      clearTimeout(startupTimer);
+      resolveStart({
+        display: `:${num}`,
+        xauthorityPath,
+        close: closeHandle,
+      });
+    });
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderrBuf.length < 1024) {
+        stderrBuf += chunk.toString('utf8').slice(0, 1024 - stderrBuf.length);
+      }
+    });
+
+    child.once('error', (err) => {
+      exited = true;
+      failStart(`Failed to spawn Xvfb (${options.executablePath}): ${err.message}`, err);
+    });
+
+    child.once('exit', (code, signal) => {
+      exited = true;
+      if (!settled) {
+        const detail = stderrBuf.trim() ? `: ${stderrBuf.trim().slice(0, 240)}` : '';
+        failStart(
+          `Xvfb exited before reporting display (code=${String(code)}, signal=${String(signal)})${detail}`,
+        );
+      } else {
+        cleanupAuthDir();
+      }
+    });
+  });
+}
+
+export function buildLocalChromiumLaunchArgs(
+  proxyPort: number,
+  options?: {
+    readonly headed?: boolean | undefined;
+    readonly viewport?: { readonly width: number; readonly height: number } | undefined;
+  },
+): string[] {
+  const args = [
     `--proxy-server=http://127.0.0.1:${proxyPort}`,
     '--proxy-bypass-list=<-loopback>',
     '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1',
@@ -380,15 +649,24 @@ export function buildLocalChromiumLaunchArgs(proxyPort: number): string[] {
     '--no-first-run',
     '--no-default-browser-check',
   ];
+  if (options?.headed) {
+    const width = options.viewport?.width ?? DEFAULT_XVFB_SCREEN.width;
+    const height = options.viewport?.height ?? DEFAULT_XVFB_SCREEN.height;
+    args.push(`--window-size=${width},${height}`, '--window-position=0,0');
+  }
+  return args;
 }
 
 export interface LocalPlaywrightBrowserDriverOptions {
   readonly executablePath?: string | undefined;
   readonly idleTimeoutMs?: number | undefined;
   readonly noSandbox?: boolean | undefined;
+  readonly displayMode?: LocalBrowserDisplayMode | undefined;
+  readonly xvfbPath?: string | undefined;
   readonly loadPlaywright?: LocalPlaywrightLoader | undefined;
   readonly startProxy?:
     ((options?: BrowserSsrfProxyOptions) => Promise<BrowserSsrfProxyHandle>) | undefined;
+  readonly startXvfb?: ((options: XvfbStartOptions) => Promise<XvfbHandle>) | undefined;
   readonly platform?: NodeJS.Platform | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly fileExists?: ((path: string) => boolean) | undefined;
@@ -400,6 +678,7 @@ export interface LocalPlaywrightBrowserDriverOptions {
 interface ActiveLocalInstance {
   readonly browser: LocalPlaywrightBrowser;
   readonly proxy: BrowserSsrfProxyHandle;
+  readonly xvfb: XvfbHandle | null;
   readonly executablePath: string;
   readonly source: 'explicit' | 'playwright' | 'system';
   activeLeases: number;
@@ -469,6 +748,7 @@ export class LocalPlaywrightBrowserDriver implements LocalBrowserDriver<LocalPla
     instance.closed = true;
     await instance.browser.close().catch(() => undefined);
     await instance.proxy.close().catch(() => undefined);
+    await instance.xvfb?.close().catch(() => undefined);
     this.options.onLog?.(
       'info',
       { reason, executable: instance.executablePath, source: instance.source },
@@ -518,12 +798,82 @@ export class LocalPlaywrightBrowserDriver implements LocalBrowserDriver<LocalPla
         'Local browser driver was shut down during launch',
       );
     }
+    let xvfb: XvfbHandle | null = null;
+    const effectivePlatform = this.options.platform ?? process.platform;
+    const displayMode: LocalBrowserDisplayMode = this.options.displayMode ?? 'auto';
+    if (displayMode === 'xvfb' && effectivePlatform === 'linux' && discovered.isHeadlessShell) {
+      await proxy.close().catch(() => undefined);
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'AILORA_BROWSER_DISPLAY_MODE=xvfb requires full Chrome/Chromium, not chromium_headless_shell',
+      );
+    }
+    const wantsXvfb =
+      displayMode !== 'headless' && effectivePlatform === 'linux' && !discovered.isHeadlessShell;
+    if (wantsXvfb) {
+      const xvfbExecutable = resolveXvfbExecutable({
+        explicitXvfbPath: this.options.xvfbPath,
+        platform: effectivePlatform,
+        fileExists: this.options.fileExists,
+      });
+      if (!xvfbExecutable) {
+        if (displayMode === 'xvfb') {
+          await proxy.close().catch(() => undefined);
+          throw new AiloraError(
+            'ERR_SANDBOX_BROKER_UNAVAILABLE',
+            'AILORA_BROWSER_DISPLAY_MODE=xvfb requires Xvfb, but Xvfb was not found on disk',
+          );
+        }
+      } else {
+        const startXvfbFn = this.options.startXvfb ?? startLocalXvfb;
+        try {
+          xvfb = await startXvfbFn({
+            executablePath: xvfbExecutable,
+            width: DEFAULT_XVFB_SCREEN.width,
+            height: DEFAULT_XVFB_SCREEN.height,
+            colorDepth: DEFAULT_XVFB_SCREEN.colorDepth,
+            env: this.options.env ?? process.env,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (displayMode === 'xvfb') {
+            await proxy.close().catch(() => undefined);
+            throw new AiloraError(
+              'ERR_SANDBOX_BROKER_UNAVAILABLE',
+              `Failed to start Xvfb display for headed browser: ${msg}`,
+              { cause: err },
+            );
+          }
+          this.options.onLog?.(
+            'warn',
+            { executable: xvfbExecutable, error: msg },
+            'browser.local.xvfb_fallback',
+          );
+          xvfb = null;
+        }
+        if (this.disposed) {
+          await xvfb?.close().catch(() => undefined);
+          await proxy.close().catch(() => undefined);
+          throw new AiloraError(
+            'ERR_SANDBOX_BROKER_UNAVAILABLE',
+            'Local browser driver was shut down during launch',
+          );
+        }
+      }
+    }
+
     let browser: LocalPlaywrightBrowser | null = null;
     try {
-      const args = buildLocalChromiumLaunchArgs(proxy.port);
+      const headed = xvfb !== null;
+      const args = buildLocalChromiumLaunchArgs(proxy.port, headed ? { headed: true } : undefined);
       const env = buildBrowserChildEnv(this.options.env ?? process.env);
+      if (xvfb) {
+        delete env['WAYLAND_DISPLAY'];
+        env['DISPLAY'] = xvfb.display;
+        env['XAUTHORITY'] = xvfb.xauthorityPath;
+      }
       browser = await pw.chromium.launch({
-        headless: true,
+        headless: !headed,
         executablePath: discovered.path,
         chromiumSandbox: !(this.options.noSandbox === true),
         ...(discovered.isHeadlessShell ? {} : { ignoreDefaultArgs: ['--enable-automation'] }),
@@ -535,10 +885,11 @@ export class LocalPlaywrightBrowserDriver implements LocalBrowserDriver<LocalPla
         args,
       });
     } catch (err) {
+      await xvfb?.close().catch(() => undefined);
       await proxy.close().catch(() => undefined);
       const rawMsg = err instanceof Error ? err.message : String(err);
       const needsSandboxHint =
-        (this.options.platform ?? process.platform) === 'linux' &&
+        effectivePlatform === 'linux' &&
         !this.options.noSandbox &&
         /(?:no-sandbox|zygote|apparmor|userns|sandbox|root without)/i.test(rawMsg);
       const hint = needsSandboxHint
@@ -546,7 +897,7 @@ export class LocalPlaywrightBrowserDriver implements LocalBrowserDriver<LocalPla
         : '';
       throw new AiloraError(
         'ERR_SANDBOX_BROKER_UNAVAILABLE',
-        `Failed to launch local headless browser (${discovered.path}): ${rawMsg}${hint}`,
+        `Failed to launch local ${xvfb ? 'headed' : 'headless'} browser (${discovered.path}): ${rawMsg}${hint}`,
         { cause: err },
       );
     }
@@ -554,6 +905,7 @@ export class LocalPlaywrightBrowserDriver implements LocalBrowserDriver<LocalPla
     const created: ActiveLocalInstance = {
       browser,
       proxy,
+      xvfb,
       executablePath: discovered.path,
       source: discovered.source,
       activeLeases: 0,
@@ -576,6 +928,7 @@ export class LocalPlaywrightBrowserDriver implements LocalBrowserDriver<LocalPla
       if (!created.closed) {
         created.closed = true;
         void created.proxy.close().catch(() => undefined);
+        void created.xvfb?.close().catch(() => undefined);
         this.options.onLog?.(
           'warn',
           { executable: created.executablePath },
@@ -592,6 +945,8 @@ export class LocalPlaywrightBrowserDriver implements LocalBrowserDriver<LocalPla
         source: created.source,
         proxy_port: created.proxy.port,
         sandbox: !(this.options.noSandbox === true),
+        display_mode: created.xvfb ? 'xvfb' : 'headless',
+        ...(created.xvfb ? { display: created.xvfb.display } : {}),
       },
       'browser.local.started',
     );

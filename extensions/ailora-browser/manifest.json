@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Ailora Browser Bridge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Let Ailora operate only the tab you explicitly grant, with a visible indicator and instant handback.",
   "minimum_chrome_version": "116",
-  "permissions": ["tabs", "storage", "sidePanel", "scripting"],
+  "permissions": ["tabs", "storage", "sidePanel", "scripting", "alarms"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "background": {
     "service_worker": "background.js",
