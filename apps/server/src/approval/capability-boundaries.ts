@@ -60,8 +60,10 @@ export interface PermissionDetail {
   readonly runner_device_id?: string | undefined;
   readonly runner_permission_request_id?: string | undefined;
   readonly workspace_path?: string | undefined;
-  /** Existing `allow web reading` policy fallback for read-only HTTP tools, not a grant. */
+  /** Existing `allow web reading` policy fallback for read-only HTTP & clean browser reads, not a grant. */
   readonly allow_default_read?: boolean | undefined;
+  /** Host-verified active Chrome extension tab grant matching both tab_id and origin (ADR-0108). */
+  readonly extension_tab_granted?: boolean | undefined;
   /** Structural Tier-2/3 MCP tool provenance (ADR-0093). */
   readonly mcp_server_id?: string | undefined;
   readonly mcp_server_name?: string | undefined;

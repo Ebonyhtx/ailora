@@ -6,6 +6,7 @@ import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import {
   AiloraError,
+  ApprovalActionDetailSchema,
   type BrokerExecRequest,
   type BrowserActionEffectReport,
   type BrokerExecResponse,
@@ -16,6 +17,7 @@ import {
   ApprovalGate,
   AutonomyGrantStore,
   ConnectorPolicyStore,
+  PermissionEngine,
   PreapprovalStore,
 } from '../approval/index.js';
 import {
@@ -1561,6 +1563,385 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_DENIED' });
       expect(grants.getById(grantId)?.used_count).toBe(1);
       await h.sessionManager.closeSession(session.id);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('ADR-0108: allows read-only browsing on granted extension tabs and clean web_fetch=auto sessions while keeping mutations, saved logins, ask mode, deny, and inbound_email fail-closed', async () => {
+    const h = createHarness();
+    try {
+      const bridge = h.bridge;
+      const pairing = bridge.createPairingToken('Chrome ADR0108', h.deviceId, T0);
+      bridge.grantTab(pairing.id, { tabId: 'tab_feed_1', origin: 'https://feed.example.com' });
+      const dispatchedActions: string[] = [];
+      bridge.attachConnection(pairing.id, (frame) => {
+        if (frame['type'] !== 'action') return;
+        const action = String(frame['action']);
+        dispatchedActions.push(action);
+        const requestId = String(frame['request_id']);
+        queueMicrotask(() => {
+          bridge.handleClientFrame(pairing.id, {
+            type: 'action_result',
+            request_id: requestId,
+            ok: true,
+            result:
+              action === 'screenshot'
+                ? { screenshot_b64: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64') }
+                : {
+                    url: String(frame['url'] ?? 'https://feed.example.com/watch'),
+                    title: 'Feed',
+                    text: 'Video item #2',
+                  },
+          });
+        });
+      });
+
+      // Even when web_fetch is explicitly 'ask', an explicitly granted connected Chrome tab
+      // authorizes read-only browsing without a second confirmation card.
+      const nowIso = new Date(T0).toISOString();
+      h.db
+        .prepare(
+          "INSERT OR REPLACE INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)",
+        )
+        .run(JSON.stringify({ web_fetch: 'ask' }), nowIso);
+      const extSession = await h.sessionManager.openSession({
+        runId: 'run_web_1',
+        provider: 'extension-tab',
+        tabId: 'tab_feed_1',
+      });
+      const extSnap = await h.sessionManager.performAction({
+        session_id: extSession.id,
+        action: 'snapshot',
+      });
+      expect(extSnap.ok).toBe(true);
+      const extScroll = await h.sessionManager.performAction({
+        session_id: extSession.id,
+        action: 'scroll',
+        direction: 'down',
+      });
+      expect(extScroll.ok).toBe(true);
+      const extNav = await h.sessionManager.performAction({
+        session_id: extSession.id,
+        action: 'navigate',
+        url: 'https://feed.example.com/explore',
+      });
+      expect(extNav.ok).toBe(true);
+      expect(dispatchedActions).toEqual(['snapshot', 'scroll', 'navigate']);
+
+      // Audited honestly as extension_tab_read_only and projected cleanly in authorizations API.
+      const auditCount = (
+        h.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'permission.auto_allowed' AND json_extract(metadata_json, '$.reason_code') = 'extension_tab_read_only'",
+          )
+          .get() as { cnt: number }
+      ).cnt;
+      expect(auditCount).toBe(3);
+      const authRes = await h.app.request('/api/authorizations', { headers: h.headers });
+      expect(authRes.status).toBe(200);
+      const authBody = (await authRes.json()) as {
+        recent_activity: Array<{ summary_zh: string; summary_en: string }>;
+      };
+      expect(
+        authBody.recent_activity.some((entry) => entry.summary_zh.includes('在已授权的')),
+      ).toBe(true);
+
+      // DOM mutations (click/type/press_key/select_option/hover) on the granted tab MUST STILL fail closed.
+      for (const mutation of [
+        { action: 'click' as const, selector: '#like' },
+        { action: 'type' as const, selector: '#comment', text: 'hi' },
+        { action: 'press_key' as const, key: 'Enter' },
+        { action: 'select_option' as const, selector: '#sort', value: 'latest' },
+        { action: 'hover' as const, selector: '#menu' },
+      ]) {
+        await expect(
+          h.sessionManager.performAction({ session_id: extSession.id, ...mutation }),
+        ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      }
+
+      // B1: Explicit permission_mode='ask' skips the read-only extension-tab fallback AND strips
+      // host-only `extension_tab_granted` so `approval_request.detail` passes strict schema validation.
+      const askErr = await h.sessionManager
+        .performAction({
+          session_id: extSession.id,
+          action: 'scroll',
+          direction: 'down',
+          permission_mode: 'ask',
+        })
+        .catch((err: unknown) => err);
+      expect(askErr).toBeInstanceOf(AiloraError);
+      expect((askErr as AiloraError).code).toBe('ERR_APPROVAL_REQUIRED');
+      const askDetail = (
+        (askErr as AiloraError).details?.['approval_request'] as
+          { detail?: Record<string, unknown> } | undefined
+      )?.detail;
+      expect(askDetail).toBeDefined();
+      expect('extension_tab_granted' in (askDetail ?? {})).toBe(false);
+      expect(ApprovalActionDetailSchema.safeParse(askDetail).success).toBe(true);
+
+      // B2: Step 4 honors defer_consumption (a failed extension dispatch writes 0 new audits and
+      // leaves a matching active once-approval unconsumed) AND rejects risk_tier='high'.
+      const activeOnce = h.approvalGate.createPendingApproval({
+        runId: 'run_web_1',
+        cardMessageId: 'msg_ext_step4_defer',
+        connector: 'browser',
+        destination: 'https://feed.example.com',
+        useCase: 'browser_scroll',
+        impactSummary: '查看 feed.example.com 的页面',
+        scope: 'once',
+        riskTier: 'medium',
+        nowMs: T0,
+      });
+      h.approvalGate.decideApproval(
+        activeOnce.id,
+        { decision: 'approve', scope: 'once', decided_by_device_id: h.deviceId },
+        { nowMs: T0 },
+      );
+      let failNextExt = true;
+      bridge.attachConnection(pairing.id, (frame) => {
+        if (frame['type'] !== 'action') return;
+        const requestId = String(frame['request_id']);
+        queueMicrotask(() => {
+          bridge.handleClientFrame(pairing.id, {
+            type: 'action_result',
+            request_id: requestId,
+            ok: !failNextExt,
+            ...(failNextExt
+              ? { error: 'tab crashed mid-scroll' }
+              : {
+                  result: {
+                    url: 'https://feed.example.com/watch',
+                    title: 'Feed',
+                    text: 'Video item #3',
+                  },
+                }),
+          });
+        });
+      });
+      const auditsBeforeFail = (
+        h.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'permission.auto_allowed' AND json_extract(metadata_json, '$.reason_code') = 'extension_tab_read_only'",
+          )
+          .get() as { cnt: number }
+      ).cnt;
+      await expect(
+        h.sessionManager.performAction({
+          session_id: extSession.id,
+          action: 'scroll',
+          direction: 'down',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_BROWSER_BRIDGE_UNAVAILABLE' });
+      const auditsAfterFail = (
+        h.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'permission.auto_allowed' AND json_extract(metadata_json, '$.reason_code') = 'extension_tab_read_only'",
+          )
+          .get() as { cnt: number }
+      ).cnt;
+      expect(auditsAfterFail).toBe(auditsBeforeFail);
+      expect(h.approvalGate.getById(activeOnce.id)?.consumed_at).toBeNull();
+      // Once dispatch succeeds, deferred finalization records the audit and retires the once approval.
+      failNextExt = false;
+      const okScroll = await h.sessionManager.performAction({
+        session_id: extSession.id,
+        action: 'scroll',
+        direction: 'down',
+      });
+      expect(okScroll.ok).toBe(true);
+      expect(h.approvalGate.getById(activeOnce.id)?.consumed_at).not.toBeNull();
+
+      // Direct PermissionEngine boundary: browser_click AND risk_tier='high' MUST NEVER match Step 4.
+      const engine = new PermissionEngine({ approvalGate: h.approvalGate });
+      const clickDecision = engine.evaluate({
+        connector: 'browser',
+        use_case: 'browser_click',
+        destination: 'https://feed.example.com',
+        risk_tier: 'medium',
+        run_id: 'run_web_1',
+        detail: {
+          origin: 'https://feed.example.com',
+          effects: ['read_only'],
+          action: 'click',
+          extension_tab_granted: true,
+        },
+        nowMs: T0,
+      });
+      expect(clickDecision.outcome).toBe('ask_user');
+      const highRiskDecision = engine.evaluate({
+        connector: 'browser',
+        use_case: 'browser_navigate',
+        destination: 'https://feed.example.com',
+        risk_tier: 'high',
+        run_id: 'run_web_1',
+        detail: {
+          origin: 'https://feed.example.com',
+          effects: ['read_only'],
+          extension_tab_granted: true,
+          allow_default_read: true,
+        },
+        nowMs: T0,
+      });
+      expect(highRiskDecision.outcome).toBe('ask_user');
+
+      // Disconnected extension tab does NOT auto-allow via extension_tab_granted.
+      bridge.detachConnection(pairing.id);
+      await expect(
+        h.sessionManager.performAction({ session_id: extSession.id, action: 'snapshot' }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+
+      // Clean unauthenticated cloud browsing respects web_fetch='ask' (blocks) vs web_fetch='auto' (allows).
+      await expect(
+        h.sessionManager.openSession({
+          runId: 'run_web_1',
+          provider: 'server-headless',
+          url: 'https://public.example.com/news',
+          allowedDomains: ['public.example.com'],
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+
+      h.db
+        .prepare(
+          "INSERT OR REPLACE INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)",
+        )
+        .run(JSON.stringify({ web_fetch: 'auto' }), nowIso);
+      const cleanCloud = await h.sessionManager.openSession({
+        runId: 'run_web_1',
+        provider: 'server-headless',
+        url: 'https://public.example.com/news',
+        allowedDomains: ['public.example.com'],
+      });
+      expect(cleanCloud.state).toBe('agent_control');
+      const cleanScroll = await h.sessionManager.performAction({
+        session_id: cleanCloud.id,
+        action: 'scroll',
+        direction: 'down',
+      });
+      expect(cleanScroll.ok).toBe(true);
+
+      // Inbound-email turns NEVER inherit web_fetch='auto' for browser read-only navigation.
+      await expect(
+        h.sessionManager.openSession({
+          runId: 'run_web_1',
+          provider: 'server-headless',
+          url: 'https://public.example.com/mail-link',
+          allowedDomains: ['public.example.com'],
+          originChannel: 'inbound_email',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+
+      // Sites with a saved browser_site_states login MUST STILL ask even when web_fetch='auto'.
+      h.db
+        .prepare(
+          `INSERT INTO browser_site_states (
+             id, origin, site_label, vault_handle, cookie_count, expires_at, last_used_at, created_at, updated_at
+           ) VALUES ('bstate_guard_1', 'https://private.example.com', 'private.example.com', 'cred://browser_state_guard', 2, NULL, NULL, ?, ?)`,
+        )
+        .run(nowIso, nowIso);
+      await expect(
+        h.sessionManager.openSession({
+          runId: 'run_web_1',
+          provider: 'server-headless',
+          url: 'https://private.example.com/dashboard',
+          allowedDomains: ['private.example.com'],
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+
+      // B3: A managed session opened with profileKey targeting a saved login site MUST NOT
+      // inherit web_fetch='auto' even when navigating to a sibling subdomain without its own row.
+      const profileSession = await h.sessionManager.openSession({
+        runId: 'run_web_1',
+        provider: 'server-headless',
+        profileKey: 'https://private.example.com',
+        allowedDomains: ['private.example.com', 'api.private.example.com'],
+      });
+      await expect(
+        h.sessionManager.performAction({
+          session_id: profileSession.id,
+          action: 'navigate',
+          url: 'https://api.private.example.com/account',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      await h.sessionManager.closeSession(profileSession.id);
+
+      // R2 Major 1: In-session human takeover -> handback (unsaved login) marks the managed
+      // session authenticated so subsequent reads NEVER fall back to web_fetch='auto'.
+      const takenSession = await h.sessionManager.openSession({
+        runId: 'run_web_1',
+        provider: 'server-headless',
+        url: 'https://public.example.com/login-entry',
+        allowedDomains: ['public.example.com', 'api.public.example.com'],
+      });
+      await h.sessionManager.performAction({
+        session_id: takenSession.id,
+        action: 'takeover',
+        actor: 'user',
+      });
+      h.engine.handbackSnapshot = snapshotForUrl('https://public.example.com/signed-in', {
+        title: 'Signed In',
+      });
+      await h.sessionManager.performAction({
+        session_id: takenSession.id,
+        action: 'handback',
+        actor: 'user',
+      });
+      await expect(
+        h.sessionManager.performAction({
+          session_id: takenSession.id,
+          action: 'navigate',
+          url: 'https://api.public.example.com/me',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      await h.sessionManager.closeSession(takenSession.id);
+
+      // R2 Minor 2: Step 3 autonomy grant and Step 5 explicit approval_id take precedence over
+      // Step 4 browser read-only fallbacks.
+      const step3GrantId = grantSite(h, 'https://precedence.example.com', { task_id: 'run_web_1' });
+      const grantsStore = new AutonomyGrantStore(h.db);
+      const step3Session = await h.sessionManager.openSession({
+        runId: 'run_web_1',
+        provider: 'server-headless',
+        url: 'https://precedence.example.com/start',
+        allowedDomains: ['precedence.example.com'],
+      });
+      expect(grantsStore.getById(step3GrantId)?.used_count).toBe(1);
+      const step5Approval = h.approvalGate.createPendingApproval({
+        runId: 'run_web_1',
+        cardMessageId: 'msg_step5_prec',
+        connector: 'browser',
+        destination: 'https://precedence.example.com',
+        useCase: 'browser_scroll',
+        impactSummary: '查看 precedence.example.com 的页面',
+        scope: 'once',
+        riskTier: 'medium',
+        nowMs: T0,
+      });
+      h.approvalGate.decideApproval(
+        step5Approval.id,
+        { decision: 'approve', scope: 'once', decided_by_device_id: h.deviceId },
+        { nowMs: T0 },
+      );
+      const step5Scroll = await h.sessionManager.performAction({
+        session_id: step3Session.id,
+        action: 'scroll',
+        direction: 'down',
+        approval_id: step5Approval.id,
+      });
+      expect(step5Scroll.ok).toBe(true);
+      expect(h.approvalGate.getById(step5Approval.id)?.consumed_at).not.toBeNull();
+      expect(grantsStore.getById(step3GrantId)?.used_count).toBe(1);
+      await h.sessionManager.closeSession(step3Session.id);
+
+      // Connector policy 'deny' still blocks the granted extension tab immediately.
+      h.connectorPolicy.set('browser', { mode: 'deny' }, h.deviceId);
+      await expect(
+        h.sessionManager.performAction({ session_id: extSession.id, action: 'snapshot' }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_DENIED' });
+
+      h.connectorPolicy.set('browser', { mode: 'ask' }, h.deviceId);
+      await h.sessionManager.closeSession(cleanCloud.id);
+      await h.sessionManager.closeSession(extSession.id);
     } finally {
       h.cleanup();
     }

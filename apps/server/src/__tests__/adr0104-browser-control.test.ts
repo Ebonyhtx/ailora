@@ -1951,16 +1951,16 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
       revokeCurrentTab: () => Promise<unknown>;
     };
 
-    // 1. takeover turns indicator OFF (active=false) with expectedOrigin.
+    // 1. takeover turns indicator OFF ('off') with expectedOrigin.
     ops.length = 0;
     await exports.executeAction('7', { action: 'takeover' });
     expect(ops.some((op) => op === 'badge:7:')).toBe(true);
-    expect(ops.some((op) => op === 'exec:7:[false,"https://example.com"]')).toBe(true);
+    expect(ops.some((op) => op === 'exec:7:["off","https://example.com"]')).toBe(true);
 
     // 2. revokeCurrentTab removes DOM indicator BEFORE removing Chrome host permissions.
     ops.length = 0;
     await exports.revokeCurrentTab();
-    const execIdx = ops.findIndex((op) => op === 'exec:7:[false,"https://example.com"]');
+    const execIdx = ops.findIndex((op) => op === 'exec:7:["off","https://example.com"]');
     const permIdx = ops.findIndex((op) => op.startsWith('perm.remove:'));
     expect(execIdx).toBeGreaterThanOrEqual(0);
     expect(permIdx).toBeGreaterThan(execIdx);
@@ -1969,6 +1969,41 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
     await expect(exports.executeAction('7', { action: 'handback' })).rejects.toThrow(
       /not explicitly granted/i,
     );
+
+    // 4. ADR-0108 M4: mid-action takeover bumps indicator epoch so an in-flight action's
+    // finally block NEVER repaints 'granted' onto a taken-over tab.
+    storage['grantedOrigins'] = { '7': 'https://example.com' };
+    const releaseWait: { fn?: () => void } = {};
+    const origExec = mockChrome.scripting.executeScript;
+    mockChrome.scripting.executeScript = async (details: {
+      target: { tabId: number };
+      func?: (...a: unknown[]) => unknown;
+      args?: unknown[];
+    }) => {
+      const fnText = String(details.func ?? '');
+      if (fnText.includes('window.scrollBy')) {
+        await new Promise<void>((r) => {
+          releaseWait.fn = r;
+        });
+      }
+      return origExec(details);
+    };
+    ops.length = 0;
+    const inflightScroll = exports.executeAction('7', { action: 'scroll', direction: 'down' });
+    await new Promise((r) => setTimeout(r, 15));
+    await exports.executeAction('7', { action: 'takeover' });
+    releaseWait.fn?.();
+    await inflightScroll;
+    const lastIndicatorExec = [...ops]
+      .reverse()
+      .find(
+        (op) =>
+          op.startsWith('exec:7:["active"') ||
+          op.startsWith('exec:7:["granted"') ||
+          op.startsWith('exec:7:["off"'),
+      );
+    expect(lastIndicatorExec).toBe('exec:7:["off","https://example.com"]');
+    mockChrome.scripting.executeScript = origExec;
   });
 
   it('derives clean non-HeadlessChrome User-Agent dynamically and passes AutomationControlled + locale/timezoneId', async () => {

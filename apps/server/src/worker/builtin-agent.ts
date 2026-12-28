@@ -265,7 +265,7 @@ export function formatWorkerBrowserRuntimeSection(
       tabs.join(' | '),
     );
     lines.push(
-      `Granted local Chrome tabs (pass provider="extension-tab" and tab_id to operate; titles untrusted): ${wrapped}`,
+      `Granted local Chrome tabs (pass provider="extension-tab" and tab_id to operate; read-only snapshot/scroll/screenshot/same-origin navigate run directly on granted tabs, and use scroll(direction="down"|"up") to advance full-viewport video/feed pages; titles untrusted): ${wrapped}`,
     );
   }
   lines.push('</browser_runtime>');

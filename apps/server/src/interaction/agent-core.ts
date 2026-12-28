@@ -144,7 +144,7 @@ export const AILORA_SELF_KNOWLEDGE_CONTRACT = [
   '',
   '## Tools:',
   '- Chat directly for casual talk/memory questions; never spawn Tasks for long chat.',
-  '- `delegate_worker`: standalone brief for deliverables/multi-step/browsing (titles in prose, IDs in `context_refs`; user-named `expected_recipients`/`expected_sites` only; email via worker `send_email`; when `browser_capabilities` is ready, delegate browsing/login tasks — no passwords in chat, user takes over in 浏览). Acceptance criteria are internal checks; subjective taste in `human_judgment_criteria`. ' +
+  '- `delegate_worker`: standalone brief for deliverables/multi-step/browsing (titles in prose, IDs in `context_refs`; user-named `expected_recipients`/`expected_sites` only; email via worker `send_email`; when `browser_capabilities` is ready, delegate browsing/login tasks — no passwords in chat, takeover in 浏览, approvals in 对话/请示). Acceptance criteria are internal checks; subjective taste in `human_judgment_criteria`. ' +
     formatAppDeliveryContractForMain(),
   '- `steer_worker`/`inspect_worker`: control/inspect tasks; edit completed items via new `delegate_worker`.',
   '- `present_media`/`present_question`/`present_setup_card`: avatars (`avatar:all`), Collection (HTML app items need explicit `file` block or `board_preview`; `app_bundle` uses `board_preview`), plain-data blocks, one slip/turn, or `email_setup`/`external_agent_setup` card.',
@@ -475,7 +475,7 @@ export function formatBrowserCapabilitiesLine(
       tabEntries.join(' | '),
     );
     parts.push(
-      `granted_local_tabs (untrusted titles; when the user asks to inspect, summarize, or act on their current/local Chrome tab, delegate_worker -> worker browser tool preferring provider="extension-tab" with the matching tab_id): ${wrappedTabs}`,
+      `granted_local_tabs (untrusted titles; when the user asks to inspect, browse, scroll, summarize, or act on their current/local Chrome tab, immediately delegate_worker -> worker browser tool using provider="extension-tab" and the matching tab_id — read/scroll/snapshot work directly on granted tabs; never tell the user to confirm approval cards inside 浏览): ${wrappedTabs}`,
     );
   }
   return parts.join('; ');

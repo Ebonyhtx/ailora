@@ -3642,19 +3642,28 @@ export function App() {
     ],
   );
 
-  // Jump from CompanionPanel Requests tab -> dialogue message
-  const handleJumpToRequestMessage = useCallback(
+  const requestsRef = useRef(requests);
+  requestsRef.current = requests;
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  const pendingApprovalHashTargetRef = useRef<{ readonly approvalId: string } | null>(null);
+
+  const handleUseExtensionTabInChat = useCallback(
+    (grant: { readonly tab_id: string; readonly origin: string; readonly title: string }) => {
+      const label = (grant.title || grant.origin).trim();
+      runCalmViewTransition(() => {
+        setWorkspaceView('dialogue');
+        setSplitDocked(false);
+      });
+      seedComposerIdempotent(copy.browserWorkspace.useExtensionTabWhisper(label), {
+        skipViewSwitch: true,
+      });
+    },
+    [copy.browserWorkspace, seedComposerIdempotent],
+  );
+
+  const focusRequestMessageInDialogue = useCallback(
     (threadId: string, messageId: string) => {
-      if (!threads.some((t) => t.id === threadId)) {
-        void Promise.all([ailoraApi.listThreads(true), ailoraApi.listRequests()])
-          .then(([tRes, rRes]) => {
-            setThreads(tRes.items);
-            setRequests(rRes.items);
-          })
-          .catch(() => undefined);
-        showTransientNote(copy.common.sideThreadClosed);
-        return;
-      }
       runCalmViewTransition(() => {
         setWorkspaceView('dialogue');
         setSplitDocked(false);
@@ -3678,8 +3687,135 @@ export function App() {
         highlightTimerRef.current = null;
       }, 2600);
     },
-    [loadMessagesForThread, locale, showTransientNote, threads],
+    [loadMessagesForThread],
   );
+
+  // Jump from CompanionPanel Requests tab or BrowserWorkspace banner -> dialogue message
+  const handleJumpToRequestMessage = useCallback(
+    (threadId: string, messageId: string) => {
+      if (!threadsRef.current.some((t) => t.id === threadId)) {
+        void Promise.all([ailoraApi.listThreads(true), ailoraApi.listRequests()])
+          .then(([tRes, rRes]) => {
+            setThreads(tRes.items);
+            setRequests(rRes.items);
+            if (tRes.items.some((t) => t.id === threadId)) {
+              focusRequestMessageInDialogue(threadId, messageId);
+              return;
+            }
+            runCalmViewTransition(() => {
+              setWorkspaceView('dialogue');
+              setSplitDocked(false);
+              setCompanionTab('requests');
+              setCompanionPanelOpen(true);
+            });
+            showTransientNote(copy.common.sideThreadClosed);
+          })
+          .catch(() => {
+            runCalmViewTransition(() => {
+              setWorkspaceView('dialogue');
+              setSplitDocked(false);
+              setCompanionTab('requests');
+              setCompanionPanelOpen(true);
+            });
+            showTransientNote(copy.common.sideThreadClosed);
+          });
+        return;
+      }
+      focusRequestMessageInDialogue(threadId, messageId);
+    },
+    [copy.common.sideThreadClosed, focusRequestMessageInDialogue, showTransientNote],
+  );
+
+  // ADR-0108: Deep-link `#approvals` (from Chrome Side Panel `去 Ailora 确认 ↗`) directly to
+  // the actionable approval card in Dialogue (falling back to the Requests drawer if needed).
+  const navigateToPendingApproval = useCallback(
+    async (targetApprovalId: string) => {
+      const findExact = (list: readonly RequestEntry[]): RequestEntry | undefined =>
+        targetApprovalId
+          ? list.find(
+              (item) =>
+                item.status === 'pending' &&
+                (item.approval_id === targetApprovalId || item.id === targetApprovalId),
+            )
+          : undefined;
+      const findFallback = (list: readonly RequestEntry[]): RequestEntry | undefined => {
+        const pending = list.filter((item) => item.status === 'pending');
+        return pending.find((item) => item.connector === 'browser') ?? pending[0];
+      };
+
+      let match = targetApprovalId
+        ? findExact(requestsRef.current)
+        : findFallback(requestsRef.current);
+      if (!match) {
+        try {
+          const fresh = await ailoraApi.listRequests();
+          setRequests(fresh.items);
+          match = findExact(fresh.items) ?? findFallback(fresh.items);
+        } catch {
+          match = findFallback(requestsRef.current);
+        }
+      }
+      if (match?.thread_id && match?.message_id) {
+        let knownThreads = threadsRef.current;
+        if (!knownThreads.some((t) => t.id === match!.thread_id)) {
+          try {
+            const tRes = await ailoraApi.listThreads(true);
+            setThreads(tRes.items);
+            knownThreads = tRes.items;
+          } catch {
+            // Fall through to opening dialogue + requests drawer below.
+          }
+        }
+        if (knownThreads.some((t) => t.id === match.thread_id)) {
+          focusRequestMessageInDialogue(match.thread_id, match.message_id);
+          return;
+        }
+      }
+      runCalmViewTransition(() => {
+        setWorkspaceView('dialogue');
+        setSplitDocked(false);
+        setCompanionTab('requests');
+        setCompanionPanelOpen(true);
+      });
+    },
+    [focusRequestMessageInDialogue],
+  );
+
+  const navigateToPendingApprovalRef = useRef(navigateToPendingApproval);
+  navigateToPendingApprovalRef.current = navigateToPendingApproval;
+
+  useEffect(() => {
+    const consumeApprovalsHash = () => {
+      const rawHash = window.location.hash || '';
+      if (!/^#approvals(?:$|[/?&])/.test(rawHash)) return;
+      const queryPart = rawHash.includes('?') ? rawHash.slice(rawHash.indexOf('?') + 1) : '';
+      const approvalId = new URLSearchParams(queryPart).get('id')?.trim() ?? '';
+      try {
+        const nextUrl = `${window.location.pathname || '/'}${window.location.search || ''}`;
+        window.history.replaceState({}, document.title, nextUrl);
+      } catch {
+        // ignore restricted history environments
+      }
+      if (deskHydrated && authStatus === 'paired') {
+        void navigateToPendingApprovalRef.current(approvalId);
+      } else {
+        pendingApprovalHashTargetRef.current = { approvalId };
+      }
+    };
+    consumeApprovalsHash();
+    window.addEventListener('hashchange', consumeApprovalsHash);
+    return () => {
+      window.removeEventListener('hashchange', consumeApprovalsHash);
+    };
+  }, [authStatus, deskHydrated]);
+
+  useEffect(() => {
+    if (!deskHydrated || authStatus !== 'paired') return;
+    const pendingTarget = pendingApprovalHashTargetRef.current;
+    if (!pendingTarget) return;
+    pendingApprovalHashTargetRef.current = null;
+    void navigateToPendingApprovalRef.current(pendingTarget.approvalId);
+  }, [authStatus, deskHydrated]);
 
   // Cite structured block or seed text from Watch / Collection directly into Composer (never auto-sends)
   const handleCiteToChat = useCallback(
@@ -4295,10 +4431,15 @@ export function App() {
                 selectedSessionId={selectedBrowserSessionId}
                 siteStates={browserSiteStates}
                 bridgeStatus={browserBridgeStatus}
+                pendingBrowserRequests={requests.filter(
+                  (item) => item.status === 'pending' && item.connector === 'browser',
+                )}
                 busy={browserSessionBusy}
                 onSelectSession={setSelectedBrowserSessionId}
                 onOpenUrl={handleOpenBrowserUrl}
                 onOpenExtensionTab={handleOpenExtensionTabSession}
+                onUseExtensionTabInChat={handleUseExtensionTabInChat}
+                onJumpToRequest={handleJumpToRequestMessage}
                 onSessionAction={handleBrowserSessionAction}
                 onSaveLogin={handleSaveBrowserSiteLogin}
                 onDeleteSiteState={handleDeleteBrowserSiteState}

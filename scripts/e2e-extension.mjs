@@ -134,6 +134,12 @@ function createTargetHttpServer() {
     }
     const pathName = (req.url ?? '/').split('?')[0];
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    if (pathName === '/feed') {
+      res.end(
+        `<!doctype html><html><head><meta charset="utf-8"><title>Full Viewport SPA Feed</title><style>html,body{margin:0;height:100vh;overflow:hidden;}main{height:100vh;display:flex;align-items:center;justify-content:center;}</style></head><body><main id="stage"><h1 id="feed-status">Feed Item #1</h1></main><script>let idx=1;let lastKey='';const update=(suffix)=>{document.getElementById('feed-status').textContent='Feed Item #'+idx+(suffix?' ('+suffix+')':'');};window.addEventListener('wheel',(e)=>{if(e.deltaY>0){idx+=1;update('wheel');}},{passive:true});window.addEventListener('keydown',(e)=>{if(e.code==='ArrowDown'&&e.keyCode===40){idx+=1;lastKey=e.code+':'+e.keyCode;update(lastKey);}});</script></body></html>`,
+      );
+      return;
+    }
     res.end(
       `<!doctype html><html><head><meta charset="utf-8"><title>Extension E2E Target${pathName === '/next' ? ' Next' : ''}</title></head><body><h1>Extension E2E Target</h1><button id="btn" type="button">Click me</button><input id="name" type="text" /><p>${pathName}</p></body></html>`,
     );
@@ -537,6 +543,7 @@ async function main() {
           requested: [],
           removed: [],
           scripting: 0,
+          scriptCalls: [],
           revokedOrigins: new Set(),
           autoPairOrigin: expectedOrigin,
           autoPairToken: token,
@@ -562,6 +569,10 @@ async function main() {
         };
         chrome.scripting.executeScript = async (details) => {
           state.scripting += 1;
+          state.scriptCalls.push({
+            args: Array.isArray(details?.args) ? details.args : [],
+            funcSource: typeof details?.func === 'function' ? details.func.toString() : '',
+          });
           if (
             Array.isArray(details?.args) &&
             details.args[0] === state.autoPairOrigin &&
@@ -899,9 +910,88 @@ async function main() {
       text: 'hello',
     });
     await sendAction({ request_id: 'req_scroll_1', action: 'scroll', direction: 'down' });
-    report.checks.mock_actions_round_trip = Object.keys(actionResults).length === 5;
+    await sendAction({ request_id: 'req_press_key_1', action: 'press_key', key: 'ArrowDown' });
 
-    // 4b) Verify live streamed chat.delta (`text` + `done`) renders in Side Panel (R1 BLOCK-2).
+    // ADR-0108: verify the exact background.js injected functions for two-state indicator,
+    // full-viewport overflow:hidden SPA WheelEvent scroll, and ArrowDown code/keyCode press_key
+    // against a real Chromium /feed page.
+    const capturedCalls = await swEvaluate(() => globalThis.__ailoraExtE2E.scriptCalls);
+    const indicatorCalls = capturedCalls.filter((c) =>
+      c.funcSource.includes('__ailora_bridge_indicator__'),
+    );
+    const indicatorModes = indicatorCalls.map((c) => c.args[0]);
+    assert(
+      indicatorModes.includes('active') && indicatorModes[indicatorModes.length - 1] === 'granted',
+      `expected active -> granted indicator transitions, got ${JSON.stringify(indicatorModes)}`,
+    );
+    const scrollCall = [...capturedCalls]
+      .reverse()
+      .find((c) => c.funcSource.includes("new WheelEvent('wheel'"));
+    const pressKeyCall = [...capturedCalls]
+      .reverse()
+      .find((c) => c.funcSource.includes('ArrowDown') && c.funcSource.includes('keyCode: 40'));
+    const indicatorCall = indicatorCalls[indicatorCalls.length - 1];
+    assert(
+      scrollCall && pressKeyCall && indicatorCall,
+      'missing captured ADR-0108 injected scripts',
+    );
+
+    await targetPage.goto(`${targetUrl}feed`, { waitUntil: 'domcontentloaded' });
+    const feedOrigin = `http://127.0.0.1:${targetServer.port}`;
+    const indicatorCheck = await targetPage.evaluate(
+      ({ fnSrc, origin }) => {
+        const fn = new Function(`return (${fnSrc});`)();
+        fn('active', origin);
+        const activeNode = document.getElementById('__ailora_bridge_indicator__');
+        const activeState = {
+          mode: activeNode?.dataset.mode || '',
+          text: activeNode?.textContent || '',
+        };
+        fn('granted', origin);
+        const grantedNode = document.getElementById('__ailora_bridge_indicator__');
+        const grantedState = {
+          mode: grantedNode?.dataset.mode || '',
+          text: grantedNode?.textContent || '',
+        };
+        return { activeState, grantedState };
+      },
+      { fnSrc: indicatorCall.funcSource, origin: feedOrigin },
+    );
+    assert(
+      indicatorCheck.activeState.mode === 'active' &&
+        indicatorCheck.activeState.text.includes('正在操作此标签页') &&
+        indicatorCheck.grantedState.mode === 'granted' &&
+        indicatorCheck.grantedState.text.includes('已共享给 Ailora'),
+      `unexpected two-state indicator DOM result: ${JSON.stringify(indicatorCheck)}`,
+    );
+    report.checks.two_state_indicator_honest = true;
+
+    const spaResult = await targetPage.evaluate(
+      ({ scrollSrc, keySrc, origin }) => {
+        const scrollFn = new Function(`return (${scrollSrc});`)();
+        const keyFn = new Function(`return (${keySrc});`)();
+        const before = document.getElementById('feed-status')?.textContent || '';
+        const scrollRes = scrollFn('down', origin);
+        const afterWheel = document.getElementById('feed-status')?.textContent || '';
+        const keyRes = keyFn('ArrowDown', origin);
+        const afterKey = document.getElementById('feed-status')?.textContent || '';
+        return { before, scrollRes, afterWheel, keyRes, afterKey };
+      },
+      { scrollSrc: scrollCall.funcSource, keySrc: pressKeyCall.funcSource, origin: feedOrigin },
+    );
+    assert(
+      spaResult.before === 'Feed Item #1' &&
+        spaResult.scrollRes?.mode === 'wheel' &&
+        spaResult.afterWheel === 'Feed Item #2 (wheel)' &&
+        spaResult.keyRes?.code === 'ArrowDown' &&
+        spaResult.keyRes?.keyCode === 40 &&
+        spaResult.afterKey === 'Feed Item #3 (ArrowDown:40)',
+      `SPA feed WheelEvent/ArrowDown check failed: ${JSON.stringify(spaResult)}`,
+    );
+    report.checks.spa_wheel_scroll_and_key_metadata = true;
+    report.checks.mock_actions_round_trip = Object.keys(actionResults).length === 6;
+
+    // 4b) Verify live streamed chat.delta (`text` + `done`) + `#approvals?id=...` deep-link.
     mockConn.send({
       type: 'chat_history',
       thread_id: 'thread_main',
@@ -913,8 +1003,40 @@ async function main() {
           created_at: new Date().toISOString(),
         },
       ],
-      pending_approvals: [],
+      pending_approvals: [
+        {
+          id: 'apr_e2e_deeplink',
+          summary: '确认页面提交操作',
+          kind: 'browser',
+        },
+      ],
     });
+    await waitFor(
+      async () => (await side.locator('#approvalBar').isVisible()) === true,
+      5000,
+      'approval bar visible in side panel',
+    );
+    await side.locator('#openApprovals').click();
+    await waitFor(
+      async () => {
+        const tabs = await side.evaluate(() => chrome.tabs.query({}));
+        return tabs.some(
+          (t) => typeof t.url === 'string' && t.url.includes('#approvals?id=apr_e2e_deeplink'),
+        );
+      },
+      5000,
+      'openApprovals deep-link tab hash #approvals?id=apr_e2e_deeplink',
+    );
+    // Close the temporary approval deep-link tab opened against mock bridge origin.
+    await side.evaluate(async () => {
+      const tabs = await chrome.tabs.query({});
+      for (const t of tabs) {
+        if (typeof t.url === 'string' && t.url.includes('#approvals?id=apr_e2e_deeplink')) {
+          await chrome.tabs.remove(t.id).catch(() => undefined);
+        }
+      }
+    });
+    report.checks.sidepanel_approvals_deeplink = true;
     mockConn.send({
       type: 'chat_event',
       frame: {

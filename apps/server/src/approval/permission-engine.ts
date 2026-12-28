@@ -45,6 +45,8 @@ export type AuthorizedActionSource =
       readonly mode: 'policy_allow';
       readonly policy: string;
       readonly action_key: string;
+      readonly reason_code?: string | undefined;
+      readonly deferred?: boolean | undefined;
     };
 
 export interface PermissionDecision {
@@ -537,58 +539,60 @@ export class PermissionEngine {
       }
     }
 
-    // 4. Read-only default policy fallback (existing "allow web reading" setting). An explicit
-    // approval_id is always validated/consumed in step 5 instead of being masked by policy.
-    // Inbound-email-originated turns/runs never auto-fetch external URLs without confirmation.
+    // 4. Read-only default policy fallback:
+    // - `read_source` under `web_fetch_policy === 'auto'`
+    // - `browser_site_read_only` under either an actively granted local Chrome tab
+    //   (`extension_tab_granted`, ADR-0108) or clean unauthenticated cloud browsing under
+    //   `web_fetch_policy === 'auto'` (`allow_default_read`).
+    // Explicit `approval_id` always runs through step 5, `permission_mode === 'ask'` skips
+    // browser read fallbacks, and inbound-email runs never auto-allow read fallbacks.
+    const isReadOnlyBrowserUseCase =
+      useCase === 'browser_navigate' ||
+      useCase === 'browser_snapshot' ||
+      useCase === 'browser_scroll' ||
+      useCase === 'browser_screenshot';
+    const isDefaultReadSource =
+      classification.capability === 'read_source' && request.detail?.allow_default_read === true;
+    const isDefaultBrowserRead =
+      classification.capability === 'site' &&
+      classification.reason_code === 'browser_site_read_only' &&
+      isReadOnlyBrowserUseCase &&
+      (request.permission_mode ?? 'auto') !== 'ask' &&
+      (request.detail?.extension_tab_granted === true ||
+        request.detail?.allow_default_read === true);
     if (
-      classification.capability === 'read_source' &&
-      request.detail?.allow_default_read === true &&
+      (isDefaultReadSource || isDefaultBrowserRead) &&
+      riskTier !== 'high' &&
       !request.approval_id &&
       !inboundEmailBlocksStandingGrants
     ) {
-      if (!dryRun) {
+      const isExtensionTabGrant =
+        isDefaultBrowserRead && request.detail?.extension_tab_granted === true;
+      const reasonCode = isExtensionTabGrant ? 'extension_tab_read_only' : 'web_fetch_policy_auto';
+      const policy = isExtensionTabGrant ? 'extension_tab_grant' : 'web_fetch_policy';
+      if (!dryRun && !deferConsumption) {
         new AutonomyGrantStore(db).recordPermissionAudit({
           runId: request.run_id,
           actor,
-          reasonCode: 'web_fetch_policy_auto',
-          policy: 'web_fetch_policy',
+          reasonCode,
+          policy,
           connector,
           useCase,
           destination,
           nowMs,
         });
-        const matchingApproval = gate.findActiveApprovalForRun({
-          connector: request.connector,
-          destination,
-          use_case: useCase,
-          run_id: request.run_id,
-          ...runnerPermissionBinding,
-          risk_tier: riskTier,
-          nowMs,
-        });
-        if (matchingApproval) {
-          try {
-            this.consumeApprovalForRequest({
-              approvalId: matchingApproval.id,
-              request,
-              actor,
-              riskTier,
-              nowMs,
-            });
-          } catch {
-            // Policy allowance remains the authorization source; a raced/expired approval
-            // simply stays outside this allow path.
-          }
-        }
+        this.retireMatchingActiveApproval({ request, actor, riskTier, nowMs });
       }
       return {
         outcome: 'allow',
-        reason_code: 'web_fetch_policy_auto',
-        policy: 'web_fetch_policy',
+        reason_code: reasonCode,
+        policy,
         source: {
           mode: 'policy_allow',
-          policy: 'web_fetch_policy',
-          action_key: `web_fetch_policy:${useCase}:${request.run_id}`,
+          policy,
+          reason_code: reasonCode,
+          action_key: `${policy}:${useCase}:${request.run_id}`,
+          ...(deferConsumption ? { deferred: true } : {}),
         },
       };
     }
@@ -746,6 +750,15 @@ export class PermissionEngine {
     }
 
     // 6. Everything else asks explicitly; protected/unclassified capabilities never auto-allow.
+    // Strip host-only transient evaluation flags (`extension_tab_granted`) before persisting or
+    // emitting `approval_request.detail` so strict protocol schemas validate cleanly (ADR-0108).
+    const persistedDetail = request.detail
+      ? (() => {
+          const rest = { ...request.detail };
+          delete (rest as { extension_tab_granted?: unknown }).extension_tab_granted;
+          return Object.keys(rest).length > 0 ? rest : undefined;
+        })()
+      : undefined;
     const allowedScopes: readonly ApprovalScope[] = ['once'];
     return {
       outcome: 'ask_user',
@@ -768,7 +781,7 @@ export class PermissionEngine {
               ...(request.script_preview ? { script_preview: request.script_preview } : {}),
               risk_tier: riskTier,
               allowed_scopes: [...allowedScopes],
-              ...(request.detail ? { detail: request.detail } : {}),
+              ...(persistedDetail ? { detail: persistedDetail } : {}),
             },
             ...(effectiveRoutineId ? { routine_id: effectiveRoutineId } : {}),
             ...(spendCheckpointId ? { spend_checkpoint_id: spendCheckpointId } : {}),
@@ -862,6 +875,29 @@ export class PermissionEngine {
         // authorization behind.
         this.retireMatchingActiveApproval({ request, actor, riskTier, nowMs });
         return { consumed: true, grant_id: consumed.id };
+      }
+      if (input.source.mode === 'policy_allow') {
+        const connector = request.connector.trim().toLowerCase();
+        const useCase = request.use_case.trim();
+        const destination = request.destination.trim();
+        const riskTier: RiskTier = request.risk_tier ?? 'medium';
+        const reasonCode =
+          input.source.reason_code ??
+          (input.source.policy === 'extension_tab_grant'
+            ? 'extension_tab_read_only'
+            : 'web_fetch_policy_auto');
+        new AutonomyGrantStore(db).recordPermissionAudit({
+          runId: request.run_id,
+          actor,
+          reasonCode,
+          policy: input.source.policy,
+          connector,
+          useCase,
+          destination,
+          nowMs,
+        });
+        this.retireMatchingActiveApproval({ request, actor, riskTier, nowMs });
+        return { consumed: true };
       }
       if (input.source.mode === 'approval') {
         const approval = this.consumeApprovalForRequest({

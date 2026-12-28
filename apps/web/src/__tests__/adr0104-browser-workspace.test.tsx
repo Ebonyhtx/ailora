@@ -337,7 +337,7 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
 
     fireEvent.click(
       screen.getByRole('button', {
-        name: `${copy.browserWorkspace.openExtensionTabBtn}: Inbox Tab`,
+        name: `${copy.browserWorkspace.useExtensionTabInChatBtn}: Inbox Tab`,
       }),
     );
     await waitFor(() => expect(onOpenExtensionTab).toHaveBeenCalledWith('42'));
@@ -1451,5 +1451,144 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
       getContextSpy.mockRestore();
       vi.unstubAllGlobals();
     }
+  });
+
+  it('ADR-0108: surfaces pending browser approvals jump bar and hands off granted local Chrome tabs to chat instead of dead user_takeover sessions', async () => {
+    const onJumpToRequest = vi.fn();
+    const onUseExtensionTabInChat = vi.fn();
+    const onOpenExtensionTab = vi.fn().mockResolvedValue(true);
+    const onSelectSession = vi.fn();
+
+    const { rerender } = render(
+      <BrowserWorkspace
+        copy={copy}
+        locale="zh-CN"
+        docked={false}
+        sessions={[]}
+        selectedSessionId={null}
+        siteStates={[]}
+        bridgeStatus={{
+          tokens: [
+            {
+              id: 'btok_108',
+              label: 'Chrome 侧栏助手',
+              expires_at: '2026-12-29T00:00:00.000Z',
+              last_used_at: null,
+              created_at: '2026-12-28T00:00:00.000Z',
+              connected: true,
+            },
+          ],
+          grants: [
+            {
+              id: 'btab_108',
+              token_id: 'btok_108',
+              tab_id: '777',
+              origin: 'https://www.douyin.com',
+              title: '抖音-记录美好生活',
+              granted_at: '2026-12-28T00:00:00.000Z',
+              connected: true,
+            },
+          ],
+        }}
+        pendingBrowserRequests={[
+          {
+            id: 'req_br_1',
+            source_kind: 'approval',
+            approval_id: 'apr_br_1',
+            connector: 'browser',
+            action_summary: '在 www.douyin.com 操作网页',
+            title: '浏览网页',
+            subtitle: '在 www.douyin.com 操作网页',
+            status: 'pending',
+            thread_id: 'thread_main',
+            message_id: 'msg_apr_1',
+            expires_at: '2026-12-28T23:59:00.000Z',
+            created_at: '2026-12-28T14:30:00.000Z',
+          },
+        ]}
+        busy={false}
+        onSelectSession={onSelectSession}
+        onOpenUrl={vi.fn().mockResolvedValue(true)}
+        onOpenExtensionTab={onOpenExtensionTab}
+        onUseExtensionTabInChat={onUseExtensionTabInChat}
+        onJumpToRequest={onJumpToRequest}
+        onSessionAction={vi.fn().mockResolvedValue(undefined)}
+        onSaveLogin={vi.fn().mockResolvedValue(undefined)}
+        onDeleteSiteState={vi.fn().mockResolvedValue(undefined)}
+        onCreateBridgePair={vi.fn().mockResolvedValue(null)}
+        onRevokeBridgeToken={vi.fn().mockResolvedValue(true)}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    // Pending browser approval bar is visible and jumps directly to the approval card in chat.
+    expect(screen.getByTestId('browser-pending-approvals-bar')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('browser-jump-approvals-btn'));
+    expect(onJumpToRequest).toHaveBeenCalledWith('thread_main', 'msg_apr_1');
+
+    // Clicking a connected local Chrome tab hands off to chat instead of creating a dead user_takeover session.
+    fireEvent.click(screen.getByTestId('browser-subtab-local'));
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: `${copy.browserWorkspace.useExtensionTabInChatBtn}: 抖音-记录美好生活`,
+      }),
+    );
+    expect(onUseExtensionTabInChat).toHaveBeenCalledWith(
+      expect.objectContaining({ tab_id: '777', origin: 'https://www.douyin.com' }),
+    );
+    expect(onOpenExtensionTab).not.toHaveBeenCalled();
+
+    // If an active agent session is already operating that granted tab, focus it directly.
+    rerender(
+      <BrowserWorkspace
+        copy={copy}
+        locale="zh-CN"
+        docked={false}
+        sessions={[
+          makeSession({
+            id: 'brs_ext_active_777',
+            provider: 'extension-tab',
+            state: 'agent_control',
+            control_actor: 'agent',
+            tab_id: '777',
+            url: 'https://www.douyin.com',
+            title: '抖音-记录美好生活',
+          }),
+        ]}
+        selectedSessionId={null}
+        siteStates={[]}
+        bridgeStatus={{
+          tokens: [],
+          grants: [
+            {
+              id: 'btab_108',
+              token_id: 'btok_108',
+              tab_id: '777',
+              origin: 'https://www.douyin.com',
+              title: '抖音-记录美好生活',
+              granted_at: '2026-12-28T00:00:00.000Z',
+              connected: true,
+            },
+          ],
+        }}
+        busy={false}
+        onSelectSession={onSelectSession}
+        onOpenUrl={vi.fn().mockResolvedValue(true)}
+        onUseExtensionTabInChat={onUseExtensionTabInChat}
+        onSessionAction={vi.fn().mockResolvedValue(undefined)}
+        onSaveLogin={vi.fn().mockResolvedValue(undefined)}
+        onDeleteSiteState={vi.fn().mockResolvedValue(undefined)}
+        onCreateBridgePair={vi.fn().mockResolvedValue(null)}
+        onRevokeBridgeToken={vi.fn().mockResolvedValue(true)}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('browser-subtab-local'));
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: `${copy.browserWorkspace.viewActiveExtensionTabBtn}: 抖音-记录美好生活`,
+      }),
+    );
+    expect(onSelectSession).toHaveBeenCalledWith('brs_ext_active_777');
   });
 });

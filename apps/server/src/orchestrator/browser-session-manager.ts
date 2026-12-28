@@ -396,6 +396,12 @@ export class BrowserSessionManager implements BrowserSessionPort {
   private readonly preapprovalStore: PreapprovalStore;
   /** Secrets filled into managed sessions, kept in memory only to redact every later snapshot. */
   private readonly sessionSecrets = new Map<string, Set<string>>();
+  /**
+   * Managed sessions that may hold authenticated cookies/state (restored `browser_site_states`,
+   * Vault `fillCredential`, `saveSiteLoginState`, or human `takeover`) and therefore never inherit
+   * `web_fetch === 'auto'` read-only auto-allow (ADR-0108).
+   */
+  private readonly authenticatedSessions = new Set<string>();
   /** Live `/ws/browser/:id` state observers notified on in-page navigations and tab switches (ADR-0106). */
   private readonly liveStateListeners = new Map<string, Set<() => void>>();
 
@@ -968,6 +974,9 @@ export class BrowserSessionManager implements BrowserSessionPort {
             ? this.loadSiteStorageStateForOrigin(seedOrigin, nowMs)
             : undefined;
         restoredSiteStateId = loadedState?.id;
+        if (restoredSiteStateId) {
+          this.authenticatedSessions.add(sessionId);
+        }
         const restoredStorageState = loadedState?.state;
         const browserUserContext = this.resolveBrowserUserContext();
         await this.engine.open({
@@ -1066,6 +1075,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
         failIso,
       );
       this.recordEvent(sessionId, 'system', 'open_failed', null, false, { error: reason }, failIso);
+      this.authenticatedSessions.delete(sessionId);
       if (provider !== 'extension-tab') {
         await this.engine.close(sessionId).catch(() => undefined);
         if (!useLocalDriver && this.options.sandboxClient) {
@@ -1212,6 +1222,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       return undefined;
     }
     const runId = input.session.run_id ?? 'browser';
+    const nowMs = this.nowMs();
     let approvalId = input.request.approval_id;
     if (!approvalId && input.preferActiveApproval) {
       const active = this.options.approvalGate.findActiveApprovalForRun({
@@ -1220,10 +1231,40 @@ export class BrowserSessionManager implements BrowserSessionPort {
         use_case: input.useCase,
         run_id: runId,
         risk_tier: 'medium',
-        nowMs: this.nowMs(),
+        nowMs,
       });
       if (active) approvalId = active.id;
     }
+    const isReadOnlyEffects =
+      input.effects.length > 0 && input.effects.every((effect) => effect === 'read_only');
+    // ADR-0108: an explicitly granted connected Chrome tab authorizes read-only browsing on that
+    // exact (tab_id, origin); clean unauthenticated cloud sessions honor web_fetch === 'auto'.
+    const extensionTabGranted =
+      isReadOnlyEffects &&
+      input.session.provider === 'extension-tab' &&
+      Boolean(input.session.tab_id) &&
+      input.originChannel !== 'inbound_email' &&
+      this.bridge
+        .listConnectedGrants()
+        .some(
+          (grant) =>
+            grant.connected &&
+            grant.tab_id === input.session.tab_id &&
+            normalizeOrigin(grant.origin, { assumeHttps: true }) === origin,
+        );
+    const sessionAuthenticated =
+      this.authenticatedSessions.has(input.session.id) ||
+      this.sessionSecrets.has(input.session.id) ||
+      Boolean(
+        input.session.profile_key && this.hasSavedSiteState(input.session.profile_key, nowMs),
+      );
+    const allowDefaultRead =
+      isReadOnlyEffects &&
+      input.session.provider !== 'extension-tab' &&
+      input.originChannel !== 'inbound_email' &&
+      !sessionAuthenticated &&
+      !this.hasSavedSiteState(origin, nowMs) &&
+      loadApprovalPolicy(this.options.db).web_fetch === 'auto';
     return {
       connector: 'browser',
       destination: origin,
@@ -1239,10 +1280,12 @@ export class BrowserSessionManager implements BrowserSessionPort {
         effects: [...input.effects],
         ...(input.action ? { action: input.action } : {}),
         ...(input.action ? { action_class: input.action } : {}),
+        ...(extensionTabGranted ? { extension_tab_granted: true } : {}),
+        ...(allowDefaultRead ? { allow_default_read: true } : {}),
       },
       impact_summary: input.impactSummary,
       actor: 'orchestrator:browser-session-manager',
-      nowMs: this.nowMs(),
+      nowMs,
       ...(input.deferConsumption ? { defer_consumption: true } : {}),
     };
   }
@@ -1254,7 +1297,11 @@ export class BrowserSessionManager implements BrowserSessionPort {
   ): ReturnType<ActionAuthorizer['finalizeDeferred']> | undefined {
     if (!source || !request) return undefined;
     if (
-      !(source.mode === 'approval' || source.mode === 'autonomy_grant') ||
+      !(
+        source.mode === 'approval' ||
+        source.mode === 'autonomy_grant' ||
+        source.mode === 'policy_allow'
+      ) ||
       source.deferred !== true
     ) {
       return undefined;
@@ -2009,6 +2056,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
     const row = this.requireRow(sessionId);
     if (row.state === 'closed') {
       this.sessionSecrets.delete(sessionId);
+      this.authenticatedSessions.delete(sessionId);
       return rowToSession(row);
     }
     const nowIso = new Date(this.nowMs()).toISOString();
@@ -2045,6 +2093,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       nowIso,
     );
     this.recordEvent(sessionId, actor, 'close', closed.url, true, { reason }, nowIso);
+    this.authenticatedSessions.delete(sessionId);
     this.recordFootprint(closed, reason, nowIso);
     appendAuditLog(this.options.db, {
       actor: `browser:${actor}`,
@@ -2313,6 +2362,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
     const activeSecrets = this.sessionSecrets.get(row.id) ?? new Set<string>();
     activeSecrets.add(secret);
     this.sessionSecrets.set(row.id, activeSecrets);
+    this.authenticatedSessions.add(row.id);
 
     let snapshot: BrowserSnapshot;
     try {
@@ -2463,6 +2513,8 @@ export class BrowserSessionManager implements BrowserSessionPort {
         await this.bridge
           .dispatchAction({ tabId: row.tab_id, action: 'takeover' })
           .catch(() => undefined);
+      } else {
+        this.authenticatedSessions.add(row.id);
       }
       const updated = this.updateSessionRow(
         row.id,
@@ -3164,6 +3216,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
     const id = existing?.id ?? `bstate_${randomUUID().slice(0, 12)}`;
     const vaultHandle = existing?.vault_handle ?? `cred://browser_state_${id}`;
     const siteLabel = new URL(targetOrigin).hostname;
+    this.authenticatedSessions.add(sessionId);
     this.options.saveBrowserSiteSecret(vaultHandle, serialized);
     withImmediateTx(this.options.db, () => {
       if (existing) {

@@ -100,7 +100,11 @@ export interface CopyBundle {
     readonly offlineBadge: string;
     readonly grantedTabsHeading: string;
     readonly grantedTabsEmpty: string;
-    readonly openExtensionTabBtn: string;
+    readonly useExtensionTabInChatBtn: string;
+    readonly viewActiveExtensionTabBtn: string;
+    readonly useExtensionTabWhisper: (label: string) => string;
+    readonly pendingApprovalsBanner: (count: number) => string;
+    readonly jumpToApprovalsBtn: string;
     readonly revokeTokenBtn: string;
     readonly revokeOfflineTokenBtn: string;
     readonly providerCloud: string;
@@ -601,7 +605,13 @@ const ZH: CopyBundle = {
     offlineBadge: '未连接',
     grantedTabsHeading: '已授权的本机标签页',
     grantedTabsEmpty: '还没有授权的本机标签页。连上扩展后在想要共享的网页点授权即可。',
-    openExtensionTabBtn: '接管此标签',
+    useExtensionTabInChatBtn: '在对话中使用',
+    viewActiveExtensionTabBtn: '查看进行中会话',
+    useExtensionTabWhisper: (label: string) =>
+      `请直接操作我已授权的本机 Chrome 标签页「${label}」：`,
+    pendingApprovalsBanner: (count: number) =>
+      count === 1 ? '有 1 项浏览操作待你确认' : `有 ${count} 项浏览操作待你确认`,
+    jumpToApprovalsBtn: '前往对话确认',
     revokeTokenBtn: '断开撤销',
     revokeOfflineTokenBtn: '撤销配对码',
     providerCloud: '云端浏览器',
@@ -1198,7 +1208,14 @@ const EN: CopyBundle = {
     grantedTabsHeading: 'Granted local tabs',
     grantedTabsEmpty:
       'No local tabs granted yet. Connect the extension and grant a tab to share it.',
-    openExtensionTabBtn: 'Open tab',
+    useExtensionTabInChatBtn: 'Use in chat',
+    viewActiveExtensionTabBtn: 'View active session',
+    useExtensionTabWhisper: (label: string) => `Use my granted local Chrome tab "${label}":`,
+    pendingApprovalsBanner: (count: number) =>
+      count === 1
+        ? '1 browser action is waiting for your confirmation'
+        : `${count} browser actions are waiting for your confirmation`,
+    jumpToApprovalsBtn: 'Confirm in chat',
     revokeTokenBtn: 'Revoke',
     revokeOfflineTokenBtn: 'Revoke code',
     providerCloud: 'Cloud browser',

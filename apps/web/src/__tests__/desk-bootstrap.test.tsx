@@ -405,4 +405,120 @@ describe('ADR-0097: single-RTT desk bootstrap hydration', () => {
       expect(patchedTimezones).toContain(hostTz);
     }
   });
+
+  it('ADR-0108: deep-links #approvals?id=... from Browser workspace directly back to Dialogue and scrubs the hash', async () => {
+    const boot = makePairedBootstrap({
+      requests: {
+        items: [
+          {
+            id: 'req_deep_1',
+            source_kind: 'approval',
+            approval_id: 'apr_deep_1',
+            connector: 'browser',
+            action_summary: '在 www.douyin.com 操作网页',
+            title: '浏览网页',
+            subtitle: '在 www.douyin.com 操作网页',
+            status: 'pending',
+            thread_id: 'thread_main',
+            message_id: 'msg_boot_1',
+            expires_at: '2026-12-28T23:59:00.000Z',
+            created_at: '2026-12-28T14:30:00.000Z',
+          },
+        ],
+      },
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const path = new URL(rawUrl, 'http://localhost:8080').pathname;
+      if (path === '/api/desk/bootstrap') return jsonResponse(boot);
+      if (path === '/api/requests') return jsonResponse(boot.requests);
+      if (path === '/api/browser/sessions') return jsonResponse({ items: [] });
+      if (path === '/api/browser/site-states') return jsonResponse({ items: [] });
+      if (path === '/api/browser/bridge/status') return jsonResponse({ tokens: [], grants: [] });
+      return handleSecondaryPath(path) ?? jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('单次引导首屏加载成功。')).toBeTruthy();
+    });
+
+    // Open the bookmark ribbon and switch to Browser workspace (where pending approval bar also appears).
+    const trigger = document.getElementById('topCompanionTrigger') as HTMLButtonElement;
+    fireEvent.click(trigger);
+    const browserTab = await waitFor(() => screen.getByRole('button', { name: '浏览' }));
+    fireEvent.click(browserTab);
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-workspace')).toBeTruthy();
+      expect(screen.getByTestId('browser-pending-approvals-bar')).toBeTruthy();
+    });
+
+    // Simulate Side Panel `去 Ailora 确认 ↗` updating location.hash to `#approvals?id=apr_deep_1`.
+    act(() => {
+      window.location.hash = '#approvals?id=apr_deep_1';
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('browser-workspace')).toBeNull();
+      expect(screen.getByText('单次引导首屏加载成功。')).toBeTruthy();
+      expect(window.location.hash).toBe('');
+    });
+
+    // M1: When requestsRef holds an older pending approval (`apr_deep_1`), deep-linking to a
+    // brand-new approval id (`apr_new_2`) MUST fetch `/api/requests` for exact match first.
+    let listRequestsCount = 0;
+    const fetchMock2 = vi.fn(async (input: RequestInfo | URL) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const path = new URL(rawUrl, 'http://localhost:8080').pathname;
+      if (path === '/api/requests') {
+        listRequestsCount += 1;
+        return jsonResponse({
+          items: [
+            ...boot.requests.items,
+            {
+              id: 'req_new_2',
+              source_kind: 'approval',
+              approval_id: 'apr_new_2',
+              connector: 'browser',
+              action_summary: '新的待确认操作',
+              title: '浏览网页',
+              subtitle: '新的待确认操作',
+              status: 'pending',
+              thread_id: 'thr_missing_branch',
+              message_id: 'msg_missing_2',
+              expires_at: '2026-12-29T00:00:00.000Z',
+              created_at: '2026-12-28T15:00:00.000Z',
+            },
+          ],
+        });
+      }
+      if (path === '/api/threads') return jsonResponse(boot.threads);
+      if (path === '/api/browser/sessions') return jsonResponse({ items: [] });
+      if (path === '/api/browser/site-states') return jsonResponse({ items: [] });
+      if (path === '/api/browser/bridge/status') return jsonResponse({ tokens: [], grants: [] });
+      return handleSecondaryPath(path) ?? jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock2);
+
+    // Go back to Browser, then fire #approvals?id=apr_new_2 (missing branch thread -> falls back
+    // cleanly to Dialogue + CompanionPanel Requests drawer rather than stranding user in Browser).
+    fireEvent.click(document.getElementById('topCompanionTrigger') as HTMLButtonElement);
+    fireEvent.click(await waitFor(() => screen.getByRole('button', { name: '浏览' })));
+    await waitFor(() => expect(screen.getByTestId('browser-workspace')).toBeTruthy());
+
+    act(() => {
+      window.location.hash = '#approvals?id=apr_new_2';
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+
+    await waitFor(() => {
+      expect(listRequestsCount).toBeGreaterThanOrEqual(1);
+      expect(screen.queryByTestId('browser-workspace')).toBeNull();
+      expect(window.location.hash).toBe('');
+    });
+  });
 });

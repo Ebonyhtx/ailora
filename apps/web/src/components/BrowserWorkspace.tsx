@@ -8,9 +8,11 @@ import {
   Globe,
   KeyRound,
   Link2,
+  MessageSquare,
   Plus,
   RefreshCw,
   RotateCw,
+  ShieldAlert,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,6 +24,7 @@ import type {
   BrowserSessionRecord,
   BrowserSiteStateRecord,
   LocaleCode,
+  RequestEntry,
 } from '../lib/types.js';
 import { BrowserLiveStage } from './BrowserLiveStage.js';
 
@@ -33,10 +36,19 @@ export interface BrowserWorkspaceProps {
   readonly selectedSessionId: string | null;
   readonly siteStates: readonly BrowserSiteStateRecord[];
   readonly bridgeStatus: BrowserBridgeStatusPayload | null;
+  readonly pendingBrowserRequests?: readonly RequestEntry[] | undefined;
   readonly busy: boolean;
   readonly onSelectSession: (sessionId: string) => void;
   readonly onOpenUrl: (url: string) => Promise<boolean | void>;
-  readonly onOpenExtensionTab: (tabId: string) => Promise<boolean | void>;
+  readonly onOpenExtensionTab?: ((tabId: string) => Promise<boolean | void>) | undefined;
+  readonly onUseExtensionTabInChat?:
+    | ((grant: {
+        readonly tab_id: string;
+        readonly origin: string;
+        readonly title: string;
+      }) => void)
+    | undefined;
+  readonly onJumpToRequest?: ((threadId: string, messageId: string) => void) | undefined;
   readonly onSessionAction: (
     sessionId: string,
     action: 'takeover' | 'handback' | 'stop',
@@ -80,10 +92,13 @@ export function BrowserWorkspace({
   selectedSessionId,
   siteStates,
   bridgeStatus,
+  pendingBrowserRequests,
   busy,
   onSelectSession,
   onOpenUrl,
   onOpenExtensionTab,
+  onUseExtensionTabInChat,
+  onJumpToRequest,
   onSessionAction,
   onSaveLogin,
   onDeleteSiteState,
@@ -278,7 +293,11 @@ export function BrowserWorkspace({
         link.click();
         link.remove();
       } finally {
-        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        setTimeout(() => {
+          if (typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(objectUrl);
+          }
+        }, 1000);
       }
     } catch {
       setExtensionDownloadError(bw.downloadExtensionFailed);
@@ -333,6 +352,37 @@ export function BrowserWorkspace({
   const grants = bridgeStatus?.grants ?? [];
   const tokens = bridgeStatus?.tokens ?? [];
   const connectedGrants = useMemo(() => grants.filter((g) => g.connected), [grants]);
+  const pendingRequests = useMemo(
+    () => (pendingBrowserRequests ?? []).filter((req) => req.status === 'pending'),
+    [pendingBrowserRequests],
+  );
+  const handleActivateGrantedTab = useCallback(
+    (grant: { readonly tab_id: string; readonly origin: string; readonly title: string }) => {
+      const existing = openSessions.find(
+        (s) => s.provider === 'extension-tab' && s.tab_id === grant.tab_id,
+      );
+      if (existing) {
+        onSelectSession(existing.id);
+        setNewTabMode(false);
+        setSubTab('sessions');
+        return;
+      }
+      if (onUseExtensionTabInChat) {
+        onUseExtensionTabInChat(grant);
+        return;
+      }
+      if (onOpenExtensionTab) {
+        void runPending(`ext:${grant.tab_id}`, async () => {
+          const res = await onOpenExtensionTab(grant.tab_id);
+          if (res !== false) {
+            setNewTabMode(false);
+            setSubTab('sessions');
+          }
+        });
+      }
+    },
+    [onOpenExtensionTab, onSelectSession, onUseExtensionTabInChat, openSessions, runPending],
+  );
   const pairTail = pairResult ? pairResult.token.slice(-6) : '';
   const showStartPage = !activeOpenSession || newTabMode;
 
@@ -563,6 +613,68 @@ export function BrowserWorkspace({
               </div>
             </header>
 
+            {pendingRequests.length > 0 && onJumpToRequest ? (
+              <div
+                data-testid="browser-pending-approvals-bar"
+                role="status"
+                className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 px-4 py-2.5 text-xs"
+                style={{
+                  background: 'var(--ailora-surface-elevated)',
+                  borderBottom: '1px solid var(--ailora-border-subtle)',
+                }}
+              >
+                <div className="min-w-0 flex-1 flex items-start sm:items-center gap-2">
+                  <ShieldAlert
+                    size={15}
+                    aria-hidden="true"
+                    className="shrink-0 mt-0.5 sm:mt-0"
+                    style={{ color: 'var(--ailora-accent-seal)' }}
+                  />
+                  <div className="min-w-0 flex-1 flex flex-col sm:flex-row sm:items-center sm:gap-1.5">
+                    <span
+                      className="font-medium shrink-0"
+                      style={{ color: 'var(--ailora-text-primary)' }}
+                    >
+                      {bw.pendingApprovalsBanner(pendingRequests.length)}
+                    </span>
+                    {pendingRequests[0]?.action_summary || pendingRequests[0]?.title ? (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="hidden sm:inline shrink-0"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          ·
+                        </span>
+                        <span
+                          className="block min-w-0 truncate"
+                          style={{ color: 'var(--ailora-text-secondary)' }}
+                        >
+                          {pendingRequests[0].action_summary || pendingRequests[0].title}
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="browser-jump-approvals-btn"
+                  onClick={() => {
+                    const first = pendingRequests[0];
+                    if (first) onJumpToRequest(first.thread_id, first.message_id);
+                  }}
+                  className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium border-0 cursor-pointer shrink-0"
+                  style={{
+                    background: 'var(--ailora-accent-seal)',
+                    color: 'var(--ailora-accent-seal-ink)',
+                  }}
+                >
+                  <span>{bw.jumpToApprovalsBtn}</span>
+                  <ArrowUpRight size={13} aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
+
             {/* Panel 1: Live Browser Stage OR Clean Start Page */}
             {subTab === 'sessions' ? (
               <div
@@ -710,16 +822,8 @@ export function BrowserWorkspace({
                               <button
                                 key={grant.id}
                                 type="button"
-                                disabled={pendingIds.has(`quickext:${grant.tab_id}`)}
-                                onClick={() => {
-                                  void runPending(`quickext:${grant.tab_id}`, async () => {
-                                    const res = await onOpenExtensionTab(grant.tab_id);
-                                    if (res !== false) {
-                                      setNewTabMode(false);
-                                      setSubTab('sessions');
-                                    }
-                                  });
-                                }}
+                                disabled={pendingIds.has(`ext:${grant.tab_id}`)}
+                                onClick={() => handleActivateGrantedTab(grant)}
                                 className="ailora-hit inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium border cursor-pointer disabled:opacity-45"
                                 style={{
                                   background: 'var(--ailora-surface-elevated)',
@@ -920,7 +1024,7 @@ export function BrowserWorkspace({
                 data-testid="browser-local-chrome-panel"
                 className="flex-1 min-h-0 overflow-y-auto ailora-scroll p-6 sm:p-8"
               >
-                <div className="mx-auto max-w-[760px] space-y-6">
+                <div className="mx-auto max-w-[760px] flex flex-col gap-6">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="space-y-1 max-w-[560px]">
                       <h2 className="ailora-serif text-lg font-medium m-0">
@@ -1043,23 +1147,78 @@ export function BrowserWorkspace({
                     </div>
                   ) : null}
 
-                  <div
-                    className="rounded-2xl p-4 space-y-2 text-xs"
-                    style={{
-                      background: 'var(--ailora-surface-paper)',
-                      border: '1px solid var(--ailora-border-subtle)',
-                      color: 'var(--ailora-text-secondary)',
-                    }}
-                  >
-                    <div className="font-medium" style={{ color: 'var(--ailora-text-primary)' }}>
-                      {bw.pairStepsTitle}
+                  {tokens.some((tok) => tok.connected) || grants.length > 0 ? (
+                    <div className="space-y-2.5">
+                      <h3 className="text-sm font-medium m-0">{bw.grantedTabsHeading}</h3>
+                      {grants.length === 0 ? (
+                        <p className="m-0 text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                          {bw.grantedTabsEmpty}
+                        </p>
+                      ) : (
+                        <ul
+                          className="list-none m-0 p-0 rounded-2xl overflow-hidden"
+                          style={{
+                            background: 'var(--ailora-surface-paper)',
+                            border: '1px solid var(--ailora-border-subtle)',
+                          }}
+                        >
+                          {grants.map((grant, idx) => {
+                            const hasActiveSession = openSessions.some(
+                              (s) => s.provider === 'extension-tab' && s.tab_id === grant.tab_id,
+                            );
+                            const actionLabel = hasActiveSession
+                              ? bw.viewActiveExtensionTabBtn
+                              : bw.useExtensionTabInChatBtn;
+                            return (
+                              <li
+                                key={grant.id}
+                                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                                style={
+                                  idx > 0
+                                    ? { borderTop: '1px solid var(--ailora-border-subtle)' }
+                                    : undefined
+                                }
+                              >
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="text-sm font-medium truncate">
+                                    {grant.title || grant.origin}
+                                  </div>
+                                  <div
+                                    className="text-xs truncate"
+                                    style={{ color: 'var(--ailora-text-muted)' }}
+                                  >
+                                    {grant.origin} ·{' '}
+                                    {grant.connected ? bw.connectedBadge : bw.offlineBadge}
+                                  </div>
+                                </div>
+                                {grant.connected ? (
+                                  <button
+                                    type="button"
+                                    aria-label={`${actionLabel}: ${grant.title || grant.origin}`}
+                                    disabled={pendingIds.has(`ext:${grant.tab_id}`)}
+                                    onClick={() => handleActivateGrantedTab(grant)}
+                                    className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium border cursor-pointer shrink-0 disabled:opacity-45"
+                                    style={{
+                                      background: 'var(--ailora-surface-elevated)',
+                                      borderColor: 'var(--ailora-border-subtle)',
+                                      color: 'var(--ailora-text-primary)',
+                                    }}
+                                  >
+                                    {hasActiveSession ? (
+                                      <ArrowUpRight size={13} aria-hidden="true" />
+                                    ) : (
+                                      <MessageSquare size={13} aria-hidden="true" />
+                                    )}
+                                    <span>{actionLabel}</span>
+                                  </button>
+                                ) : null}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
                     </div>
-                    <ol className="m-0 pl-0 list-none space-y-2 leading-relaxed">
-                      <li className="pl-4 -indent-4">{bw.pairStep1}</li>
-                      <li className="pl-4 -indent-4">{bw.pairStep2}</li>
-                      <li className="pl-4 -indent-4">{bw.pairStep3}</li>
-                    </ol>
-                  </div>
+                  ) : null}
 
                   {tokens.length > 0 ? (
                     <ul
@@ -1082,7 +1241,7 @@ export function BrowserWorkspace({
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="font-medium truncate">{tok.label}</span>
                             <span
-                              className="rounded-full px-2 py-0.5 text-xs"
+                              className="rounded-full px-2 py-0.5 text-xs shrink-0"
                               style={{
                                 background: tok.connected
                                   ? 'color-mix(in srgb, var(--ailora-accent-sage) 16%, transparent)'
@@ -1109,7 +1268,7 @@ export function BrowserWorkspace({
                                 }
                               });
                             }}
-                            className="ailora-hit rounded-full px-3 py-1.5 text-xs border-0 bg-transparent cursor-pointer disabled:opacity-45"
+                            className="ailora-hit rounded-full px-3 py-1.5 text-xs border-0 bg-transparent cursor-pointer shrink-0 disabled:opacity-45"
                             style={{ color: 'var(--ailora-accent-seal)' }}
                           >
                             {tok.connected ? bw.revokeTokenBtn : bw.revokeOfflineTokenBtn}
@@ -1119,71 +1278,32 @@ export function BrowserWorkspace({
                     </ul>
                   ) : null}
 
-                  <div className="space-y-2.5">
-                    <h3 className="text-sm font-medium m-0">{bw.grantedTabsHeading}</h3>
-                    {grants.length === 0 ? (
+                  <div
+                    className="rounded-2xl p-4 space-y-2 text-xs"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                      color: 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    <div className="font-medium" style={{ color: 'var(--ailora-text-primary)' }}>
+                      {bw.pairStepsTitle}
+                    </div>
+                    <ol className="m-0 pl-0 list-none space-y-2 leading-relaxed">
+                      <li className="pl-4 -indent-4">{bw.pairStep1}</li>
+                      <li className="pl-4 -indent-4">{bw.pairStep2}</li>
+                      <li className="pl-4 -indent-4">{bw.pairStep3}</li>
+                    </ol>
+                  </div>
+
+                  {!tokens.some((tok) => tok.connected) && grants.length === 0 ? (
+                    <div className="space-y-2.5">
+                      <h3 className="text-sm font-medium m-0">{bw.grantedTabsHeading}</h3>
                       <p className="m-0 text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                         {bw.grantedTabsEmpty}
                       </p>
-                    ) : (
-                      <ul
-                        className="list-none m-0 p-0 rounded-2xl overflow-hidden"
-                        style={{
-                          background: 'var(--ailora-surface-paper)',
-                          border: '1px solid var(--ailora-border-subtle)',
-                        }}
-                      >
-                        {grants.map((grant, idx) => (
-                          <li
-                            key={grant.id}
-                            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-                            style={
-                              idx > 0
-                                ? { borderTop: '1px solid var(--ailora-border-subtle)' }
-                                : undefined
-                            }
-                          >
-                            <div className="min-w-0 space-y-0.5">
-                              <div className="text-sm font-medium truncate">
-                                {grant.title || grant.origin}
-                              </div>
-                              <div
-                                className="text-xs truncate"
-                                style={{ color: 'var(--ailora-text-muted)' }}
-                              >
-                                {grant.origin} ·{' '}
-                                {grant.connected ? bw.connectedBadge : bw.offlineBadge}
-                              </div>
-                            </div>
-                            {grant.connected ? (
-                              <button
-                                type="button"
-                                aria-label={`${bw.openExtensionTabBtn}: ${grant.title || grant.origin}`}
-                                disabled={pendingIds.has(`ext:${grant.tab_id}`)}
-                                onClick={() => {
-                                  void runPending(`ext:${grant.tab_id}`, async () => {
-                                    const res = await onOpenExtensionTab(grant.tab_id);
-                                    if (res !== false) {
-                                      setNewTabMode(false);
-                                      setSubTab('sessions');
-                                    }
-                                  });
-                                }}
-                                className="ailora-hit rounded-full px-3.5 py-2 text-xs font-medium border cursor-pointer disabled:opacity-45"
-                                style={{
-                                  background: 'var(--ailora-surface-elevated)',
-                                  borderColor: 'var(--ailora-border-subtle)',
-                                  color: 'var(--ailora-text-primary)',
-                                }}
-                              >
-                                {bw.openExtensionTabBtn}
-                              </button>
-                            ) : null}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
+                    </div>
+                  ) : null}
                 </div>
               </div>
             ) : null}

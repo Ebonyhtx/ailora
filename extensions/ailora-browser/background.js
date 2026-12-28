@@ -23,6 +23,14 @@ let reconnectAttempt = 0;
 let manualDisconnect = false;
 let connectEpoch = 0;
 let cachedDefaults = null;
+const tabActiveActionCounts = new Map();
+const tabIndicatorEpochs = new Map();
+
+function bumpTabIndicatorEpoch(tabKey) {
+  const next = (tabIndicatorEpochs.get(tabKey) || 0) + 1;
+  tabIndicatorEpochs.set(tabKey, next);
+  return next;
+}
 
 // MV3 best practice: ensure clicking the toolbar action icon opens the Side Panel directly.
 if (chrome.sidePanel && typeof chrome.sidePanel.setPanelBehavior === 'function') {
@@ -189,6 +197,9 @@ async function clearLocalPairingState() {
   stopHeartbeat();
   await syncKeepaliveAlarm(false);
   const grantedOrigins = await loadGrantedOrigins();
+  for (const key of Object.keys(grantedOrigins)) {
+    bumpTabIndicatorEpoch(key);
+  }
   await removeOriginPermissions(Object.values(grantedOrigins));
   await chrome.storage.local.remove(['pairingToken', 'grantedOrigins', 'autoConnect']);
   socketAuthenticated = false;
@@ -209,43 +220,55 @@ function safeSend(frame) {
   }
 }
 
-async function showIndicator(tabId, active, expectedOrigin) {
+async function showIndicator(tabId, mode, expectedOrigin) {
+  const normalizedMode =
+    mode === 'active' || mode === true ? 'active' : mode === 'granted' ? 'granted' : 'off';
   try {
-    await chrome.action.setBadgeText({ tabId, text: active ? 'A' : '' });
-    await chrome.action.setBadgeBackgroundColor({ tabId, color: '#b54a32' });
+    await chrome.action.setBadgeText({ tabId, text: normalizedMode === 'off' ? '' : 'A' });
+    await chrome.action.setBadgeBackgroundColor({
+      tabId,
+      color: normalizedMode === 'active' ? '#b54a32' : '#4a6b53',
+    });
     if (!expectedOrigin) {
       return;
     }
     await chrome.scripting.executeScript({
       target: { tabId },
-      func: (on, origin) => {
+      func: (indicatorMode, origin) => {
         if (origin && window.location.origin !== origin) return;
         const id = '__ailora_bridge_indicator__';
         let node = document.getElementById(id);
-        if (!on) {
+        if (indicatorMode === 'off') {
           if (node) node.remove();
           return;
         }
         if (!node) {
           node = document.createElement('div');
           node.id = id;
-          node.textContent = 'Ailora 正在操作此标签页 · 可在侧栏点「停止」或接管';
           Object.assign(node.style, {
             position: 'fixed',
             top: '10px',
             right: '10px',
             zIndex: '2147483647',
             padding: '6px 10px',
-            borderRadius: '6px',
-            background: 'rgba(28, 25, 23, 0.86)',
+            borderRadius: '8px',
             color: '#f7f1e6',
             font: '12px/1.4 sans-serif',
             pointerEvents: 'none',
+            boxShadow: '0 2px 10px rgba(28, 25, 23, 0.22)',
           });
           document.documentElement.appendChild(node);
         }
+        node.dataset.mode = indicatorMode;
+        if (indicatorMode === 'active') {
+          node.textContent = 'Ailora 正在操作此标签页 · 可在侧栏点「收回授权」';
+          node.style.background = 'rgba(181, 74, 50, 0.92)';
+        } else {
+          node.textContent = '已共享给 Ailora · 可在侧栏点「收回授权」';
+          node.style.background = 'rgba(28, 25, 23, 0.78)';
+        }
       },
-      args: [active, expectedOrigin],
+      args: [normalizedMode, expectedOrigin],
     });
   } catch {
     // Indicator is best-effort on restricted pages.
@@ -290,6 +313,7 @@ async function executeAction(tabId, frame) {
     throw new Error('Tab is not explicitly granted to Ailora');
   }
   if (action === 'close' || action === 'takeover') {
+    bumpTabIndicatorEpoch(tabKey);
     let stillSameOrigin = false;
     try {
       await assertTabMatchesGrantedOrigin(tabIdNum, grantedOrigin);
@@ -297,13 +321,49 @@ async function executeAction(tabId, frame) {
     } catch {
       stillSameOrigin = false;
     }
-    await showIndicator(tabIdNum, false, stillSameOrigin ? grantedOrigin : undefined);
+    await showIndicator(tabIdNum, 'off', stillSameOrigin ? grantedOrigin : undefined);
     if (action === 'close' || !stillSameOrigin) {
       return { ok: true };
     }
     return snapshotTab(tabIdNum, grantedOrigin);
   }
   await assertTabMatchesGrantedOrigin(tabIdNum, grantedOrigin);
+  if (action === 'handback') {
+    await showIndicator(tabIdNum, 'granted', grantedOrigin);
+    return snapshotTab(tabIdNum, grantedOrigin);
+  }
+  const runWithActiveIndicator = async (work) => {
+    const startEpoch = tabIndicatorEpochs.get(tabKey) || 0;
+    const prevCount = tabActiveActionCounts.get(tabKey) || 0;
+    tabActiveActionCounts.set(tabKey, prevCount + 1);
+    await showIndicator(tabIdNum, 'active', grantedOrigin);
+    try {
+      return await work();
+    } finally {
+      const nextCount = Math.max(0, (tabActiveActionCounts.get(tabKey) || 1) - 1);
+      if (nextCount === 0) tabActiveActionCounts.delete(tabKey);
+      else tabActiveActionCounts.set(tabKey, nextCount);
+      if (nextCount === 0 && (tabIndicatorEpochs.get(tabKey) || 0) === startEpoch) {
+        const latestGranted = await loadGrantedOrigins();
+        if (latestGranted[tabKey] === grantedOrigin) {
+          let stillMatches = false;
+          try {
+            await assertTabMatchesGrantedOrigin(tabIdNum, grantedOrigin);
+            stillMatches = true;
+          } catch {
+            stillMatches = false;
+          }
+          if (
+            stillMatches &&
+            (tabActiveActionCounts.get(tabKey) || 0) === 0 &&
+            (tabIndicatorEpochs.get(tabKey) || 0) === startEpoch
+          ) {
+            await showIndicator(tabIdNum, 'granted', grantedOrigin);
+          }
+        }
+      }
+    }
+  };
   if (action === 'navigate') {
     if (!frame.url) throw new Error('Missing URL');
     let parsedUrl;
@@ -318,17 +378,19 @@ async function executeAction(tabId, frame) {
     if (parsedUrl.origin !== grantedOrigin) {
       throw new Error(`Navigation outside granted origin (${grantedOrigin}) is blocked`);
     }
-    await chrome.tabs.update(tabIdNum, { url: parsedUrl.toString() });
-    await waitForTabComplete(tabIdNum, 20000);
-    const snap = await snapshotTab(tabIdNum, grantedOrigin);
-    await showIndicator(tabIdNum, true, grantedOrigin);
-    return snap;
+    return await runWithActiveIndicator(async () => {
+      await chrome.tabs.update(tabIdNum, { url: parsedUrl.toString() });
+      await waitForTabComplete(tabIdNum, 20000);
+      return await snapshotTab(tabIdNum, grantedOrigin);
+    });
   }
-  if (action === 'handback') {
-    await showIndicator(tabIdNum, true, grantedOrigin);
-    return snapshotTab(tabIdNum, grantedOrigin);
-  }
-  await showIndicator(tabIdNum, true, grantedOrigin);
+  return await runWithActiveIndicator(() =>
+    executeGrantedTabAction(tabIdNum, frame, grantedOrigin),
+  );
+}
+
+async function executeGrantedTabAction(tabIdNum, frame, grantedOrigin) {
+  const { action } = frame;
   if (action === 'screenshot') {
     const freshTab = await assertTabMatchesGrantedOrigin(tabIdNum, grantedOrigin);
     if (freshTab.active !== true) {
@@ -488,22 +550,69 @@ async function executeAction(tabId, frame) {
     const key = frame.key || 'Enter';
     await runInTab(
       tabIdNum,
-      (k, expectedOrigin) => {
+      (rawKey, expectedOrigin) => {
         if (expectedOrigin && window.location.origin !== expectedOrigin) {
           return { origin_mismatch: true };
         }
-        const target = document.activeElement || document.body;
-        target.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
-        target.dispatchEvent(new KeyboardEvent('keypress', { key: k, bubbles: true }));
-        target.dispatchEvent(new KeyboardEvent('keyup', { key: k, bubbles: true }));
-        if (k === 'Enter' && target instanceof HTMLInputElement && target.form) {
+        const keyMap = {
+          ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 },
+          ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38 },
+          ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37 },
+          ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39 },
+          Enter: { key: 'Enter', code: 'Enter', keyCode: 13 },
+          Escape: { key: 'Escape', code: 'Escape', keyCode: 27 },
+          Tab: { key: 'Tab', code: 'Tab', keyCode: 9 },
+          Backspace: { key: 'Backspace', code: 'Backspace', keyCode: 8 },
+          Space: { key: ' ', code: 'Space', keyCode: 32 },
+          ' ': { key: ' ', code: 'Space', keyCode: 32 },
+          PageDown: { key: 'PageDown', code: 'PageDown', keyCode: 34 },
+          PageUp: { key: 'PageUp', code: 'PageUp', keyCode: 33 },
+          Home: { key: 'Home', code: 'Home', keyCode: 36 },
+          End: { key: 'End', code: 'End', keyCode: 35 },
+        };
+        let meta = Object.prototype.hasOwnProperty.call(keyMap, rawKey) ? keyMap[rawKey] : null;
+        if (!meta) {
+          if (rawKey.length === 1 && /^[a-zA-Z]$/.test(rawKey)) {
+            const upper = rawKey.toUpperCase();
+            meta = { key: rawKey, code: `Key${upper}`, keyCode: upper.charCodeAt(0) };
+          } else if (rawKey.length === 1 && /^[0-9]$/.test(rawKey)) {
+            meta = { key: rawKey, code: `Digit${rawKey}`, keyCode: rawKey.charCodeAt(0) };
+          } else {
+            meta = { key: rawKey, code: rawKey, keyCode: 0 };
+          }
+        }
+        const target =
+          document.activeElement && document.activeElement !== document.documentElement
+            ? document.activeElement
+            : document.body || document.documentElement;
+        const eventInit = {
+          key: meta.key,
+          code: meta.code,
+          keyCode: meta.keyCode,
+          which: meta.keyCode,
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        };
+        const allowDefault = target.dispatchEvent(new KeyboardEvent('keydown', eventInit));
+        if (allowDefault && (meta.key.length === 1 || meta.key === 'Enter')) {
+          target.dispatchEvent(new KeyboardEvent('keypress', eventInit));
+        }
+        target.dispatchEvent(new KeyboardEvent('keyup', eventInit));
+        if (
+          allowDefault &&
+          meta.key === 'Enter' &&
+          target instanceof HTMLInputElement &&
+          target.form
+        ) {
           target.form.requestSubmit?.();
         }
-        return { pressed: k };
+        return { pressed: meta.key, code: meta.code, keyCode: meta.keyCode };
       },
       [key, grantedOrigin],
       grantedOrigin,
     );
+    await new Promise((r) => setTimeout(r, 150));
     return snapshotTab(tabIdNum, grantedOrigin);
   }
   if (action === 'select_option') {
@@ -541,20 +650,92 @@ async function executeAction(tabId, frame) {
     return snapshotTab(tabIdNum, grantedOrigin);
   }
   if (action === 'scroll') {
-    await runInTab(
+    const scrollRes = await runInTab(
       tabIdNum,
       (direction, expectedOrigin) => {
         if (expectedOrigin && window.location.origin !== expectedOrigin) {
           return { origin_mismatch: true };
         }
-        if (direction === 'top') window.scrollTo(0, 0);
-        else if (direction === 'bottom') window.scrollTo(0, document.body.scrollHeight);
-        else window.scrollBy(0, direction === 'up' ? -500 : 500);
-        return { scrolled: true };
+        const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+        const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+        const cx = Math.floor(vw / 2);
+        const cy = Math.floor(vh / 2);
+        const findScrollable = (startEl, dir) => {
+          let el = startEl;
+          while (el && el !== document.documentElement && el !== document.body) {
+            const style = window.getComputedStyle(el);
+            const overflowY = style.overflowY;
+            if (
+              (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
+              el.scrollHeight > el.clientHeight + 4
+            ) {
+              const canMove =
+                dir === 'up' || dir === 'top'
+                  ? el.scrollTop > 2
+                  : el.scrollTop + el.clientHeight < el.scrollHeight - 2;
+              if (canMove) return el;
+            }
+            el = el.parentElement;
+          }
+          return null;
+        };
+        const centerEl = document.elementFromPoint(cx, cy) || document.body;
+        if (direction === 'top' || direction === 'bottom') {
+          const beforeWin = window.scrollY;
+          window.scrollTo({
+            top: direction === 'top' ? 0 : document.documentElement.scrollHeight,
+            left: 0,
+            behavior: 'instant',
+          });
+          if (Math.abs(window.scrollY - beforeWin) >= 2) {
+            return { scrolled: true, mode: 'window' };
+          }
+          const container = findScrollable(centerEl, direction);
+          if (container) {
+            container.scrollTo({
+              top: direction === 'top' ? 0 : container.scrollHeight,
+              left: 0,
+              behavior: 'instant',
+            });
+            return { scrolled: true, mode: 'container' };
+          }
+          return { scrolled: true, mode: 'window' };
+        }
+        const delta = direction === 'up' ? -500 : 500;
+        const beforeWin = window.scrollY;
+        window.scrollBy({ top: delta, left: 0, behavior: 'instant' });
+        if (Math.abs(window.scrollY - beforeWin) >= 2) {
+          return { scrolled: true, mode: 'window' };
+        }
+        const container = findScrollable(centerEl, direction);
+        if (container) {
+          const beforeTop = container.scrollTop;
+          container.scrollBy({ top: delta, left: 0, behavior: 'instant' });
+          if (Math.abs(container.scrollTop - beforeTop) >= 2) {
+            return { scrolled: true, mode: 'container' };
+          }
+        }
+        const wheelTarget = centerEl || document.body || document.documentElement;
+        wheelTarget.dispatchEvent(
+          new WheelEvent('wheel', {
+            deltaY: delta,
+            deltaX: 0,
+            deltaMode: 0,
+            clientX: cx,
+            clientY: cy,
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+          }),
+        );
+        return { scrolled: true, mode: 'wheel' };
       },
       [frame.direction || 'down', grantedOrigin],
       grantedOrigin,
     );
+    if (scrollRes && scrollRes.mode === 'wheel') {
+      await new Promise((r) => setTimeout(r, 250));
+    }
     return snapshotTab(tabIdNum, grantedOrigin);
   }
   throw new Error(`Unsupported action ${action}`);
@@ -782,7 +963,7 @@ async function reannounceGrantedTabs(targetSocket) {
         origin: grantedOrigin,
         title: tab.title || grantedOrigin,
       });
-      await showIndicator(tabIdNum, true, grantedOrigin);
+      await showIndicator(tabIdNum, 'granted', grantedOrigin);
     } catch {
       delete grantedOrigins[tabKey];
       staleOrigins.add(grantedOrigin);
@@ -1384,7 +1565,7 @@ async function grantCurrentTab(payload = {}) {
       origin,
       title: tab.title || origin,
     });
-    await showIndicator(tab.id, true, origin);
+    await showIndicator(tab.id, 'granted', origin);
     broadcastToPanel({
       type: 'bridge_status',
       connected: true,
@@ -1413,11 +1594,10 @@ async function revokeCurrentTab(payload = {}) {
   }
   if (!tab || typeof tab.id !== 'number') return { ok: false, error: '未找到当前标签页' };
   const tabKey = String(tab.id);
+  bumpTabIndicatorEpoch(tabKey);
   safeSend({ type: 'revoke_tab', tab_id: tabKey });
   const grantedOrigins = await loadGrantedOrigins();
   const previousOrigin = grantedOrigins[tabKey];
-  // Remove the DOM indicator while host permissions are still active.
-  await showIndicator(tab.id, false, previousOrigin);
   const candidates = new Set();
   if (previousOrigin) candidates.add(previousOrigin);
   delete grantedOrigins[tabKey];
@@ -1429,7 +1609,10 @@ async function revokeCurrentTab(payload = {}) {
       // Ignore non-http tabs.
     }
   }
+  // Persist grant removal first so any in-flight action sees the revoked state immediately,
+  // then remove the DOM indicator while host permissions are still active before dropping them.
   await saveGrantedOrigins(grantedOrigins);
+  await showIndicator(tab.id, 'off', previousOrigin);
   const remaining = new Set(Object.values(grantedOrigins));
   await removeOriginPermissions([...candidates].filter((origin) => !remaining.has(origin)));
   const config = await loadConfig();
@@ -1453,12 +1636,18 @@ async function ensureConnectedForChat() {
   return await connect();
 }
 
-async function openOrFocusAiloraTab() {
+async function openOrFocusAiloraTab(payload = {}) {
   const config = await loadConfig();
   const appOrigin = config.appOrigin;
   if (!appOrigin || !/^https?:\/\//.test(appOrigin)) {
     return { ok: false, error: '尚未配置有效的 Ailora 地址' };
   }
+  const rawHash = typeof payload.hash === 'string' ? payload.hash.trim() : '';
+  const safeHash = /^#[a-zA-Z0-9_/?=&%.-]{1,160}$/.test(rawHash)
+    ? rawHash
+    : rawHash.startsWith('#approvals')
+      ? '#approvals'
+      : '';
   const allTabs = await chrome.tabs.query({});
   const existing = allTabs.find(
     (t) =>
@@ -1468,17 +1657,29 @@ async function openOrFocusAiloraTab() {
       !t.url.startsWith(`${appOrigin}/bundle-preview/`),
   );
   if (existing) {
-    await chrome.tabs.update(existing.id, { active: true });
+    const updateProps = { active: true };
+    if (safeHash) {
+      try {
+        const nextUrl = new URL(existing.url);
+        nextUrl.hash = safeHash;
+        updateProps.url = nextUrl.toString();
+      } catch {
+        updateProps.url = `${appOrigin}/${safeHash}`;
+      }
+    }
+    await chrome.tabs.update(existing.id, updateProps);
     if (typeof existing.windowId === 'number' && chrome.windows?.update) {
       await chrome.windows.update(existing.windowId, { focused: true }).catch(() => undefined);
     }
     return { ok: true, tabId: existing.id };
   }
-  const created = await chrome.tabs.create({ url: appOrigin, active: true });
+  const targetUrl = safeHash ? `${appOrigin}/${safeHash}` : appOrigin;
+  const created = await chrome.tabs.create({ url: targetUrl, active: true });
   return { ok: true, tabId: created?.id };
 }
 
 async function cleanupClosedTab(tabKey) {
+  bumpTabIndicatorEpoch(tabKey);
   const grantedOrigins = await loadGrantedOrigins();
   const origin = grantedOrigins[tabKey];
   if (!origin) return;
@@ -1524,7 +1725,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     auto_pair: () => autoPairFromAiloraTab(message),
     grant_tab: () => grantCurrentTab(message),
     revoke_tab: () => revokeCurrentTab(message),
-    open_ailora: () => openOrFocusAiloraTab(),
+    open_ailora: () => openOrFocusAiloraTab(message),
     chat_sync: async () => {
       const ready = await ensureConnectedForChat();
       if (!ready.ok) return ready;

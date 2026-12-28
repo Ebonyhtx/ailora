@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Ailora",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Chat with Ailora in Chrome's side panel and explicitly share the active tab when you want hands-on help.",
   "minimum_chrome_version": "116",
   "permissions": ["tabs", "storage", "sidePanel", "scripting", "alarms"],

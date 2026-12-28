@@ -546,7 +546,12 @@ openDeskBtn.addEventListener('click', async () => {
 });
 
 openApprovalsBtn.addEventListener('click', async () => {
-  const res = await chrome.runtime.sendMessage({ type: 'open_ailora' });
+  const firstId = state.pendingApprovals[0]?.id;
+  const hash =
+    typeof firstId === 'string' && firstId.trim()
+      ? `#approvals?id=${encodeURIComponent(firstId.trim())}`
+      : '#approvals';
+  const res = await chrome.runtime.sendMessage({ type: 'open_ailora', hash });
   if (res && !res.ok && res.error) showNotice(res.error);
 });
 

@@ -416,6 +416,24 @@ function auditActionSummary(input: {
         summaryEn: 'Handled a project step on its own',
       };
     }
+    if (reasonCode === 'extension_tab_read_only') {
+      const labelZh = destination || '网页';
+      const labelEn = destination || 'a page';
+      return {
+        eventKind: 'auto',
+        summaryZh: `在已授权的 ${labelZh} 标签页查看了页面`,
+        summaryEn: `Viewed granted tab on ${labelEn}`,
+      };
+    }
+    if (reasonCode === 'web_fetch_policy_auto' && useCase.startsWith('browser_')) {
+      const labelZh = destination || '网页';
+      const labelEn = destination || 'a page';
+      return {
+        eventKind: 'auto',
+        summaryZh: `自己查看了 ${labelZh}`,
+        summaryEn: `Viewed ${labelEn} on its own`,
+      };
+    }
     if (kind === 'site' || useCase.startsWith('browser_')) {
       return {
         eventKind: 'auto',
