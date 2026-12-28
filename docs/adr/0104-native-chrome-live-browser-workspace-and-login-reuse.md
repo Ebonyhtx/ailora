@@ -1,6 +1,6 @@
 # ADR-0104 · Native Chrome Runtime, AI ARIA Ref Control, Live Takeover Workspace, Encrypted Login Reuse & Local Chrome Bridge
 
-- **Status**: Accepted and implementing (2026-12-28)
+- **Status**: Accepted and implemented (2026-12-28)
 - **Scope**: Protocol / DB / Vault / Capabilities / Worker / Orchestrator / Interaction / Web UI / Extension / Deploy / Testing
 - **Amends**: ADR-0023 (Browser Matrix), ADR-0065 (completes encrypted site login-state reuse), ADR-0092 (native Chrome priority over Playwright headless shell), `docs/core/02-server-elements.md`, `docs/core/03-security-privacy.md`, `docs/core/05-ui-ux.md`
 

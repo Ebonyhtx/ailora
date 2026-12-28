@@ -1,3 +1,8 @@
+---
+name: Companion Avatar Craft
+description: Specification for generating, planning, and applying Ailora's multi-state living companion visual packs.
+---
+
 # Companion Avatar Craft Skill (`companion-avatar`)
 
 > Standard specification for generating, planning, and applying Ailora's multi-state living companion visual packs.
@@ -49,11 +54,10 @@ When the user asks to change Ailora's virtual appearance (`"请把虚拟形象�
    - **Medium & Line**: e.g., warm ink-wash editorial sketch, soft watercolor anime portrait, tactile clay/paper cut, botanical emblem, etc.
    - **Palette**: primary ink, warm paper tone, accent color (3–4 hex hues).
    - **Motion Plan**: define subtle state-specific micro-poses for `idle`, `listening`, `thinking`, `working`, `wait`, `done`, `quiet`.
-2. **Choose Best Available Generation Backend**:
-   - **Path A — Media Generation API** (when Settings has a configured image/video endpoint): synthesize crisp `1:1` base portrait (`idle`) and state variations preserving identity seed/reference prompt, store in `library/avatars/<pack-id>/<state>.<ext>`.
-   - **Path B — Procedural Animated Multi-State SVG Pack** (always available with any text model, zero external API required): craft self-contained animated `<svg viewBox="0 0 480 480">` artworks for all 7 states with gentle CSS `@keyframes` (respecting breathing restraint), sanitized via strict kernel rules (no `<script>`, no external URLs, no inline event handlers).
-   - **Path C — Direct User Media** (when the user uploads an image or looping MP4/WebM portrait and asks to use it directly as Ailora's look): adopt the uploaded asset as the base `idle` frame and pair compatible subtle ambient framing for active states.
-   - **Path D — Restore Default**: restore Ailora's bundled 7-state monochrome ink-wash companion (`preset_id: 'companion'`).
+2. **Choose Best Available Generation Backend (`executeAvatarPackSkill`)**:
+   - **Path A — Media Generation API** (when Settings has a configured image endpoint): synthesizes a crisp `512×512` `1:1` base portrait (`idle`) saved under `library/avatars/<pack-id>/idle.<ext>` (other presence states fall back cleanly to `idle`).
+   - **Path B — Procedural Animated Multi-State SVG Pack** (always available with zero external image API): `buildCohesive7StateSvgPack` deterministically crafts sanitized, self-contained animated `<svg viewBox="0 0 480 480">` artworks for all 7 states with gentle CSS `@keyframes` (no `<script>`, no external URLs, no inline event handlers).
+   - **Path C — Restore Default**: users can switch back to Ailora's bundled 7-state monochrome ink-wash companion (`preset_id: 'companion'`) via Settings → `外观` or `applyAvatarPack` with `restoreDefault: true`.
 3. **Apply & Confirm Warmly**:
    - Persist through the Worker desk bridge (`applyAvatarPack` / character-state update), triggering `identity.updated` so the top-center living companion and companion panel update immediately in-place.
    - The seven presence states (`idle`, `listening`, `thinking`, `working`, `wait`, `done`, `quiet`) are resolved at runtime by `resolveAvatarAssetManifest()`; the default preset uses enter/loop/exit clips for `working`, while custom packs fall back to their stored per-state media or `idle`.

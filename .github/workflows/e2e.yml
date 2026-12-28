@@ -36,10 +36,10 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
-      - name: Deterministic Phase 2 invariants
+      - name: Deterministic runtime boundary invariants (e2e:phase2)
         run: pnpm e2e:phase2
 
-      - name: Browser smoke E2E (S01–S13, live-only scenarios skipped)
+      - name: Browser smoke E2E (S01–S21, live-only scenarios skipped)
         run: pnpm e2e:smoke
 
   restore-drill:

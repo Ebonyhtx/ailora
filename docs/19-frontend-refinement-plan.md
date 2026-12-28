@@ -7,6 +7,8 @@
 > **Authority**: [`DESIGN.md`](../DESIGN.md)、[`docs/06-ui-ux-spec.md`](06-ui-ux-spec.md)、[`docs/12-cross-platform-ux-matrix.md`](12-cross-platform-ux-matrix.md) 与 `web.test.tsx` / `e2e-live.mjs` 守护的渲染 DOM；本方案只做精修，不改既有气质与语义。
 >
 > **Historical icon note**: 本 2026-12-17 记录中的 Phosphor 图标体系已于 2026-12-22 由 vendored MIT `lucide-animated` 桥接与 192 枚 ribbon 专用应用图标取代（ADR-0073 §2.10）；当前图标口径以 `AGENTS.md`、`DESIGN.md`、`docs/05-tech-stack.md` 与 `docs/core/04-tech-stack.md` 为准。
+>
+> **Historical supersession note (2026-12-29)**: 本文记录 2026-12-17 W0–W4 前端重构的实施过程与历史快照。其后的产品演进（ADR-0073–0110）已将初始 JS gzip 预算调整至 `480 KiB`、将顶部书签带扩充为五枚核心图标（`对话`/`关注`/`收藏`/`信箱`/`浏览`）、将伴侣面板收敛为固定三 tab（`足迹`/`请示`/`性格`，退役窄屏 `浏览` tab）、引入 Recharts 用量图表并内联首屏 `theme-init.js`、保留七页精简设置。现行 UI/UX 规范以 [`DESIGN.md`](../DESIGN.md)、[`docs/06-ui-ux-spec.md`](06-ui-ux-spec.md)、[`docs/12-cross-platform-ux-matrix.md`](12-cross-platform-ux-matrix.md) 与 [`docs/17-implementation-status.md`](17-implementation-status.md) 为准。
 
 ---
 

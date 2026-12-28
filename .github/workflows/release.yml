@@ -18,8 +18,6 @@ jobs:
     name: Foundation & Security Preflight
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    outputs:
-      has_server: ${{ steps.detect.outputs.has_server }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,26 +32,12 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify public-repo, boundaries, and foundation gates
-        run: |
-          node scripts/check-public-repo.mjs
-          node scripts/check-boundaries.mjs --self-test
-          node scripts/check-boundaries.mjs
-          node scripts/check-foundation.mjs
-
-      - name: Detect application server scaffold
-        id: detect
-        run: |
-          if [ -d "apps/server" ]; then
-            echo "has_server=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_server=false" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Verify governance, boundary, schema & public-repo gates
+        run: pnpm verify
 
   publish-containers:
     name: Build, Sign & Attest GHCR Containers
     needs: preflight-gates
-    if: needs.preflight-gates.outputs.has_server == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

@@ -1,6 +1,6 @@
 # ADR-0101 · Top-Capsule Mailbox Workspace & Per-Email-Chain Branch Threads
 
-- **Status**: Accepted and implementing (2026-12-27)
+- **Status**: Accepted and implemented (2026-12-27)
 - **Scope**: Protocol / DB / Capabilities / Approval / Interaction / Web UI / Copy / Docs / Testing
 - **Amends**: ADR-0100 (routing destination for verified owner inbound emails), `docs/core/05-ui-ux.md`, `docs/06-ui-ux-spec.md`
 

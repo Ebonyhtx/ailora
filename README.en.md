@@ -80,18 +80,19 @@ One unified woodblock-style character serves as app mark and companion portrait.
 - **Erasing a chat never erases what matters** — Memories settle quietly in the background; open the companion panel to read, edit, or trace a note back to the words that started it.
 - **The important things always wait for your nod** — Spending money, messaging someone outside, or deleting something for good pauses for your explicit word; credentials stay on your own machine, never in the model's hands.
 - **Little tools grow out of ordinary days** — An itinerary, a reading list, a tea log: a sentence in chat can become a quiet page kept in your Collection, with a gentle way back if you delete it by mistake.
+- **Dedicated Mailbox, Cloud Browser & Chrome Side-Panel Companion** — Give Ailora her own bidirectional mailbox (each email chain isolated into its own branch with clean single/batch management), take over Cloud Browser sessions live for login/CAPTCHA, or install the Chrome Side-Panel companion to work right inside your local tabs.
+- **Local-first voice dictation & open tools** — Built-in local ASR dictation with adaptive hotwords (zero silent cloud audio fallback), direct MCP tool servers, and same-host or cross-device external coding agents.
 - **Your model, your hardware, your data** — Connect the service you already use or a local model; conversations, Collection, and memories stay on your own device.
 
 ---
 
 ## Bring Her to Your Own Desk
 
-The easiest start is one Docker command (2 vCPU / 2 GB RAM recommended):
+Run **zero-Docker** (Linux VPS or local machine) or with **Docker Compose**:
 
-- **Linux / macOS**: `./deploy/bootstrap.sh`
-- **Windows PowerShell**: `.\deploy\bootstrap.ps1`
-
-The script prepares random secrets and data folders, starts the service, and opens `http://localhost` when ready to pair your first device.
+- **Zero-Docker Linux VPS (recommended 4 vCPU / 8 GB RAM)**: `sudo bash deploy/install-vps.sh` (hardened non-root systemd, native Chrome + Xvfb, local voice venv, and `ailora pair` QR pairing; see [`docs/deployment-vps-remote.md`](docs/deployment-vps-remote.md))
+- **Zero-Docker local CLI**: `pnpm install && pnpm build && pnpm start:local`
+- **One-command Docker (Linux / macOS / Windows)**: `./deploy/bootstrap.sh` or `.\deploy\bootstrap.ps1` (2 vCPU / 2 GB RAM recommended; open `http://localhost` to pair your first device)
 
 <details>
 <summary><strong>Manual Compose, local development &amp; checks</strong></summary>

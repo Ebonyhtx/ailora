@@ -1,6 +1,6 @@
 # ADR-0102: Zero-Terminal Same-Host ACP Runner, 1-Click Official CLI Installer & In-App Headless Login
 
-- **Status**: Accepted and implementing (2026-12-27)
+- **Status**: Accepted and implemented (2026-12-27)
 - **Deciders**: Ailora Architecture
 - **Scope**: Protocol / Orchestrator / Runner Service / Interaction Routes / Web UI / Copy / Docs / Testing
 

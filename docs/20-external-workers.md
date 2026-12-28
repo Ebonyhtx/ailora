@@ -1,7 +1,8 @@
-# 20 · External Worker Runtimes & Outbound Runner (ADR-0071)
+# 20 · External Worker Runtimes & Outbound Runner (ADR-0071 / 0084 / 0099 / 0102 / 0103)
 
-This document is the public operator/engineering guide for Phase 5 external worker execution. ADR-0071
-is the normative decision; hard security red lines remain in `AGENTS.md` and `docs/core/`.
+This document is the public operator/engineering guide for external worker execution. ADR-0071,
+ADR-0084, ADR-0099, ADR-0102, and ADR-0103 are the normative decisions; hard security red lines
+remain in `AGENTS.md` and `docs/core/`.
 
 ## Overview
 
@@ -10,7 +11,7 @@ New worker Runs execute through one of three `WorkerRuntimeBackend` implementati
 | Backend | `worker_adapter` | Transport / execution | Default |
 | :--- | :--- | :--- | :--- |
 | `BuiltinWorkerBackend` | `builtin` | Existing in-process Ailora worker | On |
-| `AcpWorkerBackend` | `acp` | Outbound-only local `ailora-runner` daemon → local ACP JSON-RPC CLI | Off until `AILORA_RUNNER_ENABLED=true` and a runner is paired |
+| `AcpWorkerBackend` | `acp` | Outbound local `ailora-runner` daemon (remote machine over WSS **or** same-host `SameHostRunnerManager`) → local ACP JSON-RPC CLI | Auto-enabled on safe transports (`https://`, non-production, or loopback; ADR-0099) once a runner or same-host CLI is paired |
 | `A2aWorkerBackend` | `a2a` | Explicit allowlisted HTTPS Agent-to-Agent endpoints | Off until `AILORA_A2A_ALLOWED_ENDPOINTS` is configured |
 
 Historical `runs.worker_adapter` values (`codex`, `claude_code`, `http_agent`) remain readable for
@@ -25,16 +26,36 @@ External terminal noise, raw vendor output and raw remote prose never become use
 
 Server environment variables:
 
-- `AILORA_RUNNER_ENABLED` (default `false`): enables pairing routes, `/ws/runner`, and the ACP
-  backend. In production the server origin must be HTTPS.
+- `AILORA_RUNNER_ENABLED`: defaults to **`true` whenever the server transport is safe** (`https://` `AILORA_PUBLIC_ORIGIN`, non-production, or local loopback per ADR-0099), and fails closed if explicitly set `true` on an insecure non-loopback HTTP production origin. Set `false` to disable runner pairing and `/ws/runner`.
 - `AILORA_A2A_ALLOWED_ENDPOINTS`: comma-separated explicit HTTPS endpoints without embedded
   credentials/query/fragment. Invalid entries fail config validation; an empty list disables A2A.
-- `AILORA_WS_URL` / `AILORA_PUBLIC_URL`: runner uses the configured public `wss://` origin. Local
-  Windows/WSL dev preview notes are in `docs/08-networking-and-deployment.md`.
+- `AILORA_PUBLIC_ORIGIN`: canonical public HTTPS origin used for runner pairing URLs and `wss://`
+  endpoints (if sitting behind Cloudflare Zero Trust Access, add bypass rules for
+  `/api/runner/pairing/redeem` and `/ws/runner` per ADR-0102 — both authenticate via their own
+  cryptographic tokens). Local Windows/WSL dev preview notes are in
+  `docs/08-networking-and-deployment.md`.
 
-Runner configuration and CLI usage live in `services/ailora-runner/README.md`. Pairing codes are
-generated only under Settings → `设备与备份` → 外部代理（本地运行器） (there is no new top-level
-page or ribbon entry).
+Runner configuration and CLI usage live in `services/ailora-runner/README.md`. Operators can
+manage remote runners and same-host ACP CLIs either under Settings → `设备与备份` → 外部代理（本地运行器）
+or conversationally via Ailora's `present_setup_card` (`setup_kind: "external_agent_setup"`, ADR-0103).
+Routines can also bind an explicit per-routine backend (`worker_adapter` in `RoutineConfig`,
+`runtime_backend` in `delegate_worker`/`manage_commitment`, ADR-0099).
+
+### Same-Host ACP Onboarding (ADR-0099 / ADR-0102)
+
+When ACP-compatible CLIs are installed on the same VPS/host as Ailora, `SameHostRunnerManager`
+eliminates manual YAML/terminal setup:
+
+- `GET /api/runner/host-agents` detects installed CLIs, login status, and managed runner state.
+- `POST/GET /api/runner/host-agents/:id/install` runs and polls approval-gated 1-click official CLI
+  installation into `<dataDir>/host-agent-tools` (closed `KNOWN_EXTERNAL_AGENT_CLIS` catalog,
+  `shell: false`).
+- `POST /api/runner/host-agents/:id/login/start|submit|cancel` and `GET .../login/status` run an
+  interactive in-app headless login flow (`device_code`, `oauth_code_paste`, SSRF-locked
+  `oauth_callback_replay`, or Vault-backed `api_key`).
+- `GET /api/runner/local-host/status` and `POST /api/runner/local-host/enable|disable` pair, start,
+  and stop the managed local `ailora-runner` automatically over loopback/configured origin with
+  explicit in-memory `passthrough_env_vars` allowlisting for required runtime vars.
 
 ## Runner pairing and lifecycle
 
@@ -69,19 +90,31 @@ page or ribbon entry).
 - Any path/hash/manifest/extra-artifact violation sends `kill`, records audit
   `runner.artifact.rejected`, and fails the dispatch closed.
 
-## Permission callbacks (ACP)
+## Permission callbacks (ACP) & Autonomous Grants (ADR-0084)
 
-Local ACP `session/request_permission` requests are classified locally and bridged to the server as
-`permission_request` frames. The server stores them in `human_checkpoints` (key
-`runner_permission:<request_id>`) and `main` presents a durable checkpoint. Resume requires the
-matching decision checkpoint and sends `permission_decision` (`approved` / `changes_requested`) over
-the same dispatch. Missing live dispatch on resume fails closed with
-`ERR_RUNNER_DISPATCH_MISSING`; duplicate scheduling re-surfaces the existing checkpoint without
-launching a second task.
+Local ACP `session/request_permission` requests carry structured `context` (canonical absolute
+workspace root matching `allowed_workspaces`, typed capability, workspace-relative paths, and typed
+protected-action metadata; regex title classifiers were deleted in ADR-0084) and are bridged to the
+server as `permission_request` frames.
 
-Payments, hard deletes and external sends/messages are never locally pre-authorized and always
-round-trip for an explicit user decision; checkpoint prompts display a red-line warning. There is
-no `runner_permission_requests` table; the existing checkpoint/approval ledger stays authoritative.
+- **Exact `project` grant auto-approval**: `PermissionEngine` evaluates structured in-workspace
+  `runner_file_read` / `runner_file_write` / `runner_command` requests against active `project`
+  grants bound to the exact `(runner_device_id, workspace_path)` and covering subpaths. When
+  matched, the server replies with `decision_source: 'grant'`; the runner independently verifies
+  `runnerAcceptsGrantApproval` locally and rejects any grant-sourced approval outside structured
+  in-workspace non-red-line capabilities.
+- **Checkpoints & deterministic denials**: Ask-mode requests, unstructured legacy payloads,
+  cross-workspace requests, and `inbound_email`-tainted flows never auto-approve and route to
+  durable `human_checkpoints` (`runner_permission:<request_id>`) presented by `main`. Policy
+  rejections return structured `ERR_POLICY_DENIED` (`reason_code`, `agent_feedback`, `user_summary`)
+  without consuming grants. Missing live dispatch on resume fails closed with
+  `ERR_RUNNER_DISPATCH_MISSING`; duplicate scheduling re-surfaces the existing checkpoint.
+- **Revocation cascade & red lines**: Revoking a runner device (`DELETE /api/runner/devices/:id`)
+  atomically revokes its active runner-workspace `project` grants and expires its pending runner
+  approvals in the same transaction. Payments, hard deletes, credential access, and external
+  sends/messages are never locally pre-authorized and always round-trip for an explicit user
+  decision. There is no `runner_permission_requests` table; the existing checkpoint/approval ledger
+  stays authoritative.
 
 ACP uses a zero-new-dependency JSON-RPC 2.0 stdio client (initialize → `session/new` →
 `session/prompt`, streamed `session/update`, permission callback, `session/cancel`). Child processes
@@ -150,7 +183,8 @@ Deterministic fixtures (no vendor CLI or credentials):
 - `services/ailora-runner/test-fixtures/fake-a2a-server.mjs` (runtime-generated ephemeral test cert)
 
 Coverage lives in `services/ailora-runner/src/__tests__/` and server suites
-`phase5-migration`, `phase5-runner-store-backup`, `phase5-runner-registry`, `phase5-acp-backend`,
-`phase5-a2a`, `phase5-outbound-guard`, `phase5-runtime-selection`; UI coverage in
+`phase3-runner-autonomy`, `phase5-migration`, `phase5-runner-store-backup`,
+`phase5-runner-registry`, `phase5-acp-backend`, `phase5-a2a`, `phase5-outbound-guard`,
+`phase5-runtime-selection`, plus same-host runner & onboarding route tests; UI coverage lives in
 `apps/web/src/__tests__/phase5-ui.test.tsx`. Real logged-in CLI smoke tests are opt-in only after
 explicit user consent, never CI, and must never upload credentials.

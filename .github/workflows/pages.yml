@@ -5,9 +5,11 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'docs/assets/ailora-desk-*.png'
       - 'docs/assets/brand/**'
       - 'docs/assets/companion/**'
       - 'docs/assets/editorial/**'
+      - 'scripts/stage-website.mjs'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 

@@ -80,18 +80,19 @@
 - **删掉对话，不会抹掉真正记住的事** —— 记忆在幕后慢慢整理；随时能在侧栏翻看、修改关于你的笔记，也能顺着它找到最初的原话。
 - **关键的事，永远等你点头** —— 花钱、给外人发消息、彻底删掉什么，都会先停下来问你；账号与密钥留在本机，不交到模型手里。
 - **日子会自己长出顺手的小工具** —— 行程单、读书札记、常喝的茶单，一句描述就能变成专属小页面，收在收藏里，误删也能从容找回。
+- **专属信箱、云端与本机浏览器伴侣** —— 可为 Ailora 配好独立收发信箱（每封邮件链自动归入独立支线、支持批量整理），也能在云端浏览器接管登录，或装上 Chrome 侧栏伴侣扩展，直接在你眼前的标签页协同浏览。
+- **本机优先的语音输入与开放工具生态** —— 支持纯本机语音听写与自适应热词（零静默云端回退），也支持直连 MCP 工具服务与外部编程助手协作。
 - **不挑模型，也不绑架数据** —— 接你顺手的模型服务或本地模型；对话、收藏与记忆都安安静静留在自己的设备上。
 
 ---
 
 ## 把她请上自己的书桌
 
-最省心的是用 Docker 一键开始（建议准备 2 vCPU / 2 GB 内存）：
+支持 **零 Docker**（Linux 服务器或本机直跑）与 **Docker Compose** 两种方式：
 
-- **Linux / macOS**：`./deploy/bootstrap.sh`
-- **Windows PowerShell**：`.\deploy\bootstrap.ps1`
-
-脚本会准备好随机密钥与数据目录、启动服务；就绪后打开 `http://localhost`，配对第一台设备即可。
+- **Linux VPS 一键部署（零 Docker，推荐 4 核 8 GB）**：`sudo bash deploy/install-vps.sh`（自动配置非 root systemd、原生 Chrome + Xvfb、本地语音环境，并用 `ailora pair` 扫码配对；详见 [`docs/deployment-vps-remote.md`](docs/deployment-vps-remote.md)）
+- **本机零 Docker 直启**：`pnpm install && pnpm build && pnpm start:local`
+- **Docker 一键启动（Linux / macOS / Windows）**：`./deploy/bootstrap.sh` 或 `.\deploy\bootstrap.ps1`（建议 2 vCPU / 2 GB 内存，就绪后打开 `http://localhost` 配对第一台设备）
 
 <details>
 <summary><strong>手动启动、本地开发与验证</strong></summary>

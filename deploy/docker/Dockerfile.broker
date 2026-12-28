@@ -16,6 +16,7 @@ COPY packages/model-option-map/package.json packages/model-option-map/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 COPY services/sandbox-broker/package.json services/sandbox-broker/
+COPY services/ailora-runner/package.json services/ailora-runner/
 RUN pnpm install --frozen-lockfile --prod=false
 
 COPY packages/protocol packages/protocol

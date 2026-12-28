@@ -213,7 +213,9 @@ if ! compose exec -T ailora-core /nodejs/bin/node -e "fetch('http://127.0.0.1:80
 fi
 
 compose ps
-echo "Ailora is ready. Open http://localhost (or https://${AILORA_DOMAIN:-localhost} per your AILORA_DOMAIN) and pair your first device."
+DISPLAY_DOMAIN="${AILORA_DOMAIN:-$(read_env_value AILORA_DOMAIN)}"
+DISPLAY_DOMAIN="${DISPLAY_DOMAIN:-localhost}"
+echo "Ailora is ready. Open http://localhost (or https://${DISPLAY_DOMAIN} per your AILORA_DOMAIN) and pair your first device."
 echo "sandbox-broker starts automatically with the core stack; no Settings switch is needed."
 echo "If Docker or the sandbox image becomes unavailable, core stays usable and hides sandbox-only worker tools."
 echo "Isolated build-sandbox network is enabled by default behind the SSRF-guarded egress proxy; set AILORA_SANDBOX_ALLOW_BUILD_NETWORK=false in $ENV_FILE for strict offline builds, or customize toolchains via AILORA_SANDBOX_IMAGE."

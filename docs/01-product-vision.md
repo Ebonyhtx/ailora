@@ -1,6 +1,6 @@
 # 01 路 Product Vision, Core Tenets & Scope Boundaries
 
-> **Document Status**: Authoritative v3.1 (2026-12-11)  
+> **Document Status**: Authoritative v3.2 (2026-12-29)  
 > **Identity**: Name **Ailora** 路 Technical Codename **Attn** (`attention`) 路 Repo `Ebonyhtx/ailora` 路 Domain `ailora.cloud` 路 License `Apache-2.0` (no CLA)
 
 ---
@@ -12,7 +12,7 @@ An open-source, self-hosted **Personal Attention Steward & Cloud Agent** (*"澶ц
 
 **"One Brain, Every Surface"**:
 - **The Brain** lives on your chosen host (a low-cost 24/7 cloud VPS, home server, or personal machine). It is the single transactional source of truth for memory, runs, approvals, and artifacts.
-- **Every Surface** (mobile PWA, desktop browser, native mobile/desktop in v1.1) connects to that same Brain鈥攃ontinuing seamlessly across devices without manual syncing or fractured context.
+- **Every Surface** (mobile PWA, desktop browser, Chrome Side-Panel companion extension v2.0.0, plus native mobile/desktop in v1.1) connects to that same Brain鈥攃ontinuing seamlessly across devices without manual syncing or fractured context.
 
 ---
 
@@ -46,6 +46,6 @@ Rather than imitating noisy multi-panel chat wrappers or heavy agent dashboards,
 | **Independent Codebase** | Purpose-built greenfield codebase with zero legacy coupling. | Clean plane separation and modular protocol boundaries across every surface. |
 | **Single Companion Persona** | One Ailora identity (`character.json`) across all surfaces. | Background orchestration and stewardship never pose as separate bots; zero multi-bot contact lists. |
 | **Apache-2.0, No CLA** | Apache-2.0 in root from Day 1, zero CLA friction. | Permissive adoption + explicit patent grant for contributors and self-hosters. |
-| **Human Sovereignty on Irreversible Risk** | Payments, external emails/messages, destructive deletes, and repo writes require explicit approval. | Capabilities propose; an out-of-band Approval Gateway authorizes execution. |
+| **Human Sovereignty on Irreversible Risk** | Payments and hard deletes are never delegable (always fresh explicit `once` approval); external emails/messages require per-action approval or a precise user-created scoped permission (unknown/bulk/public always ask; never model-granted); own-workspace reversible writes run automatically while external repository writes require explicit approval. | Capabilities propose; an out-of-band Approval Gateway authorizes execution. |
 | **Zero Telemetry & Data Ownership** | No analytics beacons; selective ZIP export/restore with optional `ailora-enc-v1` scrypt + AES-256-GCM encryption (24-word recovery kit planned). | Your life history stays strictly between your devices and your Brain. |
 | **Attention Accounting** | Pull-based delivery + lightweight model-led proactive gate (`Attention Gate`). | Keeps approval/checkpoint notices reachable while reducing low-value interruptions. |

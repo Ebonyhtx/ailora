@@ -1,5 +1,5 @@
-# Dependabot version updates are scoped to pinned GitHub Actions only while
-# Ailora is in Foundation/Spec stage (before workspace lockfiles exist).
+# Dependabot version updates are scoped to pinned GitHub Actions; workspace npm
+# dependencies are upgraded deliberately via ADRs and frozen-lockfile refreshes.
 # Security vulnerability alerts remain enabled via repository settings.
 version: 2
 updates:

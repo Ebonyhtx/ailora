@@ -1,7 +1,7 @@
 # 05 · Tech Stack Decisions & Monorepo Specification
 
-> **Document Status**: Authoritative v4.0 (2026-12-11)  
-> **Baseline Target**: Responsive 24/7 operation on a **2 vCPU / 2 GB RAM** Linux VPS; cold-ready in `<30s` (see [`docs/13-performance-and-efficiency.md`](13-performance-and-efficiency.md)).
+> **Document Status**: Authoritative v4.2 (2026-12-29)  
+> **Baseline Target**: Responsive 24/7 operation on a **2 vCPU / 2 GB RAM** Docker host or **4 vCPU / 8 GB RAM** zero-Docker VPS (`deploy/install-vps.sh`, with native Chrome + Xvfb + optional local voice); cold-ready in `<30s` (see [`docs/13-performance-and-efficiency.md`](13-performance-and-efficiency.md)).
 
 ---
 
@@ -11,18 +11,18 @@
 | :--- | :--- | :--- | :--- |
 | **Runtime & Language** | **Node.js 24 LTS / 26 Active LTS**, strict ESM TypeScript | Python core, Bun | Native `node:sqlite`, single language across Brain + Web + Mobile, rich AI/MCP/Playwright ecosystem |
 | **Database & Vectors** | Built-in **`node:sqlite`** (`DatabaseSync`, `allowExtension: true`) + **FTS5** (live); **`sqlite-vec`** + **`drizzle-orm/node-sqlite`** planned (`docs/09` P2-4) | `better-sqlite3` (`node-gyp` breakage), Postgres, Qdrant/Pinecone | Zero C++ compiler toolchain for core SQLite; single portable file with BM25 search today, hybrid vector recall once P2-4 lands |
-| **HTTP, WS & Validation** | **Hono** (`@hono/node-server`) + **`ws`** (`@hono/node-ws`) + `streamSSE` + **`zod`** + **`pino`** | NestJS, Express | Minimal RAM footprint, clean SSE/WS streaming, end-to-end Zod type safety, redacted JSON logs |
-| **Model Gateway** | **`ai` (Vercel AI SDK Core)** + `@ai-sdk/openai` / `@ai-sdk/anthropic` / `@ai-sdk/google` / `@ai-sdk/openai-compatible` | **LiteLLM** (CVE history & Python bloat), custom raw SSE parsers | Zero external proxy attack surface; battle-tested streaming/tools/prompt-caching + sole `model_usage` ledger |
-| **Tool Protocol** | **`@modelcontextprotocol/sdk`** (`StreamableHTTPClientTransport`; stateless `stdio` MCP runs one-shot JSON-RPC through `sandbox-broker` `/v1/jobs/exec` `stdin_text`, with no host spawn or `StdioClientTransport`) | Proprietary plugin RPC from scratch | Instant compatibility with MCP ecosystem, strictly confined inside `sandbox-broker` + `approval/` |
+| **HTTP, WS & Validation** | **Hono** (`@hono/node-server`) + **`ws`** (`@hono/node-ws`) + `streamSSE` + built-in RFC 9110 Brotli/Gzip (`http-compression.ts`, ADR-0097) + **`zod`** + **`pino`** | NestJS, Express | Minimal RAM footprint, clean SSE/WS streaming, 1-RTT WAN bootstrap, end-to-end Zod type safety, redacted JSON logs |
+| **Model Gateway** | **`ai` (Vercel AI SDK Core)** + `@ai-sdk/openai` / `@ai-sdk/anthropic` / `@ai-sdk/google` / `@ai-sdk/openai-compatible` + **`nodemailer`** (SMTP) + zero-dep Resend/AgentMail HTTP transports | **LiteLLM** (CVE history & Python bloat), custom raw SSE parsers | Zero external proxy attack surface; single `ResolvedModelBinding` + AIMD request admission + two-phase 300s timeouts + sole `model_usage` ledger (ADR-0075/0076/0087/0089) |
+| **Tool Protocol** | **`@modelcontextprotocol/sdk`** supporting 4 transports behind `approval/`: direct stateful local **`stdio`** (`StdioClientTransport` via host `McpStdioPool`, user-confirmed, `shell: false`, sanitized env), DNS-pinned **`StreamableHTTP`** & **`SSE`** (`SSEClientTransport`), and plugin **`stdio_sandbox`** via `sandbox-broker` (ADR-0093) | Proprietary plugin RPC from scratch | Instant compatibility with both local and remote MCP servers under structural 3-tier `PermissionEngine` & `mcp_tool` grants |
 | **Monorepo** | **`pnpm` workspaces + Turborepo** | Nx, Lerna | Strict workspace isolation, fast deterministic caching |
-| **Web UI & PWA (MVP)** | **Vite + React 19 + TypeScript + Tailwind CSS v4 + Base UI (`@base-ui/react`) + vendored MIT `lucide-animated` icon bridge (`components/motion/icons/index.tsx`) + Motion + `@tanstack/react-virtual` + self-hosted `@fontsource-variable/*` fonts + PWA Manifest/SW** (`HttpOnly` cookie session; DTCG theme CSS generated from `packages/design-tokens`; ADR-0044 W0–W4 visual system) | Next.js SSR, React Native Web shared JSX, `localStorage` bearer tokens | Small initial bundle (temporarily `<=480 KiB` / 491,520 B gzip budget enforced by `pnpm audit:ui --strict` per ADR-0073 §2.7, measured 435,195 B (~425 KB) with layout/animation features lazy-loaded; converge via lazy chunks after the visual pass), XSS-resistant cookies, IndexedDB Outbox + installable mobile PWA |
+| **Web UI & PWA (MVP)** | **Vite + React 19 + TypeScript + Tailwind CSS v4 + Base UI (`@base-ui/react`) + vendored MIT `lucide-animated` + `lucide-react` + `recharts` + `qrcode` + Motion + `@tanstack/react-virtual` + self-hosted `@fontsource-variable/*` fonts + PWA Manifest/SW** (`HttpOnly` cookie session; DTCG theme CSS generated from `packages/design-tokens`; build-time inlined `theme-init.js` per ADR-0097) | Next.js SSR, React Native Web shared JSX, `localStorage` bearer tokens | Small initial bundle (`<=480 KiB` / 491,520 B gzip budget enforced by `pnpm audit:ui --strict` per ADR-0073), XSS-resistant cookies, IndexedDB Outbox + installable mobile PWA |
 | **Mobile UI (v1.1)** | **Expo (CNG, SDK 56/57+) + Uniwind (Tailwind v4) + `react-native-reusables` + `@legendapp/list` + `react-native-reanimated` + `expo-sqlite` + `expo-secure-store` + `expo-local-authentication`** | React Native Web, NativeWind+Uniwind hybrid, `AsyncStorage`, `FlatList` | Native keyboard/gesture ergonomics, bottom-anchored `LegendList`, CSS-first Tailwind v4 via `Uniwind`; local device unlock only (high-risk approval step-up requires server-side WebAuthn assertion verification over HTTPS with a registered passkey—client biometric booleans are never trusted, ADR-0069) |
 | **Desktop Shell (v1.1)** | **Tauri 2** wrapping `apps/web` Vite bundle + OS Tray Indicator | Electron (250MB+ installer bloat) | Tiny native footprint, OS tray attention badge, mandatory signed updates |
-| **Browser Engine** | **`BrowserSessionManager` + `ailora-browser`** (Playwright Chromium CDP sidecar with **lazy startup + 5m idle reap**), unpacked Chrome/Edge MV3 extension bridge, and narrow-screen PWA viewer; four providers share one action contract | Bundling Chromium in core; keeping Chromium permanently warm | Keeps core distroless tiny, avoids burning 400–700MB RAM when idle on 2C/2G hosts, and lets a user-granted desktop tab work through the same session contract |
-| **Compute Sandbox** | **`sandbox-broker` + hardened `ailora-sandbox`** (`--network=none`, `--read-only`, `--cap-drop=ALL`), optional **gVisor (`runsc`)** in v1.1 | Mounting `/var/run/docker.sock` in core; Firecracker (requires KVM) | Zero root-socket leak into Brain; works on standard VPS without nested virtualization |
-| **Replication & Backup** | **Litestream v0.5+** sidecar (`S3 SSE`) + selective ZIP export wrapped in `ailora-enc-v1` (scrypt + AES-256-GCM) when encryption is requested; 24-word recovery kit planned | PowerSync, ElectricSQL, Automerge/Yjs CRDT, Litestream `age:` block | Native to single SQLite file; compatible with v0.5+ LTX format; passphrases stay out of the database/logs |
+| **Browser Engine** | **`BrowserSessionManager` + `playwright-core`**: zero-Docker `LocalPlaywrightBrowserDriver` preferring native system Google Chrome/Edge (with Linux on-demand `Xvfb` headed mode, in-process DNS-pinned SSRF proxy, binary `ALBF` CDP screencast `/ws/browser/:id`, 5m idle reap) OR optional Docker `ailora-browser` CDP sidecar; strictly separated from Chrome/Edge MV3 companion extension v2.0.0 (`chrome.debugger` CDP 1.3 + `tabGroups` + Side Panel live chat, `extension.zip`, ADR-0092/0104–0110) | Keeping Chromium permanently warm; mixing local Chrome tabs into cloud canvas | 0 MB idle RAM, real native Chrome TLS/fingerprint, clean human takeover on cloud browser, seamless Side Panel assistance on local Chrome |
+| **Compute Sandbox** | **Docker `sandbox-broker` + `ailora-sandbox`** (`--read-only`, `--cap-drop=ALL`, `--network=none` clean-room or SSRF-guarded `build` egress proxy, ADR-0088) **OR zero-Docker `LocalWorkspaceExecClient`** (`execution_mode: 'local_process'`, sanitized child env, isolated per-dataDir Go/Rust/Python caches, DNS-pinned SSRF proxy, ADR-0096); optional **gVisor (`runsc`)** in v1.1 | Mounting `/var/run/docker.sock` in core; Firecracker (requires KVM) | Zero root-socket leak into Brain; works seamlessly on both Docker hosts and zero-Docker personal servers/desktops |
+| **Replication & Backup** | **Litestream v0.5+** sidecar (`S3 SSE`) + selective ZIP export wrapped in `ailora-enc-v1` (scrypt + AES-256-GCM) with Settings passphrase UI (ADR-0090); 24-word recovery kit planned | PowerSync, ElectricSQL, Automerge/Yjs CRDT, Litestream `age:` block | Native to single SQLite file; compatible with v0.5+ LTX format; passphrases stay out of the database/logs |
 | **Typography & Tokens** | Self-hosted `@fontsource-variable/*` (**Newsreader**, **Noto Serif SC**, **Inter**, **JetBrains Mono**) + **W3C DTCG 2025.10** tokens (`DESIGN.md`) | Runtime Google Fonts CDN calls; hardcoded hex colors | Zero third-party font beacons; offline-first desktop/PWA parity & guaranteed CJK monospace fallback |
-| **Local Voice (v1.1 Opt-In)** | **Silero VAD** (gate) + **Moonshine / Whisper.cpp** (ASR) + **Kokoro-82M** (TTS) via ONNX Runtime WebGPU / CoreML / NNAPI | Silent cloud STT/TTS fallback; continuously loaded heavy models | Strict privacy (zero audio leaves device by default); `<= 350 MB` opt-in cache unloaded after 5m idle ([`ADR-0014`](adr/0014-resumable-streams-local-voice-browser-quarantine-and-supply-chain.md)) |
+| **Local Voice (ASR Shipped; TTS v1.1)** | **Shipped ASR (ADR-0095/0098/0110)**: supervised local Python 3 **`sherpa-onnx`** sidecar (`apps/server/scripts/voice-sidecar.py`: **Silero VAD + Paraformer-zh-streaming + SenseVoiceSmall** + guarded Pass-3 LLM proofreading + adaptive hotwords, ~460 MB SHA-256 models, 10m idle unload, same-origin `AudioWorklet` over `/ws/voice`); **Kokoro-82M TTS** remains v1.1 planned | Silent cloud STT/TTS fallback; continuously loaded heavy models | Strict privacy (zero audio leaves user host; zero disk audio files; 0 MB idle RAM after 10m unload) |
 
 ---
 
@@ -37,28 +37,32 @@ ailora/
 │   ├── design-tokens/          # W3C DTCG 2025.10 theme.tokens.json + contrast validator + compilers
 │   └── model-option-map/       # Bundled provider/model catalog + cascading option map (NO JSX)
 ├── apps/
-│   ├── server/                 # Single-Brain Core (ailora-core):
-│   │                           #   src/interaction/   Gateway, auth, pairing, presence, One Agent Core, chat, composeState
-│   │                           #   src/orchestrator/  Durable Run engine, built-in routine flows, ConcurrentRunPool, watchdog
-│   │                           #   src/worker/        Peer agent runtime, canonical worker toolset, skill catalog, external adapters
-│   │                           #   src/watch/         Read-only acceptance inspection + footprint/goal projection
-│   │                           #   src/capabilities/  Host connectors, MCP client, sandbox-broker RPC, lazy browser CDP
+│   ├── server/                 # Single-Brain Core (ailora-core) & zero-Docker CLI (`src/cli.ts`):
+│   │                           #   scripts/voice-sidecar.py  Supervised local Python sherpa-onnx ASR sidecar
+│   │                           #   src/interaction/   Gateway, auth, 1-RTT bootstrap, compression, One Agent Core, chat, composeState
+│   │                           #   src/orchestrator/  Durable Run engine, built-in routine flows, ConcurrentRunPool, watchdog, same-host ACP runner
+│   │                           #   src/worker/        Peer agent runtime, canonical worker toolset, skill catalog, ACP/A2A runtimes
+│   │                           #   src/watch/         Read-only Layer 0 carrier floor + footprint/goal projection
+│   │                           #   src/capabilities/  Connectors (email/github/http/search), 4-transport MCP, local/Docker exec, native Chrome/CDP browser, voice/
 │   │                           #   src/steward/       Post-turn claims, Heartbeat/Attention Gate, Dreaming, nightly GC
-│   │                           #   src/approval/      4-tuple Policy Gate & out-of-band confirm
+│   │                           #   src/approval/      PermissionEngine, autonomy_grants & out-of-band confirm
 │   │                           #   src/vault/         AES-256-GCM vault & Host Egress credential injector
-│   │                           #   src/llm/           ModelGateway (ai-sdk adapters + cache metrics + model_usage)
-│   │                           #   src/db/            node:sqlite + FTS5 + SQL migrations
+│   │                           #   src/llm/           ModelGateway (ai-sdk adapters, ModelBinding, reasoning replay, admission, model_usage)
+│   │                           #   src/db/            node:sqlite + FTS5 + 7 SQL migrations (`0001_baseline.sql`–`0007_mailbox_soft_delete.sql`)
 │   │                           #                      (sqlite-vec loader + Drizzle schema planned, P2-4)
 │   ├── web/                    # MVP Web SPA + Installable Mobile-First PWA
 │   ├── mobile/                 # [v1.1] Expo React Native app
 │   └── desktop/                # [v1.1] Tauri 2 thin shell
 ├── extensions/
-│   └── ailora-browser/         # Unpacked Chrome/Edge MV3 Side Panel bridge (hashed pairing token + per-tab grant)
+│   └── ailora-browser/         # Unpacked Chrome/Edge MV3 Side-Panel CDP companion v2.0.0 (`chrome.debugger` + `tabGroups`)
 ├── services/
-│   └── sandbox-broker/         # Minimal privileged container spawner enforcing hardcoded isolation flags
+│   ├── sandbox-broker/         # Optional privileged Docker container spawner enforcing hardcoded isolation flags
+│   └── ailora-runner/          # 19th boundary element: outbound-only ACP runner (`detect`/`pair`/`start`)
 └── deploy/
+    ├── install-vps.sh          # Zero-Docker 4C/8G Linux VPS systemd + Chrome/Xvfb + voice installer
+    ├── bootstrap.{sh,ps1}      # One-command Docker Compose bootstrap scripts
     ├── compose.yaml            # Production appliance Compose stack
-    ├── Caddyfile               # TLS + non-buffered SSE/WS proxy
+    ├── Caddyfile               # TLS + non-buffered SSE/WS proxy (+ Caddyfile.bundle.example)
     └── litestream.yml          # Litestream v0.5+ template
 ```
 

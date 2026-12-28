@@ -1,6 +1,6 @@
 # 00 · START HERE — Ailora 接手第一小时
 
-> **Status**: Authoritative onboarding map (2026-12-23).  
+> **Status**: Authoritative onboarding map (2026-12-29).  
 > **Audience**: 新接手的工程师、审查者、AI coding agent。  
 > **Rule**: 先读这一页，按顺序读四份文档，再动代码。不要凭“个人助理 Agent 的常见做法”猜 Ailora 的语义。
 
@@ -11,7 +11,7 @@
 Ailora 是一个**本地优先、单用户、有长期记忆与审美人格的个人 Agent 工作台**。它不是聊天壳套工具，也不是编码 IDE：
 
 - **对话是主界面**：`#chatScroll` 里只有纯净的衬线对话气泡，没有头像、复制按钮、逐条时间戳。
-- **Ailora 有“案头”而不是“仪表盘”**：顶部居中的伴侣、书签 ribbon、浮层伴侣面板（`足迹` / `请示` / `性格`）构成唯一 chrome。
+- **Ailora 有“案头”而不是“仪表盘”**：顶部居中的伴侣、5 枚核心图标的书签 ribbon（`对话` / `关注` / `收藏` / `信箱` / `浏览`，以及已钉应用与 `＋`）、3 页浮层伴侣面板（`足迹` / `请示` / `性格`）构成唯一 chrome。
 - **它真的会干活**：长任务、文件写入、检索、定时事项会派发为 durable Run；结果以交付卡片回到对话，并可沉淀到 `收藏`。
 - **它记得住，但不炫耀记忆**：后台 `steward/` 静默整理 claims，只向用户呈现 `IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md` 四份文学化文档（`性格` 里的 `自述` / `心性` / `关于你` / `记忆`）。
 - **它先请示，再越界**：外部内容、付款、不可逆删除、对外发信都必须经过 `approval/`；密钥只存在于 `vault/`。
@@ -49,6 +49,8 @@ interaction/main-turn-router ── 纯聊天 ──► direct_reply（即时回
 关注（goals）    = 追踪中的事情 + 长期目标；详情里显示挂载的约定、运行记录与状态
 足迹             = 约定 + 按日期折叠的执行轨迹（只读）
 收藏             = 资源库：文件、图片、文档、应用；30 天回收站
+信箱             = Ailora 专属双向收发信箱（SMTP/Resend/AgentMail）；来信按邮件链自动隔离进独立支线，支持单封与批量删除（ADR-0101/0110）
+浏览             = 云端原生 Chrome 实时浏览/接管工作区（严格与本机 Chrome 侧栏伴侣扩展分流，ADR-0104–0110）
 请示             = 审批台账；决定只能来自带外端点，不能从聊天文本解析
 性格             = IDENTITY.md / SOUL.md / USER.md / MEMORY.md 四张文学卡片
 应用             = 自定义 HTML 应用，sandbox iframe + BoardBridge
@@ -62,24 +64,26 @@ interaction/main-turn-router ── 纯聊天 ──► direct_reply（即时回
 
 ```text
 apps/server/src/
-  interaction/   网关、鉴权、One Agent Core（`agent-core.ts`）、Turn 控制面、消息/收藏/备份 HTTP
-  orchestrator/  Run 状态机、内置固定例行流程（ADR-0056）、调度器、checkpointer、watchdog、ConcurrentRunPool
-  worker/        内置 peer agent 运行时、规范 Worker 工具集（见 `worker/builtin-tools.ts`）、WorkerRuntime（builtin/acp/a2a）、SKILL 目录
+  cli.ts         零 Docker 单包 CLI（`ailora` / `pnpm start:local` / `ailora pair`）
+  interaction/   网关、鉴权、单 RTT `/api/desk/bootstrap`、Brotli/Gzip 压缩、One Agent Core（`agent-core.ts`）、Turn 控制面、消息/收藏/信箱/语音/浏览器/外部代理/备份 HTTP & WS
+  orchestrator/  Run 状态机、内置固定例行流程（ADR-0056）、调度器、checkpointer、watchdog、ConcurrentRunPool、SameHostRunnerManager & 1-click CLI installer
+  worker/        内置 peer agent 运行时、规范 Worker 工具集（`worker/tools/*`）、WorkerRuntime（builtin/acp/a2a）、SKILL 目录
   watch/         只读观察：Layer 0 carrier floor、足迹投影（旧确定检查目录为历史只读）
-  capabilities/  连接器、MCP、sandbox-broker 客户端、浏览器
+  capabilities/  连接器（含 Resend/AgentMail/SMTP 与 Svix 入站校验）、4 传输 MCP（含直连有状态 `McpStdioPool` + `sse`）、Docker `sandbox-broker` 客户端与零 Docker `LocalWorkspaceExecClient`、原生 Chrome/Xvfb `LocalPlaywrightBrowserDriver` + SSRF 代理、`voice/` 本地 `sherpa-onnx` 语音 sidecar
   steward/       claims、压缩、dreaming、projector、housekeeping
-  approval/      审批门（fail-closed）
+  approval/      审批门与 `PermissionEngine`（fail-closed）
   vault/         AES-256-GCM + Argon2id、cred:// 句柄、SSRF 防护
   llm/           ModelGateway（model_usage 唯一写者）、单一 ModelBinding、reasoning 回放、请求准入、目录、缓存、单一文本投影 `projection.ts`
-  db/            node:sqlite、迁移、事务
-  config/        配置与安全默认值
+  db/            node:sqlite、7 个纯 LF 迁移（`0001_baseline.sql`–`0007_mailbox_soft_delete.sql`）、事务
+  config/        配置、环境隔离（`child-env.ts`）与安全默认值
 packages/
   protocol/ design-tokens/ model-option-map/   （零 JSX）
 apps/web/         Vite + React + Tailwind v4；`web.test.tsx` 是 DOM 契约
-services/sandbox-broker/   无网络、只读、cap-drop=ALL 的隔离执行
-services/ailora-runner/    仅出站 WSS/HTTPS 的外部 Worker Runner（ACP/A2A、配对/撤销）
-scripts/         门禁、E2E、部署与仓库检查
-docs/            公开事实源；本地私有材料永不提交、永不互相引用
+extensions/ailora-browser/  Chrome/Edge MV3 侧栏伴侣扩展 v2.0.0（CDP 1.3 + `tabGroups` + Side Panel 对话）
+services/sandbox-broker/    可选 Docker 隔离执行器（零 Docker 模式下自动由 `LocalWorkspaceExecClient` 接管）
+services/ailora-runner/     仅出站 WSS/HTTPS 的外部 Worker Runner（`detect`/`pair`/`start`、ACP/A2A、配对/撤销）
+scripts/          门禁、E2E、部署与仓库检查
+docs/             公开事实源；本地私有材料永不提交、永不互相引用
 ```
 
 **请求入口**：`apps/server/src/main.ts` → `interaction/app.ts` → `MainTurnRouter.handleUserTurn`。  
@@ -96,14 +100,16 @@ pnpm build && pnpm typecheck && pnpm lint && pnpm test
 node scripts/check-public-repo.mjs
 node scripts/check-boundaries.mjs
 node scripts/check-foundation.mjs
-node scripts/e2e-live.mjs --mode=smoke   # S01–S13，live-only 场景诚实标 skipped，0 console/page errors
-pnpm e2e:phase2                         # ADR-0040/0041/0042 + ADR-0069 Phase 3 + 恢复/进度/human checkpoint/brief revision 确定性运行时门禁（6 checks，先 build）
+node scripts/e2e-live.mjs --mode=smoke   # S01–S21（含 S14–S21 发散场景），live-only 场景诚实标 skipped，0 console/page errors
+pnpm e2e:phase2                         # ADR-0040/0041/0042 + ADR-0069 Phase 3 确定性运行时门禁（6 checks，先 build）
+pnpm eval                               # 18 项离线确定性运行时契约门禁（无需 LLM/外网）
+pnpm start:local                        # 零 Docker 本机生产模式启动（需先 pnpm build）
 ```
 
 - Node 24 LTS（仓库锁定 `.nvmrc`），pnpm 10。
-- 数据库是 `node:sqlite` + FTS5；没有 Postgres/Redis/外部向量库。
+- 数据库是 `node:sqlite` + FTS5（7 个迁移 `0001_baseline.sql`–`0007_mailbox_soft_delete.sql`，73 张逻辑表 / 94 张 `sqlite_master` 表）；没有 Postgres/Redis/外部向量库。
 - `pnpm dev` 起开发服务；E2E 会自起隔离实例，不需要手工造数据。
-- 当前测试基线（2026-12-24 ADR-0075/0076/0077/0078/0079/0080 后；详细以 [`17-implementation-status.md`](17-implementation-status.md) 为准）：server 88 suites / 885 tests（885 passed；Docker browser-sidecar 可用时，无 Docker 时 884 passed + 1 skipped），web 24 suites / 222 tests，runner 2 suites / 19 tests，protocol 1 suite / 40 tests，design-tokens 1 suite / 6 tests，model-option-map 2 suites / 15 tests，sandbox-broker 4 suites / 41 passed + 1 skipped (42)；`pnpm eval` 18/18；`pnpm verify` 全绿（970 文本文件、80 ADR 0001–0080、525 TS 边界文件/19 elements、49 表、341 链接、4 schemas、i18n 231 production web files 0 违规 allowlist 3/3、`AGENTS.md` 23,454 B / docs/core 6 篇锚点、`check-model-reasoning` 510 production files 0 call-site overrides、compat stage N+1）；E2E smoke 7 passed / 6 skipped / 0 failed（0 console/page errors）；`pnpm e2e:phase2` 6/6；`audit:ui --strict` 42 scenarios failed none（41 截图，21/21 门槛 PASS，初始 JS gzip 425 KB / 480 KB 预算、实测 435,195 B，另逐张目检 D1–D3 桌面/移动截图）；真实模型连续验收 A01–A17 **17/17**（2026-12-23 ADR-0076 Phase 3 最终复跑，88 screenshots，成本 $0.0883，缓存诊断 0 warnings；ADR-0077/0078/0079/0080 未改模型路由与思考设置）。
+- 当前最新测试与门禁基线（已落地 110 篇 ADR `0001`–`0110`、实机 `S01–S21`、真实模型 `A01–A24`、`pnpm eval` 18/18、`pnpm verify` 全绿）统一维护在 [`17-implementation-status.md`](17-implementation-status.md)，避免多处静态数字漂移。
 
 ---
 

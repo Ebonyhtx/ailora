@@ -36,10 +36,10 @@ cd /tmp/ailora-src
 sudo bash deploy/install-vps.sh
 ```
 What `deploy/install-vps.sh` configures automatically:
-- Creates a dedicated non-root `ailora` user and installs Node.js 24, self-contained global `pnpm`, Python 3 (`python3-venv` + `python3-pip`), Go (`golang-go`), Rust (`rustc` + `cargo`), C/C++ build tools (`build-essential` + `pkg-config`), `ffmpeg`, and `qrencode` (set `AILORA_INSTALL_DEV_TOOLCHAINS=false` to skip Go/Rust/C/ffmpeg on minimal disks).
-- Builds Ailora into `/usr/local/share/ailora` with **zero Docker** (`LocalWorkspaceExecClient` enabled with per-run isolated `HOME`/Go/Rust/tmp state, shared download caches under `/var/lib/ailora/local-exec-cache` with pnpm & uv copy link modes, and automatic 4C8G `CARGO_BUILD_JOBS<=2` memory guard).
+- Creates a dedicated non-root `ailora` user and installs Node.js 24, self-contained global `pnpm@10.33.2`, Python 3 (`python3-venv` + `python3-pip`), `fonts-noto-cjk`, `xvfb`, official `google-chrome-stable` on `amd64` (or `chromium` fallback on non-`amd64`) plus an Ubuntu 24.04 AppArmor 4.0 userns profile (`/etc/apparmor.d/ailora-google-chrome`) when needed, Go (`golang-go`), Rust (`rustc` + `cargo`), C/C++ build tools (`build-essential` + `pkg-config`), `ffmpeg`, and `qrencode` (supported installer env overrides: `AILORA_INSTALL_DIR`, `AILORA_DATA_DIR`, `AILORA_ENV_FILE`, `AILORA_USER`, `AILORA_PORT`, `AILORA_REPO_URL`, and `AILORA_INSTALL_DEV_TOOLCHAINS=false` to skip Go/Rust/C/ffmpeg on minimal disks).
+- Builds Ailora into `/usr/local/share/ailora` with **zero Docker** (`AILORA_LOCAL_EXEC_ENABLED=true`, `LocalWorkspaceExecClient` with per-run isolated `HOME`/Go/Rust/tmp state, shared download caches under `/var/lib/ailora/local-exec-cache` with pnpm & uv copy link modes, and automatic 4C8G `CARGO_BUILD_JOBS<=2` memory guard).
 - Creates a PEP-668-safe Python virtual environment at `/var/lib/ailora/voice/venv` with `sherpa-onnx` pre-installed (automatically discovered by Ailora) and `/var/lib/ailora/playwright` for persistent Playwright browsers.
-- Generates a 64-hex `AILORA_MASTER_KEY` (`chmod 600 root:root`, read by `systemd` before dropping privileges so local-exec jobs cannot read it) in `/etc/ailora/ailora.env` and auto-sets `AILORA_PUBLIC_ORIGIN=https://<your-vps>.ts.net`.
+- Generates a 64-hex `AILORA_MASTER_KEY` (`chmod 600 root:root`, read by `systemd` before dropping privileges so local-exec jobs cannot read it) in `/etc/ailora/ailora.env`, writes `AILORA_LOCAL_EXEC_ENABLED=true`, and auto-sets `AILORA_PUBLIC_ORIGIN=https://<your-vps>.ts.net`.
 - Hardens `ailora.service` with `ProtectSystem=strict`, `ProtectHome=true`, `RuntimeDirectory=ailora` (`HOME=/run/ailora`, `PLAYWRIGHT_BROWSERS_PATH=/var/lib/ailora/playwright`), `ReadWritePaths=/var/lib/ailora`, and `InaccessiblePaths` hiding standard proxy config directories (`/etc/hysteria`, `/etc/xray`, `/usr/local/etc/xray`, `/etc/sing-box`, `/etc/clash`, `/etc/v2ray`) from `ailora` at the kernel mount-namespace level without modifying your proxy services.
 - Starts (or restarts on upgrade) `ailora.service` on `127.0.0.1:8080` and runs `tailscale serve --bg http://127.0.0.1:8080`.
 
@@ -60,12 +60,20 @@ It prints:
 3. A **Desktop Deep Link** (`ailora://pair#origin=...&pair=...&secret=...`) for future native Desktop / Mobile companion apps — users simply scan the QR code or click/paste ONE link, never manually typing hostnames, ports, invite IDs, or tokens.
 
 ### Adding More Devices Later
-Open **Settings → 设备与备份 (Devices & Backup) → 配对新设备 (Pair new device)**:
+Open **Settings → 设备与备份 (Devices & Backup) → 配对一台新设备 (Pair a new device)**:
 - Because the server knows its canonical `AILORA_PUBLIC_ORIGIN`, the generated QR code always embeds the reachable `https://<your-vps>.ts.net/#pair=...` URL (if you also open Ailora over an `http://localhost:8080` SSH tunnel while `AILORA_PUBLIC_ORIGIN=https://...` is set, add `AILORA_ALLOWED_ORIGINS=http://localhost:8080` to `/etc/ailora/ailora.env` and restart).
 - On iPhone (Safari) or Android (Chrome), choose **Add to Home Screen** to use Ailora as a full-screen PWA with working local voice input.
 
 ### Downloading Local Voice Models on the VPS
-Open **Settings → 模型 → 本地语音输入**, choose HuggingFace (fastest on a Hong Kong VPS) or ModelScope, and click **下载本地语音模型** (~459 MB total, SHA-256 verified, auto-unloads RAM after 10 min idle).
+Open **Settings → 模型 → 本地语音输入**, choose **HuggingFace 官方** (fastest on an overseas VPS) or **国内加速镜像** (`hf-mirror.com`), and click **下载本地语音模型** (~459 MB total, SHA-256 verified, auto-unloads RAM after 10 min idle).
+
+### Optional Cloud Browser & Cloudflare Access Tuning (`/etc/ailora/ailora.env`)
+- **Display & Proxy (ADR-0105/0107)**: `AILORA_BROWSER_DISPLAY_MODE` defaults to `auto` (launches headed native Chrome inside on-demand `xvfb` on Linux for stronger site compatibility; set `xvfb` or `headless` explicitly if needed). Set `AILORA_BROWSER_PROXY_URL=http://127.0.0.1:<port>` (plus optional `AILORA_BROWSER_TIMEZONE` and `AILORA_BROWSER_LOCALE`, e.g. `Asia/Tokyo` / `ja-JP`, ADR-0107) to route cloud browser egress through a dedicated clean residential/VPS exit proxy without touching Ailora's main API traffic. Set `AILORA_BROWSER_NO_SANDBOX=true` only inside restricted containers where userns AppArmor cannot be installed.
+- **Cloudflare Tunnel + Zero Trust Access Bypass (ADR-0102/0105)**: if you put Ailora behind a Cloudflare Access email-OTP policy on your own domain, add **Bypass** policies for the four machine-authenticated paths so webhooks, runners, and the Chrome extension connect cleanly (each path enforces its own cryptographic token/signature inside Ailora):
+  - `POST /api/webhooks/email/*` (inbound email webhook signature)
+  - `POST /api/runner/pairing/redeem` (256-bit hashed one-time pairing code)
+  - `WS /ws/runner` (`arn_` hashed bearer token)
+  - `WS /browser-bridge` (hashed extension pairing token)
 
 ---
 

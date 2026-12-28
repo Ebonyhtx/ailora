@@ -16,7 +16,7 @@ Read [`AGENTS.md`](AGENTS.md), [`docs/README.md`](docs/README.md), and [`docs/10
 
 1. **Protect User Attention**: Never add configuration clutter, noisy notifications, or engineering debug panels to the default UI.
 2. **Respect MVP Scope**: Verify whether a feature belongs in MVP (v1.0) or v1.1/v1.2 in [`docs/09-mvp-roadmap-and-testing.md`](docs/09-mvp-roadmap-and-testing.md).
-3. **ADRs First for Structural Changes**: Adding a dependency, storage table family, cross-plane contract, or new runtime requires an ADR in `docs/adr/XXXX-title.md` first.
+3. **ADRs First for Structural Changes**: Adding a dependency, storage table family, cross-element / boundary contract, or new runtime requires an ADR in `docs/adr/XXXX-title.md` first.
 
 ---
 
@@ -51,5 +51,5 @@ These rules are enforced by `node scripts/check-public-repo.mjs` and CI on every
 - [ ] All external inputs validated with `zod` and untrusted content framed cleanly
 - [ ] Side-effecting steps enforce `idempotency_key` and Approval 4-tuple checks
 - [ ] UI changes follow [`DESIGN.md`](DESIGN.md) and [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md) (`transform`/`opacity`-only motion, accessible labels, `>= 44px` targets)
-- [ ] Schema changes include forward-only SQL migrations and `event_log` updates inside `BEGIN IMMEDIATE`
-- [ ] `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test` pass cleanly; run `pnpm verify` and `node scripts/check-public-repo.mjs` for doc/contract changes
+- [ ] Schema changes include forward-only pure-LF (`\n`) SQL migrations and `event_log` updates inside `BEGIN IMMEDIATE`
+- [ ] `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm verify`, `pnpm e2e:phase2`, and `node scripts/e2e-live.mjs --mode=smoke` pass cleanly (plus `pnpm eval` before changing default prompts/routing/models)

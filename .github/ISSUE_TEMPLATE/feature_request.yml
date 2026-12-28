@@ -20,8 +20,8 @@ body:
     attributes:
       label: Target horizon (see docs/09-mvp-roadmap-and-testing.md)
       options:
-        - MVP (v1.0)
-        - Post-MVP (v1.1 / v1.2)
-        - UI/UX Prototype & Spec
+        - Current Release (Web / Server / Chrome Extension)
+        - Multi-Platform & v1.1 (Mobile / Desktop / Local TTS / Semantic Recall)
+        - Documentation & Engineering Gates
     validations:
       required: true
