@@ -16,6 +16,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import { decodeBrowserLiveBinaryFrame, type DecodedBrowserLiveBinaryFrame } from '@ailora/protocol';
 import { AnimatedHand as Hand, AnimatedPlay as Play } from './motion/icons/index.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import type { BrowserSessionRecord, BrowserTabInfo } from '../lib/types.js';
@@ -45,9 +46,20 @@ const BASE64_FRAME_RE = /^[A-Za-z0-9+/]+=*$/;
 const FATAL_WS_CLOSE_CODES = new Set([1008, 1011, 4001, 4003, 4004]);
 const MAX_WS_RECONNECT_ATTEMPTS = 6;
 const MAX_LIVE_WHEEL_DELTA = 5000;
+const HIGH_REFRESH_WHEEL_FLOOR_MS = 24;
+const VIEWPORT_RESIZE_DEBOUNCE_MS = 220;
 
 function isValidViewportDim(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 4096;
+}
+
+function eventModifiersBitmask(e: {
+  readonly altKey?: boolean;
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly shiftKey?: boolean;
+}): number {
+  return (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
 }
 
 function mapDomKeyToPlaywrightKey(
@@ -130,6 +142,7 @@ export function BrowserLiveStage({
   const imeInputId = useId();
 
   const [frameSrc, setFrameSrc] = useState<string | null>(null);
+  const [hasCanvasFrame, setHasCanvasFrame] = useState(false);
   const [viewport, setViewport] = useState<{ width: number; height: number }>({
     width: 1280,
     height: 800,
@@ -164,19 +177,36 @@ export function BrowserLiveStage({
 
   const wsRef = useRef<WebSocket | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imeProxyRef = useRef<HTMLTextAreaElement | null>(null);
+  const viewportRef = useRef<{ width: number; height: number }>({ width: 1280, height: 800 });
+  const lastSentResizeRef = useRef<{ width: number; height: number } | null>(null);
   const isComposingRef = useRef(false);
   const lastCompositionRef = useRef<{ readonly text: string; readonly at: number } | null>(null);
   const lastMoveSentAtRef = useRef(0);
+  const lastWheelSentAtRef = useRef(0);
   const pendingFrameRef = useRef<string | null>(null);
   const rafRef = useRef<number | null>(null);
-  const pendingWheelRef = useRef<{ x: number; y: number; deltaX: number; deltaY: number } | null>(
-    null,
-  );
+  const pendingWheelRef = useRef<{
+    x: number;
+    y: number;
+    deltaX: number;
+    deltaY: number;
+    modifiers: number;
+  } | null>(null);
   const wheelRafRef = useRef<number | null>(null);
+  const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const urlFocusedRef = useRef(false);
   const prevSessionIdRef = useRef(session.id);
   const activePointerButtonRef = useRef<'left' | 'middle' | 'right' | null>(null);
+  const activePointerClickCountRef = useRef(1);
+  const clickStreakRef = useRef<{
+    readonly button: 'left' | 'middle' | 'right';
+    readonly x: number;
+    readonly y: number;
+    readonly at: number;
+    readonly count: number;
+  } | null>(null);
 
   useEffect(() => {
     const sessionChanged = prevSessionIdRef.current !== session.id;
@@ -194,6 +224,11 @@ export function BrowserLiveStage({
     pendingFrameRef.current = null;
     pendingWheelRef.current = null;
     activePointerButtonRef.current = null;
+    activePointerClickCountRef.current = 1;
+    clickStreakRef.current = null;
+    lastWheelSentAtRef.current = 0;
+    lastSentResizeRef.current = null;
+    viewportRef.current = { width: 1280, height: 800 };
     isComposingRef.current = false;
     lastCompositionRef.current = null;
     if (rafRef.current !== null) {
@@ -204,7 +239,17 @@ export function BrowserLiveStage({
       window.cancelAnimationFrame(wheelRafRef.current);
       wheelRafRef.current = null;
     }
+    if (wheelTimerRef.current !== null) {
+      clearTimeout(wheelTimerRef.current);
+      wheelTimerRef.current = null;
+    }
+    const canvas = canvasRef.current;
+    if (canvas && (canvas.width > 0 || canvas.height > 0)) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
     setFrameSrc(null);
+    setHasCanvasFrame(false);
     setTabs([]);
     setLiveUrl(null);
     setHasSavedLogin(false);
@@ -229,6 +274,7 @@ export function BrowserLiveStage({
     if (isClosed) {
       setLiveStatus('disconnected');
       setLiveError(null);
+      setHasCanvasFrame(false);
       return;
     }
     if (!isManaged || typeof WebSocket === 'undefined') {
@@ -247,16 +293,117 @@ export function BrowserLiveStage({
       let ws: WebSocket;
       try {
         ws = new WebSocket(buildBrowserLiveWsUrl(session.id));
+        ws.binaryType = 'arraybuffer';
       } catch {
         setLiveStatus('disconnected');
         setLiveError(bw.liveDisconnectedError);
         return;
       }
       wsRef.current = ws;
+      let paintingBinary = false;
+      let queuedBinary: DecodedBrowserLiveBinaryFrame | null = null;
+
+      const sendFrameAck = (seq: number) => {
+        if (disposed || wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return;
+        try {
+          ws.send(JSON.stringify({ type: 'frame_ack', seq }));
+        } catch {
+          // ignore closed socket race
+        }
+      };
+
+      const paintBinaryFrame = async (decoded: DecodedBrowserLiveBinaryFrame): Promise<void> => {
+        const vw = decoded.viewportWidth;
+        const vh = decoded.viewportHeight;
+        if (viewportRef.current.width !== vw || viewportRef.current.height !== vh) {
+          viewportRef.current = { width: vw, height: vh };
+          setViewport((prev) =>
+            prev.width === vw && prev.height === vh ? prev : { width: vw, height: vh },
+          );
+        }
+        const blob = new Blob([decoded.payload.slice()], { type: decoded.mimeType });
+        try {
+          if (typeof createImageBitmap === 'function') {
+            const bitmap = await createImageBitmap(blob);
+            try {
+              if (disposed || wsRef.current !== ws) return;
+              const canvas = canvasRef.current;
+              if (canvas) {
+                if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+                  canvas.width = bitmap.width;
+                  canvas.height = bitmap.height;
+                }
+                const ctx = canvas.getContext('2d');
+                ctx?.drawImage(bitmap, 0, 0);
+              }
+              setHasCanvasFrame((prev) => (prev ? prev : true));
+            } finally {
+              bitmap.close?.();
+            }
+          } else if (typeof URL.createObjectURL === 'function') {
+            const url = URL.createObjectURL(blob);
+            try {
+              await new Promise<void>((resolve) => {
+                const img = new Image();
+                img.onload = () => {
+                  if (!disposed && wsRef.current === ws) {
+                    const canvas = canvasRef.current;
+                    if (canvas) {
+                      const w = img.naturalWidth || vw;
+                      const h = img.naturalHeight || vh;
+                      if (canvas.width !== w || canvas.height !== h) {
+                        canvas.width = w;
+                        canvas.height = h;
+                      }
+                      const ctx = canvas.getContext('2d');
+                      ctx?.drawImage(img, 0, 0);
+                    }
+                    setHasCanvasFrame((prev) => (prev ? prev : true));
+                  }
+                  resolve();
+                };
+                img.onerror = () => resolve();
+                img.src = url;
+              });
+            } finally {
+              URL.revokeObjectURL(url);
+            }
+          }
+        } catch {
+          // Ignore corrupted/aborted frame decode and still ack so the stream stays alive.
+        } finally {
+          sendFrameAck(decoded.seq);
+        }
+      };
+
+      const enqueueBinaryPaint = (decoded: DecodedBrowserLiveBinaryFrame) => {
+        if (paintingBinary) {
+          if (queuedBinary) {
+            sendFrameAck(queuedBinary.seq);
+          }
+          queuedBinary = decoded;
+          return;
+        }
+        paintingBinary = true;
+        void (async () => {
+          let current: DecodedBrowserLiveBinaryFrame | null = decoded;
+          try {
+            while (current && !disposed && wsRef.current === ws) {
+              await paintBinaryFrame(current);
+              current = queuedBinary;
+              queuedBinary = null;
+            }
+          } finally {
+            paintingBinary = false;
+            queuedBinary = null;
+          }
+        })();
+      };
 
       ws.addEventListener('open', () => {
         if (disposed) return;
         reconnectAttempts = 0;
+        lastSentResizeRef.current = null;
         setLiveStatus('connected');
         setLiveError(null);
         pingTimer = setInterval(() => {
@@ -268,6 +415,16 @@ export function BrowserLiveStage({
 
       ws.addEventListener('message', (evt) => {
         if (disposed) return;
+        if (evt.data instanceof ArrayBuffer || ArrayBuffer.isView(evt.data)) {
+          const bytes =
+            evt.data instanceof ArrayBuffer
+              ? new Uint8Array(evt.data)
+              : new Uint8Array(evt.data.buffer, evt.data.byteOffset, evt.data.byteLength);
+          const decoded = decodeBrowserLiveBinaryFrame(bytes);
+          if (!decoded) return;
+          enqueueBinaryPaint(decoded);
+          return;
+        }
         let msg: Record<string, unknown>;
         try {
           msg = JSON.parse(String(evt.data)) as Record<string, unknown>;
@@ -280,9 +437,11 @@ export function BrowserLiveStage({
           const mime = msg['mime_type'] === 'image/png' ? 'image/png' : 'image/jpeg';
           const vw = isValidViewportDim(msg['viewport_width']) ? msg['viewport_width'] : 1280;
           const vh = isValidViewportDim(msg['viewport_height']) ? msg['viewport_height'] : 800;
+          viewportRef.current = { width: vw, height: vh };
           setViewport((prev) =>
             prev.width === vw && prev.height === vh ? prev : { width: vw, height: vh },
           );
+          const seq = typeof msg['seq'] === 'number' ? msg['seq'] : null;
           pendingFrameRef.current = `data:${mime};base64,${b64}`;
           if (rafRef.current === null) {
             rafRef.current = window.requestAnimationFrame(() => {
@@ -293,6 +452,9 @@ export function BrowserLiveStage({
               }
             });
           }
+          if (seq !== null) {
+            sendFrameAck(seq);
+          }
           return;
         }
         if (msg['type'] === 'state') {
@@ -302,7 +464,12 @@ export function BrowserLiveStage({
           }
           const vp = msg['viewport'] as { width?: unknown; height?: unknown } | undefined;
           if (vp && isValidViewportDim(vp.width) && isValidViewportDim(vp.height)) {
-            setViewport({ width: vp.width, height: vp.height });
+            viewportRef.current = { width: vp.width, height: vp.height };
+            setViewport((prev) =>
+              prev.width === vp.width && prev.height === vp.height
+                ? prev
+                : { width: vp.width as number, height: vp.height as number },
+            );
           }
           if (typeof msg['has_saved_login'] === 'boolean') {
             setHasSavedLogin(msg['has_saved_login']);
@@ -417,15 +584,16 @@ export function BrowserLiveStage({
     ): { x: number; y: number } | null => {
       const el = stageRef.current;
       if (!el) return null;
+      const vp = viewportRef.current;
       const rect = el.getBoundingClientRect();
       const contentW = el.clientWidth > 0 ? el.clientWidth : rect.width;
       const contentH = el.clientHeight > 0 ? el.clientHeight : rect.height;
-      if (contentW <= 0 || contentH <= 0 || viewport.width <= 0 || viewport.height <= 0) {
+      if (contentW <= 0 || contentH <= 0 || vp.width <= 0 || vp.height <= 0) {
         return null;
       }
-      const scale = Math.min(contentW / viewport.width, contentH / viewport.height);
-      const renderedW = viewport.width * scale;
-      const renderedH = viewport.height * scale;
+      const scale = Math.min(contentW / vp.width, contentH / vp.height);
+      const renderedW = vp.width * scale;
+      const renderedH = vp.height * scale;
       const originX = rect.left + el.clientLeft + (contentW - renderedW) / 2;
       const originY = rect.top + el.clientTop + (contentH - renderedH) / 2;
       const relX = clientX - originX;
@@ -433,18 +601,51 @@ export function BrowserLiveStage({
       if (!options?.clamp && (relX < 0 || relX > renderedW || relY < 0 || relY > renderedH)) {
         return null;
       }
-      const x = Math.min(
-        viewport.width,
-        Math.max(0, Math.round((relX / renderedW) * viewport.width)),
-      );
-      const y = Math.min(
-        viewport.height,
-        Math.max(0, Math.round((relY / renderedH) * viewport.height)),
-      );
+      const x = Math.min(vp.width, Math.max(0, Math.round((relX / renderedW) * vp.width)));
+      const y = Math.min(vp.height, Math.max(0, Math.round((relY / renderedH) * vp.height)));
       return { x, y };
     },
-    [viewport.height, viewport.width],
+    [],
   );
+
+  // Sync full-stage viewport dimensions (desktop or portrait mobile >= 320x360) to the remote
+  // browser during takeover so the page renders edge-to-edge at native 1:1 sharpness (ADR-0106).
+  useEffect(() => {
+    if (compact || !isTakeover || !isManaged || isClosed || liveStatus !== 'connected') return;
+    const el = stageRef.current;
+    if (!el) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleSync = (delayMs: number) => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        const w = Math.floor(el.clientWidth);
+        const h = Math.floor(el.clientHeight);
+        if (w < 320 || h < 360) return;
+        const targetW = Math.min(1600, Math.max(320, w)) & ~1;
+        const targetH = Math.min(1000, Math.max(360, h)) & ~1;
+        const baseline = lastSentResizeRef.current ?? viewportRef.current;
+        if (Math.abs(targetW - baseline.width) <= 12 && Math.abs(targetH - baseline.height) <= 12) {
+          return;
+        }
+        if (sendLive({ type: 'resize', width: targetW, height: targetH })) {
+          lastSentResizeRef.current = { width: targetW, height: targetH };
+        }
+      }, delayMs);
+    };
+    scheduleSync(80);
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        if (timer !== null) clearTimeout(timer);
+      };
+    }
+    const observer = new ResizeObserver(() => scheduleSync(VIEWPORT_RESIZE_DEBOUNCE_MS));
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [compact, isClosed, isManaged, isTakeover, liveStatus, sendLive, session.id]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -455,15 +656,28 @@ export function BrowserLiveStage({
         : 0;
     const flushWheel = () => {
       wheelRafRef.current = null;
+      if (wheelTimerRef.current !== null) {
+        clearTimeout(wheelTimerRef.current);
+        wheelTimerRef.current = null;
+      }
       const pending = pendingWheelRef.current;
-      pendingWheelRef.current = null;
       if (!pending) return;
+      const now = Date.now();
+      const elapsed = now - lastWheelSentAtRef.current;
+      if (lastWheelSentAtRef.current > 0 && elapsed < HIGH_REFRESH_WHEEL_FLOOR_MS) {
+        const remaining = HIGH_REFRESH_WHEEL_FLOOR_MS - elapsed;
+        wheelTimerRef.current = setTimeout(flushWheel, remaining);
+        return;
+      }
+      pendingWheelRef.current = null;
+      lastWheelSentAtRef.current = now;
       sendLive({
         type: 'wheel',
         x: pending.x,
         y: pending.y,
         delta_x: clampDelta(pending.deltaX),
         delta_y: clampDelta(pending.deltaY),
+        ...(pending.modifiers > 0 ? { modifiers: pending.modifiers } : {}),
       });
     };
     const onNativeWheel = (e: WheelEvent) => {
@@ -471,24 +685,68 @@ export function BrowserLiveStage({
       if (!coords) return;
       e.preventDefault();
       const factor = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
+      const modifiers = eventModifiersBitmask(e);
       const prev = pendingWheelRef.current;
+      if (prev && prev.modifiers !== modifiers) {
+        pendingWheelRef.current = null;
+        if (wheelTimerRef.current !== null) {
+          clearTimeout(wheelTimerRef.current);
+          wheelTimerRef.current = null;
+        }
+        lastWheelSentAtRef.current = Date.now();
+        sendLive({
+          type: 'wheel',
+          x: prev.x,
+          y: prev.y,
+          delta_x: clampDelta(prev.deltaX),
+          delta_y: clampDelta(prev.deltaY),
+          ...(prev.modifiers > 0 ? { modifiers: prev.modifiers } : {}),
+        });
+      }
+      const bucket = pendingWheelRef.current;
       pendingWheelRef.current = {
         x: coords.x,
         y: coords.y,
-        deltaX: (prev?.deltaX ?? 0) + e.deltaX * factor,
-        deltaY: (prev?.deltaY ?? 0) + e.deltaY * factor,
+        deltaX: (bucket?.deltaX ?? 0) + e.deltaX * factor,
+        deltaY: (bucket?.deltaY ?? 0) + e.deltaY * factor,
+        modifiers,
       };
-      if (wheelRafRef.current === null) {
-        wheelRafRef.current = window.requestAnimationFrame(flushWheel);
+      if (wheelRafRef.current === null && wheelTimerRef.current === null) {
+        let ranSync = false;
+        const rafId = window.requestAnimationFrame(() => {
+          ranSync = true;
+          flushWheel();
+        });
+        wheelRafRef.current = ranSync ? null : rafId;
       }
     };
     el.addEventListener('wheel', onNativeWheel, { passive: false });
+    const onWindowBlur = () => {
+      const heldButton = activePointerButtonRef.current;
+      if (!heldButton || !isTakeover || !isManaged) return;
+      activePointerButtonRef.current = null;
+      activePointerClickCountRef.current = 1;
+      const vp = viewportRef.current;
+      sendLive({
+        type: 'mouse',
+        event: 'up',
+        x: Math.round(vp.width / 2),
+        y: Math.round(vp.height / 2),
+        button: heldButton,
+      });
+    };
+    window.addEventListener('blur', onWindowBlur);
     return () => {
+      window.removeEventListener('blur', onWindowBlur);
       el.removeEventListener('wheel', onNativeWheel);
       pendingWheelRef.current = null;
       if (wheelRafRef.current !== null) {
         window.cancelAnimationFrame(wheelRafRef.current);
         wheelRafRef.current = null;
+      }
+      if (wheelTimerRef.current !== null) {
+        clearTimeout(wheelTimerRef.current);
+        wheelTimerRef.current = null;
       }
     };
   }, [isClosed, isManaged, isTakeover, sendLive, toViewportCoords]);
@@ -505,10 +763,35 @@ export function BrowserLiveStage({
       }
       const button: 'left' | 'middle' | 'right' =
         e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left';
-      if (!sendLiveOrReport({ type: 'mouse', event: 'down', x: coords.x, y: coords.y, button })) {
+      const now = Date.now();
+      const prev = clickStreakRef.current;
+      let clickCount =
+        e.detail >= 1 && e.detail <= 3
+          ? e.detail
+          : prev &&
+              prev.button === button &&
+              now - prev.at < 400 &&
+              Math.hypot(coords.x - prev.x, coords.y - prev.y) <= 8
+            ? Math.min(3, prev.count + 1)
+            : 1;
+      clickCount = Math.min(3, Math.max(1, clickCount));
+      clickStreakRef.current = { button, x: coords.x, y: coords.y, at: now, count: clickCount };
+      const modifiers = eventModifiersBitmask(e);
+      if (
+        !sendLiveOrReport({
+          type: 'mouse',
+          event: 'down',
+          x: coords.x,
+          y: coords.y,
+          button,
+          ...(clickCount > 1 ? { click_count: clickCount } : {}),
+          ...(modifiers > 0 ? { modifiers } : {}),
+        })
+      ) {
         return;
       }
       activePointerButtonRef.current = button;
+      activePointerClickCountRef.current = clickCount;
       try {
         e.currentTarget.setPointerCapture?.(e.pointerId);
       } catch {
@@ -521,7 +804,9 @@ export function BrowserLiveStage({
   const handleStagePointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       const heldButton = activePointerButtonRef.current;
+      const heldClickCount = activePointerClickCountRef.current;
       activePointerButtonRef.current = null;
+      activePointerClickCountRef.current = 1;
       try {
         if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
           e.currentTarget.releasePointerCapture?.(e.pointerId);
@@ -530,19 +815,30 @@ export function BrowserLiveStage({
         // ignore
       }
       if (!heldButton || !isTakeover || !isManaged) return;
+      const vp = viewportRef.current;
       const coords = toViewportCoords(e.clientX, e.clientY, { clamp: true }) ?? {
-        x: Math.round(viewport.width / 2),
-        y: Math.round(viewport.height / 2),
+        x: Math.round(vp.width / 2),
+        y: Math.round(vp.height / 2),
       };
-      sendLive({ type: 'mouse', event: 'up', x: coords.x, y: coords.y, button: heldButton });
+      const modifiers = eventModifiersBitmask(e);
+      sendLive({
+        type: 'mouse',
+        event: 'up',
+        x: coords.x,
+        y: coords.y,
+        button: heldButton,
+        ...(heldClickCount > 1 ? { click_count: heldClickCount } : {}),
+        ...(modifiers > 0 ? { modifiers } : {}),
+      });
     },
-    [isManaged, isTakeover, sendLive, toViewportCoords, viewport.height, viewport.width],
+    [isManaged, isTakeover, sendLive, toViewportCoords],
   );
 
   const handleStagePointerCancel = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       const heldButton = activePointerButtonRef.current;
       activePointerButtonRef.current = null;
+      activePointerClickCountRef.current = 1;
       try {
         if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
           e.currentTarget.releasePointerCapture?.(e.pointerId);
@@ -551,26 +847,35 @@ export function BrowserLiveStage({
         // ignore
       }
       if (!heldButton || !isTakeover || !isManaged) return;
+      const vp = viewportRef.current;
       sendLive({
         type: 'mouse',
         event: 'up',
-        x: Math.round(viewport.width / 2),
-        y: Math.round(viewport.height / 2),
+        x: Math.round(vp.width / 2),
+        y: Math.round(vp.height / 2),
         button: heldButton,
       });
     },
-    [isManaged, isTakeover, sendLive, viewport.height, viewport.width],
+    [isManaged, isTakeover, sendLive],
   );
 
   const handleStagePointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (!isTakeover || !isManaged || e.pointerType === 'touch') return;
+      const minInterval = activePointerButtonRef.current !== null ? 32 : 50;
       const now = Date.now();
-      if (now - lastMoveSentAtRef.current < 45) return;
+      if (now - lastMoveSentAtRef.current < minInterval) return;
       lastMoveSentAtRef.current = now;
       const coords = toViewportCoords(e.clientX, e.clientY);
       if (!coords) return;
-      sendLive({ type: 'mouse', event: 'move', x: coords.x, y: coords.y });
+      const modifiers = eventModifiersBitmask(e);
+      sendLive({
+        type: 'mouse',
+        event: 'move',
+        x: coords.x,
+        y: coords.y,
+        ...(modifiers > 0 ? { modifiers } : {}),
+      });
     },
     [isManaged, isTakeover, sendLive, toViewportCoords],
   );
@@ -1116,6 +1421,7 @@ export function BrowserLiveStage({
         onPointerDown={handleStagePointerDown}
         onPointerUp={handleStagePointerUp}
         onPointerCancel={handleStagePointerCancel}
+        onLostPointerCapture={handleStagePointerCancel}
         onPointerMove={handleStagePointerMove}
         onMouseDown={(e) => {
           if (isTakeover && isManaged && e.target !== imeProxyRef.current) {
@@ -1179,14 +1485,25 @@ export function BrowserLiveStage({
           />
         ) : null}
 
-        {displaySrc ? (
+        <canvas
+          ref={canvasRef}
+          data-testid="browser-live-canvas"
+          role={hasCanvasFrame ? 'img' : undefined}
+          aria-label={hasCanvasFrame ? session.title || session.site || bw.title : undefined}
+          aria-hidden={!hasCanvasFrame}
+          className={
+            hasCanvasFrame ? 'absolute inset-0 w-full h-full object-contain block' : 'hidden'
+          }
+        />
+
+        {!hasCanvasFrame && displaySrc ? (
           <img
             src={displaySrc}
             alt={session.title || session.site || bw.title}
             draggable={false}
             className="absolute inset-0 w-full h-full object-contain block"
           />
-        ) : (
+        ) : !hasCanvasFrame ? (
           <div
             className="flex items-center justify-center w-full h-full px-6 py-12 text-xs text-center"
             style={{ color: 'var(--ailora-text-muted)' }}
@@ -1199,7 +1516,7 @@ export function BrowserLiveStage({
                   ? bw.liveNoFrameYet
                   : bw.emptyBody}
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* Optional compact touch / manual quick-key bar (on-demand via toolbar keyboard icon) */}

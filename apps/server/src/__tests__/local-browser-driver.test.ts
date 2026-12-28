@@ -729,15 +729,15 @@ describe('ADR-0092 local Playwright browser driver & zero-Docker server', () => 
     const lease1 = await driver.acquire();
     expect(xvfbStarts).toHaveLength(1);
     expect(xvfbStarts[0]?.executablePath).toBe('/usr/bin/Xvfb');
-    expect(xvfbStarts[0]?.width).toBe(1440);
-    expect(xvfbStarts[0]?.height).toBe(960);
+    expect(xvfbStarts[0]?.width).toBe(1920);
+    expect(xvfbStarts[0]?.height).toBe(1080);
     expect(launchCalls[0]?.['headless']).toBe(false);
     const launchEnv = launchCalls[0]?.['env'] as Record<string, string>;
     expect(launchEnv['DISPLAY']).toBe(':91');
     expect(launchEnv['XAUTHORITY']).toBe('/tmp/ailora-xvfb-1/Xauthority');
     expect(launchEnv['WAYLAND_DISPLAY']).toBeUndefined();
     const launchArgs = launchCalls[0]?.['args'] as string[];
-    expect(launchArgs).toContain('--window-size=1440,960');
+    expect(launchArgs).toContain('--window-size=1920,1080');
     expect(launchArgs).toContain('--window-position=0,0');
     expect(
       logs.some((l) => l.msg === 'browser.local.started' && l.fields['display_mode'] === 'xvfb'),

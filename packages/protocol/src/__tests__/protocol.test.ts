@@ -9,6 +9,10 @@ import {
   ApiErrorEnvelopeSchema,
   BoardBridgeEnvelopeSchema,
   BrowserBridgeHelloSchema,
+  BrowserLiveClientFrameSchema,
+  encodeBrowserLiveBinaryFrame,
+  decodeBrowserLiveBinaryFrame,
+  BROWSER_LIVE_BINARY_HEADER_BYTES,
   CharacterConfigSchema,
   containsCspBlockedEval,
   sanitizeBoardHtml,
@@ -3390,5 +3394,101 @@ describe('@ailora/protocol ADR-0084 structured runner permission contracts', () 
     expect(isBlockedIpAddress('2002:a9fe:a9fe::1')).toBe(true);
     // 2002:0808:0808::1 embeds public 8.8.8.8
     expect(isBlockedIpAddress('2002:0808:0808::1')).toBe(false);
+  });
+
+  it('encodes/decodes binary ALBF live screencast frames and validates frame_ack/resize/wheel modifiers (ADR-0106)', () => {
+    const rawJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+    const packet = encodeBrowserLiveBinaryFrame({
+      data: rawJpeg,
+      mimeType: 'image/jpeg',
+      viewportWidth: 1440,
+      viewportHeight: 820,
+      seq: 42,
+    });
+    expect(packet.byteLength).toBe(BROWSER_LIVE_BINARY_HEADER_BYTES + rawJpeg.byteLength);
+    const decoded = decodeBrowserLiveBinaryFrame(packet);
+    expect(decoded).not.toBeNull();
+    expect(decoded?.mimeType).toBe('image/jpeg');
+    expect(decoded?.viewportWidth).toBe(1440);
+    expect(decoded?.viewportHeight).toBe(820);
+    expect(decoded?.seq).toBe(42);
+    expect(Array.from(decoded!.payload)).toEqual(Array.from(rawJpeg));
+
+    const pngPacket = encodeBrowserLiveBinaryFrame({
+      data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      mimeType: 'image/png',
+      viewportWidth: 800,
+      viewportHeight: 600,
+      seq: 0xffff_fffe,
+    });
+    const decodedPng = decodeBrowserLiveBinaryFrame(pngPacket.buffer);
+    expect(decodedPng?.mimeType).toBe('image/png');
+    expect(decodedPng?.seq).toBe(0xffff_fffe);
+
+    // Non-zero byteOffset Uint8Array slice decodes cleanly.
+    const padded = new Uint8Array(packet.byteLength + 7);
+    padded.set(packet, 5);
+    const sliced = padded.subarray(5, 5 + packet.byteLength);
+    const decodedSlice = decodeBrowserLiveBinaryFrame(sliced);
+    expect(decodedSlice?.seq).toBe(42);
+    expect(decodedSlice?.viewportWidth).toBe(1440);
+    expect(Array.from(decodedSlice!.payload)).toEqual(Array.from(rawJpeg));
+
+    // Malformed magic, unsupported version, unknown mime, out-of-range dims, truncated header, and empty payload fail closed.
+    const badMagic = packet.slice();
+    badMagic[0] = 0x00;
+    expect(decodeBrowserLiveBinaryFrame(badMagic)).toBeNull();
+    const badVersion = packet.slice();
+    badVersion[4] = 9;
+    expect(decodeBrowserLiveBinaryFrame(badVersion)).toBeNull();
+    const badMime = packet.slice();
+    badMime[5] = 3;
+    expect(decodeBrowserLiveBinaryFrame(badMime)).toBeNull();
+    const zeroWidth = packet.slice();
+    new DataView(zeroWidth.buffer).setUint16(6, 0, false);
+    expect(decodeBrowserLiveBinaryFrame(zeroWidth)).toBeNull();
+    const hugeWidth = packet.slice();
+    new DataView(hugeWidth.buffer).setUint16(6, 4097, false);
+    expect(decodeBrowserLiveBinaryFrame(hugeWidth)).toBeNull();
+    expect(
+      decodeBrowserLiveBinaryFrame(packet.subarray(0, BROWSER_LIVE_BINARY_HEADER_BYTES)),
+    ).toBeNull();
+    expect(decodeBrowserLiveBinaryFrame(new Uint8Array(8))).toBeNull();
+
+    // Non-finite viewport dims clamp safely instead of writing invalid 0 dimensions.
+    const nanPacket = encodeBrowserLiveBinaryFrame({
+      data: rawJpeg,
+      mimeType: 'image/jpeg',
+      viewportWidth: Number.NaN,
+      viewportHeight: Number.POSITIVE_INFINITY,
+      seq: 1,
+    });
+    expect(decodeBrowserLiveBinaryFrame(nanPacket)).toMatchObject({
+      viewportWidth: 1,
+      viewportHeight: 1,
+      seq: 1,
+    });
+
+    // New client frame schemas (supports portrait mobile >= 320px width).
+    expect(BrowserLiveClientFrameSchema.parse({ type: 'frame_ack', seq: 7 })).toEqual({
+      type: 'frame_ack',
+      seq: 7,
+    });
+    expect(BrowserLiveClientFrameSchema.parse({ type: 'resize', width: 320, height: 520 })).toEqual(
+      { type: 'resize', width: 320, height: 520 },
+    );
+    expect(
+      BrowserLiveClientFrameSchema.safeParse({ type: 'resize', width: 319, height: 760 }).success,
+    ).toBe(false);
+    expect(
+      BrowserLiveClientFrameSchema.parse({
+        type: 'wheel',
+        x: 100,
+        y: 200,
+        delta_x: 0,
+        delta_y: 120,
+        modifiers: 2,
+      }),
+    ).toMatchObject({ type: 'wheel', modifiers: 2 });
   });
 });

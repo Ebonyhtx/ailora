@@ -150,6 +150,11 @@ type PlaywrightPage = {
   bringToFront?(): Promise<void>;
   isClosed?(): boolean;
   viewportSize?(): { readonly width: number; readonly height: number } | null;
+  setViewportSize?(viewportSize: {
+    readonly width: number;
+    readonly height: number;
+  }): Promise<void>;
+  mainFrame?(): unknown;
   readonly screencast?: PlaywrightScreencast | undefined;
   on(event: 'download', listener: (download: PlaywrightDownload) => void): void;
   on(event: 'pageerror', listener: (error: Error) => void): void;
@@ -162,6 +167,8 @@ type PlaywrightPage = {
   on(event: 'response', listener: (response: { url(): string; status(): number }) => void): void;
   on(event: 'filechooser', listener: (chooser: { cancel(): Promise<void> }) => void): void;
   on(event: 'popup', listener: (page: PlaywrightPage) => void): void;
+  on(event: 'framenavigated', listener: (frame: unknown) => void): void;
+  on(event: 'load', listener: () => void): void;
   on(event: 'close', listener: () => void): void;
   setDefaultTimeout(timeout: number): void;
   close(): Promise<void>;
@@ -351,6 +358,9 @@ export interface ManagedBrowserEngine {
     readonly skipUserAgentOverride?: boolean | undefined;
     readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
     readonly onConnected?: (() => void) | undefined;
+    /** Optional callback notified (debounced) when the active page navigates or tabs change (ADR-0106). */
+    readonly onNavigation?:
+      ((info: { readonly url: string; readonly title: string }) => void) | undefined;
     /** Optional per-request network SSRF guard invoked on every live browser HTTP(S) request. */
     readonly validateRequestUrl?: ((url: string) => Promise<void>) | undefined;
     /** Optional initial guard mode (`unguarded` for standalone user sessions; default `guarded`; ADR-0105). */
@@ -393,6 +403,14 @@ export interface ManagedBrowserEngine {
   subscribeLiveFrames?(sessionId: string, listener: BrowserLiveFrameListener): Promise<() => void>;
   /** Dispatches authenticated live-takeover user input (mouse/wheel/keyboard/IME insertText). */
   dispatchLiveInput?(sessionId: string, frame: BrowserLiveClientFrame): Promise<void>;
+  /** Releases any held mouse buttons on disconnect/blur so remote drag state never sticks (ADR-0106). */
+  releaseHeldLiveInputs?(sessionId: string): Promise<void>;
+  /** Resizes the active page viewport during live takeover and refreshes screencast bounds (ADR-0106). */
+  resizeViewport?(
+    sessionId: string,
+    width: number,
+    height: number,
+  ): Promise<{ readonly width: number; readonly height: number }>;
   getViewportSize?(sessionId: string): { readonly width: number; readonly height: number };
   /** Extracts raw Playwright storageState for explicit Vault encryption (ADR-0065 / ADR-0104). */
   exportStorageState?(sessionId: string, targetOrigin?: string): Promise<unknown>;
@@ -454,6 +472,8 @@ interface ActivePageSession {
   readonly runId: string;
   readonly dataDir: string;
   readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
+  readonly onNavigation?:
+    ((info: { readonly url: string; readonly title: string }) => void) | undefined;
   cdp: PlaywrightCdpSession | null;
   readonly cdpByPage: WeakMap<PlaywrightPage, PlaywrightCdpSession>;
   supportsStructuredGuards: boolean;
@@ -480,15 +500,31 @@ interface ActivePageSession {
   readonly pendingUnattributedEffects: Set<BrowserStructuredEffect>;
   readonly liveListeners: Set<BrowserLiveFrameListener>;
   liveStopper: (() => Promise<void>) | null;
+  liveStreamActive: boolean;
   liveOpChain: Promise<void>;
   liveStreamGen: number;
   lastLiveFrame: BrowserLiveFrame | null;
   liveRefreshTimer: ReturnType<typeof setTimeout> | null;
+  pressedMouseButtons: number;
+  viewportSize: { readonly width: number; readonly height: number };
+  navSyncTimer: ReturnType<typeof setTimeout> | null;
+  lastNotifiedUrl: string;
+  lastNotifiedTitle: string;
 }
 
 const MAX_ARIA_SNAPSHOT_CHARS = 24_000;
 const MAX_BROWSER_TABS = 16;
 const DEFAULT_VIEWPORT = { width: 1280, height: 800 } as const;
+const DEFAULT_SCREEN_SIZE = { width: 1920, height: 1080 } as const;
+/** Minimum interval between CDP screencast frame acknowledgments (~22 FPS ceiling, ADR-0106). */
+const MIN_SCREENCAST_FRAME_INTERVAL_MS = 45;
+const LIVE_NAV_SYNC_DEBOUNCE_MS = 180;
+
+function mouseButtonBitmask(button: 'left' | 'middle' | 'right'): number {
+  if (button === 'right') return 2;
+  if (button === 'middle') return 4;
+  return 1;
+}
 
 const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const ALL_STRUCTURED_EFFECTS: readonly BrowserStructuredEffect[] = [
@@ -889,6 +925,8 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     readonly skipUserAgentOverride?: boolean | undefined;
     readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
     readonly onConnected?: (() => void) | undefined;
+    readonly onNavigation?:
+      ((info: { readonly url: string; readonly title: string }) => void) | undefined;
     readonly validateRequestUrl?: ((url: string) => Promise<void>) | undefined;
     readonly initialGuardMode?: BrowserEffectGuardMode | undefined;
   }): Promise<void> {
@@ -941,6 +979,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       context = await browser.newContext({
         acceptDownloads: true,
         viewport: { width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height },
+        screen: { width: DEFAULT_SCREEN_SIZE.width, height: DEFAULT_SCREEN_SIZE.height },
         ...(resolvedUserAgent ? { userAgent: resolvedUserAgent } : {}),
         ...(input.locale ? { locale: input.locale } : {}),
         ...(input.timezoneId ? { timezoneId: input.timezoneId } : {}),
@@ -983,6 +1022,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         runId: input.runId,
         dataDir: input.dataDir,
         ...(input.onDownload ? { onDownload: input.onDownload } : {}),
+        ...(input.onNavigation ? { onNavigation: input.onNavigation } : {}),
         cdp,
         cdpByPage,
         supportsStructuredGuards: false,
@@ -1004,10 +1044,16 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         pendingExplicitNewTabs: 0,
         liveListeners: new Set(),
         liveStopper: null,
+        liveStreamActive: false,
         liveOpChain: Promise.resolve(),
         liveStreamGen: 0,
         lastLiveFrame: null,
         liveRefreshTimer: null,
+        pressedMouseButtons: 0,
+        viewportSize: { width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height },
+        navSyncTimer: null,
+        lastNotifiedUrl: '',
+        lastNotifiedTitle: '',
       };
       this.attachPageListeners(active, page, cdp);
       // Popup/new pages are an external effect channel that does not appear on the primary
@@ -1120,6 +1166,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     if (!active) return;
     active.guardMode = mode;
     active.actionGuard = null;
+    active.pressedMouseButtons = 0;
     active.blockedNavigationUrls.clear();
     if (active.liveListeners.size > 0) {
       if (mode === 'guarded') {
@@ -1204,6 +1251,15 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     page.on('popup', (newPage) => {
       this.handlePopupPage(active, newPage, true);
     });
+    page.on('framenavigated', (frame) => {
+      if (page !== active.page) return;
+      if (typeof page.mainFrame === 'function' && frame !== page.mainFrame()) return;
+      this.scheduleNavigationSync(active);
+    });
+    page.on('load', () => {
+      if (page !== active.page) return;
+      this.scheduleNavigationSync(active);
+    });
     page.on('filechooser', (chooser) => {
       const allowed = this.recordHostEffect(active, 'upload');
       if (!allowed) {
@@ -1228,6 +1284,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       }
       if (page !== active.page) {
         active.activePageIndex = Math.max(0, active.pages.indexOf(active.page));
+        this.scheduleNavigationSync(active, true);
         return;
       }
       const nextIndex = Math.min(active.activePageIndex, active.pages.length - 1);
@@ -1235,10 +1292,61 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       const nextPage = active.pages[nextIndex]!;
       active.page = nextPage;
       active.cdp = active.cdpByPage.get(nextPage) ?? null;
-      if (active.liveListeners.size > 0) {
-        void this.restartLiveStreamOnActivePage(active).catch(() => undefined);
-      }
+      active.pressedMouseButtons = 0;
+      void (async () => {
+        await this.syncPageViewport(active, nextPage);
+        if (active.page === nextPage && active.liveListeners.size > 0) {
+          await this.restartLiveStreamOnActivePage(active).catch(() => undefined);
+        }
+      })();
+      this.scheduleNavigationSync(active, true);
     });
+  }
+
+  private async syncPageViewport(active: ActivePageSession, page: PlaywrightPage): Promise<void> {
+    if (typeof page.setViewportSize !== 'function' || page.isClosed?.()) return;
+    const curSize = page.viewportSize?.();
+    if (
+      !curSize ||
+      curSize.width !== active.viewportSize.width ||
+      curSize.height !== active.viewportSize.height
+    ) {
+      await page.setViewportSize(active.viewportSize).catch(() => undefined);
+    }
+  }
+
+  private scheduleNavigationSync(active: ActivePageSession, force = false): void {
+    if (!active.onNavigation) return;
+    if (active.navSyncTimer !== null) {
+      if (!force) return;
+      clearTimeout(active.navSyncTimer);
+      active.navSyncTimer = null;
+    }
+    active.navSyncTimer = setTimeout(() => {
+      active.navSyncTimer = null;
+      if (!this.sessions.has(active.sessionId) || active.page.isClosed?.()) return;
+      const page = active.page;
+      void page
+        .title()
+        .catch(() => '')
+        .then((title) => {
+          if (!this.sessions.has(active.sessionId) || active.page !== page || page.isClosed?.()) {
+            return;
+          }
+          const url = page.url();
+          if (!force && url === active.lastNotifiedUrl && title === active.lastNotifiedTitle) {
+            return;
+          }
+          active.lastNotifiedUrl = url;
+          active.lastNotifiedTitle = title;
+          try {
+            active.onNavigation?.({ url, title });
+          } catch {
+            // Isolate navigation observer failures from page lifecycle.
+          }
+        });
+    }, LIVE_NAV_SYNC_DEBOUNCE_MS);
+    active.navSyncTimer.unref?.();
   }
 
   private async attachExtraPage(
@@ -1282,11 +1390,14 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       active.activePageIndex = active.pages.indexOf(page);
       active.page = page;
       active.cdp = cdp;
+      active.pressedMouseButtons = 0;
+      await this.syncPageViewport(active, page);
       await page.bringToFront?.().catch(() => undefined);
       if (active.liveListeners.size > 0) {
         await this.restartLiveStreamOnActivePage(active).catch(() => undefined);
       }
     }
+    this.scheduleNavigationSync(active, true);
   }
 
   private handlePopupPage(
@@ -1831,6 +1942,8 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     active.activePageIndex = active.pages.indexOf(targetPage);
     active.page = targetPage;
     active.cdp = active.cdpByPage.get(targetPage) ?? null;
+    active.pressedMouseButtons = 0;
+    await this.syncPageViewport(active, targetPage);
     await targetPage.bringToFront?.().catch(() => undefined);
     if (active.liveListeners.size > 0) {
       await this.restartLiveStreamOnActivePage(active).catch(() => undefined);
@@ -1869,6 +1982,8 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       active.activePageIndex = active.pages.indexOf(nextPage);
       active.page = nextPage;
       active.cdp = active.cdpByPage.get(nextPage) ?? null;
+      active.pressedMouseButtons = 0;
+      await this.syncPageViewport(active, nextPage);
       await nextPage.bringToFront?.().catch(() => undefined);
       if (active.liveListeners.size > 0) {
         await this.restartLiveStreamOnActivePage(active).catch(() => undefined);
@@ -1939,6 +2054,31 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     return { width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height };
   }
 
+  async resizeViewport(
+    sessionId: string,
+    width: number,
+    height: number,
+  ): Promise<{ readonly width: number; readonly height: number }> {
+    const active = this.requireSession(sessionId);
+    const clampedWidth = Math.min(1600, Math.max(320, Math.round(width))) & ~1;
+    const clampedHeight = Math.min(1000, Math.max(360, Math.round(height))) & ~1;
+    const current = this.getViewportSize(sessionId);
+    if (
+      Math.abs(current.width - clampedWidth) <= 4 &&
+      Math.abs(current.height - clampedHeight) <= 4
+    ) {
+      return current;
+    }
+    if (typeof active.page.setViewportSize === 'function') {
+      await active.page.setViewportSize({ width: clampedWidth, height: clampedHeight });
+      active.viewportSize = { width: clampedWidth, height: clampedHeight };
+      if (active.liveListeners.size > 0) {
+        await this.restartLiveStreamOnActivePage(active).catch(() => undefined);
+      }
+    }
+    return this.getViewportSize(sessionId);
+  }
+
   private emitLiveFrame(active: ActivePageSession, frame: BrowserLiveFrame): void {
     active.lastLiveFrame = frame;
     for (const listener of active.liveListeners) {
@@ -1984,6 +2124,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
 
   private async stopLiveStreamLocked(active: ActivePageSession): Promise<void> {
     active.liveStreamGen += 1;
+    active.liveStreamActive = false;
     if (active.liveRefreshTimer !== null) {
       clearTimeout(active.liveRefreshTimer);
       active.liveRefreshTimer = null;
@@ -2014,50 +2155,53 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     await this.captureAndEmitSingleLiveFrame(active);
     if (isStale()) return;
 
-    if (targetPage.screencast && typeof targetPage.screencast.start === 'function') {
-      try {
-        if (active.guardMode === 'guarded') {
-          await targetPage.screencast
-            .showActions?.({ cursor: 'pointer', duration: 600 })
-            .catch(() => undefined);
-        }
-        if (isStale()) {
-          await targetPage.screencast.hideActions?.().catch(() => undefined);
-          return;
-        }
-        await targetPage.screencast.start({
-          quality: 72,
-          fps: 8,
-          size: { width: size.width, height: size.height },
-          onFrame: (frame) => {
-            if (isStale()) return;
-            this.emitLiveFrame(active, {
-              data: frame.data,
-              mimeType: 'image/jpeg',
-              viewportWidth: frame.viewportWidth || size.width,
-              viewportHeight: frame.viewportHeight || size.height,
-              timestamp: frame.timestamp || Date.now(),
-            });
-          },
-        });
-        const stopper = async () => {
-          await targetPage.screencast?.hideActions?.().catch(() => undefined);
-          await targetPage.screencast?.stop().catch(() => undefined);
-        };
-        if (isStale()) {
-          await stopper().catch(() => undefined);
-          return;
-        }
-        active.liveStopper = stopper;
-        return;
-      } catch {
-        // Fall through to raw CDP screencast fallback.
-      }
-    }
-
-    if (isStale()) return;
+    // ADR-0106: prefer direct CDP `Page.startScreencast` (`everyNthFrame: 1`) with paced
+    // `Page.screencastFrameAck` (~22 FPS ceiling) instead of Playwright's `page.screencast.start`,
+    // which ignores `fps` on Chromium and floods ~60-76 FPS with 5 in-flight frames.
     const cdp = active.cdp;
     if (cdp) {
+      let nextAckAt = 0;
+      let ackTimer: ReturnType<typeof setTimeout> | null = null;
+      const pendingAcks: Array<{ readonly ackId: number; readonly dueAt: number }> = [];
+      const flushAllPendingAcks = (): void => {
+        if (ackTimer !== null) {
+          clearTimeout(ackTimer);
+          ackTimer = null;
+        }
+        while (pendingAcks.length > 0) {
+          const entry = pendingAcks.shift()!;
+          void cdp
+            .send('Page.screencastFrameAck', { sessionId: entry.ackId })
+            .catch(() => undefined);
+        }
+      };
+      const drainDueAcks = (): void => {
+        ackTimer = null;
+        const now = Date.now();
+        while (pendingAcks.length > 0 && pendingAcks[0]!.dueAt <= now) {
+          const entry = pendingAcks.shift()!;
+          void cdp
+            .send('Page.screencastFrameAck', { sessionId: entry.ackId })
+            .catch(() => undefined);
+        }
+        if (pendingAcks.length > 0) {
+          const waitMs = Math.max(1, pendingAcks[0]!.dueAt - Date.now());
+          ackTimer = setTimeout(drainDueAcks, waitMs);
+          ackTimer.unref?.();
+        }
+      };
+      const scheduleAck = (ackId: number, dueAt: number, now: number): void => {
+        if (dueAt <= now && pendingAcks.length === 0) {
+          void cdp.send('Page.screencastFrameAck', { sessionId: ackId }).catch(() => undefined);
+          return;
+        }
+        pendingAcks.push({ ackId, dueAt });
+        if (ackTimer === null) {
+          const waitMs = Math.max(1, pendingAcks[0]!.dueAt - now);
+          ackTimer = setTimeout(drainDueAcks, waitMs);
+          ackTimer.unref?.();
+        }
+      };
       const onFrame = (params: unknown): void => {
         if (!params || typeof params !== 'object') return;
         const p = params as {
@@ -2069,13 +2213,25 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
             readonly timestamp?: unknown;
           };
         };
-        if (typeof p.sessionId === 'number') {
-          void cdp
-            .send('Page.screencastFrameAck', { sessionId: p.sessionId })
-            .catch(() => undefined);
+        const ackId = typeof p.sessionId === 'number' ? p.sessionId : null;
+        if (isStale()) {
+          if (ackId !== null) {
+            void cdp.send('Page.screencastFrameAck', { sessionId: ackId }).catch(() => undefined);
+          }
+          return;
         }
-        if (isStale()) return;
-        if (typeof p.data !== 'string' || !p.data) return;
+        if (typeof p.data !== 'string' || !p.data) {
+          if (ackId !== null) scheduleAck(ackId, Date.now(), Date.now());
+          return;
+        }
+        const decodedBytes = Buffer.from(p.data, 'base64');
+        if (decodedBytes.byteLength === 0) {
+          if (ackId !== null) scheduleAck(ackId, Date.now(), Date.now());
+          return;
+        }
+        const now = Date.now();
+        nextAckAt =
+          nextAckAt === 0 ? now : Math.max(now, nextAckAt + MIN_SCREENCAST_FRAME_INTERVAL_MS);
         const vw =
           typeof p.metadata?.deviceWidth === 'number' && p.metadata.deviceWidth > 0
             ? p.metadata.deviceWidth
@@ -2085,33 +2241,109 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
             ? p.metadata.deviceHeight
             : size.height;
         this.emitLiveFrame(active, {
-          data: Buffer.from(p.data, 'base64'),
+          data: decodedBytes,
           mimeType: 'image/jpeg',
           viewportWidth: vw,
           viewportHeight: vh,
-          timestamp: Date.now(),
+          timestamp: now,
         });
+        if (ackId !== null) {
+          scheduleAck(ackId, nextAckAt, now);
+        }
       };
       try {
+        if (active.guardMode === 'guarded') {
+          await targetPage.screencast
+            ?.showActions?.({ cursor: 'pointer', duration: 600 })
+            .catch(() => undefined);
+        }
+        if (isStale()) {
+          await targetPage.screencast?.hideActions?.().catch(() => undefined);
+          return;
+        }
         cdp.on('Page.screencastFrame', onFrame);
         await cdp.send('Page.startScreencast', {
           format: 'jpeg',
-          quality: 72,
+          quality: 68,
           maxWidth: size.width,
           maxHeight: size.height,
-          everyNthFrame: 2,
+          everyNthFrame: 1,
         });
         const stopper = async () => {
+          active.liveStreamActive = false;
+          flushAllPendingAcks();
           cdp.off?.('Page.screencastFrame', onFrame);
           await cdp.send('Page.stopScreencast').catch(() => undefined);
+          await targetPage.screencast?.hideActions?.().catch(() => undefined);
         };
         if (isStale()) {
           await stopper().catch(() => undefined);
           return;
         }
+        active.liveStreamActive = true;
+        active.liveStopper = stopper;
+        return;
+      } catch {
+        flushAllPendingAcks();
+        cdp.off?.('Page.screencastFrame', onFrame);
+        await targetPage.screencast?.hideActions?.().catch(() => undefined);
+        // Fall through to Playwright screencast fallback when raw CDP is unsupported.
+      }
+    }
+
+    if (isStale()) return;
+    if (targetPage.screencast && typeof targetPage.screencast.start === 'function') {
+      try {
+        if (active.guardMode === 'guarded') {
+          await targetPage.screencast
+            .showActions?.({ cursor: 'pointer', duration: 600 })
+            .catch(() => undefined);
+        }
+        if (isStale()) {
+          await targetPage.screencast.hideActions?.().catch(() => undefined);
+          return;
+        }
+        let lastFallbackFrameAt = 0;
+        await targetPage.screencast.start({
+          quality: 68,
+          fps: 15,
+          size: { width: size.width, height: size.height },
+          onFrame: async (frame) => {
+            if (isStale() || !frame.data || frame.data.byteLength === 0) return;
+            const now = Date.now();
+            const delay = Math.max(
+              0,
+              MIN_SCREENCAST_FRAME_INTERVAL_MS - (now - lastFallbackFrameAt),
+            );
+            lastFallbackFrameAt = now;
+            this.emitLiveFrame(active, {
+              data: frame.data,
+              mimeType: 'image/jpeg',
+              viewportWidth: frame.viewportWidth || size.width,
+              viewportHeight: frame.viewportHeight || size.height,
+              timestamp: frame.timestamp || now,
+            });
+            if (delay > 0) {
+              await new Promise<void>((resolve) => {
+                const t = setTimeout(resolve, delay);
+                t.unref?.();
+              });
+            }
+          },
+        });
+        const stopper = async () => {
+          active.liveStreamActive = false;
+          await targetPage.screencast?.hideActions?.().catch(() => undefined);
+          await targetPage.screencast?.stop().catch(() => undefined);
+        };
+        if (isStale()) {
+          await stopper().catch(() => undefined);
+          return;
+        }
+        active.liveStreamActive = true;
         active.liveStopper = stopper;
       } catch {
-        cdp.off?.('Page.screencastFrame', onFrame);
+        await targetPage.screencast?.hideActions?.().catch(() => undefined);
         // Keep single-shot capture fallback if screencast is unsupported (e.g. test fakes).
       }
     }
@@ -2151,33 +2383,167 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     };
   }
 
+  async releaseHeldLiveInputs(sessionId: string): Promise<void> {
+    const active = this.sessions.get(sessionId);
+    if (!active || active.pressedMouseButtons === 0) return;
+    const held = active.pressedMouseButtons;
+    active.pressedMouseButtons = 0;
+    const size = this.getViewportSize(sessionId);
+    const x = Math.round(size.width / 2);
+    const y = Math.round(size.height / 2);
+    const buttons: Array<{ readonly name: 'left' | 'right' | 'middle'; readonly bit: number }> = [
+      { name: 'left', bit: 1 },
+      { name: 'right', bit: 2 },
+      { name: 'middle', bit: 4 },
+    ];
+    let remaining = held;
+    for (const { name, bit } of buttons) {
+      if ((held & bit) === 0) continue;
+      remaining &= ~bit;
+      if (active.cdp) {
+        await active.cdp
+          .send('Input.dispatchMouseEvent', {
+            type: 'mouseReleased',
+            x,
+            y,
+            button: name,
+            buttons: remaining,
+            modifiers: 0,
+            clickCount: 1,
+          })
+          .catch(() => undefined);
+      } else {
+        await active.page.mouse.up?.({ button: name, clickCount: 1 }).catch(() => undefined);
+      }
+    }
+  }
+
   async dispatchLiveInput(sessionId: string, frame: BrowserLiveClientFrame): Promise<void> {
     const active = this.requireSession(sessionId);
     const page = active.page;
+    const cdp = active.cdp;
     switch (frame.type) {
       case 'mouse': {
         const button = frame.button ?? 'left';
         const clickCount = frame.click_count ?? 1;
-        if (frame.event === 'move') {
+        const modifiers = frame.modifiers ?? 0;
+        if (cdp) {
+          const mask = mouseButtonBitmask(button);
+          if (frame.event === 'move') {
+            await cdp.send('Input.dispatchMouseEvent', {
+              type: 'mouseMoved',
+              x: frame.x,
+              y: frame.y,
+              button: 'none',
+              buttons: active.pressedMouseButtons,
+              modifiers,
+            });
+          } else if (frame.event === 'down') {
+            const nextButtons = active.pressedMouseButtons | mask;
+            await cdp.send('Input.dispatchMouseEvent', {
+              type: 'mousePressed',
+              x: frame.x,
+              y: frame.y,
+              button,
+              buttons: nextButtons,
+              modifiers,
+              clickCount,
+            });
+            active.pressedMouseButtons = nextButtons;
+          } else if (frame.event === 'up') {
+            const nextButtons = active.pressedMouseButtons & ~mask;
+            await cdp.send('Input.dispatchMouseEvent', {
+              type: 'mouseReleased',
+              x: frame.x,
+              y: frame.y,
+              button,
+              buttons: nextButtons,
+              modifiers,
+              clickCount,
+            });
+            active.pressedMouseButtons = nextButtons;
+          } else if (frame.event === 'dblclick') {
+            for (const c of [1, 2]) {
+              const pressed = active.pressedMouseButtons | mask;
+              await cdp.send('Input.dispatchMouseEvent', {
+                type: 'mousePressed',
+                x: frame.x,
+                y: frame.y,
+                button,
+                buttons: pressed,
+                modifiers,
+                clickCount: c,
+              });
+              active.pressedMouseButtons = pressed;
+              const released = active.pressedMouseButtons & ~mask;
+              await cdp.send('Input.dispatchMouseEvent', {
+                type: 'mouseReleased',
+                x: frame.x,
+                y: frame.y,
+                button,
+                buttons: released,
+                modifiers,
+                clickCount: c,
+              });
+              active.pressedMouseButtons = released;
+            }
+          } else {
+            const pressed = active.pressedMouseButtons | mask;
+            await cdp.send('Input.dispatchMouseEvent', {
+              type: 'mousePressed',
+              x: frame.x,
+              y: frame.y,
+              button,
+              buttons: pressed,
+              modifiers,
+              clickCount,
+            });
+            active.pressedMouseButtons = pressed;
+            const released = active.pressedMouseButtons & ~mask;
+            await cdp.send('Input.dispatchMouseEvent', {
+              type: 'mouseReleased',
+              x: frame.x,
+              y: frame.y,
+              button,
+              buttons: released,
+              modifiers,
+              clickCount,
+            });
+            active.pressedMouseButtons = released;
+          }
+        } else if (frame.event === 'move') {
           await page.mouse.move?.(frame.x, frame.y);
         } else if (frame.event === 'down') {
           await page.mouse.move?.(frame.x, frame.y);
           await page.mouse.down?.({ button, clickCount });
+          active.pressedMouseButtons |= mouseButtonBitmask(button);
         } else if (frame.event === 'up') {
           await page.mouse.move?.(frame.x, frame.y);
           await page.mouse.up?.({ button, clickCount });
+          active.pressedMouseButtons &= ~mouseButtonBitmask(button);
         } else if (frame.event === 'dblclick') {
           await page.mouse.dblclick?.(frame.x, frame.y, { button });
         } else {
           await page.mouse.click?.(frame.x, frame.y, { button, clickCount });
         }
-        this.scheduleLiveFramePulse(active);
+        if (!active.liveStreamActive) this.scheduleLiveFramePulse(active);
         return;
       }
       case 'wheel': {
-        await page.mouse.move?.(frame.x, frame.y);
-        await page.mouse.wheel(frame.delta_x, frame.delta_y);
-        this.scheduleLiveFramePulse(active);
+        if (cdp) {
+          await cdp.send('Input.dispatchMouseEvent', {
+            type: 'mouseWheel',
+            x: frame.x,
+            y: frame.y,
+            deltaX: frame.delta_x,
+            deltaY: frame.delta_y,
+            modifiers: frame.modifiers ?? 0,
+          });
+        } else {
+          await page.mouse.move?.(frame.x, frame.y);
+          await page.mouse.wheel(frame.delta_x, frame.delta_y);
+        }
+        if (!active.liveStreamActive) this.scheduleLiveFramePulse(active);
         return;
       }
       case 'key': {
@@ -2188,13 +2554,17 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         } else {
           await page.keyboard.press(frame.key);
         }
-        this.scheduleLiveFramePulse(active);
+        if (!active.liveStreamActive) this.scheduleLiveFramePulse(active);
         return;
       }
       case 'insert_text': {
-        // Direct CDP Input.insertText via Playwright handles CJK IME composition & pasted text cleanly.
-        await page.keyboard.insertText(frame.text);
-        this.scheduleLiveFramePulse(active);
+        // Direct CDP Input.insertText handles CJK IME composition & pasted text cleanly without Playwright wrapper overhead.
+        if (cdp) {
+          await cdp.send('Input.insertText', { text: frame.text });
+        } else {
+          await page.keyboard.insertText(frame.text);
+        }
+        if (!active.liveStreamActive) this.scheduleLiveFramePulse(active);
         return;
       }
       default:
@@ -2368,6 +2738,10 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     const active = this.sessions.get(sessionId);
     if (!active) return;
     this.sessions.delete(sessionId);
+    if (active.navSyncTimer !== null) {
+      clearTimeout(active.navSyncTimer);
+      active.navSyncTimer = null;
+    }
     active.liveListeners.clear();
     await this.stopLiveStream(active).catch(() => undefined);
     await active.context.close().catch(() => undefined);

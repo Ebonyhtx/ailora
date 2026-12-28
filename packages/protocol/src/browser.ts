@@ -432,6 +432,7 @@ export const BrowserLiveClientFrameSchema = z.discriminatedUnion('type', [
       y: z.number().finite().min(0).max(4096),
       delta_x: z.number().finite().min(-5000).max(5000),
       delta_y: z.number().finite().min(-5000).max(5000),
+      modifiers: z.number().int().min(0).max(15).optional(),
     })
     .strict(),
   z
@@ -467,6 +468,19 @@ export const BrowserLiveClientFrameSchema = z.discriminatedUnion('type', [
     .strict(),
   z
     .object({
+      type: z.literal('frame_ack'),
+      seq: z.number().int().min(0).max(0xffff_ffff),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('resize'),
+      width: z.number().int().min(320).max(1920),
+      height: z.number().int().min(360).max(1200),
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal('ping'),
     })
     .strict(),
@@ -496,6 +510,7 @@ export const BrowserLiveServerFrameSchema = z.discriminatedUnion('type', [
       viewport_width: z.number().int().positive(),
       viewport_height: z.number().int().positive(),
       ts: z.number().int().nonnegative(),
+      seq: z.number().int().min(0).max(0xffff_ffff).optional(),
     })
     .strict(),
   z
@@ -513,6 +528,79 @@ export const BrowserLiveServerFrameSchema = z.discriminatedUnion('type', [
     .strict(),
 ]);
 export type BrowserLiveServerFrame = z.infer<typeof BrowserLiveServerFrameSchema>;
+
+/** Magic bytes `ALBF` (`0x414C4246`) for ADR-0106 binary live screencast frames. */
+export const BROWSER_LIVE_BINARY_MAGIC = 0x414c_4246;
+export const BROWSER_LIVE_BINARY_VERSION = 1;
+export const BROWSER_LIVE_BINARY_HEADER_BYTES = 16;
+
+export interface DecodedBrowserLiveBinaryFrame {
+  readonly mimeType: 'image/jpeg' | 'image/png';
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly seq: number;
+  readonly payload: Uint8Array;
+}
+
+/**
+ * Encodes a raw JPEG/PNG screencast frame into the compact 16-byte big-endian `ALBF` binary
+ * envelope for zero-base64 `/ws/browser/:id` delivery (ADR-0106).
+ */
+export function encodeBrowserLiveBinaryFrame(input: {
+  readonly data: Uint8Array;
+  readonly mimeType: 'image/jpeg' | 'image/png';
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly seq: number;
+}): Uint8Array {
+  const rawWidth = Number.isFinite(input.viewportWidth) ? input.viewportWidth : 1;
+  const rawHeight = Number.isFinite(input.viewportHeight) ? input.viewportHeight : 1;
+  const width = Math.min(4096, Math.max(1, Math.round(rawWidth)));
+  const height = Math.min(4096, Math.max(1, Math.round(rawHeight)));
+  const seq = input.seq >>> 0;
+  const out = new Uint8Array(BROWSER_LIVE_BINARY_HEADER_BYTES + input.data.byteLength);
+  const view = new DataView(out.buffer, out.byteOffset, BROWSER_LIVE_BINARY_HEADER_BYTES);
+  view.setUint32(0, BROWSER_LIVE_BINARY_MAGIC, false);
+  view.setUint8(4, BROWSER_LIVE_BINARY_VERSION);
+  view.setUint8(5, input.mimeType === 'image/png' ? 2 : 1);
+  view.setUint16(6, width, false);
+  view.setUint16(8, height, false);
+  view.setUint16(10, 0, false);
+  view.setUint32(12, seq, false);
+  out.set(input.data, BROWSER_LIVE_BINARY_HEADER_BYTES);
+  return out;
+}
+
+/**
+ * Decodes and validates an `ALBF` binary frame received on `/ws/browser/:id`.
+ * Returns `null` for malformed, truncated, unsupported-version, or empty-payload packets.
+ */
+export function decodeBrowserLiveBinaryFrame(
+  input: ArrayBufferLike | Uint8Array,
+): DecodedBrowserLiveBinaryFrame | null {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.byteLength <= BROWSER_LIVE_BINARY_HEADER_BYTES) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, BROWSER_LIVE_BINARY_HEADER_BYTES);
+  if (view.getUint32(0, false) !== BROWSER_LIVE_BINARY_MAGIC) return null;
+  if (view.getUint8(4) !== BROWSER_LIVE_BINARY_VERSION) return null;
+  const mimeCode = view.getUint8(5);
+  if (mimeCode !== 1 && mimeCode !== 2) return null;
+  const viewportWidth = view.getUint16(6, false);
+  const viewportHeight = view.getUint16(8, false);
+  if (viewportWidth < 1 || viewportWidth > 4096 || viewportHeight < 1 || viewportHeight > 4096) {
+    return null;
+  }
+  const seq = view.getUint32(12, false);
+  const payload = bytes.subarray(BROWSER_LIVE_BINARY_HEADER_BYTES);
+  if (payload.byteLength === 0) return null;
+  return {
+    mimeType: mimeCode === 2 ? 'image/png' : 'image/jpeg',
+    viewportWidth,
+    viewportHeight,
+    seq,
+    payload,
+  };
+}
 
 export const BrowserHtmlVerificationResultSchema = z
   .object({

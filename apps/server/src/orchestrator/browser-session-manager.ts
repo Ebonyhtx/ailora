@@ -389,6 +389,8 @@ export class BrowserSessionManager implements BrowserSessionPort {
   private readonly preapprovalStore: PreapprovalStore;
   /** Secrets filled into managed sessions, kept in memory only to redact every later snapshot. */
   private readonly sessionSecrets = new Map<string, Set<string>>();
+  /** Live `/ws/browser/:id` state observers notified on in-page navigations and tab switches (ADR-0106). */
+  private readonly liveStateListeners = new Map<string, Set<() => void>>();
 
   constructor(private readonly options: BrowserSessionManagerOptions) {
     this.engine = options.managedEngine ?? new PlaywrightCdpBrowserEngine();
@@ -953,6 +955,9 @@ export class BrowserSessionManager implements BrowserSessionPort {
           ...(browserUserContext.timezoneId ? { timezoneId: browserUserContext.timezoneId } : {}),
           validateRequestUrl: this.options.validateRequestUrl ?? validateBrowserRequestUrl,
           initialGuardMode: standaloneUserSession ? 'unguarded' : 'guarded',
+          onNavigation: (info) => {
+            this.handleEngineLiveNavigation(sessionId, info.url, info.title);
+          },
           onDownload: (download) => {
             const dlIso = new Date(this.nowMs()).toISOString();
             this.recordEvent(
@@ -2023,6 +2028,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
     });
     const session = this.emitUpdate(closed, 'close', { reason }, nowIso);
     this.sessionSecrets.delete(sessionId);
+    this.liveStateListeners.delete(sessionId);
     return session;
   }
 
@@ -2033,6 +2039,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
         this.closeSession(session.id, 'shutdown', 'system').catch(() => undefined),
       ),
     );
+    this.liveStateListeners.clear();
     await this.engine.dispose?.().catch(() => undefined);
   }
 
@@ -2043,6 +2050,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
         this.closeSession(session.id, 'system_reset', 'system').catch(() => undefined),
       ),
     );
+    this.liveStateListeners.clear();
     for (const token of this.bridge.listActiveTokens()) {
       try {
         this.bridge.revokeToken(token.id, 'system_reset');
@@ -3265,6 +3273,82 @@ export class BrowserSessionManager implements BrowserSessionPort {
     };
   }
 
+  subscribeLiveState(sessionId: string, listener: () => void): () => void {
+    let set = this.liveStateListeners.get(sessionId);
+    if (!set) {
+      set = new Set();
+      this.liveStateListeners.set(sessionId, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = this.liveStateListeners.get(sessionId);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.liveStateListeners.delete(sessionId);
+      }
+    };
+  }
+
+  private notifyLiveState(sessionId: string): void {
+    const listeners = this.liveStateListeners.get(sessionId);
+    if (!listeners || listeners.size === 0) return;
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+  }
+
+  private handleEngineLiveNavigation(sessionId: string, rawUrl: string, rawTitle: string): void {
+    const row = this.getRow(sessionId);
+    if (!row || row.state === 'closed') return;
+    const redacted = this.redactSessionSnapshot(sessionId, {
+      url: rawUrl,
+      title: rawTitle,
+      text: '',
+      is_login_page: false,
+      has_captcha: false,
+      looks_like_payment: false,
+    });
+    const nextUrl = redacted.url.trim();
+    const nextTitle = redacted.title.trim();
+    const isAllowedPublicHttpUrl = Boolean(
+      nextUrl &&
+      nextUrl !== 'about:blank' &&
+      /^https?:\/\//i.test(nextUrl) &&
+      !isPrivateOrLocalUrl(nextUrl),
+    );
+    const isInternalOrErrorUrl = Boolean(
+      nextUrl && nextUrl !== 'about:blank' && !isAllowedPublicHttpUrl,
+    );
+    const urlChanged = isAllowedPublicHttpUrl && nextUrl !== row.url;
+    const titleChanged = Boolean(nextTitle && !isInternalOrErrorUrl && nextTitle !== row.title);
+    if (urlChanged || titleChanged) {
+      const nowIso = new Date(this.nowMs()).toISOString();
+      const nextSite = urlChanged ? siteFromUrl(nextUrl) || row.site : row.site;
+      const updated = this.updateSessionRow(
+        sessionId,
+        {
+          ...(urlChanged ? { url: nextUrl, site: nextSite } : {}),
+          ...(titleChanged ? { title: nextTitle } : {}),
+        },
+        nowIso,
+      );
+      this.emitUpdate(updated, 'navigate', {}, nowIso);
+    }
+    this.notifyLiveState(sessionId);
+  }
+
+  /** Releases any mouse buttons held during an interrupted live takeover WebSocket session (ADR-0106). */
+  async releaseHeldLiveInputs(sessionId: string): Promise<void> {
+    const row = this.getRow(sessionId);
+    if (!row || row.state !== 'user_takeover' || row.provider === 'extension-tab') return;
+    await this.engine.releaseHeldLiveInputs?.(sessionId);
+  }
+
   async subscribeLiveFrames(
     sessionId: string,
     listener: BrowserLiveFrameListener,
@@ -3425,7 +3509,14 @@ export class BrowserSessionManager implements BrowserSessionPort {
       }
       return { stateChanged: false };
     }
-    if (frame.type === 'ping') return { stateChanged: false };
+    if (frame.type === 'ping' || frame.type === 'frame_ack') return { stateChanged: false };
+    if (frame.type === 'resize') {
+      if (typeof this.engine.resizeViewport === 'function') {
+        await this.engine.resizeViewport(sessionId, frame.width, frame.height);
+        return { stateChanged: true };
+      }
+      return { stateChanged: false };
+    }
     await this.engine.dispatchLiveInput?.(sessionId, frame);
     return { stateChanged: false };
   }

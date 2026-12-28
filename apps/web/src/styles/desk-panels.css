@@ -1413,27 +1413,35 @@
   }
   @media (max-width: 767px) {
     .browser-workspace-shell {
-      height: auto;
-      max-height: none;
-      min-height: 0;
+      height: calc(100dvh - 88px);
+      max-height: calc(100dvh - 88px);
+      min-height: 480px;
     }
     .browser-window-top {
       gap: var(--ailora-space-6);
       padding: var(--ailora-space-6) var(--ailora-space-8);
+    }
+    .browser-window-utility {
+      width: 100%;
+    }
+    .browser-utility-tablist {
+      width: 100%;
+      justify-content: space-between;
     }
     .browser-stage-toolbar {
       gap: var(--ailora-space-6);
       padding: var(--ailora-space-6) var(--ailora-space-8);
     }
     .browser-omnibox {
-      flex: 1 1 150px;
+      order: -1;
+      flex: 1 0 100%;
       padding: 0 var(--ailora-space-6) 0 var(--ailora-space-10);
     }
     .browser-canvas-stage {
-      flex: 0 0 auto;
-      aspect-ratio: 16 / 10;
-      min-height: 210px;
-      max-height: 55dvh;
+      flex: 1 1 0%;
+      aspect-ratio: auto;
+      min-height: 0;
+      max-height: none;
     }
     .browser-start-page {
       min-height: clamp(320px, 56dvh, 520px);

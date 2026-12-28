@@ -6,6 +6,7 @@ import {
   BrowserActionRequestSchema,
   BrowserLiveClientFrameSchema,
   BrowserProviderSchema,
+  encodeBrowserLiveBinaryFrame,
 } from '@ailora/protocol';
 import { buildBrowserExtensionZip } from '../../config/extension-bundle.js';
 import { withImmediateTx } from '../../db/index.js';
@@ -20,9 +21,18 @@ import {
 } from './shared.js';
 
 interface BrowserLiveWsLike {
-  send(data: string): void;
+  send(data: string | Uint8Array, options?: { readonly compress?: boolean }): void;
   close(code?: number, reason?: string): void;
   readonly readyState?: number;
+  readonly raw?: { readonly bufferedAmount?: number } | undefined;
+}
+
+interface OutboundLiveFrame {
+  readonly data: Buffer;
+  readonly mimeType: string;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly timestamp: number;
 }
 
 type UpgradeBrowserLiveWsFn = (
@@ -394,10 +404,12 @@ export function registerBrowserRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
 }
 
 /**
- * Authenticated live-view WebSocket (`/ws/browser/:id`, ADR-0104).
+ * Authenticated live-view WebSocket (`/ws/browser/:id`, ADR-0104 / ADR-0106).
  * Reuses the exact same session-cookie + Origin pre-upgrade authentication as `/ws`,
- * streams reference-counted JPEG screencast frames on demand (0 FPS when unwatched), and
- * forwards interactive mouse/wheel/keyboard/IME input ONLY while `state === 'user_takeover'`.
+ * streams reference-counted binary `ALBF` JPEG screencast frames with per-client `frame_ack` +
+ * `bufferedAmount` latest-frame-wins backpressure (0 FPS when unwatched), pushes live navigation
+ * state updates, and forwards interactive mouse/wheel/keyboard/IME/resize input ONLY while
+ * `state === 'user_takeover'`.
  */
 export function registerBrowserLiveWebSocketRoutes(
   app: Hono<HonoEnv>,
@@ -433,14 +445,94 @@ export function registerBrowserLiveWebSocketRoutes(
     upgradeWebSocket((c) => {
       const sessionId = c.req.param('id');
       let unsubscribe: (() => void) | null = null;
+      let unsubscribeState: (() => void) | null = null;
       let closed = false;
       const MAX_CLIENT_FRAME_BYTES = 16_384;
-      const MAX_QUEUED_INPUTS = 32;
-      const MAX_INPUTS_PER_SEC = 120;
+      const MAX_QUEUED_INPUTS = 64;
+      const MAX_INPUTS_PER_SEC = 180;
+      const MAX_WS_BUFFERED_BYTES = 131_072;
+      const ACK_FALLBACK_TIMEOUT_MS = 1_200;
+      const BUFFER_RETRY_DELAY_MS = 60;
       const inputQueue: Array<ReturnType<typeof BrowserLiveClientFrameSchema.parse>> = [];
       let drainingQueue = false;
       let rateWindowStart = Date.now();
       let rateWindowCount = 0;
+
+      // Per-socket ack-paced binary frame flow control (ADR-0106).
+      let nextFrameSeq = 0;
+      let unackedSeq: number | null = null;
+      let pendingFrame: OutboundLiveFrame | null = null;
+      let frameFlowTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearFrameFlowTimer = (): void => {
+        if (frameFlowTimer !== null) {
+          clearTimeout(frameFlowTimer);
+          frameFlowTimer = null;
+        }
+      };
+
+      const isWsWritable = (ws: BrowserLiveWsLike): boolean =>
+        !closed && (ws.readyState === undefined || ws.readyState === 1);
+
+      const isBufferClear = (ws: BrowserLiveWsLike): boolean =>
+        (ws.raw?.bufferedAmount ?? 0) < MAX_WS_BUFFERED_BYTES;
+
+      const scheduleFlowFlush = (ws: BrowserLiveWsLike, delayMs: number): void => {
+        clearFrameFlowTimer();
+        if (closed) return;
+        frameFlowTimer = setTimeout(() => {
+          frameFlowTimer = null;
+          if (!isWsWritable(ws)) return;
+          if (!isBufferClear(ws)) {
+            if (pendingFrame !== null || unackedSeq !== null) {
+              scheduleFlowFlush(ws, BUFFER_RETRY_DELAY_MS);
+            }
+            return;
+          }
+          // Self-heal if client missed/omitted a frame_ack before timeout.
+          unackedSeq = null;
+          const next = pendingFrame;
+          pendingFrame = null;
+          if (next) {
+            sendBinaryFrame(ws, next);
+          }
+        }, delayMs);
+        frameFlowTimer.unref?.();
+      };
+
+      const sendBinaryFrame = (ws: BrowserLiveWsLike, frame: OutboundLiveFrame): void => {
+        if (!isWsWritable(ws) || frame.data.byteLength === 0) return;
+        nextFrameSeq = (nextFrameSeq + 1) >>> 0;
+        if (nextFrameSeq === 0) nextFrameSeq = 1;
+        const seq = nextFrameSeq;
+        const packet = encodeBrowserLiveBinaryFrame({
+          data: frame.data,
+          mimeType: frame.mimeType === 'image/png' ? 'image/png' : 'image/jpeg',
+          viewportWidth: frame.viewportWidth,
+          viewportHeight: frame.viewportHeight,
+          seq,
+        });
+        try {
+          ws.send(packet, { compress: false });
+          unackedSeq = seq;
+          scheduleFlowFlush(ws, ACK_FALLBACK_TIMEOUT_MS);
+        } catch {
+          unackedSeq = null;
+        }
+      };
+
+      const enqueueOutboundFrame = (ws: BrowserLiveWsLike, frame: OutboundLiveFrame): void => {
+        if (!isWsWritable(ws) || frame.data.byteLength === 0) return;
+        if (unackedSeq === null && isBufferClear(ws)) {
+          sendBinaryFrame(ws, frame);
+          return;
+        }
+        // Latest-frame-wins: drop stale intermediate frames instead of growing TCP queues.
+        pendingFrame = frame;
+        if (unackedSeq === null && frameFlowTimer === null) {
+          scheduleFlowFlush(ws, BUFFER_RETRY_DELAY_MS);
+        }
+      };
 
       const drainInputQueue = async (ws: BrowserLiveWsLike): Promise<void> => {
         if (drainingQueue) return;
@@ -466,12 +558,16 @@ export function registerBrowserLiveWebSocketRoutes(
           }
         } finally {
           drainingQueue = false;
+          if (closed) {
+            void deps.browserSessionManager
+              ?.releaseHeldLiveInputs(sessionId)
+              .catch(() => undefined);
+          }
         }
       };
 
       const safeSend = (ws: BrowserLiveWsLike, payload: Record<string, unknown>): void => {
-        if (closed) return;
-        if (ws.readyState !== undefined && ws.readyState !== 1) return;
+        if (!isWsWritable(ws)) return;
         try {
           ws.send(JSON.stringify(payload));
         } catch {
@@ -489,6 +585,24 @@ export function registerBrowserLiveWebSocketRoutes(
         }
       };
 
+      const teardown = (): void => {
+        if (closed) return;
+        closed = true;
+        inputQueue.length = 0;
+        pendingFrame = null;
+        unackedSeq = null;
+        clearFrameFlowTimer();
+        if (unsubscribeState) {
+          unsubscribeState();
+          unsubscribeState = null;
+        }
+        if (unsubscribe) {
+          unsubscribe();
+          unsubscribe = null;
+        }
+        void deps.browserSessionManager?.releaseHeldLiveInputs(sessionId).catch(() => undefined);
+      };
+
       return {
         onOpen(_evt, ws) {
           const manager = deps.browserSessionManager;
@@ -501,19 +615,17 @@ export function registerBrowserLiveWebSocketRoutes(
             ws.close(1011, 'Unavailable');
             return;
           }
+          unsubscribeState = manager.subscribeLiveState(sessionId, () => {
+            if (closed) return;
+            deps.wsHub.flushPendingEvents();
+            void pushState(ws);
+          });
           void (async () => {
             await pushState(ws);
             if (closed) return;
             try {
               const unsub = await manager.subscribeLiveFrames(sessionId, (frame) => {
-                safeSend(ws, {
-                  type: 'frame',
-                  data_b64: frame.data.toString('base64'),
-                  mime_type: frame.mimeType,
-                  viewport_width: frame.viewportWidth,
-                  viewport_height: frame.viewportHeight,
-                  ts: frame.timestamp,
-                });
+                enqueueOutboundFrame(ws, frame);
               });
               if (closed) {
                 unsub();
@@ -560,13 +672,82 @@ export function registerBrowserLiveWebSocketRoutes(
             safeSend(ws, { type: 'pong', ts: Date.now() });
             return;
           }
+          if (parsed.data.type === 'frame_ack') {
+            if (unackedSeq !== null && parsed.data.seq === unackedSeq) {
+              unackedSeq = null;
+              clearFrameFlowTimer();
+              if (pendingFrame !== null) {
+                if (isBufferClear(ws)) {
+                  const next = pendingFrame;
+                  pendingFrame = null;
+                  sendBinaryFrame(ws, next);
+                } else {
+                  scheduleFlowFlush(ws, BUFFER_RETRY_DELAY_MS);
+                }
+              }
+            }
+            return;
+          }
+
+          const frame = parsed.data;
+          const isPointerMove = frame.type === 'mouse' && frame.event === 'move';
+          const isReleaseEvent =
+            (frame.type === 'mouse' && frame.event === 'up') ||
+            (frame.type === 'key' && frame.event === 'up');
+
+          // Coalesce consecutive moves, wheels, pending resizes, and duplicate trailing releases
+          // BEFORE rate/capacity rejection so already-accepted frames are never lost.
+          if (isPointerMove) {
+            const tail = inputQueue[inputQueue.length - 1];
+            if (tail && tail.type === 'mouse' && tail.event === 'move') {
+              inputQueue[inputQueue.length - 1] = frame;
+              return;
+            }
+          } else if (frame.type === 'wheel') {
+            const tail = inputQueue[inputQueue.length - 1];
+            if (tail && tail.type === 'wheel' && (tail.modifiers ?? 0) === (frame.modifiers ?? 0)) {
+              inputQueue[inputQueue.length - 1] = {
+                type: 'wheel',
+                x: frame.x,
+                y: frame.y,
+                delta_x: Math.max(-5000, Math.min(5000, tail.delta_x + frame.delta_x)),
+                delta_y: Math.max(-5000, Math.min(5000, tail.delta_y + frame.delta_y)),
+                ...(frame.modifiers !== undefined ? { modifiers: frame.modifiers } : {}),
+              };
+              return;
+            }
+          } else if (frame.type === 'resize') {
+            const existingResizeIdx = inputQueue.findIndex((item) => item.type === 'resize');
+            if (existingResizeIdx >= 0) {
+              inputQueue[existingResizeIdx] = frame;
+              return;
+            }
+          } else if (isReleaseEvent) {
+            for (let i = inputQueue.length - 1; i >= 0; i -= 1) {
+              const item = inputQueue[i]!;
+              if (frame.type === 'mouse' && item.type === 'mouse') {
+                const sameBtn = (item.button ?? 'left') === (frame.button ?? 'left');
+                if (sameBtn && item.event === 'down') break;
+                if (sameBtn && item.event === 'up') {
+                  inputQueue[i] = frame;
+                  return;
+                }
+              } else if (frame.type === 'key' && item.type === 'key' && item.key === frame.key) {
+                if (item.event === 'down') break;
+                if (item.event === 'up') {
+                  inputQueue[i] = frame;
+                  return;
+                }
+              }
+            }
+          }
+
           const nowMs = Date.now();
           if (nowMs - rateWindowStart >= 1000) {
             rateWindowStart = nowMs;
             rateWindowCount = 0;
           }
-          const isPointerMove = parsed.data.type === 'mouse' && parsed.data.event === 'move';
-          if (!isPointerMove) {
+          if (!isPointerMove && !isReleaseEvent) {
             rateWindowCount += 1;
             if (rateWindowCount > MAX_INPUTS_PER_SEC) {
               safeSend(ws, {
@@ -576,43 +757,43 @@ export function registerBrowserLiveWebSocketRoutes(
               });
               return;
             }
-          } else if (
-            inputQueue.length > 0 &&
-            inputQueue[inputQueue.length - 1]!.type === 'mouse' &&
-            (inputQueue[inputQueue.length - 1] as { readonly event?: string }).event === 'move'
-          ) {
-            // Coalesce consecutive pointer moves so latency stays crisp.
-            inputQueue[inputQueue.length - 1] = parsed.data;
-            return;
           }
+
           if (inputQueue.length >= MAX_QUEUED_INPUTS) {
             if (isPointerMove) return;
-            safeSend(ws, {
-              type: 'error',
-              code: 'ERR_RATE_LIMITED',
-              message: 'Browser input queue is busy; retry in a moment',
-            });
-            return;
+            // Evict stale pointer move (or wheel/oldest entry for release events) while keeping
+            // inputQueue strictly bounded at MAX_QUEUED_INPUTS.
+            let evictIdx = inputQueue.findIndex(
+              (item) => item.type === 'mouse' && item.event === 'move',
+            );
+            if (evictIdx === -1 && isReleaseEvent) {
+              evictIdx = inputQueue.findIndex((item) => item.type === 'wheel');
+            }
+            if (evictIdx === -1 && isReleaseEvent) {
+              evictIdx = inputQueue.findIndex(
+                (item) =>
+                  !(item.type === 'mouse' && item.event === 'up') &&
+                  !(item.type === 'key' && item.event === 'up'),
+              );
+            }
+            if (evictIdx >= 0) {
+              inputQueue.splice(evictIdx, 1);
+            } else if (isReleaseEvent) {
+              inputQueue.shift();
+            } else {
+              safeSend(ws, {
+                type: 'error',
+                code: 'ERR_RATE_LIMITED',
+                message: 'Browser input queue is busy; retry in a moment',
+              });
+              return;
+            }
           }
-          inputQueue.push(parsed.data);
+          inputQueue.push(frame);
           void drainInputQueue(ws);
         },
-        onClose() {
-          closed = true;
-          inputQueue.length = 0;
-          if (unsubscribe) {
-            unsubscribe();
-            unsubscribe = null;
-          }
-        },
-        onError() {
-          closed = true;
-          inputQueue.length = 0;
-          if (unsubscribe) {
-            unsubscribe();
-            unsubscribe = null;
-          }
-        },
+        onClose: teardown,
+        onError: teardown,
       };
     }) as never,
   );

@@ -4,8 +4,10 @@ import { join, resolve } from 'node:path';
 import vm from 'node:vm';
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
+import { Hono } from 'hono';
 import {
   AiloraError,
+  decodeBrowserLiveBinaryFrame,
   redactBrowserSnapshotSecret,
   wrapUntrustedExternalContent,
   type BrowserLiveClientFrame,
@@ -50,6 +52,7 @@ import {
   createBrowserCardCallbacks,
   createInteractionApp,
 } from '../interaction/index.js';
+import { registerBrowserLiveWebSocketRoutes } from '../interaction/routes/browser-routes.js';
 import { ModelGateway } from '../llm/index.js';
 import { BrowserSessionManager, RunStore, RunWorker } from '../orchestrator/index.js';
 import {
@@ -1790,8 +1793,19 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
                   throw new Error('CDP attach denied on tab');
                 }
                 return {
-                  send: async () => undefined,
+                  send: async (method: string) => {
+                    if (method === 'Page.startScreencast') {
+                      await new Promise((r) => setTimeout(r, 15));
+                      activeScreencasts += 1;
+                    } else if (method === 'Page.stopScreencast') {
+                      await new Promise((r) => setTimeout(r, 10));
+                      activeScreencasts = Math.max(0, activeScreencasts - 1);
+                      screencastStops += 1;
+                    }
+                    return undefined;
+                  },
                   on: () => undefined,
+                  off: () => undefined,
                   detach: async () => undefined,
                 };
               },
@@ -3607,6 +3621,668 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
       expect(manifest.manifest_version).toBe(3);
       expect(manifest.permissions).toContain('alarms');
       expect(manifest.permissions).not.toContain('debugger');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('uses paced direct CDP screencast (no per-input screenshot stalls), single-call CDP input, resizeViewport, and live navigation sync (ADR-0106)', async () => {
+    const cdpCalls: Array<{ method: string; params?: Record<string, unknown> | undefined }> = [];
+    const cdpListeners = new Map<string, Set<(params: unknown) => void>>();
+    const pageListeners = new Map<string, Array<(arg?: unknown) => void>>();
+    let currentUrl = 'https://example.com/';
+    let currentTitle = 'Initial Title';
+    let currentViewport = { width: 1280, height: 800 };
+    const extraPageViewports: Array<{ width: number; height: number }> = [];
+    let pageCounter = 0;
+    let failNextMousePress = false;
+    let screenshotCalls = 0;
+    let contextOpts: Record<string, unknown> | undefined;
+    const mainFrameObj = { id: 'main' };
+
+    const engine = new PlaywrightCdpBrowserEngine({
+      loadPlaywright: (async () => ({
+        chromium: {
+          connectOverCDP: async () => ({
+            newContext: async (opts?: Record<string, unknown>) => {
+              contextOpts = opts;
+              return {
+                on: () => undefined,
+                newPage: async () => {
+                  const idx = pageCounter++;
+                  let pageVp = idx === 0 ? currentViewport : { width: 1280, height: 800 };
+                  return {
+                    url: () => currentUrl,
+                    title: async () => currentTitle,
+                    content: async () => '<html><body>ok</body></html>',
+                    innerText: async () => 'ok',
+                    viewportSize: () => (idx === 0 ? currentViewport : pageVp),
+                    setViewportSize: async (sz: { width: number; height: number }) => {
+                      if (idx === 0) currentViewport = { ...sz };
+                      else {
+                        pageVp = { ...sz };
+                        extraPageViewports.push({ ...sz });
+                      }
+                    },
+                    mainFrame: () => mainFrameObj,
+                    locator: () => ({
+                      count: async () => 0,
+                      first: () => ({}) as never,
+                      click: async () => undefined,
+                      fill: async () => undefined,
+                      type: async () => undefined,
+                      press: async () => undefined,
+                    }),
+                    keyboard: { press: async () => undefined, insertText: async () => undefined },
+                    mouse: { wheel: async () => undefined },
+                    evaluate: async () => undefined,
+                    screenshot: async () => {
+                      screenshotCalls += 1;
+                      return Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+                    },
+                    waitForSelector: async () => undefined,
+                    reload: async () => undefined,
+                    goto: async (nextUrl: string) => {
+                      currentUrl = nextUrl;
+                      return { status: () => 200 };
+                    },
+                    setContent: async () => undefined,
+                    on: (event: string, fn: (arg?: unknown) => void) => {
+                      const list = pageListeners.get(event) ?? [];
+                      list.push(fn);
+                      pageListeners.set(event, list);
+                    },
+                    setDefaultTimeout: () => undefined,
+                    close: async () => undefined,
+                  };
+                },
+                newCDPSession: async () => ({
+                  send: async (method: string, params?: Record<string, unknown>) => {
+                    if (
+                      failNextMousePress &&
+                      method === 'Input.dispatchMouseEvent' &&
+                      params?.['type'] === 'mousePressed'
+                    ) {
+                      failNextMousePress = false;
+                      throw new Error('target navigated');
+                    }
+                    cdpCalls.push({ method, params });
+                    return undefined;
+                  },
+                  on: (event: string, fn: (params: unknown) => void) => {
+                    const set = cdpListeners.get(event) ?? new Set();
+                    set.add(fn);
+                    cdpListeners.set(event, set);
+                  },
+                  off: (event: string, fn: (params: unknown) => void) => {
+                    cdpListeners.get(event)?.delete(fn);
+                  },
+                  detach: async () => undefined,
+                }),
+                route: async () => undefined,
+                routeWebSocket: async () => undefined,
+                close: async () => undefined,
+              };
+            },
+            close: async () => undefined,
+          }),
+        },
+      })) as unknown as PlaywrightLoader,
+    });
+
+    const navEvents: Array<{ url: string; title: string }> = [];
+    await engine.open({
+      sessionId: 'brs_adr0106_cdp',
+      runId: 'run_adr0106',
+      dataDir: tmpdir(),
+      cdpUrl: 'http://127.0.0.1:9222',
+      initialGuardMode: 'unguarded',
+      onNavigation: (info) => navEvents.push(info),
+    });
+
+    // Context exposes a consistent desktop monitor larger than outer window chrome.
+    expect(contextOpts?.['screen']).toEqual({ width: 1920, height: 1080 });
+
+    const receivedFrames: BrowserLiveFrame[] = [];
+    const unsub = await engine.subscribeLiveFrames('brs_adr0106_cdp', (f) =>
+      receivedFrames.push(f),
+    );
+    const startCall = cdpCalls.find((c) => c.method === 'Page.startScreencast');
+    expect(startCall?.params).toEqual({
+      format: 'jpeg',
+      quality: 68,
+      maxWidth: 1280,
+      maxHeight: 800,
+      everyNthFrame: 1,
+    });
+
+    // Emit three immediate CDP frames: frame 101 acks immediately, frames 102 & 103 ack one per
+    // 45ms pacing interval (never dumped together in a single burst).
+    const frameListeners = [...(cdpListeners.get('Page.screencastFrame') ?? [])];
+    expect(frameListeners).toHaveLength(1);
+    const jpegB64 = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64');
+    frameListeners[0]!({
+      sessionId: 101,
+      data: jpegB64,
+      metadata: { deviceWidth: 1280, deviceHeight: 800 },
+    });
+    frameListeners[0]!({
+      sessionId: 102,
+      data: jpegB64,
+      metadata: { deviceWidth: 1280, deviceHeight: 800 },
+    });
+    frameListeners[0]!({
+      sessionId: 103,
+      data: jpegB64,
+      metadata: { deviceWidth: 1280, deviceHeight: 800 },
+    });
+    const immediateAcks = cdpCalls.filter((c) => c.method === 'Page.screencastFrameAck');
+    expect(immediateAcks).toHaveLength(1);
+    expect(immediateAcks[0]?.params).toEqual({ sessionId: 101 });
+    await new Promise((r) => setTimeout(r, 60));
+    const afterFirstPaceAcks = cdpCalls.filter((c) => c.method === 'Page.screencastFrameAck');
+    expect(afterFirstPaceAcks).toHaveLength(2);
+    expect(afterFirstPaceAcks[1]?.params).toEqual({ sessionId: 102 });
+    await new Promise((r) => setTimeout(r, 60));
+    const afterSecondPaceAcks = cdpCalls.filter((c) => c.method === 'Page.screencastFrameAck');
+    expect(afterSecondPaceAcks).toHaveLength(3);
+    expect(afterSecondPaceAcks[2]?.params).toEqual({ sessionId: 103 });
+
+    // Direct single-call CDP mouse down/drag/up, wheel, and insertText trigger ZERO page.screenshot() stalls.
+    const shotsBeforeInput = screenshotCalls;
+    await engine.dispatchLiveInput('brs_adr0106_cdp', {
+      type: 'mouse',
+      event: 'down',
+      x: 120,
+      y: 220,
+      button: 'left',
+      click_count: 2,
+      modifiers: 2,
+    });
+    await engine.dispatchLiveInput('brs_adr0106_cdp', {
+      type: 'mouse',
+      event: 'move',
+      x: 260,
+      y: 240,
+      modifiers: 2,
+    });
+    await engine.dispatchLiveInput('brs_adr0106_cdp', {
+      type: 'mouse',
+      event: 'up',
+      x: 260,
+      y: 240,
+      button: 'left',
+      click_count: 2,
+      modifiers: 2,
+    });
+    await engine.dispatchLiveInput('brs_adr0106_cdp', {
+      type: 'wheel',
+      x: 260,
+      y: 240,
+      delta_x: 0,
+      delta_y: 240,
+      modifiers: 8,
+    });
+    await engine.dispatchLiveInput('brs_adr0106_cdp', {
+      type: 'insert_text',
+      text: '中文直输',
+    });
+    await new Promise((r) => setTimeout(r, 160));
+    expect(screenshotCalls).toBe(shotsBeforeInput);
+
+    const mouseCalls = cdpCalls.filter((c) => c.method === 'Input.dispatchMouseEvent');
+    expect(mouseCalls.map((c) => c.params)).toEqual([
+      {
+        type: 'mousePressed',
+        x: 120,
+        y: 220,
+        button: 'left',
+        buttons: 1,
+        modifiers: 2,
+        clickCount: 2,
+      },
+      {
+        type: 'mouseMoved',
+        x: 260,
+        y: 240,
+        button: 'none',
+        buttons: 1,
+        modifiers: 2,
+      },
+      {
+        type: 'mouseReleased',
+        x: 260,
+        y: 240,
+        button: 'left',
+        buttons: 0,
+        modifiers: 2,
+        clickCount: 2,
+      },
+      {
+        type: 'mouseWheel',
+        x: 260,
+        y: 240,
+        deltaX: 0,
+        deltaY: 240,
+        modifiers: 8,
+      },
+    ]);
+    expect(
+      cdpCalls.some((c) => c.method === 'Input.insertText' && c.params?.['text'] === '中文直输'),
+    ).toBe(true);
+
+    // CDP down failure leaves pressedMouseButtons clean (0), and releaseHeldLiveInputs clears stuck drags.
+    failNextMousePress = true;
+    await expect(
+      engine.dispatchLiveInput('brs_adr0106_cdp', {
+        type: 'mouse',
+        event: 'down',
+        x: 10,
+        y: 10,
+        button: 'left',
+      }),
+    ).rejects.toThrow(/target navigated/);
+    await engine.dispatchLiveInput('brs_adr0106_cdp', {
+      type: 'mouse',
+      event: 'move',
+      x: 20,
+      y: 20,
+    });
+    const lastMoveAfterFail = cdpCalls
+      .filter((c) => c.method === 'Input.dispatchMouseEvent')
+      .slice(-1)[0];
+    expect(lastMoveAfterFail?.params).toMatchObject({ type: 'mouseMoved', buttons: 0 });
+
+    await engine.dispatchLiveInput('brs_adr0106_cdp', {
+      type: 'mouse',
+      event: 'down',
+      x: 30,
+      y: 30,
+      button: 'left',
+    });
+    await engine.releaseHeldLiveInputs('brs_adr0106_cdp');
+    const lastRelease = cdpCalls
+      .filter((c) => c.method === 'Input.dispatchMouseEvent')
+      .slice(-1)[0];
+    expect(lastRelease?.params).toMatchObject({
+      type: 'mouseReleased',
+      button: 'left',
+      buttons: 0,
+    });
+
+    // resizeViewport clamps odd/out-of-range dims (including portrait mobile >= 320px), restarts CDP
+    // screencast, syncs newly opened tabs, and syncs fallback tab on closeTab().
+    const resized = await engine.resizeViewport('brs_adr0106_cdp', 1439, 761);
+    expect(resized).toEqual({ width: 1438, height: 760 });
+    const startCalls = cdpCalls.filter((c) => c.method === 'Page.startScreencast');
+    expect(startCalls[startCalls.length - 1]?.params).toMatchObject({
+      maxWidth: 1438,
+      maxHeight: 760,
+    });
+    await engine.openTab('brs_adr0106_cdp', 'https://example.com/tab2');
+    expect(extraPageViewports).toContainEqual({ width: 1438, height: 760 });
+    // Resize Tab 1 further to 1200x700 then close Tab 1 -> fallback Tab 0 MUST receive 1200x700!
+    await engine.resizeViewport('brs_adr0106_cdp', 1200, 700);
+    await engine.closeTab('brs_adr0106_cdp', 1);
+    expect(currentViewport).toEqual({ width: 1200, height: 700 });
+    const postCloseStarts = cdpCalls.filter((c) => c.method === 'Page.startScreencast');
+    expect(postCloseStarts[postCloseStarts.length - 1]?.params).toMatchObject({
+      maxWidth: 1200,
+      maxHeight: 700,
+    });
+
+    // Main-frame navigation fires debounced onNavigation; subframe navigation is ignored.
+    currentUrl = 'https://example.com/login';
+    currentTitle = 'Sign in';
+    for (const fn of pageListeners.get('framenavigated') ?? []) {
+      fn({ id: 'subframe' });
+      fn(mainFrameObj);
+    }
+    await new Promise((r) => setTimeout(r, 230));
+    expect(navEvents).toEqual([{ url: 'https://example.com/login', title: 'Sign in' }]);
+
+    unsub();
+    await engine.close('brs_adr0106_cdp');
+  });
+
+  it('streams binary ALBF frames with frame_ack/bufferedAmount backpressure, coalesces wheel/move/resize, and never drops mouse up (ADR-0106)', async () => {
+    const h = createHarness();
+    try {
+      const session = await h.manager.openSession({
+        url: 'https://example.com/',
+        actor: 'user',
+      });
+      let liveListener: BrowserLiveFrameListener | null = null;
+      const origSubscribe = h.manager.subscribeLiveFrames.bind(h.manager);
+      h.manager.subscribeLiveFrames = async (_sid, listener) => {
+        liveListener = listener;
+        return () => {
+          liveListener = null;
+        };
+      };
+      // Hold input processing briefly to exercise queue coalescing & full-queue release preservation.
+      let releaseGate: (() => void) | null = null;
+      const dispatched: BrowserLiveClientFrame[] = [];
+      const origHandle = h.manager.handleLiveClientFrame.bind(h.manager);
+      h.manager.handleLiveClientFrame = async (_sid, frame) => {
+        if (releaseGate) {
+          await new Promise<void>((resolve) => {
+            const prev = releaseGate!;
+            releaseGate = () => {
+              prev();
+              resolve();
+            };
+          });
+        }
+        dispatched.push(frame);
+        return { stateChanged: frame.type === 'resize' };
+      };
+
+      type WsEvents = {
+        onOpen?: (evt: unknown, ws: unknown) => void;
+        onMessage?: (evt: { data: unknown }, ws: unknown) => void;
+        onClose?: (evt: unknown, ws: unknown) => void;
+      };
+      let capturedFactory: ((c: unknown) => WsEvents) | null = null;
+      const app = new Hono();
+      const runStore = new RunStore(h.db);
+      const gateway = new ModelGateway({ db: h.db, vault: h.vault, catalog: {} });
+      const steward = new MemorySteward(h.db, gateway);
+      const projector = new IdentityAndMarkdownProjector(h.db, steward);
+      const attentionGate = new AttentionGate(h.db, { dataDir: h.dir });
+      const router = new MainTurnRouter(h.db, runStore, steward, gateway, h.wsHub, undefined, {
+        dataDir: h.dir,
+        projector,
+      });
+      registerBrowserLiveWebSocketRoutes(
+        app as never,
+        {
+          db: h.db,
+          auth: h.auth,
+          router,
+          runStore,
+          approvalGate: h.approvalGate,
+          wsHub: h.wsHub,
+          steward,
+          projector,
+          attentionGate,
+          gateway,
+          browserSessionManager: h.manager,
+          workspaceDataDir: h.dir,
+          secureCookies: false,
+          allowedOrigins: [],
+        } as never,
+        ((factory: (c: unknown) => WsEvents) => {
+          capturedFactory = factory;
+          return () => new Response('ok');
+        }) as never,
+      );
+
+      expect(capturedFactory).not.toBeNull();
+      const handlers = capturedFactory!({
+        get: () => ({ deviceId: 'dev_test' }),
+        req: { param: () => session.id, header: () => undefined },
+      });
+      const sentPackets: Array<{ data: string | Uint8Array; compress?: boolean | undefined }> = [];
+      const rawWs = { bufferedAmount: 0 };
+      const fakeWs = {
+        readyState: 1,
+        raw: rawWs,
+        send: (data: string | Uint8Array, opts?: { readonly compress?: boolean }) => {
+          sentPackets.push({ data, compress: opts?.compress });
+        },
+        close: () => undefined,
+      };
+
+      handlers.onOpen?.({}, fakeWs);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(liveListener).not.toBeNull();
+
+      // 1. Binary ALBF framing + 1-in-flight frame_ack + latest-frame-wins backpressure.
+      liveListener!({
+        data: Buffer.from([1, 2, 3]),
+        mimeType: 'image/jpeg',
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        timestamp: 1000,
+      });
+      // Frames 2 & 3 arrive before frame 1 is acked -> frame 2 is dropped, frame 3 stays pending.
+      liveListener!({
+        data: Buffer.from([4, 5, 6]),
+        mimeType: 'image/jpeg',
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        timestamp: 1010,
+      });
+      liveListener!({
+        data: Buffer.from([7, 8, 9, 10]),
+        mimeType: 'image/jpeg',
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        timestamp: 1020,
+      });
+
+      const binPackets1 = sentPackets.filter((p) => p.data instanceof Uint8Array);
+      expect(binPackets1).toHaveLength(1);
+      expect(binPackets1[0]!.compress).toBe(false);
+      const dec1 = decodeBrowserLiveBinaryFrame(binPackets1[0]!.data as Uint8Array);
+      expect(dec1?.seq).toBe(1);
+      expect(Array.from(dec1!.payload)).toEqual([1, 2, 3]);
+
+      // Ack seq=1 -> flushes freshest frame ([7,8,9,10]) as seq=2 (skipping stale [4,5,6]).
+      handlers.onMessage?.({ data: JSON.stringify({ type: 'frame_ack', seq: 1 }) }, fakeWs);
+      const binPackets2 = sentPackets.filter((p) => p.data instanceof Uint8Array);
+      expect(binPackets2).toHaveLength(2);
+      const dec2 = decodeBrowserLiveBinaryFrame(binPackets2[1]!.data as Uint8Array);
+      expect(dec2?.seq).toBe(2);
+      expect(Array.from(dec2!.payload)).toEqual([7, 8, 9, 10]);
+
+      // High bufferedAmount holds frame 4 even after acking seq=2, then flushes automatically once drained.
+      rawWs.bufferedAmount = 256_000;
+      handlers.onMessage?.({ data: JSON.stringify({ type: 'frame_ack', seq: 2 }) }, fakeWs);
+      liveListener!({
+        data: Buffer.from([11, 12]),
+        mimeType: 'image/jpeg',
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        timestamp: 1030,
+      });
+      expect(sentPackets.filter((p) => p.data instanceof Uint8Array)).toHaveLength(2);
+      rawWs.bufferedAmount = 0;
+      await new Promise((r) => setTimeout(r, 95));
+      const binPackets3 = sentPackets.filter((p) => p.data instanceof Uint8Array);
+      expect(binPackets3).toHaveLength(3);
+      const dec3 = decodeBrowserLiveBinaryFrame(binPackets3[2]!.data as Uint8Array);
+      expect(dec3?.seq).toBe(3);
+      expect(Array.from(dec3!.payload)).toEqual([11, 12]);
+      handlers.onMessage?.({ data: JSON.stringify({ type: 'frame_ack', seq: 3 }) }, fakeWs);
+
+      // 2. Coalesce consecutive wheel + move + resize, cap release floods <= 64, and never drop mouse up.
+      const releaseNow = () => undefined;
+      releaseGate = () => {
+        releaseNow();
+      };
+      // Kick off 1 blocked frame so subsequent frames accumulate in inputQueue.
+      handlers.onMessage?.(
+        { data: JSON.stringify({ type: 'mouse', event: 'down', x: 10, y: 10, button: 'left' }) },
+        fakeWs,
+      );
+      // Push 3 consecutive wheel frames -> coalesced into 1 summed wheel.
+      handlers.onMessage?.(
+        { data: JSON.stringify({ type: 'wheel', x: 50, y: 60, delta_x: 10, delta_y: 100 }) },
+        fakeWs,
+      );
+      handlers.onMessage?.(
+        { data: JSON.stringify({ type: 'wheel', x: 52, y: 62, delta_x: 15, delta_y: 120 }) },
+        fakeWs,
+      );
+      handlers.onMessage?.(
+        { data: JSON.stringify({ type: 'wheel', x: 55, y: 65, delta_x: 5, delta_y: 80 }) },
+        fakeWs,
+      );
+      // Push 2 resize frames -> replaced in place so only latest survives.
+      handlers.onMessage?.(
+        { data: JSON.stringify({ type: 'resize', width: 1000, height: 700 }) },
+        fakeWs,
+      );
+      handlers.onMessage?.(
+        { data: JSON.stringify({ type: 'resize', width: 1400, height: 780 }) },
+        fakeWs,
+      );
+      // Fill queue up to cap with non-coalescing alternating moves/keys, then send mouse up -> MUST survive!
+      for (let i = 0; i < 62; i += 1) {
+        handlers.onMessage?.(
+          {
+            data: JSON.stringify(
+              i % 2 === 0
+                ? { type: 'mouse', event: 'move', x: 100 + i, y: 100 }
+                : { type: 'key', event: 'press', key: 'ArrowDown' },
+            ),
+          },
+          fakeWs,
+        );
+      }
+      // Flood >80 release events (duplicate mouse up + distinct key up) -> queue MUST stay bounded <= 64!
+      for (let i = 0; i < 80; i += 1) {
+        handlers.onMessage?.(
+          {
+            data: JSON.stringify(
+              i < 70
+                ? { type: 'key', event: 'up', key: `Key${i}` }
+                : { type: 'mouse', event: 'up', x: 200, y: 200, button: 'left' },
+            ),
+          },
+          fakeWs,
+        );
+      }
+
+      const gate = releaseGate;
+      releaseGate = null;
+      gate();
+      await new Promise((r) => setTimeout(r, 50));
+
+      // 1 in-flight down + at most 64 queued items = <= 65 dispatched total (never unbounded!).
+      expect(dispatched.length).toBeLessThanOrEqual(65);
+      expect(
+        dispatched.some(
+          (f) => f.type === 'mouse' && f.event === 'up' && f.x === 200 && f.y === 200,
+        ),
+      ).toBe(true);
+
+      // Clean batch check for wheel + resize coalescing without release-flood eviction.
+      dispatched.length = 0;
+      releaseGate = () => {
+        releaseNow();
+      };
+      handlers.onMessage?.(
+        { data: JSON.stringify({ type: 'mouse', event: 'down', x: 5, y: 5, button: 'left' }) },
+        fakeWs,
+      );
+      handlers.onMessage?.(
+        { data: JSON.stringify({ type: 'wheel', x: 50, y: 60, delta_x: 10, delta_y: 100 }) },
+        fakeWs,
+      );
+      handlers.onMessage?.(
+        { data: JSON.stringify({ type: 'wheel', x: 55, y: 65, delta_x: 20, delta_y: 200 }) },
+        fakeWs,
+      );
+      handlers.onMessage?.(
+        { data: JSON.stringify({ type: 'resize', width: 1000, height: 700 }) },
+        fakeWs,
+      );
+      handlers.onMessage?.(
+        { data: JSON.stringify({ type: 'resize', width: 1400, height: 780 }) },
+        fakeWs,
+      );
+      const gate2 = releaseGate;
+      releaseGate = null;
+      gate2();
+      await new Promise((r) => setTimeout(r, 40));
+      expect(dispatched.filter((f) => f.type === 'wheel')).toEqual([
+        { type: 'wheel', x: 55, y: 65, delta_x: 30, delta_y: 300 },
+      ]);
+      expect(dispatched.filter((f) => f.type === 'resize')).toEqual([
+        { type: 'resize', width: 1400, height: 780 },
+      ]);
+
+      // 3. Live navigation sync: ignores chrome-error:// & private URLs, preserves site, redacts
+      // session secrets, and pushes updated public URL/title state over /ws/browser/:id.
+      const onNav = h.engine.openedInputs[h.engine.openedInputs.length - 1]?.['onNavigation'] as
+        ((info: { url: string; title: string }) => void) | undefined;
+      expect(typeof onNav).toBe('function');
+      onNav!({ url: 'chrome-error://chromewebdata/', title: 'Error' });
+      onNav!({ url: 'http://127.0.0.1:8080/internal', title: 'Local' });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(h.manager.getSession(session.id)?.url).toBe('https://example.com/');
+      expect(h.manager.getSession(session.id)?.site).toBe('https://example.com');
+
+      const stateMsgsBeforePublicNav = sentPackets.filter(
+        (p) => typeof p.data === 'string' && p.data.includes('"type":"state"'),
+      ).length;
+      const secretMap = (h.manager as unknown as { sessionSecrets: Map<string, Set<string>> })
+        .sessionSecrets;
+      secretMap.set(session.id, new Set(['super-secret-token-99']));
+      onNav!({
+        url: 'https://example.com/docs?tok=super-secret-token-99',
+        title: 'Example Docs super-secret-token-99',
+      });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(h.manager.getSession(session.id)?.url).toBe('https://example.com/[redacted]');
+      expect(h.manager.getSession(session.id)?.title).not.toContain('super-secret-token-99');
+      expect(h.manager.getSession(session.id)?.title).toContain('[redacted]');
+      const statePacketsAfter = sentPackets.filter(
+        (p) => typeof p.data === 'string' && p.data.includes('"type":"state"'),
+      );
+      expect(statePacketsAfter.length).toBeGreaterThan(stateMsgsBeforePublicNav);
+      const latestStatePayload = JSON.parse(
+        statePacketsAfter[statePacketsAfter.length - 1]!.data as string,
+      ) as { session: { url: string; title: string } };
+      expect(latestStatePayload.session.url).toBe('https://example.com/[redacted]');
+      expect(latestStatePayload.session.title).not.toContain('super-secret-token-99');
+      expect(latestStatePayload.session.title).toContain('[redacted]');
+
+      // 4. Non-takeover agent session strictly rejects resize frames.
+      h.manager.handleLiveClientFrame = origHandle;
+      const agentRun = seedRun(h.db, 'run_adr0106_no_resize', 'No resize');
+      const agentSess = await h.manager.openSession({
+        runId: agentRun.id,
+        url: 'https://example.com/',
+        actor: 'agent',
+      });
+      await expect(
+        h.manager.handleLiveClientFrame(agentSess.id, {
+          type: 'resize',
+          width: 1200,
+          height: 700,
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_BROWSER_TAKEOVER_REQUIRED' });
+
+      // 5. Disconnect during an in-flight mouse down MUST still call releaseHeldLiveInputs after settlement.
+      let releaseCallCount = 0;
+      const origRelease = h.manager.releaseHeldLiveInputs.bind(h.manager);
+      h.manager.releaseHeldLiveInputs = async () => {
+        releaseCallCount += 1;
+      };
+      let finishInFlightDown!: () => void;
+      h.manager.handleLiveClientFrame = async () => {
+        await new Promise<void>((resolve) => {
+          finishInFlightDown = resolve;
+        });
+        return { stateChanged: false };
+      };
+      handlers.onMessage?.(
+        { data: JSON.stringify({ type: 'mouse', event: 'down', x: 80, y: 80, button: 'left' }) },
+        fakeWs,
+      );
+      handlers.onClose?.({}, fakeWs);
+      expect(releaseCallCount).toBe(1);
+      finishInFlightDown();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(releaseCallCount).toBe(2);
+
+      h.manager.releaseHeldLiveInputs = origRelease;
+      h.manager.subscribeLiveFrames = origSubscribe;
+      h.manager.handleLiveClientFrame = origHandle;
     } finally {
       h.cleanup();
     }

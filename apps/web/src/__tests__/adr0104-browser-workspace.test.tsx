@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { encodeBrowserLiveBinaryFrame } from '@ailora/protocol';
 import { BrowserLiveStage } from '../components/BrowserLiveStage.js';
 import { BrowserWorkspace } from '../components/BrowserWorkspace.js';
 import { BrowserSessionDialog } from '../components/BrowserSessionDialog.js';
@@ -47,6 +48,7 @@ class MockLiveWebSocket {
   static OPEN = 1;
   static instances: MockLiveWebSocket[] = [];
   readonly url: string;
+  binaryType = 'blob';
   readyState = MockLiveWebSocket.OPEN;
   sent: Array<Record<string, unknown>> = [];
   closed = false;
@@ -1137,6 +1139,265 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
         value: origRevokeObjectURL,
       });
       clickSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('paints binary ALBF frames to canvas with frame_ack, forwards multi-click/modifiers, and emits debounced resize (ADR-0106)', async () => {
+    MockLiveWebSocket.instances = [];
+    vi.stubGlobal('WebSocket', MockLiveWebSocket);
+    const drawImage = vi.fn();
+    const closeBitmap = vi.fn();
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async () => ({ width: 1400, height: 760, close: closeBitmap })),
+    );
+    const resizeCallbacks: Array<() => void> = [];
+    class MockResizeObserver {
+      constructor(cb: () => void) {
+        resizeCallbacks.push(cb);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    try {
+      render(
+        <BrowserLiveStage
+          session={makeSession({ id: 'brs_bin_canvas', state: 'user_takeover' })}
+          copy={copy}
+          onAction={vi.fn()}
+        />,
+      );
+
+      const ws = MockLiveWebSocket.instances[0]!;
+      expect(ws.binaryType).toBe('arraybuffer');
+
+      const stage = screen.getByRole('application');
+      vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        right: 1400,
+        bottom: 760,
+        width: 1400,
+        height: 760,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 1400 });
+      Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 760 });
+      Object.defineProperty(stage, 'clientLeft', { configurable: true, value: 0 });
+      Object.defineProperty(stage, 'clientTop', { configurable: true, value: 0 });
+
+      act(() => {
+        ws.emit('open');
+      });
+
+      // Emit binary ALBF frame -> decodes via createImageBitmap, draws to canvas, closes bitmap, sends frame_ack.
+      const packet = encodeBrowserLiveBinaryFrame({
+        data: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+        mimeType: 'image/jpeg',
+        viewportWidth: 1400,
+        viewportHeight: 760,
+        seq: 7,
+      });
+      act(() => {
+        ws.emit('message', { data: packet.buffer });
+      });
+
+      await waitFor(() => {
+        expect(drawImage).toHaveBeenCalledTimes(1);
+        expect(closeBitmap).toHaveBeenCalledTimes(1);
+        expect(ws.sent).toContainEqual({ type: 'frame_ack', seq: 7 });
+      });
+      const canvas = screen.getByTestId('browser-live-canvas') as HTMLCanvasElement;
+      expect(canvas.width).toBe(1400);
+      expect(canvas.height).toBe(760);
+      expect(canvas.getAttribute('aria-hidden')).toBe('false');
+
+      // Double-click via real-browser PointerEvent (detail=0 streak detector) with Ctrl modifier
+      // forwards click_count=2 and modifiers=2.
+      fireEvent.pointerDown(stage, {
+        clientX: 700,
+        clientY: 380,
+        button: 0,
+        detail: 0,
+        ctrlKey: true,
+        pointerId: 5,
+      });
+      fireEvent.pointerUp(stage, {
+        clientX: 700,
+        clientY: 380,
+        button: 0,
+        ctrlKey: true,
+        pointerId: 5,
+      });
+      fireEvent.pointerDown(stage, {
+        clientX: 702,
+        clientY: 381,
+        button: 0,
+        detail: 0,
+        ctrlKey: true,
+        pointerId: 6,
+      });
+      fireEvent.pointerUp(stage, {
+        clientX: 702,
+        clientY: 381,
+        button: 0,
+        ctrlKey: true,
+        pointerId: 6,
+      });
+      expect(ws.sent).toContainEqual({
+        type: 'mouse',
+        event: 'down',
+        x: 702,
+        y: 381,
+        button: 'left',
+        click_count: 2,
+        modifiers: 2,
+      });
+      expect(ws.sent).toContainEqual({
+        type: 'mouse',
+        event: 'up',
+        x: 702,
+        y: 381,
+        button: 'left',
+        click_count: 2,
+        modifiers: 2,
+      });
+
+      // Back-to-back binary frames (including decode error) still ack every seq without deadlocking.
+      let rejectNextDecode = true;
+      vi.stubGlobal(
+        'createImageBitmap',
+        vi.fn(async () => {
+          if (rejectNextDecode) {
+            rejectNextDecode = false;
+            throw new Error('corrupt frame');
+          }
+          return { width: 1400, height: 760, close: closeBitmap };
+        }),
+      );
+      const p8 = encodeBrowserLiveBinaryFrame({
+        data: new Uint8Array([1, 2]),
+        mimeType: 'image/jpeg',
+        viewportWidth: 1400,
+        viewportHeight: 760,
+        seq: 8,
+      });
+      const p9 = encodeBrowserLiveBinaryFrame({
+        data: new Uint8Array([3, 4]),
+        mimeType: 'image/jpeg',
+        viewportWidth: 1400,
+        viewportHeight: 760,
+        seq: 9,
+      });
+      act(() => {
+        ws.emit('message', { data: p8.buffer });
+        ws.emit('message', { data: p9.buffer });
+      });
+      await waitFor(() => {
+        expect(ws.sent).toContainEqual({ type: 'frame_ack', seq: 8 });
+        expect(ws.sent).toContainEqual({ type: 'frame_ack', seq: 9 });
+      });
+
+      // Wheel modifier transition flushes previous bucket separately instead of mixing Ctrl+wheel
+      // with plain scroll, and schedules the follow-up via timer (zero rAF recursion).
+      const rafCallbacks: FrameRequestCallback[] = [];
+      const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      });
+      try {
+        stage.dispatchEvent(
+          new WheelEvent('wheel', {
+            clientX: 700,
+            clientY: 380,
+            deltaX: 0,
+            deltaY: 60,
+            ctrlKey: true,
+            cancelable: true,
+          }),
+        );
+        stage.dispatchEvent(
+          new WheelEvent('wheel', {
+            clientX: 700,
+            clientY: 380,
+            deltaX: 0,
+            deltaY: 120,
+            ctrlKey: false,
+            cancelable: true,
+          }),
+        );
+        expect(ws.sent).toContainEqual({
+          type: 'wheel',
+          x: 700,
+          y: 380,
+          delta_x: 0,
+          delta_y: 60,
+          modifiers: 2,
+        });
+        // Trigger the pending rAF immediately (<24ms after previous send) -> must defer via timer, not spin rAF.
+        const queuedCbs = rafCallbacks.splice(0);
+        for (const cb of queuedCbs) cb(16);
+        expect(rafCallbacks).toHaveLength(0);
+      } finally {
+        rafSpy.mockRestore();
+      }
+      await waitFor(
+        () => {
+          expect(ws.sent).toContainEqual({
+            type: 'wheel',
+            x: 700,
+            y: 380,
+            delta_x: 0,
+            delta_y: 120,
+          });
+        },
+        { timeout: 250 },
+      );
+
+      // Short-height container (390x243) MUST NOT emit a clamped resize; portrait mobile (358x520) DOES resize cleanly.
+      const resizesBeforeShort = ws.sent.filter((m) => m['type'] === 'resize').length;
+      Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 390 });
+      Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 243 });
+      act(() => {
+        for (const cb of resizeCallbacks) cb();
+      });
+      await new Promise((r) => setTimeout(r, 280));
+      expect(ws.sent.filter((m) => m['type'] === 'resize')).toHaveLength(resizesBeforeShort);
+
+      Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 358 });
+      Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 520 });
+      act(() => {
+        for (const cb of resizeCallbacks) cb();
+      });
+      await waitFor(
+        () => {
+          expect(ws.sent).toContainEqual({ type: 'resize', width: 358, height: 520 });
+        },
+        { timeout: 1000 },
+      );
+
+      // Trigger ResizeObserver with new desktop width -> debounced resize frame emitted.
+      Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 1480 });
+      Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 820 });
+      act(() => {
+        for (const cb of resizeCallbacks) cb();
+      });
+      await waitFor(
+        () => {
+          expect(ws.sent).toContainEqual({ type: 'resize', width: 1480, height: 820 });
+        },
+        { timeout: 1000 },
+      );
+    } finally {
+      getContextSpy.mockRestore();
       vi.unstubAllGlobals();
     }
   });

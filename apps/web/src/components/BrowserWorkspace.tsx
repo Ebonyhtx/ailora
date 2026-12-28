@@ -463,11 +463,11 @@ export function BrowserWorkspace({
               </div>
 
               {/* Compact right utility switcher: Sessions / Saved logins / Local Chrome + desktop Refresh */}
-              <div className="flex items-center gap-1.5 min-w-0 max-w-full">
+              <div className="browser-window-utility flex items-center gap-1.5 min-w-0 max-w-full">
                 <div
                   role="tablist"
                   aria-label={bw.title}
-                  className="inline-flex items-center gap-0.5 sm:gap-1 rounded-full p-1 max-w-full overflow-x-auto"
+                  className="browser-utility-tablist inline-flex items-center gap-0.5 sm:gap-1 rounded-full p-1 max-w-full overflow-x-auto"
                   style={{
                     background: 'var(--ailora-surface-paper)',
                     border: '1px solid var(--ailora-border-subtle)',

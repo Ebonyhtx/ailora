@@ -389,7 +389,7 @@ export interface XvfbStartOptions {
   readonly timeoutMs?: number | undefined;
 }
 
-const DEFAULT_XVFB_SCREEN = { width: 1440, height: 960, colorDepth: 24 } as const;
+const DEFAULT_XVFB_SCREEN = { width: 1920, height: 1080, colorDepth: 24 } as const;
 const DEFAULT_XVFB_STARTUP_TIMEOUT_MS = 5_000;
 const XVFB_CANDIDATE_PATHS: readonly string[] = ['/usr/bin/Xvfb', '/usr/local/bin/Xvfb'];
 
