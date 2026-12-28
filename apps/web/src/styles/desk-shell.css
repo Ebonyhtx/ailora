@@ -658,6 +658,8 @@
       scroll-padding-right: var(--ailora-space-12);
     }
     .top-companion-anchor[data-compact='true'] .bookmark-ribbon-track[data-overflows='true'] {
+      /* Exact 5 x 44px icons + 8px padding = 228px so snapped scroll stops never slice icons. */
+      max-width: 228px;
       padding: var(--ailora-space-4);
       scroll-padding-inline: var(--ailora-space-12);
     }

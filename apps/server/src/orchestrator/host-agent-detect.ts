@@ -13,6 +13,7 @@ import {
   DetectedExternalAgentSchema,
   HostExternalAgentsResponseSchema,
   KNOWN_EXTERNAL_AGENT_CLIS,
+  resolveExternalAgentInstallCommand,
   type DetectedExternalAgent,
   type HostAgentAuthStatus,
   type HostExternalAgentsResponse,
@@ -345,6 +346,7 @@ async function detectHostCli(
           hasVaultCredential: options.hasVaultCredential,
           probeCommand: options.probeCommand,
         });
+  const installCommand = resolveExternalAgentInstallCommand(spec, options.platform);
   return DetectedExternalAgentSchema.parse({
     id: spec.id,
     display_name: spec.display_name,
@@ -354,7 +356,7 @@ async function detectHostCli(
     base_command: spec.base_command,
     base_installed: baseInstalled,
     version,
-    install_command: spec.install_command,
+    install_command: installCommand,
     bridge_install_command: spec.bridge_install_command,
     login_command: spec.login_command,
     auto_installable: spec.auto_installable,

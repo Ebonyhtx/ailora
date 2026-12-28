@@ -93,6 +93,15 @@ const GOVERNANCE_PRIVATE_DOCS_FILES = new Set([
   'scripts/check-public-history.mjs',
 ]);
 
+// Public AGY CLI official release endpoints and archive member required for 1-click installation (ADR-0102).
+const OFFICIAL_AGY_CLI_INSTALLER_FILES = new Set([
+  'packages/protocol/src/worker-runtime.ts',
+  'apps/server/src/orchestrator/host-agent-installer.ts',
+  'apps/server/src/__tests__/adr0102-same-host-acp-onboarding.test.ts',
+]);
+const OFFICIAL_AGY_CLI_TOKEN_RE =
+  /(?:https:\/\/antigravity\.google\/cli\/install\.(?:sh|ps1)|antigravity-cli-auto-updater-974169037036\.us-central1\.run\.app|storage\.googleapis\.com\/antigravity-public\/(?:antigravity-cli\/)?|'antigravity\.google'|'antigravity')/g;
+
 // Explicitly permitted documentation placeholders or synthetic test fixtures
 export const ALLOWED_SNIPPETS = [
   'sk-1234567890abcdefghijklmnopqrstuv',
@@ -203,6 +212,16 @@ export function checkLineRuleViolation(file, line) {
       GOVERNANCE_PRIVATE_DOCS_FILES.has(file) &&
       !/(?:ailora-docs|\.muse-drop)/i.test(line)
     ) {
+      continue;
+    }
+    if (
+      rule.name === 'internal asset-origin or inspiration provenance' &&
+      OFFICIAL_AGY_CLI_INSTALLER_FILES.has(file)
+    ) {
+      const remainder = line.replace(OFFICIAL_AGY_CLI_TOKEN_RE, '');
+      if (rule.re.test(remainder)) {
+        return rule.name;
+      }
       continue;
     }
     if (rule.re.test(line)) {

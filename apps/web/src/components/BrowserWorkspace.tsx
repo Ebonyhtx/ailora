@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpRight,
   Check,
   ChevronRight,
   Copy,
@@ -8,7 +9,9 @@ import {
   Link2,
   Plus,
   RefreshCw,
+  RotateCw,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {
@@ -49,9 +52,9 @@ type BrowserSubTab = 'sessions' | 'logins' | 'local';
 
 function formatExpiryDate(iso: string | null | undefined, locale: string): string | null {
   if (!iso) return null;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return null;
-  return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).format(date);
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return null;
+  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(new Date(ts));
 }
 
 function buildBridgeWsUrl(): string {
@@ -59,13 +62,11 @@ function buildBridgeWsUrl(): string {
   return `${proto}//${window.location.host}/browser-bridge`;
 }
 
-function sessionStatePill(session: BrowserSessionRecord, copy: CopyBundle): string {
-  if (session.state === 'closed') return copy.browserEnded;
-  if (session.state === 'user_takeover') return copy.browserWorkspace.youControl;
-  if (session.state === 'paused') {
-    return session.pause_reason === 'rate_limited' ? copy.browserPaused : copy.browserWaiting;
-  }
-  return copy.browserBrowsing;
+function sessionStatusColor(session: BrowserSessionRecord): string {
+  if (session.state === 'user_takeover') return 'var(--ailora-accent-seal)';
+  if (session.state === 'paused') return 'var(--ailora-accent-amber)';
+  if (session.state === 'closed') return 'var(--ailora-text-muted)';
+  return 'var(--ailora-accent-sage)';
 }
 
 export function BrowserWorkspace({
@@ -91,53 +92,42 @@ export function BrowserWorkspace({
   const bw = copy.browserWorkspace;
   const urlLauncherId = useId();
   const tabsBaseId = useId();
-  const tabButtonRefs = useRef<Partial<Record<BrowserSubTab, HTMLButtonElement | null>>>({});
   const [subTab, setSubTab] = useState<BrowserSubTab>('sessions');
+  const [newTabMode, setNewTabMode] = useState(false);
   const [urlInput, setUrlInput] = useState('');
   const [openingUrl, setOpeningUrl] = useState(false);
   const [savingLogin, setSavingLogin] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [pairBusy, setPairBusy] = useState(false);
   const [pairResult, setPairResult] = useState<BrowserBridgePairResponse | null>(null);
-  const pairResultIdRef = useRef<string | null>(null);
-  pairResultIdRef.current = pairResult?.id ?? null;
   const [copiedPair, setCopiedPair] = useState(false);
   const [pairDetailsOpen, setPairDetailsOpen] = useState(false);
-  const [pairBusy, setPairBusy] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set());
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pairResultIdRef = useRef<string | null>(null);
+  const prevSelectedSessionIdRef = useRef<string | null>(selectedSessionId);
+  const tabButtonRefs = useRef<Record<BrowserSubTab, HTMLButtonElement | null>>({
+    sessions: null,
+    logins: null,
+    local: null,
+  });
 
   useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, []);
+    pairResultIdRef.current = pairResult?.id ?? null;
+  }, [pairResult]);
 
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
+
+  // Refresh bridge grants/tokens whenever the user switches to Local Chrome tab.
   useEffect(() => {
     if (subTab !== 'local') return;
-    const refresh = onRefreshBridge ?? onRefresh;
-    void refresh();
-    const poll = setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        void refresh();
-      }
-    }, 5_000);
-    const onFocus = () => {
-      void refresh();
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') void refresh();
-    };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      clearInterval(poll);
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
+    void (onRefreshBridge ?? onRefresh)();
   }, [onRefresh, onRefreshBridge, subTab]);
 
   const runPending = useCallback(async (key: string, fn: () => Promise<void>) => {
@@ -157,30 +147,58 @@ export function BrowserWorkspace({
     }
   }, []);
 
-  const sortedSessions = useMemo(
+  const openSessions = useMemo(
     () =>
-      [...sessions].sort((a, b) => {
-        const aOpen = a.state === 'closed' ? 1 : 0;
-        const bOpen = b.state === 'closed' ? 1 : 0;
-        if (aOpen !== bOpen) return aOpen - bOpen;
-        return b.updated_at.localeCompare(a.updated_at);
-      }),
+      sessions
+        .filter((s) => s.state !== 'closed')
+        .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)),
     [sessions],
   );
 
-  const activeSession = useMemo(() => {
+  const recentClosedSessions = useMemo(() => {
+    const seen = new Set<string>();
+    const out: BrowserSessionRecord[] = [];
+    const sortedClosed = sessions
+      .filter((s) => s.state === 'closed' && s.url && s.url !== 'about:blank')
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    for (const s of sortedClosed) {
+      if (seen.has(s.url)) continue;
+      seen.add(s.url);
+      out.push(s);
+      if (out.length >= 4) break;
+    }
+    return out;
+  }, [sessions]);
+
+  const activeOpenSession = useMemo(() => {
+    if (openSessions.length === 0) return null;
     if (selectedSessionId) {
-      const found = sortedSessions.find((s) => s.id === selectedSessionId);
+      const found = openSessions.find((s) => s.id === selectedSessionId);
       if (found) return found;
     }
-    return sortedSessions.find((s) => s.state !== 'closed') ?? sortedSessions[0] ?? null;
-  }, [selectedSessionId, sortedSessions]);
+    return openSessions[0] ?? null;
+  }, [openSessions, selectedSessionId]);
 
   useEffect(() => {
-    if (activeSession && activeSession.id !== selectedSessionId) {
-      onSelectSession(activeSession.id);
+    const prevId = prevSelectedSessionIdRef.current;
+    prevSelectedSessionIdRef.current = selectedSessionId;
+    if (
+      selectedSessionId &&
+      selectedSessionId !== prevId &&
+      openSessions.some((s) => s.id === selectedSessionId)
+    ) {
+      setNewTabMode(false);
+      setSubTab('sessions');
     }
-  }, [activeSession, onSelectSession, selectedSessionId]);
+    if (activeOpenSession && activeOpenSession.id !== selectedSessionId) {
+      // Record internal auto-sync so its echoed selectedSessionId prop does not hijack logins/local/Start Page.
+      prevSelectedSessionIdRef.current = activeOpenSession.id;
+      onSelectSession(activeOpenSession.id);
+    }
+    if (openSessions.length === 0) {
+      setNewTabMode(false);
+    }
+  }, [activeOpenSession, onSelectSession, openSessions, selectedSessionId]);
 
   const handleOpenSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -192,6 +210,7 @@ export function BrowserWorkspace({
         const res = await onOpenUrl(target);
         if (res !== false) {
           setUrlInput('');
+          setNewTabMode(false);
           setSubTab('sessions');
         }
       } finally {
@@ -199,6 +218,19 @@ export function BrowserWorkspace({
       }
     },
     [onOpenUrl, openingUrl, urlInput],
+  );
+
+  const handleQuickOpenUrl = useCallback(
+    async (url: string, key: string) => {
+      await runPending(key, async () => {
+        const res = await onOpenUrl(url);
+        if (res !== false) {
+          setNewTabMode(false);
+          setSubTab('sessions');
+        }
+      });
+    },
+    [onOpenUrl, runPending],
   );
 
   const handleSaveLogin = useCallback(
@@ -265,16 +297,11 @@ export function BrowserWorkspace({
   }, [pairBundleJson]);
 
   const savedOrigins = useMemo(() => new Set(siteStates.map((item) => item.origin)), [siteStates]);
-  const showOuterUrlLauncher = !(
-    subTab === 'sessions' &&
-    activeSession &&
-    activeSession.state === 'user_takeover' &&
-    activeSession.provider !== 'extension-tab'
-  );
-  const containerClass = docked ? 'space-y-3' : 'mx-auto max-w-[1040px] space-y-3';
   const grants = bridgeStatus?.grants ?? [];
   const tokens = bridgeStatus?.tokens ?? [];
+  const connectedGrants = useMemo(() => grants.filter((g) => g.connected), [grants]);
   const pairTail = pairResult ? pairResult.token.slice(-6) : '';
+  const showStartPage = !activeOpenSession || newTabMode;
 
   return (
     <div
@@ -289,604 +316,810 @@ export function BrowserWorkspace({
         data-scrolled={scrolled ? 'true' : 'false'}
         onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 8)}
       >
-        <div className={containerClass}>
-          {/* Workspace header + quick URL launcher */}
-          <header className="space-y-3">
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <h1 className="ailora-serif text-xl font-medium m-0">{bw.title}</h1>
+        <div className="browser-workspace-shell" data-docked={docked ? 'true' : 'false'}>
+          <div className="browser-window-frame">
+            {/* Unified browser window top bar: session tabs on left + utility views & refresh on right */}
+            <header className="browser-window-top">
+              <div className="browser-session-tabs" aria-label={bw.tabSessions}>
+                {openSessions.length > 0 ? (
+                  openSessions.map((session) => {
+                    const isSelected =
+                      subTab === 'sessions' && !newTabMode && activeOpenSession?.id === session.id;
+                    const label = session.title || session.site || bw.title;
+                    const providerLabel =
+                      session.provider === 'extension-tab'
+                        ? bw.providerLocalChrome
+                        : bw.providerCloud;
+                    return (
+                      <div
+                        key={session.id}
+                        className="browser-tab-chip"
+                        data-active={isSelected ? 'true' : 'false'}
+                      >
+                        <button
+                          type="button"
+                          aria-current={isSelected ? 'true' : undefined}
+                          aria-label={`${label} · ${providerLabel}`}
+                          onClick={() => {
+                            setSubTab('sessions');
+                            setNewTabMode(false);
+                            onSelectSession(session.id);
+                          }}
+                          className="min-h-[44px] min-w-0 flex-1 inline-flex items-center gap-2 border-0 bg-transparent p-0 text-left text-xs font-medium cursor-pointer"
+                          style={{ color: 'inherit' }}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="inline-block h-2 w-2 rounded-full shrink-0"
+                            style={{ background: sessionStatusColor(session) }}
+                          />
+                          <span className="truncate">{label}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          aria-label={`${bw.closeTabLabel}: ${label}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onSessionAction(session.id, 'stop');
+                          }}
+                          className="ailora-hit inline-flex items-center justify-center rounded-md border-0 bg-transparent p-1 cursor-pointer shrink-0 disabled:opacity-40"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          <X size={13} aria-hidden="true" />
+                        </button>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('sessions')}
+                    className="browser-tab-chip cursor-pointer"
+                    data-active={subTab === 'sessions' ? 'true' : 'false'}
+                  >
+                    <Globe
+                      size={14}
+                      aria-hidden="true"
+                      style={{ color: 'var(--ailora-text-muted)' }}
+                    />
+                    <span className="font-medium truncate">{bw.startPageTab}</span>
+                  </button>
+                )}
+
+                {openSessions.length > 0 ? (
+                  <button
+                    type="button"
+                    aria-label={bw.newSessionLabel}
+                    title={bw.newSessionLabel}
+                    aria-pressed={subTab === 'sessions' && newTabMode}
+                    onClick={() => {
+                      setSubTab('sessions');
+                      setNewTabMode((prev) => (subTab === 'sessions' ? !prev : true));
+                    }}
+                    className="ailora-hit inline-flex items-center justify-center rounded-xl border-0 p-2 cursor-pointer shrink-0"
+                    style={{
+                      background:
+                        subTab === 'sessions' && newTabMode
+                          ? 'var(--ailora-surface-elevated)'
+                          : 'transparent',
+                      color:
+                        subTab === 'sessions' && newTabMode
+                          ? 'var(--ailora-text-primary)'
+                          : 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    <Plus size={15} aria-hidden="true" />
+                  </button>
+                ) : null}
+
                 <button
                   type="button"
                   onClick={() => void handleRefresh()}
                   aria-label={bw.reloadLabel}
-                  className="ailora-hit inline-flex items-center justify-center rounded-xl p-2 border-0 cursor-pointer shrink-0"
-                  style={{
-                    background: 'var(--ailora-surface-elevated)',
-                    border: '1px solid var(--ailora-border-subtle)',
-                    color: 'var(--ailora-text-secondary)',
-                  }}
+                  title={bw.reloadLabel}
+                  className="ailora-hit ml-auto sm:hidden inline-flex items-center justify-center rounded-full p-2 border-0 bg-transparent cursor-pointer shrink-0"
+                  style={{ color: 'var(--ailora-text-secondary)' }}
                 >
                   <RefreshCw
-                    size={16}
+                    size={15}
                     aria-hidden="true"
-                    className={refreshing ? 'animate-spin' : undefined}
+                    className={refreshing ? 'animate-spin motion-reduce:animate-none' : undefined}
                   />
                 </button>
               </div>
-              <p className="m-0 text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                {bw.subtitle}
-              </p>
-            </div>
 
-            {showOuterUrlLauncher ? (
-              <form
-                onSubmit={handleOpenSubmit}
-                className="flex items-center gap-2 rounded-2xl p-2"
-                style={{
-                  background: 'var(--ailora-surface-elevated)',
-                  border: '1px solid var(--ailora-border-subtle)',
-                  boxShadow: 'var(--ailora-shadow-soft)',
-                }}
-              >
-                <Globe
-                  size={17}
-                  aria-hidden="true"
-                  className="ml-1.5 shrink-0"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                />
-                <label htmlFor={urlLauncherId} className="sr-only">
-                  {bw.urlPlaceholder}
-                </label>
-                <input
-                  id={urlLauncherId}
-                  type="text"
-                  value={urlInput}
-                  onChange={(e) => setUrlInput(e.target.value)}
-                  placeholder={bw.urlPlaceholder}
-                  className="flex-1 min-w-0 min-h-[44px] border-0 bg-transparent px-1.5 py-2 text-sm"
-                  style={{ color: 'var(--ailora-text-primary)' }}
-                />
-                <button
-                  type="submit"
-                  disabled={!urlInput.trim() || openingUrl}
-                  className="ailora-hit rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium border-0 cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1.5 shrink-0"
-                  style={{
-                    background:
-                      !urlInput.trim() || openingUrl
-                        ? 'var(--ailora-surface-subtle)'
-                        : 'var(--ailora-accent-seal)',
-                    color:
-                      !urlInput.trim() || openingUrl
-                        ? 'var(--ailora-text-muted)'
-                        : 'var(--ailora-accent-seal-ink)',
-                  }}
-                >
-                  <Plus size={15} aria-hidden="true" />
-                  <span>{openingUrl ? bw.openingUrl : bw.openUrlBtn}</span>
-                </button>
-              </form>
-            ) : null}
-
-            {/* Clean segmented switcher: Sessions / Saved logins / Local Chrome */}
-            <div
-              role="tablist"
-              aria-label={bw.title}
-              className="inline-flex flex-wrap items-center gap-1 rounded-2xl p-1"
-              style={{
-                background: 'var(--ailora-surface-subtle)',
-                border: '1px solid var(--ailora-border-subtle)',
-              }}
-            >
-              {(
-                [
-                  [
-                    'sessions',
-                    bw.tabSessions,
-                    sortedSessions.filter((s) => s.state !== 'closed').length,
-                  ],
-                  ['logins', bw.tabLogins, siteStates.length],
-                  ['local', bw.tabLocalChrome, grants.filter((g) => g.connected).length],
-                ] as const
-              ).map(([key, label, count], idx, allTabs) => {
-                const selected = subTab === key;
-                return (
-                  <button
-                    key={key}
-                    ref={(node) => {
-                      tabButtonRefs.current[key] = node;
-                    }}
-                    id={`${tabsBaseId}-tab-${key}`}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    aria-controls={`${tabsBaseId}-panel-${key}`}
-                    tabIndex={selected ? 0 : -1}
-                    data-testid={`browser-subtab-${key}`}
-                    onClick={() => setSubTab(key)}
-                    onKeyDown={(e) => {
-                      let nextIdx: number | null = null;
-                      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % allTabs.length;
-                      else if (e.key === 'ArrowLeft')
-                        nextIdx = (idx - 1 + allTabs.length) % allTabs.length;
-                      else if (e.key === 'Home') nextIdx = 0;
-                      else if (e.key === 'End') nextIdx = allTabs.length - 1;
-                      if (nextIdx === null) return;
-                      e.preventDefault();
-                      const nextKey = allTabs[nextIdx]![0];
-                      setSubTab(nextKey);
-                      tabButtonRefs.current[nextKey]?.focus();
-                    }}
-                    className="ailora-hit rounded-xl px-3 py-1.5 text-xs font-medium border-0 cursor-pointer inline-flex items-center gap-1.5"
-                    style={{
-                      background: selected ? 'var(--ailora-surface-elevated)' : 'transparent',
-                      color: selected
-                        ? 'var(--ailora-text-primary)'
-                        : 'var(--ailora-text-secondary)',
-                      boxShadow: selected ? 'var(--ailora-shadow-soft)' : 'none',
-                    }}
-                  >
-                    <span>{label}</span>
-                    {count > 0 ? (
-                      <span
-                        className="rounded-full px-1.5 py-0.5 text-xs"
-                        style={{
-                          background: selected
-                            ? 'var(--ailora-surface-subtle)'
-                            : 'color-mix(in srgb, var(--ailora-text-primary) 8%, transparent)',
-                          color: 'var(--ailora-text-secondary)',
-                        }}
-                      >
-                        {count}
-                      </span>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          </header>
-
-          {/* Sub-tab 1: Live Sessions & Stage */}
-          {subTab === 'sessions' ? (
-            <div
-              role="tabpanel"
-              id={`${tabsBaseId}-panel-sessions`}
-              aria-labelledby={`${tabsBaseId}-tab-sessions`}
-            >
-              {activeSession ? (
-                <div className="grid grid-cols-1 lg:grid-cols-[232px_minmax(0,1fr)] gap-3 items-start">
-                  <aside
-                    aria-label={bw.tabSessions}
-                    className={`${sortedSessions.length <= 1 ? 'hidden lg:block ' : ''}rounded-2xl p-2 space-y-1`}
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-subtle)',
-                    }}
-                  >
-                    {sortedSessions.map((session) => {
-                      const selected = session.id === activeSession.id;
-                      return (
-                        <button
-                          key={session.id}
-                          type="button"
-                          aria-current={selected ? 'true' : undefined}
-                          onClick={() => onSelectSession(session.id)}
-                          className="ailora-hit w-full text-left rounded-xl px-3 py-2 border-0 cursor-pointer flex items-start gap-2.5"
-                          style={{
-                            background: selected ? 'var(--ailora-surface-subtle)' : 'transparent',
-                            color: 'var(--ailora-text-primary)',
-                          }}
-                        >
-                          <span
-                            className="mt-0.5 shrink-0"
-                            style={{
-                              color:
-                                session.state === 'user_takeover' || session.state === 'paused'
-                                  ? 'var(--ailora-accent-seal)'
-                                  : session.state === 'closed'
-                                    ? 'var(--ailora-text-muted)'
-                                    : 'var(--ailora-accent-sage)',
-                            }}
-                          >
-                            <Globe size={16} aria-hidden="true" />
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-xs font-medium">
-                              {session.title || session.site || bw.title}
-                            </span>
-                            <span
-                              className="block truncate text-xs mt-0.5"
-                              style={{ color: 'var(--ailora-text-muted)' }}
-                            >
-                              {sessionStatePill(session, copy)} ·{' '}
-                              {session.provider === 'extension-tab'
-                                ? bw.providerLocalChrome
-                                : bw.providerCloud}
-                            </span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </aside>
-
-                  <div className="min-w-0">
-                    <BrowserLiveStage
-                      session={activeSession}
-                      copy={copy}
-                      busy={busy}
-                      savingLogin={savingLogin}
-                      savedOrigins={savedOrigins}
-                      onAction={(sid, action, options) => {
-                        void onSessionAction(sid, action, options);
-                      }}
-                      onSaveLogin={(sid) => {
-                        void handleSaveLogin(sid);
-                      }}
-                    />
-                  </div>
-                </div>
-              ) : (
+              {/* Compact right utility switcher: Sessions / Saved logins / Local Chrome + desktop Refresh */}
+              <div className="flex items-center gap-1.5 min-w-0 max-w-full">
                 <div
-                  data-testid="browser-workspace-empty"
-                  className="rounded-3xl px-6 py-12 text-center space-y-3"
+                  role="tablist"
+                  aria-label={bw.title}
+                  className="inline-flex items-center gap-0.5 sm:gap-1 rounded-full p-1 max-w-full overflow-x-auto"
                   style={{
-                    background: 'var(--ailora-surface-elevated)',
+                    background: 'var(--ailora-surface-paper)',
                     border: '1px solid var(--ailora-border-subtle)',
                   }}
                 >
-                  <div
-                    className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl"
-                    style={{
-                      background: 'var(--ailora-surface-subtle)',
-                      color: 'var(--ailora-accent-seal)',
-                    }}
-                  >
-                    <Globe size={24} aria-hidden="true" />
-                  </div>
-                  <h2 className="ailora-serif text-lg font-medium m-0">{bw.emptyTitle}</h2>
-                  <p
-                    className="mx-auto max-w-[460px] text-sm m-0"
-                    style={{ color: 'var(--ailora-text-secondary)' }}
-                  >
-                    {bw.emptyBody}
-                  </p>
-                </div>
-              )}
-            </div>
-          ) : null}
-
-          {/* Sub-tab 2: Vault-Encrypted Site Logins (ADR-0065 / ADR-0104) */}
-          {subTab === 'logins' ? (
-            <div
-              role="tabpanel"
-              id={`${tabsBaseId}-panel-logins`}
-              aria-labelledby={`${tabsBaseId}-tab-logins`}
-              data-testid="browser-site-states-panel"
-              className="rounded-3xl p-5 space-y-4"
-              style={{
-                background: 'var(--ailora-surface-elevated)',
-                border: '1px solid var(--ailora-border-subtle)',
-              }}
-            >
-              <div className="space-y-1">
-                <h2 className="ailora-serif text-lg font-medium m-0">{bw.loginsHeading}</h2>
-                <p className="m-0 text-xs" style={{ color: 'var(--ailora-text-secondary)' }}>
-                  {bw.loginsDesc}
-                </p>
-              </div>
-              {siteStates.length === 0 ? (
-                <p className="m-0 text-sm py-4" style={{ color: 'var(--ailora-text-muted)' }}>
-                  {bw.loginsEmpty}
-                </p>
-              ) : (
-                <ul className="list-none m-0 p-0 space-y-2">
-                  {siteStates.map((item) => (
-                    <li
-                      key={item.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3"
-                      style={{
-                        background: 'var(--ailora-surface-subtle)',
-                        border: '1px solid var(--ailora-border-subtle)',
-                      }}
-                    >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex items-center gap-2">
-                          <KeyRound
-                            size={15}
+                  {(
+                    [
+                      ['sessions', bw.tabSessions, openSessions.length],
+                      ['logins', bw.tabLogins, siteStates.length],
+                      ['local', bw.tabLocalChrome, connectedGrants.length],
+                    ] as const
+                  ).map(([key, label, count], idx, allTabs) => {
+                    const selected = subTab === key;
+                    return (
+                      <button
+                        key={key}
+                        ref={(node) => {
+                          tabButtonRefs.current[key] = node;
+                        }}
+                        id={`${tabsBaseId}-tab-${key}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        aria-controls={`${tabsBaseId}-panel-${key}`}
+                        tabIndex={selected ? 0 : -1}
+                        data-testid={`browser-subtab-${key}`}
+                        onClick={() => setSubTab(key)}
+                        onKeyDown={(e) => {
+                          let nextIdx: number | null = null;
+                          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % allTabs.length;
+                          else if (e.key === 'ArrowLeft')
+                            nextIdx = (idx - 1 + allTabs.length) % allTabs.length;
+                          else if (e.key === 'Home') nextIdx = 0;
+                          else if (e.key === 'End') nextIdx = allTabs.length - 1;
+                          if (nextIdx === null) return;
+                          e.preventDefault();
+                          const nextKey = allTabs[nextIdx]![0];
+                          setSubTab(nextKey);
+                          tabButtonRefs.current[nextKey]?.focus();
+                        }}
+                        className="ailora-hit rounded-full px-2.5 sm:px-3 py-1.5 text-xs font-medium border-0 cursor-pointer inline-flex items-center gap-1.5 shrink-0"
+                        style={{
+                          background: selected ? 'var(--ailora-surface-elevated)' : 'transparent',
+                          color: selected
+                            ? 'var(--ailora-text-primary)'
+                            : 'var(--ailora-text-secondary)',
+                          boxShadow: selected ? 'var(--ailora-shadow-soft)' : 'none',
+                        }}
+                      >
+                        {key === 'local' ? (
+                          <span
                             aria-hidden="true"
-                            style={{ color: 'var(--ailora-accent-sage)' }}
+                            className="inline-block h-1.5 w-1.5 rounded-full shrink-0"
+                            style={{
+                              background:
+                                connectedGrants.length > 0 || tokens.some((t) => t.connected)
+                                  ? 'var(--ailora-accent-sage)'
+                                  : 'var(--ailora-text-muted)',
+                            }}
                           />
-                          <span className="text-sm font-medium truncate">{item.site_label}</span>
-                        </div>
+                        ) : null}
+                        <span>{label}</span>
+                        {count > 0 ? (
+                          <span
+                            className="rounded-full px-1.5 py-0.5 text-xs tabular-nums"
+                            style={{
+                              background: 'var(--ailora-surface-subtle)',
+                              color: 'var(--ailora-text-secondary)',
+                            }}
+                          >
+                            {count}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleRefresh()}
+                  aria-label={bw.reloadLabel}
+                  title={bw.reloadLabel}
+                  className="ailora-hit hidden sm:inline-flex items-center justify-center rounded-full p-2 border-0 bg-transparent cursor-pointer shrink-0"
+                  style={{ color: 'var(--ailora-text-secondary)' }}
+                >
+                  <RefreshCw
+                    size={15}
+                    aria-hidden="true"
+                    className={refreshing ? 'animate-spin motion-reduce:animate-none' : undefined}
+                  />
+                </button>
+              </div>
+            </header>
+
+            {/* Panel 1: Live Browser Stage OR Clean Start Page */}
+            {subTab === 'sessions' ? (
+              <div
+                role="tabpanel"
+                id={`${tabsBaseId}-panel-sessions`}
+                aria-labelledby={`${tabsBaseId}-tab-sessions`}
+                className="flex flex-col flex-1 min-h-0"
+              >
+                {!showStartPage && activeOpenSession ? (
+                  <BrowserLiveStage
+                    session={activeOpenSession}
+                    copy={copy}
+                    busy={busy}
+                    savingLogin={savingLogin}
+                    savedOrigins={savedOrigins}
+                    onAction={(sid, action, options) => {
+                      void onSessionAction(sid, action, options);
+                    }}
+                    onSaveLogin={(sid) => {
+                      void handleSaveLogin(sid);
+                    }}
+                  />
+                ) : (
+                  <div
+                    data-testid="browser-workspace-empty"
+                    className="browser-start-page ailora-scroll"
+                  >
+                    <div className="my-auto w-full max-w-[600px] space-y-6 text-center">
+                      <div className="space-y-2">
                         <div
-                          className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs"
-                          style={{ color: 'var(--ailora-text-muted)' }}
-                        >
-                          <span className="truncate max-w-full">{item.origin}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{bw.loginsCookieCount(item.cookie_count)}</span>
-                          {(() => {
-                            const formatted = formatExpiryDate(item.expires_at, locale);
-                            return formatted ? (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span>{bw.loginsExpiresAt(formatted)}</span>
-                              </>
-                            ) : null;
-                          })()}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          aria-label={`${bw.loginsOpenBtn}: ${item.site_label}`}
-                          disabled={pendingIds.has(`open:${item.id}`)}
-                          onClick={() => {
-                            void runPending(`open:${item.id}`, async () => {
-                              const res = await onOpenUrl(item.origin);
-                              if (res !== false) setSubTab('sessions');
-                            });
-                          }}
-                          className="ailora-hit rounded-xl px-3.5 py-2 text-xs font-medium border-0 cursor-pointer disabled:opacity-45"
+                          className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl"
                           style={{
                             background: 'var(--ailora-surface-elevated)',
+                            border: '1px solid var(--ailora-border-subtle)',
+                            boxShadow: 'var(--ailora-shadow-soft)',
                             color: 'var(--ailora-text-primary)',
                           }}
                         >
-                          {bw.loginsOpenBtn}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`${bw.loginsForgetBtn}: ${item.site_label}`}
-                          disabled={pendingIds.has(`del:${item.id}`)}
-                          onClick={() => {
-                            void runPending(`del:${item.id}`, async () => {
-                              await onDeleteSiteState(item.id).catch(() => undefined);
-                            });
-                          }}
-                          className="ailora-hit rounded-xl px-3 py-2 text-xs border-0 cursor-pointer disabled:opacity-45 inline-flex items-center gap-1"
-                          style={{
-                            background: 'transparent',
-                            color: 'var(--ailora-accent-seal)',
-                          }}
-                        >
-                          <Trash2 size={14} aria-hidden="true" />
-                          <span>{bw.loginsForgetBtn}</span>
-                        </button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          ) : null}
-
-          {/* Sub-tab 3: Local Native Chrome Extension Bridge (Step 4) */}
-          {subTab === 'local' ? (
-            <div
-              role="tabpanel"
-              id={`${tabsBaseId}-panel-local`}
-              aria-labelledby={`${tabsBaseId}-tab-local`}
-              data-testid="browser-local-chrome-panel"
-              className="rounded-3xl p-5 space-y-5"
-              style={{
-                background: 'var(--ailora-surface-elevated)',
-                border: '1px solid var(--ailora-border-subtle)',
-              }}
-            >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="space-y-1 max-w-[600px]">
-                  <h2 className="ailora-serif text-lg font-medium m-0">{bw.localChromeHeading}</h2>
-                  <p className="m-0 text-xs" style={{ color: 'var(--ailora-text-secondary)' }}>
-                    {bw.localChromeDesc}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={pairBusy}
-                  onClick={() => void handleGeneratePair()}
-                  className="ailora-hit rounded-xl px-4 py-2 text-xs font-medium border-0 cursor-pointer inline-flex items-center gap-1.5 shrink-0"
-                  style={{
-                    background: 'var(--ailora-accent-seal)',
-                    color: 'var(--ailora-accent-seal-ink)',
-                  }}
-                >
-                  <Link2 size={15} aria-hidden="true" />
-                  <span>{bw.generatePairBtn}</span>
-                </button>
-              </div>
-
-              {pairResult ? (
-                <div
-                  data-testid="browser-pair-bundle-card"
-                  className="rounded-2xl p-4 space-y-2.5"
-                  style={{
-                    background: 'var(--ailora-surface-subtle)',
-                    border: '1px solid var(--ailora-border-strong)',
-                  }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-medium">{bw.pairCodeReady}</span>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyPairBundle()}
-                      className="ailora-hit rounded-xl px-3.5 py-2 text-xs font-medium border-0 cursor-pointer inline-flex items-center gap-1.5"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        color: 'var(--ailora-text-primary)',
-                      }}
-                    >
-                      {copiedPair ? (
-                        <Check size={14} aria-hidden="true" />
-                      ) : (
-                        <Copy size={14} aria-hidden="true" />
-                      )}
-                      <span>{copiedPair ? bw.copiedPairBundle : bw.copyPairBundleBtn}</span>
-                    </button>
-                  </div>
-                  <p className="m-0 text-xs" style={{ color: 'var(--ailora-text-secondary)' }}>
-                    {bw.pairCodeMasked(pairTail)}
-                  </p>
-                  <details
-                    className="text-xs"
-                    open={pairDetailsOpen}
-                    onToggle={(e) => setPairDetailsOpen(e.currentTarget.open)}
-                  >
-                    <summary
-                      className="inline-flex items-center gap-1.5 min-h-[44px] cursor-pointer select-none py-1"
-                      style={{ color: 'var(--ailora-text-muted)' }}
-                    >
-                      <ChevronRight
-                        size={14}
-                        aria-hidden="true"
-                        className={
-                          pairDetailsOpen
-                            ? 'rotate-90 transition-transform shrink-0'
-                            : 'transition-transform shrink-0'
-                        }
-                      />
-                      <span>{bw.pairRawDetailsLabel}</span>
-                    </summary>
-                    <div
-                      className="mt-1.5 rounded-xl px-3 py-2 text-xs font-mono break-all select-all"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        color: 'var(--ailora-text-secondary)',
-                      }}
-                    >
-                      {pairBundleJson}
-                    </div>
-                  </details>
-                </div>
-              ) : null}
-
-              <div
-                className="rounded-2xl p-4 space-y-1.5 text-xs"
-                style={{
-                  background: 'var(--ailora-surface-subtle)',
-                  color: 'var(--ailora-text-secondary)',
-                }}
-              >
-                <div className="font-medium" style={{ color: 'var(--ailora-text-primary)' }}>
-                  {bw.pairStepsTitle}
-                </div>
-                <p className="m-0">{bw.pairStep1}</p>
-                <p className="m-0">{bw.pairStep2}</p>
-                <p className="m-0">{bw.pairStep3}</p>
-              </div>
-
-              {/* Active paired tokens */}
-              {tokens.length > 0 ? (
-                <div className="space-y-2">
-                  <ul className="list-none m-0 p-0 space-y-2">
-                    {tokens.map((tok) => (
-                      <li
-                        key={tok.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5 text-xs"
-                        style={{
-                          background: 'var(--ailora-surface-subtle)',
-                          border: '1px solid var(--ailora-border-subtle)',
-                        }}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="font-medium truncate">{tok.label}</span>
-                          <span
-                            className="rounded-full px-2 py-0.5 text-xs"
-                            style={{
-                              background: tok.connected
-                                ? 'color-mix(in srgb, var(--ailora-accent-sage) 16%, transparent)'
-                                : 'var(--ailora-surface-elevated)',
-                              color: tok.connected
-                                ? 'var(--ailora-accent-sage)'
-                                : 'var(--ailora-text-muted)',
-                            }}
-                          >
-                            {tok.connected ? bw.connectedBadge : bw.offlineBadge}
-                          </span>
+                          <Globe size={22} aria-hidden="true" />
                         </div>
-                        <button
-                          type="button"
-                          aria-label={`${tok.connected ? bw.revokeTokenBtn : bw.revokeOfflineTokenBtn}: ${tok.label}`}
-                          disabled={pendingIds.has(`rev:${tok.id}`)}
-                          onClick={() => {
-                            void runPending(`rev:${tok.id}`, async () => {
-                              const res = await onRevokeBridgeToken(tok.id).catch(() => false);
-                              if (res !== false && pairResultIdRef.current === tok.id) {
-                                setPairResult(null);
-                                setCopiedPair(false);
-                                setPairDetailsOpen(false);
-                              }
-                            });
-                          }}
-                          className="ailora-hit rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer disabled:opacity-45"
-                          style={{
-                            background: 'transparent',
-                            color: 'var(--ailora-accent-seal)',
-                          }}
+                        <h1 className="ailora-serif text-xl font-medium m-0">{bw.emptyTitle}</h1>
+                        <p
+                          className="m-0 text-xs leading-relaxed max-w-[460px] mx-auto"
+                          style={{ color: 'var(--ailora-text-secondary)' }}
                         >
-                          {tok.connected ? bw.revokeTokenBtn : bw.revokeOfflineTokenBtn}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
+                          {bw.emptyBody}
+                        </p>
+                      </div>
 
-              {/* Granted tabs */}
-              <div className="space-y-2">
-                <h3 className="text-sm font-medium m-0">{bw.grantedTabsHeading}</h3>
-                {grants.length === 0 ? (
-                  <p className="m-0 text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                    {bw.grantedTabsEmpty}
-                  </p>
-                ) : (
-                  <ul className="list-none m-0 p-0 space-y-2">
-                    {grants.map((grant) => (
-                      <li
-                        key={grant.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3"
+                      <form
+                        onSubmit={handleOpenSubmit}
+                        className="flex items-center gap-2 rounded-full p-1.5 pl-4"
                         style={{
-                          background: 'var(--ailora-surface-subtle)',
-                          border: '1px solid var(--ailora-border-subtle)',
+                          background: 'var(--ailora-surface-elevated)',
+                          border: '1px solid var(--ailora-border-strong)',
+                          boxShadow: 'var(--ailora-shadow-soft)',
                         }}
                       >
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="text-sm font-medium truncate">
-                            {grant.title || grant.origin}
-                          </div>
+                        <Globe
+                          size={16}
+                          aria-hidden="true"
+                          className="shrink-0"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        />
+                        <label htmlFor={urlLauncherId} className="sr-only">
+                          {bw.urlPlaceholder}
+                        </label>
+                        <input
+                          id={urlLauncherId}
+                          type="text"
+                          value={urlInput}
+                          onChange={(e) => setUrlInput(e.target.value)}
+                          placeholder={bw.urlPlaceholder}
+                          className="flex-1 min-w-0 min-h-[44px] border-0 bg-transparent px-1.5 py-2 text-sm outline-none"
+                          style={{ color: 'var(--ailora-text-primary)' }}
+                        />
+                        <button
+                          type="submit"
+                          disabled={!urlInput.trim() || openingUrl}
+                          className="ailora-hit rounded-full px-4 py-2 text-xs sm:text-sm font-medium border-0 cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1.5 shrink-0"
+                          style={{
+                            background:
+                              !urlInput.trim() || openingUrl
+                                ? 'var(--ailora-surface-subtle)'
+                                : 'var(--ailora-accent-seal)',
+                            color:
+                              !urlInput.trim() || openingUrl
+                                ? 'var(--ailora-text-muted)'
+                                : 'var(--ailora-accent-seal-ink)',
+                          }}
+                        >
+                          <span>{openingUrl ? bw.openingUrl : bw.openUrlBtn}</span>
+                          <ArrowUpRight size={15} aria-hidden="true" />
+                        </button>
+                      </form>
+
+                      {/* Quick-launch saved login sites */}
+                      {siteStates.length > 0 ? (
+                        <div className="space-y-2.5 text-left pt-1">
                           <div
-                            className="text-xs truncate"
+                            className="text-xs font-medium px-1"
                             style={{ color: 'var(--ailora-text-muted)' }}
                           >
-                            {grant.origin} · {grant.connected ? bw.connectedBadge : bw.offlineBadge}
+                            {bw.quickLoginsTitle}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {siteStates.slice(0, 6).map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                disabled={pendingIds.has(`quick:${item.id}`)}
+                                onClick={() =>
+                                  void handleQuickOpenUrl(item.origin, `quick:${item.id}`)
+                                }
+                                className="ailora-hit inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium border cursor-pointer disabled:opacity-45"
+                                style={{
+                                  background: 'var(--ailora-surface-elevated)',
+                                  borderColor: 'var(--ailora-border-subtle)',
+                                  color: 'var(--ailora-text-primary)',
+                                }}
+                              >
+                                <KeyRound
+                                  size={13}
+                                  aria-hidden="true"
+                                  style={{ color: 'var(--ailora-accent-sage)' }}
+                                />
+                                <span className="truncate max-w-[180px]">{item.site_label}</span>
+                              </button>
+                            ))}
                           </div>
                         </div>
-                        {grant.connected ? (
-                          <button
-                            type="button"
-                            aria-label={`${bw.openExtensionTabBtn}: ${grant.title || grant.origin}`}
-                            disabled={pendingIds.has(`ext:${grant.tab_id}`)}
-                            onClick={() => {
-                              void runPending(`ext:${grant.tab_id}`, async () => {
-                                const res = await onOpenExtensionTab(grant.tab_id);
-                                if (res !== false) setSubTab('sessions');
-                              });
-                            }}
-                            className="ailora-hit rounded-xl px-3.5 py-2 text-xs font-medium border-0 cursor-pointer disabled:opacity-45"
-                            style={{
-                              background: 'var(--ailora-surface-elevated)',
-                              color: 'var(--ailora-text-primary)',
-                            }}
+                      ) : null}
+
+                      {/* Quick-launch connected local Chrome tabs */}
+                      {connectedGrants.length > 0 ? (
+                        <div className="space-y-2.5 text-left">
+                          <div
+                            className="text-xs font-medium px-1"
+                            style={{ color: 'var(--ailora-text-muted)' }}
                           >
-                            {bw.openExtensionTabBtn}
-                          </button>
-                        ) : null}
-                      </li>
-                    ))}
-                  </ul>
+                            {bw.quickLocalTabsTitle}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {connectedGrants.slice(0, 4).map((grant) => (
+                              <button
+                                key={grant.id}
+                                type="button"
+                                disabled={pendingIds.has(`quickext:${grant.tab_id}`)}
+                                onClick={() => {
+                                  void runPending(`quickext:${grant.tab_id}`, async () => {
+                                    const res = await onOpenExtensionTab(grant.tab_id);
+                                    if (res !== false) {
+                                      setNewTabMode(false);
+                                      setSubTab('sessions');
+                                    }
+                                  });
+                                }}
+                                className="ailora-hit inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium border cursor-pointer disabled:opacity-45"
+                                style={{
+                                  background: 'var(--ailora-surface-elevated)',
+                                  borderColor: 'var(--ailora-border-subtle)',
+                                  color: 'var(--ailora-text-primary)',
+                                }}
+                              >
+                                <Link2
+                                  size={13}
+                                  aria-hidden="true"
+                                  style={{ color: 'var(--ailora-accent-sage)' }}
+                                />
+                                <span className="truncate max-w-[200px]">
+                                  {grant.title || grant.origin}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {/* Quiet recent closed history with 1-click reopen */}
+                      {recentClosedSessions.length > 0 ? (
+                        <div
+                          className="space-y-2 text-left pt-3"
+                          style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
+                        >
+                          <div
+                            className="text-xs font-medium px-1"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            {bw.recentSessionsTitle}
+                          </div>
+                          <ul className="list-none m-0 p-0 space-y-1">
+                            {recentClosedSessions.map((closed) => (
+                              <li
+                                key={closed.id}
+                                className="flex items-center justify-between gap-3 rounded-xl px-2.5 py-1.5"
+                              >
+                                <div className="min-w-0 flex items-center gap-2">
+                                  <Globe
+                                    size={14}
+                                    aria-hidden="true"
+                                    className="shrink-0"
+                                    style={{ color: 'var(--ailora-text-muted)' }}
+                                  />
+                                  <span
+                                    className="text-xs truncate"
+                                    style={{ color: 'var(--ailora-text-secondary)' }}
+                                  >
+                                    {closed.title || closed.url}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={pendingIds.has(`reopen:${closed.id}`)}
+                                  onClick={() =>
+                                    void handleQuickOpenUrl(closed.url, `reopen:${closed.id}`)
+                                  }
+                                  className="ailora-hit inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs border-0 bg-transparent cursor-pointer shrink-0 disabled:opacity-45"
+                                  style={{ color: 'var(--ailora-text-primary)' }}
+                                >
+                                  <RotateCw size={13} aria-hidden="true" />
+                                  <span>{bw.reopenBtn}</span>
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
                 )}
               </div>
-            </div>
-          ) : null}
+            ) : null}
+
+            {/* Panel 2: Vault-Encrypted Site Logins */}
+            {subTab === 'logins' ? (
+              <div
+                role="tabpanel"
+                id={`${tabsBaseId}-panel-logins`}
+                aria-labelledby={`${tabsBaseId}-tab-logins`}
+                data-testid="browser-site-states-panel"
+                className="flex-1 min-h-0 overflow-y-auto ailora-scroll p-6 sm:p-8"
+              >
+                <div className="mx-auto max-w-[760px] space-y-5">
+                  <div className="space-y-1">
+                    <h2 className="ailora-serif text-lg font-medium m-0">{bw.loginsHeading}</h2>
+                    <p className="m-0 text-xs" style={{ color: 'var(--ailora-text-secondary)' }}>
+                      {bw.loginsDesc}
+                    </p>
+                  </div>
+                  {siteStates.length === 0 ? (
+                    <div
+                      className="rounded-2xl px-6 py-10 text-center text-sm"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        border: '1px solid var(--ailora-border-subtle)',
+                        color: 'var(--ailora-text-muted)',
+                      }}
+                    >
+                      {bw.loginsEmpty}
+                    </div>
+                  ) : (
+                    <ul
+                      className="list-none m-0 p-0 rounded-2xl overflow-hidden"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        border: '1px solid var(--ailora-border-subtle)',
+                      }}
+                    >
+                      {siteStates.map((item, idx) => (
+                        <li
+                          key={item.id}
+                          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                          style={
+                            idx > 0
+                              ? { borderTop: '1px solid var(--ailora-border-subtle)' }
+                              : undefined
+                          }
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <KeyRound
+                                size={15}
+                                aria-hidden="true"
+                                style={{ color: 'var(--ailora-accent-sage)' }}
+                              />
+                              <span className="text-sm font-medium truncate">
+                                {item.site_label}
+                              </span>
+                            </div>
+                            <div
+                              className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              <span className="truncate max-w-full">{item.origin}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{bw.loginsCookieCount(item.cookie_count)}</span>
+                              {(() => {
+                                const formatted = formatExpiryDate(item.expires_at, locale);
+                                return formatted ? (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{bw.loginsExpiresAt(formatted)}</span>
+                                  </>
+                                ) : null;
+                              })()}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              aria-label={`${bw.loginsOpenBtn}: ${item.site_label}`}
+                              disabled={pendingIds.has(`open:${item.id}`)}
+                              onClick={() =>
+                                void handleQuickOpenUrl(item.origin, `open:${item.id}`)
+                              }
+                              className="ailora-hit rounded-full px-3.5 py-2 text-xs font-medium border cursor-pointer disabled:opacity-45"
+                              style={{
+                                background: 'var(--ailora-surface-elevated)',
+                                borderColor: 'var(--ailora-border-subtle)',
+                                color: 'var(--ailora-text-primary)',
+                              }}
+                            >
+                              {bw.loginsOpenBtn}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`${bw.loginsForgetBtn}: ${item.site_label}`}
+                              disabled={pendingIds.has(`del:${item.id}`)}
+                              onClick={() => {
+                                void runPending(`del:${item.id}`, async () => {
+                                  await onDeleteSiteState(item.id).catch(() => undefined);
+                                });
+                              }}
+                              className="ailora-hit rounded-full px-3 py-2 text-xs border-0 bg-transparent cursor-pointer disabled:opacity-45 inline-flex items-center gap-1"
+                              style={{ color: 'var(--ailora-accent-seal)' }}
+                            >
+                              <Trash2 size={14} aria-hidden="true" />
+                              <span>{bw.loginsForgetBtn}</span>
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            ) : null}
+
+            {/* Panel 3: Local Native Chrome Extension Bridge */}
+            {subTab === 'local' ? (
+              <div
+                role="tabpanel"
+                id={`${tabsBaseId}-panel-local`}
+                aria-labelledby={`${tabsBaseId}-tab-local`}
+                data-testid="browser-local-chrome-panel"
+                className="flex-1 min-h-0 overflow-y-auto ailora-scroll p-6 sm:p-8"
+              >
+                <div className="mx-auto max-w-[760px] space-y-6">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1 max-w-[560px]">
+                      <h2 className="ailora-serif text-lg font-medium m-0">
+                        {bw.localChromeHeading}
+                      </h2>
+                      <p className="m-0 text-xs" style={{ color: 'var(--ailora-text-secondary)' }}>
+                        {bw.localChromeDesc}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={pairBusy}
+                      onClick={() => void handleGeneratePair()}
+                      className="ailora-hit rounded-full px-4 py-2 text-xs font-medium border-0 cursor-pointer inline-flex items-center gap-1.5 shrink-0"
+                      style={{
+                        background: 'var(--ailora-accent-seal)',
+                        color: 'var(--ailora-accent-seal-ink)',
+                      }}
+                    >
+                      <Link2 size={15} aria-hidden="true" />
+                      <span>{bw.generatePairBtn}</span>
+                    </button>
+                  </div>
+
+                  {pairResult ? (
+                    <div
+                      data-testid="browser-pair-bundle-card"
+                      className="rounded-2xl p-4 space-y-2.5"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        border: '1px solid var(--ailora-border-strong)',
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium">{bw.pairCodeReady}</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyPairBundle()}
+                          className="ailora-hit rounded-full px-3.5 py-2 text-xs font-medium border cursor-pointer inline-flex items-center gap-1.5"
+                          style={{
+                            background: 'var(--ailora-surface-elevated)',
+                            borderColor: 'var(--ailora-border-subtle)',
+                            color: 'var(--ailora-text-primary)',
+                          }}
+                        >
+                          {copiedPair ? (
+                            <Check size={14} aria-hidden="true" />
+                          ) : (
+                            <Copy size={14} aria-hidden="true" />
+                          )}
+                          <span>{copiedPair ? bw.copiedPairBundle : bw.copyPairBundleBtn}</span>
+                        </button>
+                      </div>
+                      <p className="m-0 text-xs" style={{ color: 'var(--ailora-text-secondary)' }}>
+                        {bw.pairCodeMasked(pairTail)}
+                      </p>
+                      <details
+                        className="text-xs"
+                        open={pairDetailsOpen}
+                        onToggle={(e) => setPairDetailsOpen(e.currentTarget.open)}
+                      >
+                        <summary
+                          className="inline-flex items-center gap-1.5 min-h-[44px] cursor-pointer select-none py-1"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          <ChevronRight
+                            size={14}
+                            aria-hidden="true"
+                            className={
+                              pairDetailsOpen
+                                ? 'rotate-90 transition-transform shrink-0'
+                                : 'transition-transform shrink-0'
+                            }
+                          />
+                          <span>{bw.pairRawDetailsLabel}</span>
+                        </summary>
+                        <div
+                          className="mt-1.5 rounded-xl px-3 py-2 text-xs font-mono break-all select-all"
+                          style={{
+                            background: 'var(--ailora-surface-elevated)',
+                            color: 'var(--ailora-text-secondary)',
+                          }}
+                        >
+                          {pairBundleJson}
+                        </div>
+                      </details>
+                    </div>
+                  ) : null}
+
+                  <div
+                    className="rounded-2xl p-4 space-y-1.5 text-xs"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                      color: 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    <div className="font-medium" style={{ color: 'var(--ailora-text-primary)' }}>
+                      {bw.pairStepsTitle}
+                    </div>
+                    <p className="m-0">{bw.pairStep1}</p>
+                    <p className="m-0">{bw.pairStep2}</p>
+                    <p className="m-0">{bw.pairStep3}</p>
+                  </div>
+
+                  {tokens.length > 0 ? (
+                    <ul
+                      className="list-none m-0 p-0 rounded-2xl overflow-hidden"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        border: '1px solid var(--ailora-border-subtle)',
+                      }}
+                    >
+                      {tokens.map((tok, idx) => (
+                        <li
+                          key={tok.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs"
+                          style={
+                            idx > 0
+                              ? { borderTop: '1px solid var(--ailora-border-subtle)' }
+                              : undefined
+                          }
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-medium truncate">{tok.label}</span>
+                            <span
+                              className="rounded-full px-2 py-0.5 text-xs"
+                              style={{
+                                background: tok.connected
+                                  ? 'color-mix(in srgb, var(--ailora-accent-sage) 16%, transparent)'
+                                  : 'var(--ailora-surface-subtle)',
+                                color: tok.connected
+                                  ? 'var(--ailora-accent-sage)'
+                                  : 'var(--ailora-text-muted)',
+                              }}
+                            >
+                              {tok.connected ? bw.connectedBadge : bw.offlineBadge}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={`${tok.connected ? bw.revokeTokenBtn : bw.revokeOfflineTokenBtn}: ${tok.label}`}
+                            disabled={pendingIds.has(`rev:${tok.id}`)}
+                            onClick={() => {
+                              void runPending(`rev:${tok.id}`, async () => {
+                                const res = await onRevokeBridgeToken(tok.id).catch(() => false);
+                                if (res !== false && pairResultIdRef.current === tok.id) {
+                                  setPairResult(null);
+                                  setCopiedPair(false);
+                                  setPairDetailsOpen(false);
+                                }
+                              });
+                            }}
+                            className="ailora-hit rounded-full px-3 py-1.5 text-xs border-0 bg-transparent cursor-pointer disabled:opacity-45"
+                            style={{ color: 'var(--ailora-accent-seal)' }}
+                          >
+                            {tok.connected ? bw.revokeTokenBtn : bw.revokeOfflineTokenBtn}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+
+                  <div className="space-y-2.5">
+                    <h3 className="text-sm font-medium m-0">{bw.grantedTabsHeading}</h3>
+                    {grants.length === 0 ? (
+                      <p className="m-0 text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                        {bw.grantedTabsEmpty}
+                      </p>
+                    ) : (
+                      <ul
+                        className="list-none m-0 p-0 rounded-2xl overflow-hidden"
+                        style={{
+                          background: 'var(--ailora-surface-paper)',
+                          border: '1px solid var(--ailora-border-subtle)',
+                        }}
+                      >
+                        {grants.map((grant, idx) => (
+                          <li
+                            key={grant.id}
+                            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                            style={
+                              idx > 0
+                                ? { borderTop: '1px solid var(--ailora-border-subtle)' }
+                                : undefined
+                            }
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="text-sm font-medium truncate">
+                                {grant.title || grant.origin}
+                              </div>
+                              <div
+                                className="text-xs truncate"
+                                style={{ color: 'var(--ailora-text-muted)' }}
+                              >
+                                {grant.origin} ·{' '}
+                                {grant.connected ? bw.connectedBadge : bw.offlineBadge}
+                              </div>
+                            </div>
+                            {grant.connected ? (
+                              <button
+                                type="button"
+                                aria-label={`${bw.openExtensionTabBtn}: ${grant.title || grant.origin}`}
+                                disabled={pendingIds.has(`ext:${grant.tab_id}`)}
+                                onClick={() => {
+                                  void runPending(`ext:${grant.tab_id}`, async () => {
+                                    const res = await onOpenExtensionTab(grant.tab_id);
+                                    if (res !== false) {
+                                      setNewTabMode(false);
+                                      setSubTab('sessions');
+                                    }
+                                  });
+                                }}
+                                className="ailora-hit rounded-full px-3.5 py-2 text-xs font-medium border cursor-pointer disabled:opacity-45"
+                                style={{
+                                  background: 'var(--ailora-surface-elevated)',
+                                  borderColor: 'var(--ailora-border-subtle)',
+                                  color: 'var(--ailora-text-primary)',
+                                }}
+                              >
+                                {bw.openExtensionTabBtn}
+                              </button>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </div>
         </div>
       </section>
       <div className="workspace-top-scrim" aria-hidden="true" />

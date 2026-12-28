@@ -9,6 +9,7 @@ import {
   Delete,
   Globe,
   KeyRound,
+  Keyboard,
   Maximize2,
   Plus,
   RotateCw,
@@ -104,10 +105,10 @@ function sessionBadgeLabel(session: BrowserSessionRecord, copy: CopyBundle): str
 }
 
 /**
- * Reusable live-view & interactive-takeover stage (ADR-0104).
+ * Unified live-view & interactive-takeover stage (ADR-0104).
  * Connects over authenticated `/ws/browser/:id` for on-demand JPEG frames (0 FPS when unmounted),
- * forwards mouse/wheel/keyboard/IME input strictly while `state === 'user_takeover'`, and falls
- * back gracefully to the latest persisted PNG when live streaming is unavailable.
+ * forwards mouse/wheel/keyboard/paste/native CJK IME input strictly while `state === 'user_takeover'`,
+ * and keeps an optional collapsible quick-key drawer for touch devices or one-tap special keys.
  */
 export function BrowserLiveStage({
   session,
@@ -143,6 +144,7 @@ export function BrowserLiveStage({
   const [liveError, setLiveError] = useState<string | null>(null);
   const [urlDraft, setUrlDraft] = useState(session.url === 'about:blank' ? '' : session.url);
   const [textDraft, setTextDraft] = useState('');
+  const [quickKeysOpen, setQuickKeysOpen] = useState(false);
   const [rememberLoginOnHandback, setRememberLoginOnHandback] = useState(false);
 
   const effectiveUrl = liveUrl ?? session.url;
@@ -162,6 +164,9 @@ export function BrowserLiveStage({
 
   const wsRef = useRef<WebSocket | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const imeProxyRef = useRef<HTMLTextAreaElement | null>(null);
+  const isComposingRef = useRef(false);
+  const lastCompositionRef = useRef<{ readonly text: string; readonly at: number } | null>(null);
   const lastMoveSentAtRef = useRef(0);
   const pendingFrameRef = useRef<string | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -189,6 +194,8 @@ export function BrowserLiveStage({
     pendingFrameRef.current = null;
     pendingWheelRef.current = null;
     activePointerButtonRef.current = null;
+    isComposingRef.current = false;
+    lastCompositionRef.current = null;
     if (rafRef.current !== null) {
       window.cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -205,11 +212,17 @@ export function BrowserLiveStage({
     setViewport({ width: 1280, height: 800 });
     setLiveError(null);
     setTextDraft('');
+    setQuickKeysOpen(false);
     setRememberLoginOnHandback(false);
   }, [session.id]);
 
   useEffect(() => {
     setRememberLoginOnHandback(false);
+    if (!isTakeover) {
+      setQuickKeysOpen(false);
+      isComposingRef.current = false;
+      lastCompositionRef.current = null;
+    }
   }, [isTakeover, sessionOrigin]);
 
   useEffect(() => {
@@ -483,9 +496,13 @@ export function BrowserLiveStage({
   const handleStagePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (!isTakeover || !isManaged) return;
-      stageRef.current?.focus();
       const coords = toViewportCoords(e.clientX, e.clientY);
       if (!coords) return;
+      if (imeProxyRef.current) {
+        imeProxyRef.current.focus({ preventScroll: true });
+      } else {
+        stageRef.current?.focus({ preventScroll: true });
+      }
       const button: 'left' | 'middle' | 'right' =
         e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left';
       if (!sendLiveOrReport({ type: 'mouse', event: 'down', x: coords.x, y: coords.y, button })) {
@@ -558,15 +575,33 @@ export function BrowserLiveStage({
     [isManaged, isTakeover, sendLive, toViewportCoords],
   );
 
+  const handleStagePaste = useCallback(
+    (e: React.ClipboardEvent<HTMLElement>) => {
+      if (!isTakeover || !isManaged || isClosed) return;
+      if (e.currentTarget === stageRef.current && e.target === imeProxyRef.current) return;
+      const text = e.clipboardData?.getData('text/plain');
+      if (!text) return;
+      e.preventDefault();
+      sendLiveOrReport({ type: 'insert_text', text: text.slice(0, 4000) });
+    },
+    [isClosed, isManaged, isTakeover, sendLiveOrReport],
+  );
+
   const handleStageKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       if (!isTakeover || !isManaged) return;
-      if (e.nativeEvent.isComposing) return;
+      if (e.target === imeProxyRef.current) return;
+      if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || isComposingRef.current) {
+        return;
+      }
       if (e.key === 'Escape') {
         e.currentTarget.blur();
         return;
       }
       if (e.key === 'Tab') {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'v') {
         return;
       }
       const mapped = mapDomKeyToPlaywrightKey(
@@ -586,6 +621,43 @@ export function BrowserLiveStage({
       } else {
         sendLiveOrReport({ type: 'key', event: 'press', key: mapped });
       }
+    },
+    [isManaged, isTakeover, sendLiveOrReport],
+  );
+
+  const handleImeProxyKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (!isTakeover || !isManaged) return;
+      if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || isComposingRef.current) {
+        return;
+      }
+      if (e.key === 'Process' || e.key === 'Dead' || e.key === 'Unidentified') return;
+      if (e.key === 'Escape') {
+        e.currentTarget.blur();
+        stageRef.current?.blur();
+        return;
+      }
+      if (e.key === 'Tab') {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'v') {
+        return;
+      }
+      // Printable single characters without modifiers flow cleanly through `onInput` (or `onCompositionEnd` for IME).
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && e.key !== ' ') {
+        return;
+      }
+      const mapped = mapDomKeyToPlaywrightKey(
+        e.key,
+        e.code,
+        e.ctrlKey,
+        e.metaKey,
+        e.shiftKey,
+        e.altKey,
+      );
+      if (!mapped) return;
+      e.preventDefault();
+      sendLiveOrReport({ type: 'key', event: 'press', key: mapped });
     },
     [isManaged, isTakeover, sendLiveOrReport],
   );
@@ -620,39 +692,63 @@ export function BrowserLiveStage({
     : null;
   const displaySrc = frameSrc ?? fallbackImgUrl;
 
+  const statusText = isClosed
+    ? bw.liveClosedNote
+    : !isManaged
+      ? bw.liveExtensionBanner
+      : liveStatus === 'disconnected'
+        ? bw.liveDisconnectedBanner
+        : isTakeover
+          ? bw.liveTakeoverBanner
+          : session.state === 'paused'
+            ? bw.livePauseBanner
+            : liveStatus === 'connected'
+              ? bw.liveWatchHint
+              : bw.liveConnecting;
+
+  const showVisibleStatusStrip =
+    isClosed ||
+    !isManaged ||
+    liveStatus === 'disconnected' ||
+    session.state === 'paused' ||
+    liveStatus === 'connecting';
+
+  const statusDotColor =
+    session.state === 'user_takeover'
+      ? 'var(--ailora-accent-seal)'
+      : session.state === 'paused'
+        ? 'var(--ailora-accent-amber)'
+        : session.state === 'closed'
+          ? 'var(--ailora-text-muted)'
+          : 'var(--ailora-accent-sage)';
+
   return (
-    <div className="flex flex-col gap-2 min-w-0" data-testid="browser-live-stage">
-      {/* Multi-tab strip when multiple tabs exist or user is actively controlling a managed session */}
-      {isManaged && !isClosed && (tabs.length > 0 || isTakeover) ? (
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+    <div className="flex flex-col flex-1 min-h-0 min-w-0" data-testid="browser-live-stage">
+      {/* Inner multi-tab sub-strip only when the active browser context holds multiple page tabs */}
+      {isManaged && !isClosed && tabs.length > 1 ? (
+        <div
+          className="flex items-center gap-1.5 overflow-x-auto px-3 py-1.5"
+          style={{
+            background: 'var(--ailora-surface-paper)',
+            borderBottom: '1px solid var(--ailora-border-subtle)',
+          }}
+        >
           <div
-            className="flex items-center gap-1.5 min-w-0"
+            className="flex items-center gap-1 min-w-0"
             role="toolbar"
             aria-label={bw.tabsBarLabel}
           >
-            {(tabs.length > 0
-              ? tabs
-              : [
-                  {
-                    index: 0,
-                    url: effectiveUrl,
-                    title: session.title || session.site || bw.title,
-                    active: true,
-                  },
-                ]
-            ).map((tab) => {
+            {tabs.map((tab) => {
               const tabLabel = tab.title || tab.url || bw.title;
               return (
                 <div
                   key={tab.index}
-                  className="inline-flex items-center gap-1 rounded-xl px-2.5 py-0 text-xs max-w-[220px] shrink-0"
+                  className="inline-flex items-center gap-1 rounded-xl px-2.5 text-xs max-w-[220px] shrink-0"
                   style={{
-                    background: tab.active
-                      ? 'var(--ailora-surface-elevated)'
-                      : 'var(--ailora-surface-subtle)',
+                    background: tab.active ? 'var(--ailora-surface-elevated)' : 'transparent',
                     border: tab.active
-                      ? '1px solid var(--ailora-border-strong)'
-                      : '1px solid var(--ailora-border-subtle)',
+                      ? '1px solid var(--ailora-border-subtle)'
+                      : '1px solid transparent',
                     color: tab.active
                       ? 'var(--ailora-text-primary)'
                       : 'var(--ailora-text-secondary)',
@@ -670,7 +766,7 @@ export function BrowserLiveStage({
                   >
                     {tabLabel}
                   </button>
-                  {isTakeover && tabs.length > 1 ? (
+                  {isTakeover ? (
                     <button
                       type="button"
                       aria-label={`${bw.closeTabLabel}: ${tabLabel}`}
@@ -692,7 +788,7 @@ export function BrowserLiveStage({
               type="button"
               aria-label={bw.newTabLabel}
               onClick={() => sendLiveOrReport({ type: 'tab', action: 'new' })}
-              className="ailora-hit inline-flex items-center justify-center rounded-xl px-2.5 py-1.5 text-xs border-0 cursor-pointer shrink-0"
+              className="ailora-hit inline-flex items-center justify-center rounded-xl px-2 py-1.5 text-xs border-0 cursor-pointer shrink-0"
               style={{
                 background: 'var(--ailora-surface-subtle)',
                 color: 'var(--ailora-text-secondary)',
@@ -704,14 +800,8 @@ export function BrowserLiveStage({
         </div>
       ) : null}
 
-      {/* Compact browser chrome bar: nav controls + address + live status */}
-      <div
-        className="flex flex-wrap items-center gap-2 rounded-2xl px-3 py-2"
-        style={{
-          background: 'var(--ailora-surface-elevated)',
-          border: '1px solid var(--ailora-border-subtle)',
-        }}
-      >
+      {/* Unified native browser toolbar: nav + omnibox + status & inline actions */}
+      <div className="browser-stage-toolbar">
         {isManaged && !isClosed ? (
           <div className="inline-flex items-center gap-0.5 shrink-0">
             <button
@@ -719,7 +809,7 @@ export function BrowserLiveStage({
               disabled={!isTakeover}
               aria-label={bw.backLabel}
               onClick={() => sendLiveOrReport({ type: 'nav', action: 'back' })}
-              className="ailora-hit inline-flex items-center justify-center rounded-xl border-0 bg-transparent p-2 cursor-pointer disabled:opacity-40"
+              className="ailora-hit inline-flex items-center justify-center rounded-full border-0 bg-transparent p-2 cursor-pointer disabled:opacity-35"
               style={{ color: 'var(--ailora-text-secondary)' }}
             >
               <ArrowLeft size={16} aria-hidden="true" />
@@ -729,7 +819,7 @@ export function BrowserLiveStage({
               disabled={!isTakeover}
               aria-label={bw.forwardLabel}
               onClick={() => sendLiveOrReport({ type: 'nav', action: 'forward' })}
-              className="ailora-hit inline-flex items-center justify-center rounded-xl border-0 bg-transparent p-2 cursor-pointer disabled:opacity-40"
+              className="ailora-hit inline-flex items-center justify-center rounded-full border-0 bg-transparent p-2 cursor-pointer disabled:opacity-35"
               style={{ color: 'var(--ailora-text-secondary)' }}
             >
               <ArrowRight size={16} aria-hidden="true" />
@@ -739,7 +829,7 @@ export function BrowserLiveStage({
               disabled={!isTakeover}
               aria-label={bw.reloadLabel}
               onClick={() => sendLiveOrReport({ type: 'nav', action: 'reload' })}
-              className="ailora-hit inline-flex items-center justify-center rounded-xl border-0 bg-transparent p-2 cursor-pointer disabled:opacity-40"
+              className="ailora-hit inline-flex items-center justify-center rounded-full border-0 bg-transparent p-2 cursor-pointer disabled:opacity-35"
               style={{ color: 'var(--ailora-text-secondary)' }}
             >
               <RotateCw size={15} aria-hidden="true" />
@@ -747,10 +837,13 @@ export function BrowserLiveStage({
           </div>
         ) : null}
 
-        <form
-          onSubmit={handleNavigateSubmit}
-          className="flex flex-1 basis-full sm:basis-auto min-w-[200px] items-center gap-1.5"
-        >
+        <form onSubmit={handleNavigateSubmit} className="browser-omnibox">
+          <Globe
+            size={15}
+            aria-hidden="true"
+            className="shrink-0"
+            style={{ color: 'var(--ailora-text-muted)' }}
+          />
           <label className="sr-only" htmlFor={urlInputId}>
             {bw.addressLabel}
           </label>
@@ -767,19 +860,28 @@ export function BrowserLiveStage({
             }}
             onChange={(e) => setUrlDraft(e.target.value)}
             placeholder={bw.urlPlaceholder}
-            className="flex-1 min-w-0 min-h-[44px] rounded-xl px-3 py-2 text-xs"
-            style={{
-              background: 'var(--ailora-surface-subtle)',
-              border: '1px solid var(--ailora-border-subtle)',
-              color: 'var(--ailora-text-primary)',
-            }}
+            className="flex-1 min-w-0 min-h-[44px] border-0 bg-transparent px-1 py-1.5 text-xs outline-none"
+            style={{ color: 'var(--ailora-text-primary)' }}
           />
+          {isLoginSaved ? (
+            <span
+              data-testid="browser-saved-login-badge"
+              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium shrink-0"
+              style={{
+                background: 'color-mix(in srgb, var(--ailora-accent-sage) 14%, transparent)',
+                color: 'var(--ailora-accent-sage)',
+              }}
+            >
+              <BookmarkCheck size={13} aria-hidden="true" />
+              <span className="hidden sm:inline">{bw.savedLoginBadge}</span>
+            </span>
+          ) : null}
           {isTakeover && isManaged ? (
             <button
               type="submit"
-              className="ailora-hit rounded-xl px-3 py-2 text-xs font-medium border-0 cursor-pointer shrink-0"
+              className="ailora-hit rounded-full px-3 py-1.5 text-xs font-medium border-0 cursor-pointer shrink-0"
               style={{
-                background: 'var(--ailora-surface-subtle)',
+                background: 'var(--ailora-surface-elevated)',
                 color: 'var(--ailora-text-primary)',
               }}
             >
@@ -788,108 +890,204 @@ export function BrowserLiveStage({
           ) : null}
         </form>
 
-        <div className="inline-flex items-center gap-2 shrink-0">
+        {/* Right single-row status & contextual actions */}
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           <span
             className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium"
             style={{
-              background: isTakeover
-                ? 'color-mix(in srgb, var(--ailora-accent-seal) 14%, transparent)'
-                : 'var(--ailora-surface-subtle)',
+              background: 'var(--ailora-surface-subtle)',
               color: isTakeover ? 'var(--ailora-accent-seal)' : 'var(--ailora-text-secondary)',
             }}
           >
-            {isTakeover ? (
-              <Hand size={14} aria-hidden="true" />
-            ) : (
-              <Globe size={14} aria-hidden="true" />
-            )}
-            {sessionBadgeLabel(session, copy)}
-          </span>
-          {isLoginSaved ? (
             <span
-              data-testid="browser-saved-login-badge"
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium"
-              style={{
-                background: 'color-mix(in srgb, var(--ailora-accent-sage) 14%, transparent)',
-                color: 'var(--ailora-accent-sage)',
-              }}
-            >
-              <BookmarkCheck size={13} aria-hidden="true" />
-              {bw.savedLoginBadge}
-            </span>
-          ) : null}
-          {onOpenWorkspace ? (
-            <button
-              type="button"
-              onClick={onOpenWorkspace}
-              aria-label={bw.openInWorkspaceBtn}
-              className="ailora-hit inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs border-0 cursor-pointer"
-              style={{
-                background: 'var(--ailora-surface-subtle)',
-                color: 'var(--ailora-text-secondary)',
-              }}
-            >
-              <Maximize2 size={14} aria-hidden="true" />
-              <span>{bw.openInWorkspaceBtn}</span>
-            </button>
+              aria-hidden="true"
+              className="inline-block h-2 w-2 rounded-full shrink-0"
+              style={{ background: statusDotColor }}
+            />
+            <span>{sessionBadgeLabel(session, copy)}</span>
+          </span>
+
+          {!isClosed ? (
+            <>
+              {isTakeover ? (
+                isStandalone ? (
+                  onSaveLogin && isManaged ? (
+                    <button
+                      type="button"
+                      disabled={savingLogin || busy}
+                      onClick={() => onSaveLogin(session.id)}
+                      className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium border cursor-pointer disabled:opacity-45"
+                      style={{
+                        background: isLoginSaved
+                          ? 'var(--ailora-surface-subtle)'
+                          : 'var(--ailora-accent-seal)',
+                        borderColor: isLoginSaved ? 'var(--ailora-border-subtle)' : 'transparent',
+                        color: isLoginSaved
+                          ? 'var(--ailora-text-primary)'
+                          : 'var(--ailora-accent-seal-ink)',
+                      }}
+                    >
+                      <KeyRound size={14} aria-hidden="true" />
+                      <span>{isLoginSaved ? bw.updateLoginBtn : bw.saveLoginBtn}</span>
+                    </button>
+                  ) : null
+                ) : (
+                  <>
+                    {isManaged ? (
+                      <label
+                        className="inline-flex items-center gap-1.5 min-h-[44px] text-xs cursor-pointer px-2"
+                        style={{ color: 'var(--ailora-text-secondary)' }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={rememberLoginOnHandback}
+                          onChange={(e) => setRememberLoginOnHandback(e.target.checked)}
+                        />
+                        <span>{bw.rememberLoginCheckbox}</span>
+                      </label>
+                    ) : null}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer border-0"
+                      style={{
+                        background: 'var(--ailora-accent-seal)',
+                        color: 'var(--ailora-accent-seal-ink)',
+                      }}
+                      onClick={() =>
+                        onAction(session.id, 'handback', {
+                          remember_login: rememberLoginOnHandback,
+                        })
+                      }
+                    >
+                      <Play size={14} aria-hidden="true" />
+                      <span>{copy.browserHandback}</span>
+                    </button>
+                  </>
+                )
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer border-0"
+                  style={{
+                    background: 'var(--ailora-accent-seal)',
+                    color: 'var(--ailora-accent-seal-ink)',
+                  }}
+                  onClick={() => onAction(session.id, 'takeover')}
+                >
+                  <Hand size={14} aria-hidden="true" />
+                  <span>{copy.browserTakeover}</span>
+                </button>
+              )}
+
+              {isTakeover && isManaged ? (
+                <button
+                  type="button"
+                  aria-expanded={quickKeysOpen}
+                  aria-label={bw.toggleKeyboardLabel}
+                  title={bw.toggleKeyboardLabel}
+                  data-testid="browser-toggle-keyboard"
+                  onClick={() => setQuickKeysOpen((v) => !v)}
+                  className="ailora-hit inline-flex items-center justify-center rounded-full border cursor-pointer p-2"
+                  style={{
+                    background: quickKeysOpen ? 'var(--ailora-surface-subtle)' : 'transparent',
+                    borderColor: quickKeysOpen
+                      ? 'var(--ailora-border-strong)'
+                      : 'var(--ailora-border-subtle)',
+                    color: quickKeysOpen
+                      ? 'var(--ailora-text-primary)'
+                      : 'var(--ailora-text-secondary)',
+                  }}
+                >
+                  <Keyboard size={15} aria-hidden="true" />
+                </button>
+              ) : null}
+
+              {onOpenWorkspace ? (
+                <button
+                  type="button"
+                  onClick={onOpenWorkspace}
+                  aria-label={bw.openInWorkspaceBtn}
+                  title={bw.openInWorkspaceBtn}
+                  className="ailora-hit inline-flex items-center justify-center rounded-full border cursor-pointer p-2"
+                  style={{
+                    background: 'transparent',
+                    borderColor: 'var(--ailora-border-subtle)',
+                    color: 'var(--ailora-text-secondary)',
+                  }}
+                >
+                  <Maximize2 size={15} aria-hidden="true" />
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={isStandalone ? bw.closeBrowserBtn : copy.browserStop}
+                title={isStandalone ? bw.closeBrowserBtn : copy.browserStop}
+                className="ailora-hit inline-flex items-center justify-center rounded-full border cursor-pointer p-2 disabled:opacity-45"
+                style={{
+                  background: 'transparent',
+                  borderColor: 'var(--ailora-border-subtle)',
+                  color: 'var(--ailora-text-secondary)',
+                }}
+                onClick={() => onAction(session.id, 'stop')}
+              >
+                <Square size={14} aria-hidden="true" />
+              </button>
+            </>
           ) : null}
         </div>
       </div>
 
-      {/* Contextual takeover / watch guidance strip */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-        role="status"
-        style={{
-          background:
-            isTakeover && isManaged
-              ? 'color-mix(in srgb, var(--ailora-accent-seal) 10%, var(--ailora-surface-elevated))'
-              : session.state === 'paused'
+      {/* Contextual status notice: only visible when paused, connecting, disconnected, extension, or closed */}
+      {showVisibleStatusStrip ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs"
+          role="status"
+          style={{
+            background:
+              session.state === 'paused'
                 ? 'color-mix(in srgb, var(--ailora-accent-amber) 12%, var(--ailora-surface-elevated))'
-                : 'var(--ailora-surface-subtle)',
-          color:
-            isTakeover && isManaged ? 'var(--ailora-accent-seal)' : 'var(--ailora-text-secondary)',
-        }}
-      >
-        <span>
-          {isClosed
-            ? bw.liveClosedNote
-            : !isManaged
-              ? bw.liveExtensionBanner
-              : liveStatus === 'disconnected'
-                ? bw.liveDisconnectedBanner
-                : isTakeover
-                  ? bw.liveTakeoverBanner
-                  : session.state === 'paused'
-                    ? bw.livePauseBanner
-                    : liveStatus === 'connected'
-                      ? bw.liveWatchHint
-                      : bw.liveConnecting}
+                : 'var(--ailora-surface-paper)',
+            borderBottom: '1px solid var(--ailora-border-subtle)',
+            color: 'var(--ailora-text-secondary)',
+          }}
+        >
+          <span>{statusText}</span>
+          {isManaged && !isClosed && liveStatus === 'disconnected' ? (
+            <button
+              type="button"
+              onClick={() => {
+                setLiveError(null);
+                setWsRetrySeq((n) => n + 1);
+              }}
+              className="ailora-hit rounded-full px-3 py-1 text-xs font-medium border cursor-pointer shrink-0"
+              style={{
+                background: 'var(--ailora-surface-elevated)',
+                borderColor: 'var(--ailora-border-subtle)',
+                color: 'var(--ailora-text-primary)',
+              }}
+            >
+              {bw.liveReconnectBtn}
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <span role="status" className="sr-only">
+          {statusText}
         </span>
-        {isManaged && !isClosed && liveStatus === 'disconnected' ? (
-          <button
-            type="button"
-            onClick={() => {
-              setLiveError(null);
-              setWsRetrySeq((n) => n + 1);
-            }}
-            className="ailora-hit rounded-lg px-2.5 py-1 text-xs font-medium border-0 cursor-pointer shrink-0"
-            style={{
-              background: 'var(--ailora-surface-elevated)',
-              color: 'var(--ailora-text-primary)',
-            }}
-          >
-            {bw.liveReconnectBtn}
-          </button>
-        ) : null}
-      </div>
+      )}
 
       {liveError ? (
         <div
           role="alert"
-          className="flex items-center justify-between gap-2 rounded-xl px-3 py-1 text-xs"
+          className="flex items-center justify-between gap-2 px-4 py-2 text-xs"
           style={{
-            background: 'color-mix(in srgb, var(--ailora-accent-seal) 12%, transparent)',
+            background:
+              'color-mix(in srgb, var(--ailora-accent-seal) 10%, var(--ailora-surface-elevated))',
+            borderBottom: '1px solid var(--ailora-border-subtle)',
             color: 'var(--ailora-accent-seal)',
           }}
         >
@@ -906,62 +1104,113 @@ export function BrowserLiveStage({
         </div>
       ) : null}
 
-      {/* Live interactive viewport canvas */}
+      {/* Full-bleed spacious live interactive viewport canvas */}
       <div
         ref={stageRef}
         tabIndex={isTakeover && isManaged ? 0 : -1}
         role={isTakeover && isManaged ? 'application' : undefined}
         aria-label={isTakeover && isManaged ? session.title || session.site || bw.title : undefined}
         data-takeover={isTakeover ? 'true' : 'false'}
+        data-paused={session.state === 'paused' ? 'true' : 'false'}
+        data-compact={compact ? 'true' : 'false'}
         onPointerDown={handleStagePointerDown}
         onPointerUp={handleStagePointerUp}
         onPointerCancel={handleStagePointerCancel}
         onPointerMove={handleStagePointerMove}
+        onMouseDown={(e) => {
+          if (isTakeover && isManaged && e.target !== imeProxyRef.current) {
+            e.preventDefault();
+          }
+        }}
         onContextMenu={(e) => {
           if (isTakeover && isManaged) e.preventDefault();
         }}
+        onPaste={handleStagePaste}
         onKeyDown={handleStageKeyDown}
-        className="relative w-full overflow-hidden rounded-2xl select-none"
+        className="browser-canvas-stage"
         style={{
-          aspectRatio: `${viewport.width} / ${viewport.height}`,
-          maxHeight: compact ? 'min(42dvh, 320px)' : 'clamp(220px, calc(100dvh - 540px), 340px)',
-          background: 'var(--ailora-surface-elevated)',
-          border: isTakeover
-            ? '2px solid var(--ailora-accent-seal)'
-            : '1px solid var(--ailora-border-subtle)',
           cursor: isTakeover && isManaged ? 'pointer' : 'default',
           touchAction: isTakeover && isManaged ? 'none' : undefined,
         }}
       >
+        {isTakeover && isManaged && !isClosed ? (
+          <textarea
+            ref={imeProxyRef}
+            tabIndex={-1}
+            aria-label={bw.imeInputProxyLabel}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            className="browser-ime-proxy"
+            data-testid="browser-ime-proxy"
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+            }}
+            onCompositionEnd={(e) => {
+              isComposingRef.current = false;
+              const committed = e.currentTarget.value || e.data;
+              e.currentTarget.value = '';
+              if (committed) {
+                lastCompositionRef.current = { text: committed, at: Date.now() };
+                sendLiveOrReport({ type: 'insert_text', text: committed.slice(0, 4000) });
+              }
+            }}
+            onInput={(e) => {
+              const nativeEvt = e.nativeEvent as InputEvent;
+              if (isComposingRef.current || nativeEvt.isComposing) return;
+              const val = e.currentTarget.value;
+              e.currentTarget.value = '';
+              if (!val) return;
+              if (nativeEvt.inputType === 'insertFromComposition') return;
+              const recent = lastCompositionRef.current;
+              if (recent && recent.text === val && Date.now() - recent.at < 80) {
+                lastCompositionRef.current = null;
+                return;
+              }
+              sendLiveOrReport({ type: 'insert_text', text: val.slice(0, 4000) });
+            }}
+            onBlur={() => {
+              isComposingRef.current = false;
+              if (imeProxyRef.current) imeProxyRef.current.value = '';
+            }}
+            onPaste={handleStagePaste}
+            onKeyDown={handleImeProxyKeyDown}
+          />
+        ) : null}
+
         {displaySrc ? (
           <img
             src={displaySrc}
             alt={session.title || session.site || bw.title}
             draggable={false}
-            className="w-full h-full object-contain block"
+            className="absolute inset-0 w-full h-full object-contain block"
           />
         ) : (
           <div
-            className="flex items-center justify-center w-full h-full px-4 py-10 text-xs text-center"
+            className="flex items-center justify-center w-full h-full px-6 py-12 text-xs text-center"
             style={{ color: 'var(--ailora-text-muted)' }}
           >
             {!isManaged
               ? bw.liveExtensionPlaceholder
-              : effectiveUrl && effectiveUrl !== 'about:blank'
-                ? bw.liveNoFrameYet
-                : bw.emptyBody}
+              : isClosed
+                ? bw.liveClosedNote
+                : effectiveUrl && effectiveUrl !== 'about:blank'
+                  ? bw.liveNoFrameYet
+                  : bw.emptyBody}
           </div>
         )}
       </div>
 
-      {/* CJK / IME & mobile-friendly text + quick-key bar (visible during takeover) */}
-      {isTakeover && isManaged && !isClosed ? (
+      {/* Optional compact touch / manual quick-key bar (on-demand via toolbar keyboard icon) */}
+      {isTakeover && isManaged && !isClosed && quickKeysOpen ? (
         <div
-          className="flex flex-wrap items-center gap-2 rounded-2xl px-3 py-2"
+          className="flex flex-wrap items-center gap-2 px-3 py-2"
           style={{
-            background: 'var(--ailora-surface-elevated)',
-            border: '1px solid var(--ailora-border-subtle)',
+            background: 'var(--ailora-surface-paper)',
+            borderTop: '1px solid var(--ailora-border-subtle)',
           }}
+          data-testid="browser-quick-keys-bar"
         >
           <form
             onSubmit={handleInsertTextSubmit}
@@ -977,9 +1226,9 @@ export function BrowserLiveStage({
               value={textDraft}
               onChange={(e) => setTextDraft(e.target.value)}
               placeholder={bw.sendTextPlaceholder}
-              className="flex-1 min-w-0 min-h-[44px] rounded-xl px-3 py-2 text-xs"
+              className="flex-1 min-w-0 min-h-[44px] rounded-full px-3.5 py-2 text-xs"
               style={{
-                background: 'var(--ailora-surface-subtle)',
+                background: 'var(--ailora-surface-elevated)',
                 border: '1px solid var(--ailora-border-subtle)',
                 color: 'var(--ailora-text-primary)',
               }}
@@ -987,7 +1236,7 @@ export function BrowserLiveStage({
             <button
               type="submit"
               disabled={!textDraft}
-              className="ailora-hit rounded-xl px-3.5 py-2 text-xs font-medium border-0 cursor-pointer disabled:cursor-not-allowed shrink-0"
+              className="ailora-hit rounded-full px-3.5 py-2 text-xs font-medium border-0 cursor-pointer disabled:cursor-not-allowed shrink-0"
               style={{
                 background: !textDraft
                   ? 'var(--ailora-surface-subtle)'
@@ -1002,9 +1251,10 @@ export function BrowserLiveStage({
             <button
               type="button"
               onClick={() => sendLiveOrReport({ type: 'key', event: 'press', key: 'Enter' })}
-              className="ailora-hit inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs border-0 cursor-pointer"
+              className="ailora-hit inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs border cursor-pointer"
               style={{
-                background: 'var(--ailora-surface-subtle)',
+                background: 'var(--ailora-surface-elevated)',
+                borderColor: 'var(--ailora-border-subtle)',
                 color: 'var(--ailora-text-secondary)',
               }}
             >
@@ -1014,9 +1264,10 @@ export function BrowserLiveStage({
             <button
               type="button"
               onClick={() => sendLiveOrReport({ type: 'key', event: 'press', key: 'Backspace' })}
-              className="ailora-hit inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs border-0 cursor-pointer"
+              className="ailora-hit inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs border cursor-pointer"
               style={{
-                background: 'var(--ailora-surface-subtle)',
+                background: 'var(--ailora-surface-elevated)',
+                borderColor: 'var(--ailora-border-subtle)',
                 color: 'var(--ailora-text-secondary)',
               }}
             >
@@ -1035,9 +1286,10 @@ export function BrowserLiveStage({
                   delta_y: -480,
                 })
               }
-              className="ailora-hit inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs border-0 cursor-pointer"
+              className="ailora-hit inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs border cursor-pointer"
               style={{
-                background: 'var(--ailora-surface-subtle)',
+                background: 'var(--ailora-surface-elevated)',
+                borderColor: 'var(--ailora-border-subtle)',
                 color: 'var(--ailora-text-secondary)',
               }}
             >
@@ -1056,9 +1308,10 @@ export function BrowserLiveStage({
                   delta_y: 480,
                 })
               }
-              className="ailora-hit inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs border-0 cursor-pointer"
+              className="ailora-hit inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs border cursor-pointer"
               style={{
-                background: 'var(--ailora-surface-subtle)',
+                background: 'var(--ailora-surface-elevated)',
+                borderColor: 'var(--ailora-border-subtle)',
                 color: 'var(--ailora-text-secondary)',
               }}
             >
@@ -1066,95 +1319,6 @@ export function BrowserLiveStage({
               <span>{bw.scrollDown}</span>
             </button>
           </div>
-        </div>
-      ) : null}
-
-      {/* Primary takeover / handback / save-login / stop controls */}
-      {!isClosed ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="flex flex-wrap items-center gap-2">
-            {isTakeover ? (
-              isStandalone ? (
-                onSaveLogin && isManaged ? (
-                  <button
-                    type="button"
-                    disabled={savingLogin || busy}
-                    onClick={() => onSaveLogin(session.id)}
-                    className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer border-0 inline-flex items-center gap-1.5"
-                    style={{
-                      background: 'var(--ailora-accent-seal)',
-                      color: 'var(--ailora-accent-seal-ink)',
-                    }}
-                  >
-                    <KeyRound size={15} aria-hidden="true" />
-                    <span>{isLoginSaved ? bw.updateLoginBtn : bw.saveLoginBtn}</span>
-                  </button>
-                ) : null
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer border-0 inline-flex items-center gap-1.5"
-                    style={{
-                      background: 'var(--ailora-accent-seal)',
-                      color: 'var(--ailora-accent-seal-ink)',
-                    }}
-                    onClick={() =>
-                      onAction(session.id, 'handback', {
-                        remember_login: rememberLoginOnHandback,
-                      })
-                    }
-                  >
-                    <Play size={16} aria-hidden="true" />
-                    <span>{copy.browserHandback}</span>
-                  </button>
-                  {isManaged ? (
-                    <label
-                      className="inline-flex items-center gap-2 min-h-[44px] text-xs cursor-pointer px-2 py-2"
-                      style={{ color: 'var(--ailora-text-secondary)' }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={rememberLoginOnHandback}
-                        onChange={(e) => setRememberLoginOnHandback(e.target.checked)}
-                      />
-                      <span>{bw.rememberLoginCheckbox}</span>
-                    </label>
-                  ) : null}
-                </>
-              )
-            ) : (
-              <button
-                type="button"
-                disabled={busy}
-                className="ailora-hit rounded-xl px-4 py-2 text-sm font-medium cursor-pointer border-0 inline-flex items-center gap-1.5"
-                style={{
-                  background: 'var(--ailora-accent-seal)',
-                  color: 'var(--ailora-accent-seal-ink)',
-                }}
-                onClick={() => onAction(session.id, 'takeover')}
-              >
-                <Hand size={16} aria-hidden="true" />
-                <span>{copy.browserTakeover}</span>
-              </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            disabled={busy}
-            className="ailora-hit rounded-xl px-4 py-2 text-sm cursor-pointer inline-flex items-center gap-1.5"
-            style={{
-              background: 'transparent',
-              border: '1px solid var(--ailora-border-subtle)',
-              color: 'var(--ailora-text-secondary)',
-            }}
-            onClick={() => onAction(session.id, 'stop')}
-          >
-            <Square size={15} aria-hidden="true" />
-            <span>{isStandalone ? bw.closeBrowserBtn : copy.browserStop}</span>
-          </button>
         </div>
       ) : null}
     </div>

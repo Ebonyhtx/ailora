@@ -616,6 +616,8 @@ export interface KnownExternalAgentCliSpec {
   readonly npm_packages: readonly string[];
   /** Closed official npm packages installed when base CLI exists without ACP bridge. */
   readonly bridge_npm_packages: readonly string[];
+  /** Official 1-click installer strategy (closed catalog only). */
+  readonly install_kind: 'npm' | 'agy_release';
   /** Whether Ailora can install this CLI directly into its user-writable managed tool prefix. */
   readonly auto_installable: boolean;
   /** Supported in-app headless login flows (order = UI preference). */
@@ -639,6 +641,7 @@ export const KNOWN_EXTERNAL_AGENT_CLIS: readonly KnownExternalAgentCliSpec[] = [
     bridge_install_command: 'npm install -g @agentclientprotocol/claude-agent-acp',
     npm_packages: ['@anthropic-ai/claude-code', '@agentclientprotocol/claude-agent-acp'],
     bridge_npm_packages: ['@agentclientprotocol/claude-agent-acp'],
+    install_kind: 'npm',
     auto_installable: true,
     login_modes: ['oauth_code_paste', 'api_key'],
     credential_env_options: [
@@ -659,6 +662,7 @@ export const KNOWN_EXTERNAL_AGENT_CLIS: readonly KnownExternalAgentCliSpec[] = [
     bridge_install_command: 'npm install -g @zed-industries/codex-acp',
     npm_packages: ['@openai/codex', '@zed-industries/codex-acp'],
     bridge_npm_packages: ['@zed-industries/codex-acp'],
+    install_kind: 'npm',
     auto_installable: true,
     login_modes: ['device_code', 'api_key'],
     credential_env_options: [{ env_var: 'OPENAI_API_KEY', label: 'OpenAI API Key' }],
@@ -676,6 +680,7 @@ export const KNOWN_EXTERNAL_AGENT_CLIS: readonly KnownExternalAgentCliSpec[] = [
     bridge_install_command: null,
     npm_packages: ['@google/gemini-cli'],
     bridge_npm_packages: [],
+    install_kind: 'npm',
     auto_installable: true,
     login_modes: ['oauth_callback_replay', 'api_key'],
     credential_env_options: [{ env_var: 'GEMINI_API_KEY', label: 'Gemini API Key' }],
@@ -693,6 +698,7 @@ export const KNOWN_EXTERNAL_AGENT_CLIS: readonly KnownExternalAgentCliSpec[] = [
     bridge_install_command: null,
     npm_packages: ['opencode-ai'],
     bridge_npm_packages: [],
+    install_kind: 'npm',
     auto_installable: true,
     login_modes: ['api_key'],
     credential_env_options: [
@@ -709,11 +715,12 @@ export const KNOWN_EXTERNAL_AGENT_CLIS: readonly KnownExternalAgentCliSpec[] = [
     acp_commands: ['agy'],
     acp_args: ['acp'],
     base_command: 'agy',
-    install_command: 'agy --version',
+    install_command: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
     bridge_install_command: null,
     npm_packages: [],
     bridge_npm_packages: [],
-    auto_installable: false,
+    install_kind: 'agy_release',
+    auto_installable: true,
     login_modes: ['oauth_code_paste'],
     credential_env_options: [],
     login_command: 'agy login --no-browser',
@@ -721,6 +728,16 @@ export const KNOWN_EXTERNAL_AGENT_CLIS: readonly KnownExternalAgentCliSpec[] = [
     tool_families: ['files', 'shell'],
   },
 ] as const;
+
+export function resolveExternalAgentInstallCommand(
+  spec: KnownExternalAgentCliSpec,
+  platform: string = process.platform,
+): string {
+  if (spec.id === 'agy' && platform === 'win32') {
+    return 'irm https://antigravity.google/cli/install.ps1 | iex';
+  }
+  return spec.install_command;
+}
 
 export const DetectedExternalAgentStatusSchema = z.enum(['ready', 'needs_bridge', 'not_installed']);
 export type DetectedExternalAgentStatus = z.infer<typeof DetectedExternalAgentStatusSchema>;

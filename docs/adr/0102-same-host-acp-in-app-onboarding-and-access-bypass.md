@@ -17,7 +17,9 @@ Additionally, deployments fronted by Cloudflare Access or an identity proxy must
    - Read-only auth status probes (`agy login --status`, `codex login status`, `claude auth status`, plus Vault presence check for scoped connector credentials) expose `auth_status: 'signed_in' | 'signed_out' | 'unknown'` without reading or surfacing any raw token contents.
 
 2. **Approval-Gated 1-Click Official CLI Installer (`HostAgentInstaller`)**:
-   - `POST /api/runner/host-agents/:id/install` (authenticated, `confirmed: true`, single-flight per `id`, `GET` status poll) resolves packages exclusively from the closed `KNOWN_EXTERNAL_AGENT_CLIS` catalog (`npm_packages` / `bridge_npm_packages`), never accepts arbitrary package names or shell commands, runs `npm install --prefix <toolsRoot> --no-audit --no-fund` with `shell: false`, sanitized env, bounded timeout, and redacted log tail.
+   - `POST /api/runner/host-agents/:id/install` (authenticated, `confirmed: true`, single-flight per `id`, `GET` status poll) resolves targets exclusively from the closed `KNOWN_EXTERNAL_AGENT_CLIS` catalog — never accepts arbitrary package names, URLs, or shell commands:
+     - npm-distributed CLIs (`claude-code`, `codex`, `gemini`, `opencode`): installs `npm_packages` / `bridge_npm_packages` via `npm install --prefix <toolsRoot> --no-audit --no-fund` with `shell: false`, sanitized env, bounded timeout, and redacted log tail.
+     - Official native release binary (`agy`): fetches the platform manifest from the pinned official HTTPS AGY CLI release endpoint, enforces HTTPS + pinned Google release host allowlist, verifies the full SHA-512 checksum in Node.js (zero `curl | bash`, zero `shell: true`), extracts/stages safely inside `<toolsRoot>/.staging/`, and atomically installs `<toolsRoot>/bin/agy` (`agy.exe` on Windows) with executable permissions.
 
 3. **In-App Headless Login (`HostAgentLoginManager`)**:
    - Authenticated routes `POST /api/runner/host-agents/:id/login/start`, `/login/submit`, `/login/cancel`, and `GET /login/status` (single-flight per `id`, bounded 10-min TTL, full process-tree cleanup, zero secret logging) support four protocol-native flows:

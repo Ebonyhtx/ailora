@@ -109,6 +109,89 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
     fireEvent.change(input, { target: { value: 'github.com' } });
     fireEvent.submit(input.closest('form')!);
     await waitFor(() => expect(onOpenUrl).toHaveBeenCalledWith('github.com'));
+
+    // Closed-only sessions MUST show the clean Start Page with 1-click Reopen (never a dead empty canvas).
+    cleanup();
+    const onReopen = vi.fn().mockResolvedValue(true);
+    render(
+      <BrowserWorkspace
+        copy={copy}
+        locale="zh-CN"
+        docked={false}
+        sessions={[makeSession({ id: 'brs_ended_1', state: 'closed', title: 'Old GitHub' })]}
+        selectedSessionId="brs_ended_1"
+        siteStates={[]}
+        bridgeStatus={{ grants: [], tokens: [] }}
+        busy={false}
+        onSelectSession={vi.fn()}
+        onOpenUrl={onReopen}
+        onOpenExtensionTab={vi.fn().mockResolvedValue(true)}
+        onSessionAction={vi.fn().mockResolvedValue(undefined)}
+        onSaveLogin={vi.fn().mockResolvedValue(undefined)}
+        onDeleteSiteState={vi.fn().mockResolvedValue(undefined)}
+        onCreateBridgePair={vi.fn().mockResolvedValue(null)}
+        onRevokeBridgeToken={vi.fn().mockResolvedValue(undefined)}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByTestId('browser-workspace-empty')).toBeTruthy();
+    expect(screen.queryByTestId('browser-live-stage')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: copy.browserWorkspace.reopenBtn }));
+    await waitFor(() =>
+      expect(onReopen).toHaveBeenCalledWith('https://github.com/Ebonyhtx/ailora'),
+    );
+
+    // Internal auto-fallback selection MUST NOT hijack Local Chrome tab or Start Page,
+    // while genuine external selectedSessionId change exits Start Page into the selected session.
+    cleanup();
+    const s1 = makeSession({
+      id: 'brs_sync_1',
+      title: 'Session One',
+      created_at: '2026-12-28T00:00:00.000Z',
+    });
+    const s2 = makeSession({
+      id: 'brs_sync_2',
+      title: 'Session Two',
+      created_at: '2026-12-28T00:01:00.000Z',
+    });
+    const onSelectSync = vi.fn();
+    const baseSyncProps = {
+      copy,
+      locale: 'zh-CN' as const,
+      docked: true,
+      siteStates: [],
+      bridgeStatus: { grants: [], tokens: [] },
+      busy: false,
+      onSelectSession: onSelectSync,
+      onOpenUrl: vi.fn().mockResolvedValue(true),
+      onOpenExtensionTab: vi.fn().mockResolvedValue(true),
+      onSessionAction: vi.fn().mockResolvedValue(undefined),
+      onSaveLogin: vi.fn().mockResolvedValue(undefined),
+      onDeleteSiteState: vi.fn().mockResolvedValue(undefined),
+      onCreateBridgePair: vi.fn().mockResolvedValue(null),
+      onRevokeBridgeToken: vi.fn().mockResolvedValue(undefined),
+      onRefresh: vi.fn().mockResolvedValue(undefined),
+    };
+    const { rerender: rerenderSync } = render(
+      <BrowserWorkspace {...baseSyncProps} sessions={[]} selectedSessionId={null} />,
+    );
+    fireEvent.click(screen.getByTestId('browser-subtab-local'));
+    expect(screen.getByTestId('browser-local-chrome-panel')).toBeTruthy();
+    // Background run opens s1 -> auto-sync calls onSelectSession('brs_sync_1'), echo MUST NOT yank user out of Local Chrome.
+    rerenderSync(<BrowserWorkspace {...baseSyncProps} sessions={[s1]} selectedSessionId={null} />);
+    await waitFor(() => expect(onSelectSync).toHaveBeenCalledWith('brs_sync_1'));
+    rerenderSync(
+      <BrowserWorkspace {...baseSyncProps} sessions={[s1]} selectedSessionId="brs_sync_1" />,
+    );
+    expect(screen.getByTestId('browser-local-chrome-panel')).toBeTruthy();
+    // Switch to sessions -> open Start Page (`+`) -> external selection of s2 exits Start Page cleanly.
+    fireEvent.click(screen.getByTestId('browser-subtab-sessions'));
+    fireEvent.click(screen.getByRole('button', { name: copy.browserWorkspace.newSessionLabel }));
+    expect(screen.getByTestId('browser-workspace-empty')).toBeTruthy();
+    rerenderSync(
+      <BrowserWorkspace {...baseSyncProps} sessions={[s1, s2]} selectedSessionId="brs_sync_2" />,
+    );
+    expect(screen.getByTestId('browser-live-stage')).toBeTruthy();
   });
 
   it('switches across live stage, saved site logins, and local Chrome pairing tabs', async () => {
@@ -395,8 +478,41 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
       screen.getByRole('button', { name: `${copy.browserWorkspace.closeTabLabel}: Issues` }),
     ).toBeTruthy();
 
-    // Typing into IME text draft + submitting forwards insert_text and clears draft;
-    // isComposing=true suppresses raw stage keyDown events.
+    // Native transparent IME proxy retains focus across pointerDown+mouseDown, forwards CJK
+    // compositionend (without post-composition input double-send) & clipboard paste, and suppresses
+    // Safari IME Enter keyCode=229; optional quick-keys bar opens on demand via toolbar toggle.
+    expect(screen.queryByTestId('browser-quick-keys-bar')).toBeNull();
+    const imeProxy = screen.getByTestId('browser-ime-proxy') as HTMLTextAreaElement;
+    fireEvent.pointerDown(stage, { clientX: 380, clientY: 170, button: 0, pointerId: 11 });
+    const mdEvt = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    stage.dispatchEvent(mdEvt);
+    expect(mdEvt.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(imeProxy);
+    fireEvent.pointerUp(stage, { clientX: 380, clientY: 170, button: 0, pointerId: 11 });
+
+    const beforeImeCount = ws.sent.filter((m) => m['type'] === 'insert_text').length;
+    fireEvent.compositionStart(imeProxy);
+    imeProxy.value = '中文输入测试';
+    fireEvent.compositionEnd(imeProxy, { data: '中文输入测试' });
+    // Simulated WebKit/Safari follow-up input event carrying the same text MUST NOT double-send.
+    imeProxy.value = '中文输入测试';
+    fireEvent.input(imeProxy);
+    expect(
+      ws.sent.filter((m) => m['type'] === 'insert_text' && m['text'] === '中文输入测试'),
+    ).toHaveLength(1);
+    expect(ws.sent.filter((m) => m['type'] === 'insert_text')).toHaveLength(beforeImeCount + 1);
+    expect(imeProxy.value).toBe('');
+    // Safari IME Enter commit (keyCode=229) MUST NOT leak an Enter key press.
+    const keysBefore229 = ws.sent.filter((m) => m['type'] === 'key').length;
+    fireEvent.keyDown(imeProxy, { key: 'Enter', code: 'Enter', keyCode: 229 });
+    expect(ws.sent.filter((m) => m['type'] === 'key')).toHaveLength(keysBefore229);
+    fireEvent.paste(imeProxy, {
+      clipboardData: { getData: () => 'pasted-2fa-998877' },
+    });
+    expect(ws.sent).toContainEqual({ type: 'insert_text', text: 'pasted-2fa-998877' });
+
+    // Toggling quick-keys drawer opens the manual text + quick-key bar; submitting clears draft.
+    fireEvent.click(screen.getByTestId('browser-toggle-keyboard'));
     const imeInput = screen.getByPlaceholderText(
       copy.browserWorkspace.sendTextPlaceholder,
     ) as HTMLInputElement;
@@ -521,6 +637,8 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
     );
     expect(urlInput.value).toBe('https://example.org/shared');
     const ws2 = MockLiveWebSocket.instances[MockLiveWebSocket.instances.length - 1]!;
+    expect(screen.queryByTestId('browser-quick-keys-bar')).toBeNull();
+    fireEvent.click(screen.getByTestId('browser-toggle-keyboard'));
     expect(
       (screen.getByPlaceholderText(copy.browserWorkspace.sendTextPlaceholder) as HTMLInputElement)
         .value,
@@ -777,6 +895,19 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
         name: `${copy.ribbonBrowser}${copy.browserWorkspace.ribbonNeedsTakeoverSuffix}`,
       }),
     ).toBeTruthy();
+
+    // Widening viewport within <=639px MUST clear data-overflows via window resize even when ResizeObserver does not fire.
+    const track = document.querySelector('.bookmark-ribbon-track') as HTMLElement | null;
+    expect(track).toBeTruthy();
+    const parent = track!.parentElement as HTMLElement;
+    Object.defineProperty(track!, 'scrollWidth', { configurable: true, value: 316 });
+    Object.defineProperty(track!, 'clientWidth', { configurable: true, value: 228 });
+    parent.style.maxWidth = '252px';
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => expect(track!.getAttribute('data-overflows')).toBe('true'));
+    parent.style.maxWidth = '430px';
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => expect(track!.getAttribute('data-overflows')).toBe('false'));
   });
 
   it('coalesces wheel events per rAF, cancels on unmount, reports sendLiveOrReport errors, and stops after max reconnects', async () => {
@@ -812,6 +943,7 @@ describe('ADR-0104 Browser workspace, live takeover stage & saved site logins UI
     // While connecting (readyState = 0), sendLiveOrReport surfaces liveReconnectingError;
     // once open, successful send clears the stale liveError.
     ws.readyState = 0;
+    fireEvent.click(screen.getByTestId('browser-toggle-keyboard'));
     fireEvent.click(screen.getByRole('button', { name: copy.browserWorkspace.keyEnter }));
     await waitFor(() => {
       expect(screen.getByRole('alert').textContent).toContain(

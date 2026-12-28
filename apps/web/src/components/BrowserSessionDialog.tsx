@@ -22,8 +22,8 @@ export interface BrowserSessionDialogProps {
 
 /**
  * Clean live detail dialog for a browser session opened from an inline chat slip card.
- * Reuses `BrowserLiveStage` for real-time screencast + interactive takeover and offers a 1-click
- * jump to the full-width `浏览` workspace. Closing never stops the session.
+ * Reuses `BrowserLiveStage` flush inside the dialog frame for real-time screencast + takeover
+ * and offers a 1-click jump to the full-width `浏览` workspace. Closing never stops the session.
  */
 export function BrowserSessionDialog({
   session,
@@ -56,14 +56,17 @@ export function BrowserSessionDialog({
       {session ? (
         <div className="flex flex-col h-full min-h-0">
           <div
-            className="flex items-start justify-between gap-3 px-6 py-4 shrink-0"
-            style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
+            className="flex items-center justify-between gap-3 px-5 py-3 shrink-0"
+            style={{
+              background: 'var(--ailora-surface-subtle)',
+              borderBottom: '1px solid var(--ailora-border-subtle)',
+            }}
           >
-            <div className="min-w-0 space-y-1">
-              <h2 className="ailora-serif text-lg font-medium m-0 break-words">{title}</h2>
-              <p className="m-0 text-xs truncate" style={{ color: 'var(--ailora-text-muted)' }}>
+            <div className="min-w-0 flex items-baseline gap-2.5">
+              <h2 className="ailora-serif text-base font-medium m-0 truncate">{title}</h2>
+              <span className="text-xs truncate" style={{ color: 'var(--ailora-text-muted)' }}>
                 {session.site || session.url}
-              </p>
+              </span>
             </div>
             <button
               type="button"
@@ -75,7 +78,7 @@ export function BrowserSessionDialog({
             </button>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 ailora-scroll">
+          <div className="flex-1 min-h-0 flex flex-col overflow-y-auto ailora-scroll">
             <BrowserLiveStage
               session={session}
               copy={copy}

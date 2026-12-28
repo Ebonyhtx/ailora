@@ -1,4 +1,7 @@
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { createServer as createHttpServer } from 'node:http';
+import { createServer as createNetServer, connect as netConnect } from 'node:net';
 import {
   chmodSync,
   existsSync,
@@ -30,10 +33,13 @@ import {
   RunnerRegistry,
   RunStore,
   SameHostRunnerManager,
+  assertAllowedAgyUrl,
   createCachedHostAgentDetector,
   detectHostExternalAgents,
   hasAnyHostAgentVaultCredential,
   hostAgentVaultHandle,
+  openProxiedTlsSocket,
+  parseAgyReleaseManifest,
   resolveHostAgentToolsRoot,
   resolveHostExecutableOnPath,
   type HostAgentVaultCredentialsPort,
@@ -144,7 +150,12 @@ describe('ADR-0102: same-host ACP runner, 1-click official CLI installer & in-ap
     expect(probedCalls.some((c) => c.includes('login status'))).toBe(true);
 
     const agy = res.items.find((i) => i.id === 'agy')!;
-    expect(agy.auto_installable).toBe(false);
+    expect(agy.auto_installable).toBe(true);
+    expect(agy.install_command).toContain(
+      process.platform === 'win32'
+        ? 'https://antigravity.google/cli/install.ps1'
+        : 'https://antigravity.google/cli/install.sh',
+    );
     expect(agy.login_modes).toEqual(['oauth_code_paste']);
 
     // Windows official npm.cmd (`NPM_CLI_JS=%~dp0\node_modules\npm\bin\npm-cli.js`) and local
@@ -239,9 +250,6 @@ describe('ADR-0102: same-host ACP runner, 1-click official CLI installer & in-ap
     expect(() => installer.startInstall('nonexistent', { confirmed: true })).toThrow(
       /Unknown external agent/,
     );
-    expect(() => installer.startInstall('agy', { confirmed: true })).toThrow(
-      /does not support 1-click npm installation/,
-    );
 
     // Synchronous spawn failure MUST NOT leave a ghost running job that deadlocks future installs
     expect(() =>
@@ -311,6 +319,384 @@ describe('ADR-0102: same-host ACP runner, 1-click official CLI installer & in-ap
     expect(shutdownInstaller.getStatus('gemini')?.log_tail).not.toContain(
       'post-shutdown-secret-tail',
     );
+  });
+
+  it('HostAgentInstaller installs official AGY CLI via pinned HTTPS manifest + SHA-512 verification', async () => {
+    // 1. Windows direct .exe install + discovery
+    const winDataDir = makeTempDir('ailora-adr0102-agy-win-');
+    tempDirs.push(winDataDir);
+    const fakeExeBytes = Buffer.from('MZ-fake-agy-binary-v1.6.4');
+    const validSha512 = createHash('sha512').update(fakeExeBytes).digest('hex');
+    let completedId = '';
+    const winInstaller = new HostAgentInstaller({
+      dataDir: winDataDir,
+      platform: 'win32',
+      arch: 'x64',
+      onCompleted: (id) => {
+        completedId = id;
+      },
+      downloadReleaseAsset: async (input) => {
+        if (!input.destPath) {
+          expect(input.url).toBe(
+            'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_amd64.json',
+          );
+          return {
+            text: JSON.stringify({
+              version: '1.6.4',
+              url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4/windows-x64/cli_windows_x64.exe',
+              sha512: validSha512,
+            }),
+          };
+        }
+        writeFileSync(input.destPath, fakeExeBytes);
+        return { sha512: validSha512 };
+      },
+    });
+
+    const winJob = winInstaller.startInstall('agy', { confirmed: true });
+    expect(winJob.status).toBe('running');
+    expect(winJob.packages).toEqual(['agy-cli']);
+    await vi.waitFor(() => {
+      expect(winInstaller.getStatus('agy')?.status).toBe('completed');
+    });
+    expect(completedId).toBe('agy');
+    const installedExe = join(resolveHostAgentToolsRoot(winDataDir), 'bin', 'agy.exe');
+    expect(existsSync(installedExe)).toBe(true);
+    expect(readFileSync(installedExe).equals(fakeExeBytes)).toBe(true);
+
+    // Detection sees managed AGY binary on PATH immediately with Windows install command.
+    const detected = await detectHostExternalAgents({
+      dataDir: winDataDir,
+      platform: 'win32',
+      env: { PATH: '', PATHEXT: '.EXE;.CMD' },
+      probeCommand: async (_cmd, args) =>
+        args.includes('--version')
+          ? { ok: true, stdout: 'agy 1.6.4\n', stderr: '' }
+          : { ok: false, stdout: '', stderr: '' },
+    });
+    const agyDetected = detected.items.find((i) => i.id === 'agy')!;
+    expect(agyDetected.status).toBe('ready');
+    expect(agyDetected.managed_install).toBe(true);
+    expect(agyDetected.auto_installable).toBe(true);
+    expect(agyDetected.install_command).toBe(
+      'irm https://antigravity.google/cli/install.ps1 | iex',
+    );
+
+    // 2. Linux .tar.gz extraction via tar (shell: false) installs executable <toolsRoot>/bin/agy
+    const linuxDataDir = makeTempDir('ailora-adr0102-agy-linux-');
+    tempDirs.push(linuxDataDir);
+    const fakeTarBytes = Buffer.from('fake-tar-gz-payload');
+    const tarSha512 = createHash('sha512').update(fakeTarBytes).digest('hex');
+    const tarFake = createFakeChildProcess();
+    let capturedTarArgs: readonly string[] = [];
+    const linuxInstaller = new HostAgentInstaller({
+      dataDir: linuxDataDir,
+      platform: 'linux',
+      arch: 'x64',
+      isMuslLinux: () => false,
+      downloadReleaseAsset: async (input) => {
+        if (!input.destPath) {
+          expect(input.url).toContain('/manifests/linux_amd64.json');
+          return {
+            text: JSON.stringify({
+              version: '1.6.4',
+              url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4/linux-x64/cli_linux_x64.tar.gz',
+              sha512: tarSha512,
+            }),
+          };
+        }
+        writeFileSync(input.destPath, fakeTarBytes);
+        return { sha512: tarSha512 };
+      },
+      spawnInstall: (input) => {
+        capturedTarArgs = input.args;
+        // Simulate tar extracting the expected archive binary into cwd (`extractDir`)
+        writeFileSync(join(input.cwd, 'antigravity'), '#!/bin/sh\necho agy 1.6.4\n', 'utf8');
+        setTimeout(() => tarFake.emitExit(0), 5);
+        return tarFake.child;
+      },
+    });
+    linuxInstaller.startInstall('agy', { confirmed: true });
+    await vi.waitFor(() => {
+      expect(linuxInstaller.getStatus('agy')?.status).toBe('completed');
+    });
+    expect(capturedTarArgs).toContain('-xzf');
+    expect(capturedTarArgs).toContain('antigravity');
+    expect(existsSync(join(resolveHostAgentToolsRoot(linuxDataDir), 'bin', 'agy'))).toBe(true);
+
+    // 3. SHA-512 mismatch fails closed without placing any binary
+    const badShaDir = makeTempDir('ailora-adr0102-agy-badsha-');
+    tempDirs.push(badShaDir);
+    const badShaInstaller = new HostAgentInstaller({
+      dataDir: badShaDir,
+      platform: 'win32',
+      arch: 'x64',
+      downloadReleaseAsset: async (input) => {
+        if (!input.destPath) {
+          return {
+            text: JSON.stringify({
+              version: '1.6.4',
+              url: 'https://storage.googleapis.com/antigravity-public/cli_windows_x64.exe',
+              sha512: 'a'.repeat(128),
+            }),
+          };
+        }
+        writeFileSync(input.destPath, fakeExeBytes);
+        return { sha512: 'b'.repeat(128) };
+      },
+    });
+    badShaInstaller.startInstall('agy', { confirmed: true });
+    await vi.waitFor(() => {
+      expect(badShaInstaller.getStatus('agy')?.status).toBe('failed');
+    });
+    expect(badShaInstaller.getStatus('agy')?.error_code).toBe('ERR_CHECKSUM_MISMATCH');
+    expect(existsSync(join(resolveHostAgentToolsRoot(badShaDir), 'bin', 'agy.exe'))).toBe(false);
+
+    // 4. Disallowed download host fails closed
+    const badHostDir = makeTempDir('ailora-adr0102-agy-badhost-');
+    tempDirs.push(badHostDir);
+    const badHostInstaller = new HostAgentInstaller({
+      dataDir: badHostDir,
+      platform: 'linux',
+      arch: 'x64',
+      isMuslLinux: () => false,
+      downloadReleaseAsset: async () => ({
+        text: JSON.stringify({
+          version: '1.6.4',
+          url: 'https://evil.example.com/agy.tar.gz',
+          sha512: 'a'.repeat(128),
+        }),
+      }),
+    });
+    badHostInstaller.startInstall('agy', { confirmed: true });
+    await vi.waitFor(() => {
+      expect(badHostInstaller.getStatus('agy')?.status).toBe('failed');
+    });
+    expect(badHostInstaller.getStatus('agy')?.error_message).toContain('not in the pinned');
+
+    // 5. Musl Linux and unsupported architectures fail synchronously with clear error
+    const muslInstaller = new HostAgentInstaller({
+      dataDir: badHostDir,
+      platform: 'linux',
+      arch: 'x64',
+      isMuslLinux: () => true,
+    });
+    expect(() => muslInstaller.startInstall('agy', { confirmed: true })).toThrow(/glibc/);
+
+    const arm32Installer = new HostAgentInstaller({
+      dataDir: badHostDir,
+      platform: 'linux',
+      arch: 'arm',
+      isMuslLinux: () => false,
+    });
+    expect(() => arm32Installer.startInstall('agy', { confirmed: true })).toThrow(
+      /does not provide an official binary/,
+    );
+
+    // 6. shutdown() cleanly aborts an in-flight AGY download
+    const abortDir = makeTempDir('ailora-adr0102-agy-abort-');
+    tempDirs.push(abortDir);
+    let signalAborted = false;
+    const abortInstaller = new HostAgentInstaller({
+      dataDir: abortDir,
+      platform: 'linux',
+      arch: 'x64',
+      isMuslLinux: () => false,
+      downloadReleaseAsset: (input) =>
+        new Promise((_resolve, reject) => {
+          input.signal.addEventListener('abort', () => {
+            signalAborted = true;
+            reject(new Error('aborted'));
+          });
+        }),
+    });
+    abortInstaller.startInstall('agy', { confirmed: true });
+    await abortInstaller.shutdown();
+    expect(signalAborted).toBe(true);
+    expect(abortInstaller.getStatus('agy')?.status).toBe('failed');
+    expect(abortInstaller.getStatus('agy')?.error_code).toBe('ERR_SHUTDOWN');
+
+    // 7. Strict URL host/protocol/port/credential allowlist & manifest validation
+    expect(() => assertAllowedAgyUrl('http://storage.googleapis.com/x.exe')).toThrow(/HTTPS/);
+    expect(() => assertAllowedAgyUrl('https://user:pass@storage.googleapis.com/x.exe')).toThrow(
+      /credentials/,
+    );
+    expect(() => assertAllowedAgyUrl('https://storage.googleapis.com:8443/x.exe')).toThrow(
+      /default HTTPS port/,
+    );
+    expect(() => assertAllowedAgyUrl('https://127.0.0.1/x.exe')).toThrow(/pinned/);
+    expect(() => assertAllowedAgyUrl('https://storage.googleapis.com.evil.example/x.exe')).toThrow(
+      /pinned/,
+    );
+    expect(() =>
+      parseAgyReleaseManifest(
+        JSON.stringify({
+          version: '../evil',
+          url: 'https://storage.googleapis.com/x.exe',
+          sha512: 'a'.repeat(128),
+        }),
+      ),
+    ).toThrow(/version/);
+    expect(() =>
+      parseAgyReleaseManifest(
+        JSON.stringify({
+          version: '1.6.4',
+          url: 'https://storage.googleapis.com/x.exe',
+          sha512: 'not-hex',
+        }),
+      ),
+    ).toThrow(/SHA-512/);
+
+    // 8. Symlink entry extracted from tar is rejected without installing any binary
+    const symDir = makeTempDir('ailora-adr0102-agy-symlink-');
+    tempDirs.push(symDir);
+    const symTarFake = createFakeChildProcess();
+    const realOutside = join(symDir, 'outside-target');
+    writeFileSync(realOutside, 'outside', 'utf8');
+    const symInstaller = new HostAgentInstaller({
+      dataDir: symDir,
+      platform: 'linux',
+      arch: 'x64',
+      isMuslLinux: () => false,
+      downloadReleaseAsset: async (input) => {
+        if (!input.destPath) {
+          return {
+            text: JSON.stringify({
+              version: '1.6.4',
+              url: 'https://storage.googleapis.com/antigravity-public/cli_linux_x64.tar.gz',
+              sha512: tarSha512,
+            }),
+          };
+        }
+        writeFileSync(input.destPath, fakeTarBytes);
+        return { sha512: tarSha512 };
+      },
+      spawnInstall: (input) => {
+        symlinkSync(realOutside, join(input.cwd, 'antigravity'));
+        setTimeout(() => symTarFake.emitExit(0), 5);
+        return symTarFake.child;
+      },
+    });
+    symInstaller.startInstall('agy', { confirmed: true });
+    await vi.waitFor(() => {
+      expect(symInstaller.getStatus('agy')?.status).toBe('failed');
+    });
+    expect(symInstaller.getStatus('agy')?.error_message).toContain('not a regular file');
+    expect(existsSync(join(resolveHostAgentToolsRoot(symDir), 'bin', 'agy'))).toBe(false);
+
+    // 9. shutdown() during tar extraction kills the child process cleanly
+    const extractAbortDir = makeTempDir('ailora-adr0102-agy-tarabort-');
+    tempDirs.push(extractAbortDir);
+    const hangingTar = createFakeChildProcess();
+    let tarSpawned = false;
+    const extractAbortInstaller = new HostAgentInstaller({
+      dataDir: extractAbortDir,
+      platform: 'linux',
+      arch: 'x64',
+      isMuslLinux: () => false,
+      downloadReleaseAsset: async (input) => {
+        if (!input.destPath) {
+          return {
+            text: JSON.stringify({
+              version: '1.6.4',
+              url: 'https://storage.googleapis.com/antigravity-public/cli_linux_x64.tar.gz',
+              sha512: tarSha512,
+            }),
+          };
+        }
+        writeFileSync(input.destPath, fakeTarBytes);
+        return { sha512: tarSha512 };
+      },
+      spawnInstall: () => {
+        tarSpawned = true;
+        return hangingTar.child;
+      },
+    });
+    extractAbortInstaller.startInstall('agy', { confirmed: true });
+    await vi.waitFor(() => expect(tarSpawned).toBe(true));
+    await extractAbortInstaller.shutdown();
+    expect(hangingTar.child.kill).toHaveBeenCalled();
+    expect(extractAbortInstaller.getStatus('agy')?.error_code).toBe('ERR_SHUTDOWN');
+
+    // 10. Real loopback HTTP CONNECT proxy: ClientRequest 'close' after HTTP 200 CONNECT
+    // MUST NOT prematurely fail the TLS handshake before ClientHello reaches the target socket.
+    let receivedTlsClientHello = false;
+    const tcpTarget = createNetServer((sock) => {
+      sock.once('data', (chunk) => {
+        // TLS record type 0x16 = Handshake (ClientHello)
+        if (chunk.length > 0 && chunk[0] === 0x16) {
+          receivedTlsClientHello = true;
+        }
+        // Send non-TLS bytes so TLS handshake fails cleanly with a TLS protocol error (proving
+        // we proceeded past CONNECT 'close' into real TLS negotiation rather than failing on CONNECT).
+        sock.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+      });
+    });
+    await new Promise<void>((resolve) => tcpTarget.listen(0, '127.0.0.1', () => resolve()));
+    const targetAddr = tcpTarget.address();
+    const targetPort = typeof targetAddr === 'object' && targetAddr ? targetAddr.port : 0;
+
+    const proxyServer = createHttpServer();
+    proxyServer.on('connect', (_req, clientSocket, head) => {
+      const upstream = netConnect(targetPort, '127.0.0.1', () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head.length > 0) upstream.write(head);
+        upstream.pipe(clientSocket);
+        clientSocket.pipe(upstream);
+      });
+      upstream.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => upstream.destroy());
+    });
+    await new Promise<void>((resolve) => proxyServer.listen(0, '127.0.0.1', () => resolve()));
+    const proxyAddr = proxyServer.address();
+    const proxyPort = typeof proxyAddr === 'object' && proxyAddr ? proxyAddr.port : 0;
+
+    try {
+      const ac = new AbortController();
+      let caughtErr: Error | null = null;
+      try {
+        await openProxiedTlsSocket(
+          `http://127.0.0.1:${proxyPort}`,
+          new URL('https://storage.googleapis.com/test'),
+          ac.signal,
+        );
+      } catch (err) {
+        caughtErr = err instanceof Error ? err : new Error(String(err));
+      }
+      expect(receivedTlsClientHello).toBe(true);
+      expect(caughtErr).not.toBeNull();
+      expect(caughtErr!.message).not.toContain('Proxy CONNECT closed unexpectedly');
+    } finally {
+      await new Promise<void>((resolve) => proxyServer.close(() => resolve()));
+      await new Promise<void>((resolve) => tcpTarget.close(() => resolve()));
+    }
+
+    // 11. Aborting openProxiedTlsSocket mid-CONNECT against a hanging proxy MUST reject cleanly
+    // with ERR_ABORTED and MUST NOT emit an unhandled ClientRequest 'error' event.
+    const hangingSockets: import('node:net').Socket[] = [];
+    const hangingProxy = createNetServer((sock) => {
+      hangingSockets.push(sock);
+      // Intentionally never respond to CONNECT so abort fires mid-CONNECT.
+    });
+    await new Promise<void>((resolve) => hangingProxy.listen(0, '127.0.0.1', () => resolve()));
+    const hangingAddr = hangingProxy.address();
+    const hangingPort = typeof hangingAddr === 'object' && hangingAddr ? hangingAddr.port : 0;
+    try {
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(), 25);
+      await expect(
+        openProxiedTlsSocket(
+          `http://127.0.0.1:${hangingPort}`,
+          new URL('https://storage.googleapis.com/test'),
+          ac.signal,
+        ),
+      ).rejects.toThrow(/aborted/i);
+      // Give Node socket close listeners a tick to verify zero unhandled 'error' events fire.
+      await new Promise((r) => setTimeout(r, 40));
+    } finally {
+      for (const sock of hangingSockets) sock.destroy();
+      await new Promise<void>((resolve) => hangingProxy.close(() => resolve()));
+    }
   });
 
   it('HostAgentLoginManager handles device_code, oauth_code_paste, SSRF-locked callback replay, and Vault/stdin api_key', async () => {

@@ -13,6 +13,7 @@ import {
   AiloraError,
   DetectedExternalAgentSchema,
   KNOWN_EXTERNAL_AGENT_CLIS,
+  resolveExternalAgentInstallCommand,
   type DetectedExternalAgent,
   type KnownExternalAgentCliSpec,
 } from '@ailora/protocol';
@@ -315,7 +316,7 @@ async function detectOneCli(
     base_command: spec.base_command,
     base_installed: baseInstalled,
     version,
-    install_command: spec.install_command,
+    install_command: resolveExternalAgentInstallCommand(spec, options.platform),
     bridge_install_command: spec.bridge_install_command,
     login_command: spec.login_command,
     auto_installable: spec.auto_installable,

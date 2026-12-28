@@ -103,6 +103,14 @@ export interface CopyBundle {
     readonly providerCloud: string;
     readonly providerLocalChrome: string;
     readonly youControl: string;
+    readonly startPageTab: string;
+    readonly newSessionLabel: string;
+    readonly recentSessionsTitle: string;
+    readonly reopenBtn: string;
+    readonly quickLoginsTitle: string;
+    readonly quickLocalTabsTitle: string;
+    readonly toggleKeyboardLabel: string;
+    readonly imeInputProxyLabel: string;
     readonly ribbonNeedsTakeoverSuffix: string;
     readonly ribbonActiveSuffix: (count: number) => string;
   };
@@ -120,6 +128,12 @@ export interface CopyBundle {
     readonly setupInChatWhisper: string;
     readonly emptyUnconfiguredTitle: string;
     readonly emptyUnconfiguredDesc: string;
+    readonly emptyPillarAddressTitle: string;
+    readonly emptyPillarAddressDesc: string;
+    readonly emptyPillarBranchTitle: string;
+    readonly emptyPillarBranchDesc: string;
+    readonly emptyPillarTrustTitle: string;
+    readonly emptyPillarTrustDesc: string;
     readonly emptyInbox: string;
     readonly emptySent: string;
     readonly noSubject: string;
@@ -510,7 +524,7 @@ const ZH: CopyBundle = {
     tabLocalChrome: '本机 Chrome',
     emptyTitle: '云端浏览器待命中',
     emptyBody:
-      '在上方输入网址就能直接打开，提前登好常用账号并记住登录态；Ailora 浏览网页时也会在这里实时显示。',
+      '输入网址就能直接打开，提前登好常用账号并记住登录态；Ailora 浏览网页时也会在这里实时显示。',
     liveConnecting: '正在连上实时画面…',
     liveDisconnectedBanner: '实时画面已断开，当前显示最近快照。',
     liveReconnectBtn: '重新连接',
@@ -573,7 +587,8 @@ const ZH: CopyBundle = {
     copiedPairBundle: '已复制，去 Chrome 扩展侧栏粘贴点「连接」即可',
     pairStepsTitle: '三步连上本机 Chrome',
     pairStep1: '1. 在电脑 Chrome 打开扩展管理页，开启开发者模式并加载 Ailora 扩展文件夹。',
-    pairStep2: '2. 点上方「一键复制配对信息」，在 Chrome 扩展侧栏粘贴进配对框并点「连接」。',
+    pairStep2:
+      '2. 点上方「生成一次配对码」并一键复制配对信息，在 Chrome 扩展侧栏粘贴进配对框并点「连接」。',
     pairStep3: '3. 切到你想共享的网页标签，点「让 Ailora 使用此标签页」即可，随时可收回。',
     connectedBadge: '已连接',
     offlineBadge: '未连接',
@@ -585,6 +600,14 @@ const ZH: CopyBundle = {
     providerCloud: '云端浏览器',
     providerLocalChrome: '本机 Chrome 标签',
     youControl: '你在控制',
+    startPageTab: '起始页',
+    newSessionLabel: '打开新网页',
+    recentSessionsTitle: '最近浏览',
+    reopenBtn: '重新打开',
+    quickLoginsTitle: '已记住的站点',
+    quickLocalTabsTitle: '已授权的本机标签',
+    toggleKeyboardLabel: '输入辅助栏',
+    imeInputProxyLabel: '页面键盘与中文输入',
     ribbonNeedsTakeoverSuffix: '（等待你接管）',
     ribbonActiveSuffix: (count: number) => `（${count} 个活跃会话）`,
   },
@@ -603,6 +626,12 @@ const ZH: CopyBundle = {
     emptyUnconfiguredTitle: '还没有专属信箱',
     emptyUnconfiguredDesc:
       '配好专属信箱后，你可以直接转发或发邮件给助手，每条邮件链都会在独立的邮件支线里处理，不会占满主对话上下文。',
+    emptyPillarAddressTitle: '专属收发地址',
+    emptyPillarAddressDesc: '与私人邮箱分开，一键复制即可转发或对外联络。',
+    emptyPillarBranchTitle: '独立邮件支线',
+    emptyPillarBranchDesc: '每条邮件链单独跟进，不会把主对话塞满。',
+    emptyPillarTrustTitle: '身份校验隔离',
+    emptyPillarTrustDesc: '本人来信验签后直达，外部来信默认隔离查看。',
     emptyInbox: '收件箱眼下清净，还没有收到邮件。',
     emptySent: '还没有通过助手发出去的邮件。',
     noSubject: '无主题',
@@ -1080,7 +1109,7 @@ const EN: CopyBundle = {
     tabLocalChrome: 'Local Chrome',
     emptyTitle: 'Cloud browser ready',
     emptyBody:
-      'Enter any public URL above to open your native cloud Chrome and sign in ahead of time. Active browsing runs also stream live here.',
+      'Enter any public URL to open your native cloud Chrome and sign in ahead of time. Active browsing runs also stream live here.',
     liveConnecting: 'Connecting live view...',
     liveDisconnectedBanner: 'Live view disconnected. Showing the latest snapshot.',
     liveReconnectBtn: 'Reconnect',
@@ -1151,7 +1180,7 @@ const EN: CopyBundle = {
     pairStep1:
       '1. Open chrome://extensions, turn on Developer mode, and load the Ailora extension folder.',
     pairStep2:
-      '2. Copy the pairing bundle above, paste it into the extension side panel, and click Connect.',
+      '2. Click Generate pairing code above, copy the pairing bundle, paste it into the extension side panel, and click Connect.',
     pairStep3: '3. Open the tab you want to share and click Grant this tab. Revoke anytime.',
     connectedBadge: 'Connected',
     offlineBadge: 'Offline',
@@ -1164,6 +1193,14 @@ const EN: CopyBundle = {
     providerCloud: 'Cloud browser',
     providerLocalChrome: 'Local Chrome tab',
     youControl: 'You control',
+    startPageTab: 'Start page',
+    newSessionLabel: 'Open new page',
+    recentSessionsTitle: 'Recent',
+    reopenBtn: 'Reopen',
+    quickLoginsTitle: 'Saved sites',
+    quickLocalTabsTitle: 'Granted local tabs',
+    toggleKeyboardLabel: 'Text and key bar',
+    imeInputProxyLabel: 'Page keyboard and text input',
     ribbonNeedsTakeoverSuffix: ' (needs takeover)',
     ribbonActiveSuffix: (count: number) => ` (${count} active)`,
   },
@@ -1183,6 +1220,12 @@ const EN: CopyBundle = {
     emptyUnconfiguredTitle: 'No dedicated mailbox yet',
     emptyUnconfiguredDesc:
       'Once connected, you can email or forward messages to your assistant. Each email chain opens in its own isolated branch without cluttering your main thread.',
+    emptyPillarAddressTitle: 'Dedicated address',
+    emptyPillarAddressDesc: 'Separate from your personal inbox and ready to copy anytime.',
+    emptyPillarBranchTitle: 'Isolated branches',
+    emptyPillarBranchDesc: 'Every mail thread runs in its own branch without crowding main chat.',
+    emptyPillarTrustTitle: 'Verified trust',
+    emptyPillarTrustDesc: 'Verified owner mail routes directly while external mail stays isolated.',
     emptyInbox: 'Your assistant inbox is quiet right now.',
     emptySent: 'No outgoing emails sent yet.',
     noSubject: 'No subject',

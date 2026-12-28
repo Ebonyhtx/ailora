@@ -457,6 +457,7 @@
     justify-content: space-between;
     gap: var(--ailora-space-16);
     padding: var(--ailora-space-24) var(--ailora-space-32) var(--ailora-space-16);
+    border-bottom: 1px solid var(--ailora-border-subtle);
     flex-shrink: 0;
   }
   .settings-main-heading {
@@ -499,7 +500,7 @@
     transform: scale(0.94);
   }
   .settings-notice {
-    margin: 0 var(--ailora-space-32) var(--ailora-space-12);
+    margin: var(--ailora-space-12) var(--ailora-space-32) var(--ailora-space-12);
     padding: var(--ailora-space-10) var(--ailora-space-16);
     border-radius: var(--ailora-radius-medium);
     background: var(--ailora-surface-elevated);
@@ -520,7 +521,7 @@
     min-width: 0;
   }
   .settings-body {
-    padding: var(--ailora-space-2) var(--ailora-space-32) var(--ailora-space-32);
+    padding: var(--ailora-space-12) var(--ailora-space-32) var(--ailora-space-32);
   }
   .settings-body-content {
     min-width: 0 !important;
@@ -2104,10 +2105,10 @@
       font-size: var(--ailora-text-lg);
     }
     .settings-notice {
-      margin: 0 var(--ailora-space-16) var(--ailora-space-10);
+      margin: var(--ailora-space-10) var(--ailora-space-16) var(--ailora-space-10);
     }
     .settings-body {
-      padding: var(--ailora-space-2) var(--ailora-space-16) var(--ailora-space-24);
+      padding: var(--ailora-space-10) var(--ailora-space-16) var(--ailora-space-24);
     }
     .settings-card {
       padding: var(--ailora-space-16);

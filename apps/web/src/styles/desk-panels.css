@@ -1240,13 +1240,347 @@
   }
 
   .ailora-dialog.ailora-dialog-browser {
-    width: min(860px, calc(100vw - 24px));
-    max-height: min(820px, 90dvh);
+    width: min(1080px, calc(100vw - 32px));
+    max-height: min(880px, 92dvh);
   }
   dialog.ailora-dialog.ailora-dialog-browser[open] {
     display: flex;
     flex-direction: column;
     overflow: hidden;
+  }
+
+  /* Unified Browser Workspace Window (ADR-0104 polish) */
+  .browser-workspace-shell {
+    display: flex;
+    flex-direction: column;
+    max-width: var(--ailora-breakpoint-wide, 1440px);
+    width: 100%;
+    margin-inline: auto;
+    height: calc(100dvh - 104px);
+    max-height: calc(100dvh - 104px);
+    min-height: 520px;
+  }
+  .browser-workspace-shell[data-docked='true'] {
+    max-width: none;
+    height: calc(100dvh - 96px);
+    max-height: calc(100dvh - 96px);
+    min-height: 460px;
+  }
+  .browser-window-frame {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    background: var(--ailora-surface-elevated);
+    border: 1px solid var(--ailora-border-subtle);
+    border-radius: var(--ailora-radius-card);
+    box-shadow: var(--ailora-shadow-card);
+    overflow: clip;
+  }
+  .browser-window-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ailora-space-8);
+    padding: var(--ailora-space-6) var(--ailora-space-10);
+    background: var(--ailora-surface-subtle);
+    border-bottom: 1px solid var(--ailora-border-subtle);
+    flex-shrink: 0;
+  }
+  .browser-session-tabs {
+    display: flex;
+    align-items: center;
+    gap: var(--ailora-space-4);
+    flex: 1 1 240px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .browser-session-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .browser-tab-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--ailora-space-6);
+    max-width: 240px;
+    min-height: var(--ailora-touch-target-min, 44px);
+    padding: 0 var(--ailora-space-10);
+    border-radius: var(--ailora-radius-medium);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ailora-text-secondary);
+    font-size: var(--ailora-text-xs);
+    flex-shrink: 0;
+  }
+  .browser-tab-chip[data-active='true'] {
+    background: var(--ailora-surface-elevated);
+    border-color: var(--ailora-border-subtle);
+    color: var(--ailora-text-primary);
+    box-shadow: var(--ailora-shadow-soft);
+  }
+  .browser-stage-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ailora-space-8);
+    padding: var(--ailora-space-8) var(--ailora-space-12);
+    background: var(--ailora-surface-elevated);
+    border-bottom: 1px solid var(--ailora-border-subtle);
+    flex-shrink: 0;
+  }
+  .browser-omnibox {
+    display: flex;
+    align-items: center;
+    gap: var(--ailora-space-6);
+    flex: 1 1 220px;
+    min-width: 0;
+    min-height: var(--ailora-touch-target-min, 44px);
+    padding: 0 var(--ailora-space-8) 0 var(--ailora-space-12);
+    border-radius: var(--ailora-radius-pill);
+    background: var(--ailora-surface-subtle);
+    border: 1px solid var(--ailora-border-subtle);
+  }
+  .browser-omnibox:focus-within {
+    border-color: var(--ailora-border-strong);
+    background: var(--ailora-surface-paper);
+  }
+  .browser-canvas-stage {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1 1 0%;
+    width: 100%;
+    min-height: 0;
+    background: color-mix(in srgb, var(--ailora-text-primary) 4%, var(--ailora-surface-subtle));
+    overflow: hidden;
+    user-select: none;
+  }
+  .browser-canvas-stage:focus-within {
+    outline: var(--ailora-focus-width) solid var(--ailora-focus-color);
+    outline-offset: calc(var(--ailora-focus-offset) * -1);
+  }
+  .browser-canvas-stage[data-compact='true'] {
+    flex: 0 0 auto;
+    height: clamp(320px, 52dvh, 520px);
+    max-height: 60dvh;
+  }
+  .browser-canvas-stage[data-takeover='true']::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 0;
+    height: 2px;
+    background: var(--ailora-accent-seal);
+    z-index: 2;
+    pointer-events: none;
+  }
+  .browser-canvas-stage[data-paused='true']::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 0;
+    height: 2px;
+    background: var(--ailora-accent-amber);
+    z-index: 2;
+    pointer-events: none;
+  }
+  .browser-ime-proxy {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    resize: none;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .browser-start-page {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--ailora-space-32) var(--ailora-space-24);
+    background: var(--ailora-surface-paper);
+  }
+  @media (max-width: 767px) {
+    .browser-workspace-shell {
+      height: auto;
+      max-height: none;
+      min-height: 0;
+    }
+    .browser-window-top {
+      gap: var(--ailora-space-6);
+      padding: var(--ailora-space-6) var(--ailora-space-8);
+    }
+    .browser-stage-toolbar {
+      gap: var(--ailora-space-6);
+      padding: var(--ailora-space-6) var(--ailora-space-8);
+    }
+    .browser-omnibox {
+      flex: 1 1 150px;
+      padding: 0 var(--ailora-space-6) 0 var(--ailora-space-10);
+    }
+    .browser-canvas-stage {
+      flex: 0 0 auto;
+      aspect-ratio: 16 / 10;
+      min-height: 210px;
+      max-height: 55dvh;
+    }
+    .browser-start-page {
+      min-height: clamp(320px, 56dvh, 520px);
+      padding: var(--ailora-space-24) var(--ailora-space-16);
+    }
+  }
+
+  /* Unified Mailbox Stationery Desk (ADR-0101 polish) */
+  .mailbox-desk-shell {
+    display: flex;
+    flex-direction: column;
+    max-width: 1320px;
+    width: 100%;
+    margin-inline: auto;
+    min-height: calc(100dvh - 112px);
+  }
+  .mailbox-desk-shell[data-docked='true'] {
+    max-width: none;
+    min-height: calc(100dvh - 96px);
+  }
+  .mailbox-desk-frame {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    background: var(--ailora-surface-elevated);
+    border: 1px solid var(--ailora-border-subtle);
+    border-radius: var(--ailora-radius-card);
+    box-shadow: var(--ailora-shadow-card);
+    overflow: clip;
+  }
+  .mailbox-desk-topbar {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--ailora-space-12);
+    padding: var(--ailora-space-10) var(--ailora-space-16);
+    background: var(--ailora-surface-subtle);
+    border-bottom: 1px solid var(--ailora-border-subtle);
+  }
+  .mailbox-address-pill {
+    margin-inline-end: auto;
+  }
+  .mailbox-topbar-actions {
+    margin-inline-start: auto;
+  }
+  @media (max-width: 1023px) {
+    .mailbox-desk-topbar {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      row-gap: var(--ailora-space-8);
+      column-gap: var(--ailora-space-6);
+      padding: var(--ailora-space-8) var(--ailora-space-12);
+    }
+    .mailbox-desk-topbar[data-mobile-hidden='true'] {
+      display: none;
+    }
+    .mailbox-address-pill {
+      grid-column: 1 / -1;
+      grid-row: 2;
+      width: 100%;
+      margin-inline-end: 0;
+    }
+    .mailbox-topbar-actions {
+      grid-column: 2;
+      grid-row: 1;
+      margin-inline-start: 0;
+    }
+  }
+  .mailbox-desk-split {
+    display: grid;
+    grid-template-columns: minmax(0, 340px) minmax(0, 1fr);
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .mailbox-list-pane {
+    border-inline-end: 1px solid var(--ailora-border-subtle);
+    background: var(--ailora-surface-paper);
+    overflow-y: auto;
+    max-height: calc(100dvh - 188px);
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+  }
+  .mailbox-detail-pane {
+    background: var(--ailora-surface-elevated);
+    overflow-y: auto;
+    max-height: calc(100dvh - 188px);
+    padding: var(--ailora-space-32) var(--ailora-space-40);
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+  }
+  .mailbox-row-btn {
+    position: relative;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    border-bottom: 1px solid var(--ailora-border-subtle);
+    padding: var(--ailora-space-16) var(--ailora-space-16);
+    background: transparent;
+    cursor: pointer;
+  }
+  @media (min-width: 1024px) {
+    .mailbox-row-btn[data-selected='true'] {
+      background: var(--ailora-surface-elevated);
+    }
+    .mailbox-row-btn[data-selected='true']::before {
+      content: '';
+      position: absolute;
+      inset-block: var(--ailora-space-10);
+      inset-inline-start: 0;
+      width: 3px;
+      border-radius: 0 var(--ailora-radius-xs) var(--ailora-radius-xs) 0;
+      background: var(--ailora-accent-seal);
+    }
+  }
+  .mailbox-letter-quote {
+    margin: 0;
+    padding: var(--ailora-space-12) var(--ailora-space-16);
+    border-inline-start: 2px solid var(--ailora-border-strong);
+    background: var(--ailora-surface-subtle);
+    border-radius: 0 var(--ailora-radius-medium) var(--ailora-radius-medium) 0;
+    color: var(--ailora-text-secondary);
+    font-size: var(--ailora-text-xs);
+    line-height: 1.7;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .mailbox-onboarding-wrap {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    padding: var(--ailora-space-24) var(--ailora-space-16);
+  }
+  @media (max-width: 1023px) {
+    .mailbox-desk-split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .mailbox-list-pane {
+      border-inline-end: 0;
+      max-height: none;
+    }
+    .mailbox-detail-pane {
+      max-height: none;
+      padding: var(--ailora-space-20) var(--ailora-space-16);
+    }
   }
 
   /* Quiet editorial callout inside Self / Soul / Memory document view */

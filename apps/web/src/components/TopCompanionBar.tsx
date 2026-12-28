@@ -230,7 +230,15 @@ export function TopCompanionBar({
     const track = ribbonTrackRef.current;
     if (!track) return;
     const updateScrollEdges = () => {
-      const overflows = track.scrollWidth > track.clientWidth + 1;
+      const rawMax = track.parentElement
+        ? getComputedStyle(track.parentElement).maxWidth.trim()
+        : '';
+      const parentMax = rawMax.endsWith('px') ? Number.parseFloat(rawMax) : Number.NaN;
+      const availableW =
+        Number.isFinite(parentMax) && parentMax > 0
+          ? Math.max(track.clientWidth, parentMax - 2)
+          : track.clientWidth;
+      const overflows = track.scrollWidth > availableW + 1;
       setRibbonOverflows(overflows);
       setRibbonOverflowLeft(overflows && track.scrollLeft > 2);
       setRibbonOverflowRight(
@@ -244,11 +252,36 @@ export function TopCompanionBar({
         const btnRect = activeBtn.getBoundingClientRect();
         const trackRect = track.getBoundingClientRect();
         const btnLeftInTrack = btnRect.left - trackRect.left + track.scrollLeft;
-        const targetLeft = Math.max(
+        const desiredLeft = Math.max(
           0,
           Math.min(maxScroll, btnLeftInTrack - (track.clientWidth - btnRect.width) / 2),
         );
-        track.scrollLeft = targetLeft;
+        // Snap scrollLeft to a button boundary so compact mobile ribbons never slice an icon in half.
+        const children = Array.from(track.children).filter(
+          (node): node is HTMLElement => node instanceof HTMLElement && node.offsetWidth > 0,
+        );
+        const trackPadLeft = Number.parseFloat(getComputedStyle(track).paddingLeft) || 0;
+        const snapPoints = [0, maxScroll];
+        for (const child of children) {
+          const snap = Math.max(
+            0,
+            Math.min(maxScroll, Math.round(child.offsetLeft - trackPadLeft)),
+          );
+          snapPoints.push(snap);
+        }
+        let best = desiredLeft;
+        let bestDist = Number.POSITIVE_INFINITY;
+        for (const pt of snapPoints) {
+          if (btnLeftInTrack < pt || btnLeftInTrack + btnRect.width > pt + track.clientWidth + 1) {
+            continue;
+          }
+          const dist = Math.abs(pt - desiredLeft);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = pt;
+          }
+        }
+        track.scrollLeft = best;
       } else if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
         activeBtn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
       }
@@ -256,18 +289,18 @@ export function TopCompanionBar({
     };
     centerActiveAndMeasure();
     track.addEventListener('scroll', updateScrollEdges, { passive: true });
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(centerActiveAndMeasure);
-      ro.observe(track);
-      return () => {
-        track.removeEventListener('scroll', updateScrollEdges);
-        ro.disconnect();
-      };
-    }
+    // Always listen to window resize even when ResizeObserver exists: a capped compact ribbon
+    // track keeps the same box width while its parent max-width widens on viewport resize.
     window.addEventListener('resize', centerActiveAndMeasure);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(centerActiveAndMeasure);
+      ro.observe(track);
+    }
     return () => {
       track.removeEventListener('scroll', updateScrollEdges);
       window.removeEventListener('resize', centerActiveAndMeasure);
+      ro?.disconnect();
     };
   }, [
     activeBoardId,

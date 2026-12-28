@@ -684,8 +684,30 @@ describe('ADR-0100 dedicated Resend/AgentMail channel & owner binding UI', () =>
       />,
     );
     expect(screen.getByTestId('mailbox-empty-onboarding')).toBeTruthy();
+    // Unconfigured onboarding card renders only one Email settings trigger (zero duplicate header button).
+    expect(screen.getAllByRole('button', { name: copy.mailbox.openSettingsBtn })).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: copy.mailbox.setupInChatBtn }));
     expect(onSetupInChat).toHaveBeenCalledTimes(1);
+
+    // Load failure with mailbox=null MUST show honest load error only (never false unconfigured onboarding).
+    rerender(
+      <MailboxWorkspace
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        docked={false}
+        mailbox={null}
+        loading={false}
+        error={true}
+        onRefresh={onRefresh}
+        onOpenSettings={onOpenSettings}
+        onSetupInChat={onSetupInChat}
+        onOpenThread={onOpenThread}
+        onOpenInboundBranch={onOpenInboundBranch}
+      />,
+    );
+    expect(screen.getByRole('alert').textContent).toContain(copy.mailbox.loadError);
+    expect(screen.queryByTestId('mailbox-empty-onboarding')).toBeNull();
 
     // 2. Populated Mailbox renders active address, Inbox rows, Sent tab, and branch open/start actions.
     rerender(
@@ -809,8 +831,13 @@ describe('ADR-0100 dedicated Resend/AgentMail channel & owner binding UI', () =>
     fireEvent.click(screen.getByTestId('mailbox-branch-action'));
     expect(onOpenInboundBranch).toHaveBeenCalledWith('inb_2');
 
-    // Switching to Sent tab shows sent reply and source-thread jump.
-    fireEvent.click(screen.getByRole('tab', { name: /已发送/ }));
+    // Switching to Sent tab via keyboard ArrowRight shows sent reply and source-thread jump.
+    const inboxTab = screen.getByRole('tab', { name: /收件箱/ });
+    const sentTab = screen.getByRole('tab', { name: /已发送/ });
+    inboxTab.focus();
+    fireEvent.keyDown(inboxTab, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(sentTab);
+    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(sentTab.id);
     expect(screen.getByTestId('mailbox-outbound-row')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: copy.mailbox.openSourceThreadBtn }));
     expect(onOpenThread).toHaveBeenLastCalledWith('thr_mail_1');
