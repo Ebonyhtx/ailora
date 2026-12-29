@@ -167,8 +167,12 @@ export const DelegateWorkerInputSchema = z
     artifact_kinds: z.array(KnownArtifactKindSchema).max(24).optional(),
     style_notes: z.array(z.string().min(1).max(500)).max(12).optional(),
     external_commitment: z.boolean().optional(),
-    verify_depth: VerifyDepthSchema.optional(),
-    route_flags: RouteBriefFlagsSchema.optional(),
+    verify_depth: VerifyDepthSchema.optional().describe(
+      "Default 'auto' (Layer-0 + headless Chromium check). Set 'deep' ONLY for multi-file codebases/bundles or explicit user audit requests; omit/'auto' for single-file apps or docs.",
+    ),
+    route_flags: RouteBriefFlagsSchema.optional().describe(
+      'Set ONLY for multi-deliverable cross_artifact_consistency or external_fact_check; omit for single-file apps/docs.',
+    ),
     human_judgment_criteria: z.array(z.string().min(1).max(500)).max(24).optional(),
     human_checkpoints: z
       .array(

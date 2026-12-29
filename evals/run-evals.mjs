@@ -211,6 +211,8 @@ const cases = [
     check: (r) =>
       r.zero_artifact_research_none === true &&
       r.html_promotes_from_eval_01 === true &&
+      r.html_interactive_flags_still_fast_track === true &&
+      r.html_cross_or_fact_check_stays_eval === true &&
       r.html_promotes_from_eval_fc_01 === true &&
       r.markdown_single_promotes_from_fc === true &&
       r.markdown_multi_promotes_from_fc === true &&

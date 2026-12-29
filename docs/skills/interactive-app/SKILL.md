@@ -9,7 +9,7 @@ Use this playbook for interactive micro-apps, dashboards, calculators, trackers,
 
 ## Craft & Delivery Rules
 
-1. **One app, one folder**: write each self-contained single-file HTML at `apps/<deliverable_key>/index.html` (single app key: `"app"`, `<= 1 MiB`) or build a relative-asset bundle folder (`bundle_dir` with root `index.html`, e.g. Vite `base: "./"`). Distinct apps in one task use distinct keys and paths — never merge multiple apps into one HTML file.
+1. **One app, one file (or bundle when npm deps need bundling)**: for self-contained vanilla single-file HTML apps (no external npm packages required), write `apps/<deliverable_key>/index.html` directly in one file (single app key: `"app"`, `<= 1 MiB`) — do NOT scaffold multi-file `src/`, custom build scripts, test harnesses, or negative-control probe HTMLs. Only build a relative-asset bundle folder (`bundle_dir` with root `index.html`, e.g. Vite `base: "./"`) when third-party libraries or multi-file packaging are genuinely required. Distinct apps in one task use distinct keys and paths — never merge multiple apps into one HTML file.
 2. **Safe initialization & interaction**:
    - Use `button type="button"` with click/keydown handlers (sandboxed iframes omit `allow-forms`).
    - Initialize the opening view/page safely before calling any render/transition helper (never index with `-1` or out-of-range indices); first paint must render cleanly with zero page errors.
@@ -21,7 +21,7 @@ Use this playbook for interactive micro-apps, dashboards, calculators, trackers,
 4. **Design & accessibility**:
    - Use the injected Ailora DTCG CSS variables (`--surface-canvas`, `--surface-paper`, `--surface-elevated`, `--text-primary`, `--text-secondary`, `--text-muted`, `--accent-seal`, `--accent-indigo`, `--border-subtle`) rather than hard-coded black/white palettes.
    - Preserve `:focus-visible` outlines and text contrast `>= 4.5:1`. Use inline SVG with `currentColor` for UI icons (no emoji icons). Keep real interactive controls with clear empty/loaded states.
-5. **Publish**: verify single-file HTML once via `browser({ action: "smoke_test_html", html_path })` (`finish` verifies `bundle_dir` bundles directly), then call `finish` with `publish_boards`:
+5. **Publish**: verify single-file HTML once via `browser({ action: "smoke_test_html", html_path })` (`finish` verifies `bundle_dir` bundles directly). When `smoke_test_html` returns `ok: true`, call `finish` with `publish_boards` immediately — do NOT write or publish any unrequested verification `.md` report (`publish_to_collection` is only for user-requested documents):
 
 ```json
 {

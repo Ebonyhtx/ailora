@@ -966,6 +966,55 @@ export const gates = {
         browserSmokeVerified: true,
       });
 
+      const htmlInteractiveFlagsRun = await seedRoutedRun(
+        'eval-g19-html-app-flags',
+        'R-EVAL-01',
+        [
+          'dynamic_content',
+          'interactive_semantics',
+          'user_intent_alignment',
+          'artifact_kind_not_allowlisted',
+        ],
+        'static_html',
+      );
+      const htmlInteractiveFlags = reconcileRoute({
+        db,
+        run: htmlInteractiveFlagsRun,
+        criteria: ['支持 25 分钟专注与暂停继续'],
+        brief: {
+          deliverable_count: 1,
+          artifact_kind: 'static_html',
+          artifact_kinds: ['static_html'],
+          flags: {
+            dynamic_content: true,
+            interactive_semantics: true,
+            user_intent_alignment: true,
+          },
+        },
+        artifacts: [htmlArtifact],
+        browserSmokeVerified: true,
+      });
+
+      const htmlExternalFactRun = await seedRoutedRun(
+        'eval-g19-html-fact',
+        'R-EVAL-01',
+        ['external_fact_check', 'artifact_kind_not_allowlisted'],
+        'static_html',
+      );
+      const htmlExternalFact = reconcileRoute({
+        db,
+        run: htmlExternalFactRun,
+        criteria: ['核验外部财务数据'],
+        brief: {
+          deliverable_count: 1,
+          artifact_kind: 'static_html',
+          artifact_kinds: ['static_html'],
+          flags: { external_fact_check: true },
+        },
+        artifacts: [htmlArtifact],
+        browserSmokeVerified: true,
+      });
+
       const htmlFromFcRun = await seedRoutedRun('eval-g19-html-fc', 'R-EVAL-FC-01', [
         'incomplete_manifest',
       ]);
@@ -1097,6 +1146,13 @@ export const gates = {
           htmlFromEval.route === 'surface_only' &&
           htmlFromEval.matched_rule_id === 'R-SURFACE-01' &&
           htmlFromEval.reason_codes.includes('verified_single_html_fast_track'),
+        html_interactive_flags_still_fast_track:
+          htmlInteractiveFlags.route === 'surface_only' &&
+          htmlInteractiveFlags.matched_rule_id === 'R-SURFACE-01' &&
+          htmlInteractiveFlags.reason_codes.includes('verified_single_html_fast_track'),
+        html_cross_or_fact_check_stays_eval:
+          htmlExternalFact.route === 'independent_eval' &&
+          htmlExternalFact.matched_rule_id === 'R-EVAL-01',
         html_promotes_from_eval_fc_01:
           htmlFromFc.route === 'surface_only' &&
           htmlFromFc.matched_rule_id === 'R-SURFACE-01' &&

@@ -3843,6 +3843,56 @@ describe('@ailora/protocol ADR-0116 contract tightening, source_code, compact ic
     expect(fastHtml.human_checkpoint_required).toBe(false);
     expect(fastHtml.human_checkpoint_reasons).toEqual([]);
 
+    // Single smoke-verified HTML with dynamic_content/interactive_semantics/user_intent_alignment
+    // still takes Layer-1 verified_single_html_fast_track; only cross_artifact_consistency or
+    // external_fact_check (or verify_depth='deep' / is_app_bundle) keep it in Layer-2 R-EVAL-01.
+    const fastHtmlWithAppFlags = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'static_html',
+      artifact_kinds: ['static_html'],
+      browser_smoke_verified: true,
+      flags: {
+        dynamic_content: true,
+        interactive_semantics: true,
+        user_intent_alignment: true,
+      },
+    });
+    expect(fastHtmlWithAppFlags.route).toBe('surface_only');
+    expect(fastHtmlWithAppFlags.matched_rule_id).toBe('R-SURFACE-01');
+    expect(fastHtmlWithAppFlags.reason_codes).toEqual(['verified_single_html_fast_track']);
+
+    for (const blockingFlag of [
+      { cross_artifact_consistency: true },
+      { external_fact_check: true },
+    ] as const) {
+      const evalHtml = deriveRouteDecision({
+        deliverable_count: 1,
+        artifact_kind: 'static_html',
+        artifact_kinds: ['static_html'],
+        browser_smoke_verified: true,
+        flags: blockingFlag,
+      });
+      expect(evalHtml.route).toBe('independent_eval');
+      expect(evalHtml.matched_rule_id).toBe('R-EVAL-01');
+    }
+
+    // Static documents with user_intent_alignment / dynamic_content preserve existing R-EVAL-01 behavior
+    const docWithIntentAlignment = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      flags: { user_intent_alignment: true },
+    });
+    expect(docWithIntentAlignment.route).toBe('independent_eval');
+    expect(docWithIntentAlignment.matched_rule_id).toBe('R-EVAL-01');
+
+    // DelegateWorkerInputSchema carries explicit verify_depth & route_flags descriptions
+    expect(DelegateWorkerInputSchema.shape.verify_depth.description).toContain("'auto'");
+    expect(DelegateWorkerInputSchema.shape.verify_depth.description).toContain("'deep'");
+    expect(DelegateWorkerInputSchema.shape.route_flags.description).toContain(
+      'cross_artifact_consistency',
+    );
+
     // Explicit human_checkpoints + human_judgment_criteria activates blocking gate with companion reason
     const gatedHtml = deriveRouteDecision({
       deliverable_count: 1,

@@ -1016,7 +1016,8 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
     count === 1 &&
     singleKind === 'static_html' &&
     rawCriteria.length === 0 &&
-    !flagsComplex;
+    flags.cross_artifact_consistency !== true &&
+    flags.external_fact_check !== true;
   if (verifiedSingleHtmlCandidate) {
     return {
       ...base,

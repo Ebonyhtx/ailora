@@ -697,7 +697,12 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
         path: z.string().min(1),
         content: z.string(),
         artifact_title: z.string().max(160).optional(),
-        publish_to_collection: z.boolean().optional(),
+        publish_to_collection: z
+          .boolean()
+          .optional()
+          .describe(
+            'Set true ONLY for final user-requested Collection documents — NEVER for internal verification reports, build notes, or test logs (HTML apps publish solely via finish.publish_boards).',
+          ),
         expected_hash: z.string().optional(),
         overwrite: z.boolean().optional(),
         idempotency_key: z.string().min(1).max(128).optional(),
