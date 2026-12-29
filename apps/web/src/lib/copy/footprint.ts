@@ -65,21 +65,11 @@ export interface FootprintCopy {
   readonly reissueApprovalBtn: string;
   readonly ignoreApprovalBtn: string;
   readonly acceptanceCriterionPrefix: string;
-  readonly observationsAria: string;
-  readonly observationsHeading: string;
-  readonly observationsHint: string;
+  readonly stallGentleHint: string;
   readonly findingLiveness: string;
   readonly findingProgress: string;
   readonly findingCost: string;
   readonly findingAcceptance: string;
-  readonly signalLiveness: string;
-  readonly signalProgress: string;
-  readonly signalCost: string;
-  readonly signalAcceptance: string;
-  readonly signalOther: string;
-  readonly signalStatusRecorded: string;
-  readonly signalStatusQueued: string;
-  readonly signalStatusFailed: string;
   readonly recordsHeading: (count: number) => string;
   readonly noStepRecords: string;
   readonly contextEpisodesExpand: string;
@@ -229,21 +219,11 @@ export const FOOTPRINT_ZH: FootprintCopy = {
   reissueApprovalBtn: '重新发起',
   ignoreApprovalBtn: '忽略',
   acceptanceCriterionPrefix: '做到怎样：',
-  observationsAria: '运行观察',
-  observationsHeading: '运行观察（只读）',
-  observationsHint: '仅作观察记录，不会改动运行或发消息。',
+  stallGentleHint: '这一步思考耗时稍久，你可以点上方「补充方向」调整要求，或点「停笔」先停下来。',
   findingLiveness: '运行暂时没有新进展',
   findingProgress: '出现重复步骤',
   findingCost: '费用接近预算上限',
   findingAcceptance: '验收未通过',
-  signalLiveness: '运行节奏检查',
-  signalProgress: '进度检查',
-  signalCost: '费用检查',
-  signalAcceptance: '验收检查',
-  signalOther: '只读观察记录',
-  signalStatusRecorded: '已记录',
-  signalStatusQueued: '待处理',
-  signalStatusFailed: '未完成',
   recordsHeading: (count) => `过程记录（${count}）`,
   noStepRecords: '这一步还没有留下详细记录。',
   contextEpisodesExpand: '展开对话上下文片段',
@@ -390,21 +370,12 @@ export const FOOTPRINT_EN: FootprintCopy = {
   reissueApprovalBtn: 'Reissue',
   ignoreApprovalBtn: 'Ignore',
   acceptanceCriterionPrefix: 'Done when: ',
-  observationsAria: 'Read-only observations',
-  observationsHeading: 'Read-only observations',
-  observationsHint: 'Observed only; never changes actions or messages.',
+  stallGentleHint:
+    'This step is taking longer than usual. Use Steer above to adjust direction, or Stop to cancel.',
   findingLiveness: 'Run appears stalled',
   findingProgress: 'Repeated steps detected',
   findingCost: 'Cost is near the budget',
   findingAcceptance: 'Acceptance check failed',
-  signalLiveness: 'Liveness check',
-  signalProgress: 'Progress check',
-  signalCost: 'Budget check',
-  signalAcceptance: 'Acceptance check',
-  signalOther: 'Read-only signal',
-  signalStatusRecorded: 'recorded',
-  signalStatusQueued: 'queued',
-  signalStatusFailed: 'not recorded',
   recordsHeading: (count) => `Records (${count})`,
   noStepRecords: 'No detailed records for this step yet.',
   contextEpisodesExpand: 'Show conversation context episodes',

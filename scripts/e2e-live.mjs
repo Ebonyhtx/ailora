@@ -2663,10 +2663,39 @@ async function main() {
               state: 'visible',
               timeout: 10_000,
             });
-            await ensureRibbonOpen(mobileStartupPage);
+            // On compact mobile (<= 639px), MobileBottomNav hosts the 5 core workspaces cleanly
+            // without unfolding the desktop top bookmark ribbon, and the thread pill opens the bottom sheet.
+            const mobileBottomNav = mobileStartupPage.locator('nav.mobile-bottom-nav');
+            await mobileBottomNav.waitFor({ state: 'visible', timeout: 8_000 });
+            await mobileStartupPage.locator('[data-testid="mobile-thread-pill"]').click();
             await mobileStartupPage
-              .locator('nav.bookmark-ribbon button[aria-label="收藏"]')
-              .click();
+              .locator('[data-testid="mobile-branch-sheet"]')
+              .waitFor({ state: 'visible', timeout: 5_000 });
+            await mobileStartupPage.waitForTimeout(450);
+            await mobileStartupPage.screenshot({
+              path: join(screenshotsDir, 'S10-12-mobile-branch-sheet.png'),
+            });
+            await mobileStartupPage.keyboard.press('Escape');
+            await mobileStartupPage
+              .locator('[data-testid="mobile-branch-sheet"]')
+              .waitFor({ state: 'hidden', timeout: 5_000 });
+            await mobileStartupPage.locator('#topCompanionTrigger').click();
+            await mobileStartupPage
+              .locator('aside.companion-panel[data-open="true"]')
+              .waitFor({ state: 'visible', timeout: 5_000 });
+            await mobileStartupPage.waitForTimeout(400);
+            await mobileStartupPage.screenshot({
+              path: join(screenshotsDir, 'S10-12b-mobile-companion-panel.png'),
+            });
+            await mobileStartupPage.keyboard.press('Escape');
+            await mobileStartupPage
+              .locator('aside.companion-panel[data-open="false"]')
+              .waitFor({ state: 'attached', timeout: 5_000 });
+            await mobileStartupPage.waitForTimeout(260);
+            await mobileBottomNav.locator('button[data-nav="collection"]').click();
+            await mobileStartupPage
+              .locator('[data-testid="mobile-mini-portrait"]')
+              .waitFor({ state: 'visible', timeout: 5_000 });
             await mobileStartupPage
               .locator('.workspace-surface')
               .waitFor({ state: 'visible', timeout: 8_000 });

@@ -574,6 +574,8 @@ export interface SettingsCopy {
     readonly localHostEnabledToast: string;
     readonly localHostDisabledToast: string;
     readonly localHostWorkspacePrefix: string;
+    readonly localHostDetailsToggle: string;
+    readonly hostManualInstallToggle: string;
     readonly localHostErrorFallback: string;
     readonly errorDetailsToggle: string;
     readonly hostAuthSignedIn: string;
@@ -1128,7 +1130,7 @@ export const SETTINGS_ZH: SettingsCopy = {
     secretHiddenHint: '已隐藏 · 点右侧复制',
     copyOneTimeSecretAria: '复制一次性口令',
     noInviteEmpty:
-      '当前没有待使用的配对链接。点右上角「配对一台新设备」，会生成二维码和链接，用新手机或新电脑扫一扫就能加入。',
+      '当前没有待使用的配对链接。点击「配对一台新设备」，会生成二维码和链接，用新手机或新电脑扫一扫就能加入。',
     connectedEyebrow: '已连接',
     connectedDevicesTitle: '已连接的设备',
     connectedDevicesTitleCountTemplate: '已连接的设备（{count}）',
@@ -1233,7 +1235,7 @@ export const SETTINGS_ZH: SettingsCopy = {
     runnerEyebrow: '外部代理',
     runnerTitle: '外部代理（本地运行器）',
     runnerDesc:
-      '把本机已登录的外部代理经只主动联网的 ailora-runner 接入 Ailora。运行器不开放入站端口，配对令牌只保存在本机。',
+      '开启后，Ailora 可直接调用当前机器（或另行配对的电脑）上已装好并登录的代码助手；停用后则仅由 Ailora 自己处理。',
     runnerDisabled: '当前未启用外部运行器。服务端以 AILORA_RUNNER_ENABLED=true 启动后才能配对。',
     runnerEmpty: '还没有接入的本地运行器。点「生成配对码」开始接入。',
     runnerGenerateBtn: '生成配对码',
@@ -1257,9 +1259,9 @@ export const SETTINGS_ZH: SettingsCopy = {
     runnerRemoveConfirmBtn: '确认移除',
     runnerRemoveBtn: '移除',
     runnerRemovedToast: '已移除该运行器，正在运行的任务会立即停止。',
-    runnerHostCliTitle: '本机已检测到的外部代理 CLI',
+    runnerHostCliTitle: '本机代码助手',
     runnerHostCliDesc:
-      '仅检查本机可执行文件与版本，不会读取或上传任何登录凭据。可直接在下方一键安装并在应用内完成登录，无需打开终端。',
+      '已装好的排在最前；未安装的可一键安装并在应用内完成登录，不会上传你的账号密码。',
     runnerHostCliRefreshBtn: '重新检测',
     runnerHostCliLoading: '正在检测本机 CLI…',
     runnerHostCliError: '暂时无法检测本机 CLI，请稍后再试。',
@@ -1275,7 +1277,8 @@ export const SETTINGS_ZH: SettingsCopy = {
     runnerWorkflowHint:
       '接入后，可在对话中直接点名使用，或在「约定」详情里为定时任务指定执行方式。',
     localHostTitle: '本机一键接管',
-    localHostDesc: '在当前这台机器上自动拉起专属运行器，免手输配对命令即可调用已装好的代码代理。',
+    localHostDesc:
+      '开启后自动接管下方已装好并登录的代码助手，在对话里直接可用；点「停用」后会断开接管，不再调用它们。',
     localHostOnlineBadge: '在线运行中',
     localHostStartingBadge: '正在连接…',
     localHostStoppedBadge: '未启用',
@@ -1288,6 +1291,8 @@ export const SETTINGS_ZH: SettingsCopy = {
     localHostEnabledToast: '本机代理已上线，现在可以在对话或约定里直接调用。',
     localHostDisabledToast: '已停用本机代理。',
     localHostWorkspacePrefix: '工作区：',
+    localHostDetailsToggle: '查看工作区与连接详情',
+    hostManualInstallToggle: '手动安装命令',
     localHostErrorFallback: '本机代理当前启动异常，请稍后重试或重新检测。',
     errorDetailsToggle: '查看报错详情',
     hostAuthSignedIn: '已登录',
@@ -1964,7 +1969,7 @@ export const SETTINGS_EN: SettingsCopy = {
     runnerEyebrow: 'External agents',
     runnerTitle: 'External agents (local runner)',
     runnerDesc:
-      'Connect locally logged-in external agents through the outbound-only ailora-runner. It opens no inbound ports and keeps the device token on this computer.',
+      'When enabled, Ailora can invoke signed-in coding assistants on this machine (or another paired computer); when off, Ailora handles everything itself.',
     runnerDisabled:
       'External runner support is off. Start the server with AILORA_RUNNER_ENABLED=true before pairing.',
     runnerEmpty: 'No local runner connected yet. Generate a pairing code to start.',
@@ -1989,9 +1994,9 @@ export const SETTINGS_EN: SettingsCopy = {
     runnerRemoveConfirmBtn: 'Remove',
     runnerRemoveBtn: 'Remove',
     runnerRemovedToast: 'Runner removed; active tasks stop immediately.',
-    runnerHostCliTitle: 'Detected coding CLIs on this host',
+    runnerHostCliTitle: 'Coding assistants on this host',
     runnerHostCliDesc:
-      'Checks executable presence and version only; never reads or uploads credentials. Install and sign in directly below without opening a terminal.',
+      'Installed assistants appear first. Install others in one click and sign in right here; credentials stay local.',
     runnerHostCliRefreshBtn: 'Re-scan',
     runnerHostCliLoading: 'Scanning host CLIs...',
     runnerHostCliError: 'Could not scan host CLIs right now.',
@@ -2008,7 +2013,7 @@ export const SETTINGS_EN: SettingsCopy = {
       'Once connected, name an agent in chat or choose it under Execution backend on any scheduled agent routine.',
     localHostTitle: 'One-click on this host',
     localHostDesc:
-      'Automatically starts a dedicated runner on this machine so ready coding agents work with zero terminal commands.',
+      'Turn on to automatically use signed-in coding assistants installed on this machine in chat; turn off to disconnect them.',
     localHostOnlineBadge: 'Online',
     localHostStartingBadge: 'Connecting...',
     localHostStoppedBadge: 'Off',
@@ -2021,6 +2026,8 @@ export const SETTINGS_EN: SettingsCopy = {
     localHostEnabledToast: 'Host agents are online and ready in chat or routines.',
     localHostDisabledToast: 'Host runner turned off.',
     localHostWorkspacePrefix: 'Workspace: ',
+    localHostDetailsToggle: 'Workspace and connection details',
+    hostManualInstallToggle: 'Manual command',
     localHostErrorFallback: 'The host runner encountered a startup error. Please try again.',
     errorDetailsToggle: 'View error details',
     hostAuthSignedIn: 'Signed in',

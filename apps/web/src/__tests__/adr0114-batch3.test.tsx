@@ -13,6 +13,8 @@ import { ErrorBoundary } from '../components/ErrorBoundary.js';
 import { EditorialDocView } from '../components/EditorialDocView.js';
 import { ComposerIsland } from '../components/composer/ComposerIsland.js';
 import { ComposerDock } from '../components/ComposerDock.js';
+import { TopCompanionBar } from '../components/TopCompanionBar.js';
+import { CoolMode } from '../components/magicui/cool-mode.js';
 import { AiloraMotionProvider } from '../lib/motion-runtime.js';
 
 const copy = getCopy('zh-CN');
@@ -342,5 +344,391 @@ describe('ADR-0114 Batch 3: Mobile-First PWA, Stream De-Storm & Safe Markdown', 
     // Clicking explicit Edit button opens the editor cleanly.
     fireEvent.click(screen.getByRole('button', { name: copy.editAction }));
     expect(document.querySelector('textarea')).toBeTruthy();
+  });
+
+  it('preserves composer BorderBeam colorful glow when focused/streaming and renders mobile bottom sheet on <= 639px', () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.replace(/\s+/g, '') === '(max-width:639px)',
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    }));
+
+    const composerRef = { current: null as HTMLTextAreaElement | null };
+    const { container: composerBox } = render(
+      <AiloraMotionProvider intensity="full">
+        <ComposerDock
+          composerRef={composerRef}
+          uploadInputRef={{ current: null }}
+          value=""
+          streaming={true}
+          stagedRefs={[]}
+          stagedAttachments={[]}
+          transientNote={null}
+          recording={false}
+          copy={copy}
+          voiceState="idle"
+          onChangeText={vi.fn()}
+          onTypingChange={vi.fn()}
+          onRemoveRef={vi.fn()}
+          onUpdateSnippetRef={vi.fn()}
+          onAddSnippetRef={vi.fn()}
+          onClearReplyQuote={vi.fn()}
+          onStageFiles={vi.fn()}
+          onRemoveAttachment={vi.fn()}
+          onToggleVoice={vi.fn()}
+          onSend={vi.fn()}
+          onKeyDown={vi.fn()}
+        />
+      </AiloraMotionProvider>,
+    );
+    expect(composerBox.querySelector('.ailora-border-beam-fill')).not.toBeNull();
+    cleanup();
+
+    // Compact mobile TopCompanionBar hides desktop ribbon, shows thread pill, and uses bottom sheet.
+    const onSheetChange = vi.fn();
+    const { container: navBox, rerender } = render(
+      <AiloraMotionProvider intensity="off">
+        <TopCompanionBar
+          copy={copy}
+          displayName="Ailora"
+          presence="idle"
+          progress="idle"
+          liveVideoEnabled={false}
+          ribbonOpen={true}
+          mobileBranchSheetOpen={false}
+          onMobileBranchSheetOpenChange={onSheetChange}
+          companionPanelOpen={false}
+          workspaceView="dialogue"
+          activeBoardId={null}
+          threads={[
+            {
+              id: 'thread_main',
+              kind: 'main',
+              title: '主线',
+              parent_thread_id: null,
+              parent_message_id: null,
+              pinned: 0,
+              archived_at: null,
+              created_at: '2026-12-29T00:00:00.000Z',
+              updated_at: '2026-12-29T00:00:00.000Z',
+            },
+          ]}
+          activeThreadId="thread_main"
+          pinnedBoards={[]}
+          onClickCompanion={vi.fn()}
+          onFoldRibbon={vi.fn()}
+          onClickDialogueIcon={vi.fn()}
+          onOpenWatch={vi.fn()}
+          onOpenCollection={vi.fn()}
+          onOpenBoard={vi.fn()}
+          onWhisperCreateApp={vi.fn()}
+          onOpenSearch={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onSelectThread={vi.fn()}
+          onCreateBranch={vi.fn(async () => undefined)}
+          onRenameBranch={vi.fn(async () => undefined)}
+          onTogglePinBranch={vi.fn(async () => undefined)}
+          onToggleArchiveBranch={vi.fn(async () => undefined)}
+          onDeleteBranch={vi.fn(async () => undefined)}
+        />
+      </AiloraMotionProvider>,
+    );
+    expect(navBox.querySelector('nav.bookmark-ribbon')?.getAttribute('data-open')).toBe('false');
+    fireEvent.click(screen.getByTestId('mobile-thread-pill'));
+    expect(onSheetChange).toHaveBeenCalledWith(true);
+
+    rerender(
+      <AiloraMotionProvider intensity="off">
+        <TopCompanionBar
+          copy={copy}
+          displayName="Ailora"
+          presence="idle"
+          progress="idle"
+          liveVideoEnabled={false}
+          ribbonOpen={false}
+          mobileBranchSheetOpen={true}
+          onMobileBranchSheetOpenChange={onSheetChange}
+          companionPanelOpen={false}
+          workspaceView="dialogue"
+          activeBoardId={null}
+          threads={[
+            {
+              id: 'thread_main',
+              kind: 'main',
+              title: '主线',
+              parent_thread_id: null,
+              parent_message_id: null,
+              pinned: 0,
+              archived_at: null,
+              created_at: '2026-12-29T00:00:00.000Z',
+              updated_at: '2026-12-29T00:00:00.000Z',
+            },
+          ]}
+          activeThreadId="thread_main"
+          pinnedBoards={[]}
+          onClickCompanion={vi.fn()}
+          onFoldRibbon={vi.fn()}
+          onClickDialogueIcon={vi.fn()}
+          onOpenWatch={vi.fn()}
+          onOpenCollection={vi.fn()}
+          onOpenBoard={vi.fn()}
+          onWhisperCreateApp={vi.fn()}
+          onOpenSearch={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onSelectThread={vi.fn()}
+          onCreateBranch={vi.fn(async () => undefined)}
+          onRenameBranch={vi.fn(async () => undefined)}
+          onTogglePinBranch={vi.fn(async () => undefined)}
+          onToggleArchiveBranch={vi.fn(async () => undefined)}
+          onDeleteBranch={vi.fn(async () => undefined)}
+        />
+      </AiloraMotionProvider>,
+    );
+    expect(screen.getByTestId('mobile-branch-sheet')).toBeTruthy();
+    expect(navBox.querySelector('.anchored-popover')).toBeNull();
+
+    // Pressing Escape closes the mobile bottom sheet unless a top-level <dialog open> is active.
+    const openDialog = document.createElement('dialog');
+    openDialog.setAttribute('open', '');
+    document.body.appendChild(openDialog);
+    onSheetChange.mockClear();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onSheetChange).not.toHaveBeenCalled();
+    openDialog.remove();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onSheetChange).toHaveBeenCalledWith(false);
+
+    // Closing sheet restores focus cleanly to the mobile thread pill even when original trigger unmounted.
+    const rafCb: FrameRequestCallback[] = [];
+    const restoreRafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCb.push(cb);
+      return rafCb.length;
+    });
+    rerender(
+      <AiloraMotionProvider intensity="off">
+        <TopCompanionBar
+          copy={copy}
+          displayName="Ailora"
+          presence="idle"
+          progress="idle"
+          liveVideoEnabled={false}
+          ribbonOpen={false}
+          mobileBranchSheetOpen={false}
+          onMobileBranchSheetOpenChange={onSheetChange}
+          companionPanelOpen={false}
+          workspaceView="dialogue"
+          activeBoardId={null}
+          threads={[
+            {
+              id: 'thread_main',
+              kind: 'main',
+              title: '主线',
+              parent_thread_id: null,
+              parent_message_id: null,
+              pinned: 0,
+              archived_at: null,
+              created_at: '2026-12-29T00:00:00.000Z',
+              updated_at: '2026-12-29T00:00:00.000Z',
+            },
+          ]}
+          activeThreadId="thread_main"
+          pinnedBoards={[]}
+          onClickCompanion={vi.fn()}
+          onFoldRibbon={vi.fn()}
+          onClickDialogueIcon={vi.fn()}
+          onOpenWatch={vi.fn()}
+          onOpenCollection={vi.fn()}
+          onOpenBoard={vi.fn()}
+          onWhisperCreateApp={vi.fn()}
+          onOpenSearch={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onSelectThread={vi.fn()}
+          onCreateBranch={vi.fn(async () => undefined)}
+          onRenameBranch={vi.fn(async () => undefined)}
+          onTogglePinBranch={vi.fn(async () => undefined)}
+          onToggleArchiveBranch={vi.fn(async () => undefined)}
+          onDeleteBranch={vi.fn(async () => undefined)}
+        />
+      </AiloraMotionProvider>,
+    );
+    while (rafCb.length > 0) rafCb.shift()?.(16);
+    expect(document.activeElement).toBe(screen.getByTestId('mobile-thread-pill'));
+
+    // Tapping "+ 新建应用" inside mobile-branch-sheet hands focus to #ailoraComposer without rAF focus theft.
+    const composer = document.createElement('textarea');
+    composer.id = 'ailoraComposer';
+    document.body.appendChild(composer);
+    const onWhisperCreateApp = vi.fn(() => {
+      window.requestAnimationFrame(() => composer.focus());
+    });
+    const sheetProps = {
+      copy,
+      displayName: 'Ailora',
+      presence: 'idle' as const,
+      progress: 'idle' as const,
+      liveVideoEnabled: false,
+      ribbonOpen: false,
+      onMobileBranchSheetOpenChange: onSheetChange,
+      companionPanelOpen: false,
+      workspaceView: 'dialogue' as const,
+      activeBoardId: null,
+      threads: [
+        {
+          id: 'thread_main',
+          kind: 'main' as const,
+          title: '主线',
+          parent_thread_id: null,
+          parent_message_id: null,
+          pinned: 0,
+          archived_at: null,
+          created_at: '2026-12-29T00:00:00.000Z',
+          updated_at: '2026-12-29T00:00:00.000Z',
+        },
+      ],
+      activeThreadId: 'thread_main',
+      pinnedBoards: [],
+      onClickCompanion: vi.fn(),
+      onFoldRibbon: vi.fn(),
+      onClickDialogueIcon: vi.fn(),
+      onOpenWatch: vi.fn(),
+      onOpenCollection: vi.fn(),
+      onOpenBoard: vi.fn(),
+      onWhisperCreateApp,
+      onOpenSearch: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onSelectThread: vi.fn(),
+      onCreateBranch: vi.fn(async () => undefined),
+      onRenameBranch: vi.fn(async () => undefined),
+      onTogglePinBranch: vi.fn(async () => undefined),
+      onToggleArchiveBranch: vi.fn(async () => undefined),
+      onDeleteBranch: vi.fn(async () => undefined),
+    };
+    document.body.focus();
+    rerender(
+      <AiloraMotionProvider intensity="off">
+        <TopCompanionBar {...sheetProps} mobileBranchSheetOpen={true} />
+      </AiloraMotionProvider>,
+    );
+    while (rafCb.length > 0) rafCb.shift()?.(16);
+    fireEvent.click(screen.getByRole('button', { name: copy.ribbonAddApp }));
+    expect(onWhisperCreateApp).toHaveBeenCalledTimes(1);
+    rerender(
+      <AiloraMotionProvider intensity="off">
+        <TopCompanionBar {...sheetProps} mobileBranchSheetOpen={false} />
+      </AiloraMotionProvider>,
+    );
+    while (rafCb.length > 0) rafCb.shift()?.(16);
+    expect(document.activeElement).toBe(composer);
+    composer.remove();
+
+    restoreRafSpy.mockRestore();
+    window.matchMedia = originalMatchMedia;
+  });
+
+  it('launches CoolMode particles immediately at button origin (no 0,0 flash), merges refs/classes, and cleans up empty container', () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    const origInnerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      writable: true,
+      value: 800,
+    });
+    const childRef = { current: null as HTMLButtonElement | null };
+    const outerRef = { current: null as HTMLElement | null };
+
+    try {
+      const { rerender } = render(
+        <AiloraMotionProvider intensity="full">
+          <CoolMode ref={outerRef} className="outer-cls" count={4}>
+            <button ref={childRef} type="button" className="inner-cls" data-testid="cool-btn">
+              +
+            </button>
+          </CoolMode>
+        </AiloraMotionProvider>,
+      );
+
+      const btn = screen.getByTestId('cool-btn');
+      expect(childRef.current).toBe(btn);
+      expect(outerRef.current).toBe(btn);
+      expect(btn.className).toContain('outer-cls');
+      expect(btn.className).toContain('inner-cls');
+
+      // 1. Top ribbon position (bottom = 48 <= 800 * 0.72) -> immediate origin transform (no 0,0 flash) + downward launch.
+      vi.spyOn(btn, 'getBoundingClientRect').mockReturnValue({
+        left: 100,
+        top: 12,
+        right: 144,
+        bottom: 48,
+        width: 44,
+        height: 36,
+        x: 100,
+        y: 12,
+        toJSON: () => ({}),
+      });
+      fireEvent.click(btn);
+      const container = document.getElementById('_ailora_cool_mode');
+      expect(container?.getAttribute('aria-hidden')).toBe('true');
+      expect(container?.children.length).toBe(4);
+      const initialTransform = (container?.firstElementChild as HTMLElement | null)?.style
+        .transform;
+      expect(initialTransform).toMatch(/translate3d\(11\d/);
+      rafCallbacks.shift()?.(16);
+      const downTransform = (container?.firstElementChild as HTMLElement | null)?.style.transform;
+      const downY = Number(/translate3d\([^,]+,\s*([^p]+)px/.exec(downTransform ?? '')?.[1]);
+      expect(downY).toBeGreaterThan(40);
+      // Drain animation to verify container auto-removes when idle.
+      let ts = 32;
+      for (let guard = 0; guard < 120 && rafCallbacks.length > 0; guard += 1) {
+        ts += 16;
+        rafCallbacks.shift()?.(ts);
+      }
+      expect(document.getElementById('_ailora_cool_mode')).toBeNull();
+
+      // 2. Bottom sheet position (bottom = 760 > 800 * 0.72) -> upward launch (y decreases).
+      rerender(
+        <AiloraMotionProvider intensity="full">
+          <CoolMode count={4}>
+            <button type="button" data-testid="cool-btn">
+              +
+            </button>
+          </CoolMode>
+        </AiloraMotionProvider>,
+      );
+      vi.spyOn(btn, 'getBoundingClientRect').mockReturnValue({
+        left: 100,
+        top: 716,
+        right: 144,
+        bottom: 760,
+        width: 44,
+        height: 44,
+        x: 100,
+        y: 716,
+        toJSON: () => ({}),
+      });
+      fireEvent.click(btn);
+      const container2 = document.getElementById('_ailora_cool_mode');
+      expect(container2?.children.length).toBe(4);
+      rafCallbacks.shift()?.(16);
+      const upTransform = (container2?.firstElementChild as HTMLElement | null)?.style.transform;
+      const upY = Number(/translate3d\([^,]+,\s*([^p]+)px/.exec(upTransform ?? '')?.[1]);
+      expect(upY).toBeLessThan(718);
+      for (let guard = 0; guard < 120 && rafCallbacks.length > 0; guard += 1) {
+        ts += 16;
+        rafCallbacks.shift()?.(ts);
+      }
+      expect(document.getElementById('_ailora_cool_mode')).toBeNull();
+    } finally {
+      rafSpy.mockRestore();
+      if (origInnerHeight) Object.defineProperty(window, 'innerHeight', origInnerHeight);
+    }
   });
 });

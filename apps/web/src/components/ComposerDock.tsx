@@ -5,6 +5,7 @@ import { Film, Square as Stop, Target } from 'lucide-react';
 import { Tooltip } from './ui/Tooltip.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import { SoundRibbon } from './motion/SoundRibbon.js';
+import { BorderBeam } from './magicui/border-beam.js';
 import {
   AnimatedArrowUp,
   AnimatedMicrophone,
@@ -566,6 +567,9 @@ export function ComposerDock({
       ) : null}
 
       <div className="composer-pill-beam-host" data-focused={composerFocused ? 'true' : 'false'}>
+        {composerFocused || streaming ? (
+          <BorderBeam duration={4.4} colorFrom="#ffaa40" colorTo="#9c40ff" />
+        ) : null}
         <div
           className="composer-pill"
           onFocusCapture={() => setComposerFocused(true)}

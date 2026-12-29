@@ -238,6 +238,7 @@ function AppShell() {
 
   // Top-center & Dual-zone navigation state
   const [ribbonOpen, setRibbonOpen] = useState(false);
+  const [mobileBranchSheetOpen, setMobileBranchSheetOpen] = useState(false);
   const [companionPanelOpen, setCompanionPanelOpen] = useState(false);
   const [companionTab, setCompanionTab] = useState<CompanionTab>('tracks');
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>('dialogue');
@@ -992,6 +993,7 @@ function AppShell() {
       };
       window.addEventListener('pointermove', clearDismiss, { once: true });
       const anyModalOpen =
+        mobileBranchSheetOpen ||
         searchOpen ||
         settingsOpen ||
         openDocKey !== null ||
@@ -1020,6 +1022,7 @@ function AppShell() {
     inspectRequestDetail,
     inspectRoutineDetail,
     inspectRunDetail,
+    mobileBranchSheetOpen,
     openDocKey,
     searchOpen,
     settingsOpen,
@@ -1031,7 +1034,7 @@ function AppShell() {
     const onKeyDown = (evt: KeyboardEvent) => {
       if (evt.isComposing || evt.defaultPrevented) return;
       if (!(evt.metaKey || evt.ctrlKey) || evt.altKey) return;
-      if (document.querySelector('dialog[open]')) return;
+      if (mobileBranchSheetOpen || document.querySelector('dialog[open]')) return;
       const key = evt.key.toLowerCase();
       const target = evt.target as HTMLElement | null;
       const isMainComposer = target?.id === 'ailoraComposer';
@@ -1073,7 +1076,7 @@ function AppShell() {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [handleOpenSettings, openCollectionFile]);
+  }, [handleOpenSettings, mobileBranchSheetOpen, openCollectionFile]);
 
   // Clear transient hot streams whenever auth leaves the paired state (MINOR-13).
   useEffect(() => {
@@ -2442,8 +2445,27 @@ function AppShell() {
     return () => chat.removeEventListener('scroll', foldIfScrolled);
   }, [ribbonOpen, workspaceView]);
 
-  // Two-click companion progression: Click 1 -> unfold ribbon; Click 2 -> open Left Companion Panel
+  // Keep desktop top-ribbon state cleared when resizing down into Compact mobile (<= 639px).
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width:639px)');
+    const sync = () => {
+      if (mq.matches) setRibbonOpen(false);
+    };
+    sync();
+    mq.addEventListener?.('change', sync);
+    return () => mq.removeEventListener?.('change', sync);
+  }, []);
+
+  // Two-click companion progression on desktop; on compact mobile (`<= 639px`),
+  // MobileBottomNav already hosts the 5 workspaces so tapping the portrait opens CompanionPanel directly.
   const handleClickCompanion = useCallback(() => {
+    if (typeof window !== 'undefined' && window.matchMedia?.('(max-width:639px)').matches) {
+      setMobileBranchSheetOpen(false);
+      setRibbonOpen(false);
+      runCalmViewTransition(() => setCompanionPanelOpen(true));
+      return;
+    }
     if (!ribbonOpen && workspaceView === 'dialogue') {
       setRibbonOpen(true);
       return;
@@ -4123,6 +4145,8 @@ function AppShell() {
           presetId={presetId}
           avatarConfig={avatarConfig}
           ribbonOpen={ribbonOpen}
+          mobileBranchSheetOpen={mobileBranchSheetOpen}
+          onMobileBranchSheetOpenChange={setMobileBranchSheetOpen}
           companionPanelOpen={companionPanelOpen}
           workspaceView={workspaceView}
           activeBoardId={activeBoardId}
@@ -4938,7 +4962,7 @@ function AppShell() {
             role="status"
             aria-live="polite"
             data-testid="workspace-transient-note"
-            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 rounded-2xl px-4 py-2 text-xs max-w-[min(520px,calc(100vw-32px))]"
+            className="fixed bottom-[calc(76px+env(safe-area-inset-bottom,0px))] sm:bottom-5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 rounded-2xl px-4 py-2 text-xs max-w-[min(520px,calc(100vw-32px))]"
             style={{
               background: 'var(--ailora-surface-elevated)',
               border: '1px solid var(--ailora-border-strong)',
@@ -5741,7 +5765,7 @@ function AppShell() {
           activeWorkspace={workspaceView === 'dialogue' ? 'chat' : workspaceView}
           copy={copy}
           hidden={
-            ribbonOpen ||
+            mobileBranchSheetOpen ||
             settingsOpen ||
             searchOpen ||
             openDocKey !== null ||
@@ -5762,15 +5786,24 @@ function AppShell() {
             setActiveBoardId(null);
             setSelectedLibraryItemId(null);
             if (tab === 'chat') {
+              if (workspaceView === 'dialogue') {
+                setMobileBranchSheetOpen((open) => !open);
+                return;
+              }
+              setMobileBranchSheetOpen(false);
               runCalmViewTransition(() => setWorkspaceView('dialogue'));
             } else if (tab === 'watch') {
+              setMobileBranchSheetOpen(false);
               runCalmViewTransition(() => setWorkspaceView('watch'));
             } else if (tab === 'collection') {
+              setMobileBranchSheetOpen(false);
               runCalmViewTransition(() => setWorkspaceView('collection'));
             } else if (tab === 'mailbox') {
+              setMobileBranchSheetOpen(false);
               runCalmViewTransition(() => setWorkspaceView('mailbox'));
               void refreshMailbox();
             } else if (tab === 'browser') {
+              setMobileBranchSheetOpen(false);
               runCalmViewTransition(() => setWorkspaceView('browser'));
               void refreshBrowserWorkspace();
             }

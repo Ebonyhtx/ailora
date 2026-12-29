@@ -37,7 +37,7 @@ describe('Batch 2.1 visual polish contracts', () => {
         /\.desk-dialogue-pane\[data-ribbon-open='true'\]\[data-compact-top='false'\] \.chat-scroll\s*\{([^}]*)\}/g,
       ),
     ];
-    expect(ribbonOpenRules.length).toBeGreaterThanOrEqual(2);
+    expect(ribbonOpenRules.length).toBeGreaterThanOrEqual(1);
     const desktopRibbonRule = ribbonOpenRules.find((match) =>
       match[1]?.includes('--chat-scroll-top: 256px;'),
     );
@@ -45,10 +45,8 @@ describe('Batch 2.1 visual polish contracts', () => {
     expect(desktopRibbonRule?.[1]).toContain('var(--ailora-mask-ink) var(--chat-scroll-top)');
     // Scrolled content behind the open ribbon must be fully masked while the ribbon stays usable.
     expect(desktopRibbonRule?.[1]).toContain('mask-image: linear-gradient');
-    const mobileRibbonRule = ribbonOpenRules.find(
-      (match) => !match[1]?.includes('--chat-scroll-top: 256px;'),
-    );
-    expect(mobileRibbonRule?.[1]).toContain('transparent calc(var(--chat-scroll-top) - 4px)');
+    // Closed/suppressed ribbon shell must not swallow pointer taps beneath the header.
+    expect(css).toMatch(/\.bookmark-ribbon-shell \{[^}]*pointer-events: none;/);
 
     // 390px: left inset 12 + ribbon 252 = 264; corner (102px wide, 12px right inset) starts at 276.
     expect(css).toMatch(

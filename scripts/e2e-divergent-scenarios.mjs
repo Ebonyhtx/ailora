@@ -743,6 +743,14 @@ export async function runDivergentLiveScenarios({
         .waitFor({ state: 'visible', timeout: 8_000 });
       await page.waitForTimeout(250);
       await page.screenshot({ path: join(screenshotsDir, 'S17-04-settings-devices-desktop.png') });
+      await settingsDialog
+        .getByText(/Codex CLI/i)
+        .first()
+        .scrollIntoViewIfNeeded();
+      await page.waitForTimeout(220);
+      await page.screenshot({
+        path: join(screenshotsDir, 'S17-04b-settings-external-agents-desktop.png'),
+      });
 
       await page.setViewportSize({ width: 390, height: 844 });
       await page.waitForTimeout(300);
@@ -753,6 +761,14 @@ export async function runDivergentLiveScenarios({
         throw new Error(`S17 Devices tab overflows 390px mobile by ${mobileDialogOverflow}px`);
       }
       await page.screenshot({ path: join(screenshotsDir, 'S17-05-settings-devices-mobile.png') });
+      await settingsDialog
+        .getByText(/Codex CLI/i)
+        .first()
+        .scrollIntoViewIfNeeded();
+      await page.waitForTimeout(220);
+      await page.screenshot({
+        path: join(screenshotsDir, 'S17-05b-settings-external-agents-mobile.png'),
+      });
       await page.setViewportSize({ width: 1360, height: 860 });
       await page.waitForTimeout(200);
 
@@ -852,6 +868,43 @@ export async function runDivergentLiveScenarios({
       await page
         .locator('button[aria-label="设置"]')
         .waitFor({ state: 'visible', timeout: 15_000 });
+
+      // Visual verification of redesigned FootprintDetailDialog (desktop + mobile 390px) using
+      // the restarted interrupted run (which also exercises the primary Resume CTA tokens).
+      const companionAside = page.locator('aside[aria-label="Companion Panel"]');
+      const deskTrigger = page.locator('#topCompanionTrigger').first();
+      for (let clickIdx = 0; clickIdx < 2; clickIdx += 1) {
+        if ((await companionAside.getAttribute('data-open')) === 'true') break;
+        await deskTrigger.click();
+        await page.waitForTimeout(260);
+      }
+      const openCompanion = page.locator('aside[aria-label="Companion Panel"][data-open="true"]');
+      await openCompanion.waitFor({ state: 'visible', timeout: 5_000 });
+      await openCompanion
+        .getByRole('tab', { name: /足迹|Footprints/ })
+        .first()
+        .click();
+      await page.waitForTimeout(220);
+      await openCompanion
+        .locator('button')
+        .filter({ hasText: 'S18 重启中断恢复测试' })
+        .first()
+        .click();
+      const fpDialog = page.locator('dialog.ailora-dialog-footprint[open]');
+      await fpDialog.waitFor({ state: 'visible', timeout: 5_000 });
+      await page.waitForTimeout(320);
+      await page.screenshot({ path: join(screenshotsDir, 'S18-01-footprint-modal-desktop.png') });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: join(screenshotsDir, 'S18-02-footprint-modal-mobile.png') });
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await page.waitForTimeout(220);
+      await fpDialog.locator('button[aria-label="收合"]').click();
+      await fpDialog.waitFor({ state: 'hidden', timeout: 5_000 });
+      if ((await companionAside.getAttribute('data-open')) === 'true') {
+        await openCompanion.locator('button[aria-label="收合"]').click();
+        await page.waitForTimeout(220);
+      }
     }
 
     return {

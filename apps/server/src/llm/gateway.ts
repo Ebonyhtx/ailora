@@ -92,6 +92,11 @@ import {
 import { computeUsageBreakdown, computeUsageSummary } from './usage-report.js';
 export { applyProviderCacheHints } from './gateway-helpers.js';
 
+function isRunawayStreamBreaker(details: ReturnType<typeof classifyErrorDetails>): boolean {
+  const phase = details.error.details?.['timeout_phase'];
+  return phase === 'stream_max_duration' || phase === 'stream_max_bytes';
+}
+
 export type ServerPlane = 'interaction' | 'orchestrator' | 'capabilities' | 'steward';
 export type ModelLayer = 'main' | 'worker' | 'verifier' | 'steward';
 export type LegacyModelLayer = 'chat' | 'router' | 'watch' | 'attention';
@@ -2010,9 +2015,11 @@ export class ModelGateway {
           // Route-level failures (auth, billing, quota, invalid request, network, etc.) fall
           // through to the next configured candidate profile instead of aborting the whole
           // tier. Only transient rate/overload/timeout/network errors retry the same route;
-          // auth, billing and quota are intentionally not hammered again on the broken credential.
+          // auth, billing, quota, and runaway-stream circuit breakers (stream_max_duration /
+          // stream_max_bytes) skip same-route retry so a looping model is never hammered 3x.
           const retrySameRoute =
             details.error.retryable &&
+            !isRunawayStreamBreaker(details) &&
             details.errorClass !== 'auth' &&
             details.errorClass !== 'billing' &&
             details.errorClass !== 'quota' &&
@@ -2439,9 +2446,11 @@ export class ModelGateway {
                 }
                 // A transient pre-output failure (rate limit, overload or timeout) retries the
                 // same route with bounded backoff before failing over, matching generateText.
-                // Never retry or fail over after visible text or a tool step has started.
+                // Never retry or fail over after visible text or a tool step has started, and
+                // never same-route-retry runaway stream breakers (stream_max_duration/bytes).
                 const transientRetryable =
                   details.error.retryable &&
+                  !isRunawayStreamBreaker(details) &&
                   details.errorClass !== 'auth' &&
                   details.errorClass !== 'billing' &&
                   details.errorClass !== 'quota';
@@ -2627,6 +2636,7 @@ export class ModelGateway {
           }
           const retrySameRoute =
             details.error.retryable &&
+            !isRunawayStreamBreaker(details) &&
             details.errorClass !== 'auth' &&
             details.errorClass !== 'billing' &&
             details.errorClass !== 'quota' &&

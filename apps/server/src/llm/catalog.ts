@@ -767,7 +767,8 @@ export function createSsrfGuardedProviderFetch(
   };
 }
 
-export type LlmTimeoutPhase = 'headers' | 'stream_idle' | 'caller_abort';
+export type LlmTimeoutPhase =
+  'headers' | 'stream_idle' | 'stream_max_duration' | 'stream_max_bytes' | 'caller_abort';
 
 export interface LlmFetchStageTelemetry {
   readonly requestStartedAt: string;
@@ -782,6 +783,8 @@ export interface LlmFetchStageTelemetry {
 
 export interface ResponseHeaderTimeoutFetchOptions {
   readonly streamIdleTimeoutMs?: number | undefined;
+  readonly streamMaxDurationMs?: number | undefined;
+  readonly streamMaxBytes?: number | undefined;
   readonly onTelemetry?: ((telemetry: LlmFetchStageTelemetry) => void) | undefined;
 }
 
@@ -790,12 +793,19 @@ export interface CreateLanguageModelRuntimeOptions {
   readonly stripBodyFields?: ReadonlySet<string> | undefined;
   readonly responseHeaderTimeoutMs?: number | undefined;
   readonly streamIdleTimeoutMs?: number | undefined;
+  readonly streamMaxDurationMs?: number | undefined;
+  readonly streamMaxBytes?: number | undefined;
   readonly onFetchTelemetry?: ((telemetry: LlmFetchStageTelemetry) => void) | undefined;
 }
 
 export const DEFAULT_LLM_RESPONSE_HEADER_TIMEOUT_MS = 300_000;
 export const DEFAULT_EMBEDDING_RESPONSE_HEADER_TIMEOUT_MS = 60_000;
 export const DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS = 300_000;
+export const DEFAULT_LLM_STREAM_MAX_DURATION_MS = 360_000;
+export const MAX_LLM_STREAM_MAX_DURATION_MS = 1_800_000;
+export const DEFAULT_LLM_STREAM_MAX_BYTES = 8 * 1024 * 1024;
+export const MIN_LLM_STREAM_MAX_BYTES = 64 * 1024;
+export const MAX_LLM_STREAM_MAX_BYTES = 64 * 1024 * 1024;
 export const MIN_LLM_RESPONSE_HEADER_TIMEOUT_MS = 1_000;
 export const MAX_LLM_RESPONSE_HEADER_TIMEOUT_MS = 600_000;
 
@@ -859,6 +869,47 @@ export function resolveStreamIdleTimeoutMs(
   return options?.defaultMs ?? DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS;
 }
 
+export function resolveStreamMaxDurationMs(
+  override?: number,
+  options?: { readonly minDefaultMs?: number | undefined },
+): number {
+  if (override !== undefined && Number.isFinite(override) && override > 0) {
+    return Math.min(Math.max(1, Math.floor(override)), MAX_LLM_STREAM_MAX_DURATION_MS);
+  }
+  const raw = process.env['AILORA_LLM_STREAM_MAX_DURATION_MS'];
+  if (raw !== undefined && raw.trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.min(
+        Math.max(Math.floor(parsed), MIN_LLM_RESPONSE_HEADER_TIMEOUT_MS),
+        MAX_LLM_STREAM_MAX_DURATION_MS,
+      );
+    }
+  }
+  const floor =
+    options?.minDefaultMs !== undefined && Number.isFinite(options.minDefaultMs)
+      ? Math.min(Math.floor(options.minDefaultMs), MAX_LLM_STREAM_MAX_DURATION_MS)
+      : 0;
+  return Math.max(DEFAULT_LLM_STREAM_MAX_DURATION_MS, floor);
+}
+
+export function resolveStreamMaxBytes(override?: number): number {
+  if (override !== undefined && Number.isFinite(override) && override > 0) {
+    return Math.min(Math.max(1, Math.floor(override)), MAX_LLM_STREAM_MAX_BYTES);
+  }
+  const raw = process.env['AILORA_LLM_STREAM_MAX_BYTES'];
+  if (raw !== undefined && raw.trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.min(
+        Math.max(Math.floor(parsed), MIN_LLM_STREAM_MAX_BYTES),
+        MAX_LLM_STREAM_MAX_BYTES,
+      );
+    }
+  }
+  return DEFAULT_LLM_STREAM_MAX_BYTES;
+}
+
 interface LlmStageTimeoutError extends Error {
   stageDetails: {
     readonly timeout_phase: LlmTimeoutPhase;
@@ -898,6 +949,12 @@ export function createResponseHeaderTimeoutFetch(
     options.streamIdleTimeoutMs !== undefined
       ? options.streamIdleTimeoutMs
       : resolveStreamIdleTimeoutMs();
+  const streamMaxDurationMs =
+    options.streamMaxDurationMs !== undefined
+      ? options.streamMaxDurationMs
+      : resolveStreamMaxDurationMs(undefined, { minDefaultMs: streamIdleTimeoutMs });
+  const streamMaxBytes =
+    options.streamMaxBytes !== undefined ? options.streamMaxBytes : resolveStreamMaxBytes();
   const onTelemetry = options.onTelemetry;
 
   return (async (
@@ -1013,9 +1070,15 @@ export function createResponseHeaderTimeoutFetch(
 
     const reader = response.body.getReader();
     let firstChunkMs: number | null = null;
+    let receivedBytes = 0;
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
-    let idleTimedOut = false;
-    let idleTimeoutError: LlmStageTimeoutError | null = null;
+    let maxDurationTimer: ReturnType<typeof setTimeout> | null = null;
+    // Single mutually-exclusive latch guarantees the first tripped breaker owns both the
+    // thrown TimeoutError and the emitted telemetry phase (zero timer/byte/cancel divergence).
+    const streamAbort: {
+      reason: { readonly phase: LlmTimeoutPhase; readonly error: LlmStageTimeoutError } | null;
+    } = { reason: null };
+    const getStreamAbort = () => streamAbort.reason;
 
     const clearIdleTimer = (): void => {
       if (idleTimer !== null) {
@@ -1024,36 +1087,100 @@ export function createResponseHeaderTimeoutFetch(
       }
     };
 
+    const clearMaxDurationTimer = (): void => {
+      if (maxDurationTimer !== null) {
+        clearTimeout(maxDurationTimer);
+        maxDurationTimer = null;
+      }
+    };
+
+    const clearAllStreamTimers = (): void => {
+      clearIdleTimer();
+      clearMaxDurationTimer();
+    };
+
+    const tripStreamBreaker = (
+      phase: 'stream_idle' | 'stream_max_duration' | 'stream_max_bytes',
+      message: string,
+    ): LlmStageTimeoutError => {
+      if (streamAbort.reason !== null) return streamAbort.reason.error;
+      clearAllStreamTimers();
+      const nowPerf = performance.now();
+      const streamMs = Math.max(0, Math.round(nowPerf - headersPerf));
+      const totalMs = Math.max(0, Math.round(nowPerf - startedPerf));
+      const err = createLlmStageTimeoutError(message, {
+        timeout_phase: phase,
+        headers_ms: headersMs,
+        first_chunk_ms: firstChunkMs,
+        stream_ms: streamMs,
+        total_ms: totalMs,
+      });
+      streamAbort.reason = { phase, error: err };
+      requestAbortController.abort(err);
+      return err;
+    };
+
+    if (streamMaxDurationMs > 0) {
+      maxDurationTimer = setTimeout(() => {
+        if (externalSignal?.aborted) {
+          clearAllStreamTimers();
+          return;
+        }
+        tripStreamBreaker(
+          'stream_max_duration',
+          `Model provider response stream exceeded max duration of ${streamMaxDurationMs}ms`,
+        );
+      }, streamMaxDurationMs);
+      maxDurationTimer.unref?.();
+    }
+
     const armIdleTimer = (): void => {
       clearIdleTimer();
-      if (!(streamIdleTimeoutMs > 0)) return;
+      if (!(streamIdleTimeoutMs > 0) || streamAbort.reason !== null || externalSignal?.aborted) {
+        return;
+      }
       idleTimer = setTimeout(() => {
-        idleTimedOut = true;
-        const nowPerf = performance.now();
-        const streamMs = Math.max(0, Math.round(nowPerf - headersPerf));
-        const totalMs = Math.max(0, Math.round(nowPerf - startedPerf));
-        idleTimeoutError = createLlmStageTimeoutError(
+        if (externalSignal?.aborted) {
+          clearAllStreamTimers();
+          return;
+        }
+        tripStreamBreaker(
+          'stream_idle',
           `Model provider response stream idle timed out after ${streamIdleTimeoutMs}ms`,
-          {
-            timeout_phase: 'stream_idle',
-            headers_ms: headersMs,
-            first_chunk_ms: firstChunkMs,
-            stream_ms: streamMs,
-            total_ms: totalMs,
-          },
         );
-        requestAbortController.abort(idleTimeoutError);
       }, streamIdleTimeoutMs);
       idleTimer.unref?.();
     };
 
     const wrappedBody = new ReadableStream<Uint8Array>({
       async pull(controller) {
+        const preAbort = getStreamAbort();
+        if (preAbort !== null) {
+          clearAllStreamTimers();
+          const nowPerf = performance.now();
+          emitTelemetry({
+            headersMs,
+            firstChunkMs,
+            streamMs: Math.max(0, Math.round(nowPerf - headersPerf)),
+            totalMs: Math.max(0, Math.round(nowPerf - startedPerf)),
+            timeoutPhase: preAbort.phase,
+            httpStatus,
+            ok: false,
+          });
+          await reader.cancel(preAbort.error).catch(() => undefined);
+          throw preAbort.error;
+        }
         armIdleTimer();
         try {
           const { done, value } = await reader.read();
           clearIdleTimer();
+          const postAbort = getStreamAbort();
+          if (postAbort !== null) {
+            await reader.cancel(postAbort.error).catch(() => undefined);
+            throw postAbort.error;
+          }
           if (done) {
+            clearMaxDurationTimer();
             const nowPerf = performance.now();
             emitTelemetry({
               headersMs,
@@ -1071,24 +1198,43 @@ export function createResponseHeaderTimeoutFetch(
             if (firstChunkMs === null && value.byteLength > 0) {
               firstChunkMs = Math.max(0, Math.round(performance.now() - startedPerf));
             }
+            receivedBytes += value.byteLength;
+            if (streamMaxBytes > 0 && receivedBytes > streamMaxBytes) {
+              if (externalSignal?.aborted) {
+                clearAllStreamTimers();
+                const abortErr =
+                  externalSignal.reason instanceof Error
+                    ? externalSignal.reason
+                    : new DOMException('Aborted', 'AbortError');
+                await reader.cancel(abortErr).catch(() => undefined);
+                throw abortErr;
+              }
+              const bytesError = tripStreamBreaker(
+                'stream_max_bytes',
+                `Model provider response stream exceeded max byte limit of ${streamMaxBytes} bytes`,
+              );
+              await reader.cancel(bytesError).catch(() => undefined);
+              throw bytesError;
+            }
             controller.enqueue(value);
           }
         } catch (err) {
-          clearIdleTimer();
+          clearAllStreamTimers();
           const nowPerf = performance.now();
           const streamMs = Math.max(0, Math.round(nowPerf - headersPerf));
           const totalMs = Math.max(0, Math.round(nowPerf - startedPerf));
-          if (idleTimedOut && idleTimeoutError) {
+          const caughtAbort = getStreamAbort();
+          if (caughtAbort !== null) {
             emitTelemetry({
               headersMs,
               firstChunkMs,
               streamMs,
               totalMs,
-              timeoutPhase: 'stream_idle',
+              timeoutPhase: caughtAbort.phase,
               httpStatus,
               ok: false,
             });
-            throw idleTimeoutError;
+            throw caughtAbort.error;
           }
           emitTelemetry({
             headersMs,
@@ -1103,16 +1249,22 @@ export function createResponseHeaderTimeoutFetch(
         }
       },
       async cancel(reason) {
-        clearIdleTimer();
+        clearAllStreamTimers();
         const nowPerf = performance.now();
+        const cancelledAbort = getStreamAbort();
         emitTelemetry({
           headersMs,
           firstChunkMs,
           streamMs: Math.max(0, Math.round(nowPerf - headersPerf)),
           totalMs: Math.max(0, Math.round(nowPerf - startedPerf)),
-          timeoutPhase: externalSignal?.aborted ? 'caller_abort' : null,
+          timeoutPhase:
+            cancelledAbort !== null
+              ? cancelledAbort.phase
+              : externalSignal?.aborted
+                ? 'caller_abort'
+                : null,
           httpStatus,
-          ok: response.ok,
+          ok: cancelledAbort !== null ? false : response.ok,
         });
         try {
           await reader.cancel(reason);
@@ -1369,15 +1521,20 @@ export async function createLanguageModelWithSecret(
   } as const;
 
   const baseFetch = createSsrfGuardedProviderFetch(route, allowPrivateEgressHosts);
+  const resolvedIdleTimeoutMs = resolveStreamIdleTimeoutMs(runtimeOptions.streamIdleTimeoutMs, {
+    routeTimeoutMs: route.streamIdleTimeoutMs,
+  });
   const providerFetch = createResponseHeaderTimeoutFetch(
     resolveResponseHeaderTimeoutMs(runtimeOptions.responseHeaderTimeoutMs, {
       routeTimeoutMs: route.responseHeaderTimeoutMs,
     }),
     baseFetch,
     {
-      streamIdleTimeoutMs: resolveStreamIdleTimeoutMs(runtimeOptions.streamIdleTimeoutMs, {
-        routeTimeoutMs: route.streamIdleTimeoutMs,
+      streamIdleTimeoutMs: resolvedIdleTimeoutMs,
+      streamMaxDurationMs: resolveStreamMaxDurationMs(runtimeOptions.streamMaxDurationMs, {
+        minDefaultMs: resolvedIdleTimeoutMs,
       }),
+      streamMaxBytes: resolveStreamMaxBytes(runtimeOptions.streamMaxBytes),
       ...(runtimeOptions.onFetchTelemetry ? { onTelemetry: runtimeOptions.onFetchTelemetry } : {}),
     },
   );

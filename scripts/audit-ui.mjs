@@ -1078,22 +1078,37 @@ async function main() {
       await page.locator('#chatScroll').evaluate((el) => el.scrollTo(0, 0));
       await page.waitForTimeout(350);
       const mobileTop = await measureChatInk(page);
+      const mobileBottomNavVisible = await page
+        .locator('nav.mobile-bottom-nav')
+        .isVisible()
+        .catch(() => false);
+      const mobileRibbonAtRest = await navOpen();
+
+      // Compact mobile (<= 639px) keeps desktop top ribbon suppressed, opens branch sheet
+      // from mobile-thread-pill, and opens CompanionPanel directly on portrait tap.
+      await page.locator('[data-testid="mobile-thread-pill"]').click();
+      await page.waitForTimeout(420);
+      const mobileBranchSheetVisible = await page
+        .locator('[data-testid="mobile-branch-sheet"]')
+        .isVisible()
+        .catch(() => false);
+      const mobileRibbonDuringSheet = await navOpen();
+      await page.keyboard.press('Escape');
+      const mobileBranchSheetClosed = await page
+        .locator('[data-testid="mobile-branch-sheet"]')
+        .waitFor({ state: 'hidden', timeout: 2_500 })
+        .then(() => true)
+        .catch(() => false);
+
       await page.locator('#topCompanionTrigger').click({ force: true });
-      await page.waitForTimeout(80);
-      await page.locator('#chatScroll').evaluate((el) => el.scrollTo(0, 140));
-      await page.waitForTimeout(600);
-      const mobileRapidScrollRibbon = {
-        ribbonOpen: await navOpen(),
-        scrollTop: Math.round(await page.locator('#chatScroll').evaluate((el) => el.scrollTop)),
-      };
-      await page.locator('#chatScroll').evaluate((el) => el.scrollTo(0, 0));
-      await page.waitForTimeout(350);
-      await openAuditRibbon(page);
-      await page.waitForTimeout(250);
-      const mobileRibbonOpen = await measureChatInk(page);
-      await page.locator('#chatScroll').evaluate((el) => el.scrollTo(0, el.scrollHeight));
-      await page.waitForTimeout(550);
-      const mobileRibbonAfterScroll = await navOpen();
+      await page.waitForTimeout(380);
+      const mobileCompanionOpened = await page
+        .locator('aside.companion-panel[data-open="true"]')
+        .isVisible()
+        .catch(() => false);
+      const mobileRibbonDuringCompanion = await navOpen();
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(260);
 
       report.chatInkMask = {
         desktopInitial: chatInitial,
@@ -1105,9 +1120,13 @@ async function main() {
         desktopRibbonAfterScroll: ribbonAfterScroll,
         mobileInitial,
         mobileTop,
-        mobileRapidScrollRibbon,
-        mobileRibbonOpen,
-        mobileRibbonAfterScroll,
+        mobileBottomNavVisible,
+        mobileRibbonSuppressed:
+          mobileRibbonAtRest === 'false' &&
+          mobileRibbonDuringSheet === 'false' &&
+          mobileRibbonDuringCompanion === 'false',
+        mobileBranchSheetOk: mobileBranchSheetVisible && mobileBranchSheetClosed,
+        mobileCompanionDirectOk: mobileCompanionOpened,
         ok:
           chatInitial.scrollTop !== null &&
           chatInitial.scrollTop > 0 &&
@@ -1135,16 +1154,13 @@ async function main() {
           mobileInitial.solidStop !== null &&
           mobileInitial.solidStop <= MAX_CHAT_MASK_SOLID_STOP &&
           baseInkOk(mobileTop) &&
-          mobileRapidScrollRibbon.ribbonOpen === 'false' &&
-          mobileRapidScrollRibbon.scrollTop > 0 &&
-          ribbonInkOk(mobileRibbonOpen) &&
-          mobileRibbonOpen.ribbonOpen === 'true' &&
-          mobileRibbonOpen.ribbonBottom !== null &&
-          mobileRibbonOpen.chapterTop !== null &&
-          mobileRibbonOpen.ribbonBottom <= mobileRibbonOpen.chapterTop &&
-          mobileRibbonOpen.transparentStop !== null &&
-          mobileRibbonOpen.transparentStop >= mobileRibbonOpen.ribbonBottom &&
-          mobileRibbonAfterScroll === 'false',
+          mobileBottomNavVisible &&
+          mobileRibbonAtRest === 'false' &&
+          mobileRibbonDuringSheet === 'false' &&
+          mobileRibbonDuringCompanion === 'false' &&
+          mobileBranchSheetVisible &&
+          mobileBranchSheetClosed &&
+          mobileCompanionOpened,
       };
       await page.setViewportSize({ width: 1360, height: 860 });
       await page.waitForTimeout(200);
@@ -1158,9 +1174,7 @@ async function main() {
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
       await page.waitForTimeout(500);
-      await page.locator('#topCompanionTrigger').click({ force: true });
-      await page.waitForTimeout(350);
-      await page.getByRole('button', { name: '收藏', exact: true }).click();
+      await page.locator('nav.mobile-bottom-nav button[data-nav="collection"]').click();
       await page.locator('.collection-app-card').waitFor({ state: 'visible', timeout: 10_000 });
       await page.getByRole('button', { name: /按来源筛选/ }).click();
       await page.getByRole('button', { name: '列表视图', exact: true }).click();

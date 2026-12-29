@@ -380,9 +380,26 @@ export function ExternalAgentsCard({
   const anyInstalling = Object.values(installJobs).some((job) => job.status === 'running');
 
   const activeRunnerDevices = runnerDevices.filter((dev) => !dev.revoked_at);
+  const localHostDeviceId =
+    onEnableLocalHostRunner && localHostRunner?.enabled
+      ? (localHostRunner.device_id ?? null)
+      : null;
+  const visibleRunnerDevices = localHostDeviceId
+    ? activeRunnerDevices.filter((dev) => dev.id !== localHostDeviceId)
+    : activeRunnerDevices;
+  const hiddenLocalRunnerDevice = localHostDeviceId
+    ? (activeRunnerDevices.find((dev) => dev.id === localHostDeviceId) ?? null)
+    : null;
   const runnerCodeExpired = Boolean(
     latestRunnerPairing && Date.parse(latestRunnerPairing.expires_at) <= nowMs,
   );
+  const sortedHostAgents = hostAgents
+    ? [...hostAgents].sort((a, b) => {
+        const rank = (status: DetectedExternalAgentRecord['status']) =>
+          status === 'ready' ? 0 : status === 'needs_bridge' ? 1 : 2;
+        return rank(a.status) - rank(b.status);
+      })
+    : undefined;
   const readyHostCount = (hostAgents ?? []).filter((item) => item.status === 'ready').length;
 
   const loginModeLabel = (mode: HostAgentLoginMode): string => {
@@ -565,26 +582,49 @@ export function ExternalAgentsCard({
                 </p>
               ) : null}
 
-              {localHostRunner?.enabled && localHostRunner.workspaces.length > 0 ? (
-                <div className="flex items-center gap-1.5 flex-wrap text-xs">
-                  <span style={{ color: 'var(--ailora-text-muted)' }}>
-                    {d.localHostWorkspacePrefix}
-                  </span>
-                  {localHostRunner.workspaces.slice(0, 2).map((ws) => (
-                    <span
-                      key={ws}
-                      title={ws}
-                      className="inline-block max-w-full truncate rounded-full px-2 py-0.5 border"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        borderColor: 'var(--ailora-border-subtle)',
-                        color: 'var(--ailora-text-secondary)',
-                      }}
-                    >
-                      {ws}
-                    </span>
-                  ))}
-                </div>
+              {localHostRunner?.enabled &&
+              (localHostRunner.workspaces.length > 0 || hiddenLocalRunnerDevice) ? (
+                <details className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                  <summary className="cursor-pointer select-none min-h-[44px] py-3 leading-snug">
+                    {d.localHostDetailsToggle}
+                  </summary>
+                  <div className="mt-2 space-y-1.5">
+                    {localHostRunner.workspaces.length > 0 ? (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span>{d.localHostWorkspacePrefix}</span>
+                        {localHostRunner.workspaces.slice(0, 2).map((ws) => (
+                          <span
+                            key={ws}
+                            title={ws}
+                            className="inline-block max-w-full truncate rounded-full px-2 py-0.5 border"
+                            style={{
+                              background: 'var(--ailora-surface-elevated)',
+                              borderColor: 'var(--ailora-border-subtle)',
+                              color: 'var(--ailora-text-secondary)',
+                            }}
+                          >
+                            {ws}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                    {hiddenLocalRunnerDevice ? (
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span>
+                          {hiddenLocalRunnerDevice.display_name} ·{' '}
+                          {formatSettingsCopy(d.runnerProfilesTemplate, {
+                            count: hiddenLocalRunnerDevice.profiles.length,
+                          })}{' '}
+                          · {d.runnerLastSeenPrefix}
+                          {formatTime(
+                            hiddenLocalRunnerDevice.last_seen_at ??
+                              hiddenLocalRunnerDevice.paired_at,
+                          )}
+                        </span>
+                      </div>
+                    ) : null}
+                  </div>
+                </details>
               ) : null}
 
               {localHostRunner?.last_error ? (
@@ -710,11 +750,13 @@ export function ExternalAgentsCard({
             </div>
           ) : null}
 
-          {activeRunnerDevices.length === 0 ? (
-            <div className="settings-empty">{d.runnerEmpty}</div>
+          {visibleRunnerDevices.length === 0 ? (
+            hiddenLocalRunnerDevice ? null : (
+              <div className="settings-empty">{d.runnerEmpty}</div>
+            )
           ) : (
             <ul className="device-list">
-              {activeRunnerDevices.map((device) => {
+              {visibleRunnerDevices.map((device) => {
                 const confirming = confirmRunnerRevokeId === device.id;
                 const revoking = revokingRunnerId === device.id;
                 const profileNames = device.profiles
@@ -936,9 +978,9 @@ export function ExternalAgentsCard({
                 <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                   {d.runnerHostCliLoading}
                 </div>
-              ) : hostAgents && hostAgents.length > 0 ? (
+              ) : sortedHostAgents && sortedHostAgents.length > 0 ? (
                 <ul className="space-y-2 m-0 p-0 list-none">
-                  {hostAgents.map((item) => {
+                  {sortedHostAgents.map((item) => {
                     const statusLabel =
                       item.status === 'ready'
                         ? d.runnerHostCliStatusReady
@@ -1711,34 +1753,78 @@ export function ExternalAgentsCard({
                           </div>
                         ) : null}
 
-                        {/* Manual terminal command fallback (preserved for cross-device / offline users) */}
+                        {/* Manual terminal command fallback: tucked into L2 disclosure when 1-click install is available */}
                         {actionCmd ? (
-                          <div className="flex items-center justify-between gap-2 flex-wrap">
-                            <span
-                              className="min-w-0 break-words [overflow-wrap:anywhere]"
-                              style={{ color: 'var(--ailora-text-secondary)' }}
+                          canAutoInstall ? (
+                            <details
+                              className="text-xs"
+                              style={{ color: 'var(--ailora-text-muted)' }}
                             >
-                              {actionPrefix}
-                              <code className="select-all">{actionCmd}</code>
-                            </span>
-                            <button
-                              type="button"
-                              aria-label={formatSettingsCopy(d.runnerHostCliCopyCmdAriaTemplate, {
-                                name: item.display_name,
-                              })}
-                              onClick={() => onCopyText(copyKey, actionCmd)}
-                              className="settings-btn settings-btn-quiet settings-btn-small shrink-0"
-                            >
-                              {copiedField === copyKey ? (
-                                <Check size={14} aria-hidden="true" />
-                              ) : (
-                                <Copy size={14} aria-hidden="true" />
-                              )}
-                              <span>
-                                {copiedField === copyKey ? d.copiedBtn : d.runnerHostCliCopyCmdBtn}
+                              <summary className="cursor-pointer select-none min-h-[44px] py-3 leading-snug">
+                                {d.hostManualInstallToggle}
+                              </summary>
+                              <div className="mt-1.5 flex items-center justify-between gap-2 flex-wrap">
+                                <span
+                                  className="min-w-0 break-words [overflow-wrap:anywhere]"
+                                  style={{ color: 'var(--ailora-text-secondary)' }}
+                                >
+                                  {actionPrefix}
+                                  <code className="select-all">{actionCmd}</code>
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label={formatSettingsCopy(
+                                    d.runnerHostCliCopyCmdAriaTemplate,
+                                    {
+                                      name: item.display_name,
+                                    },
+                                  )}
+                                  onClick={() => onCopyText(copyKey, actionCmd)}
+                                  className="settings-btn settings-btn-quiet settings-btn-small shrink-0"
+                                >
+                                  {copiedField === copyKey ? (
+                                    <Check size={16} aria-hidden="true" />
+                                  ) : (
+                                    <Copy size={16} aria-hidden="true" />
+                                  )}
+                                  <span>
+                                    {copiedField === copyKey
+                                      ? d.copiedBtn
+                                      : d.runnerHostCliCopyCmdBtn}
+                                  </span>
+                                </button>
+                              </div>
+                            </details>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span
+                                className="min-w-0 break-words [overflow-wrap:anywhere]"
+                                style={{ color: 'var(--ailora-text-secondary)' }}
+                              >
+                                {actionPrefix}
+                                <code className="select-all">{actionCmd}</code>
                               </span>
-                            </button>
-                          </div>
+                              <button
+                                type="button"
+                                aria-label={formatSettingsCopy(d.runnerHostCliCopyCmdAriaTemplate, {
+                                  name: item.display_name,
+                                })}
+                                onClick={() => onCopyText(copyKey, actionCmd)}
+                                className="settings-btn settings-btn-quiet settings-btn-small shrink-0"
+                              >
+                                {copiedField === copyKey ? (
+                                  <Check size={16} aria-hidden="true" />
+                                ) : (
+                                  <Copy size={16} aria-hidden="true" />
+                                )}
+                                <span>
+                                  {copiedField === copyKey
+                                    ? d.copiedBtn
+                                    : d.runnerHostCliCopyCmdBtn}
+                                </span>
+                              </button>
+                            </div>
+                          )
                         ) : null}
                       </li>
                     );

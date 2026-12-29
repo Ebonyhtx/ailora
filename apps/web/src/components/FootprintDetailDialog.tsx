@@ -846,13 +846,13 @@ export function FootprintDetailDialog({
     >
       {run ? (
         <div className="flex flex-col h-full min-h-0">
-          {/* Header */}
+          {/* Header — calm editorial two-tier layout (no pill collision with title) */}
           <div
-            className="flex items-start justify-between gap-3 px-6 py-4 shrink-0"
+            className="px-6 py-4 space-y-2.5 shrink-0"
             style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
           >
-            <div className="min-w-0 space-y-1.5">
-              <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
                 <Badge
                   variant={
                     run.status === 'failed' || run.status === 'interrupted'
@@ -893,131 +893,136 @@ export function FootprintDetailDialog({
                   {formatDeskDate(run.updated_at, locale, timezone)}
                 </span>
               </div>
-              <h2 className="ailora-serif text-lg font-medium m-0 truncate">
-                {stripInlineMarkdownForPlainTitle(run.title)}
-              </h2>
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap justify-end shrink-0">
-              {canPauseRun ? (
-                <button
-                  type="button"
-                  disabled={controlBusy}
-                  data-testid="footprint-pause-btn"
-                  onClick={() => void executeRunControl(() => onPauseRun!(run.id))}
-                  className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer disabled:opacity-50"
-                  style={{
-                    borderColor: 'var(--ailora-border-strong)',
-                    background: 'var(--ailora-surface-elevated)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
-                >
-                  <Pause size={15} aria-hidden="true" />
-                  {copy.footprint.pauseBtn}
-                </button>
-              ) : null}
-              {canSteerRun ? (
-                <button
-                  type="button"
-                  disabled={controlBusy}
-                  aria-expanded={steerOpen}
-                  data-testid="footprint-steer-toggle"
-                  onClick={() => {
-                    setSteerOpen((v) => !v);
-                    if (!steerOpen) {
-                      window.requestAnimationFrame(() => steerInputRef.current?.focus());
-                    }
-                  }}
-                  className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer disabled:opacity-50"
-                  style={{
-                    borderColor: 'var(--ailora-border-strong)',
-                    background: steerOpen
-                      ? 'var(--ailora-surface-paper)'
-                      : 'var(--ailora-surface-elevated)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
-                >
-                  <MessageSquare size={15} aria-hidden="true" />
-                  {copy.footprint.steerToggleBtn}
-                </button>
-              ) : null}
-              {canResumeRun ? (
-                <button
-                  type="button"
-                  disabled={controlBusy}
-                  data-testid="footprint-resume-btn"
-                  onClick={() =>
-                    void executeRunControl(() =>
-                      onResumeRun!(run.id, {
-                        mode: 'resume',
-                        ...(resumeInstruction.trim()
-                          ? { instruction: resumeInstruction.trim() }
-                          : {}),
-                      }).then(() => setResumeInstruction('')),
-                    )
-                  }
-                  className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
-                  style={{
-                    background: 'var(--ailora-accent-pine)',
-                    color: 'var(--ailora-accent-pine-ink)',
-                  }}
-                >
-                  <Play size={15} aria-hidden="true" />
-                  {copy.footprint.resumeBtn}
-                </button>
-              ) : null}
-              {canRedoRun ? (
-                <button
-                  type="button"
-                  disabled={controlBusy}
-                  data-testid="footprint-redo-btn"
-                  onClick={() =>
-                    void executeRunControl(() =>
-                      onResumeRun!(run.id, {
-                        mode: 'redo',
-                        ...(resumeInstruction.trim()
-                          ? { instruction: resumeInstruction.trim() }
-                          : {}),
-                      }).then(() => setResumeInstruction('')),
-                    )
-                  }
-                  className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer disabled:opacity-50"
-                  style={{
-                    borderColor: 'var(--ailora-border-strong)',
-                    background: 'var(--ailora-surface-elevated)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
-                >
-                  <Redo size={15} aria-hidden="true" />
-                  {copy.footprint.redoBtn}
-                </button>
-              ) : null}
-              {canStopRun ? (
-                <button
-                  type="button"
-                  disabled={controlBusy}
-                  data-testid="footprint-stop-btn"
-                  onClick={() => onStopRun(run.id)}
-                  className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer disabled:opacity-50"
-                  style={{
-                    borderColor: 'var(--ailora-border-strong)',
-                    background: 'var(--ailora-surface-elevated)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
-                >
-                  <Square size={15} aria-hidden="true" />
-                  {copy.composerStop}
-                </button>
-              ) : null}
               <button
                 type="button"
                 onClick={onClose}
                 aria-label={copy.closeLabel}
-                className="icon-btn"
+                className="icon-btn shrink-0"
               >
                 <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
               </button>
             </div>
+
+            <h2
+              className="ailora-serif text-lg font-medium m-0 leading-snug line-clamp-2"
+              style={{ color: 'var(--ailora-text-primary)' }}
+            >
+              {stripInlineMarkdownForPlainTitle(run.title)}
+            </h2>
+
+            {canPauseRun || canSteerRun || canResumeRun || canRedoRun || canStopRun ? (
+              <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                {canResumeRun ? (
+                  <button
+                    type="button"
+                    disabled={controlBusy}
+                    data-testid="footprint-resume-btn"
+                    onClick={() =>
+                      void executeRunControl(() =>
+                        onResumeRun!(run.id, {
+                          mode: 'resume',
+                          ...(resumeInstruction.trim()
+                            ? { instruction: resumeInstruction.trim() }
+                            : {}),
+                        }).then(() => setResumeInstruction('')),
+                      )
+                    }
+                    className="ailora-hit inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+                    style={{
+                      background: 'var(--ailora-action-bg)',
+                      color: 'var(--ailora-action-ink)',
+                    }}
+                  >
+                    <Play size={16} aria-hidden="true" />
+                    {copy.footprint.resumeBtn}
+                  </button>
+                ) : null}
+                {canSteerRun ? (
+                  <button
+                    type="button"
+                    disabled={controlBusy}
+                    aria-expanded={steerOpen}
+                    data-testid="footprint-steer-toggle"
+                    onClick={() => {
+                      setSteerOpen((v) => !v);
+                      if (!steerOpen) {
+                        window.requestAnimationFrame(() => steerInputRef.current?.focus());
+                      }
+                    }}
+                    className="ailora-hit inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium border cursor-pointer disabled:opacity-50"
+                    style={{
+                      borderColor: steerOpen
+                        ? 'var(--ailora-border-strong)'
+                        : 'var(--ailora-border-subtle)',
+                      background: steerOpen
+                        ? 'var(--ailora-surface-subtle)'
+                        : 'var(--ailora-surface-paper)',
+                      color: 'var(--ailora-text-primary)',
+                    }}
+                  >
+                    <MessageSquare size={16} aria-hidden="true" />
+                    {copy.footprint.steerToggleBtn}
+                  </button>
+                ) : null}
+                {canPauseRun ? (
+                  <button
+                    type="button"
+                    disabled={controlBusy}
+                    data-testid="footprint-pause-btn"
+                    onClick={() => void executeRunControl(() => onPauseRun!(run.id))}
+                    className="ailora-hit inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+                    style={{
+                      background: 'var(--ailora-surface-subtle)',
+                      color: 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    <Pause size={16} aria-hidden="true" />
+                    {copy.footprint.pauseBtn}
+                  </button>
+                ) : null}
+                {canRedoRun ? (
+                  <button
+                    type="button"
+                    disabled={controlBusy}
+                    data-testid="footprint-redo-btn"
+                    onClick={() =>
+                      void executeRunControl(() =>
+                        onResumeRun!(run.id, {
+                          mode: 'redo',
+                          ...(resumeInstruction.trim()
+                            ? { instruction: resumeInstruction.trim() }
+                            : {}),
+                        }).then(() => setResumeInstruction('')),
+                      )
+                    }
+                    className="ailora-hit inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+                    style={{
+                      background: 'var(--ailora-surface-subtle)',
+                      color: 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    <Redo size={16} aria-hidden="true" />
+                    {copy.footprint.redoBtn}
+                  </button>
+                ) : null}
+                {canStopRun ? (
+                  <button
+                    type="button"
+                    disabled={controlBusy}
+                    data-testid="footprint-stop-btn"
+                    onClick={() => onStopRun(run.id)}
+                    className="ailora-hit inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+                    style={{
+                      background: 'transparent',
+                      color: 'var(--ailora-text-muted)',
+                    }}
+                  >
+                    <Square size={16} aria-hidden="true" />
+                    {copy.composerStop}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           {/* Two-column body */}
@@ -1672,192 +1677,55 @@ export function FootprintDetailDialog({
                 </section>
               ) : null}
 
-              {selectedKey === 'summary' &&
-              ((detail?.watch_findings?.length ?? 0) > 0 ||
-                (detail?.watch_signals?.length ?? 0) > 0) ? (
-                <section
-                  aria-label={copy.footprint.observationsAria}
-                  className="rounded-2xl p-3.5 space-y-2"
-                  style={{
-                    background: 'var(--ailora-surface-elevated)',
-                    border: '1px solid var(--ailora-border-subtle)',
-                  }}
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-2">
-                    <span
-                      className="text-xs font-medium"
-                      style={{ color: 'var(--ailora-text-secondary)' }}
-                    >
-                      {copy.footprint.observationsHeading}
-                    </span>
-                    <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                      {copy.footprint.observationsHint}
-                    </span>
-                  </div>
-                  <ul className="space-y-1 list-none p-0 m-0">
-                    {(detail?.watch_findings ?? []).map((finding) => {
-                      const label =
-                        finding.concern === 'liveness'
-                          ? copy.footprint.findingLiveness
-                          : finding.concern === 'progress'
-                            ? copy.footprint.findingProgress
-                            : finding.concern === 'cost'
-                              ? copy.footprint.findingCost
-                              : copy.footprint.findingAcceptance;
-                      return (
-                        <li
-                          key={finding.id}
-                          className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-xl"
-                          style={{
-                            background: 'var(--ailora-surface-paper)',
-                            color:
-                              finding.severity === 'critical'
-                                ? 'var(--ailora-accent-danger)'
-                                : 'var(--ailora-text-secondary)',
-                          }}
-                        >
-                          <span>{label}</span>
-                          <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                            {formatDeskDate(finding.created_at, locale, timezone)}
-                          </span>
-                        </li>
-                      );
-                    })}
-                    {(detail?.watch_signals ?? []).map((signal) => {
-                      const label = signal.signal_type.startsWith('watch.liveness')
-                        ? copy.footprint.signalLiveness
-                        : signal.signal_type.startsWith('watch.progress')
-                          ? copy.footprint.signalProgress
-                          : signal.signal_type.startsWith('watch.cost')
-                            ? copy.footprint.signalCost
-                            : signal.signal_type.startsWith('watch.acceptance')
-                              ? copy.footprint.signalAcceptance
-                              : copy.footprint.signalOther;
-                      const statusLabel =
-                        signal.status === 'done'
-                          ? copy.footprint.signalStatusRecorded
-                          : signal.status === 'pending'
-                            ? copy.footprint.signalStatusQueued
-                            : signal.status === 'failed'
-                              ? copy.footprint.signalStatusFailed
-                              : copy.footprint.signalStatusRecorded;
-                      return (
-                        <li
-                          key={signal.id}
-                          className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-xl"
-                          style={{
-                            background: 'var(--ailora-surface-paper)',
-                            color: 'var(--ailora-text-secondary)',
-                          }}
-                        >
-                          <span>
-                            {label} · {statusLabel}
-                          </span>
-                          <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                            {formatDeskDate(signal.created_at, locale, timezone)}
-                          </span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </section>
-              ) : null}
-
-              {selectedKey === 'summary' && threadIdForContext ? (
-                <section
-                  className="rounded-2xl p-3.5 space-y-2.5"
-                  data-testid="footprint-context-episodes"
-                  style={{
-                    background: 'var(--ailora-surface-elevated)',
-                    border: '1px solid var(--ailora-border-subtle)',
-                  }}
-                >
-                  <button
-                    type="button"
-                    aria-expanded={episodesOpen}
-                    onClick={toggleContextEpisodes}
-                    className="w-full flex items-center justify-between gap-2 border-0 bg-transparent p-0 cursor-pointer text-left"
-                    style={{ color: 'var(--ailora-text-secondary)' }}
-                  >
-                    <span className="text-xs font-medium">
-                      {episodesOpen
-                        ? copy.footprint.contextEpisodesCollapse
-                        : copy.footprint.contextEpisodesExpand}
-                    </span>
-                    {episodesOpen ? (
-                      <ChevronDown size={16} aria-hidden="true" />
-                    ) : (
-                      <ChevronRight size={16} aria-hidden="true" />
-                    )}
-                  </button>
-                  {episodesOpen ? (
-                    contextLoading ? (
-                      <div
-                        className="text-xs"
-                        role="status"
-                        aria-busy="true"
-                        style={{ color: 'var(--ailora-text-muted)' }}
-                      >
-                        {copy.footprint.contextEpisodesLoading}
+              {selectedKey === 'summary'
+                ? (() => {
+                    const rawFindings = (detail?.watch_findings ?? []).filter(
+                      (f) => f.concern !== 'liveness' || isActive,
+                    );
+                    if (rawFindings.length === 0) return null;
+                    const byConcern = new Map<string, (typeof rawFindings)[number]>();
+                    for (const f of rawFindings) {
+                      const prev = byConcern.get(f.concern);
+                      if (
+                        !prev ||
+                        (f.severity === 'critical' && prev.severity !== 'critical') ||
+                        (f.severity === prev.severity && f.created_at > prev.created_at)
+                      ) {
+                        byConcern.set(f.concern, f);
+                      }
+                    }
+                    return (
+                      <div className="space-y-1">
+                        {Array.from(byConcern.values()).map((finding) => {
+                          const label =
+                            finding.concern === 'liveness'
+                              ? canSteerRun
+                                ? copy.footprint.stallGentleHint
+                                : copy.footprint.findingLiveness
+                              : finding.concern === 'progress'
+                                ? copy.footprint.findingProgress
+                                : finding.concern === 'cost'
+                                  ? copy.footprint.findingCost
+                                  : copy.footprint.findingAcceptance;
+                          return (
+                            <p
+                              key={finding.id}
+                              className="text-xs m-0 leading-relaxed"
+                              style={{
+                                color:
+                                  finding.severity === 'critical'
+                                    ? 'var(--ailora-accent-danger)'
+                                    : 'var(--ailora-accent-amber)',
+                              }}
+                            >
+                              {label}
+                            </p>
+                          );
+                        })}
                       </div>
-                    ) : contextError ? (
-                      <div
-                        className="text-xs"
-                        role="alert"
-                        style={{ color: 'var(--ailora-text-muted)' }}
-                      >
-                        {copy.footprint.contextEpisodesError}
-                      </div>
-                    ) : contextStatus ? (
-                      <div className="space-y-2">
-                        <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                          {copy.footprint.contextEpisodesLevel[contextStatus.level]} ·{' '}
-                          {copy.footprint.contextEpisodesCount(contextStatus.episode_count)} ·{' '}
-                          {copy.footprint.contextEpisodesPinned(contextStatus.pinned_count)}
-                        </div>
-                        {contextStatus.recent_episodes.length === 0 ? (
-                          <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                            {copy.footprint.contextEpisodesEmpty}
-                          </div>
-                        ) : (
-                          <ul className="space-y-2 list-none p-0 m-0">
-                            {contextStatus.recent_episodes.map((episode) => (
-                              <li
-                                key={episode.id}
-                                className="rounded-xl p-2.5 space-y-1.5"
-                                style={{ background: 'var(--ailora-surface-paper)' }}
-                              >
-                                <div
-                                  className="flex flex-wrap items-center justify-between gap-1.5 text-xs"
-                                  style={{ color: 'var(--ailora-text-muted)' }}
-                                >
-                                  <span>
-                                    #{episode.seq} ·{' '}
-                                    {copy.footprint.contextEpisodesSource[episode.source]}
-                                  </span>
-                                  <span>
-                                    {formatDeskDate(episode.created_at, locale, timezone)}
-                                  </span>
-                                </div>
-                                <div
-                                  className="ailora-serif text-xs leading-relaxed"
-                                  style={{ color: 'var(--ailora-text-secondary)' }}
-                                >
-                                  {renderLiteraryMarkdown(episode.summary_md)}
-                                </div>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {copy.footprint.contextEpisodesEmpty}
-                      </div>
-                    )
-                  ) : null}
-                </section>
-              ) : null}
+                    );
+                  })()
+                : null}
 
               {selectedPlanStep ? (
                 <div className="space-y-2 pt-2">
@@ -1925,6 +1793,102 @@ export function FootprintDetailDialog({
                       </button>
                     ))}
                   </div>
+                </div>
+              ) : null}
+
+              {/* Quiet L3 hairline disclosure at bottom (never blocks the main reading area) */}
+              {selectedKey === 'summary' && threadIdForContext ? (
+                <div
+                  className="pt-4 mt-6"
+                  data-testid="footprint-context-episodes"
+                  style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
+                >
+                  <button
+                    type="button"
+                    aria-expanded={episodesOpen}
+                    onClick={toggleContextEpisodes}
+                    className="ailora-hit inline-flex items-center gap-1.5 border-0 bg-transparent p-0 py-1 cursor-pointer text-xs"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {episodesOpen ? (
+                      <ChevronDown size={16} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={16} aria-hidden="true" />
+                    )}
+                    <span>
+                      {episodesOpen
+                        ? copy.footprint.contextEpisodesCollapse
+                        : copy.footprint.contextEpisodesExpand}
+                    </span>
+                  </button>
+                  {episodesOpen ? (
+                    <div className="mt-2.5 space-y-2">
+                      {contextLoading ? (
+                        <div
+                          className="text-xs"
+                          role="status"
+                          aria-busy="true"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {copy.footprint.contextEpisodesLoading}
+                        </div>
+                      ) : contextError ? (
+                        <div
+                          className="text-xs"
+                          role="alert"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {copy.footprint.contextEpisodesError}
+                        </div>
+                      ) : contextStatus ? (
+                        <div className="space-y-2">
+                          <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                            {copy.footprint.contextEpisodesLevel[contextStatus.level]} ·{' '}
+                            {copy.footprint.contextEpisodesCount(contextStatus.episode_count)} ·{' '}
+                            {copy.footprint.contextEpisodesPinned(contextStatus.pinned_count)}
+                          </div>
+                          {contextStatus.recent_episodes.length === 0 ? (
+                            <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                              {copy.footprint.contextEpisodesEmpty}
+                            </div>
+                          ) : (
+                            <ul className="space-y-2 list-none p-0 m-0">
+                              {contextStatus.recent_episodes.map((episode) => (
+                                <li
+                                  key={episode.id}
+                                  className="rounded-xl p-2.5 space-y-1.5"
+                                  style={{ background: 'var(--ailora-surface-subtle)' }}
+                                >
+                                  <div
+                                    className="flex flex-wrap items-center justify-between gap-1.5 text-xs"
+                                    style={{ color: 'var(--ailora-text-muted)' }}
+                                  >
+                                    <span>
+                                      #{episode.seq} ·{' '}
+                                      {copy.footprint.contextEpisodesSource[episode.source]}
+                                    </span>
+                                    <span>
+                                      {formatDeskDate(episode.created_at, locale, timezone)}
+                                    </span>
+                                  </div>
+                                  <div
+                                    className="ailora-serif text-xs leading-relaxed"
+                                    style={{ color: 'var(--ailora-text-secondary)' }}
+                                  >
+                                    {renderLiteraryMarkdown(episode.summary_md)}
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                          {copy.footprint.contextEpisodesEmpty}
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </section>

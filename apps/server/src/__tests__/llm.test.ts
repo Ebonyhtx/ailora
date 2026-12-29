@@ -39,6 +39,8 @@ import {
   DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS,
   resolveResponseHeaderTimeoutMs,
   resolveStreamIdleTimeoutMs,
+  resolveStreamMaxBytes,
+  resolveStreamMaxDurationMs,
   estimateCostUsd,
   extractThinkBlocks,
   inferModelCapabilities,
@@ -1220,6 +1222,9 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
       process.env['AILORA_LLM_STREAM_IDLE_TIMEOUT_MS'] = '1200000';
       expect(resolveStreamIdleTimeoutMs()).toBe(600_000);
       expect(resolveStreamIdleTimeoutMs(undefined, { routeTimeoutMs: 240_000 })).toBe(240_000);
+      expect(resolveStreamMaxDurationMs(0.5)).toBe(1);
+      expect(resolveStreamMaxBytes(0.5)).toBe(1);
+      expect(resolveStreamMaxDurationMs(undefined, { minDefaultMs: 500_000 })).toBe(500_000);
     } finally {
       if (prevHeader === undefined) delete process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'];
       else process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'] = prevHeader;
@@ -1368,6 +1373,56 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
         timeout_phase: 'stream_idle',
       });
 
+      // Active endless trickle exceeding streamMaxDurationMs aborts cleanly with stream_max_duration.
+      const maxDurFetch = createResponseHeaderTimeoutFetch(350, globalThis.fetch, {
+        streamIdleTimeoutMs: 200,
+        streamMaxDurationMs: 120,
+        onTelemetry: (t) => telemetries.push({ ...t }),
+      });
+      const maxDurRes = await maxDurFetch(`${base}/active-long-stream`);
+      let maxDurErr: unknown;
+      try {
+        await maxDurRes.text();
+      } catch (e) {
+        maxDurErr = e;
+      }
+      expect(maxDurErr).toMatchObject({ name: 'TimeoutError' });
+      expect(classifyErrorDetails(maxDurErr, 'trace_maxdur').error.details).toMatchObject({
+        timeout_phase: 'stream_max_duration',
+      });
+
+      // Env lower-clamp matches ADR-0087 (64 KiB..64 MiB), while explicit test override allows >= 1.
+      const prevMaxBytesEnv = process.env['AILORA_LLM_STREAM_MAX_BYTES'];
+      try {
+        process.env['AILORA_LLM_STREAM_MAX_BYTES'] = '100';
+        expect(resolveStreamMaxBytes()).toBe(64 * 1024);
+      } finally {
+        if (prevMaxBytesEnv === undefined) {
+          delete process.env['AILORA_LLM_STREAM_MAX_BYTES'];
+        } else {
+          process.env['AILORA_LLM_STREAM_MAX_BYTES'] = prevMaxBytesEnv;
+        }
+      }
+
+      // Active stream exceeding streamMaxBytes aborts cleanly with stream_max_bytes.
+      const maxBytesFetch = createResponseHeaderTimeoutFetch(350, globalThis.fetch, {
+        streamIdleTimeoutMs: 200,
+        streamMaxDurationMs: 5_000,
+        streamMaxBytes: 12,
+        onTelemetry: (t) => telemetries.push({ ...t }),
+      });
+      const maxBytesRes = await maxBytesFetch(`${base}/active-long-stream`);
+      let maxBytesErr: unknown;
+      try {
+        await maxBytesRes.text();
+      } catch (e) {
+        maxBytesErr = e;
+      }
+      expect(maxBytesErr).toMatchObject({ name: 'TimeoutError' });
+      expect(classifyErrorDetails(maxBytesErr, 'trace_maxbytes').error.details).toMatchObject({
+        timeout_phase: 'stream_max_bytes',
+      });
+
       const model = await createLanguageModelWithSecret(
         {
           provider: 'openai_compatible',
@@ -1413,6 +1468,8 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
       });
       expect(JSON.stringify(telemetries)).not.toContain('sk-super-secret-do-not-leak');
       expect(telemetries.some((t) => t['timeoutPhase'] === 'stream_idle')).toBe(true);
+      expect(telemetries.some((t) => t['timeoutPhase'] === 'stream_max_duration')).toBe(true);
+      expect(telemetries.some((t) => t['timeoutPhase'] === 'stream_max_bytes')).toBe(true);
       expect(telemetries.some((t) => t['timeoutPhase'] === 'headers')).toBe(true);
     } finally {
       server.closeAllConnections();
@@ -5003,6 +5060,140 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
       });
       expect(r3.model).toBe('cred-primary');
       expect(credCalls).toEqual(['cred-primary', 'cred-fallback', 'cred-primary', 'cred-primary']);
+
+      // 7. Runaway stream circuit breakers (stream_max_duration / stream_max_bytes) must NOT
+      // same-route-retry 3x — ModelGateway fails over immediately after 1 attempt on the runaway route.
+      const makeStageTimeout = (phase: 'stream_max_duration' | 'stream_max_bytes') => {
+        const err = new Error(`runaway ${phase}`) as Error & {
+          stageDetails?: Record<string, unknown>;
+        };
+        err.name = 'TimeoutError';
+        err.stageDetails = {
+          timeout_phase: phase,
+          headers_ms: 100,
+          first_chunk_ms: 150,
+          stream_ms: 360_000,
+          total_ms: 360_100,
+        };
+        return err;
+      };
+      const runawayGenCalls: string[] = [];
+      const runawayStreamCalls: string[] = [];
+      const runawayGateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              modelId: 'runaway-primary',
+              credentialHandle: 'cred://runaway-a',
+              baseUrl: 'https://a.example.com/v1',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+            {
+              provider: 'openai_compatible',
+              modelId: 'steady-fallback',
+              credentialHandle: 'cred://runaway-b',
+              baseUrl: 'https://b.example.com/v1',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+          ],
+          fast_cheap: [
+            {
+              provider: 'openai_compatible',
+              modelId: 'runaway-stream-primary',
+              credentialHandle: 'cred://runaway-stream-a',
+              baseUrl: 'https://as.example.com/v1',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+            {
+              provider: 'openai_compatible',
+              modelId: 'steady-fallback',
+              credentialHandle: 'cred://runaway-b',
+              baseUrl: 'https://b.example.com/v1',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+          ],
+          embedding: [],
+        },
+        baseBackoffMs: 0,
+        rateLimitBackoffMs: 0,
+        maxAttemptsPerRoute: 3,
+        resolveLanguageModel: (route) =>
+          new MockLanguageModelV4({
+            doGenerate: async () => {
+              runawayGenCalls.push(route.modelId);
+              if (route.modelId === 'runaway-primary') {
+                throw makeStageTimeout('stream_max_duration');
+              }
+              return {
+                content: [{ type: 'text', text: 'fallback-ok' }],
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 4, noCache: 4, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 2, text: 2, reasoning: 0 },
+                },
+                warnings: [],
+              };
+            },
+            doStream: async () => {
+              runawayStreamCalls.push(route.modelId);
+              if (route.modelId === 'runaway-stream-primary') {
+                return {
+                  stream: new ReadableStream({
+                    start(controller) {
+                      controller.error(makeStageTimeout('stream_max_bytes'));
+                    },
+                  }),
+                };
+              }
+              return {
+                stream: new ReadableStream({
+                  start(controller) {
+                    controller.enqueue({ type: 'text-start', id: 't1' });
+                    controller.enqueue({ type: 'text-delta', id: 't1', delta: 'stream-fallback' });
+                    controller.enqueue({ type: 'text-end', id: 't1' });
+                    controller.enqueue({
+                      type: 'finish',
+                      finishReason: { unified: 'stop', raw: 'stop' },
+                      usage: {
+                        inputTokens: { total: 4, noCache: 4, cacheRead: 0, cacheWrite: 0 },
+                        outputTokens: { total: 2, text: 2, reasoning: 0 },
+                      },
+                    });
+                    controller.close();
+                  },
+                }),
+              };
+            },
+          }),
+      });
+      const rg = await runawayGateway.generateText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr_runaway_gen',
+        prompt: 'hi',
+      });
+      expect(rg.model).toBe('steady-fallback');
+      expect(runawayGenCalls).toEqual(['runaway-primary', 'steady-fallback']);
+
+      const rsHandle = await runawayGateway.streamText({
+        tier: 'fast_cheap',
+        plane: 'interaction',
+        traceId: 'tr_runaway_stream',
+        prompt: 'hi',
+      });
+      let streamedText = '';
+      for await (const chunk of rsHandle.textStream) {
+        streamedText += chunk;
+      }
+      expect(streamedText).toBe('stream-fallback');
+      expect(runawayStreamCalls).toEqual(['runaway-stream-primary', 'steady-fallback']);
     } finally {
       tv.cleanup();
       db.close();
