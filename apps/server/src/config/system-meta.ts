@@ -172,25 +172,35 @@ const INTERNAL_AUTO_ALLOW_CONNECTORS: ReadonlySet<string> = new Set(['web', 'san
 /**
  * Structural host verification for ADR-0113 / ADR-0116 (generalized across email, github,
  * http, mcp:*, and browser): returns `true` ONLY when:
- * 1. Zero `approvals` rows on `runId` have `status IN ('pending', 'denied')`.
+ * 1. Zero `approvals` rows on `runId` have `status IN ('pending', 'denied')` OR
+ *    `(status = 'approved' AND consumed_at IS NULL)`.
  * 2. Zero `*.consumption_missed` audit rows exist for `runId`.
  * 3. Every external mutating capability receipt (`plane = 'capabilities'` excluding pure
- *    read/bookkeeping `'web.fetch'`, `'web.search'`, `'worker.finish'`) and every external
+ *    read/bookkeeping `'web.fetch'`, `'web.search'`, `'worker.finish'`), every external
  *    `permission.auto_allowed` entry (`plane = 'approval'` outside `'web'`/`'sandbox'` and
- *    excluding pure read-only web/browser policy reads) carries either a valid `approval_id`
- *    referencing a consumed `approvals` row on `runId` or a valid `grant_id` referencing an
- *    active external `autonomy_grants` row (`revoked_at IS NULL`).
- * 4. At least one verified mutating external action receipt exists on `runId` (so a read-only
- *    `browser_navigate` approval with zero external mutation receipts fails closed).
+ *    excluding pure read-only web/browser policy reads), and every `approval.consumed` row
+ *    (`plane = 'approval'`, `action = 'approval.consumed'`) carries valid host backing
+ *    (`approvals.status = 'approved' AND consumed_at IS NOT NULL` on `runId`, or an active
+ *    external `autonomy_grants` row with `revoked_at IS NULL`).
+ * 4. At least one verified mutating external action receipt or consumed mutating external
+ *    approval exists on `runId` (deduplicated by `approval_id` across `capabilities` and
+ *    `approval.consumed`, ignoring internal connectors and pure read-only browser/http
+ *    approvals such as `browser_navigate`).
  */
 export function isRunExternalCommitmentPreapproved(db: DatabaseSync, runId: string): boolean {
   try {
-    const unresolvedOrDenied = db
+    const unresolvedOrUnconsumed = db
       .prepare(
-        "SELECT 1 AS present FROM approvals WHERE run_id = ? AND status IN ('pending', 'denied') LIMIT 1",
+        `SELECT 1 AS present FROM approvals
+         WHERE run_id = ?
+           AND (
+             status IN ('pending', 'denied')
+             OR (status = 'approved' AND consumed_at IS NULL)
+           )
+         LIMIT 1`,
       )
       .get(runId) as { present?: number } | undefined;
-    if (unresolvedOrDenied) return false;
+    if (unresolvedOrUnconsumed) return false;
 
     const missed = db
       .prepare(
@@ -228,15 +238,20 @@ export function isRunExternalCommitmentPreapproved(db: DatabaseSync, runId: stri
        LIMIT 1`,
     );
 
-    const hasValidBacking = (meta: Record<string, unknown>): boolean => {
+    const resolveValidBacking = (
+      meta: Record<string, unknown>,
+    ): { readonly ok: true; readonly approvalId?: string } | { readonly ok: false } => {
       const approvalId = typeof meta['approval_id'] === 'string' ? meta['approval_id'].trim() : '';
       const grantId = typeof meta['grant_id'] === 'string' ? meta['grant_id'].trim() : '';
       const approvalOk = approvalId ? Boolean(checkApprovalStmt.get(approvalId, runId)) : false;
+      if (approvalOk) return { ok: true, approvalId };
       const grantOk = grantId ? Boolean(checkExternalGrantStmt.get(grantId)) : false;
-      return approvalOk || grantOk;
+      if (grantOk) return { ok: true };
+      return { ok: false };
     };
 
-    let verifiedExternalReceipts = 0;
+    const verifiedApprovalIds = new Set<string>();
+    let verifiedGrantReceipts = 0;
 
     const capabilityRows = db
       .prepare(
@@ -258,8 +273,13 @@ export function isRunExternalCommitmentPreapproved(db: DatabaseSync, runId: stri
         return false;
       }
       if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
-      if (!hasValidBacking(meta)) return false;
-      verifiedExternalReceipts += 1;
+      const backing = resolveValidBacking(meta);
+      if (!backing.ok) return false;
+      if (backing.approvalId) {
+        verifiedApprovalIds.add(backing.approvalId);
+      } else {
+        verifiedGrantReceipts += 1;
+      }
     }
 
     const autoAllowedRows = db
@@ -311,12 +331,58 @@ export function isRunExternalCommitmentPreapproved(db: DatabaseSync, runId: stri
         continue;
       }
 
-      if (!hasValidBacking(meta)) return false;
+      const backing = resolveValidBacking(meta);
+      if (!backing.ok) return false;
       if (connector === 'browser' && READ_ONLY_BROWSER_USE_CASES.has(useCase)) continue;
-      verifiedExternalReceipts += 1;
+      if (backing.approvalId) {
+        verifiedApprovalIds.add(backing.approvalId);
+      } else {
+        verifiedGrantReceipts += 1;
+      }
     }
 
-    return verifiedExternalReceipts > 0;
+    const consumedApprovalRows = db
+      .prepare(
+        `SELECT target_ref, metadata_json FROM audit_logs
+         WHERE plane = 'approval'
+           AND action = 'approval.consumed'
+           AND (
+             target_ref = ?
+             OR (json_valid(metadata_json) AND json_extract(metadata_json, '$.run_id') = ?)
+           )`,
+      )
+      .all(runId, runId) as Array<{
+      target_ref?: string | null;
+      metadata_json?: string | null;
+    }>;
+    for (const row of consumedApprovalRows) {
+      if (!row.metadata_json) return false;
+      let meta: Record<string, unknown>;
+      try {
+        meta = JSON.parse(row.metadata_json) as Record<string, unknown>;
+      } catch {
+        return false;
+      }
+      if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+      const targetRef = typeof row.target_ref === 'string' ? row.target_ref.trim() : '';
+      const metaApprovalId =
+        typeof meta['approval_id'] === 'string' ? meta['approval_id'].trim() : '';
+      const approvalId = targetRef && targetRef !== runId ? targetRef : metaApprovalId;
+      if (!approvalId || !checkApprovalStmt.get(approvalId, runId)) return false;
+
+      const connector =
+        typeof meta['connector'] === 'string' ? meta['connector'].trim().toLowerCase() : '';
+      if (!connector) return false;
+      if (INTERNAL_AUTO_ALLOW_CONNECTORS.has(connector)) continue;
+
+      const useCase = typeof meta['use_case'] === 'string' ? meta['use_case'].trim() : '';
+      if (connector === 'browser' && READ_ONLY_BROWSER_USE_CASES.has(useCase)) continue;
+      if (connector === 'http' && READ_ONLY_HTTP_POLICY_USE_CASES.has(useCase)) continue;
+
+      verifiedApprovalIds.add(approvalId);
+    }
+
+    return verifiedApprovalIds.size + verifiedGrantReceipts > 0;
   } catch {
     return false;
   }

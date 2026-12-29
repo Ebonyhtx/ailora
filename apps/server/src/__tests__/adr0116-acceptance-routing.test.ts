@@ -24,7 +24,7 @@ import {
   type CollectedArtifact,
 } from '../orchestrator/acceptance/artifacts.js';
 import { resolveHumanDeliveryGate } from '../orchestrator/acceptance/human-gate.js';
-import { runAcceptancePipeline } from '../orchestrator/acceptance/index.js';
+import { pickEvaluatorTier, runAcceptancePipeline } from '../orchestrator/acceptance/index.js';
 import { shouldEscalateRepairToDeep } from '../orchestrator/acceptance/repair.js';
 import { reconcileRoute } from '../orchestrator/acceptance/route.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
@@ -600,7 +600,7 @@ describe('ADR-0116 E3: orthogonal human gate & generalized preapprovedExternal',
       const grantStore = new AutonomyGrantStore(db);
       const nowIso = new Date().toISOString();
 
-      // 1) GitHub PR backed by consumed ApprovalGate row + capabilities receipt + local report.md
+      // 1) GitHub PR backed solely by real ApprovalGate flow (no hand-inserted fake capabilities rows) + local report.md
       const ghRun = spawnRunWithBrief(
         store,
         'preapproved-github',
@@ -623,6 +623,8 @@ describe('ADR-0116 E3: orthogonal human gate & generalized preapprovedExternal',
         decision: 'approve',
         decided_by_device_id: 'dev_owner',
       });
+      // Approved but NOT yet consumed must fail closed.
+      expect(isRunExternalCommitmentPreapproved(db, ghRun.id)).toBe(false);
       gateStore.verifyAndConsumeGrant(ghReq.id, {
         connector: 'github',
         destination: 'api.github.com',
@@ -631,10 +633,6 @@ describe('ADR-0116 E3: orthogonal human gate & generalized preapprovedExternal',
         risk_tier: 'high',
         actor: 'capabilities:github-connector',
       });
-      db.prepare(
-        `INSERT INTO audit_logs (id, actor, plane, action, target_ref, metadata_json, timestamp)
-         VALUES ('aud_gh_1', 'capabilities:github-connector', 'capabilities', 'github.pr_created', ?, ?, ?)`,
-      ).run(ghRun.id, JSON.stringify({ run_id: ghRun.id, approval_id: ghReq.id }), nowIso);
       // Read-only web_fetch_policy auto-allow on the same run must not break preapproval
       db.prepare(
         `INSERT INTO audit_logs (id, actor, plane, action, target_ref, metadata_json, timestamp)
@@ -695,6 +693,120 @@ describe('ADR-0116 E3: orthogonal human gate & generalized preapprovedExternal',
         workspaceSubdir: `tasks/${ghRun.id}`,
       });
       expect(ghGate.kind).toBe('auto_approved');
+
+      // 1b) Mutating http, mcp:*, and mutating browser single-use approvals via real ApprovalGate flow
+      for (const sample of [
+        {
+          key: 'preapproved-http-post',
+          connector: 'http',
+          destination: 'https://api.example.com/webhooks',
+          useCase: 'http_post',
+        },
+        {
+          key: 'preapproved-mcp-once',
+          connector: 'mcp:github',
+          destination: 'github.com/org/repo',
+          useCase: 'create_issue',
+        },
+        {
+          key: 'preapproved-browser-click',
+          connector: 'browser',
+          destination: 'https://portal.example.com/submit',
+          useCase: 'browser_click',
+        },
+      ] as const) {
+        const sampleRun = spawnRunWithBrief(
+          store,
+          sample.key,
+          buildVerificationBrief({ deliverableCount: 0, externalCommitment: true }),
+        );
+        const sampleReq = gateStore.createPendingApproval({
+          runId: sampleRun.id,
+          cardMessageId: `msg_${sample.key}`,
+          connector: sample.connector,
+          destination: sample.destination,
+          useCase: sample.useCase,
+          impactSummary: `Execute ${sample.useCase}`,
+          riskTier: 'medium',
+        });
+        gateStore.decideApproval(sampleReq.id, {
+          decision: 'approve',
+          decided_by_device_id: 'dev_owner',
+        });
+        expect(
+          isRunExternalCommitmentPreapproved(db, sampleRun.id),
+          `${sample.key} unconsumed`,
+        ).toBe(false);
+        gateStore.verifyAndConsumeGrant(sampleReq.id, {
+          connector: sample.connector,
+          destination: sample.destination,
+          use_case: sample.useCase,
+          run_id: sampleRun.id,
+          risk_tier: 'medium',
+          actor: 'worker:builtin',
+        });
+        expect(isRunExternalCommitmentPreapproved(db, sampleRun.id), sample.key).toBe(true);
+      }
+
+      // Adding a second approved-but-unconsumed approval on the same run fails closed immediately
+      const secondUnconsumed = gateStore.createPendingApproval({
+        runId: ghRun.id,
+        cardMessageId: 'msg_gh_unconsumed_2',
+        connector: 'github',
+        destination: 'api.github.com',
+        useCase: 'github_merge_pr',
+        impactSummary: 'Merge pull request',
+        riskTier: 'high',
+      });
+      gateStore.decideApproval(secondUnconsumed.id, {
+        decision: 'approve',
+        decided_by_device_id: 'dev_owner',
+      });
+      expect(isRunExternalCommitmentPreapproved(db, ghRun.id)).toBe(false);
+
+      // Pure read-only http approval or internal connector consumed approval must fail closed
+      for (const readOnlySample of [
+        {
+          key: 'ro-http-fetch',
+          connector: 'http',
+          destination: 'https://docs.example.com',
+          useCase: 'worker_web_fetch',
+        },
+        {
+          key: 'internal-sandbox',
+          connector: 'sandbox',
+          destination: 'local',
+          useCase: 'worker_shell_exec',
+        },
+      ] as const) {
+        const roRun = spawnRunWithBrief(
+          store,
+          readOnlySample.key,
+          buildVerificationBrief({ deliverableCount: 0, externalCommitment: true }),
+        );
+        const roReq = gateStore.createPendingApproval({
+          runId: roRun.id,
+          cardMessageId: `msg_${readOnlySample.key}`,
+          connector: readOnlySample.connector,
+          destination: readOnlySample.destination,
+          useCase: readOnlySample.useCase,
+          impactSummary: `Run ${readOnlySample.useCase}`,
+          riskTier: 'medium',
+        });
+        gateStore.decideApproval(roReq.id, {
+          decision: 'approve',
+          decided_by_device_id: 'dev_owner',
+        });
+        gateStore.verifyAndConsumeGrant(roReq.id, {
+          connector: readOnlySample.connector,
+          destination: readOnlySample.destination,
+          use_case: readOnlySample.useCase,
+          run_id: roRun.id,
+          risk_tier: 'medium',
+          actor: 'worker:builtin',
+        });
+        expect(isRunExternalCommitmentPreapproved(db, roRun.id), readOnlySample.key).toBe(false);
+      }
 
       // 2) MCP tool backed by active mcp_tool autonomy grant
       const mcpRun = spawnRunWithBrief(
@@ -895,6 +1007,121 @@ describe('ADR-0116 E5-Repair: Layer-0 first-repair non-escalation vs. 2nd repair
     }
   });
 
+  it('selects deep tier in pickEvaluatorTier for explicit verify_depth=deep, repair escalation, and app_bundle', () => {
+    const mdArtifact: CollectedArtifact = {
+      artifactId: 'art_tier_md',
+      title: 'report.md',
+      kind: 'markdown_document',
+      artifactKind: 'markdown',
+      mimeType: 'text/markdown',
+      bytes: 512,
+    };
+    const htmlArtifact: CollectedArtifact = {
+      artifactId: 'art_tier_html',
+      title: 'timer.html',
+      kind: 'static_html',
+      artifactKind: 'html_preview',
+      mimeType: 'text/html',
+      bytes: 2048,
+    };
+    const codeArtifact: CollectedArtifact = {
+      artifactId: 'art_tier_code',
+      title: 'helper.ts',
+      kind: 'source_code',
+      artifactKind: 'file',
+      mimeType: 'text/plain',
+      pathRef: 'src/helper.ts',
+      bytes: 640,
+    };
+    const bundleArtifact: CollectedArtifact = {
+      ...htmlArtifact,
+      artifactId: 'art_tier_bundle',
+      presentationSurface: 'app_bundle',
+    };
+
+    const autoDocRoute = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+    });
+    const autoHtmlRoute = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'static_html',
+    });
+    const autoCodeRoute = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'source_code',
+    });
+    const deepDocRoute = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      verify_depth: 'deep',
+    });
+    const escalatedHtmlRoute = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'static_html',
+      verify_depth: 'deep',
+    });
+    const deepCodeRoute = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'source_code',
+      verify_depth: 'deep',
+    });
+
+    expect(
+      pickEvaluatorTier({
+        artifacts: [mdArtifact],
+        brief: { deliverable_count: 1, artifact_kind: 'markdown_document' },
+        routeDecision: autoDocRoute,
+      }),
+    ).toBe('light');
+    expect(
+      pickEvaluatorTier({
+        artifacts: [htmlArtifact],
+        brief: { deliverable_count: 1, artifact_kind: 'static_html' },
+        routeDecision: autoHtmlRoute,
+      }),
+    ).toBe('standard');
+    expect(
+      pickEvaluatorTier({
+        artifacts: [codeArtifact],
+        brief: { deliverable_count: 1, artifact_kind: 'source_code' },
+        routeDecision: autoCodeRoute,
+      }),
+    ).toBe('standard');
+
+    // Explicit verify_depth = 'deep' in brief always escalates to deep tier
+    expect(
+      pickEvaluatorTier({
+        artifacts: [mdArtifact],
+        brief: { deliverable_count: 1, artifact_kind: 'markdown_document', verify_depth: 'deep' },
+        routeDecision: deepDocRoute,
+      }),
+    ).toBe('deep');
+    expect(
+      pickEvaluatorTier({
+        artifacts: [codeArtifact],
+        brief: { deliverable_count: 1, artifact_kind: 'source_code', verify_depth: 'deep' },
+        routeDecision: deepCodeRoute,
+      }),
+    ).toBe('deep');
+
+    // Repair escalation (explicit_deep_verification on routeDecision even with brief.verify_depth omitted) -> deep
+    expect(
+      pickEvaluatorTier({
+        artifacts: [htmlArtifact],
+        brief: { deliverable_count: 1, artifact_kind: 'static_html' },
+        routeDecision: escalatedHtmlRoute,
+      }),
+    ).toBe('deep');
+    expect(
+      pickEvaluatorTier({
+        artifacts: [bundleArtifact],
+        brief: { deliverable_count: 1, artifact_kind: 'static_html' },
+        routeDecision: autoHtmlRoute,
+      }),
+    ).toBe('deep');
+  });
+
   function createPipelineHarness(handler: (options: unknown) => MockResponse) {
     const dir = mkdtempSync(join(tmpdir(), 'ailora-adr0116-repair-'));
     const db = createTestDb();
@@ -914,21 +1141,40 @@ describe('ADR-0116 E5-Repair: Layer-0 first-repair non-escalation vs. 2nd repair
         balanced: [
           {
             provider: 'openai',
-            modelId: 'adr0116-mock',
+            modelId: 'adr0116-mock-balanced',
             credentialHandle: 'cred://openai',
             inputCostPer1M: 0.5,
             outputCostPer1M: 1.0,
           },
         ],
+        deep: [
+          {
+            provider: 'openai',
+            modelId: 'adr0116-mock-deep',
+            credentialHandle: 'cred://openai',
+            inputCostPer1M: 1.0,
+            outputCostPer1M: 2.0,
+          },
+        ],
       },
       resolveLanguageModel: () => model,
     });
+    const gatewayCalls: Array<{
+      readonly tier?: string | undefined;
+      readonly scenario?: string | undefined;
+    }> = [];
+    const origGenerateText = gateway.generateText.bind(gateway);
+    gateway.generateText = (req) => {
+      gatewayCalls.push({ tier: req.tier, scenario: req.scenario });
+      return origGenerateText(req);
+    };
     const store = new RunStore(db);
     return {
       dir,
       db,
       vault,
       gateway,
+      gatewayCalls,
       store,
       cleanup() {
         vault.lock();
@@ -1191,6 +1437,10 @@ describe('ADR-0116 E5-Repair: Layer-0 first-repair non-escalation vs. 2nd repair
 
       expect(repairInvocations).toBe(2);
       expect(evaluatorCalls).toBeGreaterThanOrEqual(1);
+      expect(h.gatewayCalls.length).toBeGreaterThanOrEqual(1);
+      expect(
+        h.gatewayCalls.every((call) => call.tier === 'deep' && call.scenario === 'creation'),
+      ).toBe(true);
       expect(result.runStatus).toBe('completed');
       expect(result.acceptanceStatus).toBe('verified_pass');
       expect(result.routeDecision.route).toBe('independent_eval');
@@ -1363,6 +1613,14 @@ describe('ADR-0116 E5-Repair: Layer-0 first-repair non-escalation vs. 2nd repair
 
       expect(attempt).toBe(1);
       expect(evaluatorSessions).toBe(2);
+      expect(h.gatewayCalls.some((c) => c.tier === 'balanced' && c.scenario === 'quick')).toBe(
+        true,
+      );
+      expect(h.gatewayCalls.some((c) => c.tier === 'deep' && c.scenario === 'creation')).toBe(true);
+      expect(h.gatewayCalls[h.gatewayCalls.length - 1]).toEqual({
+        tier: 'deep',
+        scenario: 'creation',
+      });
       expect(result.runStatus).toBe('completed');
       expect(result.acceptanceStatus).toBe('verified_pass');
       expect(result.routeDecision.route).toBe('independent_eval');

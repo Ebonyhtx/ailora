@@ -149,7 +149,6 @@ function inferFallbackMeta(
 
   let structuredOutput = false;
   let nativeWebSearch = false;
-  let midConversationSystem = false;
 
   if (/claude/.test(id)) {
     const isGen5 = /(?:fable|mythos|opus|sonnet|haiku)-5/.test(id);
@@ -160,7 +159,6 @@ function inferFallbackMeta(
     pdf = true;
     reasoning = true;
     structuredOutput = true;
-    midConversationSystem = /(?:opus-(?:4[.-]8|5)|(?:fable|mythos)-5)/.test(id);
     reasoningLevels =
       isGen5 || is46Plus
         ? ['low', 'medium', 'high', 'xhigh', 'max']
@@ -202,7 +200,6 @@ function inferFallbackMeta(
     maxOutputTokens = 384_000;
     vision = /4\.1|4-1|deepseek-flash/.test(id);
     nativeWebSearch = true;
-    midConversationSystem = true;
     reasoning = true;
     reasoningLevels = ['disabled', 'low', 'high', 'max'];
   } else if (/glm-5|glm5/.test(id)) {
@@ -266,7 +263,7 @@ function inferFallbackMeta(
           (protocol === 'google_genai' && /gemini-(?:2\.5|3|4)(?:[.-]|$)/.test(id))),
       structuredOutput,
       nativeWebSearch,
-      midConversationSystem,
+      midConversationSystem: false,
     },
     reasoningLevels,
     defaultReasoningLevel: reasoningLevels.includes('medium')
@@ -420,7 +417,7 @@ function evaluateCascadingRules(input: {
         (input.protocol === 'google_genai' && /gemini-(?:2\.5|3|4)(?:[.-]|$)/.test(lowerId)),
       structuredOutput: jsonSchema,
       nativeWebSearch,
-      midConversationSystem,
+      midConversationSystem: input.protocol === 'openai_responses' && midConversationSystem,
     },
     reasoningLevels,
     defaultReasoningLevel,
@@ -576,7 +573,9 @@ export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMet
           /gemini-(?:2\.5|3|4)(?:[.-]|$)/i.test(input.modelId))),
     structuredOutput: ov?.structuredOutput ?? base.capabilities.structuredOutput,
     nativeWebSearch: ov?.nativeWebSearch ?? base.capabilities.nativeWebSearch,
-    midConversationSystem: ov?.midConversationSystem ?? base.capabilities.midConversationSystem,
+    midConversationSystem:
+      ov?.midConversationSystem ??
+      (protocol === 'openai_responses' && base.capabilities.midConversationSystem),
   };
 
   let reasoningLevels = base.reasoningLevels;

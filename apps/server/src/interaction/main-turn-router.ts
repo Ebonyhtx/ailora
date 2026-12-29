@@ -20,7 +20,12 @@ import {
   type WorkerAdapterKind,
 } from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../db/index.js';
-import { type ModelGateway } from '../llm/index.js';
+import {
+  resolveApiProtocol,
+  type ApiProtocol,
+  type ModelCapabilities,
+  type ModelGateway,
+} from '../llm/index.js';
 import { projectModelText, requestMentionsReplacementChar } from '../llm/projection.js';
 import { enqueueSteer, type RunRow, type RunStore } from '../orchestrator/index.js';
 import {
@@ -1004,6 +1009,18 @@ export class MainTurnRouter {
     ) as typeof receiptTools;
 
     const routeMeta = this.gateway.getPrimaryRouteMeta('dialogue', 'balanced');
+    const activeApiProtocol: ApiProtocol | undefined =
+      routeMeta.route?.apiProtocol ??
+      routeMeta.inferred?.protocol ??
+      (routeMeta.route ? resolveApiProtocol(routeMeta.route.provider) : undefined);
+    const effectiveCapabilities: Required<ModelCapabilities> = {
+      ...routeMeta.inferred.capabilities,
+      // Protocol-level guard (ADR-0116): only `openai_responses` supports in-place mid-conversation
+      // system/developer messages without hoisting them into the top system block and busting KV cache.
+      midConversationSystem:
+        routeMeta.inferred.capabilities.midConversationSystem === true &&
+        activeApiProtocol === 'openai_responses',
+    };
     const toolSchemasJson = JSON.stringify(Object.keys(tools));
     const toolDefinitionsText = serializeToolDefinitionsForBudget(tools);
     // When the turn originates from inbound email, every email-derived field (subject, body,
@@ -1015,7 +1032,7 @@ export class MainTurnRouter {
         ? [quoteBlock, emailSourceBlock].filter(Boolean).join('\n\n')
         : [quoteBlock, cleanText].filter(Boolean).join('\n\n'),
       resolvedAttachments,
-      routeMeta.inferred.capabilities,
+      effectiveCapabilities,
       resolvedRefs,
     );
     let replyText = '';
@@ -1148,7 +1165,7 @@ export class MainTurnRouter {
           input.threadId,
           currentUserContent,
           toolSchemasJson,
-          routeMeta.inferred.capabilities,
+          effectiveCapabilities,
           userMsg.id,
           routeMeta.inferred.contextWindow,
           toolDefinitionsText,
@@ -1156,6 +1173,7 @@ export class MainTurnRouter {
           externalProfiles,
           runtimeBrowserStatus,
           isEmailTaintedTurn,
+          activeApiProtocol,
         );
       let context = loadCurrentContext();
       let compactionAttempts = 0;

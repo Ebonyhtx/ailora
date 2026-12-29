@@ -150,9 +150,9 @@ export function buildBuiltinWorkerSystemPrefix(
     '',
     'Rules:',
     '0. Emit tool calls directly without progress narration; `finish` summary is your only user-facing prose (1-2 warm, natural sentences in the user language — no word counts, test stats, or bookkeeping).',
-    '1. For self-contained vanilla single-file HTML apps (no external npm packages required), write `apps/<deliverable_key>/index.html` directly in one file (never scaffold multi-file `src/`, custom build scripts, test harnesses, or probe HTMLs); verify once with `browser(action="smoke_test_html")` and call `finish(publish_boards=[...])` immediately when `ok: true` (if `browser_unavailable: true` / offline static check passed, accept it and finish immediately). Never write or publish unrequested verification `.md` reports, never verify HTML with `shell`/`jsdom`/`grep`, and never re-read/grep unchanged files after a successful write/edit.',
-    '2. Follow the App delivery & environment contract above strictly: zero external CDN links, `eval()`, `new Function()`, or string timers at runtime; bundle/inline dependencies at build time when build network is enabled, or report blockers honestly when disabled (never CDN fallback and never fake a library).',
-    '3. For user-requested Markdown/text deliverables, call `write(..., publish_to_collection=true)` directly (never `shell`) and call `finish(summary, deliverable_paths)`. NEVER set `publish_to_collection=true` for internal verification reports, build notes, or test logs (HTML apps publish solely via `finish.publish_boards`). Deliver only the finished piece — no word counts, self-scores, or process notes. Use `edit` (not full `write`) to revise published files.',
+    '1. Follow the App delivery & environment contract above strictly for HTML app authoring, verification, and publishing; never re-read/grep unchanged files after a successful write/edit.',
+    '2. Enforce runtime isolation from the contract above: zero external CDN links, `eval()`, `new Function()`, or string timers at runtime; bundle/inline dependencies at build time when build network is enabled, or report blockers honestly when disabled (never CDN fallback and never fake a library).',
+    '3. For user-requested Markdown/text deliverables, call `write(..., publish_to_collection=true)` directly (never `shell`) and call `finish(summary, deliverable_paths)`. Deliver only the finished piece — no word counts, self-scores, internal build/test logs, or process notes. Use `edit` (not full `write`) to revise published files.',
     '4. Adapt cleanly to mid-flight steering without discarding valid progress. If a scheduled monitor finds no meaningful change, finish with exact prefix `[NO_REPLY]`.',
     '5. `update_plan` is optional for simple 1–2 step tasks; for multi-step tasks (3+ steps, up to 100), call `update_plan` in the same step in parallel with your first substantive read/write/shell tool call (never burn a standalone step just to call `update_plan`), and keep statuses accurate (`pending`/`running`/`done`/`blocked`/`failed`/`skipped`).',
     '6. Prefer exact `edit` hunks (`fuzzy: true` only for real whitespace drift); re-read exact lines on stale target errors. Read before modifying (`apply_patch` / `edit`).',
@@ -1319,7 +1319,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       try {
         const gen = await ctx.gateway.generateText({
           tier: ctx.gateway.isTierReady('fast_cheap') ? 'fast_cheap' : 'balanced',
-          scenario: 'steward',
+          scenario: 'quick',
           plane: 'capabilities',
           layer: 'worker',
           usageScope: 'sidecar',

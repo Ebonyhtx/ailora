@@ -544,6 +544,13 @@ describe('ADR-0116 Stage 1 Worker B: Steward compaction, memory dedupe, KV prefi
         '["delegate_worker"]',
         midSysCaps,
         'msg_t1',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'openai_responses',
       );
       expect(turn1.promptParts.immutablePrefix).toContain('<self_manifest');
       expect(turn1.promptParts.dynamicSuffix).not.toContain('<self_manifest');
@@ -596,6 +603,13 @@ describe('ADR-0116 Stage 1 Worker B: Steward compaction, memory dedupe, KV prefi
         '["delegate_worker"]',
         midSysCaps,
         'msg_t2',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'openai_responses',
       );
       expect(turn2.prefixSha256).toBe(turn1.prefixSha256);
       // Turn 1's user_0 is byte-identical in Turn 2!
@@ -823,7 +837,16 @@ describe('ADR-0116 Stage 1 Worker B: Steward compaction, memory dedupe, KV prefi
       const routerGateway = {
         isTierReady: () => true,
         getPrimaryRouteMeta: () => ({
+          route: {
+            provider: 'openai',
+            apiProtocol: 'openai_responses',
+            modelId: 'gpt-5',
+            credentialHandle: 'cred://test',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
           inferred: {
+            protocol: 'openai_responses',
             contextWindow: 128_000,
             capabilities: { ...BASE_CAPS, midConversationSystem: true },
           },
@@ -868,6 +891,374 @@ describe('ADR-0116 Stage 1 Worker B: Steward compaction, memory dedupe, KV prefi
       expect(turn2Msgs[0]).toEqual(turn1Msgs[0]);
       expect(turn2Msgs[2]).toEqual({ role: 'user', content: '今天天气不错' });
       expect(turn2Msgs[3]?.role).toBe('system');
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('MAJOR #2: enforces openai_responses-only guard for mid-conversation system messages and locks 4-turn KV cache prefix monotonically on openai_chat', async () => {
+    const db = createTestDb();
+    const dir = makeTempDir('ailora-major2-4turn-');
+    try {
+      const steward = new MemorySteward(db);
+      const nowIso = '2026-12-30T14:00:00.000Z';
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO routines (
+             id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+             next_run_at, created_at, thread_id, source_text
+           ) VALUES ('rtn_4t_1', '晨间梳理', '0 8 * * *', NULL, '{}', 'run_once', 1, ?, ?, 'thread_main', '每天早上八点梳理待办')`,
+        ).run(nowIso, nowIso);
+      });
+      syncPinnedFactsForThread(db, 'thread_main', nowIso);
+
+      // Even if capabilities.midConversationSystem is true, non-openai_responses protocols MUST NOT emit trailing system messages.
+      const forcedMidCaps = { ...BASE_CAPS, midConversationSystem: true };
+      for (const proto of [
+        'openai_chat',
+        'anthropic_messages',
+        'google_genai',
+        undefined,
+      ] as const) {
+        const guarded = loadTurnAgentContext(
+          db,
+          steward,
+          dir,
+          '测试协议护栏',
+          'thread_main',
+          '测试协议护栏',
+          '["delegate_worker"]',
+          forcedMidCaps,
+          'msg_guard',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          proto,
+        );
+        expect(
+          guarded.modelMessages.some((m) => m.role === 'system'),
+          `protocol=${String(proto)}`,
+        ).toBe(false);
+        expect(guarded.modelMessages).toHaveLength(1);
+        expect(String(guarded.modelMessages[0]?.content).startsWith('测试协议护栏\n\n')).toBe(true);
+      }
+
+      // 4-turn monotonic cross-turn KV cache prefix test on openai_chat (even when catalog/user sets midConversationSystem: true).
+      const streamCalls: Array<{
+        readonly system: string;
+        readonly systemBlocks: ReadonlyArray<{
+          readonly text: string;
+          readonly cacheControl?: boolean;
+        }>;
+        readonly messages: ReadonlyArray<{ readonly role: string; readonly content: unknown }>;
+        readonly prefixSha256: string;
+      }> = [];
+      let replyIndex = 0;
+      const routerGateway = {
+        isTierReady: () => true,
+        getPrimaryRouteMeta: () => ({
+          route: {
+            provider: 'openai_compatible',
+            apiProtocol: 'openai_chat',
+            modelId: 'deepseek-v4.1-flash-1214',
+            credentialHandle: 'cred://test',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+          inferred: {
+            protocol: 'openai_chat',
+            contextWindow: 1_000_000,
+            capabilities: { ...BASE_CAPS, midConversationSystem: true },
+          },
+        }),
+        streamText: vi.fn(async (req: Record<string, unknown>) => {
+          replyIndex += 1;
+          const reply = `第 ${replyIndex} 轮答复内容。`;
+          streamCalls.push({
+            system: String(req['system'] ?? ''),
+            systemBlocks: (req['systemBlocks'] ?? []) as Array<{
+              text: string;
+              cacheControl?: boolean;
+            }>,
+            messages: (req['messages'] ?? []) as Array<{ role: string; content: unknown }>,
+            prefixSha256: String(req['prefixSha256'] ?? ''),
+          });
+          async function* textStream() {
+            yield reply;
+          }
+          return {
+            textStream: textStream(),
+            finalize: async () => ({ text: reply }),
+          };
+        }),
+      } as unknown as ModelGateway;
+
+      const router = new MainTurnRouter(
+        db,
+        new RunStore(db),
+        steward,
+        routerGateway,
+        undefined,
+        undefined,
+        { dataDir: dir },
+      );
+
+      const prompts = [
+        '第一轮：我们来规划下周的摄影行程。',
+        '第二轮：把路线调整成两天一夜，优先清晨光线。',
+        '第三轮：加上器材清单和备用雨天方案。',
+        '第四轮：最后整理成简洁出发前检查项。',
+      ];
+      for (let i = 0; i < prompts.length; i += 1) {
+        if (i === 2) {
+          // Mutate live workspace state mid-conversation to verify volatile <active_run_delta>
+          // changes without mutating systemBlocks or prior user_0..assistant_{N-1}.
+          withImmediateTx(db, () => {
+            db.prepare(
+              `INSERT INTO goals (id, kind, title, subtitle, status, created_at, updated_at, thread_id)
+               VALUES ('gol_4turn_mid', 'goal', '秋季摄影行', '两天一夜路线', 'active', ?, ?, 'thread_main')`,
+            ).run(nowIso, nowIso);
+          });
+        }
+        const out = await router.handleUserTurn({ threadId: 'thread_main', text: prompts[i]! });
+        expect(out.kind).toBe('direct_reply');
+      }
+
+      expect(streamCalls).toHaveLength(4);
+      const baseSystem = streamCalls[0]!.system;
+      const baseBlocks = streamCalls[0]!.systemBlocks;
+      const baseSha = streamCalls[0]!.prefixSha256;
+
+      for (let t = 0; t < 4; t += 1) {
+        const call = streamCalls[t]!;
+        // System prompt + systemBlocks (immutablePrefix + semiStaticAnchor) stay 100% byte-identical across all 4 turns.
+        expect(call.prefixSha256).toBe(baseSha);
+        expect(call.system).toBe(baseSystem);
+        expect(call.systemBlocks).toEqual(baseBlocks);
+        // Zero mid-conversation role:'system' messages on openai_chat.
+        expect(call.messages.some((m) => m.role === 'system')).toBe(false);
+        expect(call.messages).toHaveLength(2 * t + 1);
+
+        // Trailing user_N starts with verbatim user text followed by `\n\n` and dynamicSuffix.
+        const lastMsg = call.messages[call.messages.length - 1]!;
+        expect(lastMsg.role).toBe('user');
+        expect(String(lastMsg.content).startsWith(`${prompts[t]!}\n\n`)).toBe(true);
+
+        if (t >= 1) {
+          const prev = streamCalls[t - 1]!;
+          // Locked prefix `[user_0, assistant_0, ..., user_{t-2}, assistant_{t-2}]` is 100% byte-identical to Turn t-1!
+          const lockedPrefixCount = 2 * (t - 1);
+          expect(call.messages.slice(0, lockedPrefixCount)).toEqual(
+            prev.messages.slice(0, lockedPrefixCount),
+          );
+          // Replayed `user_{t-1}` is an exact byte prefix of Turn t-1's trailing user message.
+          const replayedPrevUser = call.messages[lockedPrefixCount]!;
+          expect(replayedPrevUser).toEqual({ role: 'user', content: prompts[t - 1]! });
+          expect(
+            String(prev.messages[prev.messages.length - 1]!.content).startsWith(
+              `${String(replayedPrevUser.content)}\n\n`,
+            ),
+          ).toBe(true);
+        }
+      }
+      // Volatile goal added before Turn 3 arrives inside Turn 3's dynamicSuffix (tail of user_2), never in systemBlocks.
+      expect(String(streamCalls[2]!.messages[4]!.content)).toContain('秋季摄影行');
+      expect(streamCalls[2]!.system).not.toContain('秋季摄影行');
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('MAJOR #3: freezes pinned_facts_md into TurnPromptBaseline, migrates legacy v3 snapshots cleanly, delivers mid-session routine/claim deltas via <memory_update>, and refreshes baseline over budget', async () => {
+    const db = createTestDb();
+    const dir = makeTempDir('ailora-major3-pinned-');
+    try {
+      const steward = new MemorySteward(db);
+      const nowIso = '2026-12-30T15:00:00.000Z';
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO routines (
+             id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+             next_run_at, created_at, thread_id, source_text
+           ) VALUES ('rtn_base_1', '晚间读书', '0 21 * * *', NULL, '{}', 'run_once', 1, ?, ?, 'thread_main', '每晚九点读书半小时')`,
+        ).run(nowIso, nowIso);
+      });
+      syncPinnedFactsForThread(db, 'thread_main', nowIso);
+
+      const turn1 = loadTurnAgentContext(
+        db,
+        steward,
+        dir,
+        '开始聊聊今天计划',
+        'thread_main',
+        '开始聊聊今天计划',
+        '["delegate_worker"]',
+        BASE_CAPS,
+        'msg_m3_1',
+        128_000,
+      );
+      expect(turn1.promptParts.semiStaticAnchor).toContain('每晚九点读书半小时');
+      expect(turn1.promptParts.dynamicSuffix).not.toContain('<memory_update');
+      const snapAfterT1 = JSON.parse(
+        (
+          db
+            .prepare(
+              "SELECT value FROM system_meta WHERE key = 'turn_prompt_snapshot_v3:thread_main'",
+            )
+            .get() as { value: string }
+        ).value,
+      ) as { version: number; baseline: { pinned_facts_md?: string } };
+      expect(snapAfterT1.version).toBe(3);
+      expect(snapAfterT1.baseline.pinned_facts_md).toContain('每晚九点读书半小时');
+
+      // Mid-session: add a new routine, edit the original routine, and add a thread-local pinned claim.
+      withImmediateTx(db, () => {
+        db.prepare(
+          "UPDATE routines SET title = '晚间精读', source_text = '每晚九点精读半小时' WHERE id = 'rtn_base_1'",
+        ).run();
+        db.prepare(
+          `INSERT INTO routines (
+             id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+             next_run_at, created_at, thread_id, source_text
+           ) VALUES ('rtn_mid_2', '周五周报复盘', '0 17 * * 5', NULL, '{}', 'run_once', 1, ?, ?, 'thread_main', '每周五下午五点写周报复盘')`,
+        ).run(nowIso, nowIso);
+        insertMessage(db, {
+          id: 'msg_m3_src',
+          role: 'user',
+          content: { text: '这个线程的发布窗口锁定在周四上午十点' },
+          createdAt: '2026-12-30T15:01:00.000Z',
+        });
+      });
+      steward.upsertClaim({
+        topic: 'fact',
+        tier: 'core',
+        text: '发布窗口锁定在周四上午十点',
+        sourceQuote: '这个线程的发布窗口锁定在周四上午十点',
+        sourceMessageId: 'msg_m3_src',
+        nowIso: '2026-12-30T15:01:01.000Z',
+      });
+      syncPinnedFactsForThread(db, 'thread_main', '2026-12-30T15:01:02.000Z');
+
+      const turn2 = loadTurnAgentContext(
+        db,
+        steward,
+        dir,
+        '周四发布窗口怎么安排',
+        'thread_main',
+        '周四发布窗口怎么安排',
+        '["delegate_worker"]',
+        BASE_CAPS,
+        'msg_m3_2',
+        128_000,
+      );
+      // Both immutablePrefix and semiStaticAnchor (i.e. all systemBlocks) stay 100% byte-identical!
+      expect(turn2.prefixSha256).toBe(turn1.prefixSha256);
+      expect(turn2.promptParts.immutablePrefix).toBe(turn1.promptParts.immutablePrefix);
+      expect(turn2.promptParts.semiStaticAnchor).toBe(turn1.promptParts.semiStaticAnchor);
+      expect(turn2.promptParts.semiStaticAnchor).not.toContain('每周五下午五点写周报复盘');
+      expect(turn2.promptParts.semiStaticAnchor).not.toContain('发布窗口锁定在周四上午十点');
+
+      // Mid-session changes arrive cleanly in <memory_update> without stray <pinned_facts> wrapper tags.
+      expect(turn2.promptParts.dynamicSuffix).toContain('<memory_update');
+      expect(turn2.promptParts.dynamicSuffix).toContain(
+        '### Pinned thread facts & commitments changes',
+      );
+      expect(turn2.promptParts.dynamicSuffix).toContain('每晚九点精读半小时');
+      expect(turn2.promptParts.dynamicSuffix).toContain('每周五下午五点写周报复盘');
+      expect(turn2.promptParts.dynamicSuffix).toContain('发布窗口锁定在周四上午十点');
+      expect(turn2.promptParts.dynamicSuffix).not.toContain('<pinned_facts');
+      // Deduped out of <recalled_claims> because it is already injected via <memory_update>.
+      expect(turn2.promptParts.dynamicSuffix).not.toContain('<recalled_claims>');
+      // Budget pinnedFactTokens stays consistent with the frozen semiStaticAnchor block.
+      expect(turn2.contextBudget.pinnedFactTokens).toBe(turn1.contextBudget.pinnedFactTokens);
+
+      // Smooth legacy v3 snapshot migration: snapshot lacking `pinned_facts_md` backfills without churn.
+      const legacySnap = JSON.parse(
+        (
+          db
+            .prepare(
+              "SELECT value FROM system_meta WHERE key = 'turn_prompt_snapshot_v3:thread_main'",
+            )
+            .get() as { value: string }
+        ).value,
+      ) as { version: number; baseline: Record<string, unknown>; updated_at: string };
+      delete legacySnap.baseline['pinned_facts_md'];
+      db.prepare(
+        `UPDATE system_meta SET value = ? WHERE key = 'turn_prompt_snapshot_v3:thread_main'`,
+      ).run(JSON.stringify(legacySnap));
+
+      const migrated = loadTurnAgentContext(
+        db,
+        steward,
+        dir,
+        '继续',
+        'thread_main',
+        '继续',
+        '["delegate_worker"]',
+        BASE_CAPS,
+        'msg_m3_3',
+        128_000,
+      );
+      expect(migrated.promptParts.semiStaticAnchor).toContain('每周五下午五点写周报复盘');
+      expect(migrated.promptParts.dynamicSuffix).not.toContain(
+        '### Pinned thread facts & commitments changes',
+      );
+      const migratedStored = JSON.parse(
+        (
+          db
+            .prepare(
+              "SELECT value FROM system_meta WHERE key = 'turn_prompt_snapshot_v3:thread_main'",
+            )
+            .get() as { value: string }
+        ).value,
+      ) as { baseline: { pinned_facts_md?: string } };
+      expect(typeof migratedStored.baseline.pinned_facts_md).toBe('string');
+      expect(migratedStored.baseline.pinned_facts_md).toContain('每周五下午五点写周报复盘');
+
+      // When pinned-facts delta exceeds MAX_MEMORY_DELTA_CHANGES / MAX_MEMORY_DELTA_CHARS,
+      // baseline refreshes cleanly instead of truncating the delta.
+      withImmediateTx(db, () => {
+        for (let i = 0; i < 28; i += 1) {
+          db.prepare(
+            `INSERT INTO routines (
+               id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+               next_run_at, created_at, thread_id, source_text
+             ) VALUES (?, ?, '0 9 * * *', NULL, '{}', 'run_once', 1, ?, ?, 'thread_main', ?)`,
+          ).run(
+            `rtn_burst_${String(i).padStart(2, '0')}`,
+            `专项例行检查事项 ${String(i).padStart(2, '0')} 详述`,
+            nowIso,
+            nowIso,
+            `定时检查事项 ${String(i).padStart(2, '0')} 的完整说明与验收步骤`,
+          );
+        }
+      });
+      syncPinnedFactsForThread(db, 'thread_main', '2026-12-30T15:05:00.000Z');
+
+      const refreshed = loadTurnAgentContext(
+        db,
+        steward,
+        dir,
+        '看看最新安排',
+        'thread_main',
+        '看看最新安排',
+        '["delegate_worker"]',
+        BASE_CAPS,
+        'msg_m3_4',
+        128_000,
+      );
+      expect(refreshed.promptParts.semiStaticAnchor).not.toBe(
+        migrated.promptParts.semiStaticAnchor,
+      );
+      expect(refreshed.promptParts.semiStaticAnchor).toContain('定时检查事项 00');
+      expect(refreshed.promptParts.dynamicSuffix).not.toContain(
+        '### Pinned thread facts & commitments changes',
+      );
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

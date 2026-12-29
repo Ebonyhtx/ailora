@@ -1225,12 +1225,12 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
       writeWorkspaceFile(h, runId, 'a.md', '# 短文\n\n内容完整。\n');
       const budgetState = {
         version: 1,
-        tier: 'light',
+        tier: 'deep',
         elasticity: 1,
-        reference: { calls: 30, time_ms: 180_000 },
-        soft: { calls: 30, time_ms: 180_000, cost_usd: null },
+        reference: { calls: 180, time_ms: 900_000 },
+        soft: { calls: 180, time_ms: 900_000, cost_usd: null },
         hard: { cost_usd: 1, remaining_task_usd: 1 },
-        consumed: { calls: 30, cost_usd: 0.001, time_ms: 1000 },
+        consumed: { calls: 180, cost_usd: 0.001, time_ms: 1000 },
         continuations: 0,
         user_added: { cost_usd: 0 },
         checkpoint: { state: 'none', last_at: null },
@@ -1326,12 +1326,12 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
       writeWorkspaceFile(h, runId, 'a.md', '# 短文\n\n内容完整。\n');
       const budgetState = {
         version: 1,
-        tier: 'light',
+        tier: 'deep',
         elasticity: 1,
-        reference: { calls: 30, time_ms: 180_000 },
-        soft: { calls: 30, time_ms: 180_000, cost_usd: null },
+        reference: { calls: 180, time_ms: 900_000 },
+        soft: { calls: 180, time_ms: 900_000, cost_usd: null },
         hard: { cost_usd: 1, remaining_task_usd: 1 },
-        consumed: { calls: 30, cost_usd: 0.001, time_ms: 1000 },
+        consumed: { calls: 180, cost_usd: 0.001, time_ms: 1000 },
         continuations: 0,
         user_added: { cost_usd: 0 },
         checkpoint: { state: 'none', last_at: null },

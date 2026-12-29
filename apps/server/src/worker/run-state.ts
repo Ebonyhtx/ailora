@@ -399,8 +399,8 @@ export function buildToolTranscript(
   }>;
 
   const totalRows = rows.length;
-  const selectedDesc = rows.slice(0, maxEntries);
-  const entries: ToolTranscriptEntry[] = selectedDesc
+  const selectedAsc = [...rows.slice(0, maxEntries)].reverse();
+  const entries: ToolTranscriptEntry[] = selectedAsc
     .filter((row) => row.capability !== 'worker.start' && row.capability !== 'worker.complete')
     .map((row) => {
       let inputExcerpt: string | null = null;
@@ -432,7 +432,8 @@ export function buildToolTranscript(
   const lines: string[] = [];
   let usedChars = 0;
   let included = 0;
-  for (const entry of entries) {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]!;
     const parts = [
       `[step ${entry.stepIndex}] tool=${entry.capability} status=${entry.status}`,
       entry.inputExcerpt ? `input=${entry.inputExcerpt}` : '',
@@ -445,6 +446,7 @@ export function buildToolTranscript(
     usedChars += line.length + 1;
     included += 1;
   }
+  lines.reverse();
   if (lines.length === 0) {
     return {
       text: '',

@@ -613,7 +613,17 @@ export const MICRO_CARD_BRIDGE_BOOTSTRAP = `<script>(function () {
     var serialized;
     try { serialized = JSON.stringify(stateStore); } catch (e) { return; }
     if (nativeLs) {
-      try { nativeLs.setItem(VERIFY_STORAGE_KEY, serialized); return; } catch (e) {}
+      try {
+        nativeLs.setItem(VERIFY_STORAGE_KEY, serialized);
+        try {
+          if (typeof window.name === 'string' && window.name.indexOf(WINDOW_NAME_PREFIX) === 0) {
+            window.name = '';
+          }
+        } catch (e1) {}
+        return;
+      } catch (e) {
+        try { nativeLs.removeItem(VERIFY_STORAGE_KEY); } catch (e2) {}
+      }
     }
     try { window.name = WINDOW_NAME_PREFIX + serialized; } catch (e) {}
   }

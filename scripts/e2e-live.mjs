@@ -1172,9 +1172,10 @@ async function main() {
           const initialWebSearch = await addModelDlg
             .getByRole('button', { name: '原生联网搜索', exact: true })
             .getAttribute('data-checked');
-          if (initialMidSys !== 'true' || initialWebSearch !== 'true') {
+          // ADR-0116: midConversationSystem is disabled for DeepSeek and non-openai_responses protocols.
+          if (initialMidSys !== 'false' || initialWebSearch !== 'true') {
             throw new Error(
-              `Expected Smart Match midSys=true & nativeWebSearch=true for deepseek-v4.1-flash-1017, got midSys=${initialMidSys}, nativeWebSearch=${initialWebSearch}`,
+              `Expected Smart Match midSys=false & nativeWebSearch=true for deepseek-v4.1-flash-1017, got midSys=${initialMidSys}, nativeWebSearch=${initialWebSearch}`,
             );
           }
           // Smart Config ON must remain editable without toggling Smart Config OFF
@@ -1241,7 +1242,7 @@ async function main() {
             .getAttribute('data-checked');
           if (
             visionPersisted !== 'true' ||
-            midSysPersisted !== 'true' ||
+            midSysPersisted !== 'false' ||
             structOutPersisted !== 'true'
           ) {
             throw new Error(

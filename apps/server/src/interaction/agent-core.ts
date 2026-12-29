@@ -14,7 +14,7 @@ import {
   type BrowserRuntimeStatus,
   type SandboxRuntimeStatus,
 } from '@ailora/protocol';
-import { buildPrefixStablePrompt, type ModelCapabilities } from '../llm/index.js';
+import { buildPrefixStablePrompt, type ApiProtocol, type ModelCapabilities } from '../llm/index.js';
 import {
   buildContextBudgetBreakdown,
   buildContextRefsTextBlock,
@@ -801,6 +801,11 @@ interface TurnPromptBaseline {
    * turn_prompt_snapshot_v3 rows migrate cleanly without cache churn.
    */
   readonly self_manifest?: string | undefined;
+  /**
+   * Frozen `<pinned_facts>` block for the thread (ADR-0116). Optional so older
+   * turn_prompt_snapshot_v3 rows migrate cleanly without cache churn.
+   */
+  readonly pinned_facts_md?: string | undefined;
 }
 
 interface TurnPromptSnapshot {
@@ -880,7 +885,8 @@ function loadTurnPromptSnapshot(db: DatabaseSync, threadId: string): TurnPromptS
       typeof b.preferences !== 'string' ||
       typeof b.alignment !== 'string' ||
       (b.core_claims_md !== undefined && typeof b.core_claims_md !== 'string') ||
-      (b.self_manifest !== undefined && typeof b.self_manifest !== 'string')
+      (b.self_manifest !== undefined && typeof b.self_manifest !== 'string') ||
+      (b.pinned_facts_md !== undefined && typeof b.pinned_facts_md !== 'string')
     ) {
       return null;
     }
@@ -907,6 +913,17 @@ function saveTurnPromptSnapshot(
   } catch {
     // Snapshot persistence is a cache optimization; prompt assembly still works in-memory.
   }
+}
+
+function stripPinnedFactsEnvelope(text: string): string {
+  if (!text) return '';
+  return text
+    .split(/\r?\n/)
+    .filter((line) => {
+      const trimmed = line.trim();
+      return !trimmed.startsWith('<pinned_facts') && trimmed !== '</pinned_facts>';
+    })
+    .join('\n');
 }
 
 function formatLineDelta(label: string, before: string, after: string): LineDelta {
@@ -1082,6 +1099,7 @@ export function loadTurnAgentContext(
   externalProfiles?: readonly AgentProfileCard[] | null | undefined,
   browserStatus?: BrowserRuntimeStatus | null | undefined,
   inboundEmailTainted?: boolean | undefined,
+  apiProtocol?: ApiProtocol | undefined,
 ): TurnAgentContext {
   const userState = db.prepare('SELECT locale, timezone FROM user_state WHERE id = 1').get() as
     { locale: string; timezone: string } | undefined;
@@ -1104,12 +1122,28 @@ export function loadTurnAgentContext(
   const preferences = readProactivePreferences(dataDir, 3000);
   const nowIso = new Date().toISOString();
 
-  // Freeze the identity/portrait/memory/self_manifest baseline per thread BEFORE evaluating
-  // the thread ledger so pinned-fact deduplication and compaction agree on the exact same
-  // baseline snapshot. New memory lines arrive as a compact per-turn delta in the dynamic
-  // suffix instead of invalidating the whole conversation cache (ADR-0036 + ADR-0116 C7).
+  // Freeze the identity/portrait/memory/self_manifest/pinned_facts baseline per thread so
+  // immutablePrefix and semiStaticAnchor stay byte-identical across turns. New memory or
+  // pinned-fact lines arrive as a compact per-turn delta in `<memory_update>` instead of
+  // invalidating the conversation KV cache (ADR-0036 + ADR-0116).
   const existingSnapshot = loadTurnPromptSnapshot(db, threadId);
-  const currentBaseline: TurnPromptBaseline = {
+  const ledgerHistoryOpt =
+    excludeMessageId !== undefined
+      ? { historySelection: 'exclude-id' as const, excludeMessageId }
+      : { historySelection: 'drop-last' as const };
+  let ledger = evaluateThreadLedger(db, threadId, {
+    nowIso,
+    baselineMemoryDocs: existingSnapshot
+      ? {
+          memoryMd: existingSnapshot.baseline.memory_md,
+          userMd: existingSnapshot.baseline.user_md,
+        }
+      : { memoryMd: memoryDoc, userMd: userDoc },
+    ...ledgerHistoryOpt,
+  });
+  let currentPinnedFactsMd = ledger.pinnedFactsText;
+
+  let currentBaseline: TurnPromptBaseline = {
     identity_md: identityDoc,
     soul_md: soulDoc,
     user_md: userDoc,
@@ -1118,6 +1152,7 @@ export function loadTurnAgentContext(
     alignment: alignBody,
     core_claims_md: currentCoreClaimsMd,
     self_manifest: currentSelfManifest,
+    pinned_facts_md: currentPinnedFactsMd,
   };
   const baselineEqual = (a: TurnPromptBaseline, b: TurnPromptBaseline): boolean =>
     a.identity_md === b.identity_md &&
@@ -1127,7 +1162,8 @@ export function loadTurnAgentContext(
     a.preferences === b.preferences &&
     a.alignment === b.alignment &&
     (a.core_claims_md ?? '') === (b.core_claims_md ?? '') &&
-    (a.self_manifest ?? '') === (b.self_manifest ?? '');
+    (a.self_manifest ?? '') === (b.self_manifest ?? '') &&
+    (a.pinned_facts_md ?? '') === (b.pinned_facts_md ?? '');
   let baseline: TurnPromptBaseline;
   let memoryUpdate = '';
   if (!existingSnapshot) {
@@ -1155,6 +1191,10 @@ export function loadTurnAgentContext(
       prevBaseline = { ...prevBaseline, self_manifest: currentSelfManifest };
       migratedSnapshot = true;
     }
+    if (prevBaseline.pinned_facts_md === undefined) {
+      prevBaseline = { ...prevBaseline, pinned_facts_md: currentPinnedFactsMd };
+      migratedSnapshot = true;
+    }
     if (migratedSnapshot) {
       saveTurnPromptSnapshot(db, threadId, {
         version: 3,
@@ -1176,6 +1216,11 @@ export function loadTurnAgentContext(
           formatLineDelta('MEMORY.md changes', prevBaseline.memory_md, memoryDoc),
           formatLineDelta('Contact preference changes', prevBaseline.preferences, preferences),
           formatLineDelta('Alignment notes changes', prevBaseline.alignment, alignBody),
+          formatLineDelta(
+            'Pinned thread facts & commitments changes',
+            stripPinnedFactsEnvelope(prevBaseline.pinned_facts_md ?? ''),
+            stripPinnedFactsEnvelope(currentPinnedFactsMd),
+          ),
           ...(!hasBaselineMemoryDoc
             ? [
                 formatLineDelta(
@@ -1196,6 +1241,18 @@ export function loadTurnAgentContext(
       totalChanges > MAX_MEMORY_DELTA_CHANGES ||
       totalChars > MAX_MEMORY_DELTA_CHARS;
     if (needsBaselineRefresh) {
+      if (prevBaseline.memory_md !== memoryDoc || prevBaseline.user_md !== userDoc) {
+        ledger = evaluateThreadLedger(db, threadId, {
+          nowIso,
+          baselineMemoryDocs: { memoryMd: memoryDoc, userMd: userDoc },
+          ...ledgerHistoryOpt,
+        });
+        currentPinnedFactsMd = ledger.pinnedFactsText;
+        currentBaseline = {
+          ...currentBaseline,
+          pinned_facts_md: currentPinnedFactsMd,
+        };
+      }
       baseline = currentBaseline;
       if (!baselineEqual(prevBaseline, currentBaseline)) {
         saveTurnPromptSnapshot(db, threadId, {
@@ -1217,18 +1274,10 @@ export function loadTurnAgentContext(
     }
   }
 
-  const ledger = evaluateThreadLedger(db, threadId, {
-    nowIso,
-    baselineMemoryDocs: { memoryMd: baseline.memory_md, userMd: baseline.user_md },
-    ...(excludeMessageId !== undefined
-      ? { historySelection: 'exclude-id' as const, excludeMessageId }
-      : { historySelection: 'drop-last' as const }),
-  });
   const {
     episodesChronological,
     episodesText,
     pinnedFacts,
-    pinnedFactsText,
     historyEntries: parsedHistory,
     observations,
   } = ledger;
@@ -1370,20 +1419,28 @@ export function loadTurnAgentContext(
     ? baseline.memory_md.trim()
     : (baseline.core_claims_md ?? currentCoreClaimsMd);
 
-  // ADR-0113: deduplicate <recalled_claims> against lines already present in USER.md,
-  // MEMORY.md (or pinned core fallback), and <pinned_facts> so identical claims are never
-  // injected 2x-4x in the same prompt.
+  const frozenPinnedFactsMd = (baseline.pinned_facts_md ?? '').trim();
+
+  // ADR-0113 + ADR-0116: deduplicate <recalled_claims> against lines already present in USER.md,
+  // MEMORY.md (or pinned core fallback), frozen <pinned_facts>, and <memory_update> so identical
+  // claims are never injected 2x-4x in the same prompt.
   const alreadyInjectedNorms = new Set<string>();
   const registerInjectedText = (docText: string | undefined): void => {
     if (!docText) return;
     for (const line of docText.split(/\r?\n/)) {
       const norm = normalizeMemoryLineForDedupe(line);
       if (norm.length >= 3) alreadyInjectedNorms.add(norm);
+      const strippedDiffAndTag = line
+        .replace(/^\s*\+\s+/, '')
+        .replace(/^\s*[-*]\s+/, '')
+        .replace(/^\[[a-z_]+\]\s+/i, '');
+      const strippedNorm = normalizeMemoryLineForDedupe(strippedDiffAndTag);
+      if (strippedNorm.length >= 3) alreadyInjectedNorms.add(strippedNorm);
     }
   };
   registerInjectedText(baseline.user_md);
   registerInjectedText(pinnedCoreMemory);
-  registerInjectedText(pinnedFactsText);
+  registerInjectedText(frozenPinnedFactsMd);
   registerInjectedText(memoryUpdate);
 
   const dedupedRecalledItems = rawRecalledItems.filter((item) => {
@@ -1402,7 +1459,7 @@ export function loadTurnAgentContext(
       'Ailora quiet desk companion.',
     toolSchemasJson,
     pinnedCoreMemory,
-    pinnedFacts: pinnedFactsText || undefined,
+    pinnedFacts: frozenPinnedFactsMd || undefined,
     threadSummary: episodesText || undefined,
     localDate: localDateStr,
     activeRunDelta: workspaceSnapshot,
@@ -1421,6 +1478,8 @@ export function loadTurnAgentContext(
     0,
     estimateTextTokens(promptParts.immutablePrefix) - promptToolSchemaTokens,
   );
+  const frozenPinnedFactTokens =
+    estimateTextTokens(frozenPinnedFactsMd) + (frozenPinnedFactsMd ? 8 : 0);
   const workspaceSnapshotTokens = estimateTextTokens(workspaceSnapshot);
   const declarativeAnswersTokens = estimateTextTokens(declarativeAnswers);
   const baseBudgetParts: ThreadBudgetBaseParts = {
@@ -1438,18 +1497,25 @@ export function loadTurnAgentContext(
     declarativeAnswersTokens,
   };
   const budgetParts = buildThreadBudgetParts({
-    ledger,
+    ledger: {
+      ...ledger,
+      pinnedFactTokens: frozenPinnedFactTokens,
+    },
     baseParts: baseBudgetParts,
   });
   const contextBudget = buildContextBudgetBreakdown(budgetParts, contextWindow);
 
   // ADR-0116 K2-Main: keep `user_0..user_N` byte-identical across turns so the KV prompt
-  // cache never busts on Turn N+1 when `user_N` is replayed from SQLite. Deliver volatile
-  // per-turn runtime context as a trailing ephemeral `system` message when supported by
-  // the bound model/protocol, or at the tail of `user_N` (after `currentPromptContent`)
-  // when mid-conversation system blocks are not supported.
+  // cache never busts on Turn N+1 when `user_N` is replayed from SQLite. Only emit a trailing
+  // ephemeral `system` message when BOTH the bound model capability AND the active protocol
+  // (`openai_responses`) genuinely support in-place mid-conversation system/developer messages;
+  // on `openai_chat`, `anthropic_messages`, `google_genai`, or unknown protocols, append
+  // `dynamicSuffix` strictly to the tail of `user_N` so provider templates never hoist it
+  // into the top system block and bust the conversation KV cache.
+  const allowMidConversationSystem =
+    capabilities?.midConversationSystem === true && apiProtocol === 'openai_responses';
   const trimmedSuffix = promptParts.dynamicSuffix.trim();
-  if (capabilities?.midConversationSystem) {
+  if (allowMidConversationSystem) {
     modelMessages.push({ role: 'user', content: currentPromptContent });
     if (trimmedSuffix) {
       modelMessages.push({ role: 'system', content: trimmedSuffix });

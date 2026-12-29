@@ -585,7 +585,8 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(mainRequest?.maxOutputTokens).toBe(600);
       expect(mainRequest?.maxTotalOutputTokens).toBe(600);
       expect(mainRequest?.scenario).toBe('quick');
-      expect(evaluatorRequest?.scenario).toBe('quick');
+      // ADR-0116: brief.verify_depth === 'deep' routes the clean-room evaluator to the deep/creation tier.
+      expect(evaluatorRequest?.scenario).toBe('creation');
 
       const after = h.store.requireRun(run.id);
       expect(after.status).toBe('completed');

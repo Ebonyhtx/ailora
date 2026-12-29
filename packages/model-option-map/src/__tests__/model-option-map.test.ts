@@ -148,7 +148,7 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
     expect(dsFlash.maxOutputTokens).toBe(384_000);
     expect(dsFlash.capabilities.vision).toBe(true);
     expect(dsFlash.capabilities.nativeWebSearch).toBe(true);
-    expect(dsFlash.capabilities.midConversationSystem).toBe(true);
+    expect(dsFlash.capabilities.midConversationSystem).toBe(false);
     expect(dsFlash.capabilities.structuredOutput).toBe(false);
     expect(dsFlash.reasoningLevels).toEqual(['disabled', 'low', 'high', 'max']);
     expect(dsFlash.reasoningParamMap).toContain('reasoningLevel == "disabled"');
@@ -171,7 +171,7 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
     });
     expect(dsAlias.capabilities.vision).toBe(true);
     expect(dsAlias.capabilities.nativeWebSearch).toBe(true);
-    expect(dsAlias.capabilities.midConversationSystem).toBe(true);
+    expect(dsAlias.capabilities.midConversationSystem).toBe(false);
 
     // Site-specific cascading override check (providerSiteRules)
     const opencodeGlmFlash = resolveModelMeta({
@@ -210,6 +210,184 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
     expect(qwen38.contextWindow).toBe(1_000_000);
     expect(qwen38.maxOutputTokens).toBe(131_072);
     expect(qwen38.reasoningLevels).toEqual(['low', 'medium', 'xhigh']);
+  });
+
+  it('keeps midConversationSystem disabled across DeepSeek, GLM, Anthropic, Google, Qwen, Kimi and non-Responses protocols', () => {
+    const disallowedFamilyRe = /deepseek|glm|claude|anthropic|gemini|google|qwen|kimi|moonshot/i;
+
+    const offendersInModels = BUNDLED_CATALOG.models.filter(
+      (entry) =>
+        entry.capabilities.midConversationSystem === true && disallowedFamilyRe.test(entry.id),
+    );
+    expect(offendersInModels.map((m) => m.id)).toEqual([]);
+
+    // No bundled catalog model or cascading rule enables midConversationSystem outside openai_responses.
+    const anyBundledTrueModels = BUNDLED_CATALOG.models.filter(
+      (entry) => entry.capabilities.midConversationSystem === true,
+    );
+    for (const entry of anyBundledTrueModels) {
+      expect(entry.id).toMatch(/^gpt-[56]/i);
+    }
+
+    const offendingRules = (BUNDLED_CATALOG.cascadingRules ?? []).filter(
+      (rule) =>
+        rule.config.supportsMidConversationSystem === true &&
+        (rule.apiProtocol !== 'openai_responses' ||
+          disallowedFamilyRe.test(rule.modelMatch ?? '') ||
+          disallowedFamilyRe.test(rule.modelId ?? '') ||
+          disallowedFamilyRe.test(rule.baseUrlMatch ?? '')),
+    );
+    expect(offendingRules).toEqual([]);
+
+    const resolvedCases = [
+      {
+        provider: 'openai_compatible' as const,
+        apiProtocol: 'openai_chat' as const,
+        modelId: 'deepseek-v4.1-flash-1214',
+      },
+      {
+        provider: 'openai_compatible' as const,
+        apiProtocol: 'openai_chat' as const,
+        modelId: 'deepseek-v4-pro',
+      },
+      {
+        provider: 'openai_compatible' as const,
+        apiProtocol: 'openai_chat' as const,
+        modelId: 'deepseek-flash',
+      },
+      {
+        provider: 'openai_compatible' as const,
+        apiProtocol: 'openai_chat' as const,
+        modelId: 'deepseek-reasoner',
+      },
+      {
+        provider: 'openai_compatible' as const,
+        apiProtocol: 'anthropic_messages' as const,
+        baseUrl: 'https://api.deepseek.com/anthropic',
+        modelId: 'deepseek-v4.1-flash',
+      },
+      {
+        provider: 'openai_compatible' as const,
+        apiProtocol: 'openai_chat' as const,
+        modelId: 'deepseek-v4.9-custom-fallback',
+      },
+      {
+        provider: 'openai_compatible' as const,
+        apiProtocol: 'openai_chat' as const,
+        modelId: 'GLM-5.4',
+      },
+      {
+        provider: 'openai_compatible' as const,
+        apiProtocol: 'openai_chat' as const,
+        modelId: 'GLM-5.3',
+      },
+      {
+        provider: 'openai_compatible' as const,
+        apiProtocol: 'openai_chat' as const,
+        modelId: 'GLM-5.3-Flash',
+      },
+      {
+        provider: 'openai_compatible' as const,
+        apiProtocol: 'anthropic_messages' as const,
+        baseUrl: 'https://open.bigmodel.cn/api/anthropic',
+        modelId: 'GLM-5.4',
+      },
+      {
+        provider: 'anthropic' as const,
+        apiProtocol: 'anthropic_messages' as const,
+        modelId: 'claude-opus-4-8',
+      },
+      {
+        provider: 'anthropic' as const,
+        apiProtocol: 'anthropic_messages' as const,
+        modelId: 'claude-opus-5',
+      },
+      {
+        provider: 'anthropic' as const,
+        apiProtocol: 'anthropic_messages' as const,
+        modelId: 'claude-fable-5-1',
+      },
+      {
+        provider: 'anthropic' as const,
+        apiProtocol: 'anthropic_messages' as const,
+        modelId: 'claude-opus-5-9-custom-fallback',
+      },
+      {
+        provider: 'google' as const,
+        apiProtocol: 'google_genai' as const,
+        modelId: 'gemini-3-pro-preview',
+      },
+      {
+        provider: 'google' as const,
+        apiProtocol: 'google_genai' as const,
+        modelId: 'gemini-4-neon',
+      },
+      {
+        provider: 'openai_compatible' as const,
+        apiProtocol: 'openai_chat' as const,
+        modelId: 'qwen3.8-max',
+      },
+      {
+        provider: 'openai_compatible' as const,
+        apiProtocol: 'openai_chat' as const,
+        modelId: 'kimi-k3',
+      },
+    ];
+    for (const tc of resolvedCases) {
+      expect(
+        resolveModelMeta(tc).capabilities.midConversationSystem,
+        `${tc.modelId}@${tc.apiProtocol}`,
+      ).toBe(false);
+    }
+
+    // Even when a catalog entry enables midConversationSystem (e.g. gpt-5 on Responses),
+    // non-openai_responses protocols force it to false.
+    const customCatalog = {
+      ...BUNDLED_CATALOG,
+      cascadingRules: [],
+      models: [
+        {
+          id: 'gpt-5-responses-test',
+          kind: 'chat' as const,
+          contextWindow: 400_000,
+          maxOutputTokens: 128_000,
+          capabilities: {
+            vision: true,
+            pdf: true,
+            audio: false,
+            video: false,
+            tools: true,
+            reasoning: true,
+            imageGen: false,
+            videoGen: false,
+            promptCaching: true,
+            structuredOutput: true,
+            nativeWebSearch: false,
+            midConversationSystem: true,
+          },
+          reasoningLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'] as const,
+        },
+      ],
+    };
+    expect(
+      resolveModelMeta({
+        provider: 'openai',
+        apiProtocol: 'openai_responses',
+        modelId: 'gpt-5-responses-test',
+        catalog: customCatalog,
+      }).capabilities.midConversationSystem,
+    ).toBe(true);
+    for (const proto of ['openai_chat', 'anthropic_messages', 'google_genai'] as const) {
+      expect(
+        resolveModelMeta({
+          provider: 'openai_compatible',
+          apiProtocol: proto,
+          modelId: 'gpt-5-responses-test',
+          catalog: customCatalog,
+        }).capabilities.midConversationSystem,
+        proto,
+      ).toBe(false);
+    }
   });
 
   it('compiles protocol-specific reasoning and promptCacheKey across official and compatible routes', () => {

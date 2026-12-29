@@ -3047,10 +3047,16 @@ export class ModelGateway {
                   throw details.error;
                 }
                 recordFailure(activeSlot.candidate, details);
-                if (
-                  details.error.code === 'ERR_LLM_OUTPUT_BUDGET' ||
-                  details.error.code === 'ERR_LLM_DEGENERATE_STREAM'
-                ) {
+                if (details.error.code === 'ERR_LLM_OUTPUT_BUDGET') {
+                  throw details.error;
+                }
+                if (details.error.code === 'ERR_LLM_DEGENERATE_STREAM') {
+                  // Never same-route-retry a degenerate looping stream, and never fail over once
+                  // visible text or a tool step has started. Before any visible output or step
+                  // activity, allow failing over to the next candidate route (matching generateText).
+                  if (!emittedAny && !sawStepActivity && (await advanceCandidate())) {
+                    continue;
+                  }
                   throw details.error;
                 }
                 if (details.reasoningReplayRejected) {

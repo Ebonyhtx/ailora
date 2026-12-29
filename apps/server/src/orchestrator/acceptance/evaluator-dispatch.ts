@@ -98,9 +98,11 @@ function buildEvaluatorPacket(params: {
   };
 }
 
-function pickTier(params: {
+export function pickEvaluatorTier(params: {
   readonly artifacts: readonly CollectedArtifact[];
   readonly brief: BriefJson;
+  readonly routeDecision: RouteDecision;
+  readonly verifyDepthOverride?: 'auto' | 'deep' | undefined;
 }): EvalBudgetTier {
   const kinds = params.artifacts.map((artifact) =>
     artifact.presentationSurface === 'app_bundle'
@@ -111,7 +113,11 @@ function pickTier(params: {
     deliverableCount: params.artifacts.length,
     artifactKinds: kinds,
     flags: params.brief.flags,
-    deepSignal: kinds.includes('app_bundle'),
+    deepSignal:
+      kinds.includes('app_bundle') ||
+      params.brief.verify_depth === 'deep' ||
+      params.verifyDepthOverride === 'deep' ||
+      params.routeDecision.reason_codes.includes('explicit_deep_verification'),
   });
 }
 
@@ -183,6 +189,7 @@ export async function runCleanRoomEvaluator(params: {
   readonly verificationRoute: RouteDecision['route'];
   readonly routeDecision: RouteDecision;
   readonly brief: BriefJson;
+  readonly verifyDepthOverride?: 'auto' | 'deep' | undefined;
   readonly workspaceSubdir: string;
   readonly attempt: number;
   readonly threadId: string;
@@ -198,7 +205,12 @@ export async function runCleanRoomEvaluator(params: {
   let verifierRunId: string | null = null;
   let verifierRes: WorkerRunResult;
   let staged: StagedEvaluatorArtifacts | null = null;
-  const tier: EvalBudgetTier = pickTier({ artifacts: params.artifacts, brief: params.brief });
+  const tier: EvalBudgetTier = pickEvaluatorTier({
+    artifacts: params.artifacts,
+    brief: params.brief,
+    routeDecision: params.routeDecision,
+    verifyDepthOverride: params.verifyDepthOverride,
+  });
   const taskRootRunId = (() => {
     let cursor = params.subjectRun.id;
     const seen = new Set<string>();

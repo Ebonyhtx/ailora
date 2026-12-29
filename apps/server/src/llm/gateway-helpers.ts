@@ -85,7 +85,11 @@ function isCacheableAnthropicMessage(msg: ModelMessage): boolean {
     const part = msg.content[i] as unknown as Record<string, unknown> | undefined;
     if (!part || typeof part !== 'object') continue;
     const partType = typeof part['type'] === 'string' ? part['type'] : '';
-    if (partType === 'text' && typeof part['text'] === 'string' && part['text'].length === 0) {
+    if (
+      partType === 'text' &&
+      typeof part['text'] === 'string' &&
+      part['text'].trim().length === 0
+    ) {
       continue;
     }
     return !NON_CACHEABLE_ANTHROPIC_PART_TYPES.has(partType);

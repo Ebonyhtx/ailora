@@ -5,11 +5,13 @@ import { join, resolve } from 'node:path';
 import vm from 'node:vm';
 import type { ModelMessage } from 'ai';
 import { describe, expect, it } from 'vitest';
-import type {
-  AppIconSpec,
-  BrowserSessionPort,
-  EvaluatorEvidenceLedgerEntry,
-  LlmStreamActivityEvent,
+import {
+  deriveRouteDecision,
+  formatAppDeliveryContractForWorker,
+  type AppIconSpec,
+  type BrowserSessionPort,
+  type EvaluatorEvidenceLedgerEntry,
+  type LlmStreamActivityEvent,
 } from '@ailora/protocol';
 import { ApprovalGate } from '../approval/index.js';
 import { MICRO_CARD_BRIDGE_BOOTSTRAP } from '../capabilities/browser-engine.js';
@@ -17,6 +19,10 @@ import { SYSTEM_SKILL_SCOPE_OVERRIDES } from '../config/builtin-skills.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
+import {
+  pickEvaluatorTier,
+  runCleanRoomEvaluator,
+} from '../orchestrator/acceptance/evaluator-dispatch.js';
 import {
   BuiltinGeneralWorkerAdapter,
   buildBuiltinWorkerSystemPrefix,
@@ -35,14 +41,13 @@ import {
   buildEvaluatorUserPrompt,
   compactEvaluatorCarriedMessages,
   compactEvaluatorMessages,
-  executeCleanRoomEvaluator,
 } from '../worker/evaluator/agent.js';
 import { MAX_PREVIEW_FILE_CHARS } from '../worker/evaluator/artifacts.js';
 import { DEFAULT_ARTIFACT_READ_MAX_CHARS, EvaluatorSession } from '../worker/evaluator/session.js';
 import { validateSubmitVerdict } from '../worker/evaluator/verdict.js';
 import { EvaluatorEvidenceLedger } from '../worker/evaluator/evidence.js';
 import { buildWorkspaceRepoMap, formatRepoMapPrompt } from '../worker/repo-map.js';
-import { buildUnpersistedStepTranscript } from '../worker/run-state.js';
+import { buildToolTranscript, buildUnpersistedStepTranscript } from '../worker/run-state.js';
 
 const NOW = '2026-12-30T00:00:00.000Z';
 
@@ -255,6 +260,82 @@ describe('ADR-0116 C1: MICRO_CARD_BRIDGE_BOOTSTRAP reload persistence', () => {
     const ls2 = win2['localStorage'] as typeof ls1;
     expect(board2.storage.get('note')).toBe('saved-in-name');
     expect(ls2.getItem('theme')).toBe('warm');
+  });
+
+  it('evicts stale localStorage on QuotaExceededError fallback and clears prefixed window.name when localStorage recovers', () => {
+    const js = extractBootstrapJs();
+    const backing = new Map<string, string>();
+    let failWritesOverBytes = Number.POSITIVE_INFINITY;
+    const quotaStorage = {
+      get length() {
+        return backing.size;
+      },
+      key(index: number) {
+        return [...backing.keys()][index] ?? null;
+      },
+      getItem(k: string) {
+        return backing.has(k) ? backing.get(k)! : null;
+      },
+      setItem(k: string, v: string) {
+        if (k === '__ailora_verify_board_state__' && String(v).length > failWritesOverBytes) {
+          throw new Error('QuotaExceededError');
+        }
+        backing.set(String(k), String(v));
+      },
+      removeItem(k: string) {
+        backing.delete(String(k));
+      },
+      clear() {
+        backing.clear();
+      },
+    };
+    let windowName = 'user-tab-name';
+    const makeWindow = (): Record<string, unknown> => {
+      const win: Record<string, unknown> = { localStorage: quotaStorage };
+      Object.defineProperty(win, 'name', {
+        configurable: true,
+        enumerable: true,
+        get: () => windowName,
+        set: (val: string) => {
+          windowName = String(val);
+        },
+      });
+      win['window'] = win;
+      return win;
+    };
+
+    // 1) Initial small save goes to localStorage and preserves unrelated window.name.
+    const win1 = makeWindow();
+    vm.runInNewContext(js, win1);
+    const board1 = win1['ailoraBoard'] as {
+      storage: { get: (k: string, f?: unknown) => unknown; set: (k: string, v: unknown) => void };
+    };
+    board1.storage.set('version', 1);
+    expect(backing.has('__ailora_verify_board_state__')).toBe(true);
+    expect(windowName).toBe('user-tab-name');
+
+    // 2) QuotaExceededError removes stale localStorage entry before writing window.name fallback.
+    failWritesOverBytes = 20;
+    board1.storage.set('version', '2-large-payload-triggering-quota-fallback');
+    expect(backing.has('__ailora_verify_board_state__')).toBe(false);
+    expect(windowName.startsWith('__AILORA_VERIFY_STATE__:')).toBe(true);
+
+    // Reload reads fresh window.name payload (never stale version 1 from localStorage).
+    const win2 = makeWindow();
+    vm.runInNewContext(js, win2);
+    const board2 = win2['ailoraBoard'] as typeof board1;
+    expect(board2.storage.get('version')).toBe('2-large-payload-triggering-quota-fallback');
+
+    // 3) Once localStorage succeeds again, prefixed window.name fallback is cleared.
+    failWritesOverBytes = Number.POSITIVE_INFINITY;
+    board2.storage.set('version', 3);
+    expect(backing.has('__ailora_verify_board_state__')).toBe(true);
+    expect(windowName).toBe('');
+
+    const win3 = makeWindow();
+    vm.runInNewContext(js, win3);
+    const board3 = win3['ailoraBoard'] as typeof board1;
+    expect(board3.storage.get('version')).toBe(3);
   });
 });
 
@@ -568,6 +649,18 @@ describe('ADR-0116 C5 & C6: existing_app_html defanging, slimming, icon normaliz
     const skillContent = readFileSync(existsSync(skillPath) ? skillPath : altSkillPath, 'utf8');
     expect(skillContent).not.toContain('192 icon glyphs');
     expect(skillContent).toContain('normalized automatically');
+    // Minor #7: single-file vanilla HTML & no-unrequested-report rule lives solely in board-html.ts.
+    const workerContract = formatAppDeliveryContractForWorker({
+      sandboxAvailable: true,
+      buildNetworkAvailable: true,
+    });
+    expect(workerContract).toContain('smoke_test_html');
+    expect(workerContract).toContain('negative-control probe HTMLs');
+    expect(workerContract).toContain('unrequested verification `.md` reports');
+    expect(skillContent).not.toContain('negative-control probe HTMLs');
+    expect(skillContent).not.toContain('smoke_test_html');
+    const sysPrefix = buildBuiltinWorkerSystemPrefix(true, true);
+    expect(sysPrefix.match(/unrequested verification `\.md` reports/g)).toHaveLength(1);
   });
 
   it('normalizes publish_boards[].app_icon via normalizeAppIconSpec in finish tool', async () => {
@@ -820,19 +913,102 @@ describe('ADR-0116 K2-Worker, K6 & C8: cache stability, maxSteps: 12, SSRF recov
       expect(updatePlanDesc).toContain('Optional for simple 1-2 step tasks');
       expect(updatePlanDesc).toContain('parallel');
 
-      // Reconcile unpersisted run_steps recorded after persisted_step_index.
+      // Reconcile unpersisted run_steps recorded after persisted_step_index in chronological order.
       h.db
         .prepare(
           `INSERT INTO run_steps (id, run_id, step_index, name, capability, status, idempotency_key, detail_md, started_at, finished_at)
            VALUES ('s_0', ?, 0, 'Read file', 'worker.read', 'succeeded', 'ik_0', 'read a.ts', ?, ?),
-                  ('s_1', ?, 1, 'Write output', 'worker.write', 'succeeded', 'ik_1', 'wrote out.md', ?, ?)`,
+                  ('s_1', ?, 1, 'Edit file', 'worker.edit', 'succeeded', 'ik_1', 'edited a.ts', ?, ?),
+                  ('s_2', ?, 2, 'Write output', 'worker.write', 'succeeded', 'ik_2', 'wrote out.md', ?, ?),
+                  ('s_3', ?, 3, 'Smoke verify', 'worker.browser', 'succeeded', 'ik_3', 'smoke ok', ?, ?)`,
         )
-        .run(run.id, NOW, NOW, run.id, NOW, NOW);
-      const reconciled = buildUnpersistedStepTranscript(h.db, run.id, 0, 1);
-      expect(reconciled.included).toBe(1);
+        .run(run.id, NOW, NOW, run.id, NOW, NOW, run.id, NOW, NOW, run.id, NOW, NOW);
+
+      // Minor #2: buildToolTranscript always emits steps in ascending chronological step_index order.
+      const fullTranscript = buildToolTranscript(h.db, run.id);
+      expect(fullTranscript.included).toBe(4);
+      expect(fullTranscript.maxStepIndex).toBe(3);
+      const pos0 = fullTranscript.text.indexOf('[step 0]');
+      const pos1 = fullTranscript.text.indexOf('[step 1]');
+      const pos2 = fullTranscript.text.indexOf('[step 2]');
+      const pos3 = fullTranscript.text.indexOf('[step 3]');
+      expect(pos0).toBeGreaterThan(-1);
+      expect(pos0).toBeLessThan(pos1);
+      expect(pos1).toBeLessThan(pos2);
+      expect(pos2).toBeLessThan(pos3);
+
+      // Bounded maxEntries keeps the latest steps in ascending chronological order.
+      const boundedTranscript = buildToolTranscript(h.db, run.id, { maxEntries: 2 });
+      expect(boundedTranscript.included).toBe(2);
+      expect(boundedTranscript.maxStepIndex).toBe(3);
+      expect(boundedTranscript.text).not.toContain('[step 0]');
+      expect(boundedTranscript.text).not.toContain('[step 1]');
+      expect(boundedTranscript.text.indexOf('[step 2]')).toBeLessThan(
+        boundedTranscript.text.indexOf('[step 3]'),
+      );
+
+      const reconciled = buildUnpersistedStepTranscript(h.db, run.id, 1, 3);
+      expect(reconciled.included).toBe(2);
       expect(reconciled.text).toContain('<tool_transcript');
       expect(reconciled.text).toContain('wrote out.md');
+      expect(reconciled.text).toContain('smoke ok');
       expect(reconciled.text).not.toContain('read a.ts');
+      expect(reconciled.text.indexOf('[step 2]')).toBeLessThan(reconciled.text.indexOf('[step 3]'));
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('routes built-in SOP tasks through scenario quick instead of steward', async () => {
+    const h = createTestHarness();
+    try {
+      const run = h.spawn({ title: 'Daily Digest SOP' });
+      const calls: Array<Record<string, unknown>> = [];
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const res = await adapter.execute(
+        {
+          runId: run.id,
+          threadId: 'thread_main',
+          traceId: 'tr_sop_quick',
+          title: 'Daily Digest',
+          intent: 'Summarize recent updates',
+          mode: 'sop',
+          sopId: 'daily_digest',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${run.id}`,
+          maxRounds: 1,
+          maxCostUsd: 0.5,
+          timeoutMs: 30_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: {
+            isTierReady: () => true,
+            generateText: async (req: Record<string, unknown>) => {
+              calls.push(req);
+              return {
+                text: '# Digest\n\nAll caught up.',
+                provider: 'test',
+                model: 'test',
+                inputTokens: 40,
+                outputTokens: 20,
+                cacheReadTokens: 0,
+                costUsd: 0,
+                latencyMs: 5,
+              };
+            },
+          } as unknown as ModelGateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+        },
+      );
+      expect(res.status).toBe('completed');
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.['scenario']).toBe('quick');
     } finally {
       h.cleanup();
     }
@@ -915,36 +1091,33 @@ describe('ADR-0116 E5: Evaluator decoupling, 128KB bounded previews, KV preserva
     return { ...h, spec, ctx, libId };
   }
 
-  it('decouples light/standard evaluator runs to balanced/quick with maxSteps=6 and deterministic prefixSha256, keeping deep on deep/creation', async () => {
+  it('decouples light/standard evaluator runs via pickEvaluatorTier and runCleanRoomEvaluator (without metadata tier bypass), honoring deep on verify_depth=deep and repair escalation', async () => {
     const calls: Array<Record<string, unknown>> = [];
-    const streamEvents: LlmStreamActivityEvent[] = [];
-    const makeGateway = (): ModelGateway =>
+    const makeGateway = (useBrowser: boolean): ModelGateway =>
       ({
         isTierReady: () => true,
         supportsVision: () => false,
         generateText: async (req: Record<string, unknown>) => {
           calls.push(req);
-          const cb = req['onStreamProgress'] as ((e: LlmStreamActivityEvent) => void) | undefined;
-          cb?.({
-            phase: 'thinking',
-            stepIndex: 0,
-            streamedChars: 40,
-            streamedBytes: 40,
-            elapsedMs: 12,
-          });
           const tools = req['tools'] as Record<
             string,
-            { execute: (input: unknown) => Promise<unknown> }
+            { execute: (input: unknown) => Promise<Record<string, unknown>> }
           >;
-          const prompt = String((req['messages'] as ModelMessage[])[0]?.content ?? '');
-          const ref = /ev_[a-f0-9]{24}/.exec(prompt)?.[0] ?? '';
+          let ref = '';
+          if (useBrowser && tools['verify_browser']) {
+            const bRes = await tools['verify_browser'].execute({ steps: [] });
+            ref = typeof bRes['evidence_ref'] === 'string' ? bRes['evidence_ref'] : '';
+          } else {
+            const prompt = String((req['messages'] as ModelMessage[])[0]?.content ?? '');
+            ref = /ev_[a-f0-9]{24}/.exec(prompt)?.[0] ?? '';
+          }
           await tools['submit_verdict']!.execute({
             verdict: 'pass',
             summary: 'All criteria verified.',
             criteria: [
               {
                 criterion_id: 'c1',
-                criterion: 'Report covers requested sections',
+                criterion: 'Deliverable matches request',
                 status: 'satisfied',
                 evidence_refs: [ref],
               },
@@ -966,36 +1139,149 @@ describe('ADR-0116 E5: Evaluator decoupling, 128KB bounded previews, KV preserva
         },
       }) as unknown as ModelGateway;
 
-    const std = setupEvaluatorTest({
-      content: '# Summary\n\nAll sections present.\n',
-      budgetTier: 'standard',
-      gateway: makeGateway(),
-    });
-    const deep = setupEvaluatorTest({
-      content: '# Deep\n\nComplex deliverable.\n',
-      budgetTier: 'deep',
-      gateway: makeGateway(),
-    });
-    try {
-      const resStd = await executeCleanRoomEvaluator(std.spec, std.ctx, {
-        onStreamProgress: (e) => streamEvents.push(e),
-      });
-      const resDeep = await executeCleanRoomEvaluator(deep.spec, deep.ctx);
+    const browserPort = {
+      verifyArtifact: async () => ({
+        ok: true,
+        verifiable: true,
+        url: 'http://verify.local/widget.html',
+        title: 'Widget',
+        console_errors: [],
+        page_errors: [],
+        failed_requests: [],
+        screenshots: [],
+        findings: [],
+        page_excerpt: 'Go',
+      }),
+    } as unknown as BrowserSessionPort;
 
-      expect(resStd.status).toBe('completed');
-      expect(resStd.acceptancePassed).toBe(true);
-      expect(resDeep.status).toBe('completed');
-      expect(calls[0]?.['tier']).toBe('balanced');
-      expect(calls[0]?.['scenario']).toBe('quick');
-      expect(calls[0]?.['maxSteps']).toBe(6);
-      expect(String(calls[0]?.['prefixSha256'])).toMatch(/^[a-f0-9]{64}$/);
-      expect(calls[1]?.['tier']).toBe('deep');
-      expect(calls[1]?.['scenario']).toBe('creation');
-      expect(calls[1]?.['maxSteps']).toBe(6);
-      expect(streamEvents).toHaveLength(1);
+    const h = createTestHarness();
+    try {
+      const dispatchCase = async (input: {
+        readonly filename: string;
+        readonly content: string;
+        readonly artifactKind: 'markdown' | 'html_preview';
+        readonly canonicalKind: 'markdown_document' | 'static_html';
+        readonly mimeType: string;
+        readonly verifyDepth?: 'auto' | 'deep';
+        readonly escalatedRoute?: boolean;
+      }) => {
+        const subjectRun = h.spawn({ title: `Subject ${input.filename}`, role: 'worker' });
+        const relPath = `tasks/${subjectRun.id}/${input.filename}`;
+        mkdirSync(join(h.dir, `tasks/${subjectRun.id}`), { recursive: true });
+        writeFileSync(join(h.dir, relPath), input.content, 'utf8');
+        const artifact = {
+          artifactId: `art_${input.filename}`,
+          title: input.filename,
+          kind: input.canonicalKind,
+          artifactKind: input.artifactKind,
+          mimeType: input.mimeType,
+          storagePath: relPath,
+          pathRef: relPath,
+          bytes: Buffer.byteLength(input.content, 'utf8'),
+          sha256: sha256(input.content),
+        };
+        const brief = {
+          deliverable_count: 1,
+          artifact_kind: input.canonicalKind,
+          artifact_kinds: [input.canonicalKind],
+          ...(input.verifyDepth ? { verify_depth: input.verifyDepth } : {}),
+        };
+        const routeDecision = deriveRouteDecision({
+          deliverable_count: 1,
+          artifact_kind: input.canonicalKind,
+          artifact_kinds: [input.canonicalKind],
+          ...(input.verifyDepth === 'deep' || input.escalatedRoute
+            ? { verify_depth: 'deep' as const }
+            : {}),
+        });
+        const picked = pickEvaluatorTier({
+          artifacts: [artifact],
+          brief,
+          routeDecision,
+        });
+        const callIndex = calls.length;
+        const outcome = await runCleanRoomEvaluator({
+          db: h.db,
+          dataDir: h.dir,
+          store: h.runStore,
+          gateway: makeGateway(input.canonicalKind === 'static_html'),
+          subjectRun,
+          handoffId: `ho_${subjectRun.id}`,
+          goal: `Verify ${input.filename}`,
+          criteria: ['Deliverable matches request'],
+          artifacts: [artifact],
+          carrierEvidence: [],
+          verificationRoute: 'independent_eval',
+          routeDecision,
+          brief,
+          workspaceSubdir: `tasks/${subjectRun.id}`,
+          attempt: 0,
+          threadId: 'thread_main',
+          traceId: `tr_${subjectRun.id}`,
+          abortSignal: new AbortController().signal,
+          browserPort,
+          approvalGate: h.approvalGate,
+        });
+        return { picked, outcome, call: calls[callIndex] };
+      };
+
+      const light = await dispatchCase({
+        filename: 'summary.md',
+        content: '# Summary\n\nAll sections present.\n',
+        artifactKind: 'markdown',
+        canonicalKind: 'markdown_document',
+        mimeType: 'text/markdown',
+      });
+      const standard = await dispatchCase({
+        filename: 'widget.html',
+        content: '<!doctype html><html><body><button type="button">Go</button></body></html>',
+        artifactKind: 'html_preview',
+        canonicalKind: 'static_html',
+        mimeType: 'text/html',
+      });
+      const deepExplicit = await dispatchCase({
+        filename: 'audit.md',
+        content: '# Audit\n\nDeep check required.\n',
+        artifactKind: 'markdown',
+        canonicalKind: 'markdown_document',
+        mimeType: 'text/markdown',
+        verifyDepth: 'deep',
+      });
+      const deepEscalated = await dispatchCase({
+        filename: 'repaired.html',
+        content: '<!doctype html><html><body><button type="button">Fixed</button></body></html>',
+        artifactKind: 'html_preview',
+        canonicalKind: 'static_html',
+        mimeType: 'text/html',
+        escalatedRoute: true,
+      });
+
+      expect(light.picked).toBe('light');
+      expect(light.outcome.decision.verdict).toBe('pass');
+      expect(light.call?.['tier']).toBe('balanced');
+      expect(light.call?.['scenario']).toBe('quick');
+      expect(light.call?.['maxSteps']).toBe(6);
+      expect(String(light.call?.['prefixSha256'])).toMatch(/^[a-f0-9]{64}$/);
+
+      expect(standard.picked).toBe('standard');
+      expect(standard.outcome.decision.verdict).toBe('pass');
+      expect(standard.call?.['tier']).toBe('balanced');
+      expect(standard.call?.['scenario']).toBe('quick');
+      expect(standard.call?.['maxSteps']).toBe(6);
+
+      expect(deepExplicit.picked).toBe('deep');
+      expect(deepExplicit.outcome.decision.verdict).toBe('pass');
+      expect(deepExplicit.call?.['tier']).toBe('deep');
+      expect(deepExplicit.call?.['scenario']).toBe('creation');
+      expect(deepExplicit.call?.['maxSteps']).toBe(6);
+
+      expect(deepEscalated.picked).toBe('deep');
+      expect(deepEscalated.outcome.decision.verdict).toBe('pass');
+      expect(deepEscalated.call?.['tier']).toBe('deep');
+      expect(deepEscalated.call?.['scenario']).toBe('creation');
+      expect(deepEscalated.call?.['maxSteps']).toBe(6);
     } finally {
-      std.cleanup();
-      deep.cleanup();
+      h.cleanup();
     }
   });
 

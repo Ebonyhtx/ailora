@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import type { RunLiveActivity } from '@ailora/protocol';
 import { CompanionPanel } from '../components/CompanionPanel.js';
 import { FootprintDetailDialog } from '../components/FootprintDetailDialog.js';
+import { AgentRelay } from '../components/reactbits/AgentRelay.js';
 import { FOOTPRINT_EN, FOOTPRINT_ZH, formatRunLiveActivity } from '../lib/copy/footprint.js';
 import { getCopy } from '../lib/i18n.js';
 import { AiloraWsMultiplexer } from '../lib/ws-multiplexer.js';
@@ -364,5 +365,144 @@ describe('ADR-0116 E4: Live run activity UI & resolved liveness handling', () =>
       />,
     );
     expect(screen.queryByTestId('companion-run-live-activity')).toBeNull();
+  });
+
+  it('renders AgentRelay live byte-unit subtitles intact with 2-line wrapping and atomic unit protection', async () => {
+    const onClick = vi.fn();
+    render(
+      <AgentRelay
+        hubLabel="Ailora"
+        items={[
+          {
+            id: 'run_relay_bytes_1',
+            title: '制作离线专注计时器',
+            subtitle: '2/4 · 正在写入文件 · 18.4 KB',
+            status: 'running',
+            dataRunId: 'run_relay_bytes_1',
+            dataStatus: 'running',
+            dataProgress: 'working',
+            onClick,
+          },
+          {
+            id: 'run_relay_bytes_2',
+            title: 'Offline Focus Timer',
+            subtitle: '2/4 · Preparing build & checks · 1.2 MB',
+            status: 'running',
+            dataRunId: 'run_relay_bytes_2',
+            dataStatus: 'running',
+            dataProgress: 'working',
+            onClick,
+          },
+        ]}
+      />,
+    );
+
+    const subtitles = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-slot="agent-relay-subtitle"]'),
+    );
+    expect(subtitles).toHaveLength(2);
+
+    const zhSubtitle = subtitles[0]!;
+    expect(zhSubtitle.textContent).toBe('2/4 · 正在写入文件 · 18.4 KB');
+    expect(zhSubtitle.classList.contains('truncate')).toBe(false);
+    expect(zhSubtitle.classList.contains('line-clamp-2')).toBe(true);
+    expect(zhSubtitle.classList.contains('break-words')).toBe(true);
+    expect(zhSubtitle.classList.contains('tabular-nums')).toBe(true);
+    expect(zhSubtitle.classList.contains('leading-snug')).toBe(true);
+
+    const zhAtomicTokens = Array.from(
+      zhSubtitle.querySelectorAll<HTMLElement>('span.whitespace-nowrap'),
+    ).map((el) => el.textContent);
+    expect(zhAtomicTokens).toContain('2/4');
+    expect(zhAtomicTokens).toContain('18.4 KB');
+
+    const enSubtitle = subtitles[1]!;
+    expect(enSubtitle.textContent).toBe('2/4 · Preparing build & checks · 1.2 MB');
+    expect(enSubtitle.classList.contains('truncate')).toBe(false);
+    expect(enSubtitle.classList.contains('line-clamp-2')).toBe(true);
+    const enAtomicTokens = Array.from(
+      enSubtitle.querySelectorAll<HTMLElement>('span.whitespace-nowrap'),
+    ).map((el) => el.textContent);
+    expect(enAtomicTokens).toContain('1.2 MB');
+
+    const firstCard = zhSubtitle.closest('button');
+    expect(firstCard?.classList.contains('items-start')).toBe(true);
+    const statusIcon = firstCard?.querySelector<HTMLElement>('[data-kind="running"]');
+    expect(statusIcon?.classList.contains('mt-0.5')).toBe(true);
+
+    cleanup();
+
+    // End-to-end CompanionPanel -> ActiveRunsBoard -> AgentRelay live byte-unit subtitle check
+    const copy = getCopy('zh-CN');
+    const plannedRunningRun = makeRun({
+      id: 'run_e4_planned_bytes',
+      title: '制作离线专注计时器',
+      status: 'running',
+      has_plan: true,
+      plan: {
+        total: 4,
+        done: 2,
+        running: 1,
+        blocked: 0,
+        failed: 0,
+        skipped: 0,
+        pending: 1,
+        current_step_id: 'step_3',
+        current_step_title: '编写计时器核心界面',
+        percent: 50,
+      },
+      live_activity: makeActivity({
+        run_id: 'run_e4_planned_bytes',
+        phase: 'writing_tool',
+        tool_name: 'write',
+        streamed_bytes: 18_842,
+        elapsed_ms: 15_000,
+      }),
+    });
+
+    render(
+      <CompanionPanel
+        open
+        activeTab="tracks"
+        displayName="Ailora"
+        presence="working"
+        progress="working"
+        liveVideoEnabled={false}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        routines={[]}
+        runs={[plannedRunningRun]}
+        requests={[]}
+        identityDocs={[]}
+        onChangeTab={vi.fn()}
+        onClose={vi.fn()}
+        onWhisperEditPortrait={vi.fn()}
+        onInspectRun={vi.fn()}
+        onInspectRequest={vi.fn()}
+        onOpenIdentityDoc={vi.fn()}
+      />,
+    );
+
+    const relaySubtitle = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-section="active"] [data-slot="agent-relay-subtitle"]',
+      );
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(relaySubtitle.textContent).toBe('2/4 · 正在写入文件 · 18.4 KB');
+    expect(relaySubtitle.classList.contains('truncate')).toBe(false);
+    expect(relaySubtitle.classList.contains('line-clamp-2')).toBe(true);
+    expect(
+      Array.from(relaySubtitle.querySelectorAll('span.whitespace-nowrap')).map(
+        (el) => el.textContent,
+      ),
+    ).toContain('18.4 KB');
+
+    const historyLiveRow = screen.getByTestId('companion-run-live-activity');
+    expect(historyLiveRow.textContent).toBe('2/4 · 正在写入文件 · 18.4 KB');
+    expect(historyLiveRow.classList.contains('truncate')).toBe(false);
+    expect(historyLiveRow.classList.contains('line-clamp-2')).toBe(true);
   });
 });

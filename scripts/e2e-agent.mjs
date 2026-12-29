@@ -1066,6 +1066,21 @@ export function assertNaturalHtmlFastTrackRun({
   };
 }
 
+export function queryNaturalHtmlFastTrackGates(queryFn, runId) {
+  const verifierRuns = queryFn(
+    'SELECT verification_id, verdict FROM verification_decisions WHERE run_id = ?',
+    [runId],
+  );
+  const humanCheckpoints = queryFn(
+    'SELECT id, checkpoint_key, status FROM human_checkpoints WHERE run_id = ?',
+    [runId],
+  );
+  return {
+    verifierRuns: Array.isArray(verifierRuns) ? verifierRuns : [],
+    humanCheckpoints: Array.isArray(humanCheckpoints) ? humanCheckpoints : [],
+  };
+}
+
 export function auditFailClosedRoutingShare(workerRuns) {
   const list = Array.isArray(workerRuns) ? workerRuns : [];
   const fcRuns = list.filter((row) => String(row?.route_rule_id ?? '') === 'R-EVAL-FC-01');
@@ -1170,7 +1185,7 @@ export function auditReasoningReplayHttp400s(telemetryEvents) {
         seq: evt?.seq ?? null,
         entity_id: evt?.entity_id ?? null,
         provider: payload?.provider ?? null,
-        model: payload?.model ?? null,
+        model: payload?.model_id ?? payload?.model ?? null,
         usage_scope: payload?.usage_scope ?? null,
         run_id: payload?.run_id ?? null,
         http_status: 400,
@@ -2618,16 +2633,8 @@ async function main() {
           `App generation run did not complete/pass acceptance: ${JSON.stringify(runRow)}`,
         );
       }
-      const appVerifierRuns = dbQuery(
-        dbPath,
-        'SELECT id, verdict FROM verification_decisions WHERE run_id = ?',
-        [runId],
-      );
-      const appHumanCheckpoints = dbQuery(
-        dbPath,
-        'SELECT id, checkpoint_key, status FROM run_checkpoints WHERE run_id = ?',
-        [runId],
-      );
+      const { verifierRuns: appVerifierRuns, humanCheckpoints: appHumanCheckpoints } =
+        queryNaturalHtmlFastTrackGates((sql, params) => dbQuery(dbPath, sql, params), runId);
       const fastTrackAudit = assertNaturalHtmlFastTrackRun({
         run: runRow,
         verifierRuns: appVerifierRuns,

@@ -1611,4 +1611,271 @@ describe('ADR-0116 K6: canonical toolOrder, persisted unfitFields, streamText pr
       db.close();
     }
   });
+
+  it('Minor #3: gateway.streamText fails over to next candidate on pre-output ERR_LLM_DEGENERATE_STREAM without same-route retry, and aborts immediately once output or tool activity occurred', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const tv = createTempVault();
+    try {
+      runMigrations(db);
+      tv.vault.setSecret('cred://adr0116', 'sk-test-degen-failover');
+      const primaryRoute = makeRoute({ modelId: 'looping-primary' });
+      const fallbackRoute = makeRoute({ modelId: 'healthy-fallback' });
+      const repeatedThought = 'Stuck reasoning loop before emitting visible tokens. ';
+
+      // 1. Pre-output degenerate reasoning loop: 0 same-route retries, fails over cleanly to fallback candidate.
+      const preOutputAttempts: string[] = [];
+      const preOutputGw = new ModelGateway({
+        db,
+        vault: tv.vault,
+        maxAttemptsPerRoute: 3,
+        baseBackoffMs: 0,
+        catalog: { balanced: [primaryRoute, fallbackRoute] },
+        resolveLanguageModel: (route) =>
+          new MockLanguageModelV4({
+            doStream: async () => {
+              preOutputAttempts.push(route.modelId);
+              if (route.modelId === 'looping-primary') {
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      { type: 'reasoning-start', id: 'r1' },
+                      ...Array.from({ length: 180 }, () => ({
+                        type: 'reasoning-delta' as const,
+                        id: 'r1',
+                        delta: repeatedThought,
+                      })),
+                      { type: 'reasoning-end', id: 'r1' },
+                    ],
+                  }),
+                };
+              }
+              return {
+                stream: simulateReadableStream({
+                  chunks: [
+                    { type: 'text-start', id: 't1' },
+                    { type: 'text-delta', id: 't1', delta: 'Recovered from fallback route.' },
+                    { type: 'text-end', id: 't1' },
+                    {
+                      type: 'finish',
+                      finishReason: { unified: 'stop', raw: 'stop' },
+                      usage: {
+                        inputTokens: { total: 80, noCache: 80, cacheRead: 0, cacheWrite: 0 },
+                        outputTokens: { total: 12, text: 12, reasoning: 0 },
+                      },
+                    },
+                  ],
+                }),
+              };
+            },
+          }),
+      });
+
+      const failoverHandle = await preOutputGw.streamText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr_minor3_pre_output',
+        prompt: 'hello',
+      });
+      let recovered = '';
+      for await (const chunk of failoverHandle.textStream) {
+        recovered += chunk;
+      }
+      const finalized = await failoverHandle.finalize();
+      expect(recovered).toBe('Recovered from fallback route.');
+      expect(finalized.model).toBe('healthy-fallback');
+      expect(failoverHandle.model).toBe('healthy-fallback');
+      // Primary ran exactly once (zero same-route retries), then immediately failed over to fallback.
+      expect(preOutputAttempts).toEqual(['looping-primary', 'healthy-fallback']);
+
+      // 2. Post-output degenerate text loop: aborts immediately with ERR_LLM_DEGENERATE_STREAM and NEVER fails over.
+      const postOutputAttempts: string[] = [];
+      const repeatedVisible = 'This visible text sentence keeps repeating identically forever. ';
+      const postOutputGw = new ModelGateway({
+        db,
+        vault: tv.vault,
+        maxAttemptsPerRoute: 3,
+        baseBackoffMs: 0,
+        catalog: { balanced: [primaryRoute, fallbackRoute] },
+        resolveLanguageModel: (route) =>
+          new MockLanguageModelV4({
+            doStream: async () => {
+              postOutputAttempts.push(route.modelId);
+              return {
+                stream: simulateReadableStream({
+                  chunks: [
+                    { type: 'text-start', id: 't1' },
+                    { type: 'text-delta', id: 't1', delta: 'Intro text already shown. ' },
+                    ...Array.from({ length: 180 }, () => ({
+                      type: 'text-delta' as const,
+                      id: 't1',
+                      delta: repeatedVisible,
+                    })),
+                    { type: 'text-end', id: 't1' },
+                  ],
+                }),
+              };
+            },
+          }),
+      });
+
+      const postOutputHandle = await postOutputGw.streamText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr_minor3_post_output',
+        prompt: 'hello',
+      });
+      let emittedBeforeAbort = '';
+      await expect(
+        (async () => {
+          for await (const chunk of postOutputHandle.textStream) {
+            emittedBeforeAbort += chunk;
+          }
+        })(),
+      ).rejects.toMatchObject({ code: 'ERR_LLM_DEGENERATE_STREAM' });
+      expect(emittedBeforeAbort).toContain('Intro text already shown.');
+      expect(postOutputAttempts).toEqual(['looping-primary']);
+
+      // 3. Post-tool-step degenerate reasoning loop: aborts immediately without failover even before visible text.
+      const postToolAttempts: string[] = [];
+      let primaryStep = 0;
+      const postToolGw = new ModelGateway({
+        db,
+        vault: tv.vault,
+        maxAttemptsPerRoute: 3,
+        baseBackoffMs: 0,
+        catalog: { balanced: [primaryRoute, fallbackRoute] },
+        resolveLanguageModel: (route) =>
+          new MockLanguageModelV4({
+            doStream: async () => {
+              postToolAttempts.push(route.modelId);
+              primaryStep += 1;
+              if (primaryStep === 1) {
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      {
+                        type: 'tool-call',
+                        toolCallId: 'tc_m3_1',
+                        toolName: 'ping',
+                        input: '{}',
+                      },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                        usage: {
+                          inputTokens: { total: 60, noCache: 60, cacheRead: 0, cacheWrite: 0 },
+                          outputTokens: { total: 10, text: 10, reasoning: 0 },
+                        },
+                      },
+                    ],
+                  }),
+                };
+              }
+              return {
+                stream: simulateReadableStream({
+                  chunks: [
+                    { type: 'reasoning-start', id: 'r2' },
+                    ...Array.from({ length: 180 }, () => ({
+                      type: 'reasoning-delta' as const,
+                      id: 'r2',
+                      delta: repeatedThought,
+                    })),
+                    { type: 'reasoning-end', id: 'r2' },
+                  ],
+                }),
+              };
+            },
+          }),
+      });
+
+      const postToolHandle = await postToolGw.streamText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr_minor3_post_tool',
+        prompt: 'ping first',
+        maxSteps: 3,
+        tools: {
+          ping: tool({
+            description: 'Ping',
+            inputSchema: jsonSchema({ type: 'object', properties: {} }),
+            execute: async () => ({ pong: true }),
+          }),
+        },
+      });
+      const postToolChunks: string[] = [];
+      await expect(
+        (async () => {
+          for await (const chunk of postToolHandle.textStream) {
+            postToolChunks.push(chunk);
+          }
+        })(),
+      ).rejects.toMatchObject({ code: 'ERR_LLM_DEGENERATE_STREAM' });
+      expect(postToolChunks).toEqual([]);
+      // Fallback route was NEVER invoked because Step 1 already executed a tool call.
+      expect(postToolAttempts).toEqual(['looping-primary', 'looping-primary']);
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
+
+  it('Minor #4: skips pure-whitespace text blocks in isCacheableAnthropicMessage so Anthropic cache_control is never attached to blank text parts', () => {
+    const bigPrefix = 'System architecture rules. '.repeat(220);
+
+    // 1. Assistant message with pure-whitespace text block only -> skipped, preceding cacheable message receives cacheControl.
+    const whitespaceOnlyMessages: ModelMessage[] = [
+      { role: 'user', content: 'u1' },
+      { role: 'assistant', content: 'a1' },
+      { role: 'user', content: 'u2' },
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: '   \n\t  ' }],
+        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+      },
+      { role: 'user', content: 'u3' },
+    ];
+    const hintedWhitespace = applyProviderCacheHints(
+      { provider: 'anthropic', modelId: 'claude-opus-4-6' },
+      undefined,
+      whitespaceOnlyMessages,
+      [{ text: bigPrefix, cacheControl: true }],
+    );
+    const wsOut = hintedWhitespace.messages ?? [];
+    // Index 4 (after system block unshift) is the whitespace-only assistant message: pre-existing cacheControl stripped and not re-added.
+    expect(wsOut[4]?.providerOptions?.['anthropic']).toBeUndefined();
+    // Index 3 (`u2`) receives the cache breakpoint instead.
+    expect(wsOut[3]?.providerOptions?.['anthropic']).toEqual({
+      cacheControl: { type: 'ephemeral' },
+    });
+
+    // 2. Assistant message with thinking block followed by trailing whitespace-only text block -> ALSO skipped!
+    const thinkingPlusWhitespaceMessages: ModelMessage[] = [
+      { role: 'user', content: 'u1' },
+      { role: 'assistant', content: 'a1' },
+      { role: 'user', content: 'u2' },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'reasoning',
+            text: 'internal thought',
+            providerOptions: { anthropic: { signature: 'sig_ws' } },
+          },
+          { type: 'text', text: ' \n\r\t ' },
+        ],
+      },
+      { role: 'user', content: 'u3' },
+    ];
+    const hintedThinkingWs = applyProviderCacheHints(
+      { provider: 'anthropic', modelId: 'claude-opus-4-6' },
+      undefined,
+      thinkingPlusWhitespaceMessages,
+      [{ text: bigPrefix, cacheControl: true }],
+    );
+    const twsOut = hintedThinkingWs.messages ?? [];
+    expect(twsOut[4]?.providerOptions?.['anthropic']).toBeUndefined();
+    expect(twsOut[3]?.providerOptions?.['anthropic']).toEqual({
+      cacheControl: { type: 'ephemeral' },
+    });
+  });
 });

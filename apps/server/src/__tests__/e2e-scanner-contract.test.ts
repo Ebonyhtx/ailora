@@ -1,6 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { openAiloraDatabase, runMigrations } from '../db/index.js';
+import { RunStore } from '../orchestrator/index.js';
 // @ts-expect-error root script helper is plain ESM without TypeScript declarations
 import { buildCacheAudit } from '../../../../scripts/e2e-cache-audit.mjs';
 
@@ -20,6 +22,13 @@ interface E2eAgentHardeningHelpers {
     verifierRuns?: readonly unknown[];
     humanCheckpoints?: readonly unknown[];
   }) => Record<string, unknown>;
+  queryNaturalHtmlFastTrackGates: (
+    queryFn: (sql: string, params?: readonly unknown[]) => readonly Record<string, unknown>[],
+    runId: string,
+  ) => {
+    verifierRuns: readonly Record<string, unknown>[];
+    humanCheckpoints: readonly Record<string, unknown>[];
+  };
   auditFailClosedRoutingShare: (rows: readonly Record<string, unknown>[]) => {
     total: number;
     fcCount: number;
@@ -104,7 +113,7 @@ describe('ADR-0116 E6 real-model E2E harness hardening contracts', () => {
     expect(() =>
       assertNaturalHtmlFastTrackRun({
         run: htmlFastTrackRow,
-        verifierRuns: [{ id: 'vd_1' }],
+        verifierRuns: [{ verification_id: 'vd_1', verdict: 'pass' }],
         humanCheckpoints: [],
       }),
     ).toThrow(/verifier run/i);
@@ -112,9 +121,123 @@ describe('ADR-0116 E6 real-model E2E harness hardening contracts', () => {
       assertNaturalHtmlFastTrackRun({
         run: htmlFastTrackRow,
         verifierRuns: [],
-        humanCheckpoints: [{ id: 'cp_1' }],
+        humanCheckpoints: [{ id: 'cp_1', checkpoint_key: 'delivery', status: 'pending' }],
       }),
     ).toThrow(/human checkpoint/i);
+  });
+
+  it('queries real SQLite verification_decisions and human_checkpoints schemas in queryNaturalHtmlFastTrackGates', async () => {
+    const { queryNaturalHtmlFastTrackGates, assertNaturalHtmlFastTrackRun } =
+      await loadE2eHelpers();
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const nowIso = '2026-12-30T04:00:00.000Z';
+      const store = new RunStore(db);
+      const queryFn = (sql: string, params: readonly unknown[] = []) =>
+        db.prepare(sql).all(...(params as string[])) as Record<string, unknown>[];
+
+      const spawnFastTrackRun = (key: string) => {
+        const spawned = store.spawnRun(
+          {
+            schema_version: '1.0',
+            idempotency_key: key,
+            trace_id: `tr_${key}`,
+            thread_id: 'thread_main',
+            session_key: 'ailora:web:thread_main',
+            title: `Fast-track HTML ${key}`,
+            intent: 'Build a single-file timer app',
+            acceptance_criteria: [],
+            mode: 'react',
+            credential_scope: [],
+            constraints: {
+              max_rounds: 4,
+              max_cost_usd: 1.0,
+              timeout_ms: 60_000,
+              durability: 'async',
+            },
+            input_refs: [],
+          },
+          nowIso,
+        );
+        db.prepare(
+          `UPDATE runs
+           SET status = 'completed',
+               acceptance_status = 'verified_pass',
+               verification_route = 'surface_only',
+               route_rule_id = 'R-SURFACE-01',
+               route_reason_codes_json = '["verified_single_html_fast_track"]',
+               updated_at = ?
+           WHERE id = ?`,
+        ).run(nowIso, spawned.run.id);
+        return queryFn(
+          `SELECT id, status, acceptance_status, verification_route, route_rule_id, route_reason_codes_json
+           FROM runs WHERE id = ?`,
+          [spawned.run.id],
+        )[0]!;
+      };
+
+      // 1) Clean fast-track run: zero rows in verification_decisions and human_checkpoints passes.
+      const cleanRun = spawnFastTrackRun('sql-clean');
+      const cleanRunId = String(cleanRun['id']);
+      const cleanGates = queryNaturalHtmlFastTrackGates(queryFn, cleanRunId);
+      expect(cleanGates.verifierRuns).toEqual([]);
+      expect(cleanGates.humanCheckpoints).toEqual([]);
+      expect(
+        assertNaturalHtmlFastTrackRun({
+          run: cleanRun,
+          verifierRuns: cleanGates.verifierRuns,
+          humanCheckpoints: cleanGates.humanCheckpoints,
+        }),
+      ).toMatchObject({
+        verification_route: 'surface_only',
+        route_rule_id: 'R-SURFACE-01',
+        acceptance_status: 'verified_pass',
+        verifier_runs: 0,
+        human_checkpoints: 0,
+      });
+
+      // 2) Real verification_decisions row (using real column verification_id) causes failure.
+      db.prepare(
+        `INSERT INTO verification_decisions (
+           verification_id, run_id, handoff_id, verdict, checked_at, created_at
+         ) VALUES ('vd_real_1', ?, 'ho_real_1', 'pass', ?, ?)`,
+      ).run(cleanRunId, nowIso, nowIso);
+      const withVerifier = queryNaturalHtmlFastTrackGates(queryFn, cleanRunId);
+      expect(withVerifier.verifierRuns).toEqual([
+        { verification_id: 'vd_real_1', verdict: 'pass' },
+      ]);
+      expect(() =>
+        assertNaturalHtmlFastTrackRun({
+          run: cleanRun,
+          verifierRuns: withVerifier.verifierRuns,
+          humanCheckpoints: withVerifier.humanCheckpoints,
+        }),
+      ).toThrow(/verifier run/i);
+
+      // 3) Real human_checkpoints row (real table + checkpoint_key column) causes failure.
+      const cpRun = spawnFastTrackRun('sql-checkpoint');
+      const cpRunId = String(cpRun['id']);
+      db.prepare(
+        `INSERT INTO human_checkpoints (
+           id, run_id, thread_id, card_message_id, checkpoint_key, kind, title, prompt, status, created_at, updated_at
+         ) VALUES ('hc_real_1', ?, 'thread_main', 'msg_hc_real_1', 'delivery_review', 'delivery', 'Confirm delivery', 'Approve?', 'pending', ?, ?)`,
+      ).run(cpRunId, nowIso, nowIso);
+      const withCheckpoint = queryNaturalHtmlFastTrackGates(queryFn, cpRunId);
+      expect(withCheckpoint.verifierRuns).toEqual([]);
+      expect(withCheckpoint.humanCheckpoints).toEqual([
+        { id: 'hc_real_1', checkpoint_key: 'delivery_review', status: 'pending' },
+      ]);
+      expect(() =>
+        assertNaturalHtmlFastTrackRun({
+          run: cpRun,
+          verifierRuns: withCheckpoint.verifierRuns,
+          humanCheckpoints: withCheckpoint.humanCheckpoints,
+        }),
+      ).toThrow(/human checkpoint/i);
+    } finally {
+      db.close();
+    }
   });
 
   it('enforces opts.maxScenarioMs deterministically via AbortController + Promise.race', async () => {
@@ -208,7 +331,7 @@ describe('ADR-0116 E6 real-model E2E harness hardening contracts', () => {
       }).ok,
     ).toBe(false);
 
-    // Multi-step reasoning replay zero HTTP 400 telemetry check
+    // Multi-step reasoning replay zero HTTP 400 telemetry check (supports both model_id and model)
     const http400s = auditReasoningReplayHttp400s([
       { seq: 1, entity_id: 'req_1', payload_json: JSON.stringify({ http_status: 200, ok: true }) },
       {
@@ -218,14 +341,35 @@ describe('ADR-0116 E6 real-model E2E harness hardening contracts', () => {
           http_status: 400,
           ok: false,
           provider: 'openai_compatible',
-          model: 'deepseek-reasoner',
+          model_id: 'deepseek-v4.1-flash-1214',
           usage_scope: 'worker',
           run_id: 'run_1',
         }),
       },
+      {
+        seq: 3,
+        entity_id: 'req_3',
+        payload_json: JSON.stringify({
+          http_status: 400,
+          ok: false,
+          provider: 'openai_compatible',
+          model: 'deepseek-reasoner',
+          usage_scope: 'worker',
+          run_id: 'run_2',
+        }),
+      },
     ]);
-    expect(http400s).toHaveLength(1);
-    expect(http400s[0]).toMatchObject({ entity_id: 'req_2', http_status: 400 });
+    expect(http400s).toHaveLength(2);
+    expect(http400s[0]).toMatchObject({
+      entity_id: 'req_2',
+      model: 'deepseek-v4.1-flash-1214',
+      http_status: 400,
+    });
+    expect(http400s[1]).toMatchObject({
+      entity_id: 'req_3',
+      model: 'deepseek-reasoner',
+      http_status: 400,
+    });
 
     // cache_break_reason observability check
     const goodUsage = [

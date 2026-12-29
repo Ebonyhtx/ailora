@@ -1349,14 +1349,18 @@ export const gates = {
         workspaceSubdir: `tasks/${extRun.id}`,
       });
 
-      // Consumed non-email external approval (mcp/github) + local report.md artifact.
+      // Consumed non-email external approval (mcp:github) through real ApprovalGate flow + local report.md artifact.
+      db.prepare(
+        `INSERT OR IGNORE INTO devices (id, name, platform, public_key, token_hash, last_seen_at, created_at)
+         VALUES ('dev_owner', 'Desk Browser', 'web', 'pk-owner', 'hash-owner', ?, ?)`,
+      ).run(now, now);
       const { store: preStore, run: preRun } = await spawnEvalRun(db, 'eval-g20-preapproved');
       preStore.transitionRun(preRun.id, 'running');
       const approvalGate = new ApprovalGate(db);
       const mcpApproval = approvalGate.createPendingApproval({
         runId: preRun.id,
         cardMessageId: 'card_g20_mcp',
-        connector: 'mcp',
+        connector: 'mcp:github',
         destination: 'github.com/org/repo',
         useCase: 'mcp_create_issue',
         impactSummary: '在仓库创建一条议题',
@@ -1364,24 +1368,22 @@ export const gates = {
         scope: 'once',
         idempotencyKey: 'eval-g20-mcp-approve',
       });
-      db.prepare(
-        `UPDATE approvals
-         SET status = 'approved', decided_at = ?, consumed_at = ?
-         WHERE id = ?`,
-      ).run(now, now, mcpApproval.id);
-      appendAuditLog(db, {
-        actor: 'worker:builtin',
-        plane: 'capabilities',
-        action: 'mcp.tool_called',
-        targetRef: preRun.id,
-        metadata: {
-          run_id: preRun.id,
-          connector: 'mcp',
-          approval_id: mcpApproval.id,
-        },
-        timestamp: now,
+      approvalGate.decideApproval(mcpApproval.id, {
+        decision: 'approve',
+        decided_by_device_id: 'dev_owner',
       });
-      const preapprovedOk = isRunExternalCommitmentPreapproved(db, preRun.id);
+      const unconsumedApprovedFailsClosed =
+        isRunExternalCommitmentPreapproved(db, preRun.id) === false;
+      approvalGate.verifyAndConsumeGrant(mcpApproval.id, {
+        connector: 'mcp:github',
+        destination: 'github.com/org/repo',
+        use_case: 'mcp_create_issue',
+        run_id: preRun.id,
+        risk_tier: 'medium',
+        actor: 'capabilities:mcp-manager',
+      });
+      const preapprovedOk =
+        unconsumedApprovedFailsClosed && isRunExternalCommitmentPreapproved(db, preRun.id);
       const preRoute = protocol.deriveRouteDecision({
         ...extBrief,
         external_commitment_preapproved: preapprovedOk,
@@ -1406,10 +1408,10 @@ export const gates = {
         workspaceSubdir: `tasks/${preRun.id}`,
       });
 
-      // Pending approval fails closed.
+      // Pending approval fails closed (real ApprovalGate row, zero fake capabilities audit rows).
       const { store: pendStore, run: pendRun } = await spawnEvalRun(db, 'eval-g20-pending');
       pendStore.transitionRun(pendRun.id, 'running');
-      const pendingApproval = approvalGate.createPendingApproval({
+      approvalGate.createPendingApproval({
         runId: pendRun.id,
         cardMessageId: 'card_g20_pending',
         connector: 'http',
@@ -1419,18 +1421,6 @@ export const gates = {
         riskTier: 'medium',
         scope: 'once',
         idempotencyKey: 'eval-g20-http-pending',
-      });
-      appendAuditLog(db, {
-        actor: 'worker:builtin',
-        plane: 'capabilities',
-        action: 'http.request_sent',
-        targetRef: pendRun.id,
-        metadata: {
-          run_id: pendRun.id,
-          connector: 'http',
-          approval_id: pendingApproval.id,
-        },
-        timestamp: now,
       });
       const pendingFailsClosed = isRunExternalCommitmentPreapproved(db, pendRun.id) === false;
 
@@ -1727,12 +1717,15 @@ export const gates = {
 
   async evaluator_decoupling_and_preview_refs() {
     const fs = await import('node:fs');
+    const protocol = await importProtocol();
     const { MAX_PREVIEW_FILE_CHARS } = await importServer('worker/evaluator/artifacts.js');
     const { EvaluatorSession, DEFAULT_ARTIFACT_READ_MAX_CHARS } = await importServer(
       'worker/evaluator/session.js',
     );
-    const { executeCleanRoomEvaluator } = await importServer('worker/evaluator/agent.js');
     const { validateSubmitVerdict } = await importServer('worker/evaluator/verdict.js');
+    const { pickEvaluatorTier, runCleanRoomEvaluator } = await importServer(
+      'orchestrator/acceptance/evaluator-dispatch.js',
+    );
 
     return withMemoryDb(async (db) => {
       const dir = mkdtempSync(join(tmpdir(), 'ailora-eval-g22-'));
@@ -1751,7 +1744,7 @@ export const gates = {
            ) VALUES ('lib_g22_large', ?, 'large-report.md', 'markdown', 'text/markdown', ?, 'library/large-report.md', ?, '[]', ?)`,
         ).run(subjectRun.id, oversizedSha, Buffer.byteLength(oversizedBody, 'utf8'), now);
 
-        const makeSpec = (runId, budgetTier) => ({
+        const makePreviewSpec = (runId) => ({
           runId,
           threadId: 'thread_main',
           traceId: `tr-${runId}`,
@@ -1767,7 +1760,6 @@ export const gates = {
           timeoutMs: 30_000,
           inputRefs: [],
           metadata: {
-            evaluator_budget_tier: budgetTier,
             evaluator_task_root_run_id: subjectRun.id,
             verification_packet: {
               goal: '核验长文档交付物',
@@ -1785,7 +1777,7 @@ export const gates = {
         });
 
         const { run: previewRun } = await spawnEvalRun(db, 'eval-g22-preview');
-        const previewSession = new EvaluatorSession(makeSpec(previewRun.id, 'standard'), {
+        const previewSession = new EvaluatorSession(makePreviewSpec(previewRun.id), {
           db,
           dataDir: dir,
           gateway: undefined,
@@ -1869,11 +1861,58 @@ export const gates = {
           await previewSession.cleanup();
         }
 
-        const captureBinding = async (key, budgetTier) => {
-          const { run: evalRun } = await spawnEvalRun(db, key);
+        // Dispatch directly through pickEvaluatorTier + runCleanRoomEvaluator (no metadata tier bypass).
+        const stubBrowserPort = {
+          verifyArtifact: async () => ({
+            ok: true,
+            verifiable: true,
+            url: 'http://verify.local/app.html',
+            title: 'App',
+            console_errors: [],
+            page_errors: [],
+            failed_requests: [],
+            screenshots: [],
+            findings: [],
+            page_excerpt: 'Go',
+          }),
+        };
+        const captureViaDispatcher = async (opts) => {
+          const { store, run: subjRun } = await spawnEvalRun(db, opts.key);
+          const relPath = `tasks/${subjRun.id}/${opts.filename}`;
+          fs.mkdirSync(join(dir, `tasks/${subjRun.id}`), { recursive: true });
+          fs.writeFileSync(join(dir, relPath), opts.content, 'utf8');
+          const artifact = {
+            artifactId: `art_${opts.key}`,
+            title: opts.filename,
+            kind: opts.kind,
+            artifactKind: opts.artifactKind,
+            mimeType: opts.mimeType,
+            storagePath: relPath,
+            pathRef: relPath,
+            bytes: Buffer.byteLength(opts.content, 'utf8'),
+            sha256: createHash('sha256').update(opts.content, 'utf8').digest('hex'),
+          };
+          const brief = {
+            deliverable_count: 1,
+            artifact_kind: opts.kind,
+            artifact_kinds: [opts.kind],
+            ...(opts.briefVerifyDepth ? { verify_depth: opts.briefVerifyDepth } : {}),
+          };
+          const routeDecision = protocol.deriveRouteDecision({
+            deliverable_count: 1,
+            artifact_kind: opts.kind,
+            artifact_kinds: [opts.kind],
+            ...(opts.routeVerifyDepth ? { verify_depth: opts.routeVerifyDepth } : {}),
+          });
+          const pickedTier = pickEvaluatorTier({
+            artifacts: [artifact],
+            brief,
+            routeDecision,
+          });
           const calls = [];
           const stubGateway = {
             isTierReady: () => true,
+            supportsVision: () => false,
             resolveBinding: () => ({ contextWindow: 128_000 }),
             generateText: async (req) => {
               calls.push({
@@ -1881,37 +1920,118 @@ export const gates = {
                 scenario: req.scenario,
                 maxSteps: req.maxSteps,
               });
+              let ref = '';
+              if (opts.kind === 'static_html' && req.tools?.verify_browser) {
+                const bRes = await req.tools.verify_browser.execute({ steps: [] });
+                ref = typeof bRes?.evidence_ref === 'string' ? bRes.evidence_ref : '';
+              } else {
+                const prompt = String(req.messages?.[0]?.content ?? '');
+                ref = /ev_[a-f0-9]{24}/.exec(prompt)?.[0] ?? '';
+              }
+              if (req.tools?.submit_verdict && ref) {
+                await req.tools.submit_verdict.execute({
+                  verdict: 'pass',
+                  summary: 'Verified via dispatcher',
+                  evidence_refs: [ref],
+                  required_changes: [],
+                  criteria: [
+                    {
+                      criterion_id: 'c1',
+                      criterion: '交付物满足要求',
+                      status: 'satisfied',
+                      evidence_refs: [ref],
+                    },
+                  ],
+                });
+              }
               return { text: '', responseMessages: [] };
             },
           };
-          await executeCleanRoomEvaluator(makeSpec(evalRun.id, budgetTier), {
+          const outcome = await runCleanRoomEvaluator({
             db,
             dataDir: dir,
+            store,
             gateway: stubGateway,
+            subjectRun: subjRun,
+            handoffId: `ho_${opts.key}`,
+            goal: '核验交付物',
+            criteria: ['交付物满足要求'],
+            artifacts: [artifact],
+            carrierEvidence: [],
+            verificationRoute: 'independent_eval',
+            routeDecision,
+            brief,
+            workspaceSubdir: `tasks/${subjRun.id}`,
+            attempt: 0,
+            threadId: 'thread_main',
+            traceId: `tr_${opts.key}`,
             abortSignal: new AbortController().signal,
-            drainSteers: () => [],
-            workerId: evalRun.id,
+            browserPort: stubBrowserPort,
           });
-          return calls[0] ?? null;
+          return { pickedTier, verdict: outcome.decision.verdict, call: calls[0] ?? null };
         };
 
-        const lightCall = await captureBinding('eval-g22-bind-light', 'light');
-        const standardCall = await captureBinding('eval-g22-bind-standard', 'standard');
-        const deepCall = await captureBinding('eval-g22-bind-deep', 'deep');
+        const lightRes = await captureViaDispatcher({
+          key: 'eval-g22-bind-light',
+          filename: 'note.md',
+          content: '# Note\n\nSummary body.\n',
+          kind: 'markdown_document',
+          artifactKind: 'markdown',
+          mimeType: 'text/markdown',
+        });
+        const standardRes = await captureViaDispatcher({
+          key: 'eval-g22-bind-standard',
+          filename: 'app.html',
+          content: '<!doctype html><html><body><button type="button">Go</button></body></html>',
+          kind: 'static_html',
+          artifactKind: 'html_preview',
+          mimeType: 'text/html',
+        });
+        const deepExplicitRes = await captureViaDispatcher({
+          key: 'eval-g22-bind-deep-explicit',
+          filename: 'audit.md',
+          content: '# Deep Audit\n\nFull check.\n',
+          kind: 'markdown_document',
+          artifactKind: 'markdown',
+          mimeType: 'text/markdown',
+          briefVerifyDepth: 'deep',
+          routeVerifyDepth: 'deep',
+        });
+        const deepEscalatedRes = await captureViaDispatcher({
+          key: 'eval-g22-bind-deep-escalated',
+          filename: 'repaired.html',
+          content: '<!doctype html><html><body><button type="button">Fixed</button></body></html>',
+          kind: 'static_html',
+          artifactKind: 'html_preview',
+          mimeType: 'text/html',
+          routeVerifyDepth: 'deep',
+        });
 
         return {
           preview_limit_is_128kb:
             MAX_PREVIEW_FILE_CHARS === 131_072 && DEFAULT_ARTIFACT_READ_MAX_CHARS === 24_576,
           oversized_mints_bounded_preview_ref: oversizedMintsBoundedRef,
           light_standard_binding_uses_balanced_quick:
-            lightCall?.tier === 'balanced' &&
-            lightCall?.scenario === 'quick' &&
-            lightCall?.maxSteps === 6 &&
-            standardCall?.tier === 'balanced' &&
-            standardCall?.scenario === 'quick' &&
-            standardCall?.maxSteps === 6 &&
-            deepCall?.tier === 'deep' &&
-            deepCall?.scenario === 'creation',
+            lightRes.pickedTier === 'light' &&
+            lightRes.verdict === 'pass' &&
+            lightRes.call?.tier === 'balanced' &&
+            lightRes.call?.scenario === 'quick' &&
+            lightRes.call?.maxSteps === 6 &&
+            standardRes.pickedTier === 'standard' &&
+            standardRes.verdict === 'pass' &&
+            standardRes.call?.tier === 'balanced' &&
+            standardRes.call?.scenario === 'quick' &&
+            standardRes.call?.maxSteps === 6 &&
+            deepExplicitRes.pickedTier === 'deep' &&
+            deepExplicitRes.verdict === 'pass' &&
+            deepExplicitRes.call?.tier === 'deep' &&
+            deepExplicitRes.call?.scenario === 'creation' &&
+            deepExplicitRes.call?.maxSteps === 6 &&
+            deepEscalatedRes.pickedTier === 'deep' &&
+            deepEscalatedRes.verdict === 'pass' &&
+            deepEscalatedRes.call?.tier === 'deep' &&
+            deepEscalatedRes.call?.scenario === 'creation' &&
+            deepEscalatedRes.call?.maxSteps === 6,
           verdict_matches_by_criterion_id: verdictMatchesByCriterionId,
         };
       } finally {

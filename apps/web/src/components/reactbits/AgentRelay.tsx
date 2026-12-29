@@ -28,6 +28,24 @@ export interface AgentRelayProps {
   readonly className?: string | undefined;
 }
 
+const ATOMIC_METRIC_TOKEN_RE =
+  /(\b\d+(?:\.\d+)?\s+(?:B|KB|MB|GB|TB)\b|\b\d+\/\d+\b|\b\d+:\d{2}\b)/g;
+
+function renderAtomicSubtitle(subtitle: string): ReactNode {
+  const parts = subtitle.split(ATOMIC_METRIC_TOKEN_RE);
+  if (parts.length === 1) return subtitle;
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    return idx % 2 === 1 ? (
+      <span key={idx} className="whitespace-nowrap">
+        {part}
+      </span>
+    ) : (
+      part
+    );
+  });
+}
+
 export function AgentRelay({ hubLabel, hubIcon, items, className }: AgentRelayProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const hubRef = useRef<HTMLDivElement>(null);
@@ -105,11 +123,11 @@ export function AgentRelay({ hubLabel, hubIcon, items, className }: AgentRelayPr
             data-run-id={item.dataRunId}
             data-status={item.dataStatus}
             data-progress={item.dataProgress}
-            className="active-run-card group w-full text-left flex items-center rounded-xl border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-elevated)] text-xs text-[color:var(--ailora-text-primary)] cursor-pointer transition-[border-color,transform,box-shadow] duration-150 hover:border-[color:var(--ailora-border-strong)] hover:shadow-[var(--ailora-shadow-soft)]"
+            className="active-run-card group w-full text-left flex items-start rounded-xl border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-elevated)] text-xs text-[color:var(--ailora-text-primary)] cursor-pointer transition-[border-color,transform,box-shadow] duration-150 hover:border-[color:var(--ailora-border-strong)] hover:shadow-[var(--ailora-shadow-soft)]"
             style={{ padding: '7px 10px', gap: 8 }}
           >
             <span
-              className="inline-flex shrink-0 items-center justify-center"
+              className="mt-0.5 inline-flex shrink-0 items-center justify-center"
               style={{ width: 16, height: 16 }}
               data-kind={item.status ?? 'queued'}
               aria-hidden="true"
@@ -118,16 +136,19 @@ export function AgentRelay({ hubLabel, hubIcon, items, className }: AgentRelayPr
             </span>
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-1 min-w-0">
-                <span className="block truncate font-medium leading-tight">{item.title}</span>
+                <span className="block truncate font-medium leading-snug">{item.title}</span>
                 {item.badge}
               </span>
               {item.subtitle ? (
-                <span className="block truncate text-xs leading-snug text-[color:var(--ailora-text-muted)]">
-                  {item.subtitle}
+                <span
+                  data-slot="agent-relay-subtitle"
+                  className="mt-0.5 line-clamp-2 break-words tabular-nums text-xs leading-snug text-[color:var(--ailora-text-muted)]"
+                >
+                  {renderAtomicSubtitle(item.subtitle)}
                 </span>
               ) : null}
               {item.meta ? (
-                <span className="flex items-center gap-1.5 flex-wrap text-xs text-[color:var(--ailora-text-muted)]">
+                <span className="mt-0.5 flex items-center gap-1.5 flex-wrap text-xs text-[color:var(--ailora-text-muted)]">
                   {item.meta}
                 </span>
               ) : null}

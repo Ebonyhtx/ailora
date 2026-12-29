@@ -264,6 +264,7 @@ async function runWorkerAcceptancePipeline(
 
   let layer0BrowserSmokeVerified = false;
   let layer0HtmlSmokeError: string | null = null;
+  let currentVerifyDepthOverride: 'auto' | 'deep' | undefined;
 
   const collectAndReconcile = async (): Promise<void> => {
     layer0BrowserSmokeVerified = false;
@@ -323,6 +324,7 @@ async function runWorkerAcceptancePipeline(
     const externalCommitmentPreapproved = isRunExternalCommitmentPreapproved(db, run.id);
     const effectiveVerifyDepth =
       brief.verify_depth === 'deep' || escalatedAfterRepair ? 'deep' : brief.verify_depth;
+    currentVerifyDepthOverride = effectiveVerifyDepth;
     routeDecision = reconcileRoute({
       db,
       run: currentRun,
@@ -335,6 +337,15 @@ async function runWorkerAcceptancePipeline(
       ...(effectiveVerifyDepth !== undefined ? { verifyDepthOverride: effectiveVerifyDepth } : {}),
     });
     routeDecision = getOrCreateRouteForRun(store.requireRun(run.id), criteria);
+    if (
+      effectiveVerifyDepth === 'deep' &&
+      !routeDecision.reason_codes.includes('explicit_deep_verification')
+    ) {
+      routeDecision = {
+        ...routeDecision,
+        reason_codes: [...routeDecision.reason_codes, 'explicit_deep_verification'],
+      };
+    }
   };
 
   const inspectCurrent = async (): Promise<NormalizedInspection> => {
@@ -897,6 +908,9 @@ async function runWorkerAcceptancePipeline(
         verificationRoute: routeDecision.route,
         routeDecision,
         brief,
+        ...(currentVerifyDepthOverride !== undefined
+          ? { verifyDepthOverride: currentVerifyDepthOverride }
+          : {}),
         workspaceSubdir: input.workspaceSubdir,
         attempt: taskState.defect_repair_attempts,
         threadId: run.thread_id,

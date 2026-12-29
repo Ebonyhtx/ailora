@@ -2685,8 +2685,9 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(editModal).getByRole('button', { name: '原生联网搜索' }).dataset.checked).toBe(
       'true',
     );
+    // ADR-0116: midConversationSystem is disabled for DeepSeek and non-openai_responses protocols.
     expect(within(editModal).getByRole('button', { name: '对话中系统消息' }).dataset.checked).toBe(
-      'true',
+      'false',
     );
 
     // Official price reference card and custom price overrides are visible in the edit modal.
@@ -2767,7 +2768,7 @@ describe('Ailora v9.0 Web App', () => {
     );
     expect(
       within(reopenedModal).getByRole('button', { name: '对话中系统消息' }).dataset.checked,
-    ).toBe('true');
+    ).toBe('false');
     fireEvent.click(within(reopenedModal).getByRole('button', { name: '取消' }));
 
     // Delete provider -> immediate auto-save + clean empty state + Add Custom Provider with blank empty key input

@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type ComponentType,
+  type ReactNode,
 } from 'react';
 import { Tabs as BaseTabs } from '@base-ui/react/tabs';
 import { LoaderCircle as Loader2, Quote as Quotes } from 'lucide-react';
@@ -108,6 +109,23 @@ export interface CompanionPanelProps {
   readonly onInspectRequest: (requestId: string) => void;
   readonly onInspectBrowserSession?: ((sessionId: string) => void) | undefined;
   readonly onOpenIdentityDoc: (docKey: IdentityDocRecord['doc_key']) => void;
+}
+
+const ATOMIC_LIVE_METRIC_RE = /(\b\d+(?:\.\d+)?\s+(?:B|KB|MB|GB|TB)\b|\b\d+\/\d+\b|\b\d+:\d{2}\b)/g;
+
+function renderAtomicLiveSubtitle(subtitle: string): ReactNode {
+  const parts = subtitle.split(ATOMIC_LIVE_METRIC_RE);
+  if (parts.length === 1) return subtitle;
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    return idx % 2 === 1 ? (
+      <span key={idx} className="whitespace-nowrap">
+        {part}
+      </span>
+    ) : (
+      part
+    );
+  });
 }
 
 function getDateBucketLabel(
@@ -969,10 +987,10 @@ export function CompanionPanel({
                                         liveText ? (
                                           <div
                                             data-testid="companion-run-live-activity"
-                                            className="truncate text-xs tabular-nums"
+                                            className="line-clamp-2 break-words text-xs leading-snug tabular-nums"
                                             style={{ color: 'var(--ailora-text-muted)' }}
                                           >
-                                            {subtitle}
+                                            {renderAtomicLiveSubtitle(subtitle)}
                                           </div>
                                         ) : (
                                           <div
