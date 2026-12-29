@@ -15,6 +15,7 @@ import {
   AnimatedX as X,
 } from './motion/icons/index.js';
 import { formatDeskDate, pickLocaleText, type CopyBundle } from '../lib/i18n.js';
+import { formatRunLiveActivity } from '../lib/copy/footprint.js';
 import { formatLocalizedError } from '../lib/errors.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { ailoraApi } from '../lib/api.js';
@@ -35,6 +36,7 @@ import type {
   RunDeliverableLink,
   RunDetailPayload,
   RunFootprintProjection,
+  RunLiveActivity,
   RunStepRecord,
   ThreadContextStatus,
 } from '../lib/types.js';
@@ -42,6 +44,7 @@ import type {
 export interface FootprintDetailDialogProps {
   readonly open: boolean;
   readonly detail: RunDetailPayload | null;
+  readonly liveActivity?: RunLiveActivity | null | undefined;
   readonly loading?: boolean;
   readonly error?: string | null;
   readonly onRetry?: (() => void) | undefined;
@@ -285,6 +288,7 @@ type SelectedEntry =
 export function FootprintDetailDialog({
   open,
   detail,
+  liveActivity,
   loading = false,
   error = null,
   onRetry,
@@ -685,6 +689,12 @@ export function FootprintDetailDialog({
   const selectedPlanStep = selectedEntry?.kind === 'plan' ? selectedEntry.step : undefined;
   const selectedRawStep = selectedEntry?.kind === 'raw' ? selectedEntry.step : undefined;
   const selectedEvidence = selectedEntry?.kind === 'evidence' ? selectedEntry.evidence : undefined;
+
+  const effectiveLiveActivity =
+    run?.status === 'running' ? (liveActivity ?? detail?.live_activity ?? null) : null;
+  const liveActivityText = effectiveLiveActivity
+    ? formatRunLiveActivity(effectiveLiveActivity, copy.footprint)
+    : null;
 
   const rightTitle = selectedPlanStep
     ? selectedPlanStep.title
@@ -1108,7 +1118,9 @@ export function FootprintDetailDialog({
                           status={isActive ? 'running' : 'succeeded'}
                           capability="worker.start"
                         />
-                        <span className="truncate font-medium">{copy.footprint.startedLabel}</span>
+                        <span className="min-w-0 flex-1 truncate font-medium tabular-nums">
+                          {liveActivityText ?? copy.footprint.startedLabel}
+                        </span>
                       </button>
                     ) : (
                       <div className="relative">
@@ -1235,12 +1247,38 @@ export function FootprintDetailDialog({
               className="flex-1 min-h-0 overflow-y-auto px-6 py-5 ailora-scroll space-y-4"
               style={{ background: 'var(--ailora-surface-paper)' }}
             >
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="ailora-serif text-base font-medium m-0">{rightTitle}</h3>
-                <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <h3 className="ailora-serif text-base font-medium m-0 truncate min-w-0">
+                  {rightTitle}
+                </h3>
+                <span className="text-xs shrink-0" style={{ color: 'var(--ailora-text-muted)' }}>
                   {selectedEntry ? selectedEntry.workerLabel : displayName}
                 </span>
               </div>
+
+              {run.status === 'running' && liveActivityText ? (
+                <div
+                  data-testid="footprint-live-activity"
+                  role="status"
+                  aria-live="polite"
+                  aria-label={copy.footprint.liveActivityLabel}
+                  className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs min-w-0 overflow-hidden"
+                  style={{
+                    background: 'var(--ailora-surface-subtle)',
+                    color: 'var(--ailora-text-secondary)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                    minHeight: '34px',
+                  }}
+                >
+                  <Loader2
+                    size={14}
+                    aria-hidden="true"
+                    className="animate-spin motion-reduce:animate-none shrink-0"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  />
+                  <span className="min-w-0 flex-1 truncate tabular-nums">{liveActivityText}</span>
+                </div>
+              ) : null}
 
               {checkpointsForRun.length > 0 || expiredApprovalsForRun.length > 0 ? (
                 <section
@@ -1680,7 +1718,10 @@ export function FootprintDetailDialog({
               {selectedKey === 'summary'
                 ? (() => {
                     const rawFindings = (detail?.watch_findings ?? []).filter(
-                      (f) => f.concern !== 'liveness' || isActive,
+                      (f) =>
+                        f.status !== 'resolved' &&
+                        f.status !== 'dismissed' &&
+                        (f.concern !== 'liveness' || isActive),
                     );
                     if (rawFindings.length === 0) return null;
                     const byConcern = new Map<string, (typeof rawFindings)[number]>();

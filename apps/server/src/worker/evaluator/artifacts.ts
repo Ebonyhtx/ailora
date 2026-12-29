@@ -65,10 +65,11 @@ export interface EvaluatorArtifactPreviewFile {
   readonly sha256: string;
   readonly bytes: number;
   readonly total_chars: number;
+  readonly previewed_chars?: number | undefined;
   readonly complete: boolean;
   /** Untrusted-wrapped content safe to place in the evaluator's frozen cold-start prompt. */
   readonly content: string;
-  /** Session-issued evidence_ref for a complete frozen preview (no receipt round-trip). */
+  /** Session-issued evidence_ref for this frozen preview (full or bounded [0..previewed_chars]). */
   readonly evidence_ref?: string | undefined;
 }
 
@@ -78,12 +79,13 @@ export interface EvaluatorLibraryPreviewFile {
   readonly sha256: string;
   readonly bytes: number;
   readonly total_chars: number;
+  readonly previewed_chars?: number | undefined;
   readonly complete: boolean;
   /** Untrusted-wrapped context library content for the evaluator's frozen cold-start prompt. */
   readonly content: string;
   /** Set when an identical artifact snapshot file is already previewed; avoids duplicate prompt text. */
   readonly duplicate_of_artifact?: string | undefined;
-  /** Session-issued read_library evidence_ref for a complete frozen preview. */
+  /** Session-issued read_library evidence_ref for this frozen preview. */
   readonly evidence_ref?: string | undefined;
 }
 
@@ -97,12 +99,12 @@ export interface EvaluatorArtifactPreview {
 const MAX_SNAPSHOT_FILE_BYTES = 100 * 1024 * 1024;
 const MAX_SNAPSHOT_TOTAL_BYTES = 512 * 1024 * 1024;
 const MAX_PREVIEW_FILE_BYTES = 1024 * 1024;
-const MAX_PREVIEW_FILE_CHARS = 64_000;
+export const MAX_PREVIEW_FILE_CHARS = 131_072;
 const MINIFIED_LINE_ELIDE_MIN_FILE_CHARS = 16_000;
 const MINIFIED_LINE_THRESHOLD_CHARS = 4_000;
 const MINIFIED_LINE_HEAD_CHARS = 240;
 const MINIFIED_LINE_TAIL_CHARS = 120;
-export const EVALUATOR_PREVIEW_TOTAL_CHARS = 72_000;
+export const EVALUATOR_PREVIEW_TOTAL_CHARS = 147_456;
 
 const MINIFIED_ELIDE_PATH_RE = /\.(?:html?|mjs|cjs|js|css|svg)$/i;
 
@@ -512,6 +514,7 @@ export function buildEvaluatorArtifactPreview(
       sha256: file.sha256 ?? createHash('sha256').update(raw).digest('hex'),
       bytes: file.bytes,
       total_chars: totalChars,
+      previewed_chars: visibleChars,
       complete:
         !prepared.elided &&
         totalChars <= budgetForFile &&
@@ -564,6 +567,7 @@ export function buildEvaluatorLibraryPreviews(input: {
         sha256: item.sha256,
         bytes: item.bytes,
         total_chars: totalChars,
+        previewed_chars: totalChars,
         complete: true,
         content: '',
         duplicate_of_artifact: duplicateOf,
@@ -582,6 +586,7 @@ export function buildEvaluatorLibraryPreviews(input: {
       sha256: item.sha256,
       bytes: item.bytes,
       total_chars: totalChars,
+      previewed_chars: visibleChars,
       complete:
         !item.sourceTruncated &&
         totalChars <= budgetForFile &&

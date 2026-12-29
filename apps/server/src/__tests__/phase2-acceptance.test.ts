@@ -584,8 +584,8 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(evaluatorRequest?.maxOutputTokens).toBe(4096);
       expect(mainRequest?.maxOutputTokens).toBe(600);
       expect(mainRequest?.maxTotalOutputTokens).toBe(600);
-      expect(mainRequest?.scenario).toBe('dialogue');
-      expect(evaluatorRequest?.scenario).toBe('creation');
+      expect(mainRequest?.scenario).toBe('quick');
+      expect(evaluatorRequest?.scenario).toBe('quick');
 
       const after = h.store.requireRun(run.id);
       expect(after.status).toBe('completed');

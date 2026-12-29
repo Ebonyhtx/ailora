@@ -25,6 +25,20 @@ import { isPrivateOrLocalHostname, resolveWorkerFile } from '../builtin-tool-uti
 import { verifyInteractiveAppHtml } from '../skills/interactive-app.js';
 import type { WorkerToolsContext } from './context.js';
 
+const LOCAL_BROWSER_SSRF_RECOVERY_HINT =
+  'Browser navigation to local/private/file URLs (localhost, 127.0.0.1, file://) is blocked by SSRF policy. To test a local HTML deliverable, call browser({ action: "smoke_test_html", html_path: "apps/<key>/index.html" }) for single-file HTML, or call finish({ summary, publish_boards: [{ bundle_dir: "<dir>", ... }] }) to verify and publish a multi-file app bundle.';
+
+function isLocalOrPrivateBrowserUrl(urlStr: string): boolean {
+  if (isPrivateOrLocalHostname(urlStr)) return true;
+  try {
+    const u = new URL(urlStr);
+    const h = u.hostname.toLowerCase();
+    return h === '[::1]' || h === '0.0.0.0' || h.startsWith('127.');
+  } catch {
+    return true;
+  }
+}
+
 export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
   const {
     spec,
@@ -900,8 +914,14 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
             error: 'A browser session_id, url, or (provider="extension-tab" + tab_id) is required.',
           };
         }
-        if (!targetSessionId && url && isPrivateOrLocalHostname(url)) {
-          return { ok: false, error: 'Browser access to private/local URLs is blocked.' };
+        if (url && isLocalOrPrivateBrowserUrl(url)) {
+          return {
+            ok: false,
+            error_code: 'ERR_SSRF_BLOCKED',
+            error: LOCAL_BROWSER_SSRF_RECOVERY_HINT,
+            next_action:
+              'Use browser(action="smoke_test_html", html_path=...) for single-file HTML or finish(publish_boards=[{ bundle_dir, ... }]) for multi-file app bundles instead of navigating to localhost/127.0.0.1/file://.',
+          };
         }
         const wrapTabsForModel = (
           tabs:
@@ -1180,8 +1200,15 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
           }
           return {
             ok: false,
-            error: msg,
+            error: code === 'ERR_SSRF_BLOCKED' ? `${msg} ${LOCAL_BROWSER_SSRF_RECOVERY_HINT}` : msg,
             session_id: targetSessionId ?? session_id,
+            ...(code === 'ERR_SSRF_BLOCKED'
+              ? {
+                  error_code: 'ERR_SSRF_BLOCKED',
+                  next_action:
+                    'Use browser(action="smoke_test_html", html_path=...) for single-file HTML or finish(publish_boards=[{ bundle_dir, ... }]) for multi-file app bundles.',
+                }
+              : {}),
             ...(code === 'ERR_APPROVAL_REQUIRED' ? { needs_approval: true } : {}),
             ...(code === 'ERR_BROWSER_TAKEOVER_REQUIRED' ? { needs_takeover: true } : {}),
             ...(code === 'ERR_CONNECTOR_RATE_LIMITED' ? { hard_stop: true } : {}),

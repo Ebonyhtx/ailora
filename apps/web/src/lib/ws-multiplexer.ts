@@ -4,6 +4,7 @@ import {
   type EventLogEntry,
   type PresenceState,
   type ProgressState,
+  type RunLiveActivity,
   type SystemNotice,
   type TurnErrorState,
   type WsServerFrame,
@@ -16,6 +17,7 @@ export interface WsMuxCallbacks {
   onEvent(event: EventLogEntry): void;
   onPresence(state: PresenceState): void;
   onProgress?(state: ProgressState): void;
+  onRunActivity?(activity: RunLiveActivity): void;
   onStreamUpdate(stream: StreamSnapshot): void;
   onTurnError?(event: {
     readonly threadId: string;
@@ -188,6 +190,11 @@ export class AiloraWsMultiplexer {
 
     if (frame.kind === 'progress.state') {
       this.callbacks.onProgress?.(frame.state);
+      return;
+    }
+
+    if (frame.kind === 'run.activity') {
+      this.callbacks.onRunActivity?.(frame.activity);
       return;
     }
 

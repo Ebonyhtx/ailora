@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   Output,
@@ -15,16 +15,22 @@ import {
   type ToolSet,
 } from 'ai';
 import type { ZodTypeAny } from 'zod';
-import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
+import { AiloraError, CredentialHandleSchema, type LlmStreamActivityEvent } from '@ailora/protocol';
 import type { ExplicitReasoningLevel } from '@ailora/model-option-map';
 
+import {
+  SYSTEM_META_KEYS,
+  deleteSystemMeta,
+  readSystemMeta,
+  writeSystemMeta,
+} from '../config/system-meta.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import { fetchWithSsrfGuard, type SealedVault } from '../vault/index.js';
 import {
   assertCandidateEndpointSafe,
   buildProviderOptionsForRoute,
   classifyErrorDetails,
-  compactPromptCacheToolInputHistory,
+  createDegenerateStreamDetector,
   createEmbeddingModelForRoute,
   createLanguageModelForRoute,
   createLanguageModelWithSecret,
@@ -32,6 +38,7 @@ import {
   estimateCostUsd,
   getBundledCatalogView,
   inferModelCapabilities,
+  pruneOldToolInputsAtHighWater,
   resolveApiProtocol,
   type ApiProtocol,
   type CreateLanguageModelRuntimeOptions,
@@ -66,6 +73,7 @@ import { extractThinkBlocks } from './thinking-bridge.js';
 import type { UsageBreakdownReport, UsageSummaryRow } from './usage-report.js';
 import {
   applyProviderCacheHints,
+  canonicalizeToolsForCache,
   extractStepToolNames,
   normalizeUsage,
   resolveLayerFromRequest,
@@ -74,8 +82,10 @@ import {
 import {
   assertReasoningOutputBudget,
   minimumStepOutputTokensForBinding,
+  resolveActiveThinkingBudgetTokens,
   resolveMaxOutputTokensForBinding,
   resolveTotalOutputCapForBinding,
+  type OutputBudgetContext,
 } from './output-budget.js';
 import { repairRejectedReasoningHistory } from './reasoning-replay.js';
 import {
@@ -92,7 +102,13 @@ import {
 import { computeUsageBreakdown, computeUsageSummary } from './usage-report.js';
 export { applyProviderCacheHints } from './gateway-helpers.js';
 
+const MAX_PERSISTED_UNFIT_ROUTES = 128;
+const MAX_PERSISTED_UNFIT_FIELDS_PER_ROUTE = 16;
+const PERSISTABLE_UNFIT_FIELDS = new Set(['prompt_cache_key', 'stream_options', 'cache_control']);
+const STREAM_PROGRESS_THROTTLE_MS = 300;
+
 function isRunawayStreamBreaker(details: ReturnType<typeof classifyErrorDetails>): boolean {
+  if (details.error.code === 'ERR_LLM_DEGENERATE_STREAM') return true;
   const phase = details.error.details?.['timeout_phase'];
   return phase === 'stream_max_duration' || phase === 'stream_max_bytes';
 }
@@ -168,6 +184,8 @@ export interface GenerateChatRequest {
         readonly input?: unknown;
       }) => void)
     | undefined;
+  /** Throttled live streaming progress callback (ADR-0116 K3; never exposes subagent prose). */
+  readonly onStreamProgress?: ((event: LlmStreamActivityEvent) => void) | undefined;
   readonly maxOutputTokens?: number | undefined;
   /** Cumulative output-token cap across every model step in this single generateText call. */
   readonly maxTotalOutputTokens?: number | undefined;
@@ -352,7 +370,14 @@ export class ModelGateway {
   private modelConfigError: ModelConfigErrorState | null = null;
   private readonly unfitFieldsByRoute = new Map<string, Set<string>>();
   private readonly providerCooldownUntil = new Map<string, number>();
-  private readonly lastPrefixShaByKey = new Map<string, string>();
+  private readonly lastCacheStateByKey = new Map<
+    string,
+    {
+      readonly prefixSha256: string;
+      readonly toolsSha256: string;
+      readonly modelSig: string;
+    }
+  >();
   private readonly admission: ModelRequestAdmission;
 
   constructor(private readonly options: ModelGatewayOptions) {
@@ -367,6 +392,7 @@ export class ModelGateway {
       });
     migrateLegacyModelConfig(options.db);
     this.modelConfig = this.loadModelConfigOrDegrade();
+    this.loadPersistedUnfitFields();
   }
 
   private recordAdmissionEvent(event: ModelRequestAdmissionEvent): void {
@@ -474,17 +500,25 @@ export class ModelGateway {
     return this.modelConfig.providersV2;
   }
 
-  private clearConfigDerivedCaches(): void {
+  private clearConfigDerivedCaches(clearPersistedUnfit = false): void {
     this.unfitFieldsByRoute.clear();
     this.providerCooldownUntil.clear();
-    this.lastPrefixShaByKey.clear();
+    this.lastCacheStateByKey.clear();
+    if (clearPersistedUnfit) {
+      try {
+        deleteSystemMeta(this.options.db, SYSTEM_META_KEYS.llmUnfitFields);
+      } catch {
+        // Best-effort cleanup; never disrupt config save.
+      }
+    }
   }
 
   /** Reload derived runtime projections after backup restore or external DB changes. */
   reloadModelConfig(): void {
     migrateLegacyModelConfig(this.options.db);
     this.modelConfig = this.loadModelConfigOrDegrade();
-    this.clearConfigDerivedCaches();
+    this.clearConfigDerivedCaches(false);
+    this.loadPersistedUnfitFields();
   }
 
   /** Shared schema + outbound validation used by backup restore before persisting settings. */
@@ -718,7 +752,7 @@ export class ModelGateway {
     );
     this.modelConfig = saved;
     this.modelConfigError = null;
-    this.clearConfigDerivedCaches();
+    this.clearConfigDerivedCaches(true);
     return saved;
   }
 
@@ -849,7 +883,10 @@ export class ModelGateway {
             );
 
       const providerOptions = buildProviderOptionsForRoute(candidate);
-      const testMaxOutputTokens = resolveMaxOutputTokensForBinding(binding, 16);
+      const testMaxOutputTokens = resolveMaxOutputTokensForBinding(binding, 16, {
+        scenario: 'dialogue',
+        providerOptions,
+      });
       assertReasoningOutputBudget({
         binding,
         providerOptions,
@@ -1376,6 +1413,65 @@ export class ModelGateway {
     return Math.max(jitteredMs, details.retryAfterMs ?? 0);
   }
 
+  private loadPersistedUnfitFields(): void {
+    try {
+      const raw = readSystemMeta(this.options.db, SYSTEM_META_KEYS.llmUnfitFields);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      const routes = (parsed as { readonly routes?: unknown }).routes;
+      if (!routes || typeof routes !== 'object' || Array.isArray(routes)) return;
+      let loadedRoutes = 0;
+      for (const [routeKey, fields] of Object.entries(routes as Record<string, unknown>)) {
+        if (loadedRoutes >= MAX_PERSISTED_UNFIT_ROUTES) break;
+        if (!routeKey || !Array.isArray(fields)) continue;
+        const cleanSet = new Set<string>();
+        for (const field of fields) {
+          if (cleanSet.size >= MAX_PERSISTED_UNFIT_FIELDS_PER_ROUTE) break;
+          if (typeof field === 'string' && PERSISTABLE_UNFIT_FIELDS.has(field)) {
+            cleanSet.add(field);
+          }
+        }
+        if (cleanSet.size > 0) {
+          this.unfitFieldsByRoute.set(routeKey, cleanSet);
+          loadedRoutes += 1;
+        }
+      }
+    } catch {
+      // Corrupt or uninitialized system_meta must never break ModelGateway startup.
+    }
+  }
+
+  private savePersistedUnfitFields(): void {
+    try {
+      while (this.unfitFieldsByRoute.size > MAX_PERSISTED_UNFIT_ROUTES) {
+        const oldestKey = this.unfitFieldsByRoute.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.unfitFieldsByRoute.delete(oldestKey);
+      }
+      const routes: Record<string, string[]> = {};
+      for (const [routeKey, fields] of this.unfitFieldsByRoute.entries()) {
+        const clean = [...fields]
+          .filter((field) => PERSISTABLE_UNFIT_FIELDS.has(field))
+          .slice(0, MAX_PERSISTED_UNFIT_FIELDS_PER_ROUTE);
+        if (clean.length > 0) {
+          routes[routeKey] = clean;
+        }
+      }
+      if (Object.keys(routes).length === 0) {
+        deleteSystemMeta(this.options.db, SYSTEM_META_KEYS.llmUnfitFields);
+        return;
+      }
+      writeSystemMeta(
+        this.options.db,
+        SYSTEM_META_KEYS.llmUnfitFields,
+        JSON.stringify({ version: 1, routes }),
+      );
+    } catch {
+      // Best-effort persistence must never interrupt an active model retry.
+    }
+  }
+
   private getStripFieldsForRoute(candidate: ModelRouteCandidate): Set<string> {
     const key = this.routeSignature(candidate);
     const persisted = this.unfitFieldsByRoute.get(key);
@@ -1383,19 +1479,28 @@ export class ModelGateway {
   }
 
   /**
-   * Only non-semantic cache hints may persist route-wide after a 400. Reasoning fields are
-   * user-authoritative (ADR-0075): a one-off rejection must never poison later calls or
-   * silently downgrade the configured level.
+   * Only non-semantic transport/cache hints may persist route-wide after a 400. Reasoning
+   * fields are user-authoritative (ADR-0075): a one-off rejection must never poison later
+   * calls or silently downgrade the configured level.
    */
   private persistUnfitField(candidate: ModelRouteCandidate, field: string): void {
-    if (field === 'reasoning_effort' || field === 'reasoning_content') return;
+    if (!PERSISTABLE_UNFIT_FIELDS.has(field)) return;
     const key = this.routeSignature(candidate);
     let set = this.unfitFieldsByRoute.get(key);
     if (!set) {
       set = new Set<string>();
-      this.unfitFieldsByRoute.set(key, set);
+    } else {
+      // Refresh LRU insertion order.
+      this.unfitFieldsByRoute.delete(key);
     }
-    set.add(field);
+    const hadField = set.has(field);
+    if (set.size < MAX_PERSISTED_UNFIT_FIELDS_PER_ROUTE) {
+      set.add(field);
+    }
+    this.unfitFieldsByRoute.set(key, set);
+    if (!hadField) {
+      this.savePersistedUnfitFields();
+    }
   }
 
   private filterBindingsByCooldown(
@@ -1414,32 +1519,78 @@ export class ModelGateway {
     return healthy.length > 0 ? healthy : candidates;
   }
 
+  private resolveCacheTrackingKey(req: GenerateChatRequest, layer: ModelLayer): string {
+    const explicit = req.cacheKey?.trim();
+    if (explicit) return explicit;
+    const scope = deriveUsageScope(req, layer);
+    return req.runId ? `${scope}:run:${req.runId}` : `${scope}:plane:${req.plane}`;
+  }
+
+  private computeEffectivePrefixSha256(req: GenerateChatRequest): string {
+    const explicit = req.prefixSha256?.trim();
+    if (explicit) return explicit;
+    let sourceText = '';
+    if (req.systemBlocks && req.systemBlocks.length > 0) {
+      const cacheable = req.systemBlocks.filter(
+        (b) => b.cacheControl !== false && b.text.trim().length > 0,
+      );
+      const chosen =
+        cacheable.length > 0 ? cacheable : req.systemBlocks.filter((b) => b.text.trim().length > 0);
+      sourceText = chosen.map((b) => b.text).join('\n\n');
+    } else if (req.system && req.system.trim().length > 0) {
+      sourceText = req.system;
+    } else if (req.messages && req.messages[0]?.role === 'system') {
+      const firstContent = req.messages[0].content;
+      sourceText = typeof firstContent === 'string' ? firstContent : JSON.stringify(firstContent);
+    }
+    if (!sourceText) return '';
+    return createHash('sha256').update(sourceText, 'utf8').digest('hex');
+  }
+
   private computePrefixBreakAndStatus(params: {
     readonly req: GenerateChatRequest;
     readonly candidate: ModelRouteCandidate;
+    readonly layer: ModelLayer;
     readonly tokens: ReturnType<typeof normalizeUsage>;
+    readonly toolsSha256: string;
   }): {
     readonly cacheStatus: CacheStatus;
     readonly cacheBreakReason: string | null;
   } {
-    let cacheBreakReason: string | null = null;
-    if (params.req.cacheKey && params.req.prefixSha256) {
-      const prevHash = this.lastPrefixShaByKey.get(params.req.cacheKey);
-      if (prevHash && prevHash !== params.req.prefixSha256) {
-        cacheBreakReason = 'prefix_changed';
-      }
-      if (this.lastPrefixShaByKey.has(params.req.cacheKey)) {
-        this.lastPrefixShaByKey.delete(params.req.cacheKey);
-      }
-      this.lastPrefixShaByKey.set(params.req.cacheKey, params.req.prefixSha256);
-      if (this.lastPrefixShaByKey.size > 512) {
-        const oldestKey = this.lastPrefixShaByKey.keys().next().value;
-        if (oldestKey !== undefined) this.lastPrefixShaByKey.delete(oldestKey);
-      }
+    const trackingKey = this.resolveCacheTrackingKey(params.req, params.layer);
+    const prefixSha256 = this.computeEffectivePrefixSha256(params.req);
+    const modelSig = this.routeSignature(params.candidate);
+    const prev = this.lastCacheStateByKey.get(trackingKey);
+
+    let structuralCause:
+      'cold_start' | 'model_switched' | 'tools_changed' | 'prefix_changed' | null = null;
+    if (!prev) {
+      structuralCause = 'cold_start';
+    } else if (prev.modelSig !== modelSig) {
+      structuralCause = 'model_switched';
+    } else if (prev.toolsSha256 !== params.toolsSha256) {
+      structuralCause = 'tools_changed';
+    } else if (prev.prefixSha256 !== prefixSha256) {
+      structuralCause = 'prefix_changed';
+    }
+
+    if (this.lastCacheStateByKey.has(trackingKey)) {
+      this.lastCacheStateByKey.delete(trackingKey);
+    }
+    this.lastCacheStateByKey.set(trackingKey, {
+      prefixSha256,
+      toolsSha256: params.toolsSha256,
+      modelSig,
+    });
+    if (this.lastCacheStateByKey.size > 512) {
+      const oldestKey = this.lastCacheStateByKey.keys().next().value;
+      if (oldestKey !== undefined) this.lastCacheStateByKey.delete(oldestKey);
     }
 
     if (params.tokens.cacheReadTokens > 0) {
-      return { cacheStatus: 'hit', cacheBreakReason };
+      const hitReason =
+        structuralCause !== null && structuralCause !== 'cold_start' ? structuralCause : null;
+      return { cacheStatus: 'hit', cacheBreakReason: hitReason };
     }
 
     const protocol = resolveApiProtocol(params.candidate.provider, params.candidate.apiProtocol);
@@ -1447,13 +1598,325 @@ export class ModelGateway {
       (params.candidate.capabilities?.promptCaching ?? true) &&
       (protocol === 'anthropic_messages' ||
         protocol === 'openai_responses' ||
+        protocol === 'google_genai' ||
         params.tokens.hasCacheMetrics);
 
     if (params.tokens.inputTokens > 0 && (params.tokens.cacheWriteTokens > 0 || cachingCapable)) {
-      return { cacheStatus: 'miss', cacheBreakReason };
+      return {
+        cacheStatus: 'miss',
+        cacheBreakReason: structuralCause ?? 'provider_evicted_or_ttl',
+      };
     }
 
-    return { cacheStatus: 'unknown', cacheBreakReason };
+    return { cacheStatus: 'unknown', cacheBreakReason: structuralCause };
+  }
+
+  private buildStepExecutionControls(params: {
+    readonly req: GenerateChatRequest;
+    readonly binding: ResolvedModelBinding;
+    readonly layer: ModelLayer;
+    readonly providerOptions: Record<string, Record<string, unknown>> | undefined;
+    readonly hinted: {
+      readonly system: string | undefined;
+      readonly messages: ModelMessage[] | undefined;
+    };
+    readonly sortedTools: ToolSet | undefined;
+  }): {
+    readonly initialMaxOutputTokens: number;
+    readonly stopConditions: Array<StopCondition<ToolSet>>;
+    readonly prepareStep: PrepareStepFunction<ToolSet> | undefined;
+  } {
+    const { req, binding, layer, providerOptions, hinted, sortedTools } = params;
+    const candidate = binding.candidate;
+    const usageScope = deriveUsageScope(req, layer);
+    const outputBudgetContext: OutputBudgetContext = {
+      scenario: req.scenario ?? binding.scenario,
+      layer,
+      usageScope,
+      providerOptions,
+    };
+    const configuredMaxOutputTokens = resolveMaxOutputTokensForBinding(
+      binding,
+      req.maxOutputTokens,
+      outputBudgetContext,
+    );
+    const { budgetTokens: activeThinkingBudget, addedByAnthropicSdk } =
+      resolveActiveThinkingBudgetTokens(binding, providerOptions);
+    const outputCap = resolveTotalOutputCapForBinding(
+      binding,
+      req.maxTotalOutputTokens,
+      sortedTools !== undefined ? (req.maxSteps ?? 6) : 1,
+    );
+    const minimumStepOutputTokens = minimumStepOutputTokensForBinding(
+      binding,
+      req.maxOutputTokens,
+      req.maxTotalOutputTokens,
+      outputBudgetContext,
+    );
+    const inferredContextWindow = inferModelCapabilities(candidate).contextWindow;
+    const repairGuard = this.readRepairCostGuard(req.runId);
+    const repairSpentBefore = repairGuard
+      ? Math.max(0, repairGuard.treeCostUsd - repairGuard.baselineRunCostUsd)
+      : 0;
+    const taskGuard = this.readTaskBudgetGuard(req.runId);
+    const taskSpentBefore = taskGuard?.treeCostUsd ?? 0;
+
+    const estimatePromptTokensUpperBound = (payload: unknown): number => {
+      try {
+        return Buffer.byteLength(JSON.stringify(payload) ?? '', 'utf8') + 1024;
+      } catch {
+        return 16_384;
+      }
+    };
+    const estimateInputCostUsd = (inputTokens: number): number =>
+      estimateCostUsd(candidate, {
+        inputTokens: Math.max(0, Math.ceil(inputTokens)),
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        timestamp: new Date().toISOString(),
+      });
+    const outputPricePerToken =
+      estimateCostUsd(candidate, {
+        inputTokens: 0,
+        outputTokens: 1_000_000,
+        cacheReadTokens: 0,
+        timestamp: new Date().toISOString(),
+      }) / 1_000_000;
+    const affordableOutputTokens = (
+      remainingUsd: number,
+      promptTokensUpperBound: number,
+    ): number => {
+      if (remainingUsd <= 1e-9) return 0;
+      if (!(outputPricePerToken > 0)) return Number.POSITIVE_INFINITY;
+      const inputCost = estimateInputCostUsd(promptTokensUpperBound);
+      const available = remainingUsd - inputCost - 1e-9;
+      if (available <= 0) return 0;
+      // Leave one token of price-rounding margin; fail closed instead of forcing a call
+      // that cannot fit even one output token.
+      const tokens = Math.floor(available / outputPricePerToken) - 1;
+      return tokens >= 1 ? tokens : 0;
+    };
+    const totalOutputTokens = (
+      steps: ReadonlyArray<{ readonly usage: LanguageModelUsage }>,
+    ): number => steps.reduce((sum, step) => sum + normalizeUsage(step.usage).outputTokens, 0);
+    const stepsCostUsd = (steps: ReadonlyArray<{ readonly usage: LanguageModelUsage }>): number => {
+      let total = 0;
+      for (const step of steps) {
+        const tokens = normalizeUsage(step.usage);
+        total += estimateCostUsd(candidate, {
+          ...tokens,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      return total;
+    };
+    const toSdkStepTokens = (totalAllowance: number): number =>
+      addedByAnthropicSdk ? totalAllowance - activeThinkingBudget : totalAllowance;
+
+    let initialMaxOutputTokens = configuredMaxOutputTokens;
+    if (outputCap !== undefined) {
+      initialMaxOutputTokens = Math.min(initialMaxOutputTokens, toSdkStepTokens(outputCap));
+    }
+    if (repairGuard) {
+      const remainingBudget = repairGuard.remainingUsd - repairSpentBefore;
+      if (remainingBudget <= 1e-9) {
+        this.throwRetryBudgetExceeded(
+          req.traceId,
+          req.runId ?? '',
+          repairSpentBefore,
+          repairGuard.remainingUsd,
+        );
+      }
+      const promptUpper = estimatePromptTokensUpperBound({
+        system: hinted.system ?? req.system ?? '',
+        prompt: req.prompt ?? '',
+        messages: hinted.messages ?? req.messages ?? [],
+        tools: sortedTools ?? null,
+      });
+      const affordable = affordableOutputTokens(remainingBudget, promptUpper);
+      if (affordable <= 0) {
+        this.throwRetryBudgetExceeded(
+          req.traceId,
+          req.runId ?? '',
+          repairSpentBefore,
+          repairGuard.remainingUsd,
+        );
+      }
+      initialMaxOutputTokens = Math.min(initialMaxOutputTokens, toSdkStepTokens(affordable));
+    }
+    if (taskGuard) {
+      const remainingBudget = taskGuard.maxCostUsd - taskSpentBefore;
+      if (remainingBudget <= 1e-9) {
+        this.throwSubtreeBudgetExceeded(
+          req.traceId,
+          req.runId ?? '',
+          taskGuard.rootRunId,
+          taskSpentBefore,
+          taskGuard.maxCostUsd,
+        );
+      }
+      const promptUpper = estimatePromptTokensUpperBound({
+        system: hinted.system ?? req.system ?? '',
+        prompt: req.prompt ?? '',
+        messages: hinted.messages ?? req.messages ?? [],
+        tools: sortedTools ?? null,
+      });
+      const affordable = affordableOutputTokens(remainingBudget, promptUpper);
+      if (affordable <= 0) {
+        this.throwSubtreeBudgetExceeded(
+          req.traceId,
+          req.runId ?? '',
+          taskGuard.rootRunId,
+          taskSpentBefore,
+          taskGuard.maxCostUsd,
+        );
+      }
+      initialMaxOutputTokens = Math.min(initialMaxOutputTokens, toSdkStepTokens(affordable));
+    }
+
+    const stopConditions: Array<StopCondition<ToolSet>> = [stepCountIs(req.maxSteps ?? 6)];
+    if (outputCap !== undefined) {
+      stopConditions.push(({ steps }) => totalOutputTokens(steps) >= outputCap);
+    }
+    if (req.stopWhenToolNames && req.stopWhenToolNames.length > 0) {
+      const stopToolNames = new Set(req.stopWhenToolNames);
+      stopConditions.push(({ steps }) => {
+        const lastStep = steps[steps.length - 1];
+        return Boolean(lastStep?.toolCalls?.some((call) => stopToolNames.has(call.toolName)));
+      });
+    }
+    if (req.stopWhen) {
+      const predicate = req.stopWhen;
+      stopConditions.push(() => Boolean(predicate()));
+    }
+    if (repairGuard) {
+      stopConditions.push(({ steps }) => {
+        const spent = repairSpentBefore + stepsCostUsd(steps);
+        const remaining = repairGuard.remainingUsd - spent;
+        if (remaining <= 1e-9) return true;
+        const lastStep = steps[steps.length - 1];
+        if (!lastStep) return false;
+        const lastUsage = normalizeUsage(lastStep.usage);
+        let toolResultBytes = 0;
+        try {
+          toolResultBytes = Buffer.byteLength(JSON.stringify(lastStep.toolResults ?? []), 'utf8');
+        } catch {
+          toolResultBytes = 16_384;
+        }
+        const nextInputUpper =
+          lastUsage.inputTokens + lastUsage.outputTokens + toolResultBytes + 1024;
+        const nextInputCost = estimateInputCostUsd(nextInputUpper);
+        return remaining <= nextInputCost + outputPricePerToken + 1e-9;
+      });
+    }
+    if (taskGuard) {
+      stopConditions.push(({ steps }) => {
+        const spent = taskSpentBefore + stepsCostUsd(steps);
+        const remaining = taskGuard.maxCostUsd - spent;
+        if (remaining <= 1e-9) return true;
+        const lastStep = steps[steps.length - 1];
+        if (!lastStep) return false;
+        const lastUsage = normalizeUsage(lastStep.usage);
+        let toolResultBytes = 0;
+        try {
+          toolResultBytes = Buffer.byteLength(JSON.stringify(lastStep.toolResults ?? []), 'utf8');
+        } catch {
+          toolResultBytes = 16_384;
+        }
+        const nextInputUpper =
+          lastUsage.inputTokens + lastUsage.outputTokens + toolResultBytes + 1024;
+        const nextInputCost = estimateInputCostUsd(nextInputUpper);
+        return remaining <= nextInputCost + outputPricePerToken + 1e-9;
+      });
+    }
+
+    const prepareStep: PrepareStepFunction<ToolSet> | undefined =
+      sortedTools !== undefined || outputCap !== undefined || repairGuard || taskGuard
+        ? ({ steps, messages, instructions }) => {
+            let stepMaxOutputTokens = configuredMaxOutputTokens;
+            let capActive = false;
+            const applyStepCap = (cap: number): void => {
+              capActive = true;
+              stepMaxOutputTokens = Math.min(stepMaxOutputTokens, cap);
+            };
+            if (outputCap !== undefined) {
+              applyStepCap(toSdkStepTokens(outputCap - totalOutputTokens(steps)));
+            }
+            if (repairGuard) {
+              const spent = repairSpentBefore + stepsCostUsd(steps);
+              const remainingBudget = repairGuard.remainingUsd - spent;
+              if (remainingBudget <= 1e-9) {
+                applyStepCap(0);
+              } else {
+                const promptUpper = estimatePromptTokensUpperBound({
+                  instructions: instructions ?? null,
+                  messages,
+                });
+                applyStepCap(toSdkStepTokens(affordableOutputTokens(remainingBudget, promptUpper)));
+              }
+            }
+            if (taskGuard) {
+              const spent = taskSpentBefore + stepsCostUsd(steps);
+              const remainingBudget = taskGuard.maxCostUsd - spent;
+              if (remainingBudget <= 1e-9) {
+                applyStepCap(0);
+              } else {
+                const promptUpper = estimatePromptTokensUpperBound({
+                  instructions: instructions ?? null,
+                  messages,
+                });
+                applyStepCap(toSdkStepTokens(affordableOutputTokens(remainingBudget, promptUpper)));
+              }
+            }
+            if (capActive) {
+              if (
+                binding.outputPolicy.reasoningEnabled &&
+                stepMaxOutputTokens < minimumStepOutputTokens
+              ) {
+                throw new AiloraError(
+                  'ERR_LLM_OUTPUT_BUDGET',
+                  `Remaining output budget ${stepMaxOutputTokens} cannot fit reasoning level "${binding.reasoningLevel}" (minimum ${minimumStepOutputTokens} tokens per step)`,
+                  {
+                    details: {
+                      model: candidate.modelId,
+                      reasoningLevel: binding.reasoningLevel,
+                      remainingOutputTokens: stepMaxOutputTokens,
+                      minimumOutputTokens: minimumStepOutputTokens,
+                    },
+                  },
+                );
+              }
+              stepMaxOutputTokens = Math.max(1, Math.floor(stepMaxOutputTokens));
+            }
+            // ADR-0116 K2.1: keep hot-path multi-step tool loops strictly append-only;
+            // only prune old completed tool inputs outside a >=40k protected tail when
+            // estimated prompt tokens exceed 70% of contextWindow and >=20k are reclaimable.
+            const prunedMessages = pruneOldToolInputsAtHighWater(messages as ModelMessage[], {
+              contextWindow: inferredContextWindow,
+              instructions,
+            });
+            const messagesChanged = prunedMessages !== messages;
+            if (!capActive && !messagesChanged) return {};
+            return {
+              ...(capActive ? { maxOutputTokens: stepMaxOutputTokens } : {}),
+              ...(messagesChanged ? { messages: prunedMessages } : {}),
+            };
+          }
+        : undefined;
+
+    assertReasoningOutputBudget({
+      binding,
+      providerOptions,
+      maxOutputTokens: initialMaxOutputTokens,
+      requestedMaxOutputTokens: req.maxOutputTokens,
+      visibleOutputCap: req.maxTotalOutputTokens,
+    });
+
+    return {
+      initialMaxOutputTokens: Math.max(1, Math.floor(initialMaxOutputTokens)),
+      stopConditions,
+      prepareStep,
+    };
   }
 
   async generateText(req: GenerateChatRequest): Promise<GenerateChatResponse> {
@@ -1476,6 +1939,8 @@ export class ModelGateway {
     }
     const candidates = this.filterBindingsByCooldown(visionBindings);
     const layer = resolveLayerFromRequest(req.layer, req.plane);
+    const usageScope = deriveUsageScope(req, layer);
+    const { sortedTools, toolOrder, toolsSha256 } = canonicalizeToolsForCache(req.tools);
     let lastError: AiloraError | null = null;
     const failedSignatures = new Set<string>();
 
@@ -1495,12 +1960,19 @@ export class ModelGateway {
         let executeSawStepActivity = false;
         try {
           const stripFields = this.getStripFieldsForRoute(candidate);
-          let hinted = applyProviderCacheHints(
-            candidate,
-            req.system,
-            req.messages,
-            req.systemBlocks,
-          );
+          const computeHinted = (activeStrip: ReadonlySet<string>) =>
+            applyProviderCacheHints(
+              activeStrip.has('cache_control')
+                ? {
+                    ...candidate,
+                    capabilities: { ...(candidate.capabilities ?? {}), promptCaching: false },
+                  }
+                : candidate,
+              req.system,
+              req.messages,
+              req.systemBlocks,
+            );
+          let hinted = computeHinted(stripFields);
 
           const executeWithOptions = async (overrideStrip?: ReadonlySet<string>) => {
             executeSawStepActivity = false;
@@ -1525,280 +1997,15 @@ export class ModelGateway {
               cacheKey: req.cacheKey,
               stripFields: activeStrip,
             });
-            const configuredMaxOutputTokens = resolveMaxOutputTokensForBinding(
-              binding,
-              req.maxOutputTokens,
-            );
-            const outputCap = resolveTotalOutputCapForBinding(
-              binding,
-              req.maxTotalOutputTokens,
-              req.tools !== undefined ? (req.maxSteps ?? 6) : 1,
-            );
-            const minimumStepOutputTokens = minimumStepOutputTokensForBinding(
-              binding,
-              req.maxOutputTokens,
-              req.maxTotalOutputTokens,
-            );
-            const repairGuard = this.readRepairCostGuard(req.runId);
-            const repairSpentBefore = repairGuard
-              ? Math.max(0, repairGuard.treeCostUsd - repairGuard.baselineRunCostUsd)
-              : 0;
-            const taskGuard = this.readTaskBudgetGuard(req.runId);
-            const taskSpentBefore = taskGuard?.treeCostUsd ?? 0;
-            const estimatePromptTokensUpperBound = (payload: unknown): number => {
-              try {
-                return Buffer.byteLength(JSON.stringify(payload) ?? '', 'utf8') + 1024;
-              } catch {
-                return 16_384;
-              }
-            };
-            const estimateInputCostUsd = (inputTokens: number): number =>
-              estimateCostUsd(candidate, {
-                inputTokens: Math.max(0, Math.ceil(inputTokens)),
-                outputTokens: 0,
-                cacheReadTokens: 0,
-                timestamp: new Date().toISOString(),
+            const { initialMaxOutputTokens, stopConditions, prepareStep } =
+              this.buildStepExecutionControls({
+                req,
+                binding,
+                layer,
+                providerOptions,
+                hinted,
+                sortedTools,
               });
-            const outputPricePerToken =
-              estimateCostUsd(candidate, {
-                inputTokens: 0,
-                outputTokens: 1_000_000,
-                cacheReadTokens: 0,
-                timestamp: new Date().toISOString(),
-              }) / 1_000_000;
-            const affordableOutputTokens = (
-              remainingUsd: number,
-              promptTokensUpperBound: number,
-            ): number => {
-              if (remainingUsd <= 1e-9) return 0;
-              if (!(outputPricePerToken > 0)) return Number.POSITIVE_INFINITY;
-              const inputCost = estimateInputCostUsd(promptTokensUpperBound);
-              const available = remainingUsd - inputCost - 1e-9;
-              if (available <= 0) return 0;
-              // Leave one token of price-rounding margin; fail closed instead of forcing a call
-              // that cannot fit even one output token.
-              const tokens = Math.floor(available / outputPricePerToken) - 1;
-              return tokens >= 1 ? tokens : 0;
-            };
-            const totalOutputTokens = (
-              steps: ReadonlyArray<{ readonly usage: LanguageModelUsage }>,
-            ): number =>
-              steps.reduce((sum, step) => sum + normalizeUsage(step.usage).outputTokens, 0);
-            const stepsCostUsd = (
-              steps: ReadonlyArray<{ readonly usage: LanguageModelUsage }>,
-            ): number => {
-              let total = 0;
-              for (const step of steps) {
-                const tokens = normalizeUsage(step.usage);
-                total += estimateCostUsd(candidate, {
-                  ...tokens,
-                  timestamp: new Date().toISOString(),
-                });
-              }
-              return total;
-            };
-            let initialMaxOutputTokens = configuredMaxOutputTokens;
-            if (outputCap !== undefined) {
-              initialMaxOutputTokens = Math.min(initialMaxOutputTokens, outputCap);
-            }
-            if (repairGuard) {
-              const remainingBudget = repairGuard.remainingUsd - repairSpentBefore;
-              if (remainingBudget <= 1e-9) {
-                this.throwRetryBudgetExceeded(
-                  req.traceId,
-                  req.runId ?? '',
-                  repairSpentBefore,
-                  repairGuard.remainingUsd,
-                );
-              }
-              const promptUpper = estimatePromptTokensUpperBound({
-                system: hinted.system ?? req.system ?? '',
-                prompt: req.prompt ?? '',
-                messages: hinted.messages ?? req.messages ?? [],
-                tools: req.tools ?? null,
-              });
-              const affordable = affordableOutputTokens(remainingBudget, promptUpper);
-              if (affordable <= 0) {
-                this.throwRetryBudgetExceeded(
-                  req.traceId,
-                  req.runId ?? '',
-                  repairSpentBefore,
-                  repairGuard.remainingUsd,
-                );
-              }
-              initialMaxOutputTokens = Math.min(initialMaxOutputTokens, affordable);
-            }
-            if (taskGuard) {
-              const remainingBudget = taskGuard.maxCostUsd - taskSpentBefore;
-              if (remainingBudget <= 1e-9) {
-                this.throwSubtreeBudgetExceeded(
-                  req.traceId,
-                  req.runId ?? '',
-                  taskGuard.rootRunId,
-                  taskSpentBefore,
-                  taskGuard.maxCostUsd,
-                );
-              }
-              const promptUpper = estimatePromptTokensUpperBound({
-                system: hinted.system ?? req.system ?? '',
-                prompt: req.prompt ?? '',
-                messages: hinted.messages ?? req.messages ?? [],
-                tools: req.tools ?? null,
-              });
-              const affordable = affordableOutputTokens(remainingBudget, promptUpper);
-              if (affordable <= 0) {
-                this.throwSubtreeBudgetExceeded(
-                  req.traceId,
-                  req.runId ?? '',
-                  taskGuard.rootRunId,
-                  taskSpentBefore,
-                  taskGuard.maxCostUsd,
-                );
-              }
-              initialMaxOutputTokens = Math.min(initialMaxOutputTokens, affordable);
-            }
-            const stopConditions: Array<StopCondition<ToolSet>> = [stepCountIs(req.maxSteps ?? 6)];
-            if (outputCap !== undefined) {
-              stopConditions.push(({ steps }) => totalOutputTokens(steps) >= outputCap);
-            }
-            if (req.stopWhenToolNames && req.stopWhenToolNames.length > 0) {
-              const stopToolNames = new Set(req.stopWhenToolNames);
-              stopConditions.push(({ steps }) => {
-                const lastStep = steps[steps.length - 1];
-                return Boolean(
-                  lastStep?.toolCalls?.some((call) => stopToolNames.has(call.toolName)),
-                );
-              });
-            }
-            if (req.stopWhen) {
-              const predicate = req.stopWhen;
-              stopConditions.push(() => Boolean(predicate()));
-            }
-            if (repairGuard) {
-              stopConditions.push(({ steps }) => {
-                const spent = repairSpentBefore + stepsCostUsd(steps);
-                const remaining = repairGuard.remainingUsd - spent;
-                if (remaining <= 1e-9) return true;
-                const lastStep = steps[steps.length - 1];
-                if (!lastStep) return false;
-                const lastUsage = normalizeUsage(lastStep.usage);
-                let toolResultBytes = 0;
-                try {
-                  toolResultBytes = Buffer.byteLength(
-                    JSON.stringify(lastStep.toolResults ?? []),
-                    'utf8',
-                  );
-                } catch {
-                  toolResultBytes = 16_384;
-                }
-                // The next prompt contains every prior message plus tool results, so its input
-                // token count is bounded below by the previous input + output + tool-result
-                // bytes.
-                const nextInputUpper =
-                  lastUsage.inputTokens + lastUsage.outputTokens + toolResultBytes + 1024;
-                const nextInputCost = estimateInputCostUsd(nextInputUpper);
-                return remaining <= nextInputCost + outputPricePerToken + 1e-9;
-              });
-            }
-            if (taskGuard) {
-              stopConditions.push(({ steps }) => {
-                const spent = taskSpentBefore + stepsCostUsd(steps);
-                const remaining = taskGuard.maxCostUsd - spent;
-                if (remaining <= 1e-9) return true;
-                const lastStep = steps[steps.length - 1];
-                if (!lastStep) return false;
-                const lastUsage = normalizeUsage(lastStep.usage);
-                let toolResultBytes = 0;
-                try {
-                  toolResultBytes = Buffer.byteLength(
-                    JSON.stringify(lastStep.toolResults ?? []),
-                    'utf8',
-                  );
-                } catch {
-                  toolResultBytes = 16_384;
-                }
-                const nextInputUpper =
-                  lastUsage.inputTokens + lastUsage.outputTokens + toolResultBytes + 1024;
-                const nextInputCost = estimateInputCostUsd(nextInputUpper);
-                return remaining <= nextInputCost + outputPricePerToken + 1e-9;
-              });
-            }
-            const prepareStep: PrepareStepFunction<ToolSet> | undefined =
-              req.tools !== undefined || outputCap !== undefined || repairGuard || taskGuard
-                ? ({ steps, messages, instructions }) => {
-                    let stepMaxOutputTokens = configuredMaxOutputTokens;
-                    let capActive = false;
-                    const applyStepCap = (cap: number): void => {
-                      capActive = true;
-                      stepMaxOutputTokens = Math.min(stepMaxOutputTokens, cap);
-                    };
-                    if (outputCap !== undefined) {
-                      applyStepCap(outputCap - totalOutputTokens(steps));
-                    }
-                    if (repairGuard) {
-                      const spent = repairSpentBefore + stepsCostUsd(steps);
-                      const remainingBudget = repairGuard.remainingUsd - spent;
-                      if (remainingBudget <= 1e-9) {
-                        applyStepCap(0);
-                      } else {
-                        const promptUpper = estimatePromptTokensUpperBound({
-                          instructions: instructions ?? null,
-                          messages,
-                        });
-                        applyStepCap(affordableOutputTokens(remainingBudget, promptUpper));
-                      }
-                    }
-                    if (taskGuard) {
-                      const spent = taskSpentBefore + stepsCostUsd(steps);
-                      const remainingBudget = taskGuard.maxCostUsd - spent;
-                      if (remainingBudget <= 1e-9) {
-                        applyStepCap(0);
-                      } else {
-                        const promptUpper = estimatePromptTokensUpperBound({
-                          instructions: instructions ?? null,
-                          messages,
-                        });
-                        applyStepCap(affordableOutputTokens(remainingBudget, promptUpper));
-                      }
-                    }
-                    if (capActive) {
-                      if (
-                        binding.outputPolicy.reasoningEnabled &&
-                        stepMaxOutputTokens < minimumStepOutputTokens
-                      ) {
-                        throw new AiloraError(
-                          'ERR_LLM_OUTPUT_BUDGET',
-                          `Remaining output budget ${stepMaxOutputTokens} cannot fit reasoning level "${binding.reasoningLevel}" (minimum ${minimumStepOutputTokens} tokens per step)`,
-                          {
-                            details: {
-                              model: candidate.modelId,
-                              reasoningLevel: binding.reasoningLevel,
-                              remainingOutputTokens: stepMaxOutputTokens,
-                              minimumOutputTokens: minimumStepOutputTokens,
-                            },
-                          },
-                        );
-                      }
-                      stepMaxOutputTokens = Math.max(1, Math.floor(stepMaxOutputTokens));
-                    }
-                    const compactedMessages = compactPromptCacheToolInputHistory(
-                      messages as ModelMessage[],
-                    );
-                    const messagesChanged = compactedMessages !== messages;
-                    if (!capActive && !messagesChanged) return {};
-                    return {
-                      ...(capActive ? { maxOutputTokens: stepMaxOutputTokens } : {}),
-                      ...(messagesChanged ? { messages: compactedMessages } : {}),
-                    };
-                  }
-                : undefined;
-            assertReasoningOutputBudget({
-              binding,
-              providerOptions,
-              maxOutputTokens: initialMaxOutputTokens,
-              requestedMaxOutputTokens: req.maxOutputTokens,
-              visibleOutputCap: req.maxTotalOutputTokens,
-            });
             const commonCallOptions = {
               model,
               ...(hinted.messages && hinted.messages.length > 0
@@ -1807,9 +2014,10 @@ export class ModelGateway {
               allowSystemInMessages: true,
               maxRetries: 0,
               ...(hinted.system !== undefined ? { system: hinted.system } : {}),
-              ...(req.tools !== undefined
+              ...(sortedTools !== undefined
                 ? {
-                    tools: req.tools,
+                    tools: sortedTools,
+                    ...(toolOrder && toolOrder.length > 0 ? { toolOrder } : {}),
                     ...(req.toolChoice !== undefined ? { toolChoice: req.toolChoice } : {}),
                     stopWhen: stopConditions,
                     ...(prepareStep ? { prepareStep } : {}),
@@ -1858,7 +2066,7 @@ export class ModelGateway {
                 req.onStepFinish?.({ toolNames });
               },
               ...(providerOptions !== undefined ? { providerOptions } : {}),
-              maxOutputTokens: Math.max(1, Math.floor(initialMaxOutputTokens)),
+              maxOutputTokens: initialMaxOutputTokens,
               ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
               ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
             };
@@ -1866,22 +2074,252 @@ export class ModelGateway {
               req.outputSchema === undefined &&
               (this.options.useStreamingInGenerateText ?? !this.options.resolveLanguageModel);
             if (useStreamingTransport) {
-              // Real HTTP providers (especially thinking/coding models behind proxies) can spend
-              // >120-300s generating before sending a non-streaming response body, triggering
-              // `headersTimeout` / 524 Gateway Timeout. Consuming `streamText()` internally keeps
-              // HTTP headers fast (~1-3s) and resets stream-idle timers on every token/reasoning delta.
+              // ADR-0116 K3: consume `fullStream` frame by frame so we emit throttled live
+              // phase/byte progress, immediately persist each completed step's real `model_usage`
+              // and latency on `'finish-step'`, and terminate degenerate repetition loops cleanly.
               let streamError: unknown;
+              const degenerateAbortController = new AbortController();
+              const combinedSignal = req.abortSignal
+                ? AbortSignal.any([req.abortSignal, degenerateAbortController.signal])
+                : degenerateAbortController.signal;
               const streamHandle = streamText({
                 ...commonCallOptions,
+                abortSignal: combinedSignal,
                 onError: (event) => {
                   if (streamError === undefined) streamError = event.error;
                 },
               });
-              await streamHandle.consumeStream({
-                onError: (error) => {
-                  if (streamError === undefined) streamError = error;
-                },
-              });
+
+              const callStartedAtMs = performance.now();
+              let stepIndex = 0;
+              let stepStartedAtMs = callStartedAtMs;
+              let currentPhase: 'thinking' | 'writing_tool' = 'thinking';
+              let currentToolName: string | undefined;
+              const toolNameByInputId = new Map<string, string>();
+              let streamedChars = 0;
+              let streamedBytes = 0;
+              let lastProgressEmitMs = 0;
+              let lastEmittedPhase: 'thinking' | 'writing_tool' | null = null;
+              let lastEmittedToolName: string | undefined;
+              let stepTextBuffer = '';
+              let persistedStepCount = 0;
+              let persistedCostUsd = 0;
+              let persistedThinkingTokens = 0;
+              const repetitionDetector = createDegenerateStreamDetector();
+
+              const emitProgress = (force = false): void => {
+                if (!req.onStreamProgress) return;
+                const now = performance.now();
+                const phaseChanged =
+                  lastEmittedPhase !== currentPhase || lastEmittedToolName !== currentToolName;
+                if (
+                  !force &&
+                  !phaseChanged &&
+                  now - lastProgressEmitMs < STREAM_PROGRESS_THROTTLE_MS
+                ) {
+                  return;
+                }
+                lastProgressEmitMs = now;
+                lastEmittedPhase = currentPhase;
+                lastEmittedToolName = currentToolName;
+                try {
+                  req.onStreamProgress({
+                    phase: currentPhase,
+                    stepIndex,
+                    ...(currentToolName !== undefined ? { toolName: currentToolName } : {}),
+                    streamedChars,
+                    streamedBytes,
+                    elapsedMs: Math.max(0, Math.round(now - callStartedAtMs)),
+                  });
+                } catch {
+                  // Progress callbacks must never disrupt LLM transport.
+                }
+              };
+
+              const checkDegeneracy = (channel: string, delta: string): void => {
+                const hit = repetitionDetector.push(channel, delta);
+                if (!hit) return;
+                const elapsedMs = Math.max(0, Math.round(performance.now() - callStartedAtMs));
+                const degenerateError = new AiloraError(
+                  'ERR_LLM_DEGENERATE_STREAM',
+                  `Aborted degenerate repetitive stream on channel "${hit.channel}" (${hit.reason ?? 'repetition'}, compression=${hit.compressionRatio.toFixed(3)})`,
+                  {
+                    traceId: req.traceId,
+                    details: {
+                      timeout_phase: 'degenerate_stream',
+                      channel: hit.channel,
+                      reason: hit.reason,
+                      period: hit.period,
+                      shingle_uniqueness: hit.shingleUniqueness,
+                      compression_ratio: hit.compressionRatio,
+                      channel_chars: hit.channelChars,
+                      streamed_chars: streamedChars,
+                    },
+                  },
+                );
+                this.recordFetchTelemetryEvent({
+                  telemetry: {
+                    requestStartedAt: new Date(Date.now() - elapsedMs).toISOString(),
+                    headersMs: null,
+                    firstChunkMs: null,
+                    streamMs: elapsedMs,
+                    totalMs: elapsedMs,
+                    timeoutPhase: 'degenerate_stream',
+                    httpStatus: null,
+                    ok: false,
+                  },
+                  attempt,
+                  candidate,
+                  req,
+                  layer,
+                });
+                degenerateAbortController.abort(degenerateError);
+                throw degenerateError;
+              };
+
+              for await (const part of streamHandle.fullStream) {
+                switch (part.type) {
+                  case 'start-step': {
+                    stepStartedAtMs = performance.now();
+                    currentPhase = 'thinking';
+                    currentToolName = undefined;
+                    toolNameByInputId.clear();
+                    stepTextBuffer = '';
+                    repetitionDetector.resetStep();
+                    break;
+                  }
+                  case 'reasoning-start': {
+                    currentPhase = 'thinking';
+                    currentToolName = undefined;
+                    emitProgress(true);
+                    break;
+                  }
+                  case 'reasoning-delta': {
+                    const delta = part.text;
+                    if (delta.length > 0) {
+                      streamedChars += delta.length;
+                      streamedBytes += Buffer.byteLength(delta, 'utf8');
+                      currentPhase = 'thinking';
+                      currentToolName = undefined;
+                      checkDegeneracy('reasoning', delta);
+                      emitProgress();
+                    }
+                    break;
+                  }
+                  case 'text-delta': {
+                    const delta = part.text;
+                    if (delta.length > 0) {
+                      streamedChars += delta.length;
+                      streamedBytes += Buffer.byteLength(delta, 'utf8');
+                      stepTextBuffer += delta;
+                      if (toolNameByInputId.size === 0) {
+                        currentPhase = 'thinking';
+                        currentToolName = undefined;
+                      }
+                      checkDegeneracy('text', delta);
+                      emitProgress();
+                    }
+                    break;
+                  }
+                  case 'tool-input-start': {
+                    toolNameByInputId.set(part.id, part.toolName);
+                    currentPhase = 'writing_tool';
+                    currentToolName = part.toolName;
+                    repetitionDetector.resetChannel(`toolInput:${part.id}`);
+                    emitProgress(true);
+                    break;
+                  }
+                  case 'tool-input-delta': {
+                    const delta = part.delta;
+                    if (delta.length > 0) {
+                      streamedChars += delta.length;
+                      streamedBytes += Buffer.byteLength(delta, 'utf8');
+                      currentPhase = 'writing_tool';
+                      const activeToolName = toolNameByInputId.get(part.id);
+                      if (activeToolName !== undefined) {
+                        currentToolName = activeToolName;
+                      }
+                      checkDegeneracy(`toolInput:${part.id}`, delta);
+                      emitProgress();
+                    }
+                    break;
+                  }
+                  case 'tool-input-end': {
+                    toolNameByInputId.delete(part.id);
+                    repetitionDetector.resetChannel(`toolInput:${part.id}`);
+                    break;
+                  }
+                  case 'tool-call': {
+                    executeSawStepActivity = true;
+                    break;
+                  }
+                  case 'finish-step': {
+                    const stepLatencyMs = Math.max(
+                      1,
+                      Math.round(performance.now() - stepStartedAtMs),
+                    );
+                    const stepTokens = normalizeUsage(part.usage);
+                    const hasStepUsage =
+                      stepTokens.inputTokens > 0 ||
+                      stepTokens.outputTokens > 0 ||
+                      stepTokens.cacheReadTokens > 0 ||
+                      stepTokens.cacheWriteTokens > 0 ||
+                      part.finishReason !== 'error';
+                    if (hasStepUsage) {
+                      const stepCostUsd = estimateCostUsd(candidate, {
+                        ...stepTokens,
+                        timestamp: new Date().toISOString(),
+                      });
+                      const stepThinkingTokens =
+                        stepTokens.reasoningTokens > 0
+                          ? stepTokens.reasoningTokens
+                          : stepTextBuffer
+                            ? extractThinkBlocks(stepTextBuffer).estimatedThinkingTokens
+                            : 0;
+                      const { cacheStatus, cacheBreakReason } = this.computePrefixBreakAndStatus({
+                        req,
+                        candidate,
+                        layer,
+                        tokens: stepTokens,
+                        toolsSha256,
+                      });
+                      this.recordUsageRow({
+                        runId: req.runId,
+                        plane: req.plane,
+                        layer,
+                        usageScope,
+                        provider: candidate.provider,
+                        model: candidate.modelId,
+                        inputTokens: stepTokens.inputTokens,
+                        outputTokens: stepTokens.outputTokens,
+                        cacheReadTokens: stepTokens.cacheReadTokens,
+                        cacheWriteTokens: stepTokens.cacheWriteTokens,
+                        thinkingTokens: stepThinkingTokens,
+                        cacheStatus,
+                        cacheBreakReason,
+                        reasoningEffort: candidate.reasoningEffort ?? 'default',
+                        latencyMs: stepLatencyMs,
+                        costUsd: stepCostUsd,
+                      });
+                      persistedStepCount += 1;
+                      persistedCostUsd += stepCostUsd;
+                      persistedThinkingTokens += stepThinkingTokens;
+                    }
+                    stepIndex += 1;
+                    stepTextBuffer = '';
+                    toolNameByInputId.clear();
+                    repetitionDetector.resetStep();
+                    break;
+                  }
+                  case 'error': {
+                    if (streamError === undefined) streamError = part.error;
+                    break;
+                  }
+                  default:
+                    break;
+                }
+              }
+
               if (streamError !== undefined) {
                 throw streamError;
               }
@@ -1896,6 +2334,11 @@ export class ModelGateway {
                 totalUsage,
                 steps,
                 responseMessages,
+                persistedSteps: {
+                  count: persistedStepCount,
+                  costUsd: Math.round(persistedCostUsd * 1_000_000) / 1_000_000,
+                  thinkingTokens: persistedThinkingTokens,
+                },
               };
             }
             const generated = await generateText(commonCallOptions);
@@ -1904,6 +2347,7 @@ export class ModelGateway {
               totalUsage: generated.totalUsage,
               steps: generated.steps,
               responseMessages: generated.responseMessages,
+              persistedSteps: { count: 0, costUsd: 0, thinkingTokens: 0 },
             };
           };
 
@@ -1912,7 +2356,10 @@ export class ModelGateway {
             result = await executeWithOptions();
           } catch (innerErr) {
             const details = classifyErrorDetails(innerErr, req.traceId);
-            if (details.error.code === 'ERR_LLM_OUTPUT_BUDGET') {
+            if (
+              details.error.code === 'ERR_LLM_OUTPUT_BUDGET' ||
+              details.error.code === 'ERR_LLM_DEGENERATE_STREAM'
+            ) {
               throw details.error;
             }
             if (details.reasoningReplayRejected) {
@@ -1926,19 +2373,17 @@ export class ModelGateway {
                 resolveApiProtocol(candidate.provider, candidate.apiProtocol),
               );
               if (repaired === 0) throw details.error;
-              hinted = applyProviderCacheHints(
-                candidate,
-                req.system,
-                req.messages,
-                req.systemBlocks,
-              );
+              hinted = computeHinted(stripFields);
               result = await executeWithOptions();
             } else if (details.error.httpStatus === 400 && !executeSawStepActivity) {
               const hint = details.rejectedFieldHint;
               if (!hint) throw details.error;
               stripFields.add(hint);
-              if (hint === 'prompt_cache_key' || hint === 'stream_options') {
+              if (PERSISTABLE_UNFIT_FIELDS.has(hint)) {
                 this.persistUnfitField(candidate, hint);
+              }
+              if (hint === 'cache_control') {
+                hinted = computeHinted(stripFields);
               }
               result = await executeWithOptions(stripFields);
             } else {
@@ -1956,19 +2401,40 @@ export class ModelGateway {
               : projectModelText(result.text, { allowReplacementChar: allowReplacement });
           const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(result.totalUsage);
-          const usageRecord = this.recordStepUsages({
-            req,
-            candidate: candidate,
-            layer,
-            latencyMs,
-            totalTokens: tokens,
-            steps: result.steps.map((step) => ({
-              usage: step.usage,
-              text: step.text,
-            })),
-          });
-          const costUsd = usageRecord.costUsd;
-          const thinkStats = usageRecord.thinkingTokens;
+          let costUsd: number;
+          let thinkStats: number;
+          if (
+            result.persistedSteps.count > 0 &&
+            result.persistedSteps.count >= result.steps.length
+          ) {
+            costUsd = result.persistedSteps.costUsd;
+            thinkStats = result.persistedSteps.thinkingTokens;
+          } else {
+            const unpersistedSteps =
+              result.persistedSteps.count > 0
+                ? result.steps.slice(result.persistedSteps.count)
+                : result.steps;
+            const remainderTotalTokens =
+              result.persistedSteps.count > 0 && unpersistedSteps.length === 1
+                ? normalizeUsage(unpersistedSteps[0]?.usage)
+                : tokens;
+            const usageRecord = this.recordStepUsages({
+              req,
+              candidate,
+              layer,
+              latencyMs,
+              totalTokens: remainderTotalTokens,
+              toolsSha256,
+              steps: unpersistedSteps.map((step) => ({
+                usage: step.usage,
+                text: step.text,
+              })),
+            });
+            costUsd =
+              Math.round((result.persistedSteps.costUsd + usageRecord.costUsd) * 1_000_000) /
+              1_000_000;
+            thinkStats = result.persistedSteps.thinkingTokens + usageRecord.thinkingTokens;
+          }
 
           this.clearRouteCooldown(candidate);
           return {
@@ -2068,6 +2534,7 @@ export class ModelGateway {
     }
 
     const layer = resolveLayerFromRequest(req.layer, req.plane);
+    const { sortedTools, toolOrder, toolsSha256 } = canonicalizeToolsForCache(req.tools);
     const startedAt = performance.now();
     const allowReplacement = requestMentionsReplacementChar(req.messages, req.prompt);
     const createStreamProjector = (): { push(chunk: string): string; flush(): string } =>
@@ -2093,10 +2560,23 @@ export class ModelGateway {
     const createSlot = (binding: ResolvedModelBinding) => {
       const candidate = binding.candidate;
       const stripFields = this.getStripFieldsForRoute(candidate);
-      let hinted = applyProviderCacheHints(candidate, req.system, req.messages, req.systemBlocks);
+      const computeHinted = (activeStrip: ReadonlySet<string>) =>
+        applyProviderCacheHints(
+          activeStrip.has('cache_control')
+            ? {
+                ...candidate,
+                capabilities: { ...(candidate.capabilities ?? {}), promptCaching: false },
+              }
+            : candidate,
+          req.system,
+          req.messages,
+          req.systemBlocks,
+        );
+      let hinted = computeHinted(stripFields);
       let streamError: unknown = null;
       let didRepairReasoning = false;
       let slotAttempt = 0;
+      let activeAbortController: AbortController | null = null;
       const repairReasoning = (): boolean => {
         if (didRepairReasoning) return false;
         didRepairReasoning = true;
@@ -2107,12 +2587,20 @@ export class ModelGateway {
         if (repaired === 0) return false;
         // Repair is persisted on caller-owned worker messages and the cache hints are
         // recomputed so the retried request uses the same deterministic repaired prefix.
-        hinted = applyProviderCacheHints(candidate, req.system, req.messages, req.systemBlocks);
+        hinted = computeHinted(stripFields);
         return true;
       };
       const open = async (activeStrip: ReadonlySet<string>) => {
         streamError = null;
+        if (activeStrip.has('cache_control')) {
+          hinted = computeHinted(activeStrip);
+        }
         const currentAttempt = (slotAttempt += 1);
+        const slotAbortController = new AbortController();
+        activeAbortController = slotAbortController;
+        const combinedSignal = req.abortSignal
+          ? AbortSignal.any([req.abortSignal, slotAbortController.signal])
+          : slotAbortController.signal;
         const runtimeOpts: CreateLanguageModelRuntimeOptions = {
           ...(req.cacheKey && !activeStrip.has('prompt_cache_key')
             ? { promptCacheKey: req.cacheKey }
@@ -2133,13 +2621,17 @@ export class ModelGateway {
           cacheKey: req.cacheKey,
           stripFields: activeStrip,
         });
-        const wireMaxOutputTokens = resolveMaxOutputTokensForBinding(binding, req.maxOutputTokens);
-        assertReasoningOutputBudget({
+        const {
+          initialMaxOutputTokens: wireMaxOutputTokens,
+          stopConditions,
+          prepareStep,
+        } = this.buildStepExecutionControls({
+          req,
           binding,
+          layer,
           providerOptions,
-          maxOutputTokens: wireMaxOutputTokens,
-          requestedMaxOutputTokens: req.maxOutputTokens,
-          visibleOutputCap: req.maxTotalOutputTokens,
+          hinted,
+          sortedTools,
         });
 
         return streamText({
@@ -2160,10 +2652,13 @@ export class ModelGateway {
                 }),
               }
             : {}),
-          ...(req.tools !== undefined
+          ...(sortedTools !== undefined
             ? {
-                tools: req.tools,
-                stopWhen: stepCountIs(req.maxSteps ?? 6),
+                tools: sortedTools,
+                ...(toolOrder && toolOrder.length > 0 ? { toolOrder } : {}),
+                ...(req.toolChoice !== undefined ? { toolChoice: req.toolChoice } : {}),
+                stopWhen: stopConditions,
+                ...(prepareStep ? { prepareStep } : {}),
                 // Mark activity as soon as a tool starts executing so a later stream failure can
                 // never fail over and re-run a possibly side-effecting tool call.
                 onToolExecutionStart: (event) => {
@@ -2189,7 +2684,7 @@ export class ModelGateway {
                 },
               }
             : {}),
-          ...(req.onStepFinish !== undefined || req.tools !== undefined
+          ...(req.onStepFinish !== undefined || sortedTools !== undefined
             ? {
                 onStepFinish: (step) => {
                   const toolNames = extractStepToolNames(step);
@@ -2218,7 +2713,7 @@ export class ModelGateway {
           ...(providerOptions !== undefined ? { providerOptions } : {}),
           maxOutputTokens: wireMaxOutputTokens,
           ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-          ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
+          abortSignal: combinedSignal,
         });
       };
       return {
@@ -2230,6 +2725,10 @@ export class ModelGateway {
         open,
         repairReasoning,
         getError: () => streamError,
+        abortActive: (reason: unknown) => {
+          activeAbortController?.abort(reason);
+        },
+        getAttempt: () => slotAttempt,
       };
     };
 
@@ -2286,18 +2785,79 @@ export class ModelGateway {
       }
     }
 
-    // Self-healing async iterable wrapper: catches immediate HTTP 400 body-field rejections
-    // and pre-output route failures (billing/auth/quota/network) before any text or tool step
-    // is surfaced, strips unfit fields, and transparently fails over to the next candidate.
-    // It also buffers split UTF-16 surrogates and removes relay-emitted U+FFFD noise.
+    // Self-healing async iterable wrapper over `fullStream`: catches immediate HTTP 400
+    // body-field rejections and pre-output route failures (billing/auth/quota/network) before
+    // any text or tool step is surfaced, strips unfit fields, transparently fails over to the
+    // next candidate, feeds channel-isolated reasoning/text/tool-input deltas into the
+    // zero-regex DegenerateStreamDetector, persists each completed step's `model_usage`
+    // immediately on `'finish-step'` (deduplicated with `finalize()`), and yields only
+    // sanitized `text-delta` chunks (buffering split UTF-16 surrogates).
+    const streamUsageScope = deriveUsageScope(req, layer);
+    let persistedStepCount = 0;
+    let persistedCostUsd = 0;
+    let persistedThinkingTokens = 0;
+
     const selfHealingTextStream: AsyncIterable<string> = {
       [Symbol.asyncIterator]: () => {
         let emittedAny = false;
         let retriedOn400 = false;
         let flushedRemainder = false;
         let sameRouteAttempt = 1;
-        let innerIter = activeResult.textStream[Symbol.asyncIterator]();
+        let innerIter = activeResult.fullStream[Symbol.asyncIterator]();
         let streamProjector = createStreamProjector();
+        let streamRepetitionDetector = createDegenerateStreamDetector();
+        let stepStartedAtMs = startedAt;
+        let stepTextBuffer = '';
+
+        const resetStreamState = (result: OpenedStream): void => {
+          innerIter = result.fullStream[Symbol.asyncIterator]();
+          streamProjector = createStreamProjector();
+          streamRepetitionDetector = createDegenerateStreamDetector();
+          stepStartedAtMs = performance.now();
+          stepTextBuffer = '';
+          flushedRemainder = false;
+        };
+
+        const checkStreamDegeneracy = (channel: string, delta: string): void => {
+          if (delta.length === 0) return;
+          const hit = streamRepetitionDetector.push(channel, delta);
+          if (!hit) return;
+          const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
+          const degenerateErr = new AiloraError(
+            'ERR_LLM_DEGENERATE_STREAM',
+            `Aborted degenerate repetitive stream on channel "${hit.channel}" (${hit.reason ?? 'repetition'}, compression=${hit.compressionRatio.toFixed(3)})`,
+            {
+              traceId: req.traceId,
+              details: {
+                timeout_phase: 'degenerate_stream',
+                channel: hit.channel,
+                reason: hit.reason,
+                period: hit.period,
+                shingle_uniqueness: hit.shingleUniqueness,
+                compression_ratio: hit.compressionRatio,
+                channel_chars: hit.channelChars,
+              },
+            },
+          );
+          this.recordFetchTelemetryEvent({
+            telemetry: {
+              requestStartedAt: new Date(Date.now() - elapsedMs).toISOString(),
+              headersMs: null,
+              firstChunkMs: null,
+              streamMs: elapsedMs,
+              totalMs: elapsedMs,
+              timeoutPhase: 'degenerate_stream',
+              httpStatus: null,
+              ok: false,
+            },
+            attempt: activeSlot.getAttempt(),
+            candidate: activeSlot.candidate,
+            req,
+            layer,
+          });
+          activeSlot.abortActive(degenerateErr);
+          throw degenerateErr;
+        };
 
         const advanceCandidate = async (): Promise<boolean> => {
           if (innerIter.return) {
@@ -2322,10 +2882,8 @@ export class ModelGateway {
               try {
                 activeResult = await nextSlot.open(nextSlot.stripFields);
                 activeSlot = nextSlot;
-                innerIter = activeResult.textStream[Symbol.asyncIterator]();
-                streamProjector = createStreamProjector();
+                resetStreamState(activeResult);
                 retriedOn400 = false;
-                flushedRemainder = false;
                 sawStepActivity = false;
                 sameRouteAttempt = 1;
                 return true;
@@ -2373,20 +2931,126 @@ export class ModelGateway {
                   }
                   return { value: undefined, done: true };
                 }
-                this.clearRouteCooldown(activeSlot.candidate);
-                const sanitizedDelta = streamProjector.push(step.value ?? '');
-                if (!sanitizedDelta) {
-                  continue;
+                const part = step.value;
+                switch (part.type) {
+                  case 'start-step': {
+                    stepStartedAtMs = performance.now();
+                    stepTextBuffer = '';
+                    streamRepetitionDetector.resetStep();
+                    continue;
+                  }
+                  case 'reasoning-delta': {
+                    this.clearRouteCooldown(activeSlot.candidate);
+                    checkStreamDegeneracy('reasoning', part.text);
+                    continue;
+                  }
+                  case 'text-delta': {
+                    this.clearRouteCooldown(activeSlot.candidate);
+                    const rawDelta = part.text ?? '';
+                    if (rawDelta.length > 0) {
+                      stepTextBuffer += rawDelta;
+                      checkStreamDegeneracy('text', rawDelta);
+                    }
+                    const sanitizedDelta = streamProjector.push(rawDelta);
+                    if (!sanitizedDelta) {
+                      continue;
+                    }
+                    emittedAny = true;
+                    return { value: sanitizedDelta, done: false };
+                  }
+                  case 'tool-input-start': {
+                    this.clearRouteCooldown(activeSlot.candidate);
+                    streamRepetitionDetector.resetChannel(`toolInput:${part.id}`);
+                    continue;
+                  }
+                  case 'tool-input-delta': {
+                    this.clearRouteCooldown(activeSlot.candidate);
+                    checkStreamDegeneracy(`toolInput:${part.id}`, part.delta);
+                    continue;
+                  }
+                  case 'tool-input-end': {
+                    streamRepetitionDetector.resetChannel(`toolInput:${part.id}`);
+                    continue;
+                  }
+                  case 'tool-call': {
+                    sawStepActivity = true;
+                    continue;
+                  }
+                  case 'finish-step': {
+                    const stepLatencyMs = Math.max(
+                      1,
+                      Math.round(performance.now() - stepStartedAtMs),
+                    );
+                    const stepTokens = normalizeUsage(part.usage);
+                    const hasAnyStepTokens =
+                      stepTokens.inputTokens > 0 ||
+                      stepTokens.outputTokens > 0 ||
+                      stepTokens.cacheReadTokens > 0 ||
+                      stepTokens.cacheWriteTokens > 0;
+                    const hasStepUsage =
+                      hasAnyStepTokens ||
+                      (part.finishReason !== 'error' && activeSlot.getError() === null);
+                    if (hasStepUsage) {
+                      const stepCostUsd = estimateCostUsd(activeSlot.candidate, {
+                        ...stepTokens,
+                        timestamp: new Date().toISOString(),
+                      });
+                      const stepThinkingTokens =
+                        stepTokens.reasoningTokens > 0
+                          ? stepTokens.reasoningTokens
+                          : stepTextBuffer
+                            ? extractThinkBlocks(stepTextBuffer).estimatedThinkingTokens
+                            : 0;
+                      const { cacheStatus, cacheBreakReason } = this.computePrefixBreakAndStatus({
+                        req,
+                        candidate: activeSlot.candidate,
+                        layer,
+                        tokens: stepTokens,
+                        toolsSha256,
+                      });
+                      this.recordUsageRow({
+                        runId: req.runId,
+                        plane: req.plane,
+                        layer,
+                        usageScope: streamUsageScope,
+                        provider: activeSlot.candidate.provider,
+                        model: activeSlot.candidate.modelId,
+                        inputTokens: stepTokens.inputTokens,
+                        outputTokens: stepTokens.outputTokens,
+                        cacheReadTokens: stepTokens.cacheReadTokens,
+                        cacheWriteTokens: stepTokens.cacheWriteTokens,
+                        thinkingTokens: stepThinkingTokens,
+                        cacheStatus,
+                        cacheBreakReason,
+                        reasoningEffort: activeSlot.candidate.reasoningEffort ?? 'default',
+                        latencyMs: stepLatencyMs,
+                        costUsd: stepCostUsd,
+                      });
+                      persistedStepCount += 1;
+                      persistedCostUsd += stepCostUsd;
+                      persistedThinkingTokens += stepThinkingTokens;
+                    }
+                    stepTextBuffer = '';
+                    stepStartedAtMs = performance.now();
+                    streamRepetitionDetector.resetStep();
+                    continue;
+                  }
+                  case 'error': {
+                    throw part.error;
+                  }
+                  default:
+                    continue;
                 }
-                emittedAny = true;
-                return { value: sanitizedDelta, done: false };
               } catch (err) {
                 const details = classifyErrorDetails(err, req.traceId);
                 if (req.abortSignal?.aborted) {
                   throw details.error;
                 }
                 recordFailure(activeSlot.candidate, details);
-                if (details.error.code === 'ERR_LLM_OUTPUT_BUDGET') {
+                if (
+                  details.error.code === 'ERR_LLM_OUTPUT_BUDGET' ||
+                  details.error.code === 'ERR_LLM_DEGENERATE_STREAM'
+                ) {
                   throw details.error;
                 }
                 if (details.reasoningReplayRejected) {
@@ -2399,9 +3063,7 @@ export class ModelGateway {
                     retriedOn400 = true;
                     try {
                       activeResult = await activeSlot.open(activeSlot.stripFields);
-                      innerIter = activeResult.textStream[Symbol.asyncIterator]();
-                      streamProjector = createStreamProjector();
-                      flushedRemainder = false;
+                      resetStreamState(activeResult);
                       continue;
                     } catch (retryErr) {
                       const retryDetails = classifyErrorDetails(retryErr, req.traceId);
@@ -2425,14 +3087,12 @@ export class ModelGateway {
                   retriedOn400 = true;
                   const hint = details.rejectedFieldHint;
                   activeSlot.stripFields.add(hint);
-                  if (hint === 'prompt_cache_key' || hint === 'stream_options') {
+                  if (PERSISTABLE_UNFIT_FIELDS.has(hint)) {
                     this.persistUnfitField(activeSlot.candidate, hint);
                   }
                   try {
                     activeResult = await activeSlot.open(activeSlot.stripFields);
-                    innerIter = activeResult.textStream[Symbol.asyncIterator]();
-                    streamProjector = createStreamProjector();
-                    flushedRemainder = false;
+                    resetStreamState(activeResult);
                     continue;
                   } catch (retryErr) {
                     const retryDetails = classifyErrorDetails(retryErr, req.traceId);
@@ -2465,9 +3125,7 @@ export class ModelGateway {
                   await sleepWithAbort(retryDelayMs, req.abortSignal);
                   try {
                     activeResult = await activeSlot.open(activeSlot.stripFields);
-                    innerIter = activeResult.textStream[Symbol.asyncIterator]();
-                    streamProjector = createStreamProjector();
-                    flushedRemainder = false;
+                    resetStreamState(activeResult);
                     continue;
                   } catch (retryErr) {
                     const retryDetails = classifyErrorDetails(retryErr, req.traceId);
@@ -2488,7 +3146,7 @@ export class ModelGateway {
           },
           return: async () => {
             if (innerIter.return) {
-              return innerIter.return();
+              await innerIter.return();
             }
             return { value: undefined, done: true };
           },
@@ -2520,19 +3178,33 @@ export class ModelGateway {
               : projectModelText(rawFinalText, { allowReplacementChar: allowReplacement });
           const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
           const tokens = normalizeUsage(usage);
-          const usageRecord = this.recordStepUsages({
-            req,
-            candidate: activeSlot.candidate,
-            layer,
-            latencyMs,
-            totalTokens: tokens,
-            steps: steps.map((step) => ({
-              usage: step.usage,
-              text: step.text,
-            })),
-          });
-          const costUsd = usageRecord.costUsd;
-          const thinkStats = usageRecord.thinkingTokens;
+          let costUsd: number;
+          let thinkStats: number;
+          if (persistedStepCount > 0 && persistedStepCount >= steps.length) {
+            costUsd = Math.round(persistedCostUsd * 1_000_000) / 1_000_000;
+            thinkStats = persistedThinkingTokens;
+          } else {
+            const unpersistedSteps =
+              persistedStepCount > 0 ? steps.slice(persistedStepCount) : steps;
+            const remainderTotalTokens =
+              persistedStepCount > 0 && unpersistedSteps.length === 1
+                ? normalizeUsage(unpersistedSteps[0]?.usage)
+                : tokens;
+            const usageRecord = this.recordStepUsages({
+              req,
+              candidate: activeSlot.candidate,
+              layer,
+              latencyMs,
+              totalTokens: remainderTotalTokens,
+              toolsSha256,
+              steps: unpersistedSteps.map((step) => ({
+                usage: step.usage,
+                text: step.text,
+              })),
+            });
+            costUsd = Math.round((persistedCostUsd + usageRecord.costUsd) * 1_000_000) / 1_000_000;
+            thinkStats = persistedThinkingTokens + usageRecord.thinkingTokens;
+          }
 
           this.clearRouteCooldown(activeSlot.candidate);
           return {
@@ -2767,6 +3439,7 @@ export class ModelGateway {
     readonly layer: ModelLayer;
     readonly latencyMs: number;
     readonly totalTokens: ReturnType<typeof normalizeUsage>;
+    readonly toolsSha256: string;
     readonly steps: readonly {
       readonly usage: LanguageModelUsage;
       readonly text?: string | undefined;
@@ -2775,7 +3448,7 @@ export class ModelGateway {
     readonly costUsd: number;
     readonly thinkingTokens: number;
   } {
-    const { req, candidate, layer, totalTokens, steps } = params;
+    const { req, candidate, layer, totalTokens, toolsSha256, steps } = params;
     const usageScope = deriveUsageScope(req, layer);
     const thinkingFallback = (step: { readonly text?: string | undefined }): number => {
       if (!step.text) return 0;
@@ -2795,7 +3468,9 @@ export class ModelGateway {
       const { cacheStatus, cacheBreakReason } = this.computePrefixBreakAndStatus({
         req,
         candidate,
+        layer,
         tokens: totalTokens,
+        toolsSha256,
       });
       this.recordUsageRow({
         runId: req.runId,
@@ -2834,7 +3509,9 @@ export class ModelGateway {
       const { cacheStatus, cacheBreakReason } = this.computePrefixBreakAndStatus({
         req,
         candidate,
+        layer,
         tokens,
+        toolsSha256,
       });
       this.recordUsageRow({
         runId: req.runId,

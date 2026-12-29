@@ -26,6 +26,43 @@ export const ProgressStateSchema = z.enum([
 
 export type ProgressState = z.infer<typeof ProgressStateSchema>;
 
+/**
+ * Transient, read-only live execution activity phase for an active run (ADR-0116).
+ * Carries strictly structured enum state/metrics and never any subagent prose or thinking text.
+ */
+export const RunActivityPhaseSchema = z.enum([
+  'thinking',
+  'writing_tool',
+  'executing_tool',
+  'verifying',
+]);
+
+export type RunActivityPhase = z.infer<typeof RunActivityPhaseSchema>;
+
+export interface LlmStreamActivityEvent {
+  readonly phase: 'thinking' | 'writing_tool';
+  readonly stepIndex: number;
+  readonly toolName?: string | undefined;
+  readonly streamedChars: number;
+  readonly streamedBytes: number;
+  readonly elapsedMs: number;
+}
+
+export const RunLiveActivitySchema = z
+  .object({
+    run_id: z.string().min(1).max(128),
+    thread_id: z.string().min(1).max(128),
+    phase: RunActivityPhaseSchema,
+    step_index: z.number().int().nonnegative().optional(),
+    tool_name: z.string().min(1).max(80).optional(),
+    streamed_bytes: z.number().int().nonnegative(),
+    elapsed_ms: z.number().int().nonnegative(),
+    updated_at: z.string().datetime({ offset: true }),
+  })
+  .strict();
+
+export type RunLiveActivity = z.infer<typeof RunLiveActivitySchema>;
+
 export const EventTypeSchema = z.enum([
   'message.created',
   'message.updated',
@@ -166,6 +203,12 @@ export const WsServerFrameSchema = z.discriminatedUnion('kind', [
       state: ProgressStateSchema,
       updated_at: z.string().datetime({ offset: true }),
       active_run_id: z.string().min(1).nullable().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('run.activity'),
+      activity: RunLiveActivitySchema,
     })
     .strict(),
   z

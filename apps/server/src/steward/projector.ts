@@ -16,6 +16,7 @@ import { AiloraError } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import { loadCharacterState } from './character.js';
 import type { ClaimRow, MemorySteward } from './claims.js';
+import { normalizeMemoryLineForDedupe } from './episodes.js';
 import { buildLineDiff } from './standing-docs.js';
 
 export type IdentityDocKey = 'IDENTITY.md' | 'SOUL.md' | 'USER.md' | 'MEMORY.md';
@@ -506,7 +507,7 @@ export class IdentityAndMarkdownProjector {
         `SELECT * FROM claims
          WHERE status = 'active' AND tier = 'core'
          ORDER BY created_at ASC, rowid ASC
-         LIMIT 40`,
+         LIMIT 120`,
       )
       .all() as unknown as ClaimRow[];
 
@@ -525,6 +526,71 @@ export class IdentityAndMarkdownProjector {
 
     const soulMd = DEFAULT_SOUL_MD_TEMPLATE;
 
+    // ADR-0116 C7: keep USER.md focused on portrait/preferences/relationships and MEMORY.md
+    // on factual claims/rules/projects without duplicating the same claims across both docs.
+    const profileClaims = this.db
+      .prepare(
+        `SELECT * FROM claims
+         WHERE status = 'active' AND topic IN ('preference', 'person', 'group')
+         ORDER BY salience DESC, updated_at DESC LIMIT 24`,
+      )
+      .all() as unknown as ClaimRow[];
+    const existingUserDoc = this.db
+      .prepare("SELECT content_md, last_edited_by FROM identity_docs WHERE doc_key = 'USER.md'")
+      .get() as { content_md: string; last_edited_by: string } | undefined;
+    const profilePreferenceLines = profileClaims
+      .filter((c) => c.topic === 'preference')
+      .map((c) => formatUserDocBullet(c.text))
+      .filter(Boolean);
+    const profileRelationLines = profileClaims
+      .filter((c) => c.topic === 'person' || c.topic === 'group')
+      .map((c) => formatUserDocBullet(c.text))
+      .filter(Boolean);
+    const userMd = [
+      '# 关于你',
+      '',
+      '_这份手稿记着你是什么样的人、我们怎么相处。你可以随时提笔修改，我也会把相处中了解到的轻轻记在这里。_',
+      '',
+      '## 你的样子',
+      '',
+      ...(defaults.userImpression
+        ? [`- ${defaults.userImpression}`]
+        : ['- （还在慢慢认识你，相处中留意到的会记在这里）']),
+      '',
+      '## 偏好与相处习惯',
+      '',
+      ...(profilePreferenceLines.length > 0
+        ? ['_以下由日常对话推断，仅供参考，可直接改动：_', '', ...profilePreferenceLines]
+        : ['- （暂无推断；相处中慢慢了解，你也可以直接告诉我）']),
+      '',
+      '## 重要的人与关系',
+      '',
+      ...(profileRelationLines.length > 0
+        ? ['_相处中慢慢留意到的，仅供参考，可直接改动：_', '', ...profileRelationLines]
+        : ['- （在你提起时慢慢补上；不主动打听，也不拿来闲聊）']),
+      '',
+    ].join('\n');
+
+    const userCoveredClaimIds = new Set<string>();
+    if (!existingUserDoc || existingUserDoc.last_edited_by === 'steward') {
+      for (const c of profileClaims) {
+        if (formatUserDocBullet(c.text)) userCoveredClaimIds.add(c.id);
+      }
+    } else {
+      const existingUserNorms = new Set(
+        existingUserDoc.content_md
+          .split(/\r?\n/)
+          .map(normalizeMemoryLineForDedupe)
+          .filter((norm) => norm.length >= 3),
+      );
+      for (const c of profileClaims) {
+        const norm = normalizeMemoryLineForDedupe(c.text);
+        if (norm.length >= 3 && existingUserNorms.has(norm)) {
+          userCoveredClaimIds.add(c.id);
+        }
+      }
+    }
+
     const factLines: string[] = [];
     const prefLines: string[] = [];
     const goalLines: string[] = [];
@@ -533,6 +599,7 @@ export class IdentityAndMarkdownProjector {
     let ruleCharBudget = 0;
     for (const c of coreClaims) {
       if (c.text.includes('\uFFFD')) continue;
+      if (userCoveredClaimIds.has(c.id)) continue;
       const hasDate = /\b20\d{2}-\d{2}-\d{2}\b/.test(c.text);
       const datePrefix = !hasDate && c.created_at ? `[${c.created_at.slice(0, 10)}] ` : '';
       const line = `- ${datePrefix}${c.text}`;
@@ -580,46 +647,6 @@ export class IdentityAndMarkdownProjector {
       '## 长期约定',
       '',
       ...(goalLines.length > 0 ? goalLines : ['- （写下的长期关注与习惯，会陆续汇总到这里）']),
-      '',
-    ].join('\n');
-
-    const profileClaims = this.db
-      .prepare(
-        `SELECT * FROM claims
-         WHERE status = 'active' AND topic IN ('preference', 'person', 'group')
-         ORDER BY salience DESC, updated_at DESC LIMIT 24`,
-      )
-      .all() as unknown as ClaimRow[];
-    const profilePreferenceLines = profileClaims
-      .filter((c) => c.topic === 'preference')
-      .map((c) => formatUserDocBullet(c.text))
-      .filter(Boolean);
-    const profileRelationLines = profileClaims
-      .filter((c) => c.topic === 'person' || c.topic === 'group')
-      .map((c) => formatUserDocBullet(c.text))
-      .filter(Boolean);
-    const userMd = [
-      '# 关于你',
-      '',
-      '_这份手稿记着你是什么样的人、我们怎么相处。你可以随时提笔修改，我也会把相处中了解到的轻轻记在这里。_',
-      '',
-      '## 你的样子',
-      '',
-      ...(defaults.userImpression
-        ? [`- ${defaults.userImpression}`]
-        : ['- （还在慢慢认识你，相处中留意到的会记在这里）']),
-      '',
-      '## 偏好与相处习惯',
-      '',
-      ...(profilePreferenceLines.length > 0
-        ? ['_以下由日常对话推断，仅供参考，可直接改动：_', '', ...profilePreferenceLines]
-        : ['- （暂无推断；相处中慢慢了解，你也可以直接告诉我）']),
-      '',
-      '## 重要的人与关系',
-      '',
-      ...(profileRelationLines.length > 0
-        ? ['_相处中慢慢留意到的，仅供参考，可直接改动：_', '', ...profileRelationLines]
-        : ['- （在你提起时慢慢补上；不主动打听，也不拿来闲聊）']),
       '',
     ].join('\n');
 
@@ -683,6 +710,7 @@ export class IdentityAndMarkdownProjector {
           const additions: string[] = [];
           for (const c of coreClaims) {
             if (c.text.includes('\uFFFD')) continue;
+            if (userCoveredClaimIds.has(c.id)) continue;
             if (c.created_at <= existing.updated_at) continue;
             const norm = normalizeMemoryLine(c.text);
             if (!norm || existingNormalized.has(norm)) continue;

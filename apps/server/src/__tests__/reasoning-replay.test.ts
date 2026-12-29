@@ -78,7 +78,7 @@ function captureFetch(responses: readonly unknown[]) {
 }
 
 describe('ADR-0075 Phase 2 provider-owned reasoning replay', () => {
-  it('projects OpenAI-compatible history deterministically and preserves raw tool-call bytes', () => {
+  it('preserves active-turn same-origin OpenAI-compatible reasoning, strips prior turns, and restores raw tool-call bytes', () => {
     const source = {
       protocol: 'openai_chat' as const,
       provider: 'openai_compatible' as const,
@@ -86,7 +86,7 @@ describe('ADR-0075 Phase 2 provider-owned reasoning replay', () => {
       endpoint: 'https://relay.example.com/v1',
     };
     const rawArgs = '{ "msg" : "hi\\n\\u4f60\\u597d" }';
-    const prompt = [
+    const activeTurnPrompt = [
       { role: 'system', content: 'sys' },
       { role: 'user', content: [{ type: 'text', text: 'go' }] },
       {
@@ -111,24 +111,60 @@ describe('ADR-0075 Phase 2 provider-owned reasoning replay', () => {
         ],
       },
     ];
-    const first = projectPromptForReasoningReplay(prompt, { source }) as Array<
+    const first = projectPromptForReasoningReplay(activeTurnPrompt, { source }) as Array<
       Record<string, unknown>
     >;
-    const second = projectPromptForReasoningReplay(prompt, { source });
+    const second = projectPromptForReasoningReplay(activeTurnPrompt, { source });
     expect(JSON.stringify(first)).toBe(JSON.stringify(second));
     const assistant = first[2] as {
       content: Array<Record<string, unknown>>;
       providerOptions?: Record<string, Record<string, unknown>>;
     };
-    expect(assistant.content.some((part) => part['type'] === 'reasoning')).toBe(false);
+    // Active tool turn (index > lastUserIndex) preserves same-origin reasoning untouched!
     expect(assistant.content[0]).toMatchObject({
+      type: 'reasoning',
+      text: 'secret chain of thought',
+    });
+    expect(assistant.content[1]).toMatchObject({
       type: 'tool-call',
       input: rawArgs,
     });
-    expect(assistant.providerOptions?.['openaiCompatible']?.['reasoning_content']).toBe('');
+    expect(assistant.providerOptions?.['openaiCompatible']?.['reasoning_content']).toBeUndefined();
     // Projection is idempotent across repeated steps.
     const third = projectPromptForReasoningReplay(first, { source });
     expect(JSON.stringify(third)).toBe(JSON.stringify(first));
+
+    // Completed prior user turns (index < lastUserIndex) strip reasoning without '' placeholder.
+    const completedTurnPrompt = [
+      ...activeTurnPrompt,
+      { role: 'user', content: [{ type: 'text', text: 'follow-up turn' }] },
+    ];
+    const projectedPrior = projectPromptForReasoningReplay(completedTurnPrompt, {
+      source,
+    }) as Array<Record<string, unknown>>;
+    const priorAssistant = projectedPrior[2] as {
+      content: Array<Record<string, unknown>>;
+      providerOptions?: Record<string, Record<string, unknown>>;
+    };
+    expect(priorAssistant.content.some((part) => part['type'] === 'reasoning')).toBe(false);
+    expect(priorAssistant.content[0]).toMatchObject({
+      type: 'tool-call',
+      input: rawArgs,
+    });
+    expect(
+      priorAssistant.providerOptions?.['openaiCompatible']?.['reasoning_content'],
+    ).toBeUndefined();
+
+    // Cross-model active-turn fallback emits empty reasoning_content placeholder on tool-call turn.
+    const crossProjected = projectPromptForReasoningReplay(activeTurnPrompt, {
+      source: { ...source, modelId: 'other-model' },
+    }) as Array<Record<string, unknown>>;
+    const crossAssistant = crossProjected[2] as {
+      content: Array<Record<string, unknown>>;
+      providerOptions?: Record<string, Record<string, unknown>>;
+    };
+    expect(crossAssistant.content.some((part) => part['type'] === 'reasoning')).toBe(false);
+    expect(crossAssistant.providerOptions?.['openaiCompatible']?.['reasoning_content']).toBe('');
   });
 
   it('keeps same-model Anthropic reasoning and strips cross-model/rejected blocks with a stable marker', () => {
@@ -806,7 +842,7 @@ describe('ADR-0075 Phase 2 provider-owned reasoning replay', () => {
 });
 
 describe('ADR-0075 Phase 2 protocol wire replay', () => {
-  it('keeps OpenAI-compatible two-step prefix bytes stable with reasoning_content placeholder', async () => {
+  it('preserves OpenAI-compatible two-step active-turn reasoning_content and raw tool arguments on the wire', async () => {
     const rawArgs = '{ "msg" : "hi\\n\\u4f60\\u597d" }';
     const { spy, bodies } = captureFetch([
       {
@@ -874,7 +910,7 @@ describe('ADR-0075 Phase 2 protocol wire replay', () => {
             tool_calls?: Array<{ function?: { arguments?: unknown } }>;
           }
         | undefined;
-      expect(assistant?.reasoning_content).toBe('');
+      expect(assistant?.reasoning_content).toBe('secret chain');
       expect(assistant?.tool_calls?.[0]?.function?.arguments).toBe(rawArgs);
     } finally {
       spy.mockRestore();

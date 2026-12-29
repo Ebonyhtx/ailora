@@ -313,6 +313,7 @@ export class MainTurnRouter {
   private readonly compactor: ThreadCompactor;
   private donePresenceTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly probeCacheTtlMs = 15_000;
+  private readonly pendingTurnUserMsgIds = new Map<string, Set<string>>();
   private cachedSandboxProbe: {
     readonly value: SandboxRuntimeStatus | null | undefined;
     readonly updatedAt: number;
@@ -862,6 +863,23 @@ export class MainTurnRouter {
     // Flush user message immediately before acquiring turn lock so reloads never lose messages
     this.wsHub?.flushPendingEvents();
 
+    // Track in-flight/queued user messages per thread so post-turn async soft compaction
+    // excludes unreplied queued messages from compaction candidates (ADR-0116 C2).
+    let pendingSet = this.pendingTurnUserMsgIds.get(input.threadId);
+    if (!pendingSet) {
+      pendingSet = new Set<string>();
+      this.pendingTurnUserMsgIds.set(input.threadId, pendingSet);
+    }
+    pendingSet.add(userMsg.id);
+    const untrackPendingUserMsg = (): void => {
+      const set = this.pendingTurnUserMsgIds.get(input.threadId);
+      if (!set) return;
+      set.delete(userMsg.id);
+      if (set.size === 0) {
+        this.pendingTurnUserMsgIds.delete(input.threadId);
+      }
+    };
+
     const priorLock = this.threadTurnLocks.get(input.threadId) ?? Promise.resolve();
     let releaseTurnLock!: () => void;
     const currentTurnGate = new Promise<void>((resolve) => {
@@ -1176,15 +1194,18 @@ export class MainTurnRouter {
         cleanText || displayFallbackText,
       );
 
-      // ADR-0089 + ADR-0113: split immutablePrefix & semiStaticAnchor cache blocks and wire
-      // prefixSha256 telemetry against a stable per-thread cacheKey.
+      const turnCacheKey = isEmailTaintedTurn
+        ? `ailora:${input.threadId}:email`
+        : `ailora:${input.threadId}`;
+      // ADR-0089 + ADR-0113 + ADR-0116: split immutablePrefix & semiStaticAnchor cache blocks,
+      // scope inbound-email turns separately, and wire prefixSha256 telemetry.
       const handle = await this.gateway.streamText({
         tier: 'balanced',
         scenario: 'dialogue',
         plane: 'interaction',
         usageScope: 'main_turn',
         traceId,
-        cacheKey: `ailora:${input.threadId}`,
+        cacheKey: turnCacheKey,
         prefixSha256: context.promptParts.prefixSha256,
         system: systemPrompt,
         systemBlocks,
@@ -1289,12 +1310,19 @@ export class MainTurnRouter {
             followUpSections.length > 0
               ? `<turn_followup>\n${followUpSections.join('\n')}\n</turn_followup>`
               : '<turn_followup>Your previous reply was empty. Answer the user naturally and briefly.</turn_followup>';
-          // Merge into the trailing user message to preserve strict user/assistant role alternation
-          // on providers like Anthropic/Gemini (preserving multipart content arrays).
+          // Merge into the trailing message (`system` when midConversationSystem appended an
+          // ephemeral runtime block, or `user` otherwise) to preserve strict role alternation
+          // on Anthropic/Gemini without introducing synthetic turns (ADR-0116 K2-Main).
           const followUpMessages: ModelMessage[] = [...context.modelMessages];
           const lastIdx = followUpMessages.length - 1;
           const trailing = lastIdx >= 0 ? followUpMessages[lastIdx] : undefined;
-          if (trailing && trailing.role === 'user') {
+          if (trailing && trailing.role === 'system') {
+            const prevText = typeof trailing.content === 'string' ? trailing.content : '';
+            followUpMessages[lastIdx] = {
+              role: 'system',
+              content: prevText ? `${prevText}\n\n${followUpNote}` : followUpNote,
+            };
+          } else if (trailing && trailing.role === 'user') {
             if (Array.isArray(trailing.content)) {
               followUpMessages[lastIdx] = {
                 role: 'user',
@@ -1317,7 +1345,7 @@ export class MainTurnRouter {
               plane: 'interaction',
               usageScope: 'main_turn',
               traceId,
-              cacheKey: `ailora:${input.threadId}`,
+              cacheKey: turnCacheKey,
               prefixSha256: context.promptParts.prefixSha256,
               system: systemPrompt,
               systemBlocks,
@@ -1613,14 +1641,23 @@ export class MainTurnRouter {
         });
       }
 
+      untrackPendingUserMsg();
       if (!wasAborted && !createdOneShotCommitment) {
         // Post-turn `userMsg` and `replyMsg` are already persisted in history, so zero out
-        // pre-turn current-user/attachment estimates to avoid double-counting them in the ledger.
+        // pre-turn current-user/attachment estimates while preserving `workspaceSnapshotTokens`
+        // and `declarativeAnswersTokens` (ADR-0116 C2). Exclude any queued unreplied messages.
+        const queuedUserMsgIds = [...(this.pendingTurnUserMsgIds.get(input.threadId) ?? [])];
+        const lastTurnMessageId =
+          !wasAborted && pendingTurnCards.length > 0
+            ? pendingTurnCards[pendingTurnCards.length - 1]!.msgId
+            : (replyMsg?.id ?? userMsg.id);
         void this.compactor
           .maybeCompactThreadAsync({
             threadId: input.threadId,
             traceId,
             contextWindow: routeMeta.inferred.contextWindow,
+            completedUpToMessageId: lastTurnMessageId,
+            ...(queuedUserMsgIds.length > 0 ? { excludeMessageIds: queuedUserMsgIds } : {}),
             baseParts: {
               ...context.baseBudgetParts,
               currentUserTokens: 0,
@@ -1673,6 +1710,7 @@ export class MainTurnRouter {
       );
       return this.chatErrorOutcome(userMsg, input.threadId, streamId, turnError);
     } finally {
+      untrackPendingUserMsg();
       this.activeThreadAbort.delete(input.threadId);
       this.activeStreamBuffers.delete(input.threadId);
       releaseTurnLock();

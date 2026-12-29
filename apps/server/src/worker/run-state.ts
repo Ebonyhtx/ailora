@@ -467,3 +467,28 @@ export function buildToolTranscript(
     maxStepIndex: rows[0]?.step_index ?? getMaxStepIndex(db, runId),
   };
 }
+
+/**
+ * Reconciles durable `run_steps` recorded after the last saved `worker_conversation_v1`
+ * snapshot so mid-round interruption or restart never drops completed tool steps on resume.
+ */
+export function buildUnpersistedStepTranscript(
+  db: DatabaseSync,
+  runId: string,
+  persistedStepIndex: number | null,
+  currentMaxStepIndex: number,
+): ToolTranscriptProjection {
+  if (persistedStepIndex === null || currentMaxStepIndex <= persistedStepIndex) {
+    return {
+      text: '',
+      included: 0,
+      total: 0,
+      maxStepIndex: currentMaxStepIndex,
+    };
+  }
+  return buildToolTranscript(db, runId, {
+    afterStepIndex: persistedStepIndex,
+    maxEntries: 12,
+    maxChars: 5_000,
+  });
+}

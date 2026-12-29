@@ -1,5 +1,6 @@
 import {
   ApiErrorEnvelopeSchema,
+  RunLiveActivitySchema,
   type AppIconSpec,
   type DeclarativeAnswerPayload,
   type DeclarativeAnswerRecord,
@@ -7,6 +8,7 @@ import {
   type EventLogEntry,
   type OutboxMutation,
   type ProgressState,
+  type RunLiveActivity,
   type SystemNotice,
   type TurnErrorState,
   type VoiceConfig,
@@ -183,6 +185,12 @@ export type DeskBootstrapPayload =
       readonly browser_sessions: { items: BrowserSessionRecord[] };
       readonly sync_next_seq: number;
     };
+
+function sanitizeLiveActivity(raw: unknown): RunLiveActivity | null {
+  if (raw === null || raw === undefined) return null;
+  const parsed = RunLiveActivitySchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
 
 export const ailoraApi = {
   healthz(): Promise<{ ok: boolean; brain: string; active_runs: number }> {
@@ -856,12 +864,29 @@ export const ailoraApi = {
     });
   },
 
-  listRuns(): Promise<{ items: RunRecord[] }> {
-    return requestJson('/api/runs');
+  async listRuns(): Promise<{ items: RunRecord[] }> {
+    const payload = await requestJson<{ items: RunRecord[] }>('/api/runs');
+    return {
+      items: (payload.items ?? []).map((item) =>
+        item.live_activity === undefined
+          ? item
+          : {
+              ...item,
+              live_activity:
+                item.status === 'running' ? sanitizeLiveActivity(item.live_activity) : null,
+            },
+      ),
+    };
   },
 
-  getRunDetails(id: string): Promise<RunDetailPayload> {
-    return requestJson(`/api/runs/${encodeURIComponent(id)}`);
+  async getRunDetails(id: string): Promise<RunDetailPayload> {
+    const payload = await requestJson<RunDetailPayload>(`/api/runs/${encodeURIComponent(id)}`);
+    if (payload.live_activity === undefined) return payload;
+    return {
+      ...payload,
+      live_activity:
+        payload.run?.status === 'running' ? sanitizeLiveActivity(payload.live_activity) : null,
+    };
   },
 
   stopRun(id: string): Promise<RunRecord> {

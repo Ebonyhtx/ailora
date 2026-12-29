@@ -716,3 +716,133 @@ describe('Watchdog loop detection precision', () => {
     }
   });
 });
+
+describe('WatchObserver honest liveness & auto-resolution (ADR-0116)', () => {
+  it('suppresses false liveness findings during active streaming and auto-resolves recovered or settled runs', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      let liveMs: number | null = Date.parse('2026-12-30T10:04:50.000Z');
+      const observer = new WatchObserver(db, {
+        stallThresholdMs: 120_000,
+        getLastLiveActivityMs: (runId) => (runId === run.id ? liveMs : null),
+      });
+
+      const run = store.spawnRun(
+        {
+          schema_version: '1.0',
+          idempotency_key: 'watch-liveness-live-1',
+          trace_id: 'tr-watch-live-1',
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title: 'Long Streaming Single-Step Run',
+          intent: 'Build interactive app',
+          acceptance_criteria: [],
+          mode: 'react',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 6,
+            max_cost_usd: 1.0,
+            timeout_ms: 600_000,
+            durability: 'async',
+          },
+          input_refs: [],
+        },
+        '2026-12-30T10:00:00.000Z',
+      ).run;
+
+      store.transitionRun(run.id, 'running', { nowIso: '2026-12-30T10:00:01.000Z' });
+
+      // 5 minutes after last DB update, but live stream was active 10s ago -> zero liveness finding.
+      const whileStreaming = observer.inspectAll(Date.parse('2026-12-30T10:05:00.000Z'));
+      expect(whileStreaming.filter((f) => f.concern === 'liveness')).toHaveLength(0);
+      expect(observer.listFindingsForRun(run.id)).toHaveLength(0);
+
+      // Stream goes silent past stallThresholdMs -> genuine open liveness finding emitted.
+      const whileStalled = observer.inspectAll(Date.parse('2026-12-30T10:08:00.000Z'));
+      expect(whileStalled.filter((f) => f.concern === 'liveness')).toHaveLength(1);
+      expect(observer.listFindingsForRun(run.id)[0]?.status).toBe('open');
+
+      // Live streaming resumes -> next inspectAll auto-resolves the open liveness finding.
+      liveMs = Date.parse('2026-12-30T10:08:25.000Z');
+      const afterRecovery = observer.inspectAll(Date.parse('2026-12-30T10:08:30.000Z'));
+      expect(afterRecovery.filter((f) => f.concern === 'liveness')).toHaveLength(0);
+      const recoveredFindings = observer.listFindingsForRun(run.id);
+      expect(recoveredFindings).toHaveLength(1);
+      expect(recoveredFindings[0]?.status).toBe('resolved');
+      expect(recoveredFindings[0]?.resolved_at).toBe('2026-12-30T10:08:30.000Z');
+
+      // Another stall occurs, then the run completes -> inspectAll auto-resolves non-running runs.
+      const stalledAgain = observer.inspectAll(Date.parse('2026-12-30T10:12:00.000Z'));
+      expect(stalledAgain.filter((f) => f.concern === 'liveness')).toHaveLength(1);
+      expect(observer.listFindingsForRun(run.id).filter((f) => f.status === 'open')).toHaveLength(
+        1,
+      );
+
+      store.transitionRun(run.id, 'completed', { nowIso: '2026-12-30T10:12:10.000Z' });
+      observer.inspectAll(Date.parse('2026-12-30T10:12:15.000Z'));
+      const afterCompletion = observer.listFindingsForRun(run.id);
+      expect(afterCompletion.every((f) => f.status === 'resolved')).toBe(true);
+      expect(afterCompletion.every((f) => typeof f.resolved_at === 'string')).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('resolveLivenessForRun resolves only open liveness findings and leaves other concerns intact', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const observer = new WatchObserver(db, { stallThresholdMs: 60_000 });
+      const run = store.spawnRun(
+        {
+          schema_version: '1.0',
+          idempotency_key: 'watch-liveness-direct-resolve',
+          trace_id: 'tr-watch-resolve',
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title: 'Direct Liveness Resolve',
+          intent: 'Test direct resolve',
+          acceptance_criteria: [],
+          mode: 'react',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 3,
+            max_cost_usd: 1.0,
+            timeout_ms: 600_000,
+            durability: 'async',
+          },
+          input_refs: [],
+        },
+        '2026-12-30T11:00:00.000Z',
+      ).run;
+      store.transitionRun(run.id, 'running', { nowIso: '2026-12-30T11:00:01.000Z' });
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO model_usage (
+             id, run_id, plane, layer, provider, model,
+             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+             thinking_tokens, cache_status, latency_ms, cost_usd, created_at
+           ) VALUES ('mu_resolve_1', ?, 'orchestrator', 'worker', 'openai', 'gpt-4o',
+                     1000, 500, 0, 0, 0, 'miss', 100, 0.85, '2026-12-30T11:00:10.000Z')`,
+        ).run(run.id);
+      });
+
+      observer.inspectAll(Date.parse('2026-12-30T11:03:00.000Z'));
+      const changed = observer.resolveLivenessForRun(run.id, '2026-12-30T11:03:30.000Z');
+      expect(changed).toBe(1);
+      expect(observer.resolveLivenessForRun(run.id, '2026-12-30T11:03:35.000Z')).toBe(0);
+
+      const findings = observer.listFindingsForRun(run.id);
+      const liveness = findings.find((f) => f.concern === 'liveness');
+      const cost = findings.find((f) => f.concern === 'cost');
+      expect(liveness?.status).toBe('resolved');
+      expect(liveness?.resolved_at).toBe('2026-12-30T11:03:30.000Z');
+      expect(cost?.status).toBe('open');
+    } finally {
+      db.close();
+    }
+  });
+});

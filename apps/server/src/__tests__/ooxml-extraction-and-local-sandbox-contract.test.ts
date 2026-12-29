@@ -468,9 +468,11 @@ describe('OOXML document extraction & local_process sandbox contract', () => {
   });
 
   it('validates expected manifest without deadlocking unlisted kinds routed to independent_eval while still enforcing known kinds and counts', () => {
-    expect(DelegateWorkerInputSchema.shape.artifact_kinds.description).toContain(
-      'markdown_document',
-    );
+    expect(
+      DelegateWorkerInputSchema.shape.artifact_kinds.safeParse(['markdown_document', 'source_code'])
+        .success,
+    ).toBe(true);
+    expect(DelegateWorkerInputSchema.shape.artifact_kinds.safeParse(['doc']).success).toBe(false);
     const mdArtifact = (id: string) => ({
       artifactId: id,
       title: `${id}.md`,

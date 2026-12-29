@@ -330,16 +330,10 @@ export async function generateBoardHtmlDetailed(params: {
 
   const systemPrompt = [
     'Return ONLY self-contained HTML (<style> + markup + <script>) with zero markdown fences and zero prose outside the HTML.',
-    'Keep CSS clean and concise (under 40 compact CSS rules, total HTML under 220 lines) so full HTML markup and complete <script> always fit well inside output limits.',
-    'Never include external CDN links, external scripts, or external URLs, and NEVER call .focus() on initial page load (sandboxed iframes block unactivated autofocus).',
-    'CRITICAL CSP RULE: Sandboxed micro-apps forbid eval(), new Function(), Function(...), and string setTimeout/setInterval. ALWAYS write pure JavaScript parsers and functions directly — NEVER use eval or Function constructors.',
-    'Design with calm warm paper aesthetics using injected CSS vars --surface-canvas, --surface-paper, --surface-elevated, --text-primary, --text-secondary, --text-muted, --accent-seal, --accent-indigo, --border-subtle; never hard-code a white/black palette. Keep focus-visible styles and text contrast >= 4.5:1, use inline SVG with currentColor instead of emoji UI icons. Small inline images via data: or blob: URLs are allowed by the micro-card CSP (img-src data: blob:), but avoid large base64 media and never use external image URLs.',
-    'Persist interactive data in inline micro-cards automatically using window.ailoraBoard.storage.get(key, fallback) / .set(key, val) / .remove(key) (or window.ailoraBoard.updateState(obj) / standard localStorage, which is transparently bridged to persistent server storage), and allow citing results into dialogue via window.ailoraBoard.citeToChat(text). Multi-file app bundles have no window.ailoraBoard bridge and must use standard localStorage/sessionStorage instead.',
-    'Do NOT rely on native <form> submission (sandboxed iframes omit allow-forms); wire button type="button" click handlers and Enter keydown listeners directly.',
-    'Initialize the opening view safely on first load: assign a valid initial page/view and mark it active before calling any render helper that indexes pages by the current index; never dereference a negative or out-of-range index (for example pages[cur] while cur is -1), so the first paint is never blank and all controls respond with zero page errors.',
-    'For calculators/evaluators, typing a fresh digit immediately after = starts a new entry cleanly rather than concatenating onto the previous result.',
-    'When building fixed bottom toolbars or slide decks, give content containers overflow-y: auto and sufficient bottom padding (at least 96px) so cards never clip behind bottom controls.',
-    'Build complete, genuinely usable interactive UI (real buttons, add/toggle/delete actions, keyboard & mouse responsiveness, visible empty/loaded states, clear hierarchy) — never static placeholder mockups.',
+    'Keep CSS concise and total HTML well under output limits; never use external CDN URLs, eval(), new Function(), Function(...), string timers, or initial .focus().',
+    'Style with the injected DTCG CSS vars (--surface-canvas, --surface-paper, --surface-elevated, --text-primary, --text-secondary, --text-muted, --accent-seal, --accent-indigo, --border-subtle), preserve :focus-visible and >= 4.5:1 contrast, and use inline SVG with currentColor instead of emoji icons.',
+    'Use button type="button" click and keydown handlers (no native <form> submit), initialize the opening view safely with zero page errors, keep scrollable content clear of fixed bottom toolbars (>= 96px bottom padding), and persist micro-card state via window.ailoraBoard.storage.get/set/remove or window.ailoraBoard.updateState (persists across reloads in both the live bridge and isolated verification browser; cite results with window.ailoraBoard.citeToChat when useful).',
+    'Build genuinely interactive UI with clear empty/loaded states — never static placeholder mockups.',
   ].join(' ');
 
   const userPrompt = existingHtml

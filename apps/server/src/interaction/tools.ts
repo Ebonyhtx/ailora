@@ -23,7 +23,7 @@ import {
   PresentMediaBlockSchema,
   PresentSetupCardInputSchema,
   RecallRunLogsInputSchema,
-  VerificationBriefSchema,
+  SteerVerificationBriefSchema,
   MAX_USER_REQUEST_CHARS,
   PlainEmailAddressSchema,
   TOOL_REGISTRY,
@@ -2167,6 +2167,10 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           ...d,
           description: cleanDelegateText(d.description),
         }));
+        const normalizedStyleNotes = (input.style_notes ?? [])
+          .map((note) => cleanDelegateText(note))
+          .filter((note) => note.length > 0)
+          .slice(0, 12);
         const normalizedHumanCriteria = (input.human_judgment_criteria ?? [])
           .map((criterion) => cleanDelegateText(criterion))
           .filter((criterion) => criterion.length > 0)
@@ -2291,6 +2295,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 ...(input.artifact_kind ? { artifactKind: input.artifact_kind } : {}),
                 ...(input.artifact_kinds ? { artifactKinds: input.artifact_kinds } : {}),
               });
+          const isAppLike = Boolean(params.appKey) || taskKind === 'interactive_app';
           const runTitle =
             stripInlineMarkdownForPlainTitle(cleanDelegateText(params.runTitle))
               .replace(/\s+/g, ' ')
@@ -2304,17 +2309,25 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               ...normalizedConstraints.map((c) => `- ${c}`),
             );
           }
-          if (combinedCriteria.length > 0) {
-            briefLines.push('', 'Acceptance criteria:', ...combinedCriteria.map((c) => `- ${c}`));
+          // ADR-0116 C6.4: acceptance criteria are stored in `spec.acceptance_criteria` and
+          // rendered once in the worker prompt; do not duplicate them inside `spec.intent`.
+          if (normalizedStyleNotes.length > 0) {
+            briefLines.push(
+              '',
+              'Style & craft notes (non-blocking guidance):',
+              ...normalizedStyleNotes.map((note) => `- ${note}`),
+            );
           }
           if (normalizedDeliverables.length > 0) {
             briefLines.push(
               '',
               'Deliverables:',
-              ...normalizedDeliverables.map(
-                (d) =>
-                  `- [${d.kind}] ${d.description}${d.path_hint ? ` (path hint: ${d.path_hint})` : ''}`,
-              ),
+              ...normalizedDeliverables.map((d) => {
+                // ADR-0116 C8.1: omit arbitrary path_hint on app deliverables so main never
+                // contradicts the worker's `apps/<deliverable_key>/index.html` contract.
+                const includePathHint = Boolean(d.path_hint) && !isAppLike && d.kind !== 'app';
+                return `- [${d.kind}] ${d.description}${includePathHint ? ` (path hint: ${d.path_hint})` : ''}`;
+              }),
             );
           }
           if (contextRefs.length > 0) {
@@ -2328,7 +2341,6 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             .slice(0, 16)}`;
           const deliverableKey =
             params.appKey ?? (taskKind === 'interactive_app' ? 'app' : undefined);
-          const isAppLike = Boolean(params.appKey) || taskKind === 'interactive_app';
           const normalizedArtifactKind =
             typeof input.artifact_kind === 'string' && input.artifact_kind.trim().length > 0
               ? input.artifact_kind.trim()
@@ -2395,12 +2407,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               : {}),
             ...(inferredDocumentKind ? { artifactKind: inferredDocumentKind } : {}),
             ...(artifactKinds.length > 0 ? { artifactKinds } : {}),
-            ...(input.check_criteria !== undefined ? { checkCriteria: input.check_criteria } : {}),
             ...(input.external_commitment !== undefined
               ? { externalCommitment: input.external_commitment }
               : {}),
             ...(input.verify_depth !== undefined ? { verifyDepth: input.verify_depth } : {}),
             ...(routeFlags !== undefined ? { flags: routeFlags } : {}),
+            ...(normalizedStyleNotes.length > 0 ? { styleNotes: normalizedStyleNotes } : {}),
             ...(normalizedHumanCriteria.length > 0
               ? { humanJudgmentCriteria: normalizedHumanCriteria }
               : {}),
@@ -2482,6 +2494,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                     goal: goalText,
                     constraints: normalizedConstraints,
                     acceptance_criteria: combinedCriteria,
+                    ...(normalizedStyleNotes.length > 0
+                      ? { style_notes: normalizedStyleNotes }
+                      : {}),
                     deliverables: normalizedDeliverables,
                     context_refs: contextRefs,
                     agent_role: agentRole,
@@ -2769,7 +2784,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         action: z.enum(['steer', 'cancel', 'pause', 'resume', 'redo']).default('steer'),
         instruction: z.string().max(2000).optional(),
         acceptance_criteria: z.array(z.string().min(1).max(500)).max(24).optional(),
-        verification_brief: z.record(z.unknown()).optional(),
+        verification_brief: SteerVerificationBriefSchema.optional(),
       }),
       execute: async ({
         run_id,
@@ -2778,9 +2793,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         acceptance_criteria,
         verification_brief: rawVerificationBrief,
       }) => {
-        let verification_brief: ReturnType<typeof VerificationBriefSchema.parse> | undefined;
+        let verification_brief: ReturnType<typeof SteerVerificationBriefSchema.parse> | undefined;
         if (rawVerificationBrief !== undefined) {
-          const parsedBrief = VerificationBriefSchema.safeParse(rawVerificationBrief);
+          const parsedBrief = SteerVerificationBriefSchema.safeParse(rawVerificationBrief);
           if (!parsedBrief.success) {
             return {
               ok: false,

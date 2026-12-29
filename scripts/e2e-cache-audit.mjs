@@ -34,6 +34,42 @@ function sum(rows, field) {
   return rows.reduce((total, row) => total + num(row[field]), 0);
 }
 
+function normalizeCacheBreakReason(row) {
+  const raw = typeof row?.cache_break_reason === 'string' ? row.cache_break_reason.trim() : '';
+  return raw.length > 0 ? raw : null;
+}
+
+function summarizeCacheBreakReasons(rows) {
+  const reasonCounts = {};
+  let nonNullReasonRows = 0;
+  let missRows = 0;
+  let missWithoutReasonRows = 0;
+  for (const row of rows) {
+    const reason = normalizeCacheBreakReason(row);
+    if (reason) {
+      nonNullReasonRows += 1;
+      reasonCounts[reason] = (reasonCounts[reason] ?? 0) + 1;
+    }
+    const status = typeof row?.cache_status === 'string' ? row.cache_status.trim() : '';
+    if (status === 'miss') {
+      missRows += 1;
+      if (!reason) missWithoutReasonRows += 1;
+    }
+  }
+  return {
+    reasonCounts,
+    nonNullReasonRows,
+    missRows,
+    missWithoutReasonRows,
+  };
+}
+
+function mergeReasonCounts(target, source) {
+  for (const [reason, count] of Object.entries(source)) {
+    target[reason] = (target[reason] ?? 0) + count;
+  }
+}
+
 export function computeWarmCacheStats(rows) {
   const bigRows = rows.filter((row) => num(row.input_tokens) >= 1024);
   const coldRow = bigRows.length > 0 ? bigRows[0] : null;
@@ -89,6 +125,8 @@ export function buildCacheAudit(rows, options = {}) {
     const cost = sum(contextRows, 'cost_usd');
     const bigRows = contextRows.filter((row) => num(row.input_tokens) >= 1024);
     const warm = computeWarmCacheStats(contextRows);
+    const reasonSummary = summarizeCacheBreakReasons(contextRows);
+    const warmReasonSummary = summarizeCacheBreakReasons(warm.warmRows);
     const isLongRun = runId !== '__interaction__' && bigRows.length >= 2 && input >= 80_000;
     const isShortChatGroup =
       runId === '__interaction__' &&
@@ -122,6 +160,11 @@ export function buildCacheAudit(rows, options = {}) {
       warm_input_tokens: warm.warmInput,
       warm_cache_read_tokens: warm.warmCache,
       warm_cache_hit_rate: warm.warmHit !== null ? Number(warm.warmHit.toFixed(4)) : null,
+      cache_break_reasons: reasonSummary.reasonCounts,
+      warm_cache_break_reasons: warmReasonSummary.reasonCounts,
+      non_null_cache_break_reasons: reasonSummary.nonNullReasonRows,
+      miss_calls: reasonSummary.missRows,
+      miss_without_reason_calls: reasonSummary.missWithoutReasonRows,
       long_run: isLongRun,
       short_chat_group: isShortChatGroup,
       diagnostic_floor: floor,
@@ -143,6 +186,10 @@ export function buildCacheAudit(rows, options = {}) {
       warm_calls: 0,
       warm_input_tokens: 0,
       warm_cache_read_tokens: 0,
+      cache_break_reasons: {},
+      non_null_cache_break_reasons: 0,
+      miss_calls: 0,
+      miss_without_reason_calls: 0,
       warnings: 0,
     };
     scopeCur.contexts += 1;
@@ -155,6 +202,10 @@ export function buildCacheAudit(rows, options = {}) {
     scopeCur.warm_calls += warm.warmRows.length;
     scopeCur.warm_input_tokens += warm.warmInput;
     scopeCur.warm_cache_read_tokens += warm.warmCache;
+    mergeReasonCounts(scopeCur.cache_break_reasons, reasonSummary.reasonCounts);
+    scopeCur.non_null_cache_break_reasons += reasonSummary.nonNullReasonRows;
+    scopeCur.miss_calls += reasonSummary.missRows;
+    scopeCur.miss_without_reason_calls += reasonSummary.missWithoutReasonRows;
     if (diagnosticWarning) scopeCur.warnings += 1;
     scopeTotals.set(scope, scopeCur);
   }
@@ -180,15 +231,28 @@ export function buildCacheAudit(rows, options = {}) {
         entry.warm_input_tokens > 0
           ? Number((entry.warm_cache_read_tokens / entry.warm_input_tokens).toFixed(4))
           : null,
+      cache_break_reasons: entry.cache_break_reasons,
+      non_null_cache_break_reasons: entry.non_null_cache_break_reasons,
+      miss_calls: entry.miss_calls,
+      miss_without_reason_calls: entry.miss_without_reason_calls,
       diagnostic_warnings: entry.warnings,
     }))
     .sort((a, b) => a.scope.localeCompare(b.scope));
 
   const allBigRows = rows.filter((row) => num(row.input_tokens) >= 1024);
+  const overallReasons = summarizeCacheBreakReasons(rows);
   return {
     cacheAudit,
     scopeAudit,
     warnings,
+    observability: {
+      total_rows: rows.length,
+      non_null_reason_rows: overallReasons.nonNullReasonRows,
+      miss_rows: overallReasons.missRows,
+      miss_without_reason_rows: overallReasons.missWithoutReasonRows,
+      reason_counts: overallReasons.reasonCounts,
+      has_observability: overallReasons.nonNullReasonRows > 0,
+    },
     overall: {
       provider_calls: rows.length,
       input_tokens: sum(rows, 'input_tokens'),
@@ -197,6 +261,10 @@ export function buildCacheAudit(rows, options = {}) {
       cost_usd: sum(rows, 'cost_usd'),
       big_calls: allBigRows.length,
       context_count: contexts.size,
+      non_null_cache_break_reasons: overallReasons.nonNullReasonRows,
+      miss_calls: overallReasons.missRows,
+      miss_without_reason_calls: overallReasons.missWithoutReasonRows,
+      cache_break_reasons: overallReasons.reasonCounts,
     },
   };
 }

@@ -103,41 +103,61 @@ export function validateSubmitVerdict(
       guidance: 'Submit an empty criteria list (criteria: []) instead of inventing criteria.',
     };
   }
+  const matchedExpected: Array<{ readonly id: string; readonly text: string } | undefined> = [];
   if (normalizedExpected.length > 0) {
-    const allowedCriteria = new Map<string, string>();
-    for (const criterion of normalizedExpected) allowedCriteria.set(criterion, criterion);
-    const seenCriteria = new Set<string>();
+    const expectedEntries = normalizedExpected.map((text, index) => ({
+      id: `c${index + 1}`,
+      text,
+    }));
+    const allowedById = new Map<string, { readonly id: string; readonly text: string }>();
+    const allowedByText = new Map<string, { readonly id: string; readonly text: string }>();
+    for (const entry of expectedEntries) {
+      allowedById.set(entry.id.toLowerCase(), entry);
+      if (!allowedByText.has(entry.text)) {
+        allowedByText.set(entry.text, entry);
+      }
+    }
+    const seenIds = new Set<string>();
     for (const criterion of input.criteria) {
-      const normalized = normalizeCriterionText(criterion.criterion);
-      if (!allowedCriteria.has(normalized)) {
+      const normalizedId = criterion.criterion_id?.trim().toLowerCase();
+      const matchedById = normalizedId ? allowedById.get(normalizedId) : undefined;
+      const normalizedText = normalizeCriterionText(criterion.criterion);
+      const matched = matchedById ?? allowedByText.get(normalizedText);
+      if (!matched) {
         return {
           ok: false,
           errorCode: 'ERR_VERDICT_INVALID',
           invalidRefs: [],
           message: `Criterion "${criterion.criterion.slice(0, 120)}" is not in the evaluation packet.`,
-          guidance: 'Use exactly the packet criteria; do not invent or rephrase criteria.',
+          guidance:
+            'Match each packet criterion by its criterion_id (c1, c2, ...) or exact packet criterion text; do not invent criteria.',
         };
       }
-      if (seenCriteria.has(normalized)) {
+      if (seenIds.has(matched.id)) {
         return {
           ok: false,
           errorCode: 'ERR_VERDICT_INVALID',
           invalidRefs: [],
-          message: `Criterion "${criterion.criterion.slice(0, 120)}" is duplicated.`,
+          message: `Criterion "${matched.id}" ("${matched.text.slice(0, 100)}") is duplicated.`,
           guidance: 'Report each packet criterion exactly once.',
         };
       }
-      seenCriteria.add(normalized);
+      seenIds.add(matched.id);
+      matchedExpected.push(matched);
     }
-    const missing = normalizedExpected.filter((criterion) => !seenCriteria.has(criterion));
+    const missing = expectedEntries.filter((entry) => !seenIds.has(entry.id));
     if (missing.length > 0) {
       return {
         ok: false,
         errorCode: 'ERR_VERDICT_INVALID',
         invalidRefs: [],
-        message: `Missing packet criteria: ${missing.slice(0, 3).join('; ').slice(0, 280)}`,
+        message: `Missing packet criteria: ${missing
+          .slice(0, 3)
+          .map((entry) => `${entry.id}: ${entry.text}`)
+          .join('; ')
+          .slice(0, 280)}`,
         guidance:
-          'Include every packet criterion with an honest status before submitting a verdict.',
+          'Include every packet criterion (by criterion_id or exact text) with an honest status before submitting a verdict.',
       };
     }
   }
@@ -275,8 +295,12 @@ export function validateSubmitVerdict(
   const reasons = [
     input.summary.trim(),
     ...input.criteria
+      .map((criterion, index) => ({
+        status: criterion.status,
+        label: matchedExpected[index]?.text ?? criterion.criterion,
+      }))
       .filter((criterion) => criterion.status === 'failed')
-      .map((criterion) => `${criterion.criterion}: ${criterion.status}`)
+      .map((criterion) => `${criterion.label}: ${criterion.status}`)
       .slice(0, 8),
   ].filter((item) => item.length > 0);
   const summary: EvaluatorVerdictSummary = {
@@ -287,12 +311,16 @@ export function validateSubmitVerdict(
       ...input.criteria.flatMap((c) => c.evidence_refs),
     ].filter((ref, index, array) => array.indexOf(ref) === index),
     required_changes: [...input.required_changes],
-    criteria: input.criteria.map((criterion) => ({
-      ...(criterion.criterion_id ? { criterion_id: criterion.criterion_id } : {}),
-      criterion: criterion.criterion,
-      status: criterion.status,
-      evidence_refs: [...criterion.evidence_refs],
-    })),
+    criteria: input.criteria.map((criterion, index) => {
+      const matched = matchedExpected[index];
+      const resolvedId = matched?.id ?? criterion.criterion_id;
+      return {
+        ...(resolvedId ? { criterion_id: resolvedId } : {}),
+        criterion: matched?.text ?? criterion.criterion,
+        status: criterion.status,
+        evidence_refs: [...criterion.evidence_refs],
+      };
+    }),
     ...(input.unavailable_reason ? { unavailable_reason: input.unavailable_reason } : {}),
     verifier_profile: 'evaluator:clean-room',
   };

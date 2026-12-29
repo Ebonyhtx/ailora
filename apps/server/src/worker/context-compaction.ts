@@ -1,9 +1,122 @@
 import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import type { ModelMessage } from 'ai';
 import { defangUntrustedMarkup, wrapUntrustedWorkspaceFile } from '@ailora/protocol';
-import { projectModelText } from '../llm/index.js';
+import { projectModelText, type ModelGateway, type ModelScenario } from '../llm/index.js';
 import { readRunContextJson, writeRunContextJson } from './run-state.js';
+
+export const DEFAULT_WORKER_CONTEXT_WINDOW = 128_000;
+export const WORKER_COMPACTION_TRIGGER_RATIO = 0.7;
+export const WORKER_COMPACTION_TARGET_RATIO = 0.45;
+
+export interface WorkerCompactionThresholds {
+  readonly contextWindow: number;
+  readonly triggerTokens: number;
+  readonly targetTokens: number;
+}
+
+/**
+ * CJK/Latin-aware deterministic token estimator used for worker/verifier context budgeting.
+ */
+export function estimateTextTokens(text: string): number {
+  if (!text) return 0;
+  let nonAscii = 0;
+  let ascii = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) > 0x7f) {
+      nonAscii += 1;
+    } else {
+      ascii += 1;
+    }
+  }
+  return Math.ceil(nonAscii * 1.15 + ascii / 3.8);
+}
+
+export function estimateModelMessageTokens(message: ModelMessage): number {
+  try {
+    const content = message.content;
+    if (typeof content === 'string') {
+      return estimateTextTokens(content) + 6;
+    }
+    if (!Array.isArray(content)) {
+      return estimateTextTokens(JSON.stringify(content ?? '')) + 6;
+    }
+    let total = 6;
+    for (const part of content as readonly unknown[]) {
+      if (!part || typeof part !== 'object') continue;
+      const record = part as Record<string, unknown>;
+      const type = record['type'];
+      if ((type === 'text' || type === 'reasoning') && typeof record['text'] === 'string') {
+        total += estimateTextTokens(record['text']) + 2;
+      } else if (type === 'tool-call') {
+        const toolName = typeof record['toolName'] === 'string' ? record['toolName'] : '';
+        const inputVal = 'input' in record ? record['input'] : record['args'];
+        const serialized = typeof inputVal === 'string' ? inputVal : JSON.stringify(inputVal ?? '');
+        total += estimateTextTokens(toolName) + estimateTextTokens(serialized) + 8;
+      } else if (type === 'tool-result') {
+        const toolName = typeof record['toolName'] === 'string' ? record['toolName'] : '';
+        const outputVal = 'output' in record ? record['output'] : record['result'];
+        const serialized =
+          typeof outputVal === 'string' ? outputVal : JSON.stringify(outputVal ?? '');
+        total += estimateTextTokens(toolName) + estimateTextTokens(serialized) + 8;
+      } else if (type === 'image' || type === 'file') {
+        total += 1_024;
+      } else {
+        total += estimateTextTokens(JSON.stringify(part)) + 4;
+      }
+    }
+    return total;
+  } catch {
+    return 64;
+  }
+}
+
+export function estimateMessagesTokens(
+  messages: readonly ModelMessage[],
+  systemPrompt?: string | undefined,
+): number {
+  let total = systemPrompt ? estimateTextTokens(systemPrompt) + 12 : 0;
+  for (const message of messages) {
+    total += estimateModelMessageTokens(message);
+  }
+  return total;
+}
+
+export function resolveWorkerCompactionThresholds(
+  contextWindow?: number | undefined,
+): WorkerCompactionThresholds {
+  const effectiveWindow =
+    typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow >= 1_024
+      ? Math.floor(contextWindow)
+      : DEFAULT_WORKER_CONTEXT_WINDOW;
+  return {
+    contextWindow: effectiveWindow,
+    triggerTokens: Math.floor(effectiveWindow * WORKER_COMPACTION_TRIGGER_RATIO),
+    targetTokens: Math.floor(effectiveWindow * WORKER_COMPACTION_TARGET_RATIO),
+  };
+}
+
+export function resolveBoundContextWindow(
+  gateway: Pick<ModelGateway, 'isTierReady'> & {
+    readonly getPrimaryRouteMeta?: ModelGateway['getPrimaryRouteMeta'] | undefined;
+  },
+  scenario: ModelScenario,
+  fallbackTier: 'deep' | 'balanced' | 'fast_cheap' = 'balanced',
+): number {
+  if (typeof gateway.getPrimaryRouteMeta === 'function') {
+    try {
+      const meta = gateway.getPrimaryRouteMeta(scenario, fallbackTier);
+      const cw = meta.route?.contextWindow ?? meta.inferred?.contextWindow;
+      if (typeof cw === 'number' && Number.isFinite(cw) && cw >= 1_024) {
+        return Math.floor(cw);
+      }
+    } catch {
+      // Fall back to default context window.
+    }
+  }
+  return DEFAULT_WORKER_CONTEXT_WINDOW;
+}
 
 const ROLLING_CONTEXT_KEY = 'worker_rolling_summary';
 const SUMMARY_MAX_CHARS = 6_000;
@@ -754,6 +867,23 @@ export function buildResumeContextSection(db: DatabaseSync, runId: string): stri
     )
     .get(runId) as CheckpointRow | undefined;
   const rolling = loadRollingContext(db, runId);
+  const hasRollingProgress = Boolean(
+    rolling &&
+    (rolling.covered_step_index >= 0 ||
+      rolling.evidence.length > 0 ||
+      (rolling.summary_md.trim().length > 0 &&
+        !rolling.summary_md.includes('No completed steps recorded yet.'))),
+  );
+  const hasRealCheckpoint = Boolean(
+    checkpoint &&
+    (checkpoint.step_index > 0 ||
+      (typeof checkpoint.next_step === 'string' && checkpoint.next_step.trim().length > 0)),
+  );
+  const hasPriorProgress =
+    (run?.current_round ?? 0) > 0 || planRows.length > 0 || hasRealCheckpoint || hasRollingProgress;
+  if (!hasPriorProgress) {
+    return '';
+  }
 
   const lines: string[] = [];
   lines.push(

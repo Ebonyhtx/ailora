@@ -49,6 +49,8 @@ import {
   type EvaluatorArtifactPreview,
   type EvaluatorArtifactSource,
 } from './artifacts.js';
+
+export const DEFAULT_ARTIFACT_READ_MAX_CHARS = 24_576;
 import { EvaluatorEvidenceLedger, sha256Text } from './evidence.js';
 import { EvaluatorFuses, type EvaluatorFuseResult } from './fuses.js';
 import {
@@ -359,7 +361,7 @@ export class EvaluatorSession {
       tier,
       ...(typeof elasticityRaw === 'number' ? { elasticity: elasticityRaw } : {}),
       ...(taskRootRunIdRaw ? { taskRootRunId: taskRootRunIdRaw } : {}),
-      evidenceCount: this.ledger.size(),
+      evidenceCount: this.progressEvidenceCount(),
     });
     // Root run id is resolved by the budget controller; mirror it for reporting.
     this.rootRunId = this.budget.rootRunId;
@@ -538,15 +540,16 @@ export class EvaluatorSession {
   }
 
   /**
-   * Attaches real session evidence refs to complete frozen previews. The preview text is
-   * already part of the immutable cold-start prompt, so requiring an extra read_library or
-   * artifact_read round-trip only to obtain a receipt adds an uncached tool-result turn and
-   * breaks prompt-cache stability on small artifacts. Incomplete previews never receive a
-   * preview ref and must still be read through the matching tool.
+   * Attaches real session evidence refs to frozen previews (both complete previews and bounded
+   * `[0..previewed_chars]` slices of oversized files). The preview text is already part of the
+   * immutable cold-start prompt, so issuing a preview ref eliminates wasted receipt round-trips;
+   * incomplete previews still keep `preview_complete: false` so explicit `artifact_read` /
+   * `read_library` calls return full requested content beyond the previewed prefix.
    */
   private attachPreviewEvidence(preview: EvaluatorArtifactPreview): EvaluatorArtifactPreview {
     const files = preview.files.map((file) => {
-      if (!file.complete) return file;
+      const previewedChars = file.previewed_chars ?? (file.complete ? file.total_chars : 0);
+      if (!file.complete && previewedChars <= 0) return file;
       const wrappedPath = wrapEvaluatorText(
         `artifact://${this.snapshot.snapshotId}/${file.path}`,
         file.path,
@@ -556,10 +559,12 @@ export class EvaluatorSession {
         path: wrappedPath,
         sha256: file.sha256,
         total_chars: file.total_chars,
+        previewed_chars: previewedChars,
+        preview_range: [0, previewedChars],
         content_omitted: true,
         content_in_preview: true,
         preview_path: wrappedPath,
-        preview_complete: true,
+        preview_complete: file.complete,
       };
       const entry = this.ledger.add({
         kind: 'artifact_read',
@@ -567,11 +572,17 @@ export class EvaluatorSession {
         result: { ...payload, content_sha256: file.sha256 },
         storagePath: this.dataRelativeFor('artifact', file.path),
       });
-      this.previewArtifactEvidence.set(file.path, { ref: entry.evidence_ref, sha256: file.sha256 });
+      if (file.complete) {
+        this.previewArtifactEvidence.set(file.path, {
+          ref: entry.evidence_ref,
+          sha256: file.sha256,
+        });
+      }
       return { ...file, evidence_ref: entry.evidence_ref };
     });
     const libraryItems = (preview.library_items ?? []).map((item) => {
-      if (!item.complete) return item;
+      const previewedChars = item.previewed_chars ?? (item.complete ? item.total_chars : 0);
+      if (!item.complete && previewedChars <= 0) return item;
       const frozen = this.ensureFrozenContextLibraryItem(item.item_id);
       if (!frozen) return item;
       const sourceUri = `library://${item.item_id}`;
@@ -596,13 +607,15 @@ export class EvaluatorSession {
         item_id: item.item_id,
         offset: 0,
         total_chars: item.total_chars,
+        previewed_chars: previewedChars,
+        preview_range: [0, previewedChars],
         content_sha256: item.sha256,
         metadata,
         source_uri: sourceUri,
         content_omitted: true,
         content_in_preview: true,
         preview_path: previewPath,
-        preview_complete: true,
+        preview_complete: item.complete,
         ...(wrappedDuplicatePath ? { duplicate_of_artifact: wrappedDuplicatePath } : {}),
       };
       const entry = this.ledger.add({
@@ -611,10 +624,12 @@ export class EvaluatorSession {
         result: payload,
         storagePath: frozen.storagePath,
       });
-      this.previewLibraryEvidence.set(item.item_id, {
-        ref: entry.evidence_ref,
-        sha256: item.sha256,
-      });
+      if (item.complete) {
+        this.previewLibraryEvidence.set(item.item_id, {
+          ref: entry.evidence_ref,
+          sha256: item.sha256,
+        });
+      }
       return { ...item, evidence_ref: entry.evidence_ref };
     });
     return {
@@ -732,10 +747,10 @@ export class EvaluatorSession {
   }
 
   private progressEvidenceCount(): number {
-    // Complete-preview evidence refs are issued while building the frozen prompt, not as
-    // agent progress; they must not satisfy a budget checkpoint's progress heuristic.
-    const previewCount = this.previewArtifactEvidence.size + this.previewLibraryEvidence.size;
-    return Math.max(0, this.ledger.size() - previewCount);
+    // Frozen-preview evidence refs are issued while building the cold-start prompt (not as
+    // agent progress), so exclude every `frozen_preview` ledger entry consistently at both
+    // session construction and per-round budget checks.
+    return this.ledger.list().filter((entry) => entry.tool_name !== 'frozen_preview').length;
   }
 
   checkBudgetBeforeRound(elapsedMs: number): {
@@ -1428,7 +1443,7 @@ export class EvaluatorSession {
     if (startLine > endLine && !(input.start_line === undefined && input.end_line === undefined)) {
       return { ok: false, error_code: 'ERR_VALIDATION', error: 'start_line must be <= end_line' };
     }
-    const maxChars = input.max_chars ?? 8_000;
+    const maxChars = input.max_chars ?? DEFAULT_ARTIFACT_READ_MAX_CHARS;
     const selected = lines.slice(startLine - 1, endLine).join('\n');
     const clipped = clipUntrustedText(selected, maxChars);
     const truncated = clipped.length < selected.length || startLine > 1 || endLine < totalLines;
@@ -3265,15 +3280,19 @@ export class EvaluatorSession {
           'Rules: Only report visible objective defects (visible error text, broken image/icons, clearly missing required region, obvious layout overflow clipped at viewport edges). Never judge aesthetics, style, taste, direction, pricing or subjective quality. If no objective defect is visible, return [].',
         ].join('\n');
         try {
+          const visionPrefixSha256 = createHash('sha256')
+            .update(`ailora:evaluator:vision:v1:${checks.join(',')}`, 'utf8')
+            .digest('hex');
           const response = await gateway.generateText({
-            tier: gateway.isTierReady('deep') ? 'deep' : 'balanced',
-            scenario: 'creation',
+            tier: gateway.isTierReady('balanced') ? 'balanced' : 'deep',
+            scenario: 'quick',
             plane: 'capabilities',
             layer: 'verifier',
             usageScope: 'verifier',
             traceId: this.spec.traceId,
             runId: this.runId,
             cacheKey: 'ailora:evaluator:vision:v1',
+            prefixSha256: visionPrefixSha256,
             requireVision: true,
             messages: [
               {

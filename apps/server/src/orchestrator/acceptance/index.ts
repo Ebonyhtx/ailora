@@ -71,7 +71,7 @@ import {
   persistVerificationDecision,
   nextVerificationId,
 } from './handoff.js';
-import { runReservedDefectRepair } from './repair.js';
+import { runReservedDefectRepair, shouldEscalateRepairToDeep } from './repair.js';
 import {
   classifyWorkerFailure,
   failureActionFor,
@@ -314,7 +314,12 @@ async function runWorkerAcceptancePipeline(
         }
       }
     }
-    const escalatedAfterRepair = taskState.defect_repair_attempts > 0;
+    const escalatedAfterRepair = shouldEscalateRepairToDeep({
+      db,
+      rootRunId,
+      runId: run.id,
+      defectRepairAttempts: taskState.defect_repair_attempts,
+    });
     const externalCommitmentPreapproved = isRunExternalCommitmentPreapproved(db, run.id);
     const effectiveVerifyDepth =
       brief.verify_depth === 'deep' || escalatedAfterRepair ? 'deep' : brief.verify_depth;
@@ -324,7 +329,8 @@ async function runWorkerAcceptancePipeline(
       criteria,
       brief,
       artifacts,
-      browserSmokeVerified: layer0BrowserSmokeVerified && !escalatedAfterRepair,
+      browserSmokeVerified:
+        layer0BrowserSmokeVerified && !escalatedAfterRepair && brief.verify_depth !== 'deep',
       externalCommitmentPreapproved,
       ...(effectiveVerifyDepth !== undefined ? { verifyDepthOverride: effectiveVerifyDepth } : {}),
     });
@@ -833,8 +839,10 @@ async function runWorkerAcceptancePipeline(
       const humanCriteriaSet = new Set(
         (brief.human_judgment_criteria ?? []).map((criterion) => String(criterion).trim()),
       );
+      const styleNotesSet = new Set((brief.style_notes ?? []).map((note) => String(note).trim()));
       const objectiveCriteria = criteria.filter(
-        (criterion) => !humanCriteriaSet.has(criterion.trim()),
+        (criterion) =>
+          !humanCriteriaSet.has(criterion.trim()) && !styleNotesSet.has(criterion.trim()),
       );
       const snapshotDigest = artifactSnapshotDigest(artifacts);
       const cachedPass = parseRunContextJson<MachinePassCacheRecord>(

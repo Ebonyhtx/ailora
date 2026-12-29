@@ -1,6 +1,7 @@
 export * from './checkpointer.js';
 export * from './recovery.js';
 export * from './progress-events.js';
+export * from './live-activity.js';
 export * from './agent-roles.js';
 export * from './watchdog.js';
 export * from './scheduler.js';

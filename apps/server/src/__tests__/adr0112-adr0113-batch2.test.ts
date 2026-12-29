@@ -753,7 +753,9 @@ describe('ADR-0112 & ADR-0113 Batch 2 invariants', () => {
       });
       expect(isRunExternalCommitmentPreapproved(db, runNonEmail.run.id)).toBe(false);
 
-      // 2) Mixed commitment: email.sent + deliverables MUST still require external_commitment gate.
+      // 2) ADR-0116 decoupled preapprovedExternal: pre-approved email.sent + local report.md
+      //    clears the external_commitment gate while routing report.md honestly by artifact kind
+      //    (R-SURFACE-01 for a single markdown doc; unapproved still stays R-EVAL-EXT-01).
       const mixedRoute = reconcileRoute({
         db,
         run: store.requireRun(spawned.run.id),
@@ -771,8 +773,29 @@ describe('ADR-0112 & ADR-0113 Batch 2 invariants', () => {
         ],
         externalCommitmentPreapproved: true,
       });
-      expect(mixedRoute.matched_rule_id).toBe('R-EVAL-EXT-01');
-      expect(mixedRoute.human_checkpoint_required).toBe(true);
+      expect(mixedRoute.route).toBe('surface_only');
+      expect(mixedRoute.matched_rule_id).toBe('R-SURFACE-01');
+      expect(mixedRoute.human_checkpoint_required).toBe(false);
+
+      const unapprovedMixedRoute = reconcileRoute({
+        db,
+        run: store.requireRun(spawned.run.id),
+        criteria: ['已发送邮件并交付报告'],
+        brief: { deliverable_count: 1, external_commitment: true },
+        artifacts: [
+          {
+            artifactId: 'art_1',
+            title: 'report.md',
+            kind: 'markdown_document',
+            artifactKind: 'document',
+            mimeType: 'text/markdown',
+            bytes: 256,
+          },
+        ],
+        externalCommitmentPreapproved: false,
+      });
+      expect(unapprovedMixedRoute.matched_rule_id).toBe('R-EVAL-EXT-01');
+      expect(unapprovedMixedRoute.human_checkpoint_required).toBe(true);
 
       // 3) Mixed commitment: auto-allowed MCP mutation invalidates preapproval (MAJOR-NEW-1).
       const runMixedMcp = store.spawnRun(
@@ -1023,8 +1046,8 @@ describe('ADR-0112 & ADR-0113 Batch 2 invariants', () => {
 
   describe('Track 2C: KV cache, memory integrity, untrusted delimiters & token budgets', () => {
     it('splits Anthropic systemBlocks into independent cache breakpoints', () => {
-      const immutable = 'A'.repeat(1400);
-      const semiStatic = 'B'.repeat(1400);
+      const immutable = 'A'.repeat(4000);
+      const semiStatic = 'B'.repeat(4000);
       const hinted = applyProviderCacheHints(
         {
           provider: 'anthropic',

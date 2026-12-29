@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Ailora deterministic runtime-contract eval runner (18 offline gates).
+ * Ailora deterministic runtime-contract eval runner (24 offline gates).
  *
  * Runs the same gates as `local-harness.mjs` directly in-process without Promptfoo or network
  * access. Each gate imports the real built server/protocol modules from `apps/server/dist` and
- * `packages/protocol/dist` and checks one architectural invariant (ADR-0021..0029/0046/0053).
+ * `packages/protocol/dist` and checks one architectural invariant (ADR-0021..0029/0046/0053/0116).
  */
 
 import { gates } from './local-harness.mjs';
@@ -204,6 +204,75 @@ const cases = [
     name: '18 Proactive switch archives ordinary updates while approval candidates stay capsules',
     gate: 'proactive_approval_exemption',
     check: (r) => r.ordinary_archived === true && r.approval_capsule === true,
+  },
+  {
+    name: '19 Fast-track reconciliation matrix: zero-artifact R-NONE-01, smoke-verified HTML & docs promotion, source_code R-EVAL-01, app_bundle/deep locks',
+    gate: 'fast_track_reconcile_matrix',
+    check: (r) =>
+      r.zero_artifact_research_none === true &&
+      r.html_promotes_from_eval_01 === true &&
+      r.html_promotes_from_eval_fc_01 === true &&
+      r.markdown_single_promotes_from_fc === true &&
+      r.markdown_multi_promotes_from_fc === true &&
+      r.source_code_inferred_and_routed_eval === true &&
+      r.app_bundle_never_downgrades === true &&
+      r.deep_verify_never_downgrades === true,
+  },
+  {
+    name: '20 Human-gate orthogonality: local aesthetic guidance auto-delivers; human-only/checkpoint/external block; preapproved non-email + local report passes fail-closed',
+    gate: 'human_gate_orthogonality',
+    check: (r) =>
+      r.local_html_auto_delivers === true &&
+      r.local_markdown_auto_delivers === true &&
+      r.human_only_image_requires_human === true &&
+      r.declared_checkpoint_requires_human === true &&
+      r.unapproved_external_requires_human === true &&
+      r.preapproved_non_email_with_local_report === true &&
+      r.pending_approval_fails_closed === true &&
+      r.unbacked_auto_allowed_fails_closed === true,
+  },
+  {
+    name: '21 Live activity schema (zero subagent prose leak), RunLiveActivityRegistry throttling, and WatchObserver honest stall detection + liveness auto-resolve',
+    gate: 'live_activity_and_liveness_auto_resolve',
+    check: (r) =>
+      r.schema_accepts_all_phases === true &&
+      r.schema_rejects_prose_leak === true &&
+      r.registry_available === true &&
+      r.registry_throttles_and_transitions === true &&
+      r.active_stream_prevents_false_liveness === true &&
+      r.silence_emits_open_liveness === true &&
+      r.recovery_auto_resolves_liveness === true &&
+      r.completed_run_auto_resolves_liveness === true &&
+      r.direct_resolve_liveness_works === true,
+  },
+  {
+    name: '22 Evaluator decoupling & preview refs: 128KB preview cap, bounded oversized frozen_preview ref, light/standard balanced+quick binding, criterion_id matching',
+    gate: 'evaluator_decoupling_and_preview_refs',
+    check: (r) =>
+      r.preview_limit_is_128kb === true &&
+      r.oversized_mints_bounded_preview_ref === true &&
+      r.light_standard_binding_uses_balanced_quick === true &&
+      r.verdict_matches_by_criterion_id === true,
+  },
+  {
+    name: '23 Active-turn openai_chat reasoning replay preservation, 20m/64MiB stream OOM ceilings, and zero-false-positive degenerate repetition detector',
+    gate: 'same_turn_reasoning_and_degenerate_detector',
+    check: (r) =>
+      r.active_turn_reasoning_preserved === true &&
+      r.prior_turn_reasoning_stripped === true &&
+      r.cross_model_active_reasoning_stripped === true &&
+      r.stream_oom_ceilings_updated === true &&
+      r.catches_periodic_loop === true &&
+      r.zero_false_positive_rich_html === true &&
+      r.zero_false_positive_long_reasoning === true,
+  },
+  {
+    name: '24 Compaction per-thread mutex (zero UNIQUE seq collision), strict role=user split alignment, and untrusted existing_app_html defanging',
+    gate: 'compaction_mutex_and_user_boundary',
+    check: (r) =>
+      r.concurrent_compaction_zero_unique_error === true &&
+      r.split_aligns_strictly_to_user_boundary === true &&
+      r.existing_app_html_defanged === true,
   },
 ];
 

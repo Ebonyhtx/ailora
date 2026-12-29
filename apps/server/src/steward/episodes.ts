@@ -786,11 +786,97 @@ export function buildLegacyEpisodeFromSummary(input: {
   };
 }
 
+/**
+ * Normalizes a claim or Markdown bullet line for prompt/doc deduplication across
+ * date prefixes and second-person USER.md formatting (`用户` -> `你`).
+ */
+export function normalizeMemoryLineForDedupe(raw: string): string {
+  return raw
+    .replace(/^\s*[-*]\s+/, '')
+    .replace(/^\[\d{4}-\d{2}-\d{2}\]\s*/, '')
+    .replace(/^(?:用户|你)/, '')
+    .replace(/[\s，。！？、；：,.!?;:'"“”‘’]+/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+export interface BaselineMemoryDocs {
+  readonly memoryMd?: string | undefined;
+  readonly userMd?: string | undefined;
+}
+
+export interface LoadPinnedFactsOptions {
+  /**
+   * Exclude pinned `claim` rows already covered by the thread's frozen baseline
+   * `MEMORY.md` / `USER.md` (ADR-0116 C7). Pass `false` to inspect raw hydrated pins,
+   * or pass explicit `{ memoryMd, userMd }` to match an in-memory baseline.
+   * Defaults to `true` (reads `turn_prompt_snapshot_v3:<threadId>`, falling back to `identity_docs`).
+   */
+  readonly excludeCoveredByBaseline?: boolean | BaselineMemoryDocs | undefined;
+}
+
+function loadBaselineMemoryDocsForThread(db: DatabaseSync, threadId: string): BaselineMemoryDocs {
+  try {
+    const snapRow = db
+      .prepare('SELECT value FROM system_meta WHERE key = ?')
+      .get(`turn_prompt_snapshot_v3:${threadId}`) as { value: string } | undefined;
+    if (snapRow) {
+      const parsed = safeJsonParse<{
+        version?: number;
+        baseline?: { memory_md?: unknown; user_md?: unknown };
+      }>(snapRow.value);
+      if (parsed?.version === 3 && parsed.baseline) {
+        return {
+          memoryMd: typeof parsed.baseline.memory_md === 'string' ? parsed.baseline.memory_md : '',
+          userMd: typeof parsed.baseline.user_md === 'string' ? parsed.baseline.user_md : '',
+        };
+      }
+    }
+  } catch {
+    // Fall back to identity_docs below.
+  }
+  try {
+    const docs = db
+      .prepare(
+        "SELECT doc_key, content_md FROM identity_docs WHERE doc_key IN ('MEMORY.md', 'USER.md')",
+      )
+      .all() as Array<{ doc_key: string; content_md: string }>;
+    return {
+      memoryMd: docs.find((d) => d.doc_key === 'MEMORY.md')?.content_md ?? '',
+      userMd: docs.find((d) => d.doc_key === 'USER.md')?.content_md ?? '',
+    };
+  } catch {
+    return { memoryMd: '', userMd: '' };
+  }
+}
+
+function collectCoveredMemoryNorms(docs: BaselineMemoryDocs): Set<string> {
+  const covered = new Set<string>();
+  for (const content of [docs.memoryMd, docs.userMd]) {
+    if (!content) continue;
+    for (const line of content.split(/\r?\n/)) {
+      const norm = normalizeMemoryLineForDedupe(line);
+      if (norm.length >= 3) covered.add(norm);
+    }
+  }
+  return covered;
+}
+
 export function loadPinnedFacts(
   db: DatabaseSync,
   threadId: string,
   nowIso = new Date().toISOString(),
+  options: LoadPinnedFactsOptions = {},
 ): readonly HydratedPinnedFact[] {
+  const excludeOpt = options.excludeCoveredByBaseline ?? true;
+  const coveredNorms =
+    excludeOpt === false
+      ? null
+      : collectCoveredMemoryNorms(
+          typeof excludeOpt === 'object'
+            ? excludeOpt
+            : loadBaselineMemoryDocsForThread(db, threadId),
+        );
   const rows = db
     .prepare(
       `SELECT entity_kind, entity_id
@@ -829,6 +915,10 @@ export function loadPinnedFacts(
       if (claim.status !== 'active' || claim.tier !== 'core') continue;
       if (claim.valid_at && claim.valid_at > nowIso) continue;
       if (claim.invalid_at && claim.invalid_at <= nowIso) continue;
+      if (coveredNorms) {
+        const norm = normalizeMemoryLineForDedupe(claim.text);
+        if (norm.length >= 3 && coveredNorms.has(norm)) continue;
+      }
       facts.push({
         kind: 'claim',
         entityId: claim.id,
@@ -927,18 +1017,29 @@ export function syncPinnedFactsForThread(
   nowIso = new Date().toISOString(),
 ): number {
   let inserted = 0;
-  const coreClaims = db
+  // ADR-0116 C7: pin ONLY thread-local claims (originating from messages in this thread)
+  // that are not already covered by the thread's frozen MEMORY.md / USER.md baseline, plus
+  // active thread-local routines. Never re-inject all 40 global core claims into semiStaticAnchor.
+  const coveredNorms = collectCoveredMemoryNorms(loadBaselineMemoryDocsForThread(db, threadId));
+  const threadLocalClaims = db
     .prepare(
-      `SELECT id FROM claims
-       WHERE status = 'active' AND tier = 'core'
-         AND (valid_at IS NULL OR valid_at <= ?)
-         AND (invalid_at IS NULL OR invalid_at > ?)
-       ORDER BY salience DESC, updated_at DESC, rowid DESC
+      `SELECT c.id, c.text
+       FROM claims c
+       JOIN messages m ON m.id = c.source_message_id
+       WHERE m.thread_id = ?
+         AND c.status = 'active'
+         AND c.tier = 'core'
+         AND (c.valid_at IS NULL OR c.valid_at <= ?)
+         AND (c.invalid_at IS NULL OR c.invalid_at > ?)
+       ORDER BY c.salience DESC, c.updated_at DESC, c.rowid DESC
        LIMIT 40`,
     )
-    .all(nowIso, nowIso) as Array<{ id: string }>;
-  const topClaimIds = new Set(coreClaims.map((claim) => claim.id));
-  for (const claim of coreClaims) {
+    .all(threadId, nowIso, nowIso) as Array<{ id: string; text: string }>;
+  const eligibleClaimIds = new Set<string>();
+  for (const claim of threadLocalClaims) {
+    const norm = normalizeMemoryLineForDedupe(claim.text);
+    if (norm.length >= 3 && coveredNorms.has(norm)) continue;
+    eligibleClaimIds.add(claim.id);
     if (pinThreadFact(db, threadId, 'claim', claim.id, nowIso)) inserted += 1;
   }
   const existingClaimPins = db
@@ -947,7 +1048,7 @@ export function syncPinnedFactsForThread(
     )
     .all(threadId) as Array<{ entity_id: string }>;
   for (const row of existingClaimPins) {
-    if (!topClaimIds.has(row.entity_id)) {
+    if (!eligibleClaimIds.has(row.entity_id)) {
       unpinThreadFact(db, threadId, 'claim', row.entity_id);
     }
   }
@@ -962,8 +1063,19 @@ export function syncPinnedFactsForThread(
          AND (r.goal_id IS NULL OR g.status = 'active')`,
     )
     .all(threadId) as Array<{ id: string }>;
+  const activeRoutineIds = new Set(routines.map((routine) => routine.id));
   for (const routine of routines) {
     if (pinThreadFact(db, threadId, 'routine', routine.id, nowIso)) inserted += 1;
+  }
+  const existingRoutinePins = db
+    .prepare(
+      "SELECT entity_id FROM thread_pinned_facts WHERE thread_id = ? AND entity_kind = 'routine'",
+    )
+    .all(threadId) as Array<{ entity_id: string }>;
+  for (const row of existingRoutinePins) {
+    if (!activeRoutineIds.has(row.entity_id)) {
+      unpinThreadFact(db, threadId, 'routine', row.entity_id);
+    }
   }
   return inserted;
 }

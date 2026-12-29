@@ -262,7 +262,8 @@ function inferFallbackMeta(
         modelKind === 'chat' &&
         (protocol === 'anthropic_messages' ||
           protocol === 'openai_responses' ||
-          protocol === 'openai_chat'),
+          protocol === 'openai_chat' ||
+          (protocol === 'google_genai' && /gemini-(?:2\.5|3|4)(?:[.-]|$)/.test(id))),
       structuredOutput,
       nativeWebSearch,
       midConversationSystem,
@@ -300,6 +301,7 @@ function evaluateCascadingRules(input: {
   readonly reasoningLevels: readonly ExplicitReasoningLevel[];
   readonly defaultReasoningLevel: ExplicitReasoningLevel;
   readonly reasoningParamMap: string | undefined;
+  readonly hasSpecificReasoningParamMap: boolean;
 } {
   const rules = input.rules ?? [];
   const lowerId = input.modelId.trim().toLowerCase();
@@ -318,6 +320,7 @@ function evaluateCascadingRules(input: {
   let midConversationSystem = false;
   let reasoningLevels: readonly ExplicitReasoningLevel[] = [];
   let reasoningParamMap: string | undefined;
+  let specificReasoningParamMap: string | undefined;
 
   const sorted = [...rules].sort(
     (a, b) => CASCADING_TIER_ORDER[a.tier] - CASCADING_TIER_ORDER[b.tier],
@@ -382,7 +385,12 @@ function evaluateCascadingRules(input: {
     }
     if (c.maxOutputTokens !== undefined) maxOutputTokens = c.maxOutputTokens;
     if (c.reasoningLevels !== undefined) reasoningLevels = c.reasoningLevels;
-    if (c.reasoningParamMap !== undefined) reasoningParamMap = c.reasoningParamMap;
+    if (c.reasoningParamMap !== undefined) {
+      reasoningParamMap = c.reasoningParamMap;
+      if (!isWildcardCatchAll) {
+        specificReasoningParamMap = c.reasoningParamMap;
+      }
+    }
   }
 
   const reasoning = reasoningLevels.some((l) => !['off', 'disabled', 'none'].includes(l));
@@ -408,14 +416,16 @@ function evaluateCascadingRules(input: {
       promptCaching:
         input.protocol === 'anthropic_messages' ||
         input.protocol === 'openai_responses' ||
-        input.protocol === 'openai_chat',
+        input.protocol === 'openai_chat' ||
+        (input.protocol === 'google_genai' && /gemini-(?:2\.5|3|4)(?:[.-]|$)/.test(lowerId)),
       structuredOutput: jsonSchema,
       nativeWebSearch,
       midConversationSystem,
     },
     reasoningLevels,
     defaultReasoningLevel,
-    reasoningParamMap,
+    reasoningParamMap: specificReasoningParamMap ?? reasoningParamMap,
+    hasSpecificReasoningParamMap: specificReasoningParamMap !== undefined,
   };
 }
 
@@ -557,7 +567,13 @@ export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMet
         : (ov?.reasoning ?? base.capabilities.reasoning),
     imageGen: ov?.imageGen ?? (modelKind === 'image' || base.capabilities.imageGen),
     videoGen: ov?.videoGen ?? (modelKind === 'video' || base.capabilities.videoGen),
-    promptCaching: ov?.promptCaching ?? base.capabilities.promptCaching,
+    promptCaching:
+      ov?.promptCaching ??
+      (base.capabilities.promptCaching ||
+        (entry?.overridden !== true &&
+          modelKind === 'chat' &&
+          protocol === 'google_genai' &&
+          /gemini-(?:2\.5|3|4)(?:[.-]|$)/i.test(input.modelId))),
     structuredOutput: ov?.structuredOutput ?? base.capabilities.structuredOutput,
     nativeWebSearch: ov?.nativeWebSearch ?? base.capabilities.nativeWebSearch,
     midConversationSystem: ov?.midConversationSystem ?? base.capabilities.midConversationSystem,
@@ -576,9 +592,15 @@ export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMet
       ? pickDefaultReasoningLevel(reasoningLevels)
       : (base.defaultReasoningLevel ?? pickDefaultReasoningLevel(reasoningLevels));
 
-  const baseParamMap = useEntry ? entry.reasoningParamMap : cascade.reasoningParamMap;
+  const baseParamMap = useEntry
+    ? entry.reasoningParamMap
+    : cascade.hasSpecificReasoningParamMap
+      ? cascade.reasoningParamMap
+      : undefined;
   const reasoningParamMap =
-    baseParamMap ?? defaultReasoningParamMapForProtocol(input.modelId, protocol);
+    baseParamMap ??
+    defaultReasoningParamMapForProtocol(input.modelId, protocol) ??
+    cascade.reasoningParamMap;
 
   return {
     matchedEntryId:
@@ -602,6 +624,16 @@ export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMet
   };
 }
 
+function isAnthropicAdaptiveModelId(modelId: string): boolean {
+  return /claude-(?:(?:fable|mythos|opus|sonnet|haiku)-5|(?:opus|sonnet|haiku)-4[.-][678])/i.test(
+    modelId,
+  );
+}
+
+function isGeminiLevelThinkingModelId(modelId: string): boolean {
+  return /gemini-[34](?:[.-]|$)/i.test(modelId);
+}
+
 function defaultReasoningParamMapForProtocol(
   modelId: string,
   protocol: ApiProtocol,
@@ -612,13 +644,17 @@ function defaultReasoningParamMapForProtocol(
   }
   switch (protocol) {
     case 'anthropic_messages':
-      return /deepseek|glm-5\.[234]|glm-4/.test(id)
-        ? 'reasoningLevel == "disabled"\n  ? {\n      "thinking": {\n        "type": "disabled"\n      }\n    }\n  : {\n      "thinking": {\n        "type": "enabled"\n      },\n      "output_config": {\n        "effort": reasoningLevel\n      }\n    }'
-        : 'reasoningLevel == "disabled"\n  ? {\n      "thinking": {\n        "type": "disabled"\n      }\n    }\n  : {\n      "thinking": {\n        "type": "adaptive"\n      },\n      "output_config": {\n        "effort": reasoningLevel == "enabled" ? "high" : reasoningLevel\n      }\n    }';
+      if (/deepseek|glm-5\.[234]|glm-4/.test(id)) {
+        return 'reasoningLevel == "disabled"\n  ? {\n      "thinking": {\n        "type": "disabled"\n      }\n    }\n  : reasoningLevel == "enabled"\n    ? {\n        "thinking": {\n          "type": "enabled"\n        }\n      }\n    : {\n        "thinking": {\n          "type": "enabled"\n        },\n        "output_config": {\n          "effort": reasoningLevel == "minimal" ? "low" : reasoningLevel\n        }\n      }';
+      }
+      if (/claude/.test(id) && !isAnthropicAdaptiveModelId(id)) {
+        return 'reasoningLevel == "disabled"\n  ? {\n      "thinking": {\n        "type": "disabled"\n      }\n    }\n  : {\n      "thinking": {\n        "type": "enabled"\n      }\n    }';
+      }
+      return 'reasoningLevel == "disabled"\n  ? {\n      "thinking": {\n        "type": "disabled"\n      }\n    }\n  : {\n      "thinking": {\n        "type": "adaptive"\n      },\n      "output_config": {\n        "effort": reasoningLevel == "enabled" ? "high" : reasoningLevel == "minimal" ? "low" : reasoningLevel\n      }\n    }';
     case 'openai_responses':
       return '{\n  "reasoning": {\n    "effort": reasoningLevel == "disabled" ? "none" : reasoningLevel == "enabled" ? "high" : reasoningLevel\n  }\n}';
     case 'google_genai':
-      return /gemini-4/.test(id)
+      return isGeminiLevelThinkingModelId(id)
         ? '{\n  "generationConfig": {\n    "thinkingConfig": {\n      "thinkingLevel": reasoningLevel\n    }\n  }\n}'
         : '{\n  "generationConfig": {\n    "thinkingConfig": {\n      "thinkingBudget": reasoningLevel == "disabled" || reasoningLevel == "off" ? 0 : 8192\n    }\n  }\n}';
     case 'openai_chat':
@@ -668,6 +704,331 @@ export function resolveReasoningBudgetTokens(effort: ReasoningEffort): {
     case 'default':
     default:
       return { anthropicBudget: 8_192, googleBudget: 4_096 };
+  }
+}
+
+const O_SERIES_MODEL_RE = /^(?:openai\/)?o(?:1|3|4)(?:-mini|-pro)?$/i;
+const GPT5_MODEL_RE = /^(?:openai\/)?gpt-5/i;
+const GPT6_MODEL_RE = /^(?:openai\/)?gpt-6/i;
+
+const VALID_ANTHROPIC_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+const VALID_OPENAI_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const VALID_GOOGLE_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
+
+function normalizeAnthropicEffort(raw: string): string | undefined {
+  if (VALID_ANTHROPIC_EFFORTS.has(raw)) return raw;
+  if (raw === 'minimal') return 'low';
+  if (raw === 'enabled') return 'high';
+  return undefined;
+}
+
+function normalizeOpenAiReasoningEffort(raw: string): string | undefined {
+  if (VALID_OPENAI_EFFORTS.has(raw)) return raw;
+  if (raw === 'enabled') return 'high';
+  if (raw === 'off' || raw === 'disabled') return 'none';
+  return undefined;
+}
+
+function normalizeGoogleThinkingLevel(
+  raw: string,
+  googleOffThinkingLevel: string,
+): string | undefined {
+  if (isOffReasoningLevel(raw as ReasoningEffort)) return googleOffThinkingLevel;
+  if (VALID_GOOGLE_THINKING_LEVELS.has(raw)) return raw;
+  if (raw === 'enabled') return 'high';
+  if (raw === 'max') return 'xhigh';
+  return undefined;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function applyEvaluatedReasoningParamMap(params: {
+  readonly protocol: ApiProtocol;
+  readonly provider: ProviderKind;
+  readonly modelId: string;
+  readonly effort: ReasoningEffort;
+  readonly reasoningLevels: readonly ExplicitReasoningLevel[];
+  readonly budgets: { readonly anthropicBudget: number; readonly googleBudget: number };
+  readonly googleOffThinkingLevel: string;
+  readonly explicitParamMap: boolean;
+  readonly compatibleNamespaceSuppressed: boolean;
+  readonly mapped: Record<string, unknown>;
+  readonly finalOptions: Record<string, Record<string, unknown>>;
+}): void {
+  const {
+    protocol,
+    provider,
+    modelId,
+    effort,
+    reasoningLevels,
+    budgets,
+    googleOffThinkingLevel,
+    explicitParamMap,
+    compatibleNamespaceSuppressed,
+    mapped,
+    finalOptions,
+  } = params;
+
+  switch (protocol) {
+    case 'openai_chat': {
+      if (provider !== 'openai') {
+        if (compatibleNamespaceSuppressed) return;
+        const existing = { ...(finalOptions['ailoraCompatible'] ?? {}) };
+        delete existing['reasoningEffort'];
+        for (const [key, value] of Object.entries(mapped)) {
+          existing[key] = value;
+        }
+        if (Object.keys(existing).length > 0) {
+          finalOptions['ailoraCompatible'] = existing;
+        } else {
+          delete finalOptions['ailoraCompatible'];
+        }
+        return;
+      }
+      const existing = { ...(finalOptions['openai'] ?? {}) };
+      const reasoningObj = isPlainRecord(mapped['reasoning']) ? mapped['reasoning'] : undefined;
+      const mappedEffort =
+        typeof mapped['reasoning_effort'] === 'string'
+          ? mapped['reasoning_effort']
+          : typeof reasoningObj?.['effort'] === 'string'
+            ? reasoningObj['effort']
+            : undefined;
+      if (mappedEffort !== undefined) {
+        const normalizedEffort = normalizeOpenAiReasoningEffort(mappedEffort);
+        if (!explicitParamMap && O_SERIES_MODEL_RE.test(modelId) && isOffReasoningLevel(effort)) {
+          delete existing['reasoningEffort'];
+        } else if (
+          !explicitParamMap &&
+          GPT5_MODEL_RE.test(modelId) &&
+          !reasoningLevels.includes('none') &&
+          isOffReasoningLevel(effort)
+        ) {
+          existing['reasoningEffort'] = 'minimal';
+        } else if (!explicitParamMap && isOffReasoningLevel(effort)) {
+          existing['reasoningEffort'] = 'none';
+        } else if (
+          !explicitParamMap &&
+          normalizedEffort === 'max' &&
+          !reasoningLevels.includes('max') &&
+          !GPT6_MODEL_RE.test(modelId)
+        ) {
+          existing['reasoningEffort'] = 'high';
+        } else if (normalizedEffort !== undefined) {
+          existing['reasoningEffort'] = normalizedEffort;
+        } else {
+          delete existing['reasoningEffort'];
+        }
+      } else if (Object.keys(mapped).length === 0 && explicitParamMap) {
+        delete existing['reasoningEffort'];
+      }
+      if (Object.keys(existing).length > 0) {
+        finalOptions['openai'] = existing;
+      } else {
+        delete finalOptions['openai'];
+      }
+      return;
+    }
+
+    case 'openai_responses': {
+      const existing = { ...(finalOptions['openai'] ?? {}) };
+      const reasoningObj = isPlainRecord(mapped['reasoning']) ? mapped['reasoning'] : undefined;
+      const mappedEffort =
+        typeof reasoningObj?.['effort'] === 'string'
+          ? reasoningObj['effort']
+          : typeof mapped['reasoning_effort'] === 'string'
+            ? mapped['reasoning_effort']
+            : undefined;
+      if (mappedEffort !== undefined) {
+        const normalizedEffort = normalizeOpenAiReasoningEffort(mappedEffort);
+        if (!explicitParamMap && O_SERIES_MODEL_RE.test(modelId) && isOffReasoningLevel(effort)) {
+          delete existing['reasoningEffort'];
+        } else if (
+          !explicitParamMap &&
+          GPT5_MODEL_RE.test(modelId) &&
+          !reasoningLevels.includes('none') &&
+          isOffReasoningLevel(effort)
+        ) {
+          existing['reasoningEffort'] = 'minimal';
+        } else if (!explicitParamMap && isOffReasoningLevel(effort)) {
+          existing['reasoningEffort'] = 'none';
+        } else if (
+          !explicitParamMap &&
+          normalizedEffort === 'max' &&
+          !reasoningLevels.includes('max') &&
+          !GPT6_MODEL_RE.test(modelId)
+        ) {
+          existing['reasoningEffort'] = 'high';
+        } else if (normalizedEffort !== undefined) {
+          existing['reasoningEffort'] = normalizedEffort;
+        } else {
+          delete existing['reasoningEffort'];
+        }
+      } else if (Object.keys(mapped).length === 0 && explicitParamMap) {
+        delete existing['reasoningEffort'];
+      }
+      if (Object.keys(existing).length > 0) {
+        finalOptions['openai'] = existing;
+      } else {
+        delete finalOptions['openai'];
+      }
+      return;
+    }
+
+    case 'anthropic_messages': {
+      if (Object.keys(mapped).length === 0) {
+        if (explicitParamMap && finalOptions['anthropic']) {
+          const existing = { ...finalOptions['anthropic'] };
+          delete existing['thinking'];
+          delete existing['effort'];
+          if (Object.keys(existing).length > 0) {
+            finalOptions['anthropic'] = existing;
+          } else {
+            delete finalOptions['anthropic'];
+          }
+        }
+        return;
+      }
+      const existing = { ...(finalOptions['anthropic'] ?? {}) };
+      delete existing['thinking'];
+      delete existing['effort'];
+
+      // Catalog models with level-only rules (e.g. Claude 5 / Kimi / Qwen) may omit a
+      // `disabled` ternary branch; an explicit off/disabled/none request must still disable thinking.
+      if (!explicitParamMap && isOffReasoningLevel(effort)) {
+        existing['thinking'] = { type: 'disabled' };
+        finalOptions['anthropic'] = existing;
+        return;
+      }
+
+      const thinkingObj = isPlainRecord(mapped['thinking']) ? mapped['thinking'] : undefined;
+      const outputConfigObj = isPlainRecord(mapped['output_config'])
+        ? mapped['output_config']
+        : undefined;
+      const mappedEffort =
+        typeof outputConfigObj?.['effort'] === 'string' ? outputConfigObj['effort'] : undefined;
+      const thinkingType =
+        typeof thinkingObj?.['type'] === 'string' ? thinkingObj['type'] : undefined;
+
+      if (thinkingType === 'disabled') {
+        existing['thinking'] = { type: 'disabled' };
+      } else if (thinkingType === 'adaptive') {
+        existing['thinking'] = { type: 'adaptive' };
+      } else if (thinkingType === 'between_tools') {
+        existing['thinking'] = { type: 'between_tools' };
+      } else if (thinkingType === 'enabled') {
+        const rawBudget = thinkingObj?.['budget_tokens'] ?? thinkingObj?.['budgetTokens'];
+        const budgetTokens =
+          typeof rawBudget === 'number' && Number.isFinite(rawBudget) && rawBudget > 0
+            ? Math.floor(rawBudget)
+            : budgets.anthropicBudget;
+        existing['thinking'] =
+          budgetTokens > 0 ? { type: 'enabled', budgetTokens } : { type: 'enabled' };
+      }
+
+      if (mappedEffort !== undefined && thinkingType !== 'disabled') {
+        // Toggle-only `type: 'enabled'` models (e.g. deepseek-reasoner, GLM-4.6V) must not emit
+        // invalid `effort: 'enabled'`; omit `effort` when binary `'enabled'` is paired with `type: 'enabled'`.
+        if (!(thinkingType === 'enabled' && mappedEffort === 'enabled')) {
+          let normalizedEffort = normalizeAnthropicEffort(mappedEffort);
+          if (
+            thinkingType === 'between_tools' &&
+            (normalizedEffort === 'xhigh' || normalizedEffort === 'max')
+          ) {
+            normalizedEffort = 'high';
+          }
+          if (normalizedEffort !== undefined) {
+            existing['effort'] = normalizedEffort;
+          }
+        }
+      }
+
+      if (Object.keys(existing).length > 0) {
+        finalOptions['anthropic'] = existing;
+      } else {
+        delete finalOptions['anthropic'];
+      }
+      return;
+    }
+
+    case 'google_genai': {
+      if (Object.keys(mapped).length === 0) {
+        if (explicitParamMap && finalOptions['google']) {
+          const existing = { ...finalOptions['google'] };
+          delete existing['thinkingConfig'];
+          if (Object.keys(existing).length > 0) {
+            finalOptions['google'] = existing;
+          } else {
+            delete finalOptions['google'];
+          }
+        }
+        return;
+      }
+      const genConfig = isPlainRecord(mapped['generationConfig'])
+        ? mapped['generationConfig']
+        : undefined;
+      const thinkingConfig = isPlainRecord(genConfig?.['thinkingConfig'])
+        ? genConfig['thinkingConfig']
+        : isPlainRecord(mapped['thinking'])
+          ? mapped['thinking']
+          : undefined;
+      if (!thinkingConfig) return;
+
+      const existing = { ...(finalOptions['google'] ?? {}) };
+      if (typeof thinkingConfig['thinkingLevel'] === 'string') {
+        const rawLevel = thinkingConfig['thinkingLevel'];
+        const normalizedLevel =
+          !explicitParamMap && isOffReasoningLevel(effort)
+            ? googleOffThinkingLevel
+            : (normalizeGoogleThinkingLevel(rawLevel, googleOffThinkingLevel) ??
+              googleOffThinkingLevel);
+        const includeThoughts =
+          typeof thinkingConfig['includeThoughts'] === 'boolean'
+            ? thinkingConfig['includeThoughts']
+            : true;
+        existing['thinkingConfig'] = {
+          includeThoughts,
+          thinkingLevel: normalizedLevel,
+        };
+      } else if (
+        typeof thinkingConfig['thinkingBudget'] === 'number' &&
+        Number.isFinite(thinkingConfig['thinkingBudget'])
+      ) {
+        const rawBudget =
+          !explicitParamMap && isOffReasoningLevel(effort)
+            ? 0
+            : Math.floor(thinkingConfig['thinkingBudget']);
+        if (rawBudget <= 0) {
+          if (!explicitParamMap && isGeminiLevelThinkingModelId(modelId)) {
+            existing['thinkingConfig'] = {
+              includeThoughts: true,
+              thinkingLevel: googleOffThinkingLevel,
+            };
+          } else {
+            existing['thinkingConfig'] = { thinkingBudget: 0 };
+          }
+        } else {
+          const includeThoughts =
+            typeof thinkingConfig['includeThoughts'] === 'boolean'
+              ? thinkingConfig['includeThoughts']
+              : true;
+          const resolvedBudget =
+            explicitParamMap || budgets.googleBudget <= 0 ? rawBudget : budgets.googleBudget;
+          existing['thinkingConfig'] = {
+            includeThoughts,
+            thinkingBudget: resolvedBudget,
+          };
+        }
+      }
+
+      if (Object.keys(existing).length > 0) {
+        finalOptions['google'] = existing;
+      } else {
+        delete finalOptions['google'];
+      }
+      return;
+    }
   }
 }
 
@@ -763,6 +1124,14 @@ export function compileProviderRequestOptions(
       canonicalizeReasoningLevel(requestedEffort, meta.reasoningLevels) ?? requestedEffort;
     const budgets = resolveReasoningBudgetTokens(effort);
     const siteHost = extractHost(input.baseUrl);
+    const googleOffThinkingLevel = meta.reasoningLevels.includes('minimal')
+      ? 'minimal'
+      : meta.reasoningLevels.includes('low')
+        ? 'low'
+        : 'minimal';
+    const anthropicEffort = normalizeAnthropicEffort(effort) ?? 'medium';
+    const googleThinkingLevel =
+      normalizeGoogleThinkingLevel(effort, googleOffThinkingLevel) ?? 'medium';
 
     const context: ModelOptionContext & Record<string, unknown> = {
       provider: input.provider,
@@ -772,8 +1141,11 @@ export function compileProviderRequestOptions(
       modelKind: meta.modelKind,
       siteHost: siteHost ?? '',
       reasoningEffort: effort,
+      anthropicEffort,
       reasoningBudgetTokens: budgets.anthropicBudget,
       googleThinkingBudget: budgets.googleBudget,
+      googleThinkingLevel,
+      googleOffThinkingLevel,
       contextWindow: meta.contextWindow,
       maxOutputTokens: meta.maxOutputTokens,
       capabilities: meta.capabilities,
@@ -806,34 +1178,28 @@ export function compileProviderRequestOptions(
       }
     }
 
-    // The per-model `reasoningParamMap` describes raw wire-level reasoning parameters for
-    // OpenAI-compatible chat relays (e.g. DeepSeek `thinking: { type: "disabled" }`), which the
-    // SDK's generic `reasoningEffort` option cannot express. `@ai-sdk/openai-compatible` passes
-    // unknown provider-option keys through to the request body, so the evaluated map replaces
-    // the generic camelCase `reasoningEffort` option for compatible-chat routes only. Native
-    // OpenAI/Anthropic/Google SDKs keep their typed rule-compiled options.
+    // Unified 4-protocol `reasoningParamMap` evaluation: translates each model's wire-level
+    // reasoningParamMap expression into the target AI SDK provider options shape across
+    // `openai_chat`, `openai_responses`, `anthropic_messages`, and `google_genai`.
     const reasoningParamMap = input.reasoningParamMap ?? meta.reasoningParamMap;
-    if (
-      input.provider !== 'openai' &&
-      meta.protocol === 'openai_chat' &&
-      effort !== 'default' &&
-      !compatibleNamespaceSuppressed &&
-      reasoningParamMap !== undefined
-    ) {
+    if (effort !== 'default' && reasoningParamMap !== undefined) {
       const mapped = evaluateReasoningParamMap(reasoningParamMap, effort, {
         offAlias: meta.reasoningLevels.find((level) => isOffReasoningLevel(level)) ?? 'none',
       });
       if (mapped !== undefined) {
-        const existing = { ...(finalOptions['ailoraCompatible'] ?? {}) };
-        delete existing['reasoningEffort'];
-        for (const [key, value] of Object.entries(mapped)) {
-          existing[key] = value;
-        }
-        if (Object.keys(existing).length > 0) {
-          finalOptions['ailoraCompatible'] = existing;
-        } else {
-          delete finalOptions['ailoraCompatible'];
-        }
+        applyEvaluatedReasoningParamMap({
+          protocol: meta.protocol,
+          provider: input.provider,
+          modelId: input.modelId,
+          effort,
+          reasoningLevels: meta.reasoningLevels,
+          budgets,
+          googleOffThinkingLevel,
+          explicitParamMap: input.reasoningParamMap !== undefined,
+          compatibleNamespaceSuppressed,
+          mapped,
+          finalOptions,
+        });
       }
     }
 

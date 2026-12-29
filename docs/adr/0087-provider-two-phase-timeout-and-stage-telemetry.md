@@ -1,10 +1,11 @@
 # ADR-0087: Provider Two-Phase Timeout Contract, Stage Telemetry & E2E Root-Cause Surfacing
 
-- **Status**: Accepted and implemented (2026-12-25)
+- **Status**: Accepted and implemented (2026-12-25; runaway-stream ceilings amended by ADR-0116)
 - **Date**: 2026-12-25
 - **Domains**: LLM / Config / Protocol / Diagnostics / Testing / E2E
 - **Amends**: ADR-0085 §2 (replaces the 90,000 ms global response-header timeout default with a 300,000 ms chat response-header default, 60,000 ms embedding default, 300,000 ms stream-idle chunk timeout, optional provider/model overrides, and secret-free stage telemetry)
-- **Related**: ADR-0075, ADR-0076, ADR-0085
+- **Amended by**: ADR-0116 (reverts transport-layer total stream duration/byte caps from 360 s / 8 MiB to 1,200,000 ms (20 m) / 64 MiB OOM safety ceilings and handles runaway repetition loops via `fullStream` frame-by-frame consumption with channel-isolated `ERR_LLM_DEGENERATE_STREAM` detection)
+- **Related**: ADR-0075, ADR-0076, ADR-0085, ADR-0116
 
 ## Context
 
@@ -24,7 +25,7 @@ Real long-horizon creation tasks and full-session acceptance runs exposed three 
 - **Stream chunk idle timeout & runaway-stream circuit breakers**:
   - Non-null response bodies (excluding null-body HTTP statuses `101`/`204`/`205`/`304`) enforce a per-chunk idle read timeout defaulting to **`300,000 ms`** (`DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS = 300_000`; `AILORA_LLM_STREAM_IDLE_TIMEOUT_MS` clamped `1,000..600,000 ms`; optional `ProviderEntryV2.streamIdleTimeoutMs` / `ModelEntryV2.streamIdleTimeoutMs`).
   - Every received byte chunk resets the idle timer so normal long-running streams complete cleanly. If zero bytes arrive for `streamIdleTimeoutMs`, the wrapper aborts the underlying fetch socket and rejects with a retryable `TimeoutError` (`timeoutPhase: 'stream_idle'`).
-  - To prevent runaway reasoning loops (continuous trickle of SSE chunks over tens of minutes or tens of megabytes) from stalling a worker step indefinitely, the same body wrapper also enforces a bounded total stream duration (`DEFAULT_LLM_STREAM_MAX_DURATION_MS = 360_000`; unset default floored at `max(360_000, streamIdleTimeoutMs)`; `AILORA_LLM_STREAM_MAX_DURATION_MS` clamped `1,000..1,800,000 ms`, `timeoutPhase: 'stream_max_duration'`) and a bounded cumulative raw byte budget (`DEFAULT_LLM_STREAM_MAX_BYTES = 8 MiB`, `AILORA_LLM_STREAM_MAX_BYTES` clamped `64 KiB..64 MiB`, `timeoutPhase: 'stream_max_bytes'`). Unlike transient header/idle timeouts, `ModelGateway` does **not** same-route-retry `stream_max_duration` or `stream_max_bytes` — it fails over immediately to the next candidate or fails fast without hammering the runaway route 2 more times.
+  - To guard against runaway memory growth or unbounded streams without aborting legitimate deep reasoning or large file generation, the body wrapper enforces OOM safety ceilings (**amended by ADR-0116** from the initial `360_000 ms / 8 MiB` defaults to `DEFAULT_LLM_STREAM_MAX_DURATION_MS = 1_200_000` (20 m), unset default floored at `max(1_200_000, streamIdleTimeoutMs)`, `AILORA_LLM_STREAM_MAX_DURATION_MS` clamped `1,000..3,600,000 ms`, `timeoutPhase: 'stream_max_duration'`; and `DEFAULT_LLM_STREAM_MAX_BYTES = 64 MiB`, `AILORA_LLM_STREAM_MAX_BYTES` clamped `64 KiB..256 MiB`, `timeoutPhase: 'stream_max_bytes'`). Runaway repetition loops are instead detected directly during `fullStream` consumption via ADR-0116's channel-isolated zero-regex repetition detector (`ERR_LLM_DEGENERATE_STREAM`, non-retryable HTTP `502`). Unlike transient header/idle timeouts, `ModelGateway` does **not** same-route-retry `stream_max_duration`, `stream_max_bytes`, or `ERR_LLM_DEGENERATE_STREAM`.
 - Caller `AbortSignal` budgets (such as main presentation 30s/60s caps, evaluator budgets, and user `/stop` cancellations) remain linked across both header and body phases.
 - No new UI controls or top-level dependencies are added; existing `llm_providers_v2` records and backups without optional timeout fields remain fully valid without migration.
 

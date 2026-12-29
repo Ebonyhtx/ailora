@@ -5,6 +5,7 @@ import {
   type AcceptanceEvidence,
   type BrowserSessionPort,
   type EvalBudgetTier,
+  type LlmStreamActivityEvent,
   type RouteDecision,
   type VerificationDecision,
 } from '@ailora/protocol';
@@ -15,6 +16,7 @@ import {
   BuiltinGeneralWorkerAdapter,
   type WorkerExecutionContext,
   type WorkerRunResult,
+  type WorkerStreamProgressOptions,
   type WorkerTaskSpec,
 } from '../../worker/index.js';
 import {
@@ -29,8 +31,14 @@ import {
   type StagedEvaluatorArtifacts,
 } from '../../worker/evaluator/index.js';
 import type { RunRow, RunStore } from '../checkpointer.js';
+import {
+  getBoundRunLiveActivityRegistry,
+  wrapGatewayWithLiveActivity,
+  type RunLiveActivityRegistry,
+} from '../live-activity.js';
 import { setRunAcceptancePhase } from '../watchdog.js';
 import {
+  canonicalKindForArtifact,
   parseRunContextJson,
   runtimeSafeTitle,
   safeText,
@@ -66,8 +74,9 @@ function buildEvaluatorPacket(params: {
   const humanCriteria = new Set(
     (params.brief.human_judgment_criteria ?? []).map((criterion) => String(criterion).trim()),
   );
+  const styleNotes = new Set((params.brief.style_notes ?? []).map((note) => String(note).trim()));
   const objectiveCriteria = params.criteria.filter(
-    (criterion) => !humanCriteria.has(criterion.trim()),
+    (criterion) => !humanCriteria.has(criterion.trim()) && !styleNotes.has(criterion.trim()),
   );
   return {
     goal: params.goal,
@@ -94,7 +103,9 @@ function pickTier(params: {
   readonly brief: BriefJson;
 }): EvalBudgetTier {
   const kinds = params.artifacts.map((artifact) =>
-    artifact.presentationSurface === 'app_bundle' ? 'app_bundle' : artifact.kind,
+    artifact.presentationSurface === 'app_bundle'
+      ? 'app_bundle'
+      : canonicalKindForArtifact(artifact),
   );
   return selectEvaluatorBudgetTier({
     deliverableCount: params.artifacts.length,
@@ -181,6 +192,7 @@ export async function runCleanRoomEvaluator(params: {
   readonly sandboxImage?: string | undefined;
   readonly browserPort?: BrowserSessionPort | undefined;
   readonly approvalGate?: ApprovalGate | undefined;
+  readonly liveActivityRegistry?: RunLiveActivityRegistry | undefined;
 }): Promise<CleanRoomEvaluatorOutcome> {
   const verificationId = nextVerificationId();
   let verifierRunId: string | null = null;
@@ -365,10 +377,61 @@ export async function runCleanRoomEvaluator(params: {
         carrier_evidence: params.carrierEvidence.slice(0, 32),
       },
     };
-    const ctx: WorkerExecutionContext = {
+    const liveActivityRegistry =
+      params.liveActivityRegistry ?? getBoundRunLiveActivityRegistry(taskRootRunId);
+    const verifyStartedAtMs = Date.now();
+    let verifyLastStreamedBytes = 0;
+    let verifyStepIndex = 0;
+    const recordVerifyingActivity = (input: {
+      readonly stepIndex?: number | undefined;
+      readonly toolName?: string | undefined;
+      readonly streamedBytes?: number | undefined;
+      readonly elapsedMs?: number | undefined;
+    }): void => {
+      if (!liveActivityRegistry) return;
+      liveActivityRegistry.record({
+        runId: taskRootRunId,
+        threadId: params.threadId,
+        phase: 'verifying',
+        ...(input.stepIndex !== undefined ? { stepIndex: input.stepIndex } : {}),
+        ...(input.toolName !== undefined ? { toolName: input.toolName } : {}),
+        streamedBytes: input.streamedBytes ?? verifyLastStreamedBytes,
+        elapsedMs: Math.max(input.elapsedMs ?? 0, Math.max(0, Date.now() - verifyStartedAtMs)),
+      });
+    };
+    const evaluatorOnStreamProgress = (event: LlmStreamActivityEvent): void => {
+      verifyStepIndex = event.stepIndex;
+      verifyLastStreamedBytes = event.streamedBytes;
+      recordVerifyingActivity({
+        stepIndex: event.stepIndex,
+        toolName: event.toolName,
+        streamedBytes: event.streamedBytes,
+        elapsedMs: event.elapsedMs,
+      });
+    };
+    const evaluatorOnToolExecutionStart = (info: {
+      readonly toolName: string;
+      readonly toolCallId?: string | undefined;
+      readonly input?: unknown;
+    }): void => {
+      recordVerifyingActivity({
+        stepIndex: verifyStepIndex,
+        toolName: info.toolName,
+        streamedBytes: verifyLastStreamedBytes,
+      });
+    };
+    const evaluatorGateway = liveActivityRegistry
+      ? wrapGatewayWithLiveActivity(params.gateway, {
+          onStreamProgress: evaluatorOnStreamProgress,
+          onToolExecutionStart: evaluatorOnToolExecutionStart,
+        })
+      : params.gateway;
+    recordVerifyingActivity({ stepIndex: 0, streamedBytes: 0, elapsedMs: 0 });
+
+    const ctx: WorkerExecutionContext & WorkerStreamProgressOptions = {
       db: params.db,
       dataDir: params.dataDir,
-      gateway: params.gateway,
+      gateway: evaluatorGateway,
       approvalGate:
         params.approvalGate ??
         ({
@@ -384,6 +447,7 @@ export async function runCleanRoomEvaluator(params: {
         : {}),
       abortSignal: evaluatorAbort.signal,
       drainSteers: () => [],
+      ...(liveActivityRegistry ? { onStreamProgress: evaluatorOnStreamProgress } : {}),
     };
     try {
       verifierRes = await adapter.execute(spec, ctx);

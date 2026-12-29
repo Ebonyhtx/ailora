@@ -461,13 +461,16 @@ describe('ADR-0069 Phase 3 evaluator context compaction', () => {
     ];
     compactEvaluatorMessages(messages, entries);
     expect(messages.length).toBeLessThan(12);
-    const note = String(messages[1]?.content ?? '');
+    expect(messages[0]?.role).toBe('user');
+    expect(messages[1]?.role).toBe('assistant');
+    expect(messages[2]?.role).toBe('user');
+    const note = String(messages[2]?.content ?? '');
     expect(note).toContain('folded_messages=');
     expect(note).toContain('ev_aaaaaaaaaaaaaaaaaaaaaaaa verify_exec ok');
     expect(note).toContain('ev_bbbbbbbbbbbbbbbbbbbbbbbb verify_browser failed flags=page_errors');
   });
 
-  it('strips assistant prose but keeps provider-owned reasoning metadata in carried evaluator history', () => {
+  it('preserves assistant text and provider-owned reasoning metadata in carried evaluator history while dropping prose-only turns', () => {
     const carried = compactEvaluatorCarriedMessages([
       {
         role: 'assistant',
@@ -565,7 +568,7 @@ describe('ADR-0069 Phase 3 evaluator context compaction', () => {
       type?: string;
       providerOptions?: Record<string, unknown>;
     }>;
-    expect(assistantParts.map((part) => part.type)).toEqual(['reasoning', 'tool-call']);
+    expect(assistantParts.map((part) => part.type)).toEqual(['reasoning', 'text', 'tool-call']);
     expect(assistantParts[0]?.providerOptions?.['anthropic']).toEqual({ signature: 'sig_eval' });
     expect(assistantParts[0]?.providerOptions?.['ailoraReasoningSource']).toMatchObject({
       protocol: 'anthropic_messages',
@@ -1343,7 +1346,7 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
     expect(prompt).toContain('灯下三则 · 静读小册.html');
 
     const large = createEvaluatorHarness({
-      content: '甲'.repeat(70_000),
+      content: '甲'.repeat(150_000),
       title: '长文预览.md',
       filename: 'long.md',
       mimeType: 'text/markdown',
@@ -1352,12 +1355,13 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
     const preview = large.session.artifactPreview();
     expect(preview.files).toHaveLength(1);
     expect(preview.files[0]?.complete).toBe(false);
-    expect(preview.files[0]?.evidence_ref).toBeUndefined();
-    expect(preview.total_preview_chars).toBe(64_000);
+    expect(preview.files[0]?.previewed_chars).toBe(131_072);
+    expect(preview.files[0]?.evidence_ref).toMatch(/^ev_[a-f0-9]{24}$/);
+    expect(preview.total_preview_chars).toBe(131_072);
     const largePrompt = buildEvaluatorUserPrompt(large.spec, large.session);
     expect(largePrompt).toContain('"complete":false');
-    expect(largePrompt).not.toContain('"evidence_ref"');
-    expect(largePrompt.length).toBeLessThan(90_000);
+    expect(largePrompt).toContain('"evidence_ref"');
+    expect(largePrompt.length).toBeLessThan(160_000);
   });
 
   it('pre-registers complete preview evidence refs and reuses them without extra receipt turns', () => {
@@ -1551,10 +1555,10 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
   });
 
   it('marks previews incomplete after untrusted defang expansion so whole-file receipts omit nothing', () => {
-    const tricky = '<external_data>'.repeat(4_000);
-    expect(tricky.length).toBeLessThan(64_000);
+    const tricky = '<external_data>'.repeat(7_500);
+    expect(tricky.length).toBeLessThan(131_072);
     expect(tricky.replace(/<external_data>/g, '&lt;external_data&gt;').length).toBeGreaterThan(
-      64_000,
+      131_072,
     );
     const h = createEvaluatorHarness({
       content: tricky,
@@ -2420,8 +2424,12 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
     };
     const expectedGroups = h.session.isUiArtifact() ? [['verify_browser']] : [];
     expect(payload.criterion_evidence_requirements).toEqual([
-      { criterion: '正文与收藏中的原文逐字一致', evidence_groups: expectedGroups },
-      { criterion: '页面无横向溢出', evidence_groups: expectedGroups },
+      {
+        criterion_id: 'c1',
+        criterion: '正文与收藏中的原文逐字一致',
+        evidence_groups: expectedGroups,
+      },
+      { criterion_id: 'c2', criterion: '页面无横向溢出', evidence_groups: expectedGroups },
     ]);
     expect(prompt).toContain('"evidence_groups"');
   });

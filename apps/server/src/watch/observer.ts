@@ -52,6 +52,7 @@ export interface WatchObserverOptions {
   readonly dataDir?: string | undefined;
   readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml' | 'verifyBundle'> | undefined;
   readonly linkChecker?: LinkChecker | undefined;
+  readonly getLastLiveActivityMs?: ((runId: string) => number | null) | undefined;
 }
 
 interface ActiveRunViewRow {
@@ -112,6 +113,7 @@ export class WatchObserver {
   private readonly browserPort?:
     Pick<BrowserSessionPort, 'verifyHtml' | 'verifyBundle'> | undefined;
   private readonly linkChecker?: LinkChecker | undefined;
+  private readonly getLastLiveActivityMs?: ((runId: string) => number | null) | undefined;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -122,9 +124,35 @@ export class WatchObserver {
     this.dataDir = options.dataDir;
     this.browserPort = options.browserPort;
     this.linkChecker = options.linkChecker;
+    this.getLastLiveActivityMs = options.getLastLiveActivityMs;
+  }
+
+  resolveLivenessForRun(runId: string, nowIso = new Date().toISOString()): number {
+    return withImmediateTx(this.db, () => {
+      const result = this.db
+        .prepare(
+          `UPDATE watch_findings
+           SET status = 'resolved', updated_at = ?, resolved_at = ?
+           WHERE run_id = ? AND concern = 'liveness' AND status = 'open'`,
+        )
+        .run(nowIso, nowIso, runId);
+      return Number(result.changes ?? 0);
+    });
   }
 
   inspectAll(nowMs = Date.now()): readonly WatchFindingRow[] {
+    const nowIso = new Date(nowMs).toISOString();
+    withImmediateTx(this.db, () => {
+      this.db
+        .prepare(
+          `UPDATE watch_findings
+           SET status = 'resolved', updated_at = ?, resolved_at = ?
+           WHERE concern = 'liveness' AND status = 'open'
+             AND run_id IN (SELECT id FROM runs WHERE status <> 'running')`,
+        )
+        .run(nowIso, nowIso);
+    });
+
     const activeRuns = this.db
       .prepare('SELECT * FROM v_active_runs ORDER BY created_at ASC')
       .all() as unknown as ActiveRunViewRow[];
@@ -138,18 +166,36 @@ export class WatchObserver {
     for (const run of activeRuns) {
       // Liveness observation (stalled running task); enforcement stays in orchestrator Watchdog.
       if (run.status === 'running') {
-        const lastActivityMs = Date.parse(run.last_step_at ?? run.updated_at);
-        if (Number.isFinite(lastActivityMs) && nowMs - lastActivityMs > this.stallThresholdMs) {
-          const finding = this.recordFindingOnce({
-            runId: run.run_id,
-            threadId: run.thread_id,
-            concern: 'liveness',
-            severity: 'warn',
-            fingerprint: `stalled:${run.step_count}`,
-            summary: `Run "${run.title}" stalled with no step progress for ${Math.round((nowMs - lastActivityMs) / 1000)}s.`,
-            details: { stall_ms: nowMs - lastActivityMs, step_count: run.step_count },
-          });
-          if (finding) emitted.push(finding);
+        const dbActivityMs = Date.parse(run.last_step_at ?? run.updated_at);
+        let liveMs: number | null = null;
+        try {
+          const candidate = this.getLastLiveActivityMs?.(run.run_id) ?? null;
+          if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
+            liveMs = candidate;
+          }
+        } catch {
+          liveMs = null;
+        }
+        const effectiveLastActivityMs = Math.max(
+          Number.isFinite(dbActivityMs) ? dbActivityMs : 0,
+          liveMs ?? 0,
+        );
+        if (Number.isFinite(effectiveLastActivityMs) && effectiveLastActivityMs > 0) {
+          if (nowMs - effectiveLastActivityMs <= this.stallThresholdMs) {
+            this.resolveLivenessForRun(run.run_id, nowIso);
+          } else {
+            const finding = this.recordFindingOnce({
+              runId: run.run_id,
+              threadId: run.thread_id,
+              concern: 'liveness',
+              severity: 'warn',
+              fingerprint: `stalled:${run.step_count}`,
+              summary: `Run "${run.title}" stalled with no step progress for ${Math.round((nowMs - effectiveLastActivityMs) / 1000)}s.`,
+              details: { stall_ms: nowMs - effectiveLastActivityMs, step_count: run.step_count },
+              nowIso,
+            });
+            if (finding) emitted.push(finding);
+          }
         }
       }
 
@@ -325,8 +371,9 @@ export class WatchObserver {
     readonly fingerprint: string;
     readonly summary: string;
     readonly details: Record<string, unknown>;
+    readonly nowIso?: string | undefined;
   }): WatchFindingRow | null {
-    const nowIso = new Date().toISOString();
+    const nowIso = params.nowIso ?? new Date().toISOString();
     const id = `wf_${randomUUID().slice(0, 12)}`;
 
     return withImmediateTx(this.db, () => {

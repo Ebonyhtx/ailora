@@ -19,6 +19,7 @@ export const SYSTEM_META_KEYS = {
   llmCatalog: 'llm_catalog_v1',
   llmProfiles: 'llm_profiles_v1',
   llmProvidersV2: 'llm_providers_v2',
+  llmUnfitFields: 'llm_unfit_fields_v1',
   voiceConfig: 'voice_config_v1',
 } as const;
 
@@ -52,6 +53,10 @@ export function updateSystemMeta(
   writeSystemMeta(db, key, updater(readSystemMeta(db, key)), nowIso);
 }
 
+export function deleteSystemMeta(db: DatabaseSync, key: string): void {
+  db.prepare('DELETE FROM system_meta WHERE key = ?').run(key);
+}
+
 export interface LocalHumanGatePolicy {
   readonly human_required: boolean;
   readonly auto_deliver_allowed: boolean;
@@ -59,17 +64,18 @@ export interface LocalHumanGatePolicy {
 }
 
 /**
- * Separates local safety/approval convenience from genuine human judgment (ADR-0083).
- * A pure local delivery with no external commitment, spend, declared human checkpoint,
- * human judgment criterion, human-only artifact kind, or human route reason is delivered
- * directly (`local_no_human_judgment`). Any human-judgment signal always keeps the human
- * gate and is never auto-approved by a preference.
+ * Separates local safety/approval convenience from genuine blocking human gates
+ * (ADR-0083, amended by ADR-0116). Pure local reversible deliverables auto-deliver as
+ * `local_no_human_judgment` — non-blocking aesthetic/style guidance (`style_notes` or
+ * standalone `human_judgment_criteria`) never blocks delivery. Blocking human confirmation
+ * requires an external commitment, spend, a declared required checkpoint, a human-only
+ * artifact kind, or an explicit blocking human route signal.
  */
 export function resolveLocalHumanGatePolicy(input: {
   readonly hasExternalCommitment: boolean;
   readonly hasSpend: boolean;
   readonly declaredCheckpointCount: number;
-  readonly humanJudgmentCriteriaCount: number;
+  readonly humanJudgmentCriteriaCount?: number | undefined;
   readonly hasHumanOnlyArtifactKind: boolean;
   readonly routeNeedsHuman: boolean;
 }): LocalHumanGatePolicy {
@@ -77,7 +83,6 @@ export function resolveLocalHumanGatePolicy(input: {
     input.hasExternalCommitment ||
     input.hasSpend ||
     input.declaredCheckpointCount > 0 ||
-    input.humanJudgmentCriteriaCount > 0 ||
     input.hasHumanOnlyArtifactKind ||
     input.routeNeedsHuman;
   return humanRequired
@@ -146,14 +151,37 @@ export function runHasExternalCommitment(db: DatabaseSync, runId: string): boole
   return false;
 }
 
+const READ_ONLY_HTTP_POLICY_USE_CASES: ReadonlySet<string> = new Set([
+  'worker_web_fetch',
+  'worker_web_search',
+  'interaction_web_read',
+]);
+
+const READ_ONLY_BROWSER_USE_CASES: ReadonlySet<string> = new Set([
+  'browser_navigate',
+  'browser_snapshot',
+  'browser_scroll',
+  'browser_screenshot',
+  'browser_back',
+  'browser_wait',
+  'browser_tabs',
+]);
+
+const INTERNAL_AUTO_ALLOW_CONNECTORS: ReadonlySet<string> = new Set(['web', 'sandbox']);
+
 /**
- * Structural host verification for ADR-0113 (BLOCK-5): returns `true` ONLY when:
- * 1. At least one `email.sent` receipt exists for `runId` AND every such receipt is backed by
- *    either a consumed `ApprovalGate` email grant (`connector = 'email'`, `use_case IN ('email_send', 'send_email')`,
- *    `status = 'approved'`, `consumed_at IS NOT NULL`) or a non-revoked `email_recipient` autonomy grant.
- * 2. Zero pending or denied approvals exist on `runId`, zero `email.consumption_missed` audits exist,
- *    and zero non-email external approvals or non-email capability mutations occurred on `runId`.
- * Fails closed (`false`) whenever no verified email-send receipt exists (no generic fallback).
+ * Structural host verification for ADR-0113 / ADR-0116 (generalized across email, github,
+ * http, mcp:*, and browser): returns `true` ONLY when:
+ * 1. Zero `approvals` rows on `runId` have `status IN ('pending', 'denied')`.
+ * 2. Zero `*.consumption_missed` audit rows exist for `runId`.
+ * 3. Every external mutating capability receipt (`plane = 'capabilities'` excluding pure
+ *    read/bookkeeping `'web.fetch'`, `'web.search'`, `'worker.finish'`) and every external
+ *    `permission.auto_allowed` entry (`plane = 'approval'` outside `'web'`/`'sandbox'` and
+ *    excluding pure read-only web/browser policy reads) carries either a valid `approval_id`
+ *    referencing a consumed `approvals` row on `runId` or a valid `grant_id` referencing an
+ *    active external `autonomy_grants` row (`revoked_at IS NULL`).
+ * 4. At least one verified mutating external action receipt exists on `runId` (so a read-only
+ *    `browser_navigate` approval with zero external mutation receipts fails closed).
  */
 export function isRunExternalCommitmentPreapproved(db: DatabaseSync, runId: string): boolean {
   try {
@@ -164,73 +192,64 @@ export function isRunExternalCommitmentPreapproved(db: DatabaseSync, runId: stri
       .get(runId) as { present?: number } | undefined;
     if (unresolvedOrDenied) return false;
 
-    const nonEmailApproval = db
-      .prepare(
-        "SELECT 1 AS present FROM approvals WHERE run_id = ? AND connector != 'email' LIMIT 1",
-      )
-      .get(runId) as { present?: number } | undefined;
-    if (nonEmailApproval) return false;
-
     const missed = db
       .prepare(
-        "SELECT 1 AS present FROM audit_logs WHERE target_ref = ? AND action = 'email.consumption_missed' LIMIT 1",
+        `SELECT 1 AS present FROM audit_logs
+         WHERE action LIKE '%.consumption_missed'
+           AND (
+             target_ref = ?
+             OR (json_valid(metadata_json) AND json_extract(metadata_json, '$.run_id') = ?)
+           )
+         LIMIT 1`,
       )
-      .get(runId) as { present?: number } | undefined;
+      .get(runId, runId) as { present?: number } | undefined;
     if (missed) return false;
-
-    const otherExternalMutation = db
-      .prepare(
-        `SELECT 1 AS present FROM audit_logs
-         WHERE target_ref = ?
-           AND plane = 'capabilities'
-           AND action NOT IN ('email.sent', 'web.fetch', 'web.search', 'worker.finish')
-         LIMIT 1`,
-      )
-      .get(runId) as { present?: number } | undefined;
-    if (otherExternalMutation) return false;
-
-    const browserSessionUsed = db
-      .prepare('SELECT 1 AS present FROM browser_sessions WHERE run_id = ? LIMIT 1')
-      .get(runId) as { present?: number } | undefined;
-    if (browserSessionUsed) return false;
-
-    const autoAllowedExternalMutation = db
-      .prepare(
-        `SELECT 1 AS present FROM audit_logs
-         WHERE plane = 'approval'
-           AND action = 'permission.auto_allowed'
-           AND json_extract(metadata_json, '$.run_id') = ?
-           AND COALESCE(json_extract(metadata_json, '$.connector'), '') NOT IN ('email', 'http', 'web', 'sandbox')
-         LIMIT 1`,
-      )
-      .get(runId) as { present?: number } | undefined;
-    if (autoAllowedExternalMutation) return false;
-
-    const emailRows = db
-      .prepare(
-        "SELECT metadata_json FROM audit_logs WHERE target_ref = ? AND action = 'email.sent'",
-      )
-      .all(runId) as Array<{ metadata_json?: string | null }>;
-    if (emailRows.length === 0) return false;
 
     const checkApprovalStmt = db.prepare(
       `SELECT 1 AS ok FROM approvals
        WHERE id = ?
          AND run_id = ?
-         AND connector = 'email'
-         AND use_case IN ('email_send', 'send_email')
          AND status = 'approved'
          AND consumed_at IS NOT NULL
        LIMIT 1`,
     );
-    const checkGrantStmt = db.prepare(
+    const checkExternalGrantStmt = db.prepare(
       `SELECT 1 AS ok FROM autonomy_grants
        WHERE id = ?
-         AND kind = 'email_recipient'
          AND revoked_at IS NULL
+         AND kind IN ('email_recipient', 'mcp_tool', 'site')
        LIMIT 1`,
     );
-    for (const row of emailRows) {
+    const checkReadGrantStmt = db.prepare(
+      `SELECT 1 AS ok FROM autonomy_grants
+       WHERE id = ?
+         AND revoked_at IS NULL
+         AND kind = 'read_source'
+       LIMIT 1`,
+    );
+
+    const hasValidBacking = (meta: Record<string, unknown>): boolean => {
+      const approvalId = typeof meta['approval_id'] === 'string' ? meta['approval_id'].trim() : '';
+      const grantId = typeof meta['grant_id'] === 'string' ? meta['grant_id'].trim() : '';
+      const approvalOk = approvalId ? Boolean(checkApprovalStmt.get(approvalId, runId)) : false;
+      const grantOk = grantId ? Boolean(checkExternalGrantStmt.get(grantId)) : false;
+      return approvalOk || grantOk;
+    };
+
+    let verifiedExternalReceipts = 0;
+
+    const capabilityRows = db
+      .prepare(
+        `SELECT metadata_json FROM audit_logs
+         WHERE plane = 'capabilities'
+           AND (
+             target_ref = ?
+             OR (json_valid(metadata_json) AND json_extract(metadata_json, '$.run_id') = ?)
+           )
+           AND action NOT IN ('web.fetch', 'web.search', 'worker.finish')`,
+      )
+      .all(runId, runId) as Array<{ metadata_json?: string | null }>;
+    for (const row of capabilityRows) {
       if (!row.metadata_json) return false;
       let meta: Record<string, unknown>;
       try {
@@ -238,13 +257,66 @@ export function isRunExternalCommitmentPreapproved(db: DatabaseSync, runId: stri
       } catch {
         return false;
       }
-      const approvalId = typeof meta['approval_id'] === 'string' ? meta['approval_id'].trim() : '';
-      const grantId = typeof meta['grant_id'] === 'string' ? meta['grant_id'].trim() : '';
-      const approvalOk = approvalId ? Boolean(checkApprovalStmt.get(approvalId, runId)) : false;
-      const grantOk = grantId ? Boolean(checkGrantStmt.get(grantId)) : false;
-      if (!approvalOk && !grantOk) return false;
+      if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+      if (!hasValidBacking(meta)) return false;
+      verifiedExternalReceipts += 1;
     }
-    return true;
+
+    const autoAllowedRows = db
+      .prepare(
+        `SELECT metadata_json FROM audit_logs
+         WHERE plane = 'approval'
+           AND action = 'permission.auto_allowed'
+           AND (
+             target_ref = ?
+             OR (json_valid(metadata_json) AND json_extract(metadata_json, '$.run_id') = ?)
+           )`,
+      )
+      .all(runId, runId) as Array<{ metadata_json?: string | null }>;
+    for (const row of autoAllowedRows) {
+      if (!row.metadata_json) return false;
+      let meta: Record<string, unknown>;
+      try {
+        meta = JSON.parse(row.metadata_json) as Record<string, unknown>;
+      } catch {
+        return false;
+      }
+      if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+      const connector =
+        typeof meta['connector'] === 'string' ? meta['connector'].trim().toLowerCase() : '';
+      if (INTERNAL_AUTO_ALLOW_CONNECTORS.has(connector)) continue;
+      if (!connector) return false;
+
+      const useCase = typeof meta['use_case'] === 'string' ? meta['use_case'].trim() : '';
+      const policy = typeof meta['policy'] === 'string' ? meta['policy'].trim() : '';
+      const reasonCode = typeof meta['reason_code'] === 'string' ? meta['reason_code'].trim() : '';
+      const grantKind = typeof meta['kind'] === 'string' ? meta['kind'].trim() : '';
+
+      const isPureReadPolicy =
+        (connector === 'http' &&
+          policy === 'web_fetch_policy' &&
+          READ_ONLY_HTTP_POLICY_USE_CASES.has(useCase)) ||
+        (connector === 'browser' &&
+          (policy === 'web_fetch_policy' || reasonCode === 'extension_tab_read_only') &&
+          READ_ONLY_BROWSER_USE_CASES.has(useCase));
+      if (isPureReadPolicy) continue;
+
+      if (
+        connector === 'http' &&
+        grantKind === 'read_source' &&
+        READ_ONLY_HTTP_POLICY_USE_CASES.has(useCase)
+      ) {
+        const grantId = typeof meta['grant_id'] === 'string' ? meta['grant_id'].trim() : '';
+        if (!grantId || !checkReadGrantStmt.get(grantId)) return false;
+        continue;
+      }
+
+      if (!hasValidBacking(meta)) return false;
+      if (connector === 'browser' && READ_ONLY_BROWSER_USE_CASES.has(useCase)) continue;
+      verifiedExternalReceipts += 1;
+    }
+
+    return verifiedExternalReceipts > 0;
   } catch {
     return false;
   }

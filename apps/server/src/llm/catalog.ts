@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import { deflateRawSync } from 'node:zlib';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
@@ -76,7 +77,12 @@ export interface ClassifiedModelError {
   readonly cooldownMs: number;
   readonly retryAfterMs?: number | undefined;
   readonly rejectedFieldHint?:
-    'reasoning_effort' | 'reasoning_content' | 'prompt_cache_key' | 'stream_options' | undefined;
+    | 'reasoning_effort'
+    | 'reasoning_content'
+    | 'prompt_cache_key'
+    | 'stream_options'
+    | 'cache_control'
+    | undefined;
   readonly reasoningReplayRejected?: boolean | undefined;
 }
 
@@ -263,6 +269,8 @@ export function buildProviderOptionsForRoute(
     options.stripFields?.has('reasoning_effort') || options.stripFields?.has('reasoningEffort');
   const stripCacheKey =
     options.stripFields?.has('prompt_cache_key') || options.stripFields?.has('promptCacheKey');
+  const stripCacheControl =
+    options.stripFields?.has('cache_control') || options.stripFields?.has('cacheControl');
 
   const compiled = compileProviderRequestOptions({
     provider: route.provider,
@@ -271,7 +279,9 @@ export function buildProviderOptionsForRoute(
     apiProtocol: route.apiProtocol,
     modelId: route.modelId,
     modelKind: route.modelKind,
-    capabilities: route.capabilities,
+    capabilities: stripCacheControl
+      ? { ...(route.capabilities ?? {}), promptCaching: false }
+      : route.capabilities,
     reasoningLevels: route.reasoningLevels,
     reasoningEffort: stripReasoning ? 'default' : (route.reasoningEffort ?? 'default'),
     ...(route.reasoningParamMap !== undefined
@@ -418,11 +428,13 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
           ? 'prompt_cache_key'
           : /stream[_\s]?options|include[_\s]?usage/i.test(error.message)
             ? 'stream_options'
-            : /reasoning[_\s]?content/i.test(error.message) && unsupportedFieldMessage
-              ? 'reasoning_content'
-              : /reasoning[_\s]?effort|thinking/i.test(error.message) && unsupportedFieldMessage
-                ? 'reasoning_effort'
-                : undefined
+            : /cache[_\s]?control/i.test(error.message)
+              ? 'cache_control'
+              : /reasoning[_\s]?content/i.test(error.message) && unsupportedFieldMessage
+                ? 'reasoning_content'
+                : /reasoning[_\s]?effort|thinking/i.test(error.message) && unsupportedFieldMessage
+                  ? 'reasoning_effort'
+                  : undefined
         : undefined;
 
     if (status === 401 || status === 403) {
@@ -768,7 +780,12 @@ export function createSsrfGuardedProviderFetch(
 }
 
 export type LlmTimeoutPhase =
-  'headers' | 'stream_idle' | 'stream_max_duration' | 'stream_max_bytes' | 'caller_abort';
+  | 'headers'
+  | 'stream_idle'
+  | 'stream_max_duration'
+  | 'stream_max_bytes'
+  | 'degenerate_stream'
+  | 'caller_abort';
 
 export interface LlmFetchStageTelemetry {
   readonly requestStartedAt: string;
@@ -801,11 +818,11 @@ export interface CreateLanguageModelRuntimeOptions {
 export const DEFAULT_LLM_RESPONSE_HEADER_TIMEOUT_MS = 300_000;
 export const DEFAULT_EMBEDDING_RESPONSE_HEADER_TIMEOUT_MS = 60_000;
 export const DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS = 300_000;
-export const DEFAULT_LLM_STREAM_MAX_DURATION_MS = 360_000;
-export const MAX_LLM_STREAM_MAX_DURATION_MS = 1_800_000;
-export const DEFAULT_LLM_STREAM_MAX_BYTES = 8 * 1024 * 1024;
+export const DEFAULT_LLM_STREAM_MAX_DURATION_MS = 1_200_000;
+export const MAX_LLM_STREAM_MAX_DURATION_MS = 3_600_000;
+export const DEFAULT_LLM_STREAM_MAX_BYTES = 64 * 1024 * 1024;
 export const MIN_LLM_STREAM_MAX_BYTES = 64 * 1024;
-export const MAX_LLM_STREAM_MAX_BYTES = 64 * 1024 * 1024;
+export const MAX_LLM_STREAM_MAX_BYTES = 256 * 1024 * 1024;
 export const MIN_LLM_RESPONSE_HEADER_TIMEOUT_MS = 1_000;
 export const MAX_LLM_RESPONSE_HEADER_TIMEOUT_MS = 600_000;
 
@@ -1500,6 +1517,300 @@ export function compactPromptCacheToolInputHistory(messages: ModelMessage[]): Mo
     return { ...message, content: nextContent } as ModelMessage;
   });
   return changed ? nextMessages : messages;
+}
+
+export const DEGENERATE_WINDOW_CHARS = 6_144;
+export const DEGENERATE_EVAL_STEP_CHARS = 1_024;
+export const DEGENERATE_TAIL_PERIOD_MIN_SPAN_CHARS = 2_048;
+export const DEGENERATE_TAIL_MAX_PERIOD_CHARS = 512;
+export const DEGENERATE_SHINGLE_CHARS = 64;
+export const DEGENERATE_SHINGLE_UNIQUENESS_THRESHOLD = 0.22;
+export const DEGENERATE_COMPRESSION_RATIO_THRESHOLD = 0.1;
+
+export interface DegenerateRepetitionDetection {
+  readonly detected: boolean;
+  readonly reason: 'tail_periodic' | 'low_shingle_uniqueness' | null;
+  readonly period: number | null;
+  readonly shingleUniqueness: number;
+  readonly compressionRatio: number;
+}
+
+function findTrailingPeriod(windowText: string): number | null {
+  const len = windowText.length;
+  if (len < DEGENERATE_TAIL_PERIOD_MIN_SPAN_CHARS) return null;
+  const spanStart = len - DEGENERATE_TAIL_PERIOD_MIN_SPAN_CHARS;
+  const maxPeriod = Math.min(
+    DEGENERATE_TAIL_MAX_PERIOD_CHARS,
+    Math.floor(DEGENERATE_TAIL_PERIOD_MIN_SPAN_CHARS / 2),
+  );
+  for (let p = 1; p <= maxPeriod; p += 1) {
+    let matches = true;
+    // Scan from the end backwards so non-periodic windows fail on the very first comparison.
+    for (let i = len - 1; i >= spanStart + p; i -= 1) {
+      if (windowText.charCodeAt(i) !== windowText.charCodeAt(i - p)) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) return p;
+  }
+  return null;
+}
+
+function computeRollingShingleUniqueness(windowText: string): number {
+  const total = windowText.length - DEGENERATE_SHINGLE_CHARS + 1;
+  if (total <= 0) return 1;
+  const unique = new Set<string>();
+  for (let i = 0; i < total; i += 1) {
+    unique.add(windowText.slice(i, i + DEGENERATE_SHINGLE_CHARS));
+  }
+  return unique.size / total;
+}
+
+/**
+ * Zero-regex, language-agnostic degenerate repetition detector over a 6,144-char trailing window.
+ * Triggers ONLY when BOTH hold:
+ * 1. Tail periodic repetition (period 1..512 across >= 2,048 trailing chars) OR 64-char rolling
+ *    shingle uniqueness ratio < 0.22; AND
+ * 2. Secondary compression confirmation: `deflateRawSync(utf8).length / utf8.length < 0.10`.
+ */
+export function detectDegenerateRepetitionWindow(
+  windowText: string,
+): DegenerateRepetitionDetection {
+  if (windowText.length < DEGENERATE_WINDOW_CHARS) {
+    return {
+      detected: false,
+      reason: null,
+      period: null,
+      shingleUniqueness: 1,
+      compressionRatio: 1,
+    };
+  }
+  const sample =
+    windowText.length > DEGENERATE_WINDOW_CHARS
+      ? windowText.slice(windowText.length - DEGENERATE_WINDOW_CHARS)
+      : windowText;
+
+  const period = findTrailingPeriod(sample);
+  let reason: 'tail_periodic' | 'low_shingle_uniqueness' | null =
+    period !== null ? 'tail_periodic' : null;
+  let shingleUniqueness = 1;
+
+  if (reason === null) {
+    shingleUniqueness = computeRollingShingleUniqueness(sample);
+    if (shingleUniqueness < DEGENERATE_SHINGLE_UNIQUENESS_THRESHOLD) {
+      reason = 'low_shingle_uniqueness';
+    }
+  }
+
+  if (reason === null) {
+    return {
+      detected: false,
+      reason: null,
+      period: null,
+      shingleUniqueness,
+      compressionRatio: 1,
+    };
+  }
+
+  const utf8Bytes = Buffer.from(sample, 'utf8');
+  const compressedLength = deflateRawSync(utf8Bytes).length;
+  const compressionRatio = utf8Bytes.length > 0 ? compressedLength / utf8Bytes.length : 1;
+
+  if (compressionRatio < DEGENERATE_COMPRESSION_RATIO_THRESHOLD) {
+    if (period !== null) {
+      shingleUniqueness = computeRollingShingleUniqueness(sample);
+    }
+    return {
+      detected: true,
+      reason,
+      period,
+      shingleUniqueness,
+      compressionRatio,
+    };
+  }
+
+  return {
+    detected: false,
+    reason: null,
+    period,
+    shingleUniqueness,
+    compressionRatio,
+  };
+}
+
+export interface DegenerateChannelHit extends DegenerateRepetitionDetection {
+  readonly channel: string;
+  readonly channelChars: number;
+}
+
+/**
+ * Channel-isolated degenerate repetition detector for streaming LLM generation (ADR-0116 K3).
+ * Keeps independent sliding windows per channel (`reasoning`, `text`, `toolInput:<toolCallId>`)
+ * so normal structured tool output and long thinking traces never cross-contaminate.
+ */
+export class DegenerateStreamDetector {
+  private readonly channels = new Map<
+    string,
+    { buffer: string; totalChars: number; nextEvalAt: number }
+  >();
+
+  push(channel: string, delta: string): DegenerateChannelHit | null {
+    if (!delta) return null;
+    let state = this.channels.get(channel);
+    if (!state) {
+      state = { buffer: '', totalChars: 0, nextEvalAt: DEGENERATE_WINDOW_CHARS };
+      this.channels.set(channel, state);
+    }
+    state.buffer += delta;
+    state.totalChars += delta.length;
+    if (state.buffer.length > DEGENERATE_WINDOW_CHARS * 2) {
+      state.buffer = state.buffer.slice(state.buffer.length - DEGENERATE_WINDOW_CHARS);
+    }
+    if (state.totalChars < state.nextEvalAt) {
+      return null;
+    }
+    state.nextEvalAt =
+      Math.floor(state.totalChars / DEGENERATE_EVAL_STEP_CHARS) * DEGENERATE_EVAL_STEP_CHARS +
+      DEGENERATE_EVAL_STEP_CHARS;
+    const sample =
+      state.buffer.length > DEGENERATE_WINDOW_CHARS
+        ? state.buffer.slice(state.buffer.length - DEGENERATE_WINDOW_CHARS)
+        : state.buffer;
+    const check = detectDegenerateRepetitionWindow(sample);
+    if (!check.detected) return null;
+    return {
+      ...check,
+      channel,
+      channelChars: state.totalChars,
+    };
+  }
+
+  resetChannel(channel: string): void {
+    this.channels.delete(channel);
+  }
+
+  resetStep(): void {
+    this.channels.clear();
+  }
+}
+
+export function createDegenerateStreamDetector(): DegenerateStreamDetector {
+  return new DegenerateStreamDetector();
+}
+
+export const HIGH_WATER_PRUNE_CONTEXT_RATIO = 0.7;
+export const HIGH_WATER_PROTECTED_TAIL_TOKENS = 40_000;
+export const HIGH_WATER_MIN_RECLAIMABLE_TOKENS = 20_000;
+
+function estimateTextTokensLocal(text: string): number {
+  if (!text) return 0;
+  let nonAscii = 0;
+  let ascii = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) > 0x7f) {
+      nonAscii += 1;
+    } else {
+      ascii += 1;
+    }
+  }
+  return Math.ceil(nonAscii * 1.15 + ascii / 3.8);
+}
+
+function estimateMessageTokensLocal(message: ModelMessage): number {
+  if (typeof message.content === 'string') {
+    return estimateTextTokensLocal(message.content) + 4;
+  }
+  try {
+    return estimateTextTokensLocal(JSON.stringify(message.content)) + 4;
+  } catch {
+    return 64;
+  }
+}
+
+/**
+ * High-water-only tool-input pruner for `prepareStep` (ADR-0116 K2.1):
+ * Keeps normal multi-step tool loops strictly append-only (zero prefix mutation on freshly
+ * executed `write`/`edit` calls). Only prunes old completed tool inputs outside a protected
+ * tail (`>= 40,000` tokens and at least the latest step) when total estimated tokens exceed
+ * 70% of `contextWindow` AND at least `20,000` tokens are reclaimable.
+ */
+export function pruneOldToolInputsAtHighWater(
+  messages: ModelMessage[],
+  options: {
+    readonly contextWindow: number;
+    readonly instructions?: unknown;
+    readonly highWaterRatio?: number | undefined;
+    readonly protectedTailTokens?: number | undefined;
+    readonly minReclaimableTokens?: number | undefined;
+  },
+): ModelMessage[] {
+  if (messages.length < 3) return messages;
+  const contextWindow = Math.max(8_192, Math.floor(options.contextWindow));
+  const highWaterTokens = Math.floor(
+    contextWindow * (options.highWaterRatio ?? HIGH_WATER_PRUNE_CONTEXT_RATIO),
+  );
+  const protectedTailTokens = Math.max(
+    1,
+    Math.floor(options.protectedTailTokens ?? HIGH_WATER_PROTECTED_TAIL_TOKENS),
+  );
+  const minReclaimableTokens = Math.max(
+    1,
+    Math.floor(options.minReclaimableTokens ?? HIGH_WATER_MIN_RECLAIMABLE_TOKENS),
+  );
+
+  let instructionsTokens = 0;
+  if (typeof options.instructions === 'string') {
+    instructionsTokens = estimateTextTokensLocal(options.instructions);
+  } else if (options.instructions !== undefined && options.instructions !== null) {
+    try {
+      instructionsTokens = estimateTextTokensLocal(JSON.stringify(options.instructions));
+    } catch {
+      instructionsTokens = 0;
+    }
+  }
+
+  const perMessageTokens = messages.map((msg) => estimateMessageTokensLocal(msg));
+  const totalTokens =
+    instructionsTokens + perMessageTokens.reduce((sum, tokens) => sum + tokens, 0);
+  if (totalTokens <= highWaterTokens) {
+    return messages;
+  }
+
+  // Always protect at least the trailing `protectedTailTokens` AND the latest assistant/tool turn.
+  let tailAccumulated = 0;
+  let splitIndex = messages.length;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    tailAccumulated += perMessageTokens[i] ?? 0;
+    splitIndex = i;
+    if (tailAccumulated >= protectedTailTokens && i <= messages.length - 2) {
+      break;
+    }
+  }
+  if (splitIndex <= 0) return messages;
+
+  // Ensure every compacted assistant tool-call in the candidate prefix already has a completed
+  // subsequent tool result (never prune the tail if split falls right after an assistant call).
+  while (splitIndex > 0 && messages[splitIndex - 1]?.role === 'assistant') {
+    splitIndex -= 1;
+  }
+  if (splitIndex <= 0) return messages;
+
+  const prefixSlice = messages.slice(0, splitIndex);
+  const compactedPrefix = compactPromptCacheToolInputHistory(prefixSlice);
+  if (compactedPrefix === prefixSlice) return messages;
+
+  let tokensBefore = 0;
+  let tokensAfter = 0;
+  for (let i = 0; i < prefixSlice.length; i += 1) {
+    tokensBefore += perMessageTokens[i] ?? 0;
+    tokensAfter += estimateMessageTokensLocal(compactedPrefix[i]!);
+  }
+  if (tokensBefore - tokensAfter < minReclaimableTokens) {
+    return messages;
+  }
+
+  return [...compactedPrefix, ...messages.slice(splitIndex)];
 }
 
 export async function createLanguageModelWithSecret(

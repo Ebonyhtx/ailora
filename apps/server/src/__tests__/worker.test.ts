@@ -1454,7 +1454,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
 
   it('stops repeated denied goal commits through the existing worker fuse without extra model calls', async () => {
     const deniedRound = (round: number) =>
-      Array.from({ length: 6 }, (_, idx) =>
+      Array.from({ length: 12 }, (_, idx) =>
         toolResponse(
           'commit_goal_changes',
           {
@@ -3236,7 +3236,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
 
   it('fails closed with ERR_WORKER_STAGNANT after three consecutive read-only rounds', async () => {
     const readOnlyRound = (kind: 'glob' | 'grep' | 'read') =>
-      Array.from({ length: 6 }, (_, idx) =>
+      Array.from({ length: 12 }, (_, idx) =>
         kind === 'glob'
           ? toolResponse('glob', { pattern: '**/*' }, `tc_stuck_glob_${idx}`)
           : kind === 'grep'
@@ -3943,7 +3943,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
 
   describe('persistent worker context compaction', () => {
     const noteOf = (messages: Array<{ role: string; content?: unknown }>) =>
-      String(messages[1]?.content ?? '');
+      String(messages[2]?.content ?? '');
 
     it('folds complete assistant/tool groups and never leaves an orphan tool message', () => {
       const make = () =>
@@ -3983,9 +3983,10 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         ] as unknown as Parameters<typeof compactPersistentMessages>[0];
 
       const messages = make();
-      compactPersistentMessages(messages, 'durable summary', 200, 50);
+      compactPersistentMessages(messages, 'durable summary', 40, 20);
       expect(messages[0]).toMatchObject({ role: 'user', content: 'task brief' });
-      expect(messages[1]?.role).toBe('user');
+      expect(messages[1]?.role).toBe('assistant');
+      expect(messages[2]?.role).toBe('user');
       expect(noteOf(messages)).toContain('<conversation_compaction');
       for (let i = 0; i < messages.length; i += 1) {
         if (messages[i]?.role === 'tool') {
@@ -4026,7 +4027,8 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       ] as unknown as Parameters<typeof compactPersistentMessages>[0];
       compactPersistentMessages(messages, 'summary line', 200, 100);
       expect(messages[0]?.role).toBe('user');
-      expect(messages[1]?.role).toBe('user');
+      expect(messages[1]?.role).toBe('assistant');
+      expect(messages[2]?.role).toBe('user');
       expect(noteOf(messages)).toContain('summary line');
       for (let i = 0; i < messages.length; i += 1) {
         expect(messages[i]?.role).not.toBe('tool');
@@ -4941,9 +4943,9 @@ describe('ADR-0069 worker app bundle publication', () => {
       );
       expect(res.status).toBe('completed');
       const firstCallStr = JSON.stringify(capture[0]);
-      // Trailing multipart user content preserved alongside <resume_note>.
+      // Trailing multipart user content preserved intact without in-place mutation or adjacent [user, user].
       expect(firstCallStr).toContain('PRESERVED_MULTIPART_SEGMENT');
-      expect(firstCallStr).toContain('<resume_note>');
+      expect(firstCallStr).not.toContain('<resume_note>');
       // Re-reading a.txt after writing it must NOT trigger <loop_breaker>.
       expect(capture.some((call) => JSON.stringify(call).includes('<loop_breaker'))).toBe(false);
     } finally {

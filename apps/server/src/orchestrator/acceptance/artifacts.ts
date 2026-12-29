@@ -28,6 +28,7 @@ export interface CollectedArtifact {
   readonly libraryItemId?: string | undefined;
   readonly boardId?: string | undefined;
   readonly pathRef?: string | undefined;
+  readonly sourcePath?: string | undefined;
   readonly mimeType?: string | undefined;
   readonly bytes: number;
   readonly sha256?: string | undefined;
@@ -52,6 +53,7 @@ export interface BriefJson {
         readonly user_intent_alignment?: boolean | undefined;
       }
     | undefined;
+  readonly style_notes?: readonly string[] | undefined;
   readonly human_judgment_criteria?: readonly string[] | undefined;
   readonly human_checkpoints?: readonly HumanCheckpointDeclaration[] | undefined;
 }
@@ -89,6 +91,22 @@ export function inferCanonicalKind(input: {
   readonly path?: string | undefined;
 }): string {
   return inferArtifactKindFromMetadata(input);
+}
+
+/**
+ * Resolves the canonical artifact kind for a collected deliverable using all available
+ * metadata (including `sourcePath` and `storagePath` for published library items) so
+ * `source_code`, `static_html`, documents, and human-only media are classified accurately.
+ */
+export function canonicalKindForArtifact(artifact: CollectedArtifact): string {
+  const inferred = inferCanonicalKind({
+    artifactKind: artifact.artifactKind,
+    mimeType: artifact.mimeType,
+    title: artifact.title,
+    path: artifact.pathRef ?? artifact.sourcePath ?? artifact.storagePath,
+  });
+  if (inferred !== 'unknown') return inferred;
+  return isKnownArtifactKind(artifact.kind) ? artifact.kind : 'unknown';
 }
 
 export function collectArtifacts(params: {
@@ -174,22 +192,26 @@ export function collectArtifacts(params: {
 
   for (const row of libRows) {
     const rowWorkspace = row.source_run_id ? `tasks/${row.source_run_id}` : undefined;
+    let sourcePathFromTag: string | undefined;
+    let isInternalSource = false;
     try {
       const tags = JSON.parse(row.tags_json) as unknown;
-      if (
-        Array.isArray(tags) &&
-        tags.some(
-          (tag) =>
-            typeof tag === 'string' &&
-            tag.startsWith('worker_source_path:') &&
-            isInternalForPath(tag.slice('worker_source_path:'.length), rowWorkspace),
-        )
-      ) {
-        continue;
+      if (Array.isArray(tags)) {
+        for (const tag of tags) {
+          if (typeof tag !== 'string' || !tag.startsWith('worker_source_path:')) continue;
+          const rawSource = tag.slice('worker_source_path:'.length);
+          if (isInternalForPath(rawSource, rowWorkspace)) {
+            isInternalSource = true;
+            break;
+          }
+          const normalized = rawSource.replace(/\\/g, '/').replace(/^\/+/, '');
+          if (!sourcePathFromTag && normalized) sourcePathFromTag = normalized;
+        }
       }
     } catch {
       // malformed legacy tags never affect artifact collection
     }
+    if (isInternalSource) continue;
     if (isInternalForPath(row.storage_path, rowWorkspace)) continue;
     const kind =
       params.routeKind ??
@@ -197,7 +219,7 @@ export function collectArtifacts(params: {
         artifactKind: row.artifact_kind,
         mimeType: row.mime_type,
         title: row.title,
-        path: row.storage_path,
+        path: sourcePathFromTag ?? row.storage_path,
       });
     let sha: string | undefined;
     if (row.presentation_surface === 'app_bundle') {
@@ -229,6 +251,7 @@ export function collectArtifacts(params: {
       artifactKind: row.artifact_kind,
       libraryItemId: row.id,
       pathRef: undefined,
+      ...(sourcePathFromTag ? { sourcePath: sourcePathFromTag } : {}),
       mimeType: row.mime_type,
       bytes: row.bytes,
       ...(sha ? { sha256: sha } : {}),
@@ -358,14 +381,7 @@ export function validateExpectedManifest(
     };
   }
   if (kinds.length > 0) {
-    const remaining = artifacts.map((artifact) =>
-      inferCanonicalKind({
-        artifactKind: artifact.artifactKind,
-        mimeType: artifact.mimeType,
-        title: artifact.title,
-        path: artifact.pathRef,
-      }),
-    );
+    const remaining = artifacts.map((artifact) => canonicalKindForArtifact(artifact));
     const knownKinds = kinds.filter((kind) => isKnownArtifactKind(kind));
     const unknownKinds = kinds.filter((kind) => !isKnownArtifactKind(kind));
     for (const expectedKind of knownKinds) {
@@ -381,10 +397,14 @@ export function validateExpectedManifest(
       remaining.splice(index, 1);
     }
     if (unknownKinds.length > 0) {
-      // Unlisted artifact kinds cannot be returned by `inferCanonicalKind`; route derivation
-      // already fails them closed to `independent_eval` (R-EVAL-FC-01) so the clean-room
-      // verifier inspects them instead of deadlocking Layer 0 on an impossible string match.
-      if (routeDecision.route !== 'independent_eval') {
+      // Unlisted artifact kinds cannot be returned by `inferCanonicalKind`; either route
+      // derivation kept them on `independent_eval` (R-EVAL-FC-01) or host reconciliation
+      // promoted host-verified known-kind deliverables to Layer-1 `surface_only` (R-SURFACE-01).
+      const promotedSurfaceOnly =
+        routeDecision.route === 'surface_only' &&
+        routeDecision.matched_rule_id === 'R-SURFACE-01' &&
+        remaining.every((kind) => isKnownArtifactKind(kind));
+      if (routeDecision.route !== 'independent_eval' && !promotedSurfaceOnly) {
         return {
           valid: false,
           expectedCount: count,

@@ -62,6 +62,7 @@ function insertClaim(
     readonly nowIso?: string;
     readonly validAt?: string | null;
     readonly invalidAt?: string | null;
+    readonly sourceMessageId?: string | null;
   },
 ): void {
   const nowIso = input.nowIso ?? '2026-12-19T10:00:00.000Z';
@@ -70,13 +71,14 @@ function insertClaim(
        id, topic, tier, text, salience, sensitivity, source_message_id, source_quote,
        source_uri, supersedes_claim_id, version, status, valid_at, invalid_at,
        last_accessed_at, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, 'normal', NULL, ?, NULL, NULL, 1, ?, ?, ?, ?, ?, ?)`,
+     ) VALUES (?, ?, ?, ?, ?, 'normal', ?, ?, NULL, NULL, 1, ?, ?, ?, ?, ?, ?)`,
   ).run(
     input.id,
     input.topic ?? 'fact',
     input.tier,
     input.text,
     input.salience ?? 0.5,
+    input.sourceMessageId ?? null,
     input.text,
     input.status ?? 'active',
     input.validAt === undefined ? nowIso : input.validAt,
@@ -541,12 +543,18 @@ describe('ADR-0070 Tier 2 episodes, pinned facts, and legacy boundary', () => {
       runMigrations(db);
       const nowIso = '2026-12-19T10:00:00.000Z';
       withImmediateTx(db, () => {
+        insertMessage(db, {
+          id: 'msg_pin_src',
+          text: '我在本对话里偏好清墨主题',
+          createdAt: nowIso,
+        });
         insertClaim(db, {
           id: 'clm_core',
           tier: 'core',
           text: '用户偏好清墨主题',
           salience: 0.9,
           nowIso,
+          sourceMessageId: 'msg_pin_src',
         });
         insertClaim(db, {
           id: 'clm_pending',
@@ -554,6 +562,7 @@ describe('ADR-0070 Tier 2 episodes, pinned facts, and legacy boundary', () => {
           text: '待定偏好',
           salience: 0.8,
           nowIso,
+          sourceMessageId: 'msg_pin_src',
         });
         insertClaim(db, {
           id: 'clm_forgotten',
@@ -561,8 +570,23 @@ describe('ADR-0070 Tier 2 episodes, pinned facts, and legacy boundary', () => {
           text: '已遗忘偏好',
           status: 'forgotten',
           nowIso,
+          sourceMessageId: 'msg_pin_src',
         });
-        insertClaim(db, { id: 'clm_arch', tier: 'archival', text: '归档细节', nowIso });
+        insertClaim(db, {
+          id: 'clm_arch',
+          tier: 'archival',
+          text: '归档细节',
+          nowIso,
+          sourceMessageId: 'msg_pin_src',
+        });
+        // Global claim not originating from this thread is not auto-pinned by syncPinnedFactsForThread (ADR-0116 C7).
+        insertClaim(db, {
+          id: 'clm_global_unscoped',
+          tier: 'core',
+          text: '其他全局事实',
+          salience: 0.95,
+          nowIso,
+        });
         insertGoal(db, { id: 'gol_active', status: 'active' });
         insertGoal(db, { id: 'gol_done', status: 'done' });
         insertRoutine(db, {
@@ -644,7 +668,7 @@ describe('ADR-0070 Tier 2 episodes, pinned facts, and legacy boundary', () => {
       expect(loadPinnedFacts(db, 'thread_main', nowIso)).toEqual([]);
       expect(unpinThreadFact(db, 'thread_main', 'claim', 'clm_future')).toBe(true);
 
-      // Cap at 40 core claims by salience/recency/rowid.
+      // Cap at 40 thread-local core claims by salience/recency/rowid.
       db.prepare('DELETE FROM thread_pinned_facts').run();
       withImmediateTx(db, () => {
         for (let i = 0; i < 45; i += 1) {
@@ -654,6 +678,7 @@ describe('ADR-0070 Tier 2 episodes, pinned facts, and legacy boundary', () => {
             text: `核心事实 ${i}`,
             salience: i / 100,
             nowIso,
+            sourceMessageId: 'msg_pin_src',
           });
         }
       });
@@ -687,6 +712,11 @@ describe('ADR-0070 Tier 2 episodes, pinned facts, and legacy boundary', () => {
       runMigrations(db);
       const nowIso = '2026-12-19T10:00:00.000Z';
       withImmediateTx(db, () => {
+        insertMessage(db, {
+          id: 'msg_validity_src',
+          text: '有效期测试消息',
+          createdAt: nowIso,
+        });
         for (let i = 0; i < 20; i += 1) {
           insertClaim(db, {
             id: `clm_future_${String(i).padStart(2, '0')}`,
@@ -695,6 +725,7 @@ describe('ADR-0070 Tier 2 episodes, pinned facts, and legacy boundary', () => {
             salience: 0.99,
             validAt: '2026-12-20T00:00:00.000Z',
             nowIso,
+            sourceMessageId: 'msg_validity_src',
           });
           insertClaim(db, {
             id: `clm_expired_${String(i).padStart(2, '0')}`,
@@ -703,6 +734,7 @@ describe('ADR-0070 Tier 2 episodes, pinned facts, and legacy boundary', () => {
             salience: 0.99,
             invalidAt: '2026-12-19T09:00:00.000Z',
             nowIso,
+            sourceMessageId: 'msg_validity_src',
           });
         }
         insertClaim(db, {
@@ -712,6 +744,7 @@ describe('ADR-0070 Tier 2 episodes, pinned facts, and legacy boundary', () => {
           salience: 0.01,
           validAt: nowIso,
           nowIso,
+          sourceMessageId: 'msg_validity_src',
         });
       });
       expect(syncPinnedFactsForThread(db, 'thread_main', nowIso)).toBe(1);
@@ -907,6 +940,7 @@ describe('ADR-0070 review fixes: shared ledger, hysteresis, scheduler', () => {
           salience: 0.9,
           nowIso,
           validAt: nowIso,
+          sourceMessageId: 'msg_h1',
         });
       });
       syncPinnedFactsForThread(db, 'thread_main', nowIso);
@@ -977,6 +1011,7 @@ describe('ADR-0070 review fixes: shared ledger, hysteresis, scheduler', () => {
             salience: 0.95 - i / 1000,
             nowIso,
             validAt: nowIso,
+            sourceMessageId: 'msg_h1',
           });
         }
       });

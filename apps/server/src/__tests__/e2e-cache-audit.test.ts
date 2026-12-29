@@ -163,4 +163,82 @@ describe('ADR-0075 Phase 2 E2E cache observability helper', () => {
     expect(normalizeUsageScope({ plane: 'interaction', layer: 'verifier' })).toBe('sidecar');
     expect(normalizeUsageScope({ plane: 'unknown', layer: '' })).toBe('unknown');
   });
+
+  it('tracks non-null cache_break_reason observability per context, scope, and overall without throwing', () => {
+    const rows = [
+      usage({
+        input_tokens: 20_000,
+        cache_read_tokens: 0,
+        cache_status: 'miss',
+        cache_break_reason: 'cold_start',
+      }),
+      usage({
+        input_tokens: 30_000,
+        cache_read_tokens: 28_500,
+        cache_status: 'hit',
+        cache_break_reason: null,
+      }),
+      usage({
+        run_id: 'run_worker_obs',
+        plane: 'capabilities',
+        layer: 'worker',
+        usage_scope: 'worker',
+        input_tokens: 18_000,
+        cache_read_tokens: 0,
+        cache_status: 'miss',
+        cache_break_reason: 'cold_start',
+      }),
+      usage({
+        run_id: 'run_worker_obs',
+        plane: 'capabilities',
+        layer: 'worker',
+        usage_scope: 'worker',
+        input_tokens: 24_000,
+        cache_read_tokens: 0,
+        cache_status: 'miss',
+        cache_break_reason: 'prefix_changed',
+      }),
+      usage({
+        run_id: 'run_worker_obs',
+        plane: 'capabilities',
+        layer: 'worker',
+        usage_scope: 'worker',
+        input_tokens: 28_000,
+        cache_read_tokens: 0,
+        cache_status: 'miss',
+        cache_break_reason: null,
+      }),
+    ];
+    const audit = buildCacheAudit(rows, { diagnosticFloor: 0.97, shortChatFloor: 0.9 });
+    expect(audit.observability).toEqual({
+      total_rows: 5,
+      non_null_reason_rows: 3,
+      miss_rows: 4,
+      miss_without_reason_rows: 1,
+      reason_counts: {
+        cold_start: 2,
+        prefix_changed: 1,
+      },
+      has_observability: true,
+    });
+    const workerCtx = audit.cacheAudit.find(
+      (entry: Record<string, unknown>) => entry.run_id === 'run_worker_obs',
+    );
+    expect(workerCtx).toMatchObject({
+      cache_break_reasons: { cold_start: 1, prefix_changed: 1 },
+      warm_cache_break_reasons: { prefix_changed: 1 },
+      non_null_cache_break_reasons: 2,
+      miss_calls: 3,
+      miss_without_reason_calls: 1,
+    });
+    const workerScope = audit.scopeAudit.find(
+      (entry: Record<string, unknown>) => entry.scope === 'worker',
+    );
+    expect(workerScope).toMatchObject({
+      cache_break_reasons: { cold_start: 1, prefix_changed: 1 },
+      non_null_cache_break_reasons: 2,
+      miss_calls: 3,
+      miss_without_reason_calls: 1,
+    });
+  });
 });

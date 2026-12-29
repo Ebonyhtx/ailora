@@ -1,3 +1,5 @@
+import type { RunLiveActivity } from '@ailora/protocol';
+
 /**
  * Footprint detail, commitment detail, browser session and editorial document copy domain.
  * ZH is the source of truth for keys; EN is typed as FootprintCopy so missing or extra keys fail typecheck.
@@ -65,6 +67,27 @@ export interface FootprintCopy {
   readonly reissueApprovalBtn: string;
   readonly ignoreApprovalBtn: string;
   readonly acceptanceCriterionPrefix: string;
+  readonly liveActivityLabel: string;
+  readonly liveActivityPhase: {
+    readonly thinking: string;
+    readonly writingGeneric: string;
+    readonly writingFile: string;
+    readonly writingBrowser: string;
+    readonly writingBuild: string;
+    readonly writingSearch: string;
+    readonly writingFinish: string;
+    readonly executingGeneric: string;
+    readonly executingFile: string;
+    readonly executingRead: string;
+    readonly executingBrowser: string;
+    readonly executingBuild: string;
+    readonly executingSearch: string;
+    readonly executingExternal: string;
+    readonly executingFinish: string;
+    readonly verifying: string;
+    readonly verifyingBrowser: string;
+    readonly verifyingExec: string;
+  };
   readonly stallGentleHint: string;
   readonly findingLiveness: string;
   readonly findingProgress: string;
@@ -219,6 +242,27 @@ export const FOOTPRINT_ZH: FootprintCopy = {
   reissueApprovalBtn: '重新发起',
   ignoreApprovalBtn: '忽略',
   acceptanceCriterionPrefix: '做到怎样：',
+  liveActivityLabel: '实时进展',
+  liveActivityPhase: {
+    thinking: '正在构思',
+    writingGeneric: '正在整理操作',
+    writingFile: '正在写入文件',
+    writingBrowser: '正在准备页面操作',
+    writingBuild: '正在准备构建与检查',
+    writingSearch: '正在整理查阅请求',
+    writingFinish: '正在整理最终交付',
+    executingGeneric: '正在执行步骤',
+    executingFile: '正在处理文件',
+    executingRead: '正在查阅资料与文件',
+    executingBrowser: '正在执行浏览器自检',
+    executingBuild: '正在运行构建与检查',
+    executingSearch: '正在查阅公开资料',
+    executingExternal: '正在与外部服务交互',
+    executingFinish: '正在收尾并保存成果',
+    verifying: '正在核验成品',
+    verifyingBrowser: '正在核验页面交互',
+    verifyingExec: '正在运行独立核验',
+  },
   stallGentleHint: '这一步思考耗时稍久，你可以点上方「补充方向」调整要求，或点「停笔」先停下来。',
   findingLiveness: '运行暂时没有新进展',
   findingProgress: '出现重复步骤',
@@ -370,6 +414,27 @@ export const FOOTPRINT_EN: FootprintCopy = {
   reissueApprovalBtn: 'Reissue',
   ignoreApprovalBtn: 'Ignore',
   acceptanceCriterionPrefix: 'Done when: ',
+  liveActivityLabel: 'Live progress',
+  liveActivityPhase: {
+    thinking: 'Thinking',
+    writingGeneric: 'Preparing step',
+    writingFile: 'Writing file',
+    writingBrowser: 'Preparing browser step',
+    writingBuild: 'Preparing build & checks',
+    writingSearch: 'Preparing search',
+    writingFinish: 'Preparing delivery',
+    executingGeneric: 'Running step',
+    executingFile: 'Updating files',
+    executingRead: 'Reading files',
+    executingBrowser: 'Running browser check',
+    executingBuild: 'Running build & checks',
+    executingSearch: 'Checking web sources',
+    executingExternal: 'Calling connected service',
+    executingFinish: 'Saving deliverables',
+    verifying: 'Verifying deliverable',
+    verifyingBrowser: 'Verifying interface',
+    verifyingExec: 'Running verification',
+  },
   stallGentleHint:
     'This step is taking longer than usual. Use Steer above to adjust direction, or Stop to cancel.',
   findingLiveness: 'Run appears stalled',
@@ -459,3 +524,186 @@ export const FOOTPRINT_EN: FootprintCopy = {
   runControlNoTarget: 'No matching task in this conversation.',
   runControlSteerNeedText: 'Add guidance after /steer to steer the active task.',
 };
+
+type LiveActivityToolCategory =
+  | 'file'
+  | 'read'
+  | 'browser'
+  | 'build'
+  | 'search'
+  | 'external'
+  | 'finish'
+  | 'verify_browser'
+  | 'verify_exec';
+
+const LIVE_ACTIVITY_TOOL_CATEGORY: Readonly<Record<string, LiveActivityToolCategory>> = {
+  write: 'file',
+  edit: 'file',
+  apply_patch: 'file',
+  publish_to_collection: 'file',
+  commit_goal_changes: 'file',
+  read: 'read',
+  glob: 'read',
+  grep: 'read',
+  read_library: 'read',
+  read_skill: 'read',
+  artifact_read: 'read',
+  artifact_glob: 'read',
+  artifact_grep: 'read',
+  inspect_image: 'read',
+  browser: 'browser',
+  verify_browser: 'verify_browser',
+  shell: 'build',
+  shell_job_start: 'build',
+  shell_job_poll: 'build',
+  shell_job_kill: 'build',
+  run_tests: 'build',
+  run_build: 'build',
+  git: 'build',
+  workspace_checkpoint: 'build',
+  workspace_restore: 'build',
+  workspace_diff: 'build',
+  verify_exec: 'verify_exec',
+  verify_job_start: 'verify_exec',
+  verify_job_poll: 'verify_exec',
+  verify_job_kill: 'verify_exec',
+  web_fetch: 'search',
+  web_search: 'search',
+  read_webpage: 'search',
+  send_email: 'external',
+  github: 'external',
+  mcp_call: 'external',
+  mcp_list_tools: 'external',
+  finish: 'finish',
+  submit_verdict: 'finish',
+};
+
+function classifyLiveActivityTool(
+  toolName: string | undefined,
+): LiveActivityToolCategory | undefined {
+  if (!toolName) return undefined;
+  const key = toolName.trim().toLowerCase();
+  if (!key) return undefined;
+  if (Object.prototype.hasOwnProperty.call(LIVE_ACTIVITY_TOOL_CATEGORY, key)) {
+    return LIVE_ACTIVITY_TOOL_CATEGORY[key];
+  }
+  if (key.startsWith('mcp:') || key.startsWith('mcp_')) {
+    return 'external';
+  }
+  return undefined;
+}
+
+/** Formats elapsed execution milliseconds into compact `m:ss` text (e.g. `0:42`). */
+export function formatLiveActivityDuration(elapsedMs: number): string {
+  const safeSeconds =
+    Number.isFinite(elapsedMs) && elapsedMs > 0 ? Math.floor(elapsedMs / 1000) : 0;
+  const minutes = Math.floor(safeSeconds / 60);
+  const seconds = safeSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+/** Formats streamed byte counts into calm human-readable units (e.g. `18.4 KB`). */
+export function formatLiveActivityBytes(bytes: number): string {
+  const safeBytes = Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
+  if (safeBytes >= 1024 * 1024) {
+    return `${(safeBytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  if (safeBytes >= 1024) {
+    return `${(safeBytes / 1024).toFixed(1)} KB`;
+  }
+  return `${safeBytes} B`;
+}
+
+/**
+ * Projects structured `RunLiveActivity` into calm, plain-language Cotton Paper status text.
+ * Never outputs raw internal English tool IDs, file paths, or subagent prose.
+ */
+export function formatRunLiveActivity(activity: RunLiveActivity, copy: FootprintCopy): string {
+  const phrases = copy.liveActivityPhase;
+  const category = classifyLiveActivityTool(activity.tool_name);
+  let label: string;
+
+  if (activity.phase === 'thinking') {
+    label = phrases.thinking;
+  } else if (activity.phase === 'writing_tool') {
+    switch (category) {
+      case 'file':
+        label = phrases.writingFile;
+        break;
+      case 'browser':
+      case 'verify_browser':
+        label = phrases.writingBrowser;
+        break;
+      case 'build':
+      case 'verify_exec':
+        label = phrases.writingBuild;
+        break;
+      case 'search':
+        label = phrases.writingSearch;
+        break;
+      case 'finish':
+        label = phrases.writingFinish;
+        break;
+      default:
+        label = phrases.writingGeneric;
+        break;
+    }
+  } else if (activity.phase === 'verifying') {
+    if (category === 'verify_browser' || category === 'browser') {
+      label = phrases.verifyingBrowser;
+    } else if (category === 'verify_exec' || category === 'build') {
+      label = phrases.verifyingExec;
+    } else {
+      label = phrases.verifying;
+    }
+  } else {
+    switch (category) {
+      case 'browser':
+      case 'verify_browser':
+        label = phrases.executingBrowser;
+        break;
+      case 'build':
+      case 'verify_exec':
+        label = phrases.executingBuild;
+        break;
+      case 'file':
+        label = phrases.executingFile;
+        break;
+      case 'read':
+        label = phrases.executingRead;
+        break;
+      case 'search':
+        label = phrases.executingSearch;
+        break;
+      case 'external':
+        label = phrases.executingExternal;
+        break;
+      case 'finish':
+        label = phrases.executingFinish;
+        break;
+      default:
+        label = phrases.executingGeneric;
+        break;
+    }
+  }
+
+  if (activity.phase === 'writing_tool') {
+    if (activity.streamed_bytes > 0) {
+      return `${label} · ${formatLiveActivityBytes(activity.streamed_bytes)}`;
+    }
+    if (activity.elapsed_ms >= 1000) {
+      return `${label} · ${formatLiveActivityDuration(activity.elapsed_ms)}`;
+    }
+    return label;
+  }
+
+  if (activity.elapsed_ms >= 1000) {
+    return `${label} · ${formatLiveActivityDuration(activity.elapsed_ms)}`;
+  }
+
+  if (activity.phase === 'thinking' && activity.streamed_bytes >= 1024) {
+    return `${label} · ${formatLiveActivityBytes(activity.streamed_bytes)}`;
+  }
+
+  return label;
+}

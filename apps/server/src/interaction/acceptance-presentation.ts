@@ -627,7 +627,7 @@ export async function presentMainAcceptance(
       const response = await withTimeout(
         input.gateway.generateText({
           tier,
-          scenario: 'dialogue',
+          scenario: 'quick',
           plane: 'interaction',
           usageScope: 'sidecar',
           observer: true,

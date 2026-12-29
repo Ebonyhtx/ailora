@@ -499,13 +499,18 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       const memRow = db
         .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'MEMORY.md'")
         .get() as { content_md: string };
+      const userRow = db
+        .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'USER.md'")
+        .get() as { content_md: string };
       expect(memRow.content_md).toContain('## 已知事实');
       expect(memRow.content_md).toContain('## 偏好与习惯');
       expect(memRow.content_md).toContain('## 长期约定');
       expect(memRow.content_md).toContain('用户在杭州开发个人工具');
-      expect(memRow.content_md).toContain('喜欢素笺纸墨与柔和动画');
       expect(memRow.content_md).toContain('每日读书笔记');
       expect(memRow.content_md).not.toContain('先不设提醒');
+      // ADR-0116 C7: preference claims live in USER.md without duplicating into MEMORY.md.
+      expect(userRow.content_md).toContain('喜欢素笺纸墨与柔和动画');
+      expect(memRow.content_md).not.toContain('喜欢素笺纸墨与柔和动画');
     } finally {
       db.close();
       rmSync(dataDir, { recursive: true, force: true });

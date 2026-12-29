@@ -1,17 +1,29 @@
 import {
   BUNDLED_CASCADING_RULES,
-  BUNDLED_MODEL_CATALOG,
+  BUNDLED_MODEL_CATALOG as RAW_BUNDLED_MODEL_CATALOG,
   BUNDLED_PROVIDER_TEMPLATES,
   UPSTREAM_CATALOG_REVISION,
 } from './cascading-catalog-data.js';
-import type { BundledCatalogData, ModelOptionRule } from './types.js';
+import type { BundledCatalogData, ModelCatalogEntry, ModelOptionRule } from './types.js';
 
-export {
-  BUNDLED_CASCADING_RULES,
-  BUNDLED_MODEL_CATALOG,
-  BUNDLED_PROVIDER_TEMPLATES,
-  UPSTREAM_CATALOG_REVISION,
-};
+const GEMINI_CACHING_MODEL_RE = /gemini-(?:2\.5|3|4)(?:[.-]|$)/i;
+
+export const BUNDLED_MODEL_CATALOG: readonly ModelCatalogEntry[] = RAW_BUNDLED_MODEL_CATALOG.map(
+  (entry) =>
+    entry.kind === 'chat' &&
+    !entry.capabilities.promptCaching &&
+    GEMINI_CACHING_MODEL_RE.test(entry.id)
+      ? {
+          ...entry,
+          capabilities: {
+            ...entry.capabilities,
+            promptCaching: true,
+          },
+        }
+      : entry,
+);
+
+export { BUNDLED_CASCADING_RULES, BUNDLED_PROVIDER_TEMPLATES, UPSTREAM_CATALOG_REVISION };
 
 const OFF_DISABLED_NONE = new Set(['off', 'disabled', 'none']);
 const DEFAULT_OFF_DISABLED_NONE_ENABLED_MAX = new Set([
@@ -25,7 +37,11 @@ const DEFAULT_OFF_DISABLED_NONE_ENABLED_MAX = new Set([
 const DEFAULT_OFF_DISABLED_NONE = new Set(['default', 'off', 'disabled', 'none']);
 const ENABLED_MAX = new Set(['enabled', 'max']);
 const GPT5_OFF_RE = /^(?:openai\/)?gpt-5/i;
+const GPT6_RE = /^(?:openai\/)?gpt-6/i;
 const O_SERIES_RE = /^(?:openai\/)?o(?:1|3|4)(?:-mini|-pro)?$/i;
+const CLAUDE_ADAPTIVE_RE =
+  /claude-(?:(?:fable|mythos|opus|sonnet|haiku)-5|(?:opus|sonnet|haiku)-4[.-][678])/i;
+const GEMINI_LEVEL_THINKING_RE = /gemini-[34](?:[.-]|$)/i;
 
 /**
  * 5-tier parameter mapping rules (plain deterministic predicated functions, no embedded
@@ -34,16 +50,24 @@ const O_SERIES_RE = /^(?:openai\/)?o(?:1|3|4)(?:-mini|-pro)?$/i;
 export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   // Tier 1 (lowest): builtinProviderModelRules
   {
-    // OpenAI Responses reasoning replay is stateless for every reasoning-capable model,
-    // including model-default (which sends no explicit effort field) and off paths. Without
-    // store:false + include, the SDK drops encrypted reasoning items and same-model replay
-    // cannot preserve them or stay prefix-stable.
+    // OpenAI Responses stays stateless consistently for both reasoning and non-reasoning models.
+    id: 'builtin-openai-responses-stateless',
+    tier: 'builtinProviderModelRules',
+    when: (c) => c.apiProtocol === 'openai_responses',
+    mergePatch: {
+      openai: {
+        store: false,
+      },
+    },
+  },
+  {
+    // OpenAI Responses reasoning replay requests encrypted reasoning items for every
+    // reasoning-capable model, including model-default and off paths.
     id: 'builtin-openai-responses-stateless-reasoning',
     tier: 'builtinProviderModelRules',
     when: (c) => c.apiProtocol === 'openai_responses' && c.capabilities?.reasoning === true,
     mergePatch: {
       openai: {
-        store: false,
         include: ['reasoning.encrypted_content'],
       },
     },
@@ -57,20 +81,32 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
     mergePatch: {
       openai: {
         reasoningEffort: '${reasoningEffort}',
-        store: false,
-        include: ['reasoning.encrypted_content'],
+      },
+    },
+  },
+  {
+    id: 'builtin-openai-responses-reasoning-max-native',
+    tier: 'builtinProviderModelRules',
+    when: (c) =>
+      c.apiProtocol === 'openai_responses' &&
+      c.reasoningEffort === 'max' &&
+      GPT6_RE.test(c.modelId),
+    mergePatch: {
+      openai: {
+        reasoningEffort: 'max',
       },
     },
   },
   {
     id: 'builtin-openai-responses-reasoning-enabled-max',
     tier: 'builtinProviderModelRules',
-    when: (c) => c.apiProtocol === 'openai_responses' && ENABLED_MAX.has(c.reasoningEffort),
+    when: (c) =>
+      c.apiProtocol === 'openai_responses' &&
+      (c.reasoningEffort === 'enabled' ||
+        (c.reasoningEffort === 'max' && !GPT6_RE.test(c.modelId))),
     mergePatch: {
       openai: {
         reasoningEffort: 'high',
-        store: false,
-        include: ['reasoning.encrypted_content'],
       },
     },
   },
@@ -127,10 +163,40 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
     },
   },
   {
+    id: 'builtin-anthropic-auto-cache',
+    tier: 'builtinProviderModelRules',
+    when: (c) => c.apiProtocol === 'anthropic_messages' && c.capabilities?.promptCaching !== false,
+    mergePatch: {
+      anthropic: {
+        cacheControl: {
+          type: 'ephemeral',
+        },
+      },
+    },
+  },
+  {
+    id: 'builtin-anthropic-thinking-adaptive',
+    tier: 'builtinProviderModelRules',
+    when: (c) =>
+      c.apiProtocol === 'anthropic_messages' &&
+      CLAUDE_ADAPTIVE_RE.test(c.modelId) &&
+      !DEFAULT_OFF_DISABLED_NONE.has(c.reasoningEffort),
+    mergePatch: {
+      anthropic: {
+        thinking: {
+          type: 'adaptive',
+        },
+        effort: '${anthropicEffort}',
+      },
+    },
+  },
+  {
     id: 'builtin-anthropic-thinking-on',
     tier: 'builtinProviderModelRules',
     when: (c) =>
-      c.apiProtocol === 'anthropic_messages' && !DEFAULT_OFF_DISABLED_NONE.has(c.reasoningEffort),
+      c.apiProtocol === 'anthropic_messages' &&
+      !CLAUDE_ADAPTIVE_RE.test(c.modelId) &&
+      !DEFAULT_OFF_DISABLED_NONE.has(c.reasoningEffort),
     mergePatch: {
       anthropic: {
         thinking: {
@@ -153,13 +219,48 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
     },
   },
   {
-    id: 'builtin-google-thinking-on',
+    id: 'builtin-google-thinking-level-on',
     tier: 'builtinProviderModelRules',
     when: (c) =>
-      c.apiProtocol === 'google_genai' && !DEFAULT_OFF_DISABLED_NONE.has(c.reasoningEffort),
+      c.apiProtocol === 'google_genai' &&
+      GEMINI_LEVEL_THINKING_RE.test(c.modelId) &&
+      !DEFAULT_OFF_DISABLED_NONE.has(c.reasoningEffort),
     mergePatch: {
       google: {
         thinkingConfig: {
+          includeThoughts: true,
+          thinkingLevel: '${googleThinkingLevel}',
+        },
+      },
+    },
+  },
+  {
+    id: 'builtin-google-thinking-level-off',
+    tier: 'builtinProviderModelRules',
+    when: (c) =>
+      c.apiProtocol === 'google_genai' &&
+      GEMINI_LEVEL_THINKING_RE.test(c.modelId) &&
+      OFF_DISABLED_NONE.has(c.reasoningEffort),
+    mergePatch: {
+      google: {
+        thinkingConfig: {
+          includeThoughts: true,
+          thinkingLevel: '${googleOffThinkingLevel}',
+        },
+      },
+    },
+  },
+  {
+    id: 'builtin-google-thinking-on',
+    tier: 'builtinProviderModelRules',
+    when: (c) =>
+      c.apiProtocol === 'google_genai' &&
+      !GEMINI_LEVEL_THINKING_RE.test(c.modelId) &&
+      !DEFAULT_OFF_DISABLED_NONE.has(c.reasoningEffort),
+    mergePatch: {
+      google: {
+        thinkingConfig: {
+          includeThoughts: true,
           thinkingBudget: '${googleThinkingBudget}',
         },
       },
@@ -168,7 +269,10 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   {
     id: 'builtin-google-thinking-off',
     tier: 'builtinProviderModelRules',
-    when: (c) => c.apiProtocol === 'google_genai' && OFF_DISABLED_NONE.has(c.reasoningEffort),
+    when: (c) =>
+      c.apiProtocol === 'google_genai' &&
+      !GEMINI_LEVEL_THINKING_RE.test(c.modelId) &&
+      OFF_DISABLED_NONE.has(c.reasoningEffort),
     mergePatch: {
       google: {
         thinkingConfig: {
@@ -199,7 +303,9 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
     tier: 'modelApiRules',
     when: (c) => O_SERIES_RE.test(c.modelId) && OFF_DISABLED_NONE.has(c.reasoningEffort),
     mergePatch: {
-      openai: null,
+      openai: {
+        reasoningEffort: null,
+      },
     },
   },
   {

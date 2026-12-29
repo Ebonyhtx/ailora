@@ -42,6 +42,7 @@ import {
   formatShortTime,
   type CopyBundle,
 } from '../lib/i18n.js';
+import { formatRunLiveActivity } from '../lib/copy/footprint.js';
 import type {
   BrowserSessionRecord,
   CapsuleItemRecord,
@@ -52,6 +53,7 @@ import type {
   PresetAvatarId,
   RequestEntry,
   RoutineRecord,
+  RunLiveActivity,
   RunRecord,
 } from '../lib/types.js';
 import { CompanionVisual } from './PortraitFrame.js';
@@ -74,6 +76,7 @@ export interface CompanionPanelProps {
   readonly timezone: string;
   readonly routines: readonly RoutineRecord[];
   readonly runs: readonly RunRecord[];
+  readonly liveActivityByRunId?: Readonly<Record<string, RunLiveActivity>> | undefined;
   readonly requests: readonly RequestEntry[];
   readonly capsuleItems?: readonly CapsuleItemRecord[] | undefined;
   readonly digestItems?: readonly CapsuleItemRecord[] | undefined;
@@ -159,6 +162,7 @@ export function CompanionPanel({
   timezone,
   routines,
   runs,
+  liveActivityByRunId,
   requests,
   capsuleItems = [],
   digestItems = [],
@@ -446,6 +450,38 @@ export function CompanionPanel({
     [routines],
   );
   const visibleRoutines = showAllCommitments ? orderedRoutines : orderedRoutines.slice(0, 3);
+
+  const liveTextByRunId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const run of runs) {
+      if (run.status !== 'running') continue;
+      const activity = liveActivityByRunId?.[run.id] ?? run.live_activity ?? null;
+      if (!activity) continue;
+      map.set(run.id, formatRunLiveActivity(activity, copy.footprint));
+    }
+    return map;
+  }, [copy.footprint, liveActivityByRunId, runs]);
+
+  const runsForActiveBoard = useMemo(() => {
+    if (liveTextByRunId.size === 0) return runs;
+    return runs.map((run) => {
+      const liveText = liveTextByRunId.get(run.id);
+      if (!liveText) return run;
+      if (run.has_plan && run.plan && run.plan.total > 0) {
+        return {
+          ...run,
+          plan: {
+            ...run.plan,
+            current_step_title: liveText,
+          },
+        };
+      }
+      return {
+        ...run,
+        summary_md: liveText,
+      };
+    });
+  }, [liveTextByRunId, runs]);
 
   const groupedRuns = useMemo(() => {
     const buckets: Array<{ label: string; items: RunRecord[] }> = [];
@@ -763,7 +799,7 @@ export function CompanionPanel({
               {/* Active tasks board (4.5): same runs data, current-state view; hidden when empty */}
               <Suspense fallback={null}>
                 <ActiveRunsBoard
-                  runs={runs}
+                  runs={runsForActiveBoard}
                   requests={requests}
                   copy={copy}
                   locale={locale}
@@ -864,6 +900,8 @@ export function CompanionPanel({
                                 run.status === 'awaiting_approval' ||
                                 run.status === 'awaiting_user';
                               const isRunning = run.status === 'running' || run.status === 'queued';
+                              const liveText =
+                                run.status === 'running' ? liveTextByRunId.get(run.id) : undefined;
                               const rawSubtitle =
                                 isRunning || isWaiting
                                   ? run.active_step_name || run.summary_md || ''
@@ -874,13 +912,17 @@ export function CompanionPanel({
                                 .trim();
                               const plan = run.plan;
                               const subtitle =
-                                run.has_plan && plan && plan.total > 0
-                                  ? isRunning
-                                    ? `${plan.done}/${plan.total} · ${plan.current_step_title || fallbackSubtitle}`
-                                    : copy.common.companionStepsDoneTemplate
-                                        .replace('{done}', String(plan.done))
-                                        .replace('{total}', String(plan.total))
-                                  : fallbackSubtitle;
+                                liveText && run.has_plan && plan && plan.total > 0
+                                  ? `${plan.done}/${plan.total} · ${liveText}`
+                                  : liveText
+                                    ? liveText
+                                    : run.has_plan && plan && plan.total > 0
+                                      ? isRunning
+                                        ? `${plan.done}/${plan.total} · ${plan.current_step_title || fallbackSubtitle}`
+                                        : copy.common.companionStepsDoneTemplate
+                                            .replace('{done}', String(plan.done))
+                                            .replace('{total}', String(plan.total))
+                                      : fallbackSubtitle;
                               return (
                                 <li key={run.id}>
                                   <button
@@ -924,12 +966,22 @@ export function CompanionPanel({
                                         ) : null}
                                       </div>
                                       {subtitle ? (
-                                        <div
-                                          className="truncate text-xs"
-                                          style={{ color: 'var(--ailora-text-muted)' }}
-                                        >
-                                          {subtitle}
-                                        </div>
+                                        liveText ? (
+                                          <div
+                                            data-testid="companion-run-live-activity"
+                                            className="truncate text-xs tabular-nums"
+                                            style={{ color: 'var(--ailora-text-muted)' }}
+                                          >
+                                            {subtitle}
+                                          </div>
+                                        ) : (
+                                          <div
+                                            className="truncate text-xs tabular-nums"
+                                            style={{ color: 'var(--ailora-text-muted)' }}
+                                          >
+                                            {subtitle}
+                                          </div>
+                                        )
                                       ) : null}
                                     </div>
                                     <span

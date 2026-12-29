@@ -17,6 +17,7 @@ import {
 } from '../../config/system-meta.js';
 import type { RunRow } from '../checkpointer.js';
 import {
+  canonicalKindForArtifact,
   runtimeSafeTitle,
   safeText,
   sha256Hex,
@@ -137,24 +138,32 @@ function declaredCheckpoints(brief: BriefJson): HumanCheckpointDeclaration[] {
   );
 }
 
-function routeNeedsHumanJudgment(routeDecision: RouteDecision): boolean {
+function routeNeedsHumanJudgment(
+  routeDecision: RouteDecision,
+  options: { readonly preapprovedExternal: boolean },
+): boolean {
+  if (routeDecision.route === 'human_checkpoint') return true;
+  if (!options.preapprovedExternal && routeDecision.route === 'external_commitment') {
+    return true;
+  }
+  const blockingReasons = routeDecision.human_checkpoint_reasons.filter(
+    (reason) =>
+      reason === 'declared_checkpoint' ||
+      reason === 'human_only_artifact_kind' ||
+      (!options.preapprovedExternal && reason === 'external_commitment'),
+  );
+  if (blockingReasons.length > 0) return true;
   if (
-    routeDecision.route === 'human_checkpoint' ||
-    routeDecision.route === 'external_commitment' ||
-    routeDecision.human_checkpoint_required
+    routeDecision.human_checkpoint_required &&
+    routeDecision.human_checkpoint_reasons.length === 0
   ) {
     return true;
   }
-  if (routeDecision.human_checkpoint_reasons.length > 0) return true;
-  return routeDecision.reason_codes.some((code) =>
-    [
-      'human_judgment',
-      'declared_human_criteria',
-      'human_only_artifact_kind',
-      'declared_checkpoint',
-      'external_commitment',
-      'artifact_kind_not_verifiable',
-    ].includes(code),
+  return routeDecision.reason_codes.some(
+    (code) =>
+      code === 'artifact_kind_not_verifiable' ||
+      code === 'declared_human_checkpoint' ||
+      (!options.preapprovedExternal && code === 'external_commitment'),
   );
 }
 
@@ -192,11 +201,12 @@ function promptWithDeclared(
 }
 
 /**
- * Orthogonal human delivery gate (ADR-0051 / ADR-0069, amended by ADR-0083): runs after the
- * carrier floor and machine evaluator passed. Pure local deliveries without any human
- * judgment signal are delivered directly (`local_no_human_judgment`); every declared human
- * criterion/checkpoint, subjective artifact kind, spend, or external commitment is merged
- * into one human card whose standards and evidence are preserved.
+ * Orthogonal human delivery gate (ADR-0051 / ADR-0069, amended by ADR-0083 / ADR-0116):
+ * runs after the carrier floor and machine evaluator passed. Pure local reversible deliveries
+ * without a genuine blocking human gate (declared checkpoint, human-only media artifact,
+ * spend, or unapproved external commitment) auto-deliver as `local_no_human_judgment` —
+ * standalone aesthetic/style guidance (`style_notes` / `human_judgment_criteria`) never blocks
+ * local delivery, while still rendering on the merged card whenever a blocking gate is active.
  */
 export function resolveHumanDeliveryGate(params: {
   readonly db: DatabaseSync;
@@ -217,11 +227,14 @@ export function resolveHumanDeliveryGate(params: {
   const briefHasHumanOnlyKind = briefKinds.some(
     (kind) => typeof kind === 'string' && isHumanOnlyArtifactKind(kind.trim()),
   );
+  const actualHasHumanOnlyKind = params.artifacts.some((artifact) =>
+    isHumanOnlyArtifactKind(canonicalKindForArtifact(artifact)),
+  );
+  const hasHumanOnlyArtifactKind = briefHasHumanOnlyKind || actualHasHumanOnlyKind;
   const humanCriteriaText = (params.brief.human_judgment_criteria ?? [])
     .map((criterion) => String(criterion).trim())
     .filter(Boolean);
-  const preapprovedExternal =
-    params.artifacts.length === 0 && isRunExternalCommitmentPreapproved(params.db, params.run.id);
+  const preapprovedExternal = isRunExternalCommitmentPreapproved(params.db, params.run.id);
   const externalCommitment =
     !preapprovedExternal &&
     (params.routeDecision.route === 'external_commitment' ||
@@ -232,13 +245,13 @@ export function resolveHumanDeliveryGate(params: {
       params.routeDecision.reason_codes.includes('external_commitment') ||
       runHasExternalCommitment(params.db, params.run.id));
   const hasSpend = declaredRequired.some((cp) => cp.kind === 'spend');
-  const routeNeedsHuman = routeNeedsHumanJudgment(params.routeDecision);
+  const routeNeedsHuman = routeNeedsHumanJudgment(params.routeDecision, { preapprovedExternal });
   const policy = resolveLocalHumanGatePolicy({
     hasExternalCommitment: externalCommitment,
     hasSpend,
     declaredCheckpointCount: declaredRequired.length,
     humanJudgmentCriteriaCount: humanCriteriaText.length,
-    hasHumanOnlyArtifactKind: briefHasHumanOnlyKind,
+    hasHumanOnlyArtifactKind,
     routeNeedsHuman,
   });
   if (!policy.human_required) {
@@ -287,7 +300,7 @@ export function resolveHumanDeliveryGate(params: {
     declaredRequired.length === 1 &&
     unapprovedDeclared.length === 1 &&
     humanCriteriaText.length === 0 &&
-    !briefHasHumanOnlyKind &&
+    !hasHumanOnlyArtifactKind &&
     !externalCommitment;
   if (singleDeclaredOnly) {
     const cp = declaredRequired[0]!;
@@ -311,7 +324,7 @@ export function resolveHumanDeliveryGate(params: {
     declaredRequired.length > 0 &&
     unapprovedDeclared.length === 0 &&
     humanCriteriaText.length === 0 &&
-    !briefHasHumanOnlyKind &&
+    !hasHumanOnlyArtifactKind &&
     !externalCommitment
   ) {
     return { kind: 'satisfied', ...approvedFields };
@@ -359,7 +372,7 @@ export function resolveHumanDeliveryGate(params: {
     '请确认是否按当前版本交付；如需调整，请写修改意见。',
     declaredRequired.filter((cp) => unapprovedDeclared.includes(cp)),
     humanCriteriaText,
-    { externalCommitment, humanOnlyKind: briefHasHumanOnlyKind },
+    { externalCommitment, humanOnlyKind: hasHumanOnlyArtifactKind },
   );
   const request = HumanCheckpointRequestSchema.parse({
     checkpoint_key: combinedKey,

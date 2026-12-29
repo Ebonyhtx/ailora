@@ -41,7 +41,8 @@ describe('Skill runtime read/save authorization', () => {
       expect(sys.content).toContain('Companion Avatar');
       expect(sys.scope?.custom).toBe(false);
       expect(sys.scope?.verified).toBe(true);
-      expect(sys.scope?.allowed_tools).toContain('present_media');
+      expect(sys.scope?.allowed_tools).not.toContain('present_media');
+      expect(sys.scope?.allowed_tools).toContain('read_library');
       expect(sys.scope?.allowed_tools).toContain('finish');
 
       const interactive = resolveSkillAccessScope({
@@ -60,6 +61,10 @@ describe('Skill runtime read/save authorization', () => {
         'glob',
         'grep',
         'read_library',
+        'git',
+        'workspace_checkpoint',
+        'workspace_restore',
+        'workspace_diff',
         'browser',
         'shell',
         'shell_job_start',

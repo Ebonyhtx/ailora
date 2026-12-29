@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   AiloraError,
+  AiloraErrorCodeSchema,
   APP_ICON_GLYPHS,
   AppIconSpecSchema,
+  ToolAppIconSpecSchema,
+  normalizeAppIconSpec,
   BoardManifestSchema,
   AgentRoleSchema,
   AgentToolProfileSchema,
@@ -18,6 +21,7 @@ import {
   BROWSER_LIVE_BINARY_HEADER_BYTES,
   CharacterConfigSchema,
   containsCspBlockedEval,
+  formatAppDeliveryContractForWorker,
   sanitizeBoardHtml,
   MICRO_CARD_CSP,
   MICRO_CARD_SANDBOX,
@@ -39,6 +43,8 @@ import {
   PresenceStateSchema,
   redactBrowserSnapshotSecret,
   ProgressStateSchema,
+  RunActivityPhaseSchema,
+  RunLiveActivitySchema,
   ProjectConstraintsSchema,
   RunRecoveryStateSchema,
   RECOVERABLE_RUN_STATUSES,
@@ -127,18 +133,21 @@ import {
   HUMAN_ONLY_ARTIFACT_KINDS,
   HUMAN_CHECKPOINT_REASONS,
   KNOWN_ARTIFACT_KINDS,
+  KnownArtifactKindSchema,
   VerificationBriefSchema,
   allowedCheckIdsForArtifactKind,
   artifactFamilyForKind,
   buildVerificationBrief,
   inferArtifactKindFromMetadata,
   isHumanOnlyArtifactKind,
+  isKnownArtifactKind,
   stricterVerificationRoute,
   validateCheckCriterionParams,
   canonicalSpendFingerprint,
   RunnerPermissionRequestSchema,
   RunnerPermissionDecisionMessageSchema,
   type ApprovalRecord,
+  type LlmStreamActivityEvent,
   type SubagentDispatch,
 } from '../index.js';
 
@@ -1378,9 +1387,22 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
       acceptance_criteria: ['写得好一点'],
       external_commitment: false,
     });
-    expect(zeroCountWithAcceptance.route).toBe('independent_eval');
-    expect(zeroCountWithAcceptance.matched_rule_id).toBe('R-EVAL-FC-01');
-    expect(zeroCountWithAcceptance.reason_codes).toEqual(['incomplete_manifest']);
+    expect(zeroCountWithAcceptance.route).toBe('none');
+    expect(zeroCountWithAcceptance.matched_rule_id).toBe('R-NONE-01');
+    expect(zeroCountWithAcceptance.reason_codes).toEqual(['no_deliverable_no_external_commitment']);
+
+    const zeroCountWithDeep = deriveRouteDecision({
+      deliverable_count: 0,
+      acceptance_criteria: ['写得好一点'],
+      external_commitment: false,
+      verify_depth: 'deep',
+    });
+    expect(zeroCountWithDeep.route).toBe('independent_eval');
+    expect(zeroCountWithDeep.matched_rule_id).toBe('R-EVAL-FC-01');
+    expect(zeroCountWithDeep.reason_codes).toEqual([
+      'explicit_deep_verification',
+      'incomplete_manifest',
+    ]);
 
     const surfaceDoc = deriveRouteDecision({
       deliverable_count: 1,
@@ -2228,15 +2250,35 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
     ]);
     expect(extWithHuman.reason_codes).toEqual(['external_commitment', 'human_judgment']);
 
+    // ADR-0116 E3: standalone human_judgment_criteria on zero-deliverable local task does not
+    // trigger a blocking human gate or R-EVAL-FC-01.
     const noneWithHuman = deriveRouteDecision({
       deliverable_count: 0,
       human_judgment_criteria: ['审美'],
     });
-    expect(noneWithHuman.route).toBe('independent_eval');
-    expect(noneWithHuman.matched_rule_id).toBe('R-EVAL-FC-01');
-    expect(noneWithHuman.human_checkpoint_required).toBe(true);
-    expect(noneWithHuman.human_checkpoint_reasons).toEqual(['declared_human_criteria']);
-    expect(noneWithHuman.reason_codes).toEqual(['incomplete_manifest', 'human_judgment']);
+    expect(noneWithHuman.route).toBe('none');
+    expect(noneWithHuman.matched_rule_id).toBe('R-NONE-01');
+    expect(noneWithHuman.human_checkpoint_required).toBe(false);
+    expect(noneWithHuman.human_checkpoint_reasons).toEqual([]);
+    expect(noneWithHuman.reason_codes).toEqual(['no_deliverable_no_external_commitment']);
+
+    const noneWithDeclaredCheckpoint = deriveRouteDecision({
+      deliverable_count: 0,
+      human_checkpoints: [{ id: 'cp-0', kind: 'plan', title: '确认方案' }],
+      human_judgment_criteria: ['审美'],
+    });
+    expect(noneWithDeclaredCheckpoint.route).toBe('independent_eval');
+    expect(noneWithDeclaredCheckpoint.matched_rule_id).toBe('R-EVAL-FC-01');
+    expect(noneWithDeclaredCheckpoint.human_checkpoint_required).toBe(true);
+    expect(noneWithDeclaredCheckpoint.human_checkpoint_reasons).toEqual([
+      'declared_human_criteria',
+      'declared_checkpoint',
+    ]);
+    expect(noneWithDeclaredCheckpoint.reason_codes).toEqual([
+      'incomplete_manifest',
+      'human_judgment',
+      'declared_human_checkpoint',
+    ]);
 
     const declaredCriteriaNoSemantic = deriveRouteDecision({
       deliverable_count: 1,
@@ -2246,14 +2288,9 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
     });
     expect(declaredCriteriaNoSemantic.route).toBe('surface_only');
     expect(declaredCriteriaNoSemantic.matched_rule_id).toBe('R-SURFACE-01');
-    expect(declaredCriteriaNoSemantic.human_checkpoint_required).toBe(true);
-    expect(declaredCriteriaNoSemantic.human_checkpoint_reasons).toEqual([
-      'declared_human_criteria',
-    ]);
-    expect(declaredCriteriaNoSemantic.reason_codes).toEqual([
-      'single_surface_only_artifact',
-      'human_judgment',
-    ]);
+    expect(declaredCriteriaNoSemantic.human_checkpoint_required).toBe(false);
+    expect(declaredCriteriaNoSemantic.human_checkpoint_reasons).toEqual([]);
+    expect(declaredCriteriaNoSemantic.reason_codes).toEqual(['single_surface_only_artifact']);
     expect(RouteDecisionSchema.safeParse(declaredCriteriaNoSemantic).success).toBe(true);
 
     const declaredCheckpoint = deriveRouteDecision({
@@ -2298,12 +2335,11 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
     });
     expect(humanCriteriaPlusSemantic.route).toBe('independent_eval');
     expect(humanCriteriaPlusSemantic.matched_rule_id).toBe('R-EVAL-01');
-    expect(humanCriteriaPlusSemantic.human_checkpoint_required).toBe(true);
-    expect(humanCriteriaPlusSemantic.human_checkpoint_reasons).toEqual(['declared_human_criteria']);
+    expect(humanCriteriaPlusSemantic.human_checkpoint_required).toBe(false);
+    expect(humanCriteriaPlusSemantic.human_checkpoint_reasons).toEqual([]);
     expect(humanCriteriaPlusSemantic.reason_codes).toEqual([
       'explicit_deep_verification',
       'semantic_criteria',
-      'human_judgment',
     ]);
 
     const mediaUnmarked = deriveRouteDecision({
@@ -2470,14 +2506,9 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
     });
     expect(fcMalformedCriteriaWithHuman.route).toBe('independent_eval');
     expect(fcMalformedCriteriaWithHuman.matched_rule_id).toBe('R-EVAL-FC-01');
-    expect(fcMalformedCriteriaWithHuman.human_checkpoint_required).toBe(true);
-    expect(fcMalformedCriteriaWithHuman.human_checkpoint_reasons).toEqual([
-      'declared_human_criteria',
-    ]);
-    expect(fcMalformedCriteriaWithHuman.reason_codes).toEqual([
-      'unmapped_criterion',
-      'human_judgment',
-    ]);
+    expect(fcMalformedCriteriaWithHuman.human_checkpoint_required).toBe(false);
+    expect(fcMalformedCriteriaWithHuman.human_checkpoint_reasons).toEqual([]);
+    expect(fcMalformedCriteriaWithHuman.reason_codes).toEqual(['unmapped_criterion']);
 
     const externalImage = deriveRouteDecision({
       deliverable_count: 1,
@@ -3176,7 +3207,7 @@ describe('@ailora/protocol ADR-0069 Phase 3 evaluator, carrier floor & plugin sc
           finish: 'paper',
         });
       }
-      const invalid = finish!.inputSchema.safeParse({
+      const compactSlug = finish!.inputSchema.safeParse({
         summary: '应用已经做好。',
         publish_boards: [
           {
@@ -3184,11 +3215,31 @@ describe('@ailora/protocol ADR-0069 Phase 3 evaluator, carrier floor & plugin sc
             html_path: 'index.html',
             title: '图标应用',
             summary: '可交互应用。',
-            app_icon: { glyph: 'invalid_glyph', tone: 'ochre', finish: 'paper' },
+            app_icon: { glyph: 'unknown_slug', tone: 'ochre', finish: 'paper' },
           },
         ],
       });
-      expect(invalid.success).toBe(false);
+      expect(compactSlug.success).toBe(true);
+      if (compactSlug.success) {
+        expect(normalizeAppIconSpec(compactSlug.data.publish_boards![0]!.app_icon!)).toEqual({
+          glyph: 'spark',
+          tone: 'ochre',
+          finish: 'paper',
+        });
+      }
+      const invalidTone = finish!.inputSchema.safeParse({
+        summary: '应用已经做好。',
+        publish_boards: [
+          {
+            deliverable_key: 'icon-app',
+            html_path: 'index.html',
+            title: '图标应用',
+            summary: '可交互应用。',
+            app_icon: { glyph: 'scroll', tone: 'neon', finish: 'paper' },
+          },
+        ],
+      });
+      expect(invalidTone.success).toBe(false);
     });
   });
 });
@@ -3589,5 +3640,371 @@ describe('@ailora/protocol ADR-0084 structured runner permission contracts', () 
         modifiers: 2,
       }),
     ).toMatchObject({ type: 'wheel', modifiers: 2 });
+  });
+});
+
+describe('@ailora/protocol ADR-0116 contract tightening, source_code, compact icons & live activity', () => {
+  it('registers ERR_LLM_DEGENERATE_STREAM as non-retryable HTTP 502', () => {
+    expect(AiloraErrorCodeSchema.safeParse('ERR_LLM_DEGENERATE_STREAM').success).toBe(true);
+    const err = new AiloraError('ERR_LLM_DEGENERATE_STREAM', 'Repetitive degenerate stream');
+    expect(err.retryable).toBe(false);
+    expect(err.httpStatus).toBe(502);
+    expect(ApiErrorEnvelopeSchema.safeParse(err.toEnvelope('tr-deg')).success).toBe(true);
+  });
+
+  it('adds source_code artifact kind, KnownArtifactKindSchema, and code metadata inference', () => {
+    expect(KNOWN_ARTIFACT_KINDS).toContain('source_code');
+    expect(isKnownArtifactKind('source_code')).toBe(true);
+    expect(artifactFamilyForKind('source_code')).toBeNull();
+    expect(KnownArtifactKindSchema.safeParse('source_code').success).toBe(true);
+    expect(KnownArtifactKindSchema.safeParse('made_up_kind').success).toBe(false);
+
+    // Code extensions infer source_code even when paired with text/plain MIME
+    for (const file of [
+      'src/app.ts',
+      'src/App.tsx',
+      'scripts/build.mts',
+      'scripts/helper.cjs',
+      'main.py',
+      'cmd/server/main.go',
+      'src/lib.rs',
+      'Main.java',
+      'App.kt',
+      'build.gradle.kts',
+      'View.swift',
+      'engine.cpp',
+      'engine.hpp',
+      'Program.cs',
+      'app.rb',
+      'index.php',
+      'run.sh',
+      'setup.ps1',
+      'schema.sql',
+      'config.yaml',
+      'config.yml',
+      'Cargo.toml',
+      'settings.ini',
+      'app.cfg',
+      'styles.css',
+      'styles.scss',
+      'App.vue',
+      'App.svelte',
+      'Page.astro',
+      'init.lua',
+      'analysis.r',
+      'Main.scala',
+      'main.dart',
+      'main.zig',
+      'service.proto',
+      'schema.graphql',
+      'query.gql',
+    ]) {
+      expect(inferArtifactKindFromMetadata({ path: file, mimeType: 'text/plain' }), file).toBe(
+        'source_code',
+      );
+    }
+
+    // Code MIME types and case-insensitive source_code artifactKind infer source_code
+    for (const mimeType of [
+      'text/javascript',
+      'application/javascript',
+      'text/typescript',
+      'text/x-python',
+      'text/x-go',
+      'text/x-rust',
+      'text/x-c',
+      'text/x-java-source',
+      'text/css',
+      'application/sql',
+      'application/x-sh',
+      'application/x-yaml',
+      'text/yaml',
+    ]) {
+      expect(inferArtifactKindFromMetadata({ mimeType }), mimeType).toBe('source_code');
+    }
+    expect(inferArtifactKindFromMetadata({ artifactKind: 'SOURCE_CODE' })).toBe('source_code');
+
+    // Non-code formats stay intact
+    expect(inferArtifactKindFromMetadata({ path: 'notes.txt', mimeType: 'text/plain' })).toBe(
+      'plain_text_document',
+    );
+    expect(inferArtifactKindFromMetadata({ path: 'README.md', mimeType: 'text/markdown' })).toBe(
+      'markdown_document',
+    );
+    expect(inferArtifactKindFromMetadata({ path: 'index.html', mimeType: 'text/html' })).toBe(
+      'static_html',
+    );
+    expect(inferArtifactKindFromMetadata({ path: 'data.json', mimeType: 'application/json' })).toBe(
+      'json_data',
+    );
+    expect(inferArtifactKindFromMetadata({ path: 'table.csv', mimeType: 'text/csv' })).toBe(
+      'csv_data',
+    );
+    expect(inferArtifactKindFromMetadata({ path: 'fix.patch' })).toBe('code_patch');
+    expect(inferArtifactKindFromMetadata({ path: 'fix.diff' })).toBe('code_patch');
+
+    // source_code routes to R-EVAL-01 (known non-surface kind), not R-EVAL-FC-01 unknown_artifact_kind
+    const sourceRoute = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'source_code',
+      artifact_kinds: ['source_code'],
+    });
+    expect(sourceRoute.route).toBe('independent_eval');
+    expect(sourceRoute.matched_rule_id).toBe('R-EVAL-01');
+    expect(sourceRoute.reason_codes).toEqual(['artifact_kind_not_allowlisted']);
+    expect(sourceRoute.human_checkpoint_required).toBe(false);
+
+    const sourceWithLegacyCheck = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'source_code',
+      artifact_kinds: ['source_code'],
+      check_criteria: [{ check_id: 'doc.non_empty' }],
+    });
+    expect(sourceWithLegacyCheck.matched_rule_id).toBe('R-EVAL-FC-01');
+    expect(sourceWithLegacyCheck.reason_codes).toEqual(['unmapped_criterion']);
+  });
+
+  it('retires LLM-facing check_criteria, tightens artifact kinds, supports style_notes, and enforces orthogonal human gates', () => {
+    // check_criteria is retired from DelegateWorkerInputSchema
+    expect(
+      DelegateWorkerInputSchema.safeParse({
+        goal: '整理文档',
+        artifact_kind: 'markdown_document',
+        check_criteria: [{ check_id: 'doc.non_empty' }],
+      }).success,
+    ).toBe(false);
+
+    // VerificationBriefSchema retains check_criteria for read-only legacy DB compatibility
+    const legacyBrief = VerificationBriefSchema.parse({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      check_criteria: [{ check_id: 'doc.non_empty' }],
+      style_notes: ['棉纸暖白留白'],
+    });
+    expect(legacyBrief.check_criteria).toEqual([{ check_id: 'doc.non_empty' }]);
+    expect(legacyBrief.style_notes).toEqual(['棉纸暖白留白']);
+
+    const builtBrief = buildVerificationBrief({
+      deliverableCount: 1,
+      artifactKind: 'static_html',
+      artifactKinds: ['static_html'],
+      styleNotes: ['克制留白', '大号等宽倒计时'],
+    });
+    expect(builtBrief.style_notes).toEqual(['克制留白', '大号等宽倒计时']);
+
+    // DelegateWorkerInputSchema strongly types artifact_kind, artifact_kinds, deliverables[].artifact_kind
+    expect(
+      DelegateWorkerInputSchema.safeParse({
+        goal: '写一个 TypeScript CLI 工具',
+        artifact_kind: 'source_code',
+        artifact_kinds: ['source_code'],
+        deliverables: [{ kind: 'file', description: 'CLI 源码', artifact_kind: 'source_code' }],
+        style_notes: ['注释简洁清晰'],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      DelegateWorkerInputSchema.safeParse({
+        goal: '写文件',
+        artifact_kind: 'made_up_kind',
+      }).success,
+    ).toBe(false);
+    expect(
+      DelegateWorkerInputSchema.safeParse({
+        goal: '写文件',
+        artifact_kinds: ['made_up_kind'],
+      }).success,
+    ).toBe(false);
+    expect(
+      DelegateWorkerInputSchema.safeParse({
+        goal: '写文件',
+        deliverables: [{ kind: 'file', description: 'x', artifact_kind: 'made_up_kind' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      DelegateWorkerInputSchema.safeParse({
+        goal: '写文件',
+        style_notes: Array.from({ length: 13 }, (_, i) => `note ${i}`),
+      }).success,
+    ).toBe(false);
+
+    // Verified single-file HTML with style_notes and standalone human_judgment_criteria stays fast-track with zero blocking human gate
+    const fastHtml = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'static_html',
+      artifact_kinds: ['static_html'],
+      browser_smoke_verified: true,
+      style_notes: ['温暖纸面配色'],
+      human_judgment_criteria: ['配色柔和自然'],
+    });
+    expect(fastHtml.route).toBe('surface_only');
+    expect(fastHtml.matched_rule_id).toBe('R-SURFACE-01');
+    expect(fastHtml.reason_codes).toEqual(['verified_single_html_fast_track']);
+    expect(fastHtml.human_checkpoint_required).toBe(false);
+    expect(fastHtml.human_checkpoint_reasons).toEqual([]);
+
+    // Explicit human_checkpoints + human_judgment_criteria activates blocking gate with companion reason
+    const gatedHtml = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'static_html',
+      artifact_kinds: ['static_html'],
+      browser_smoke_verified: true,
+      human_judgment_criteria: ['配色柔和自然'],
+      human_checkpoints: [{ id: 'review-1', kind: 'delivery', title: '交付前先确认' }],
+    });
+    expect(gatedHtml.human_checkpoint_required).toBe(true);
+    expect(gatedHtml.human_checkpoint_reasons).toEqual([
+      'declared_human_criteria',
+      'declared_checkpoint',
+    ]);
+  });
+
+  it('validates ToolAppIconSpecSchema, normalizes glyphs cleanly, and tightens tool-registry schemas', () => {
+    const parsedDefault = ToolAppIconSpecSchema.parse({ glyph: 'focus-timer' });
+    expect(parsedDefault).toEqual({ glyph: 'focus-timer', tone: 'ochre', finish: 'paper' });
+    expect(ToolAppIconSpecSchema.safeParse({ glyph: '' }).success).toBe(false);
+    expect(ToolAppIconSpecSchema.safeParse({ glyph: 'x'.repeat(49) }).success).toBe(false);
+    expect(
+      ToolAppIconSpecSchema.safeParse({ glyph: 'timer', asset_id: 'https://evil.test/x.png' })
+        .success,
+    ).toBe(false);
+    expect(ToolAppIconSpecSchema.safeParse({ glyph: 'timer', extra: true }).success).toBe(false);
+
+    // normalizeAppIconSpec: exact -> case/separator -> token -> plural/prefix -> spark fallback
+    const cases: Array<[Parameters<typeof normalizeAppIconSpec>[0], string]> = [
+      [{ glyph: 'timer', tone: 'ochre', finish: 'paper' }, 'timer'],
+      [{ glyph: '  ICE-CREAM  ', tone: 'cobalt', finish: 'gloss' }, 'icecream'],
+      [{ glyph: 'sleep_mask' }, 'sleepmask'],
+      [{ glyph: 'focus-timer', tone: 'celadon', finish: 'matte' }, 'timer'],
+      [{ glyph: 'daily_book_log' }, 'book'],
+      [{ glyph: 'books' }, 'book'],
+      [{ glyph: 'calculator' }, 'calc'],
+      [{ glyph: 'headphone' }, 'headphones'],
+      [{ glyph: 'quantum-banana' }, 'spark'],
+    ];
+    for (const [input, expectedGlyph] of cases) {
+      const normalized = normalizeAppIconSpec(input);
+      expect(normalized.glyph, JSON.stringify(input)).toBe(expectedGlyph);
+      expect(AppIconSpecSchema.safeParse(normalized).success).toBe(true);
+    }
+
+    expect(
+      normalizeAppIconSpec({
+        glyph: 'Compass',
+        tone: 'forest',
+        finish: 'gloss',
+        asset_id: 'lib_icon_01',
+      }),
+    ).toEqual({
+      glyph: 'compass',
+      tone: 'forest',
+      finish: 'gloss',
+      asset_id: 'lib_icon_01',
+    });
+
+    // TOOL_REGISTRY.finish uses compact ToolAppIconSpecSchema
+    const finishDef = getToolDefinition('finish');
+    expect(finishDef).toBeDefined();
+    expect(
+      finishDef!.inputSchema.safeParse({
+        summary: '专注计时器已准备好。',
+        publish_boards: [
+          {
+            html_path: 'apps/timer/index.html',
+            title: '专注计时器',
+            summary: '离线番茄钟',
+            app_icon: { glyph: 'focus-timer' },
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    // TOOL_REGISTRY.steer_worker validates verification_brief strictly with SteerVerificationBriefSchema
+    const steerDef = getToolDefinition('steer_worker');
+    expect(steerDef).toBeDefined();
+    expect(
+      steerDef!.inputSchema.safeParse({
+        action: 'steer',
+        run_id: 'run_1',
+        verification_brief: {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          style_notes: ['简洁流畅'],
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      steerDef!.inputSchema.safeParse({
+        action: 'steer',
+        run_id: 'run_1',
+        verification_brief: { check_criteria: [{ check_id: 'doc.non_empty' }] },
+      }).success,
+    ).toBe(false);
+    expect(
+      steerDef!.inputSchema.safeParse({
+        action: 'steer',
+        run_id: 'run_1',
+        verification_brief: { bogus_field: true },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates read-only RunLiveActivitySchema & run.activity WS frame while rejecting prose fields', () => {
+    expect(RunActivityPhaseSchema.options).toEqual([
+      'thinking',
+      'writing_tool',
+      'executing_tool',
+      'verifying',
+    ]);
+    const streamEvent: LlmStreamActivityEvent = {
+      phase: 'writing_tool',
+      stepIndex: 2,
+      toolName: 'write',
+      streamedChars: 1200,
+      streamedBytes: 2400,
+      elapsedMs: 14500,
+    };
+    expect(streamEvent.phase).toBe('writing_tool');
+
+    const activity = {
+      run_id: 'run_live_1',
+      thread_id: 'thread_main',
+      phase: 'writing_tool' as const,
+      step_index: 2,
+      tool_name: 'write',
+      streamed_bytes: 18_432,
+      elapsed_ms: 42_000,
+      updated_at: '2026-12-30T00:00:00.000Z',
+    };
+    expect(RunLiveActivitySchema.safeParse(activity).success).toBe(true);
+    expect(WsServerFrameSchema.safeParse({ kind: 'run.activity', activity }).success).toBe(true);
+
+    // Rejects unknown phases, negative metrics, and any prose/thinking/draft text leakage
+    expect(RunLiveActivitySchema.safeParse({ ...activity, phase: 'streaming_prose' }).success).toBe(
+      false,
+    );
+    expect(RunLiveActivitySchema.safeParse({ ...activity, streamed_bytes: -1 }).success).toBe(
+      false,
+    );
+    expect(
+      RunLiveActivitySchema.safeParse({ ...activity, text: 'secret worker prose' }).success,
+    ).toBe(false);
+    expect(
+      RunLiveActivitySchema.safeParse({ ...activity, thinking: 'internal chain' }).success,
+    ).toBe(false);
+    expect(
+      WsServerFrameSchema.safeParse({
+        kind: 'run.activity',
+        activity,
+        subagent_text: 'leaked',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('documents window.ailoraBoard.storage reload persistence in formatAppDeliveryContractForWorker', () => {
+    const text = formatAppDeliveryContractForWorker();
+    expect(text).toContain('window.ailoraBoard.storage');
+    expect(text).toContain('persists across reloads');
+    expect(text).toContain('isolated verification browser');
   });
 });

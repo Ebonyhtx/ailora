@@ -1224,7 +1224,8 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
       expect(resolveStreamIdleTimeoutMs(undefined, { routeTimeoutMs: 240_000 })).toBe(240_000);
       expect(resolveStreamMaxDurationMs(0.5)).toBe(1);
       expect(resolveStreamMaxBytes(0.5)).toBe(1);
-      expect(resolveStreamMaxDurationMs(undefined, { minDefaultMs: 500_000 })).toBe(500_000);
+      expect(resolveStreamMaxDurationMs(undefined, { minDefaultMs: 500_000 })).toBe(1_200_000);
+      expect(resolveStreamMaxDurationMs(undefined, { minDefaultMs: 1_500_000 })).toBe(1_500_000);
     } finally {
       if (prevHeader === undefined) delete process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'];
       else process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'] = prevHeader;
@@ -1617,14 +1618,20 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
     expect(overridden.capabilities.pdf).toBe(true);
     expect(overridden.capabilities.promptCaching).toBe(false);
 
-    // o3 skips reasoningEffort when 'off', passes 'medium' otherwise
+    // o3 skips reasoningEffort when 'off' while keeping stateless Responses store:false,
+    // and passes 'medium' otherwise.
     expect(
       buildProviderOptionsForRoute({
         provider: 'openai',
         modelId: 'o3',
         reasoningEffort: 'off',
       }),
-    ).toBeUndefined();
+    ).toEqual({
+      openai: {
+        store: false,
+        include: ['reasoning.encrypted_content'],
+      },
+    });
     expect(
       buildProviderOptionsForRoute(
         {
@@ -1670,7 +1677,10 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
         reasoningEffort: 'high',
       }),
     ).toEqual({
-      anthropic: { thinking: { type: 'enabled', budgetTokens: 16384 } },
+      anthropic: {
+        cacheControl: { type: 'ephemeral' },
+        thinking: { type: 'enabled', budgetTokens: 16384 },
+      },
     });
     expect(
       buildProviderOptionsForRoute({
@@ -1887,7 +1897,9 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
   });
 
   it('adds Anthropic ephemeral cache breakpoints without mutating non-Anthropic or opted-out routes', () => {
-    const longSystem = 'S'.repeat(1200);
+    // Token-estimated threshold (>= 1024 tokens, ~4200 ASCII chars); short ASCII prompts do not waste a breakpoint.
+    const shortSystem = 'S'.repeat(1200);
+    const longSystem = 'S'.repeat(4200);
     const msgs = [
       { role: 'user' as const, content: 'turn 1' },
       { role: 'assistant' as const, content: 'reply 1' },
@@ -1895,6 +1907,16 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
       { role: 'assistant' as const, content: 'reply 2' },
       { role: 'user' as const, content: 'turn 3' },
     ];
+
+    const shortHint = applyProviderCacheHints(
+      {
+        provider: 'anthropic',
+        modelId: 'claude-sonnet-4-5',
+      },
+      shortSystem,
+      msgs,
+    );
+    expect(shortHint.system).toBe(shortSystem);
 
     const hinted = applyProviderCacheHints(
       {
@@ -2477,9 +2499,9 @@ describe('apps/server ModelGateway output budget & response trail', () => {
       const generated = await gateway.generateText(baseReq);
       expect(generated.text).toBe('OK');
       expect(generated.responseMessages?.length).toBeGreaterThan(0);
-      // Model-default on a reasoning-capable route keeps the compact 65,536 route clamp when
-      // the caller requests no explicit ceiling, while explicit tight caps reserve headroom.
-      expect(captured[0]?.maxOutputTokens).toBe(65_536);
+      // Creation scenario caps runaway 384k model defaults at 131,072 (ADR-0116 K5),
+      // while explicit tight caps reserve headroom for model-default reasoning.
+      expect(captured[0]?.maxOutputTokens).toBe(131_072);
       await gateway.generateText({ ...baseReq, maxOutputTokens: 5_000 });
       expect(captured[1]?.maxOutputTokens).toBe(5_000 + 8192);
     } finally {
@@ -2800,32 +2822,53 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
         input?: { path?: string; content?: string };
         providerOptions?: Record<string, unknown>;
       };
-      // Historical reasoning is dropped for OpenAI-compatible replay so the next prompt's
-      // cacheable prefix is the user/tool context instead of an uncached generated CoT tail.
-      expect(assistant?.content.some((part) => part.type === 'reasoning')).toBe(false);
-      // Thinking-mode relays re-inject cached CoT when the field is absent; the explicit empty
-      // placeholder keeps both tool-loop steps and checkpoint resumes on the same cached prefix.
+      // ADR-0116 K1 & K2.1: same-origin active-turn reasoning is preserved intact on
+      // `openai_chat`, and hot-path `prepareStep` stays strictly append-only (no Step 2
+      // mutation of freshly executed `write` tool inputs that would bust the KV prefix).
+      expect(assistant?.content.some((part) => part.type === 'reasoning')).toBe(true);
       expect(
         (
           assistant as
             { providerOptions?: { openaiCompatible?: { reasoning_content?: unknown } } } | undefined
         )?.providerOptions?.openaiCompatible?.reasoning_content,
-      ).toBe('');
-      // Small tool calls keep the byte-identical raw arguments for KV-cache prefix reuse.
+      ).toBeUndefined();
+      // Small, medium, and freshly written payloads stay byte-identical on the hot path.
       expect(planPart.input).toBe(rawPlan);
-      // Normal ~9KB source writes stay byte-identical too: compacting them would break the KV
-      // prefix and bait the model into re-reading the file it just wrote.
       expect(mediumPart.input).toBe(rawMediumWrite);
       expect(
         (mediumPart.providerOptions?.['ailoraRawToolInput'] as { raw?: string } | undefined)?.raw,
       ).toBe(rawMediumWrite);
-      // Truly huge generated payloads are replaced by a compact deterministic placeholder and
-      // the raw replay marker is dropped so the uncached suffix stays tiny.
-      expect(writePart.input?.path).toBe('apps/app/index.html');
-      expect(writePart.input?.content).toContain('[omitted');
-      expect(writePart.input?.content ?? '').not.toContain('x'.repeat(5000));
-      expect(writePart.input?.content ?? '').not.toContain('use read or the workspace tools');
-      expect(writePart.providerOptions?.['ailoraRawToolInput']).toBeUndefined();
+      expect(writePart.input).toBe(rawWrite);
+      expect(
+        (writePart.providerOptions?.['ailoraRawToolInput'] as { raw?: string } | undefined)?.raw,
+      ).toBe(rawWrite);
+
+      // Direct offline compaction helper still compacts >12KB `apps/` writes deterministically.
+      const compactedDirect = compactPromptCacheToolInputHistory([
+        {
+          role: 'assistant' as const,
+          content: [
+            {
+              type: 'tool-call' as const,
+              toolCallId: 'tc_direct',
+              toolName: 'write',
+              input: { path: 'apps/app/index.html', content: 'x'.repeat(20_000) },
+              providerOptions: { ailoraRawToolInput: { raw: rawWrite } },
+            },
+          ],
+        },
+      ] as never);
+      const compactedPart = (
+        compactedDirect[0] as {
+          content: Array<{
+            input?: { path?: string; content?: string };
+            providerOptions?: Record<string, unknown>;
+          }>;
+        }
+      ).content[0];
+      expect(compactedPart?.input?.path).toBe('apps/app/index.html');
+      expect(compactedPart?.input?.content).toContain('[omitted');
+      expect(compactedPart?.providerOptions?.['ailoraRawToolInput']).toBeUndefined();
     } finally {
       tv.cleanup();
       db.close();
@@ -2945,20 +2988,13 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
       const stepTwoPart = stepTwoAssistant?.content.find(
         (part) => part.type === 'tool-call' && part.toolName === 'update_plan',
       ) as { input?: unknown; providerOptions?: Record<string, unknown> } | undefined;
-      expect(stepTwoPart?.input).toEqual({
-        steps: [
-          { id: 'search', title: 'search', status: 'running' },
-          { id: 'marks', title: 'marks', status: 'running' },
-          { id: 'theme', title: 'theme', status: 'running' },
-        ],
-      });
-      expect(JSON.stringify(stepTwoPart?.input)).not.toContain('acceptance_criterion');
-      expect(stepTwoPart?.providerOptions?.['ailoraRawToolInput']).toBeUndefined();
+      // ADR-0116 K2.1: hot-path multi-step loops stay strictly append-only (no Step 2 rewrite
+      // of `update_plan` arguments), keeping the prompt prefix byte-identical across steps and resume.
+      expect(stepTwoPart?.input).toBe(rawLongPlan);
       const stepTwoInputJson = JSON.stringify(stepTwoPart?.input);
 
       // A resumed generateText call after a checkpoint reuses the persisted responseMessages;
-      // deterministic compaction must keep the assistant tool-call bytes identical so the
-      // provider prefix cache is preserved across the resume boundary.
+      // the assistant tool-call bytes stay identical across the resume boundary.
       const resumed = await gateway.generateText({
         tier: 'balanced',
         scenario: 'creation',
@@ -2976,6 +3012,35 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
         (part) => part.type === 'tool-call' && part.toolName === 'update_plan',
       ) as { input?: unknown } | undefined;
       expect(JSON.stringify(resumePart?.input)).toBe(stepTwoInputJson);
+
+      // Direct offline `compactPromptCacheToolInputHistory` still compacts redundant `update_plan` payloads.
+      const directPlanCompacted = compactPromptCacheToolInputHistory([
+        {
+          role: 'assistant' as const,
+          content: [
+            {
+              type: 'tool-call' as const,
+              toolCallId: 'tc_plan_direct',
+              toolName: 'update_plan',
+              input: rawLongPlan,
+              providerOptions: { ailoraRawToolInput: { raw: rawLongPlan } },
+            },
+          ],
+        },
+      ] as never);
+      const directPart = (
+        directPlanCompacted[0] as {
+          content: Array<{ input?: unknown; providerOptions?: Record<string, unknown> }>;
+        }
+      ).content[0];
+      expect(directPart?.input).toEqual({
+        steps: [
+          { id: 'search', title: 'search', status: 'running' },
+          { id: 'marks', title: 'marks', status: 'running' },
+          { id: 'theme', title: 'theme', status: 'running' },
+        ],
+      });
+      expect(directPart?.providerOptions?.['ailoraRawToolInput']).toBeUndefined();
 
       // Small update_plan payloads and other tools stay byte-identical.
       const smallRaw = '{"steps":[{"id":"s1","title":"build","status":"running"}]}';
@@ -3756,8 +3821,8 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
           reasoning_effort: 'high',
         },
       });
-      // High reasoning worker is not silently truncated to the legacy 65,536 cap.
-      expect(h.calls[0]?.maxOutputTokens).toBe(384_000);
+      // High reasoning worker keeps generous 131,072 headroom without sending runaway 384k defaults (ADR-0116 K5).
+      expect(h.calls[0]?.maxOutputTokens).toBe(131_072);
       // Evaluator's visible 4,096 cap keeps room for the high reasoning budget.
       expect(h.calls[1]?.maxOutputTokens).toBe(4_096 + 16_384);
 
@@ -3834,12 +3899,15 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
         const section = (
           call.providerOptions as Record<string, Record<string, unknown>> | undefined
         )?.ailoraCompatible;
-        return section?.['reasoning_effort'];
+        return (
+          section?.['reasoning_effort'] ??
+          (section?.['thinking'] as { type?: string } | undefined)?.type
+        );
       });
-      expect(efforts).toEqual(['low', 'max', 'high', 'high', 'high']);
+      // ADR-0116 K5: `quick` is decoupled from `watch`/`steward`; unset watch/steward resolve economy (`disabled`).
+      expect(efforts).toEqual(['low', 'max', 'high', 'disabled', 'disabled']);
 
-      // Legacy quick='default' wins over stale watch/steward values and means auto economy:
-      // the first declared public level ('disabled' here), never an invented lower level.
+      // Explicit `quick: 'default'` means auto economy while `watch`/`steward` follow their own explicit config.
       await h.gateway.updateProvidersV2Config({
         ...h.gateway.getProvidersV2Config(),
         scenarioReasoning: { quick: 'default', watch: 'low', steward: 'low' },
@@ -3854,13 +3922,17 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
           prompt: 'hi',
         });
       }
-      for (const call of h.calls) {
-        expect(call.providerOptions).toEqual({
-          ailoraCompatible: { thinking: { type: 'disabled' } },
-        });
-      }
+      expect(h.calls[0]?.providerOptions).toEqual({
+        ailoraCompatible: { thinking: { type: 'disabled' } },
+      });
+      expect(h.calls[1]?.providerOptions).toEqual({
+        ailoraCompatible: { thinking: { type: 'enabled' }, reasoning_effort: 'low' },
+      });
+      expect(h.calls[2]?.providerOptions).toEqual({
+        ailoraCompatible: { thinking: { type: 'enabled' }, reasoning_effort: 'low' },
+      });
 
-      // Legacy storage without quick falls back to the first explicit lightweight key.
+      // Setting `watch: 'high'` does NOT leak into `quick` (ADR-0116 K5).
       await h.gateway.updateProvidersV2Config({
         ...h.gateway.getProvidersV2Config(),
         scenarioReasoning: { watch: 'high' },
@@ -3873,10 +3945,9 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
         traceId: 'tr_legacy_watch',
         prompt: 'hi',
       });
-      expect(
-        (h.calls[0]?.providerOptions as Record<string, Record<string, unknown>> | undefined)
-          ?.ailoraCompatible?.['reasoning_effort'],
-      ).toBe('high');
+      expect(h.calls[0]?.providerOptions).toEqual({
+        ailoraCompatible: { thinking: { type: 'disabled' } },
+      });
     } finally {
       await h.cleanup();
     }
@@ -4053,8 +4124,8 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
       expect(off.calls[0]?.providerOptions).toEqual({
         ailoraCompatible: { thinking: { type: 'disabled' } },
       });
-      // Off reasoning keeps the legacy compact default clamp (model configured 100k -> 65,536).
-      expect(off.calls[0]?.maxOutputTokens).toBe(65_536);
+      // Creation default ceiling is min(modelMax, 131,072) -> 100,000 for this 100k model.
+      expect(off.calls[0]?.maxOutputTokens).toBe(100_000);
     } finally {
       await off.cleanup();
     }
@@ -4083,9 +4154,14 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
         prompt: 'verify',
         maxOutputTokens: 4096,
       });
-      expect(anthropic.calls[0]?.maxOutputTokens).toBe(4096 + 16_384);
+      // ADR-0116 K4: pass visible output tokens (4096) without double-adding thinkingBudget,
+      // because `@ai-sdk/anthropic` adds `budgetTokens` when building wire `max_tokens`.
+      expect(anthropic.calls[0]?.maxOutputTokens).toBe(4096);
       expect(anthropic.calls[0]?.providerOptions).toEqual({
-        anthropic: { thinking: { type: 'enabled', budgetTokens: 16_384 } },
+        anthropic: {
+          cacheControl: { type: 'ephemeral' },
+          thinking: { type: 'enabled', budgetTokens: 16_384 },
+        },
       });
       await anthropic.gateway.updateProvidersV2Config({
         ...anthropic.gateway.getProvidersV2Config(),
@@ -4188,9 +4264,13 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
       const result = await h.gateway.testConnection({ profileId: 'prof_main' });
       expect(result.ok).toBe(true);
       expect(h.calls).toHaveLength(1);
-      expect(h.calls[0]?.maxOutputTokens).toBe(16 + 16_384);
+      // ADR-0116 K4: visible output (16) is passed to `@ai-sdk/anthropic`, which adds budgetTokens once.
+      expect(h.calls[0]?.maxOutputTokens).toBe(16);
       expect(h.calls[0]?.providerOptions).toEqual({
-        anthropic: { thinking: { type: 'enabled', budgetTokens: 16_384 } },
+        anthropic: {
+          cacheControl: { type: 'ephemeral' },
+          thinking: { type: 'enabled', budgetTokens: 16_384 },
+        },
       });
       // A maxTotalOutputTokens-only call (no maxOutputTokens) must not assume a 1024 visible floor.
       await h.gateway.generateText({
@@ -4201,7 +4281,7 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
         prompt: 'hi',
         maxTotalOutputTokens: 50,
       });
-      expect(h.calls[1]?.maxOutputTokens).toBe(50 + 16_384);
+      expect(h.calls[1]?.maxOutputTokens).toBe(50);
     } finally {
       await h.cleanup();
     }
@@ -4269,8 +4349,9 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
       });
       expect(result.text).toBe('done');
       expect(multi.calls).toHaveLength(2);
-      expect(multi.calls[0]?.maxOutputTokens).toBe(600 + 16_384);
-      expect(multi.calls[1]?.maxOutputTokens).toBe(600 + 16_384);
+      // Visible per-step allowance stays 600 on both steps (SDK adds 16_384 thinkingBudget once).
+      expect(multi.calls[0]?.maxOutputTokens).toBe(600);
+      expect(multi.calls[1]?.maxOutputTokens).toBe(600);
     } finally {
       await multi.cleanup();
     }
@@ -4580,16 +4661,21 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
           attention: 'p1:model_b',
         },
       };
-      // watch='high' is the shared lightweight policy and therefore applies to quick (model A
-      // lacks high). Validation must reject exactly as runtime binding resolution would.
+      // ADR-0116 K5: `quick` is decoupled from `watch`/`steward`, so `watch: 'high'` applies
+      // only to `watch`/`steward` (model_b, which declares `high`) and succeeds, whereas
+      // `quick: 'high'` fails validation against model_a (which lacks `high`).
       await expect(
         gateway.updateProvidersV2Config({
           ...lightweightPolicyBase,
           scenarioReasoning: { watch: 'high' as const },
         } as never),
+      ).resolves.toBeDefined();
+      await expect(
+        gateway.updateProvidersV2Config({
+          ...lightweightPolicyBase,
+          scenarioReasoning: { quick: 'high' as const },
+        } as never),
       ).rejects.toMatchObject({ code: 'ERR_VALIDATION' });
-      // quick='default' wins over stale watch='high' and means auto-economy, so runtime never
-      // sends 'high' to either lightweight assignment.
       await expect(
         gateway.updateProvidersV2Config({
           ...lightweightPolicyBase,

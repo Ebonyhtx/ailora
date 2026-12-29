@@ -49,19 +49,30 @@ function inferredMetaFor(candidate: ModelRouteCandidate) {
 }
 
 /**
- * Resolves the user's explicit reasoning selection for a scenario. Lightweight scenarios
- * share one policy; legacy storage is read in quick -> watch -> steward order.
+ * Resolves the user's explicit reasoning selection for a scenario.
+ * ADR-0116 (K5): `quick` is strictly decoupled from `steward`/`watch` so sidecar/quick
+ * calls default to economic low/minimal/off reasoning instead of inheriting steward thinking.
  */
 export function scenarioRequestedReasoning(
   scenario: ModelScenario,
   scenarioReasoning: ScenarioReasoningMap,
 ): { readonly explicit: boolean; readonly level: ReasoningEffort | undefined } {
-  if (isLightweightScenario(scenario)) {
-    for (const key of ['quick', 'watch', 'steward'] as const) {
-      const value = scenarioReasoning?.[key];
-      if (value !== undefined) {
-        return { explicit: value !== 'default', level: value };
-      }
+  if (scenario === 'quick') {
+    const value = scenarioReasoning?.quick;
+    if (value === undefined || value === 'default') {
+      return { explicit: false, level: undefined };
+    }
+    return { explicit: true, level: value };
+  }
+  if (scenario === 'watch' || scenario === 'steward') {
+    const direct = scenarioReasoning?.[scenario];
+    if (direct !== undefined) {
+      return { explicit: direct !== 'default', level: direct };
+    }
+    const siblingKey = scenario === 'watch' ? 'steward' : 'watch';
+    const sibling = scenarioReasoning?.[siblingKey];
+    if (sibling !== undefined) {
+      return { explicit: sibling !== 'default', level: sibling };
     }
     return { explicit: false, level: undefined };
   }

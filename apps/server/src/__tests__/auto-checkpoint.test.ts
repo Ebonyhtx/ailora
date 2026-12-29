@@ -111,11 +111,24 @@ describe('ADR-0083 local delivery policy and human judgment gate', () => {
       auto_deliver_allowed: true,
       reason: 'local_no_human_judgment',
     });
+    expect(
+      resolveLocalHumanGatePolicy({
+        hasExternalCommitment: false,
+        hasSpend: false,
+        declaredCheckpointCount: 0,
+        humanJudgmentCriteriaCount: 1,
+        hasHumanOnlyArtifactKind: false,
+        routeNeedsHuman: false,
+      }),
+    ).toEqual({
+      human_required: false,
+      auto_deliver_allowed: true,
+      reason: 'local_no_human_judgment',
+    });
     for (const signal of [
       { hasExternalCommitment: true },
       { hasSpend: true },
       { declaredCheckpointCount: 1 },
-      { humanJudgmentCriteriaCount: 1 },
       { hasHumanOnlyArtifactKind: true },
       { routeNeedsHuman: true },
     ]) {
@@ -549,6 +562,9 @@ describe('ADR-0083 local delivery policy and human judgment gate', () => {
         artifact_kind: 'static_html',
         artifact_kinds: ['static_html'],
         human_judgment_criteria: ['确认交付观感'],
+        human_checkpoints: [
+          { id: 'delivery_review', kind: 'delivery', title: '确认交付', required: true },
+        ],
       };
       const run = spawnAppRun(db, 'merged-delivery', brief);
       const gateParams = {

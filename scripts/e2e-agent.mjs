@@ -924,6 +924,291 @@ export function assertA04ProgressAndRunHealth({ progressLog = [], failureDiagnos
   return progressStates;
 }
 
+const VALID_RUN_ACTIVITY_PHASES = new Set([
+  'thinking',
+  'writing_tool',
+  'executing_tool',
+  'verifying',
+]);
+const ALLOWED_RUN_ACTIVITY_KEYS = new Set([
+  'run_id',
+  'thread_id',
+  'phase',
+  'step_index',
+  'tool_name',
+  'streamed_bytes',
+  'elapsed_ms',
+  'updated_at',
+]);
+
+export async function runWithScenarioTimeout(label, maxScenarioMs, fn) {
+  const controller = new AbortController();
+  const limitMs = Number(maxScenarioMs);
+  if (!Number.isFinite(limitMs) || limitMs <= 0) {
+    return fn(controller.signal);
+  }
+  let timer = null;
+  let timedOut = false;
+  const workPromise = Promise.resolve().then(() => fn(controller.signal));
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      const err = new Error(`Scenario ${label} exceeded maxScenarioMs (${limitMs}ms)`);
+      err.code = 'ERR_SCENARIO_TIMEOUT';
+      controller.abort(err);
+      reject(err);
+    }, limitMs);
+  });
+  try {
+    return await Promise.race([workPromise, timeoutPromise]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    if (timedOut) {
+      // Prevent unhandled rejection if the hung scenario settles after the timeout wins.
+      workPromise.catch(() => undefined);
+    }
+  }
+}
+
+export function parseRouteReasonCodes(row) {
+  if (Array.isArray(row?.route_reason_codes)) {
+    return row.route_reason_codes.filter((code) => typeof code === 'string' && code.length > 0);
+  }
+  const raw = row?.route_reason_codes_json;
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((code) => typeof code === 'string' && code.length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function auditSurfaceOnlyCompletedRuns(rows) {
+  const badRuns = [];
+  const htmlFastTrackRuns = [];
+  const docSurfaceOnlyRuns = [];
+  for (const row of rows) {
+    const reasonCodes = parseRouteReasonCodes(row);
+    const hasHtmlFastTrack = reasonCodes.includes('verified_single_html_fast_track');
+    const expectedAcceptance = hasHtmlFastTrack ? 'verified_pass' : 'surface_only_unverified';
+    if (hasHtmlFastTrack) {
+      htmlFastTrackRuns.push(row);
+    } else {
+      docSurfaceOnlyRuns.push(row);
+    }
+    if (
+      row.status !== 'completed' ||
+      row.route_rule_id !== 'R-SURFACE-01' ||
+      row.acceptance_status !== expectedAcceptance
+    ) {
+      badRuns.push({
+        id: row.id,
+        status: row.status,
+        acceptance_status: row.acceptance_status,
+        expected_acceptance_status: expectedAcceptance,
+        route_rule_id: row.route_rule_id,
+        route_reason_codes: reasonCodes,
+      });
+    }
+  }
+  return { badRuns, htmlFastTrackRuns, docSurfaceOnlyRuns };
+}
+
+export function assertNaturalHtmlFastTrackRun({
+  run,
+  verifierRuns = [],
+  humanCheckpoints = [],
+} = {}) {
+  if (!run || typeof run !== 'object') {
+    throw new Error('Natural-prompt single-file HTML fast-track check: missing run row');
+  }
+  const reasonCodes = parseRouteReasonCodes(run);
+  if (
+    run.status !== 'completed' ||
+    run.verification_route !== 'surface_only' ||
+    run.route_rule_id !== 'R-SURFACE-01' ||
+    !reasonCodes.includes('verified_single_html_fast_track') ||
+    run.acceptance_status !== 'verified_pass'
+  ) {
+    throw new Error(
+      `Natural-prompt single-file HTML did not take R-SURFACE-01 fast-track with verified_pass: ${JSON.stringify(
+        {
+          id: run.id,
+          status: run.status,
+          verification_route: run.verification_route,
+          route_rule_id: run.route_rule_id,
+          acceptance_status: run.acceptance_status,
+          route_reason_codes: reasonCodes,
+        },
+      )}`,
+    );
+  }
+  if (verifierRuns.length !== 0) {
+    throw new Error(
+      `Natural-prompt single-file HTML fast-track dispatched ${verifierRuns.length} verifier run(s), expected 0: ${JSON.stringify(verifierRuns)}`,
+    );
+  }
+  if (humanCheckpoints.length !== 0) {
+    throw new Error(
+      `Natural-prompt single-file HTML fast-track triggered ${humanCheckpoints.length} human checkpoint(s), expected 0: ${JSON.stringify(humanCheckpoints)}`,
+    );
+  }
+  return {
+    verification_route: run.verification_route,
+    route_rule_id: run.route_rule_id,
+    route_reason_codes: reasonCodes,
+    acceptance_status: run.acceptance_status,
+    verifier_runs: 0,
+    human_checkpoints: 0,
+  };
+}
+
+export function auditFailClosedRoutingShare(workerRuns) {
+  const list = Array.isArray(workerRuns) ? workerRuns : [];
+  const fcRuns = list.filter((row) => String(row?.route_rule_id ?? '') === 'R-EVAL-FC-01');
+  return {
+    total: list.length,
+    fcCount: fcRuns.length,
+    fcShare: list.length > 0 ? Number((fcRuns.length / list.length).toFixed(4)) : 0,
+    fcRuns,
+  };
+}
+
+export function auditOpenLivenessFindings(rows) {
+  return (Array.isArray(rows) ? rows : []).filter(
+    (row) =>
+      String(row?.concern ?? '') === 'liveness' &&
+      String(row?.status ?? '') === 'open' &&
+      String(row?.run_status ?? '') !== 'running',
+  );
+}
+
+export function validateRunActivityWsFrame(frame) {
+  if (!frame || typeof frame !== 'object' || Array.isArray(frame)) {
+    return { ok: false, reason: 'frame_not_object' };
+  }
+  const outerKeys = Object.keys(frame);
+  if (
+    outerKeys.length !== 2 ||
+    frame.kind !== 'run.activity' ||
+    !frame.activity ||
+    typeof frame.activity !== 'object' ||
+    Array.isArray(frame.activity)
+  ) {
+    return { ok: false, reason: `invalid_outer_frame_keys:${outerKeys.sort().join(',')}` };
+  }
+  const activity = frame.activity;
+  const unexpectedKeys = Object.keys(activity).filter((k) => !ALLOWED_RUN_ACTIVITY_KEYS.has(k));
+  if (unexpectedKeys.length > 0) {
+    return { ok: false, reason: `unexpected_activity_keys:${unexpectedKeys.sort().join(',')}` };
+  }
+  if (
+    typeof activity.run_id !== 'string' ||
+    activity.run_id.length < 1 ||
+    activity.run_id.length > 128
+  ) {
+    return { ok: false, reason: 'invalid_run_id' };
+  }
+  if (
+    typeof activity.thread_id !== 'string' ||
+    activity.thread_id.length < 1 ||
+    activity.thread_id.length > 128
+  ) {
+    return { ok: false, reason: 'invalid_thread_id' };
+  }
+  if (typeof activity.phase !== 'string' || !VALID_RUN_ACTIVITY_PHASES.has(activity.phase)) {
+    return { ok: false, reason: `invalid_phase:${String(activity.phase)}` };
+  }
+  if (
+    activity.step_index !== undefined &&
+    (!Number.isInteger(activity.step_index) || activity.step_index < 0)
+  ) {
+    return { ok: false, reason: 'invalid_step_index' };
+  }
+  if (activity.tool_name !== undefined) {
+    if (
+      typeof activity.tool_name !== 'string' ||
+      activity.tool_name.length < 1 ||
+      activity.tool_name.length > 80 ||
+      /[\r\n]/.test(activity.tool_name) ||
+      /\s{2,}/.test(activity.tool_name)
+    ) {
+      return { ok: false, reason: 'invalid_tool_name' };
+    }
+  }
+  if (!Number.isInteger(activity.streamed_bytes) || activity.streamed_bytes < 0) {
+    return { ok: false, reason: 'invalid_streamed_bytes' };
+  }
+  if (!Number.isInteger(activity.elapsed_ms) || activity.elapsed_ms < 0) {
+    return { ok: false, reason: 'invalid_elapsed_ms' };
+  }
+  if (typeof activity.updated_at !== 'string' || Number.isNaN(Date.parse(activity.updated_at))) {
+    return { ok: false, reason: 'invalid_updated_at' };
+  }
+  return { ok: true };
+}
+
+export function auditReasoningReplayHttp400s(telemetryEvents) {
+  const hits = [];
+  for (const evt of Array.isArray(telemetryEvents) ? telemetryEvents : []) {
+    let payload = null;
+    try {
+      payload =
+        typeof evt?.payload_json === 'string'
+          ? JSON.parse(evt.payload_json)
+          : evt?.payload && typeof evt.payload === 'object'
+            ? evt.payload
+            : null;
+    } catch {
+      payload = null;
+    }
+    if (Number(payload?.http_status) === 400) {
+      hits.push({
+        seq: evt?.seq ?? null,
+        entity_id: evt?.entity_id ?? null,
+        provider: payload?.provider ?? null,
+        model: payload?.model ?? null,
+        usage_scope: payload?.usage_scope ?? null,
+        run_id: payload?.run_id ?? null,
+        http_status: 400,
+      });
+    }
+  }
+  return hits;
+}
+
+export function auditCacheBreakObservability(cacheReport, usageRows = []) {
+  const obs = cacheReport?.observability ?? {
+    total_rows: usageRows.length,
+    non_null_reason_rows: 0,
+    miss_rows: 0,
+    miss_without_reason_rows: 0,
+    reason_counts: {},
+    has_observability: false,
+  };
+  if (obs.miss_without_reason_rows > 0) {
+    return {
+      ok: false,
+      reason: `${obs.miss_without_reason_rows} model_usage cache miss row(s) missing cache_break_reason`,
+      observability: obs,
+    };
+  }
+  const hasBigUncachedCall = (Array.isArray(usageRows) ? usageRows : []).some(
+    (row) => Number(row?.input_tokens ?? 0) >= 1024 && Number(row?.cache_read_tokens ?? 0) === 0,
+  );
+  if (hasBigUncachedCall && obs.non_null_reason_rows === 0) {
+    return {
+      ok: false,
+      reason: 'zero_cache_break_reason_observability_on_uncached_calls',
+      observability: obs,
+    };
+  }
+  return { ok: true, observability: obs };
+}
+
 async function collectSpawnedRunFailureDiagnosis(page, beforeRunIds, dbPath) {
   const apiRuns = (await apiGet(page, '/api/runs').catch(() => null))?.body?.items ?? [];
   const dbRuns = dbPath
@@ -1512,6 +1797,8 @@ async function main() {
   const metrics = [];
   const consoleErrors = [];
   const pageErrors = [];
+  const observedRunActivities = [];
+  const runActivityViolations = [];
   const screenshots = [];
   const uiAudit = {
     footprints: [],
@@ -1668,7 +1955,10 @@ async function main() {
     let caughtError = null;
     try {
       budget.check();
-      details = (await fn({ startedAt: Date.now() })) ?? {};
+      details =
+        (await runWithScenarioTimeout(`${id} (${title})`, opts.maxScenarioMs, (signal) =>
+          fn({ startedAt: Date.now(), signal }),
+        )) ?? {};
     } catch (err) {
       caughtError = err;
     } finally {
@@ -1705,6 +1995,7 @@ async function main() {
         duration_ms: durationMs,
         error: caughtError instanceof Error ? caughtError.message : String(caughtError),
         budget_exceeded: Boolean(isBudget),
+        timed_out: caughtError?.code === 'ERR_SCENARIO_TIMEOUT',
         new_runs: runMetrics.map((r) => r.run_id),
       });
       if (isBudget) {
@@ -1745,6 +2036,24 @@ async function main() {
       if (msg.type() === 'error') consoleErrors.push(msg.text());
     });
     page.on('pageerror', (err) => pageErrors.push(err.message));
+    page.on('websocket', (ws) => {
+      ws.on('framereceived', ({ payload }) => {
+        if (typeof payload !== 'string' || !payload.includes('"run.activity"')) return;
+        let parsed;
+        try {
+          parsed = JSON.parse(payload);
+        } catch {
+          return;
+        }
+        if (!parsed || parsed.kind !== 'run.activity') return;
+        const check = validateRunActivityWsFrame(parsed);
+        if (!check.ok) {
+          runActivityViolations.push({ reason: check.reason, frame: parsed });
+        } else {
+          observedRunActivities.push(parsed.activity);
+        }
+      });
+    });
 
     budget.start();
 
@@ -2294,7 +2603,9 @@ async function main() {
       const stuckStep = steps.some((s) => String(s.name ?? '').includes('陷入重复读取'));
       const runRow = dbQuery(
         dbPath,
-        'SELECT status, acceptance_status, current_round, max_rounds FROM runs WHERE id = ?',
+        `SELECT id, status, acceptance_status, verification_route, route_rule_id,
+                route_reason_codes_json, current_round, max_rounds
+         FROM runs WHERE id = ?`,
         [runId],
       )[0];
       if (
@@ -2305,6 +2616,26 @@ async function main() {
       ) {
         throw new Error(
           `App generation run did not complete/pass acceptance: ${JSON.stringify(runRow)}`,
+        );
+      }
+      const appVerifierRuns = dbQuery(
+        dbPath,
+        'SELECT id, verdict FROM verification_decisions WHERE run_id = ?',
+        [runId],
+      );
+      const appHumanCheckpoints = dbQuery(
+        dbPath,
+        'SELECT id, checkpoint_key, status FROM run_checkpoints WHERE run_id = ?',
+        [runId],
+      );
+      const fastTrackAudit = assertNaturalHtmlFastTrackRun({
+        run: runRow,
+        verifierRuns: appVerifierRuns,
+        humanCheckpoints: appHumanCheckpoints,
+      });
+      if (runActivityViolations.length > 0) {
+        throw new Error(
+          `A04 observed invalid run.activity WS frame(s): ${JSON.stringify(runActivityViolations.slice(0, 3))}`,
         );
       }
       if (loopGuardSteps > 0 || stuckStep) {
@@ -2495,6 +2826,7 @@ async function main() {
         loop_guard_steps: loopGuardSteps,
         progress_states: progressStates,
         active_progress_state: activeProgressState,
+        ...fastTrackAudit,
         step_names: steps.map((s) => String(s.name ?? '')),
       };
     });
@@ -4959,6 +5291,7 @@ async function main() {
         'verification_decisions',
         'acceptance_decisions',
         'task_acceptance_state',
+        'watch_findings',
         'claims',
         'identity_docs',
         'event_log',
@@ -5121,22 +5454,70 @@ async function main() {
       }
       const surfaceOnlyCompleted = dbQuery(
         dbPathLocal,
-        `SELECT id, status, acceptance_status, route_rule_id FROM runs
+        `SELECT id, status, acceptance_status, route_rule_id, route_reason_codes_json FROM runs
          WHERE verification_route = 'surface_only' AND status <> 'cancelled'
          ORDER BY created_at ASC`,
       );
       if (surfaceOnlyCompleted.length === 0) {
         throw new Error('Real flow produced no surface_only run; graded routing audit is vacuous');
       }
-      const badSurfaceOnly = surfaceOnlyCompleted.filter(
-        (r) =>
-          r.status !== 'completed' ||
-          r.acceptance_status !== 'surface_only_unverified' ||
-          r.route_rule_id !== 'R-SURFACE-01',
-      );
-      if (badSurfaceOnly.length > 0) {
+      const surfaceOnlyAudit = auditSurfaceOnlyCompletedRuns(surfaceOnlyCompleted);
+      if (surfaceOnlyAudit.badRuns.length > 0) {
         throw new Error(
-          `surface_only run did not complete honestly via R-SURFACE-01: ${JSON.stringify(badSurfaceOnly)}`,
+          `surface_only run did not complete honestly via R-SURFACE-01: ${JSON.stringify(surfaceOnlyAudit.badRuns)}`,
+        );
+      }
+      // ADR-0116 E6: fc_share === 0 on well-formed scenarios (no R-EVAL-FC-01 fallback spills).
+      const workerRunsForFcAudit = dbQuery(
+        dbPathLocal,
+        `SELECT id, title, verification_route, route_rule_id, route_reason_codes_json
+         FROM runs
+         WHERE agent_role = 'worker' AND status <> 'cancelled'
+         ORDER BY created_at ASC`,
+      );
+      const fcAudit = auditFailClosedRoutingShare(workerRunsForFcAudit);
+      if (fcAudit.fcCount > 0) {
+        throw new Error(
+          `Real flow hit R-EVAL-FC-01 fail-closed routing (fc_share=${fcAudit.fcShare}, count=${fcAudit.fcCount}/${fcAudit.total}): ${JSON.stringify(fcAudit.fcRuns)}`,
+        );
+      }
+      // ADR-0116 E4/E6: zero unresolved open liveness findings on completed/non-running runs.
+      const openLivenessCandidates = dbQuery(
+        dbPathLocal,
+        `SELECT wf.id, wf.run_id, wf.concern, wf.status, wf.summary, r.status AS run_status
+         FROM watch_findings wf
+         JOIN runs r ON r.id = wf.run_id
+         WHERE wf.concern = 'liveness' AND wf.status = 'open'`,
+      );
+      const unresolvedLiveness = auditOpenLivenessFindings(openLivenessCandidates);
+      if (unresolvedLiveness.length > 0) {
+        throw new Error(
+          `Completed/non-running runs retain open liveness watch_findings: ${JSON.stringify(unresolvedLiveness)}`,
+        );
+      }
+      // ADR-0116 E4/E6: run.activity WS frame schema validity & zero subagent prose leak.
+      if (runActivityViolations.length > 0) {
+        throw new Error(
+          `Invalid or prose-leaking run.activity WS frames observed: ${JSON.stringify(runActivityViolations.slice(0, 5))}`,
+        );
+      }
+      if (workerRunsForFcAudit.length > 0 && observedRunActivities.length === 0) {
+        throw new Error(
+          'Real flow executed worker runs but observed 0 live run.activity WS frames',
+        );
+      }
+      // ADR-0116 K1/E6: multi-step reasoning replay produces zero HTTP 400 provider rejections.
+      const telemetryRowsFor400 = dbQuery(
+        dbPathLocal,
+        `SELECT seq, entity_id, payload_json
+         FROM event_log
+         WHERE event_type = 'model_request_telemetry'
+         ORDER BY seq ASC`,
+      );
+      const http400Telemetry = auditReasoningReplayHttp400s(telemetryRowsFor400);
+      if (http400Telemetry.length > 0) {
+        throw new Error(
+          `Multi-step model requests hit HTTP 400 provider error(s): ${JSON.stringify(http400Telemetry.slice(0, 5))}`,
         );
       }
       const verifiedPassRuns = dbQuery(
@@ -5371,11 +5752,12 @@ async function main() {
         );
       }
 
-      // Token & prompt-cache observability audit across every run (ADR-0075).
+      // Token & prompt-cache observability audit across every run (ADR-0075 / ADR-0116).
       const usageRows = dbQuery(
         dbPathLocal,
         `SELECT rowid, run_id, plane, layer, usage_scope, provider, model,
-                input_tokens, output_tokens, cache_read_tokens, cost_usd, created_at
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                cache_status, cache_break_reason, reasoning_effort, cost_usd, created_at
          FROM model_usage ORDER BY rowid ASC`,
       );
       let allInput = 0;
@@ -5396,6 +5778,12 @@ async function main() {
         diagnosticFloor: opts.minWarmCacheHit,
         shortChatFloor: shortGroupCacheFloor,
       });
+      const cacheBreakCheck = auditCacheBreakObservability(cacheReport, usageRows);
+      if (!cacheBreakCheck.ok) {
+        throw new Error(
+          `Prompt cache_break_reason observability invariant failed: ${cacheBreakCheck.reason} (${JSON.stringify(cacheBreakCheck.observability)})`,
+        );
+      }
       const cacheAudit = cacheReport.cacheAudit;
       const cacheWarnings = cacheReport.warnings;
       const usageScopeAudit = cacheReport.scopeAudit;
@@ -5408,6 +5796,7 @@ async function main() {
         overall_cache_hit_rate: overallCacheHit,
         overall_cost_usd: Number(allCost.toFixed(6)),
         min_warm_cache_hit_threshold: opts.minWarmCacheHit,
+        cache_break_observability: cacheReport.observability,
         warnings: cacheWarnings,
         scope_audit: usageScopeAudit,
         contexts: cacheAudit,
@@ -5490,6 +5879,17 @@ async function main() {
         ),
         model_usage_total: budget.totals(),
         token_cache_audit: tokenCacheAuditReport,
+        runtime_hardening_audit: {
+          fc_count: fcAudit.fcCount,
+          fc_share: fcAudit.fcShare,
+          surface_only_html_fast_track_runs: surfaceOnlyAudit.htmlFastTrackRuns.length,
+          surface_only_doc_runs: surfaceOnlyAudit.docSurfaceOnlyRuns.length,
+          open_liveness_findings_for_non_running: unresolvedLiveness.length,
+          run_activity_frames_observed: observedRunActivities.length,
+          run_activity_violations: runActivityViolations.length,
+          reasoning_replay_http_400_count: http400Telemetry.length,
+          cache_break_observability: cacheReport.observability,
+        },
         server_log_summary: {
           lines: logLines.length,
           parsed_json_lines: parsedLogs.length,
@@ -5817,6 +6217,7 @@ async function main() {
         `Warm prompt-cache diagnostic floor (long task contexts, >=2 provider calls after the cold first call): ${(opts.minWarmCacheHit * 100).toFixed(1)}%`,
         `Short-chat main_turn prefix-reuse diagnostic floor: ${(shortGroupCacheFloor * 100).toFixed(1)}%`,
         `Overall cache hit: ${(overallCacheHit * 100).toFixed(1)}% (${allCache} cached / ${allInput} input; output ${allOutput}; cost $${allCost.toFixed(4)})`,
+        `Cache break observability: ${cacheReport.observability.non_null_reason_rows}/${cacheReport.observability.total_rows} non-null reasons (${JSON.stringify(cacheReport.observability.reason_counts)}), misses without reason: ${cacheReport.observability.miss_without_reason_rows}`,
         `Cache diagnostic warnings (non-failing, observability only): ${cacheWarnings.length ? cacheWarnings.join('; ') : 'none'}`,
         '',
         '| Scenario | Wall | Calls | Input | Output | Cache hit | Cost (USD) | Runs | Steps | Read-only | Loop guards |',
@@ -5928,6 +6329,7 @@ async function main() {
       max_budget_usd: opts.maxBudgetUsd,
       max_tokens: opts.maxTokens,
       max_scenario_tokens: opts.maxScenarioTokens,
+      max_scenario_ms: opts.maxScenarioMs,
       min_warm_cache_hit: opts.minWarmCacheHit,
     },
     token_cache_audit:

@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Context } from 'hono';
 import { getCookie } from 'hono/cookie';
 import type { z } from 'zod';
-import { AiloraError, safeJsonParse } from '@ailora/protocol';
+import { AiloraError, safeJsonParse, type RunLiveActivity } from '@ailora/protocol';
 import type { ConnectorPolicyStore, PreapprovalStore } from '../../approval/index.js';
 import type { AuthenticatedSession } from '../auth.js';
 import type { CreateInteractionAppDeps } from '../app.js';
@@ -38,6 +38,7 @@ export type InteractionRouteDeps = CreateInteractionAppDeps & {
   readonly workspaceDataDir: string;
   readonly connectorPolicy: ConnectorPolicyStore;
   readonly preapprovalStore: PreapprovalStore;
+  readonly getRunLiveActivity?: ((runId: string) => RunLiveActivity | null) | undefined;
 };
 
 export function friendlyConnectorLabel(connector: string): string {

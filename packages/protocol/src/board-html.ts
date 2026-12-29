@@ -52,10 +52,10 @@ export const APP_DELIVERY_CONTRACT = {
 
 export function formatAppDeliveryContractForMain(): string {
   return (
-    'App delivery contract: apps run in a sandboxed iframe under strict CSP (zero CDN/external scripts or runtime network). ' +
-    'Deliver single-file HTML (`html_path`, <= 1 MiB) or relative-asset `bundle_dir` (`index.html`). ' +
-    'Install libraries at build time in the task sandbox (`shell`/`run_build`) and bundle/inline offline — never CDN. ' +
-    'Check `runtime_capabilities`: if `sandbox=unavailable` or `build_network=disabled`, report honestly.'
+    'App delivery: sandboxed iframe under strict CSP (no CDN/external scripts/runtime network); ' +
+    'deliver single-file HTML (`html_path`, <= 1 MiB) or relative-asset `bundle_dir` (`index.html`). ' +
+    'Bundle deps at build time in sandbox (`shell`/`run_build`), never CDN; ' +
+    'report `runtime_capabilities` (`sandbox=unavailable`/`build_network=disabled`) honestly.'
   );
 }
 
@@ -83,7 +83,7 @@ export function formatAppDeliveryContractForWorker(
   return [
     'App delivery & environment contract (single authoritative source):',
     '- Runtime isolation: every delivered app runs in a sandboxed iframe with strict CSP; external `<script src>`, CDN links, remote stylesheets/fonts, `eval()`, `new Function()`, `Function()`, string timers, and runtime outbound network requests are strictly forbidden (small inline `data:`/`blob:` images are allowed under micro-card CSP).',
-    '- Delivery forms: deliver either a self-contained single-file HTML (`apps/<deliverable_key>/index.html`, <= 1 MiB, using `window.ailoraBoard` if state persistence is needed) OR a local relative-asset multi-file bundle (`bundle_dir` with `index.html` entry and relative `./` asset paths, using standard `localStorage`/`sessionStorage`, no `window.ailoraBoard`).',
+    '- Delivery forms: deliver either a self-contained single-file HTML (`apps/<deliverable_key>/index.html`, <= 1 MiB, using `window.ailoraBoard.storage` when state persistence is needed — it persists across reloads in both the live micro-card bridge and the isolated verification browser) OR a local relative-asset multi-file bundle (`bundle_dir` with `index.html` entry and relative `./` asset paths, using standard `localStorage`/`sessionStorage`, no `window.ailoraBoard`).',
     `- ${depGuidance}`,
     `- Sandbox network facts upfront: ${
       !sandboxAvailable

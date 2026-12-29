@@ -949,7 +949,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     );
     expect(probeRes.status).toBe('failed');
     expect(probeRes.errorCode).toBe('ERR_WORKER_STAGNANT');
-    expect(probeCall).toBeLessThanOrEqual(18);
+    expect(probeCall).toBeLessThanOrEqual(36);
     expect(probeRes.summary).toContain('未产生实际改动的探测');
 
     // 2. Workspace-mutating shell build steps DO advance workspace fingerprint and finish cleanly
@@ -1045,7 +1045,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     );
     expect(blockedRes.status).toBe('failed');
     expect(blockedRes.errorCode).toBe('ERR_WORKER_CAPABILITY_BLOCKED');
-    expect(blockedCall).toBeLessThanOrEqual(12);
+    expect(blockedCall).toBeLessThanOrEqual(24);
   });
 
   it('separates verifier phase budget from worker timeout, overwrites summary_md + posts one user failure reply, and never reopens terminal runs', async () => {
@@ -2522,7 +2522,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     );
     expect(spinRes.status).toBe('failed');
     expect(spinRes.errorCode).toBe('ERR_WORKER_CAPABILITY_BLOCKED');
-    expect(spinCalls).toBe(12); // Exactly 2 rounds * maxSteps(6), stopped before Round 2..4.
+    expect(spinCalls).toBe(24); // Exactly 2 rounds * maxSteps(12), stopped before Round 2..4.
 
     // (e) Exhausting maxRounds=1 while capabilityBlockedRounds > 0 (no prose) fails honestly
     // with ERR_WORKER_CAPABILITY_BLOCKED instead of falling through to complete().

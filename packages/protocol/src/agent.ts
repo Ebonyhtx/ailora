@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import { CheckpointKindSchema } from './checkpoints.js';
 import { AiloraError } from './errors.js';
-import { RouteBriefFlagsSchema, VerifyDepthSchema } from './verification.js';
+import {
+  KnownArtifactKindSchema,
+  RouteBriefFlagsSchema,
+  VerifyDepthSchema,
+} from './verification.js';
 
 /**
  * One Agent Core execution contracts (`docs/adr/0021-one-agent-core-turn-task.md`):
@@ -131,7 +135,7 @@ export const DelegateDeliverableSchema = z
     kind: z.enum(['file', 'app', 'report', 'patch']),
     description: z.string().min(1).max(300),
     path_hint: z.string().min(1).max(240).optional(),
-    artifact_kind: z.string().max(64).optional(),
+    artifact_kind: KnownArtifactKindSchema.optional(),
   })
   .strict();
 export type DelegateDeliverable = z.infer<typeof DelegateDeliverableSchema>;
@@ -159,9 +163,9 @@ export const DelegateWorkerInputSchema = z
     constraints: z.array(z.string().min(1).max(300)).max(12).optional(),
     acceptance_criteria: z.array(z.string().min(1).max(300)).max(8).optional(),
     deliverables: z.array(DelegateDeliverableSchema).max(12).optional(),
-    artifact_kind: z.string().max(64).optional(),
-    artifact_kinds: z.array(z.string().max(64)).max(24).optional().describe('markdown_document'),
-    check_criteria: z.array(z.unknown()).max(24).optional(),
+    artifact_kind: KnownArtifactKindSchema.optional(),
+    artifact_kinds: z.array(KnownArtifactKindSchema).max(24).optional(),
+    style_notes: z.array(z.string().min(1).max(500)).max(12).optional(),
     external_commitment: z.boolean().optional(),
     verify_depth: VerifyDepthSchema.optional(),
     route_flags: RouteBriefFlagsSchema.optional(),

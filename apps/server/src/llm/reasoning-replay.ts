@@ -155,9 +155,12 @@ function stripOpenAiItemReference(part: JsonRecord): JsonRecord {
     ? (part['providerOptions'] as JsonRecord)
     : undefined;
   const openai = providerOptions?.['openai'];
-  if (!isRecord(openai) || !('itemId' in openai)) return part;
+  if (!isRecord(openai) || (!('itemId' in openai) && !('reasoningEncryptedContent' in openai))) {
+    return part;
+  }
   const nextOpenai = { ...openai };
   delete nextOpenai['itemId'];
+  delete nextOpenai['reasoningEncryptedContent'];
   const nextProviderOptions = { ...(providerOptions ?? {}) };
   if (Object.keys(nextOpenai).length > 0) {
     nextProviderOptions['openai'] = nextOpenai;
@@ -232,15 +235,20 @@ function restoreRawToolCallInput(part: JsonRecord): JsonRecord {
 function projectAssistantMessage(
   message: JsonRecord,
   current: ReasoningReplaySource,
-  omitReasoningContentPlaceholder = false,
+  options: {
+    readonly omitReasoningContentPlaceholder: boolean;
+    readonly isActiveTurn: boolean;
+  },
 ): JsonRecord | null {
   if (!Array.isArray(message['content'])) return message;
+  const { omitReasoningContentPlaceholder, isActiveTurn } = options;
   const rejected = hasRejectedRepairMarker(message);
   const stripAllReasoning = rejected;
   const protocol = current.protocol;
   const nextContent: unknown[] = [];
   let contentChanged = false;
-  let compatibleHadReasoning = false;
+  let keptActiveCompatibleReasoning = false;
+  let strippedActiveCompatibleReasoning = false;
   let stripReason: 'cross_model' | 'rejected' | null = null;
 
   for (const rawPart of message['content']) {
@@ -252,12 +260,19 @@ function projectAssistantMessage(
     const partType = part['type'];
     if (partType === 'reasoning') {
       if (protocol === 'openai_chat') {
-        // OpenAI-compatible/DeepSeek handlers replay a compact deterministic projection:
-        // historical generated CoT is omitted (with an explicit empty reasoning_content
-        // placeholder on assistant tool-call messages below) instead of replaying a long
-        // provider-dependent tail. Current requests keep the user's reasoning setting.
-        compatibleHadReasoning = true;
+        if (isActiveTurn && !stripAllReasoning && partMatchesSource(part, current)) {
+          // Active tool turn (index > lastUserIndex) from the same unrejected model:
+          // preserve reasoning parts untouched so `@ai-sdk/openai-compatible` serializes
+          // `reasoning_content` natively, keeping multi-step thinking continuity and KV blocks.
+          keptActiveCompatibleReasoning = true;
+          nextContent.push(part);
+          continue;
+        }
         contentChanged = true;
+        if (isActiveTurn) {
+          strippedActiveCompatibleReasoning = true;
+          stripReason = stripAllReasoning ? 'rejected' : 'cross_model';
+        }
         continue;
       }
       if (stripAllReasoning) {
@@ -298,13 +313,29 @@ function projectAssistantMessage(
     nextContent.push(part);
   }
 
-  if (!contentChanged) return message;
+  if (!contentChanged) {
+    if (protocol === 'openai_chat' && (keptActiveCompatibleReasoning || !isActiveTurn)) {
+      return withoutOpenAiCompatibleReasoningPlaceholder(message);
+    }
+    return message;
+  }
 
   if (protocol === 'openai_chat') {
     if (nextContent.length === 0) return null;
-    const projected: JsonRecord = { ...message, content: nextContent };
+    let projected: JsonRecord = { ...message, content: nextContent };
+    if (!isActiveTurn) {
+      // Completed prior user turn (index < lastUserIndex): omit reasoning without
+      // emitting an empty `reasoning_content` placeholder, matching provider template stripping.
+      return withoutOpenAiCompatibleReasoningPlaceholder(projected);
+    }
     const hasToolCall = nextContent.some((part) => isRecord(part) && part['type'] === 'tool-call');
-    return compatibleHadReasoning && hasToolCall && !omitReasoningContentPlaceholder
+    if (stripReason !== null) {
+      projected = setMessageRepairMarker(projected, stripReason);
+    }
+    if (keptActiveCompatibleReasoning) {
+      return withoutOpenAiCompatibleReasoningPlaceholder(projected);
+    }
+    return strippedActiveCompatibleReasoning && hasToolCall && !omitReasoningContentPlaceholder
       ? addOpenAiCompatibleReasoningPlaceholder(projected)
       : projected;
   }
@@ -329,9 +360,17 @@ export function projectPromptForReasoningReplay<T extends readonly unknown[]>(
   },
 ): T {
   if (!Array.isArray(prompt)) return prompt;
+  let lastUserIndex = -1;
+  for (let index = 0; index < prompt.length; index += 1) {
+    const candidate = prompt[index];
+    if (isRecord(candidate) && candidate['role'] === 'user') {
+      lastUserIndex = index;
+    }
+  }
   let changed = false;
   const nextMessages: unknown[] = [];
-  for (const rawMessage of prompt) {
+  for (let index = 0; index < prompt.length; index += 1) {
+    const rawMessage = prompt[index];
     if (!isRecord(rawMessage) || rawMessage['role'] !== 'assistant') {
       nextMessages.push(rawMessage);
       continue;
@@ -342,17 +381,19 @@ export function projectPromptForReasoningReplay<T extends readonly unknown[]>(
         isRecord(part) ? restoreRawToolCallInput(part) : part,
       );
       if (
-        restoredContent.some((part, index) => part !== (message['content'] as unknown[])[index])
+        restoredContent.some(
+          (part, partIndex) => part !== (message['content'] as unknown[])[partIndex],
+        )
       ) {
         message = { ...message, content: restoredContent };
         changed = true;
       }
     }
-    const projected = projectAssistantMessage(
-      message,
-      options.source,
-      options.omitReasoningContentPlaceholder === true,
-    );
+    const isActiveTurn = index > lastUserIndex;
+    const projected = projectAssistantMessage(message, options.source, {
+      omitReasoningContentPlaceholder: options.omitReasoningContentPlaceholder === true,
+      isActiveTurn,
+    });
     if (projected === null) {
       changed = true;
       continue;
@@ -495,34 +536,128 @@ function annotateGeneratedPart<T extends object>(part: T, source: ReasoningRepla
   } as T;
 }
 
-function annotateStreamChunk(chunk: unknown, source: ReasoningReplaySource): unknown {
+const FORBIDDEN_MERGE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function deepMergeMetadata(base: JsonRecord, incoming: JsonRecord): JsonRecord {
+  const out: JsonRecord = { ...base };
+  for (const [key, value] of Object.entries(incoming)) {
+    if (FORBIDDEN_MERGE_KEYS.has(key) || value === undefined) continue;
+    const prev = out[key];
+    if (isRecord(prev) && isRecord(value)) {
+      out[key] = deepMergeMetadata(prev, value);
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+export function annotateStreamChunk(
+  chunk: unknown,
+  source: ReasoningReplaySource,
+  accumulatedByBlockId?: Map<string, JsonRecord>,
+): unknown {
   if (!isRecord(chunk)) return chunk;
   const chunkType = typeof chunk['type'] === 'string' ? chunk['type'] : '';
-  const existingMetadata = isRecord(chunk['providerMetadata'])
+  const chunkId = typeof chunk['id'] === 'string' ? chunk['id'] : undefined;
+  const incomingMetadata = isRecord(chunk['providerMetadata'])
     ? chunk['providerMetadata']
     : undefined;
-  const hasExistingMetadata =
-    existingMetadata !== undefined && Object.keys(existingMetadata).length > 0;
-  // Never add empty metadata to reasoning-delta/reasoning-end chunks: AI SDK's stream
-  // collector replaces active reasoning metadata with the latest chunk metadata, so an
-  // empty marker on the end chunk would erase a signature delivered on a delta chunk.
-  const hasRawInputChunk =
-    chunkType === 'tool-call' && typeof chunk['input'] === 'string' && chunk['input'].length > 0;
-  const shouldAnnotateSource =
-    hasExistingMetadata ||
-    (existingMetadata === undefined &&
-      (chunkType === 'reasoning-start' || chunkType === 'tool-call'));
-  if (!hasRawInputChunk && !hasExistingMetadata && !shouldAnnotateSource) return chunk;
+  const hasIncomingEntries =
+    incomingMetadata !== undefined && Object.keys(incomingMetadata).length > 0;
   const record = chunk as RawToolCallPartLike & JsonRecord;
   const hasRawInput =
     chunkType === 'tool-call' && typeof record.input === 'string' && record.input.length > 0;
+
+  const isBlockChunk =
+    chunkId !== undefined &&
+    (chunkType === 'reasoning-start' ||
+      chunkType === 'reasoning-delta' ||
+      chunkType === 'reasoning-end' ||
+      chunkType === 'text-start' ||
+      chunkType === 'text-delta' ||
+      chunkType === 'text-end');
+  const blockKey = isBlockChunk
+    ? `${chunkType.startsWith('reasoning-') ? 'r' : 't'}:${chunkId}`
+    : undefined;
+  const priorBlockMetadata =
+    blockKey !== undefined ? accumulatedByBlockId?.get(blockKey) : undefined;
+
+  if (chunkType === 'reasoning-end' || chunkType === 'text-end') {
+    if (blockKey !== undefined) {
+      accumulatedByBlockId?.delete(blockKey);
+    }
+    if (incomingMetadata === undefined) {
+      return chunk;
+    }
+    // Deep-merge incoming metadata (even if `{}`) into accumulated metadata so an empty
+    // end-chunk metadata object never erases prior provider signatures or `ailoraReasoningSource`.
+    const base = priorBlockMetadata ?? {};
+    const merged = deepMergeMetadata(base, incomingMetadata);
+    if (chunkType === 'reasoning-end' || Object.keys(merged).length > 0) {
+      merged[REASONING_SOURCE_METADATA_KEY] = source;
+    }
+    if (Object.keys(merged).length === 0) {
+      const nextChunk: JsonRecord = { ...chunk };
+      delete nextChunk['providerMetadata'];
+      return nextChunk;
+    }
+    return {
+      ...chunk,
+      providerMetadata: merged,
+    };
+  }
+
+  const shouldAnnotateSource =
+    hasIncomingEntries ||
+    priorBlockMetadata !== undefined ||
+    chunkType === 'reasoning-start' ||
+    chunkType === 'tool-call';
+
+  if (
+    !hasRawInput &&
+    !hasIncomingEntries &&
+    incomingMetadata === undefined &&
+    !shouldAnnotateSource
+  ) {
+    return chunk;
+  }
+
+  // On delta chunks with no incoming `providerMetadata`, avoid emitting a new `providerMetadata`
+  // field so the stream collector preserves the accumulated metadata without redundant rewrites.
+  if (
+    (chunkType === 'reasoning-delta' || chunkType === 'text-delta') &&
+    incomingMetadata === undefined
+  ) {
+    return chunk;
+  }
+
+  const base = priorBlockMetadata ?? {};
+  const merged =
+    incomingMetadata !== undefined ? deepMergeMetadata(base, incomingMetadata) : { ...base };
+  if (hasRawInput) {
+    merged[RAW_TOOL_INPUT_METADATA_KEY] = { raw: record.input };
+  }
+  if (shouldAnnotateSource) {
+    merged[REASONING_SOURCE_METADATA_KEY] = source;
+  }
+
+  if (blockKey !== undefined && accumulatedByBlockId && Object.keys(merged).length > 0) {
+    accumulatedByBlockId.set(blockKey, merged);
+  }
+
+  if (Object.keys(merged).length === 0) {
+    if (incomingMetadata !== undefined) {
+      const nextChunk: JsonRecord = { ...chunk };
+      delete nextChunk['providerMetadata'];
+      return nextChunk;
+    }
+    return chunk;
+  }
+
   return {
     ...chunk,
-    providerMetadata: {
-      ...(existingMetadata ?? {}),
-      ...(hasRawInput ? { [RAW_TOOL_INPUT_METADATA_KEY]: { raw: record.input } } : {}),
-      ...(shouldAnnotateSource ? { [REASONING_SOURCE_METADATA_KEY]: source } : {}),
-    },
+    providerMetadata: merged,
   };
 }
 
@@ -531,9 +666,10 @@ function annotateStreamChunk(chunk: unknown, source: ReasoningReplaySource): unk
  * It:
  * - stamps generated reasoning/signature parts with the source model/provider identity;
  * - restores byte-identical OpenAI-compatible raw tool-call arguments;
- * - projects history per protocol (drop compatible CoT + empty placeholder, keep matching
- *   Anthropic thinking/signature, OpenAI Responses encrypted reasoning, Google thought
- *   signatures; strip cross-model/rejected reasoning with a deterministic repair marker).
+ * - projects history per protocol (preserve same-origin active-turn `openai_chat` reasoning
+ *   and strip completed prior turns; keep matching Anthropic thinking/signature, OpenAI
+ *   Responses encrypted reasoning, and Google thought signatures; strip cross-model/rejected
+ *   reasoning with a deterministic repair marker).
  */
 export function wrapProviderReasoningReplay(
   model: ProviderModel,
@@ -562,10 +698,11 @@ export function wrapProviderReasoningReplay(
     },
     wrapStream: async ({ doStream }) => {
       const result = await doStream();
+      const accumulatedByBlockId = new Map<string, JsonRecord>();
       const stream = result.stream.pipeThrough(
         new TransformStream({
           transform(chunk, controller) {
-            controller.enqueue(annotateStreamChunk(chunk, source));
+            controller.enqueue(annotateStreamChunk(chunk, source, accumulatedByBlockId));
           },
         }),
       );

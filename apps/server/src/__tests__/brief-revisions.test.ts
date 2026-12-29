@@ -356,7 +356,7 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
         criteria: [],
       });
       expect(h.runStore.requireRun(simpleRun).verification_route).toBe('surface_only');
-      const upgrade = updateRunBrief({
+      const standaloneStyleUpdate = updateRunBrief({
         db: h.db,
         runId: simpleRun,
         createdBy: 'main',
@@ -365,11 +365,30 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
           human_judgment_criteria: ['版式是否合意'],
         },
       });
+      expect(standaloneStyleUpdate.route_downgrade_prevented).toBe(false);
+      expect(standaloneStyleUpdate.routeDecision.route).toBe('surface_only');
+      expect(standaloneStyleUpdate.routeDecision.matched_rule_id).toBe('R-SURFACE-01');
+      expect(standaloneStyleUpdate.routeDecision.human_checkpoint_required).toBe(false);
+
+      const upgrade = updateRunBrief({
+        db: h.db,
+        runId: simpleRun,
+        createdBy: 'main',
+        verificationBrief: {
+          ...simpleBrief,
+          human_judgment_criteria: ['版式是否合意'],
+          human_checkpoints: [
+            { id: 'layout_review', kind: 'aesthetic', title: '确认版式', required: true },
+          ],
+        },
+      });
       expect(upgrade.route_downgrade_prevented).toBe(false);
       expect(upgrade.routeDecision.route).toBe('surface_only');
       expect(upgrade.routeDecision.matched_rule_id).toBe('R-SURFACE-01');
       expect(upgrade.routeDecision.human_checkpoint_required).toBe(true);
-      expect(upgrade.routeDecision.human_checkpoint_reasons).toContain('declared_human_criteria');
+      expect(upgrade.routeDecision.human_checkpoint_reasons).toEqual(
+        expect.arrayContaining(['declared_checkpoint', 'declared_human_criteria']),
+      );
     } finally {
       h.cleanup();
     }

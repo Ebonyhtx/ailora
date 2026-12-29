@@ -475,6 +475,104 @@ export const AppIconSpecSchema = z
 
 export type AppIconSpec = z.infer<typeof AppIconSpecSchema>;
 
+/**
+ * Compact tool-layer app icon schema (ADR-0116): avoids injecting all 192 glyph literals into
+ * every worker tool schema while normalizing to strict persisted `AppIconSpec` via
+ * `normalizeAppIconSpec` at execution time.
+ */
+export const ToolAppIconSpecSchema = z
+  .object({
+    glyph: z
+      .string()
+      .min(1)
+      .max(48)
+      .describe('Lowercase icon slug, e.g. timer, spark, book, chart, compass'),
+    tone: z.enum(APP_ICON_TONES).default('ochre'),
+    finish: z.enum(APP_ICON_FINISHES).default('paper'),
+    asset_id: z.string().regex(APP_ICON_ASSET_ID_REGEX).optional(),
+  })
+  .strict();
+
+export type ToolAppIconSpec = z.infer<typeof ToolAppIconSpecSchema>;
+export type ToolAppIconSpecInput = z.input<typeof ToolAppIconSpecSchema>;
+
+const APP_ICON_GLYPH_SET: ReadonlySet<string> = new Set(APP_ICON_GLYPHS);
+const APP_ICON_GLYPHS_BY_LENGTH_DESC: readonly AppIconGlyph[] = [...APP_ICON_GLYPHS].sort(
+  (a, b) => b.length - a.length,
+);
+const APP_ICON_TONE_SET: ReadonlySet<string> = new Set(APP_ICON_TONES);
+const APP_ICON_FINISH_SET: ReadonlySet<string> = new Set(APP_ICON_FINISHES);
+
+function normalizeAppIconGlyph(rawGlyph: string): AppIconGlyph {
+  const raw = rawGlyph.trim().toLowerCase();
+  if (!raw) return 'spark';
+  if (APP_ICON_GLYPH_SET.has(raw)) return raw as AppIconGlyph;
+
+  const compact = raw.replace(/[^a-z0-9]/g, '');
+  if (compact.length > 0 && APP_ICON_GLYPH_SET.has(compact)) {
+    return compact as AppIconGlyph;
+  }
+
+  const tokens = raw
+    .split(/[^a-z0-9]+/)
+    .map((token) => token.trim())
+    .filter((token) => token.length > 0);
+
+  for (const token of tokens) {
+    if (APP_ICON_GLYPH_SET.has(token)) {
+      return token as AppIconGlyph;
+    }
+  }
+
+  const candidates = compact.length > 0 ? [compact, ...tokens] : tokens;
+  for (const candidate of candidates) {
+    if (candidate.endsWith('es') && candidate.length > 4) {
+      const stem = candidate.slice(0, -2);
+      if (APP_ICON_GLYPH_SET.has(stem)) return stem as AppIconGlyph;
+    }
+    if (candidate.endsWith('s') && candidate.length > 3) {
+      const stem = candidate.slice(0, -1);
+      if (APP_ICON_GLYPH_SET.has(stem)) return stem as AppIconGlyph;
+    }
+  }
+
+  for (const candidate of candidates) {
+    if (candidate.length < 3) continue;
+    const glyphStartsWith = APP_ICON_GLYPHS.find((glyph) => glyph.startsWith(candidate));
+    if (glyphStartsWith) return glyphStartsWith;
+    const candidateStartsWith = APP_ICON_GLYPHS_BY_LENGTH_DESC.find(
+      (glyph) => glyph.length >= 4 && candidate.startsWith(glyph),
+    );
+    if (candidateStartsWith) return candidateStartsWith;
+  }
+
+  return 'spark';
+}
+
+export function normalizeAppIconSpec(
+  input: ToolAppIconSpec | ToolAppIconSpecInput | AppIconSpec,
+): AppIconSpec {
+  const glyph = normalizeAppIconGlyph(input.glyph);
+  const tone: AppIconTone =
+    typeof input.tone === 'string' && APP_ICON_TONE_SET.has(input.tone)
+      ? (input.tone as AppIconTone)
+      : 'ochre';
+  const finish: AppIconFinish =
+    typeof input.finish === 'string' && APP_ICON_FINISH_SET.has(input.finish)
+      ? (input.finish as AppIconFinish)
+      : 'paper';
+  const assetId =
+    typeof input.asset_id === 'string' && APP_ICON_ASSET_ID_REGEX.test(input.asset_id)
+      ? input.asset_id
+      : undefined;
+  return {
+    glyph,
+    tone,
+    finish,
+    ...(assetId !== undefined ? { asset_id: assetId } : {}),
+  };
+}
+
 export const BoardActionSchema = z.enum([
   'quote_to_chat',
   'update_board_state',

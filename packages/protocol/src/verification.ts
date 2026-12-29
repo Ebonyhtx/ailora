@@ -139,12 +139,18 @@ export const HUMAN_ONLY_ARTIFACT_KINDS = [
 ] as const;
 export type HumanOnlyArtifactKind = (typeof HUMAN_ONLY_ARTIFACT_KINDS)[number];
 
-/** Known artifact kinds outside the check-only whitelist route to R-COMPLEX-02, not FC. */
-export const KNOWN_EXTRA_ARTIFACT_KINDS = ['code_patch', ...HUMAN_ONLY_ARTIFACT_KINDS] as const;
+/** Known artifact kinds outside the check-only whitelist route to R-COMPLEX-02/R-EVAL-01, not FC. */
+export const KNOWN_EXTRA_ARTIFACT_KINDS = [
+  'code_patch',
+  'source_code',
+  ...HUMAN_ONLY_ARTIFACT_KINDS,
+] as const;
 export const KNOWN_ARTIFACT_KINDS = [
   ...CHECK_ONLY_ARTIFACT_KINDS,
   ...KNOWN_EXTRA_ARTIFACT_KINDS,
 ] as const;
+export const KnownArtifactKindSchema = z.enum(KNOWN_ARTIFACT_KINDS);
+export type KnownArtifactKind = z.infer<typeof KnownArtifactKindSchema>;
 
 export const ARTIFACT_FAMILIES = [
   'web_app',
@@ -239,6 +245,7 @@ export const ARTIFACT_KIND_FAMILY: Readonly<Record<string, ArtifactFamily | null
   json_data: 'data_result',
   csv_data: 'data_result',
   code_patch: null,
+  source_code: null,
   image_png: 'image',
   image_jpeg: 'image',
   image_webp: 'image',
@@ -262,7 +269,7 @@ export function isSurfaceOnlyArtifactKind(value: string): value is SurfaceOnlyAr
   return (SURFACE_ONLY_ARTIFACT_KINDS as readonly string[]).includes(value);
 }
 
-export function isKnownArtifactKind(value: string): boolean {
+export function isKnownArtifactKind(value: string): value is KnownArtifactKind {
   return (KNOWN_ARTIFACT_KINDS as readonly string[]).includes(value);
 }
 
@@ -279,6 +286,25 @@ export function allowedCheckIdsForArtifactKind(kind: string): readonly Determini
   if (!family) return [];
   return CHECK_IDS_BY_FAMILY[family];
 }
+
+const SOURCE_CODE_EXT_RE =
+  /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|kts|swift|c|cc|cpp|cxx|h|hpp|cs|rb|php|sh|bash|zsh|ps1|sql|ya?ml|toml|ini|cfg|css|scss|less|vue|svelte|astro|lua|r|scala|dart|zig|proto|graphql|gql)$/i;
+
+const SOURCE_CODE_MIME_TYPES = new Set([
+  'text/javascript',
+  'application/javascript',
+  'text/typescript',
+  'text/x-python',
+  'text/x-go',
+  'text/x-rust',
+  'text/x-c',
+  'text/x-java-source',
+  'text/css',
+  'application/sql',
+  'application/x-sh',
+  'application/x-yaml',
+  'text/yaml',
+]);
 
 /** Shared MIME/extension -> canonical artifact-kind inference used by observer and pipeline. */
 export function inferArtifactKindFromMetadata(input: {
@@ -338,6 +364,14 @@ export function inferArtifactKindFromMetadata(input: {
     /\.(?:mp4|webm|mov|ogv)$/i.test(path)
   ) {
     return 'video_file';
+  }
+  if (
+    lowerArtifactKind === 'source_code' ||
+    SOURCE_CODE_MIME_TYPES.has(mime) ||
+    SOURCE_CODE_EXT_RE.test(title) ||
+    SOURCE_CODE_EXT_RE.test(path)
+  ) {
+    return 'source_code';
   }
   if (mime.startsWith('text/') || /\.txt$/i.test(title) || /\.txt$/i.test(path)) {
     return 'plain_text_document';
@@ -630,11 +664,29 @@ export const VerificationBriefSchema = z
     external_commitment: z.boolean().optional(),
     verify_depth: VerifyDepthSchema.optional(),
     flags: RouteBriefFlagsSchema.optional(),
+    style_notes: z.array(z.string().min(1).max(500)).max(12).optional(),
     human_judgment_criteria: z.array(z.string().min(1).max(500)).max(24).optional(),
     human_checkpoints: z.array(HumanCheckpointDeclarationSchema).max(8).optional(),
   })
   .strict();
 export type VerificationBrief = z.infer<typeof VerificationBriefSchema>;
+
+/**
+ * Compact LLM-facing `steer_worker.verification_brief` schema (ADR-0089 / ADR-0116):
+ * strict typed subset of `VerificationBriefSchema` omitting retired `check_criteria` and
+ * delegation-time checkpoint/flag structures so main tool schemas stay within budget.
+ */
+export const SteerVerificationBriefSchema = z
+  .object({
+    deliverable_count: z.number().int().min(0).max(24).optional(),
+    artifact_kind: z.string().max(64).optional(),
+    artifact_kinds: z.array(z.string().max(64)).max(24).optional(),
+    external_commitment: z.boolean().optional(),
+    verify_depth: VerifyDepthSchema.optional(),
+    style_notes: z.array(z.string().min(1).max(500)).max(12).optional(),
+  })
+  .strict();
+export type SteerVerificationBrief = z.infer<typeof SteerVerificationBriefSchema>;
 
 export const SteerBriefFieldsSchema = z.object({
   acceptance_criteria: z.array(z.string().min(1).max(500)).max(24).optional(),
@@ -742,6 +794,7 @@ export interface RouteBriefInput {
   /** Host-verified signal: deliverable is a multi-file app_bundle requiring Layer-2 verification. */
   readonly is_app_bundle?: boolean | undefined;
   readonly flags?: RouteBriefFlags | undefined;
+  readonly style_notes?: readonly string[] | undefined;
   readonly human_judgment_criteria?: readonly string[] | undefined;
   readonly human_checkpoints?: readonly HumanCheckpointDeclaration[] | undefined;
 }
@@ -853,8 +906,12 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
   const anyHumanOnlyKind = kindsRaw.some((kind) => isHumanOnlyArtifactKind(kind));
   const unapprovedExternalCommitment =
     input.external_commitment === true && input.external_commitment_preapproved !== true;
+  const hasBlockingHumanGate =
+    requiredCheckpoints.length > 0 || anyHumanOnlyKind || unapprovedExternalCommitment;
   const humanReasons: HumanCheckpointReason[] = [];
-  if (humanCriteria.length > 0) humanReasons.push('declared_human_criteria');
+  if (hasBlockingHumanGate && humanCriteria.length > 0) {
+    humanReasons.push('declared_human_criteria');
+  }
   if (requiredCheckpoints.length > 0) humanReasons.push('declared_checkpoint');
   if (anyHumanOnlyKind) humanReasons.push('human_only_artifact_kind');
   if (unapprovedExternalCommitment) humanReasons.push('external_commitment');
@@ -882,12 +939,9 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
   }
 
   if (count <= 0) {
-    const preapprovedOnly =
-      input.external_commitment === true && input.external_commitment_preapproved === true;
     if (
       kindsRaw.length > 0 ||
       rawCriteria.length > 0 ||
-      (!preapprovedOnly && acceptanceText.length > 0) ||
       uniqueHumanReasons.length > 0 ||
       input.verify_depth === 'deep'
     ) {
@@ -1030,6 +1084,7 @@ export function buildVerificationBrief(input: {
   readonly externalCommitment?: boolean | undefined;
   readonly verifyDepth?: VerifyDepth | undefined;
   readonly flags?: RouteBriefFlags | undefined;
+  readonly styleNotes?: readonly string[] | undefined;
   readonly humanJudgmentCriteria?: readonly string[] | undefined;
   readonly humanCheckpoints?: readonly HumanCheckpointDeclaration[] | undefined;
 }): VerificationBrief {
@@ -1051,6 +1106,9 @@ export function buildVerificationBrief(input: {
   }
   if (input.flags !== undefined) {
     brief['flags'] = input.flags;
+  }
+  if (input.styleNotes !== undefined) {
+    brief['style_notes'] = [...input.styleNotes];
   }
   if (input.humanJudgmentCriteria !== undefined) {
     brief['human_judgment_criteria'] = [...input.humanJudgmentCriteria];

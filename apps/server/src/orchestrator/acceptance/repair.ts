@@ -35,6 +35,42 @@ interface RepairCostGuardRecord {
 }
 
 const FAILURE_HISTORY_CONTEXT_KEY = 'acceptance_failure_fingerprints';
+const LAYER2_SEMANTIC_REPAIR_CONTEXT_KEY = 'acceptance_layer2_semantic_repair_v1';
+
+/**
+ * ADR-0116 (E5-Repair): A first Layer-0 carrier/smoke syntax repair (`defect_repair_attempts === 1`)
+ * that subsequently passes Layer-0 + real host Chromium smoke verification may stay on `'auto'`
+ * and take the Layer-1 fast track. Escalate to `'deep'` only when `defect_repair_attempts >= 2`
+ * or when a Layer-2 clean-room evaluator semantic rejection triggered a repair.
+ */
+export function shouldEscalateRepairToDeep(params: {
+  readonly db: DatabaseSync;
+  readonly rootRunId: string;
+  readonly runId: string;
+  readonly defectRepairAttempts: number;
+}): boolean {
+  if (params.defectRepairAttempts >= 2) return true;
+  if (params.defectRepairAttempts <= 0) return false;
+  const marker = parseRunContextJson<{ readonly triggered?: boolean }>(
+    params.db,
+    params.rootRunId,
+    LAYER2_SEMANTIC_REPAIR_CONTEXT_KEY,
+  );
+  if (marker?.triggered === true) return true;
+  try {
+    const rejected = params.db
+      .prepare(
+        `SELECT 1 AS present FROM verification_decisions
+         WHERE run_id = ? AND verdict IN ('needs_fix', 'reject')
+         LIMIT 1`,
+      )
+      .get(params.runId) as { present?: number } | undefined;
+    if (rejected) return true;
+  } catch {
+    // Ignore when verification_decisions is absent in isolated unit harnesses.
+  }
+  return false;
+}
 
 function getRunTreeRunIds(db: DatabaseSync, rootRunId: string): string[] {
   const rows = db
@@ -271,6 +307,13 @@ export async function runReservedDefectRepair(params: {
         recorded_at: nowIso,
       });
     } else if (params.verification) {
+      writeRunContextJsonValue(params.db, params.rootRunId, LAYER2_SEMANTIC_REPAIR_CONTEXT_KEY, {
+        triggered: true,
+        verification_id: params.verification.verification_id,
+        verdict: params.verification.verdict,
+        attempt,
+        recorded_at: nowIso,
+      });
       setAcceptanceFeedback(params.db, params.run.id, {
         note: failureFeedbackNote({
           failureClass: params.failureClass,

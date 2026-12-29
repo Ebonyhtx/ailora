@@ -213,13 +213,32 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
   });
 
   it('compiles protocol-specific reasoning and promptCacheKey across official and compatible routes', () => {
+    // o3 skips reasoningEffort when 'off' while preserving stateless Responses options.
     expect(
       compileProviderRequestOptions({
         provider: 'openai',
         modelId: 'o3',
         reasoningEffort: 'off',
       }),
-    ).toBeUndefined();
+    ).toEqual({
+      openai: {
+        store: false,
+        include: ['reasoning.encrypted_content'],
+      },
+    });
+
+    // Non-reasoning OpenAI Responses models also receive store:false consistently (ADR-0116 K4).
+    expect(
+      compileProviderRequestOptions({
+        provider: 'openai',
+        modelId: 'gpt-4o',
+        reasoningEffort: 'default',
+      }),
+    ).toEqual({
+      openai: {
+        store: false,
+      },
+    });
 
     expect(
       compileProviderRequestOptions({
@@ -273,7 +292,107 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
       }),
     ).toEqual({
       anthropic: {
+        cacheControl: { type: 'ephemeral' },
         thinking: { type: 'enabled', budgetTokens: 16_384 },
+      },
+    });
+
+    // Claude 4.6 / 4.7 / 5 adaptive models emit adaptive thinking + effort + automatic caching.
+    expect(
+      compileProviderRequestOptions({
+        provider: 'anthropic',
+        modelId: 'claude-opus-4-6',
+        reasoningEffort: 'high',
+      }),
+    ).toEqual({
+      anthropic: {
+        cacheControl: { type: 'ephemeral' },
+        thinking: { type: 'adaptive' },
+        effort: 'high',
+      },
+    });
+    expect(
+      compileProviderRequestOptions({
+        provider: 'anthropic',
+        modelId: 'claude-opus-5',
+        reasoningEffort: 'xhigh',
+      }),
+    ).toEqual({
+      anthropic: {
+        cacheControl: { type: 'ephemeral' },
+        thinking: { type: 'adaptive' },
+        effort: 'xhigh',
+      },
+    });
+
+    // Gemini 2.5/3/4 enable promptCaching; Gemini 3/4 emit thinkingLevel instead of thinkingBudget:0.
+    expect(
+      resolveModelMeta({ provider: 'google', modelId: 'gemini-2.5-pro' }).capabilities
+        .promptCaching,
+    ).toBe(true);
+    expect(
+      resolveModelMeta({ provider: 'google', modelId: 'gemini-3-pro-preview' }).capabilities
+        .promptCaching,
+    ).toBe(true);
+    expect(
+      resolveModelMeta({ provider: 'google', modelId: 'gemini-4-carbon' }).capabilities
+        .promptCaching,
+    ).toBe(true);
+    expect(
+      compileProviderRequestOptions({
+        provider: 'google',
+        modelId: 'gemini-3-pro-preview',
+        reasoningEffort: 'high',
+      }),
+    ).toEqual({
+      google: {
+        thinkingConfig: {
+          includeThoughts: true,
+          thinkingLevel: 'high',
+        },
+      },
+    });
+    expect(
+      compileProviderRequestOptions({
+        provider: 'google',
+        modelId: 'gemini-3-pro-preview',
+        reasoningEffort: 'off',
+      }),
+    ).toEqual({
+      google: {
+        thinkingConfig: {
+          includeThoughts: true,
+          thinkingLevel: 'low',
+        },
+      },
+    });
+    expect(
+      compileProviderRequestOptions({
+        provider: 'google',
+        modelId: 'gemini-4-neon',
+        reasoningEffort: 'xhigh',
+      }),
+    ).toEqual({
+      google: {
+        thinkingConfig: {
+          includeThoughts: true,
+          thinkingLevel: 'xhigh',
+        },
+      },
+    });
+
+    // GPT-6 preserves native `max` reasoning effort instead of downgrading to `high`.
+    expect(
+      compileProviderRequestOptions({
+        provider: 'openai',
+        modelId: 'gpt-6-astra',
+        reasoningEffort: 'max',
+      }),
+    ).toEqual({
+      openai: {
+        reasoningEffort: 'max',
+        store: false,
+        include: ['reasoning.encrypted_content'],
       },
     });
 
@@ -595,5 +714,183 @@ describe('ADR-0075 explicit reasoning levels and compile cache', () => {
       });
     }
     expect(providerOptionsCacheSize()).toBeLessThanOrEqual(PROVIDER_OPTIONS_CACHE_LIMIT);
+  });
+
+  it('normalizes Anthropic/OpenAI/Google reasoning options strictly to SDK enums and honors off/disabled/none across every bundled chat model', () => {
+    // 1. Toggle-only Anthropic-compatible models omit invalid `effort: 'enabled'`
+    expect(
+      compileProviderRequestOptions({
+        provider: 'anthropic',
+        apiProtocol: 'anthropic_messages',
+        modelId: 'deepseek-reasoner',
+        reasoningEffort: 'enabled',
+      }),
+    ).toEqual({
+      anthropic: {
+        cacheControl: { type: 'ephemeral' },
+        thinking: { type: 'enabled', budgetTokens: 16_384 },
+      },
+    });
+    expect(
+      compileProviderRequestOptions({
+        provider: 'anthropic',
+        apiProtocol: 'anthropic_messages',
+        modelId: 'deepseek-reasoner',
+        reasoningEffort: 'disabled',
+      }),
+    ).toEqual({
+      anthropic: {
+        cacheControl: { type: 'ephemeral' },
+        thinking: { type: 'disabled' },
+      },
+    });
+
+    // 2. Level-only Anthropic models (Claude 5 / Kimi / Qwen) disable thinking cleanly on off/disabled/none
+    for (const modelId of ['claude-opus-5', 'claude-sonnet-5', 'kimi-k3', 'qwen3.8-max']) {
+      for (const offLevel of ['off', 'disabled', 'none'] as const) {
+        const compiled = compileProviderRequestOptions({
+          provider: 'anthropic',
+          apiProtocol: 'anthropic_messages',
+          modelId,
+          reasoningEffort: offLevel,
+        });
+        expect(compiled?.['anthropic'], `${modelId}@${offLevel}`).toEqual({
+          cacheControl: { type: 'ephemeral' },
+          thinking: { type: 'disabled' },
+        });
+      }
+    }
+
+    // 3. `minimal` on anthropic_messages normalizes cleanly to valid `'low'`
+    const qwenMinimal = compileProviderRequestOptions({
+      provider: 'anthropic',
+      apiProtocol: 'anthropic_messages',
+      modelId: 'qwen3.8-omni-flash',
+      reasoningEffort: 'minimal',
+    });
+    expect(qwenMinimal?.['anthropic']?.['effort']).toBe('low');
+
+    // 4. `openai_chat` (provider: 'openai') normalizes `'enabled'` -> `'high'` and off aliases cleanly
+    expect(
+      compileProviderRequestOptions({
+        provider: 'openai',
+        apiProtocol: 'openai_chat',
+        modelId: 'gpt-5.4',
+        reasoningEffort: 'enabled',
+      })?.['openai']?.['reasoningEffort'],
+    ).toBe('high');
+    expect(
+      compileProviderRequestOptions({
+        provider: 'openai',
+        apiProtocol: 'openai_chat',
+        modelId: 'qwen3.8-max',
+        reasoningEffort: 'enabled',
+      })?.['openai']?.['reasoningEffort'],
+    ).toBe('high');
+    expect(
+      compileProviderRequestOptions({
+        provider: 'openai',
+        apiProtocol: 'openai_chat',
+        modelId: 'gpt-5.4',
+        reasoningEffort: 'off',
+      })?.['openai']?.['reasoningEffort'],
+    ).toBe('none');
+
+    // 5. Exhaustive catalog-wide validation across every bundled chat model and every declared level + off aliases
+    const validAnthropicEfforts = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+    const validBetweenToolsEfforts = new Set(['low', 'medium', 'high']);
+    const validAnthropicThinkingTypes = new Set([
+      'adaptive',
+      'enabled',
+      'disabled',
+      'between_tools',
+    ]);
+    const validOpenAiEfforts = new Set([
+      'none',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ]);
+    const validGoogleLevels = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
+
+    const chatModels = BUNDLED_CATALOG.models.filter((m) => m.kind === 'chat');
+    expect(chatModels.length).toBeGreaterThan(20);
+
+    for (const model of chatModels) {
+      const levels = Array.from(
+        new Set([...(model.reasoningLevels ?? []), 'off', 'disabled', 'none', 'enabled'] as const),
+      );
+
+      for (const level of levels) {
+        // Anthropic Messages
+        const anth = compileProviderRequestOptions({
+          provider: 'anthropic',
+          apiProtocol: 'anthropic_messages',
+          modelId: model.id,
+          reasoningEffort: level,
+        })?.['anthropic'];
+        if (anth) {
+          const thinking = anth['thinking'] as { type?: string } | undefined;
+          if (thinking?.type !== undefined) {
+            expect(
+              validAnthropicThinkingTypes.has(thinking.type),
+              `${model.id} anthropic thinking.type=${thinking.type} at ${level}`,
+            ).toBe(true);
+          }
+          if (anth['effort'] !== undefined) {
+            const allowed =
+              thinking?.type === 'between_tools' ? validBetweenToolsEfforts : validAnthropicEfforts;
+            expect(
+              allowed.has(String(anth['effort'])),
+              `${model.id} anthropic effort=${String(anth['effort'])} at ${level}`,
+            ).toBe(true);
+          }
+          if (level === 'off' || level === 'disabled' || level === 'none') {
+            expect(
+              thinking?.type === undefined || thinking.type === 'disabled',
+              `${model.id} anthropic off turned thinking on (${thinking?.type}) at ${level}`,
+            ).toBe(true);
+            expect(
+              anth['effort'],
+              `${model.id} anthropic effort leaked at ${level}`,
+            ).toBeUndefined();
+          }
+        }
+
+        // OpenAI Chat & OpenAI Responses
+        for (const apiProtocol of ['openai_chat', 'openai_responses'] as const) {
+          const oai = compileProviderRequestOptions({
+            provider: 'openai',
+            apiProtocol,
+            modelId: model.id,
+            reasoningEffort: level,
+          })?.['openai'];
+          if (oai?.['reasoningEffort'] !== undefined) {
+            expect(
+              validOpenAiEfforts.has(String(oai['reasoningEffort'])),
+              `${model.id} ${apiProtocol} reasoningEffort=${String(oai['reasoningEffort'])} at ${level}`,
+            ).toBe(true);
+          }
+        }
+
+        // Google GenAI
+        const goog = compileProviderRequestOptions({
+          provider: 'google',
+          apiProtocol: 'google_genai',
+          modelId: model.id,
+          reasoningEffort: level,
+        })?.['google'];
+        const tc = goog?.['thinkingConfig'] as { thinkingLevel?: string } | undefined;
+        if (tc?.thinkingLevel !== undefined) {
+          expect(
+            validGoogleLevels.has(tc.thinkingLevel),
+            `${model.id} google thinkingLevel=${tc.thinkingLevel} at ${level}`,
+          ).toBe(true);
+        }
+      }
+    }
   });
 });

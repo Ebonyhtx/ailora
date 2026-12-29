@@ -7,7 +7,6 @@ import {
   DEFAULT_MODEL_CONTEXT_WINDOW,
   buildContextBudgetBreakdown,
   estimateTextTokens,
-  type ContextBudgetParts,
   type ContextLevel,
   type ThreadContextBudgetBreakdown,
 } from './context-budget.js';
@@ -17,6 +16,7 @@ import {
   evaluateThreadLedger,
   summarizeCardRowForHistory,
   summarizeStructuredBlocksForHistory,
+  type PartialThreadBudgetBaseParts,
 } from './context-ledger.js';
 import {
   buildEpisodeFromBlock,
@@ -42,7 +42,7 @@ export interface CompactionMessageRow {
 export interface AssessThreadBudgetOptions {
   readonly contextWindow?: number | undefined;
   readonly baseTokens?: number | undefined;
-  readonly baseParts?: Partial<ContextBudgetParts> | undefined;
+  readonly baseParts?: PartialThreadBudgetBaseParts | undefined;
   /**
    * Already-persisted current user row that is counted in `baseParts.currentUserTokens` /
    * current attachment tokens; excluded from ledger history and compaction candidates so
@@ -109,12 +109,36 @@ function extractReadableText(contentJson: string, role?: 'user' | 'ailora' | 'ca
  * - `thread_summaries` is no longer written; it remains a read-only legacy archive.
  */
 export class ThreadCompactor {
-  private readonly inFlightThreads = new Set<string>();
+  private readonly inFlightByThread = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly db: DatabaseSync,
     private readonly gateway?: ModelGateway | undefined,
   ) {}
+
+  /**
+   * Serializes all sync (75%) and async (60%) compactions per `threadId` so concurrent
+   * calls never race on `UNIQUE(thread_id, seq)` and a queued sync call re-checks the
+   * freshly updated ledger after an in-flight soft compaction finishes (ADR-0116 C2).
+   */
+  private async withThreadMutex<T>(threadId: string, work: () => Promise<T>): Promise<T> {
+    const prior = this.inFlightByThread.get(threadId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prior.then(() => gate);
+    this.inFlightByThread.set(threadId, tail);
+    try {
+      await prior;
+      return await work();
+    } finally {
+      release();
+      if (this.inFlightByThread.get(threadId) === tail) {
+        this.inFlightByThread.delete(threadId);
+      }
+    }
+  }
 
   private loadUncompactedState(
     threadId: string,
@@ -192,14 +216,41 @@ export class ThreadCompactor {
     readonly traceId: string;
     readonly contextWindow?: number | undefined;
     readonly baseTokens?: number | undefined;
-    readonly baseParts?: Partial<ContextBudgetParts> | undefined;
+    readonly baseParts?: PartialThreadBudgetBaseParts | undefined;
     readonly excludeMessageId?: string | undefined;
+    /**
+     * Upper boundary message id of the completed turn for post-turn async soft compaction.
+     * Any messages inserted newer than this row are excluded from compaction candidates.
+     */
+    readonly completedUpToMessageId?: string | undefined;
+    /**
+     * In-flight/queued unreplied message ids that must not be compacted or skipped past by
+     * a monotonic `to_rowid` cutoff.
+     */
+    readonly excludeMessageIds?: readonly string[] | undefined;
     readonly keepRecentCount?: number | undefined;
     readonly force?: boolean | undefined;
     /**
      * When true (between-turn async soft compaction, ADR-0115), triggers proactively at 60%
      * (`0.60` `shouldCompactAsyncSoft`) while prompt caches are warm instead of waiting for 75%.
      */
+    readonly proactiveAsync?: boolean | undefined;
+    readonly nowIso?: string | undefined;
+  }): Promise<CompactionResult> {
+    return this.withThreadMutex(input.threadId, () => this.compactThreadUnlocked(input));
+  }
+
+  private async compactThreadUnlocked(input: {
+    readonly threadId: string;
+    readonly traceId: string;
+    readonly contextWindow?: number | undefined;
+    readonly baseTokens?: number | undefined;
+    readonly baseParts?: PartialThreadBudgetBaseParts | undefined;
+    readonly excludeMessageId?: string | undefined;
+    readonly completedUpToMessageId?: string | undefined;
+    readonly excludeMessageIds?: readonly string[] | undefined;
+    readonly keepRecentCount?: number | undefined;
+    readonly force?: boolean | undefined;
     readonly proactiveAsync?: boolean | undefined;
     readonly nowIso?: string | undefined;
   }): Promise<CompactionResult> {
@@ -228,9 +279,47 @@ export class ThreadCompactor {
       return { compacted: false, compactedMessageCount: 0, summaryTokenCount: 0 };
     }
 
+    // ADR-0116 C2: cap the compactable prefix so post-turn async soft compaction never
+    // sweeps in unreplied/queued user messages newer than the completed turn boundary.
+    let maxCompactableLength = rows.length;
+    let upperRowidLimit: number | undefined;
+    if (input.completedUpToMessageId) {
+      const boundaryRow = this.db
+        .prepare('SELECT rowid FROM messages WHERE id = ? AND thread_id = ?')
+        .get(input.completedUpToMessageId, input.threadId) as { rowid: number } | undefined;
+      if (boundaryRow) {
+        const boundaryRowid = Number(boundaryRow.rowid);
+        upperRowidLimit =
+          upperRowidLimit === undefined ? boundaryRowid : Math.min(upperRowidLimit, boundaryRowid);
+      }
+    }
+    if (input.excludeMessageIds && input.excludeMessageIds.length > 0) {
+      const excludeSet = new Set(input.excludeMessageIds);
+      for (const row of rows) {
+        if (excludeSet.has(row.id)) {
+          const cap = row.rowid - 1;
+          upperRowidLimit = upperRowidLimit === undefined ? cap : Math.min(upperRowidLimit, cap);
+        }
+      }
+    }
+    if (upperRowidLimit !== undefined) {
+      while (maxCompactableLength > 0 && rows[maxCompactableLength - 1]!.rowid > upperRowidLimit) {
+        maxCompactableLength -= 1;
+      }
+    }
+    if (input.proactiveAsync) {
+      while (maxCompactableLength > 0 && rows[maxCompactableLength - 1]?.role === 'user') {
+        maxCompactableLength -= 1;
+      }
+    }
+    if (maxCompactableLength < 1) {
+      return { compacted: false, compactedMessageCount: 0, summaryTokenCount: 0 };
+    }
+
     // Hysteresis cutoff: start from the requested recent window and compact older rows
-    // until the projected ledger falls at/below the low-water target, stopping at the
-    // minimum-recent floor when the fixed baseline alone exceeds low water.
+    // until the projected ledger falls at/below the low-water target, aligning strictly
+    // onto a `role === 'user'` boundary so `(user, ailora, card)` turn groups stay atomic
+    // and never leave orphaned leading `ailora`/`card` messages (ADR-0116 C3).
     const ledgerBefore = this.ledgerForBudget(input.threadId, assessmentOptions);
     const gatewayReady = Boolean(this.gateway) && this.gateway?.isTierReady('fast_cheap') === true;
     const estimateEpisodeTokens = (span: readonly CompactionMessageRow[]): number => {
@@ -246,10 +335,30 @@ export class ThreadCompactor {
       return span.length * 1_100;
     };
     const startKeep = Math.min(requestedKeep, rows.length - 1);
+    const maxPrimarySplit = Math.min(maxCompactableLength, rows.length - minKeep);
+    const rawStartSplit = Math.max(1, rows.length - startKeep);
+    let alignedStartSplit = rawStartSplit;
+    if (alignedStartSplit <= maxPrimarySplit && rows[alignedStartSplit]?.role !== 'user') {
+      for (let back = alignedStartSplit - 1; back >= 1; back -= 1) {
+        if (rows[back]?.role === 'user') {
+          alignedStartSplit = back;
+          break;
+        }
+      }
+    } else if (alignedStartSplit > maxPrimarySplit) {
+      alignedStartSplit = Math.max(1, maxPrimarySplit);
+      if (rows[alignedStartSplit]?.role !== 'user') {
+        for (let back = alignedStartSplit - 1; back >= 1; back -= 1) {
+          if (rows[back]?.role === 'user') {
+            alignedStartSplit = back;
+            break;
+          }
+        }
+      }
+    }
+
     let splitEnd = 0;
-    for (let keep = startKeep; keep >= minKeep; keep -= 1) {
-      const candidateSplit = rows.length - keep;
-      if (candidateSplit < 1) continue;
+    const evaluateCandidateSplit = (candidateSplit: number): boolean => {
       const keptEstimate = estimateHistoryTokensForRows(rows.slice(candidateSplit));
       const projectedParts = buildThreadBudgetParts({
         ledger: {
@@ -266,11 +375,34 @@ export class ThreadCompactor {
         input.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW,
       );
       splitEnd = candidateSplit;
-      if (
+      return (
         projected.totalTokens + estimateEpisodeTokens(rows.slice(0, candidateSplit)) <=
         assessment.lowWaterTokens
-      ) {
+      );
+    };
+
+    for (
+      let candidateSplit = alignedStartSplit;
+      candidateSplit <= maxPrimarySplit;
+      candidateSplit += 1
+    ) {
+      if (candidateSplit < 1) continue;
+      if (rows[candidateSplit]?.role !== 'user') continue;
+      if (evaluateCandidateSplit(candidateSplit)) {
         break;
+      }
+    }
+    if (splitEnd === 0 && maxCompactableLength > maxPrimarySplit) {
+      const fallbackLimit = Math.min(maxCompactableLength, rows.length - 1);
+      for (
+        let candidateSplit = Math.max(1, maxPrimarySplit + 1);
+        candidateSplit <= fallbackLimit;
+        candidateSplit += 1
+      ) {
+        if (rows[candidateSplit]?.role !== 'user') continue;
+        if (evaluateCandidateSplit(candidateSplit)) {
+          break;
+        }
       }
     }
     if (splitEnd < 1) {
@@ -366,25 +498,23 @@ export class ThreadCompactor {
     readonly traceId: string;
     readonly contextWindow?: number | undefined;
     readonly baseTokens?: number | undefined;
-    readonly baseParts?: Partial<ContextBudgetParts> | undefined;
+    readonly baseParts?: PartialThreadBudgetBaseParts | undefined;
     readonly excludeMessageId?: string | undefined;
+    readonly completedUpToMessageId?: string | undefined;
+    readonly excludeMessageIds?: readonly string[] | undefined;
   }): Promise<CompactionResult> {
-    if (this.inFlightThreads.has(input.threadId)) {
-      return { compacted: false, compactedMessageCount: 0, summaryTokenCount: 0 };
-    }
-    this.inFlightThreads.add(input.threadId);
-    try {
-      return await this.compactThread({
+    return this.withThreadMutex(input.threadId, () =>
+      this.compactThreadUnlocked({
         threadId: input.threadId,
         traceId: input.traceId,
         contextWindow: input.contextWindow,
         baseTokens: input.baseTokens,
         baseParts: input.baseParts,
         excludeMessageId: input.excludeMessageId,
+        completedUpToMessageId: input.completedUpToMessageId,
+        excludeMessageIds: input.excludeMessageIds,
         proactiveAsync: true,
-      });
-    } finally {
-      this.inFlightThreads.delete(input.threadId);
-    }
+      }),
+    );
   }
 }

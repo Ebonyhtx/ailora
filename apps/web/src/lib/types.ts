@@ -10,10 +10,12 @@ import type {
   MessageReceipt,
   PermissionActivityView,
   PresenceState,
+  RunActivityPhase,
+  RunLiveActivity,
   WorkerAdapterKind,
 } from '@ailora/protocol';
 
-export type { AppDeclaredAction, AppIconSpec };
+export type { AppDeclaredAction, AppIconSpec, RunActivityPhase, RunLiveActivity };
 
 export type {
   AutonomyGrantView,
@@ -632,6 +634,7 @@ export interface RunRecord {
   readonly created_at: string;
   readonly updated_at: string;
   readonly completed_at: string | null;
+  readonly live_activity?: RunLiveActivity | null | undefined;
 }
 
 export interface RunStepRecord {
@@ -712,6 +715,7 @@ export interface RunDetailPayload {
   readonly deliverables?: readonly RunDeliverableLink[] | undefined;
   readonly footprint?: RunFootprintProjection | null | undefined;
   readonly plan_projection?: RunFootprintProjection | null | undefined;
+  readonly live_activity?: RunLiveActivity | null | undefined;
   readonly latest_checkpoint?: {
     readonly state_json: string;
     readonly next_step: string | null;

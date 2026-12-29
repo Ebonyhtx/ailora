@@ -3,8 +3,9 @@ import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import {
   AiloraError,
-  AppIconSpecSchema,
   GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS,
+  ToolAppIconSpecSchema,
+  normalizeAppIconSpec,
   stripInlineMarkdownForPlainTitle,
 } from '@ailora/protocol';
 import {
@@ -57,7 +58,7 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
   return {
     update_plan: tool({
       description:
-        'Maintain the user-facing todo checklist for this task, shown in Footprint. Create it near the start with concrete outcome steps (3-7 for simple work; as many phases/steps as needed for complex or long-running projects, up to 100), then keep it living as reality changes: revise the full ordered list with `steps` (preserve existing `id`s when possible), insert with `add_steps` (`after` accepts a step id/index/title), patch title/summary/status with `update_steps`, or drop obsolete steps with `remove_steps`. Steps can bind dependencies (`depends_on`), owning child run (`owner_run_id`), artifact references (`artifact_refs`) and parallel groups (`parallel_group`) for long-horizon/parallel work. Use `complete_current` / `advance_to` while working; statuses support pending, running, done, blocked, failed, skipped (at most one running). Never put internal cleanup or self-review in the plan; step titles describe what the user will receive.',
+        'Maintain the user-facing todo checklist for this task, shown in Footprint. Optional for simple 1-2 step tasks (skip it and execute directly). For multi-step tasks (3+ steps, up to 100), MUST be called in the same step in parallel with your first substantive read/write/shell tool call — never burn a standalone step just to call update_plan. Keep it living as reality changes: revise the full ordered list with `steps` (preserve existing `id`s when possible), insert with `add_steps` (`after` accepts a step id/index/title), patch title/summary/status with `update_steps`, or drop obsolete steps with `remove_steps`. Steps can bind dependencies (`depends_on`), owning child run (`owner_run_id`), artifact references (`artifact_refs`) and parallel groups (`parallel_group`) for long-horizon/parallel work. Use `complete_current` / `advance_to` while working; statuses support pending, running, done, blocked, failed, skipped (at most one running). Never put internal cleanup or self-review in the plan; step titles describe what the user will receive.',
       inputSchema: z.object({
         steps: z
           .array(
@@ -499,7 +500,7 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
                 title: z.string().min(1).max(60),
                 summary: z.string().max(300),
                 app_mode: z.enum(['static', 'interactive']).default('interactive'),
-                app_icon: AppIconSpecSchema.optional(),
+                app_icon: ToolAppIconSpecSchema.optional(),
               })
               .refine(
                 (value) =>
@@ -678,7 +679,7 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
                   title: req.title,
                   summary: req.summary,
                   appMode: req.app_mode,
-                  ...(req.app_icon ? { appIcon: req.app_icon } : {}),
+                  ...(req.app_icon ? { appIcon: normalizeAppIconSpec(req.app_icon) } : {}),
                   presentationSurface: 'app_bundle',
                   html: '',
                   bundleStoragePath: stored.storagePath,
@@ -787,7 +788,7 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
                 title: req.title,
                 summary: req.summary,
                 appMode: req.app_mode,
-                ...(req.app_icon ? { appIcon: req.app_icon } : {}),
+                ...(req.app_icon ? { appIcon: normalizeAppIconSpec(req.app_icon) } : {}),
                 presentationSurface: 'micro_card',
                 html: sanitizeBoardHtml(rawHtml),
               });

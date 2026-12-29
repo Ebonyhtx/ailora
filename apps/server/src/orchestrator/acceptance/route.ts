@@ -12,7 +12,7 @@ import {
 import { appendEventLog, withImmediateTx } from '../../db/index.js';
 import type { RunRow } from '../checkpointer.js';
 import {
-  inferCanonicalKind,
+  canonicalKindForArtifact,
   parseBrief,
   type BriefJson,
   type CollectedArtifact,
@@ -34,14 +34,7 @@ function deriveInputFromBrief(params: {
   readonly browserSmokeVerified?: boolean | undefined;
   readonly verifyDepthOverride?: 'auto' | 'deep' | undefined;
 }): RouteBriefInput {
-  const actualKinds = params.artifacts.map((artifact) =>
-    inferCanonicalKind({
-      artifactKind: artifact.artifactKind,
-      mimeType: artifact.mimeType,
-      title: artifact.title,
-      path: artifact.pathRef,
-    }),
-  );
+  const actualKinds = params.artifacts.map((artifact) => canonicalKindForArtifact(artifact));
   const declaredKinds = (params.brief.artifact_kinds ?? [])
     .map((kind) => (typeof kind === 'string' ? kind.trim() : ''))
     .filter(Boolean);
@@ -83,6 +76,7 @@ function deriveInputFromBrief(params: {
     ...(params.browserSmokeVerified === true ? { browser_smoke_verified: true } : {}),
     ...(isAppBundle ? { is_app_bundle: true } : {}),
     ...(params.brief.flags !== undefined ? { flags: params.brief.flags } : {}),
+    ...(params.brief.style_notes !== undefined ? { style_notes: params.brief.style_notes } : {}),
     ...(params.brief.human_judgment_criteria !== undefined
       ? { human_judgment_criteria: params.brief.human_judgment_criteria }
       : {}),
@@ -98,10 +92,17 @@ function fallbackRouteFromRun(run: RunRow, criteria: readonly string[]): RouteDe
     ...deriveInputFromBrief({ brief, criteria, artifacts: [] }),
     ...(run.route_human_checkpoint_required === 1
       ? {
-          human_judgment_criteria:
-            brief.human_judgment_criteria && brief.human_judgment_criteria.length > 0
-              ? brief.human_judgment_criteria
-              : ['declared human checkpoint'],
+          human_checkpoints:
+            brief.human_checkpoints && brief.human_checkpoints.length > 0
+              ? brief.human_checkpoints
+              : [
+                  {
+                    id: 'declared_checkpoint',
+                    kind: 'delivery' as const,
+                    title: '确认交付',
+                    required: true,
+                  },
+                ],
         }
       : {}),
   });
@@ -219,8 +220,7 @@ export function reconcileRoute(params: {
 }): RouteDecision {
   const { db, run, criteria, brief, artifacts } = params;
   const persisted = loadRouteDecision(run, criteria);
-  const preapprovedExternal =
-    params.externalCommitmentPreapproved === true && artifacts.length === 0;
+  const preapprovedExternal = params.externalCommitmentPreapproved === true;
   const forceExternal =
     persisted.route === 'external_commitment' ||
     persisted.matched_rule_id === 'R-EVAL-EXT-01' ||
@@ -264,25 +264,32 @@ export function reconcileRoute(params: {
   }
 
   const persistedHumanReasons =
-    preapprovedExternal && !persistedIsLegacy && persisted.matched_rule_id === 'R-EVAL-EXT-01'
+    preapprovedExternal && !persistedIsLegacy
       ? persisted.human_checkpoint_reasons.filter((reason) => reason !== 'external_commitment')
       : persisted.human_checkpoint_reasons;
-  const mergedHumanReasons = uniqueStrings([
+  const candidateHumanReasons = uniqueStrings([
     ...persistedHumanReasons,
     ...derived.human_checkpoint_reasons,
   ]);
   if (
     !preapprovedExternal &&
     (persisted.route === 'external_commitment' || derived.matched_rule_id === 'R-EVAL-EXT-01') &&
-    !mergedHumanReasons.includes('external_commitment')
+    !candidateHumanReasons.includes('external_commitment')
   ) {
-    mergedHumanReasons.push('external_commitment');
+    candidateHumanReasons.push('external_commitment');
   }
-  const mergedHumanRequired =
-    (persisted.human_checkpoint_required &&
-      !(preapprovedExternal && persistedHumanReasons.length === 0)) ||
-    derived.human_checkpoint_required ||
-    mergedHumanReasons.length > 0;
+  // ADR-0116 (E3): standalone `declared_human_criteria` is non-blocking; retain it only as a
+  // companion reason when a genuine blocking human gate is active.
+  const hasGenuineBlockingHumanReason = candidateHumanReasons.some(
+    (reason) =>
+      reason === 'declared_checkpoint' ||
+      reason === 'human_only_artifact_kind' ||
+      reason === 'external_commitment',
+  );
+  const mergedHumanReasons = hasGenuineBlockingHumanReason
+    ? candidateHumanReasons
+    : candidateHumanReasons.filter((reason) => reason !== 'declared_human_criteria');
+  const mergedHumanRequired = mergedHumanReasons.length > 0;
 
   const withHuman: RouteDecision = {
     ...derived,
@@ -290,16 +297,54 @@ export function reconcileRoute(params: {
     human_checkpoint_reasons: mergedHumanRequired ? mergedHumanReasons : [],
   };
 
-  // ADR-0113 host-verified Layer-1 fast-track promotions:
-  // 1) Single-file static_html passed real Layer-0 Chromium smoke check (unforgeable receipt).
-  // 2) Pre-approved external action (e.g. send_email already approved via ApprovalGate) has
-  //    no remaining unapproved external commitment.
+  // ADR-0113 / ADR-0116 host-verified fast-track promotions (never downgrade when deep,
+  // app_bundle, complex flags, or unapproved external commitment apply):
+  // 1) Single-file static_html passed real Layer-0 Chromium smoke check (from R-EVAL-01 or R-EVAL-FC-01).
+  // 2) Host-collected deliverables are single/homogeneous SURFACE_ONLY_ARTIFACT_KINDS (from
+  //    R-EVAL-FC-01, or from R-EVAL-01 without deep/complex/non-doc locks).
+  // 3) Zero-artifact R-EVAL-FC-01 with no external commitment / deep flag / human checkpoint
+  //    reconciles cleanly to R-NONE-01.
+  // 4) Pre-approved external action removes the external_commitment gate while routing local
+  //    deliverables honestly according to their actual artifact kinds.
+  const persistedLockedToDeep =
+    persisted.reason_codes.includes('explicit_deep_verification') ||
+    brief.verify_depth === 'deep' ||
+    params.verifyDepthOverride === 'deep';
+  const persistedHasNonDocEvalLock =
+    persistedLockedToDeep ||
+    persisted.reason_codes.includes('artifact_kind_not_allowlisted') ||
+    persisted.reason_codes.includes('cross_artifact_consistency') ||
+    persisted.reason_codes.includes('external_fact_check') ||
+    persisted.reason_codes.includes('dynamic_content') ||
+    persisted.reason_codes.includes('interactive_semantics') ||
+    persisted.reason_codes.includes('user_intent_alignment') ||
+    persisted.human_checkpoint_reasons.includes('human_only_artifact_kind') ||
+    (!preapprovedExternal && persisted.human_checkpoint_reasons.includes('external_commitment'));
+  const isEvalOrFc =
+    persisted.matched_rule_id === 'R-EVAL-01' || persisted.matched_rule_id === 'R-EVAL-FC-01';
+
   const hostFastTrackAllowed =
     !persistedIsLegacy &&
     ((params.browserSmokeVerified === true &&
-      persisted.matched_rule_id === 'R-EVAL-01' &&
+      !persistedLockedToDeep &&
+      isEvalOrFc &&
       withHuman.route === 'surface_only' &&
+      withHuman.matched_rule_id === 'R-SURFACE-01' &&
       withHuman.reason_codes.includes('verified_single_html_fast_track')) ||
+      (artifacts.length > 0 &&
+        !persistedLockedToDeep &&
+        withHuman.route === 'surface_only' &&
+        withHuman.matched_rule_id === 'R-SURFACE-01' &&
+        (withHuman.reason_codes.includes('single_surface_only_artifact') ||
+          withHuman.reason_codes.includes('surface_only_multi_artifact')) &&
+        (persisted.matched_rule_id === 'R-EVAL-FC-01' ||
+          (persisted.matched_rule_id === 'R-EVAL-01' && !persistedHasNonDocEvalLock))) ||
+      (artifacts.length === 0 &&
+        !persistedLockedToDeep &&
+        persisted.matched_rule_id === 'R-EVAL-FC-01' &&
+        withHuman.route === 'none' &&
+        withHuman.matched_rule_id === 'R-NONE-01' &&
+        !withHuman.human_checkpoint_required) ||
       (preapprovedExternal &&
         persisted.matched_rule_id === 'R-EVAL-EXT-01' &&
         withHuman.matched_rule_id !== 'R-EVAL-EXT-01'));

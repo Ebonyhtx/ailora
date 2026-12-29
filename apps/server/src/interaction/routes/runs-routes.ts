@@ -4,6 +4,7 @@ import {
   AiloraError,
   formatApprovalDestinationLabel,
   SteerBriefFieldsSchema,
+  type RunLiveActivity,
 } from '@ailora/protocol';
 import {
   CheckpointStore,
@@ -31,6 +32,18 @@ import {
   updateRunBrief,
 } from '../../orchestrator/index.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
+
+function readLiveActivityForRun(
+  deps: InteractionRouteDeps,
+  runId: string,
+  status: unknown,
+): RunLiveActivity | null {
+  if (status !== 'running') return null;
+  if (deps.getRunLiveActivity) {
+    return deps.getRunLiveActivity(runId) ?? null;
+  }
+  return deps.wsHub?.getRunLiveActivity?.(runId) ?? null;
+}
 
 export function readRunsPayload(deps: InteractionRouteDeps) {
   const rows = deps.db
@@ -78,6 +91,10 @@ export function readRunsPayload(deps: InteractionRouteDeps) {
       workers: projection?.workers ?? [],
       acceptance_status: projection?.acceptance_status ?? row['acceptance_status'] ?? 'unknown',
       paused_reason: pausedReason,
+      live_activity:
+        typeof row['id'] === 'string'
+          ? readLiveActivityForRun(deps, row['id'], rest['status'])
+          : null,
     };
   });
   return { items };
@@ -316,6 +333,7 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
       permission_summary: getRunPermissionSummary(deps.db, run.id),
       footprint,
       plan_projection: footprint,
+      live_activity: readLiveActivityForRun(deps, run.id, run.status),
       watch_findings: watchFindings,
       watch_signals: watchSignals,
     });

@@ -5,6 +5,7 @@ import {
   type EventLogEntry,
   type PresenceState,
   type ProgressState,
+  type RunLiveActivity,
   type WsServerFrame,
 } from '@ailora/protocol';
 
@@ -34,6 +35,7 @@ interface RawEventRow {
 export class RealtimeWsHub {
   private readonly clients = new Set<WsSendSink>();
   private lastBroadcastSeq = 0;
+  private runLiveActivityProvider: ((runId: string) => RunLiveActivity | null) | null = null;
   private progressFrame: Extract<WsServerFrame, { kind: 'progress.state' }> = {
     kind: 'progress.state',
     state: 'idle',
@@ -173,6 +175,25 @@ export class RealtimeWsHub {
 
   getProgressFrame(): Extract<WsServerFrame, { kind: 'progress.state' }> {
     return { ...this.progressFrame };
+  }
+
+  broadcastRunActivity(activity: RunLiveActivity): void {
+    this.broadcastFrame({
+      kind: 'run.activity',
+      activity,
+    });
+  }
+
+  setRunLiveActivityProvider(provider: ((runId: string) => RunLiveActivity | null) | null): void {
+    this.runLiveActivityProvider = provider;
+  }
+
+  getRunLiveActivity(runId: string): RunLiveActivity | null {
+    try {
+      return this.runLiveActivityProvider?.(runId) ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /**

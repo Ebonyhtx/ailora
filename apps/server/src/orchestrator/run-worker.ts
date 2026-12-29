@@ -9,6 +9,7 @@ import {
   USER_PAUSE_ABORT_REASON,
   WORKER_HEARTBEAT_INTERVAL_MS,
   type BrowserSessionPort,
+  type LlmStreamActivityEvent,
   type ProgressState,
   type SandboxRuntimeStatus,
   type WorkerAdapterKind,
@@ -52,12 +53,20 @@ import {
   sanitizeBoardHtml,
   terminateActiveSandboxJobsForRun,
   type WorkerDeskBridge,
+  type WorkerExecutionContext,
   type WorkerMcpBridge,
   type WorkerRunResult,
   type WorkerSteerMessage,
+  type WorkerStreamProgressOptions,
 } from '../worker/index.js';
 import { WatchObserver } from '../watch/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
+import {
+  bindRunLiveActivityRegistry,
+  unbindRunLiveActivityRegistry,
+  wrapGatewayWithLiveActivity,
+  type RunLiveActivityRegistry,
+} from './live-activity.js';
 import {
   ACCEPTANCE_BUDGET_RESUME_DELIVERABLES_KEY,
   ACCEPTANCE_PENDING_GATE_DELIVERABLES_KEY,
@@ -183,7 +192,13 @@ export interface RunWorkerOptions {
   readonly workerRegistry?: WorkerRegistry | undefined;
   /** ADR-0071: new Runs execute exclusively through Builtin/Acp/A2a worker runtimes. */
   readonly workerRuntimeRegistry?: WorkerRuntimeRegistry | undefined;
-  readonly watchObserver?: Pick<WatchObserver, 'inspectCarrierFloor'> | undefined;
+  readonly watchObserver?:
+    | (Pick<WatchObserver, 'inspectCarrierFloor'> & {
+        readonly resolveLivenessForRun?: ((runId: string, nowIso?: string) => number) | undefined;
+      })
+    | undefined;
+  readonly liveActivityRegistry?: RunLiveActivityRegistry | undefined;
+  readonly onLivenessClear?: ((runId: string) => void) | undefined;
   readonly maxConcurrency?: number | undefined;
   readonly onSlotAvailable?: (() => void) | undefined;
   readonly onRunReplyDelivered?: ((runId: string, nowIso: string) => void) | undefined;
@@ -203,7 +218,11 @@ export class RunWorker {
   private readonly deskBridge: WorkerDeskBridge;
   private readonly signalBus: RouterSignalBus;
   private readonly pool: ConcurrentRunPool;
-  private readonly watchObserver: Pick<WatchObserver, 'inspectCarrierFloor'>;
+  private readonly watchObserver: Pick<WatchObserver, 'inspectCarrierFloor'> & {
+    readonly resolveLivenessForRun?: ((runId: string, nowIso?: string) => number) | undefined;
+  };
+  private readonly liveActivityRegistry?: RunLiveActivityRegistry | undefined;
+  private readonly onLivenessClear?: ((runId: string) => void) | undefined;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -235,6 +254,22 @@ export class RunWorker {
       options?.onSlotAvailable,
     );
     this.watchObserver = options?.watchObserver ?? new WatchObserver(db);
+    this.liveActivityRegistry = options?.liveActivityRegistry;
+    this.onLivenessClear = options?.onLivenessClear;
+  }
+
+  private clearLiveActivityAndLiveness(runId: string, nowIso?: string): void {
+    this.liveActivityRegistry?.clear(runId);
+    try {
+      this.watchObserver.resolveLivenessForRun?.(runId, nowIso);
+    } catch {
+      // Best-effort liveness cleanup; never mask run lifecycle transitions.
+    }
+    try {
+      this.onLivenessClear?.(runId);
+    } catch {
+      // Best-effort observer callback.
+    }
   }
 
   getPool(): ConcurrentRunPool {
@@ -257,6 +292,7 @@ export class RunWorker {
     readonly nowIso: string;
   }): void {
     this.pool.cancelRun(input.run.id);
+    this.clearLiveActivityAndLiveness(input.run.id, input.nowIso);
     // Suspended awaiting_approval runs have no active pool controller, so cancelRun is a no-op;
     // quiesce retained persistent jobs on every watchdog terminal transition as well.
     void this.quiesceRunSandboxJobs(input.run.id).catch(() => undefined);
@@ -337,6 +373,7 @@ export class RunWorker {
    * refuses to copy a still-written workspace.
    */
   async quiesceRunSandboxJobs(runId: string): Promise<void> {
+    this.clearLiveActivityAndLiveness(runId);
     try {
       await terminateActiveSandboxJobsForRun({
         db: this.db,
@@ -384,6 +421,7 @@ export class RunWorker {
         });
       }
       this.emitRunProgress(run, 'idle', 'legacy_role_retired', { terminal: true });
+      this.clearLiveActivityAndLiveness(run.id);
       this.onEventsFlushed?.();
       return;
     }
@@ -408,32 +446,39 @@ export class RunWorker {
         run.parent_run_id ? 'child_failed' : 'run_failed',
         { terminal: true },
       );
+      this.clearLiveActivityAndLiveness(run.id);
       this.onEventsFlushed?.();
       return;
     }
     const sopItem = run.sop_id ? lookupBuiltInSop(run.sop_id) : undefined;
     if (run.mode === 'sop' && sopItem) {
-      await executeBuiltInSop(
-        {
-          db: this.db,
-          dataDir: this.dataDir,
-          store: this.store,
-          gateway: this.gateway,
-          ...(this.options?.onPresentation ? { onPresentation: this.options.onPresentation } : {}),
-          emitRunProgress: (targetRun, state, reason, options) => {
-            this.emitRunProgress(targetRun, state, reason, options);
+      try {
+        await executeBuiltInSop(
+          {
+            db: this.db,
+            dataDir: this.dataDir,
+            store: this.store,
+            gateway: this.gateway,
+            ...(this.options?.onPresentation
+              ? { onPresentation: this.options.onPresentation }
+              : {}),
+            emitRunProgress: (targetRun, state, reason, options) => {
+              this.emitRunProgress(targetRun, state, reason, options);
+            },
+            onEventsFlushed: () => {
+              this.onEventsFlushed?.();
+            },
+            postRunReplyToThread: (threadId, runId, text, nowIso, options) => {
+              this.postRunReplyToThread(threadId, runId, text, nowIso, options);
+            },
           },
-          onEventsFlushed: () => {
-            this.onEventsFlushed?.();
-          },
-          postRunReplyToThread: (threadId, runId, text, nowIso, options) => {
-            this.postRunReplyToThread(threadId, runId, text, nowIso, options);
-          },
-        },
-        run,
-        sopItem,
-        helpers,
-      );
+          run,
+          sopItem,
+          helpers,
+        );
+      } finally {
+        this.clearLiveActivityAndLiveness(run.id);
+      }
       return;
     }
     await this.executeWithWorkerAdapter(run, helpers);
@@ -636,7 +681,61 @@ export class RunWorker {
       workerId: run.worker_id ?? run.id,
       deskBridge: this.deskBridge,
     };
-    const buildContext = async () => {
+    const trackLiveActivity = Boolean(this.liveActivityRegistry && agentRole !== 'verifier');
+    const executionStartedAtMs = Date.now();
+    let liveLastStreamedBytes = 0;
+    let liveStepIndex = 0;
+    const workerOnStreamProgress = (event: LlmStreamActivityEvent): void => {
+      if (!trackLiveActivity || !this.liveActivityRegistry) return;
+      liveStepIndex = event.stepIndex;
+      liveLastStreamedBytes = event.streamedBytes;
+      this.liveActivityRegistry.record({
+        runId: run.id,
+        threadId: run.thread_id,
+        phase: event.phase,
+        stepIndex: event.stepIndex,
+        ...(event.toolName !== undefined ? { toolName: event.toolName } : {}),
+        streamedBytes: event.streamedBytes,
+        elapsedMs: Math.max(event.elapsedMs, Math.max(0, Date.now() - executionStartedAtMs)),
+      });
+    };
+    const workerOnToolExecutionStart = (info: {
+      readonly toolName: string;
+      readonly toolCallId?: string | undefined;
+      readonly input?: unknown;
+    }): void => {
+      if (!trackLiveActivity || !this.liveActivityRegistry) return;
+      this.liveActivityRegistry.record({
+        runId: run.id,
+        threadId: run.thread_id,
+        phase: 'executing_tool',
+        stepIndex: liveStepIndex,
+        toolName: info.toolName,
+        streamedBytes: liveLastStreamedBytes,
+        elapsedMs: Math.max(0, Date.now() - executionStartedAtMs),
+      });
+    };
+    const workerGateway =
+      trackLiveActivity && this.liveActivityRegistry
+        ? wrapGatewayWithLiveActivity(this.gateway, {
+            onStreamProgress: workerOnStreamProgress,
+            onToolExecutionStart: workerOnToolExecutionStart,
+          })
+        : this.gateway;
+    if (trackLiveActivity && this.liveActivityRegistry) {
+      bindRunLiveActivityRegistry(run.id, this.liveActivityRegistry);
+      this.liveActivityRegistry.record({
+        runId: run.id,
+        threadId: run.thread_id,
+        phase: 'thinking',
+        stepIndex: 0,
+        streamedBytes: 0,
+        elapsedMs: 0,
+      });
+    }
+    const buildContext = async (): Promise<
+      WorkerExecutionContext & WorkerStreamProgressOptions
+    > => {
       let cachedLiveStatus: SandboxRuntimeStatus | null | undefined;
       const resolveLiveStatus = async (): Promise<SandboxRuntimeStatus | null> => {
         if (cachedLiveStatus !== undefined) return cachedLiveStatus;
@@ -689,7 +788,7 @@ export class RunWorker {
       return {
         db: this.db,
         dataDir: this.dataDir,
-        gateway: this.gateway,
+        gateway: workerGateway,
         approvalGate:
           this.options?.approvalGate ??
           ({
@@ -771,6 +870,7 @@ export class RunWorker {
         briefVersion: getRunBriefVersion(this.db, run.id),
         ...(this.options?.onSkillOutcome ? { onSkillOutcome: this.options.onSkillOutcome } : {}),
         abortSignal,
+        ...(trackLiveActivity ? { onStreamProgress: workerOnStreamProgress } : {}),
         onProgress: (state: ProgressState, reason: string) => {
           this.emitRunProgress(run, state, reason);
         },
@@ -805,6 +905,17 @@ export class RunWorker {
                   step.meta,
                 );
                 this.emitRunProgress(run, 'working', `step:${step.capability}`);
+                if (trackLiveActivity && this.liveActivityRegistry) {
+                  this.liveActivityRegistry.record({
+                    runId: run.id,
+                    threadId: run.thread_id,
+                    phase: 'executing_tool',
+                    stepIndex: idx,
+                    toolName: step.capability,
+                    streamedBytes: liveLastStreamedBytes,
+                    elapsedMs: Math.max(0, Date.now() - executionStartedAtMs),
+                  });
+                }
               },
             }),
       };
@@ -848,7 +959,7 @@ export class RunWorker {
         });
       }
       if (pendingGateDeliverables) {
-        firstContext.markCheckpointInjected(resumedCheckpoints.map((item) => item.id));
+        firstContext.markCheckpointInjected?.(resumedCheckpoints.map((item) => item.id));
         const latestForSummary = this.store.getRunById(run.id);
         res = {
           status: 'completed',
@@ -1730,7 +1841,23 @@ export class RunWorker {
       this.onEventsFlushed?.();
     } finally {
       clearInterval(leaseHeartbeat);
+      if (trackLiveActivity && this.liveActivityRegistry) {
+        unbindRunLiveActivityRegistry(run.id, this.liveActivityRegistry);
+      }
+      this.liveActivityRegistry?.clear(run.id);
       const finalStatus = this.store.getRunById(run.id)?.status;
+      if (finalStatus !== 'running') {
+        try {
+          this.watchObserver.resolveLivenessForRun?.(run.id);
+        } catch {
+          // Best-effort liveness cleanup; never mask run lifecycle transitions.
+        }
+        try {
+          this.onLivenessClear?.(run.id);
+        } catch {
+          // Best-effort observer callback.
+        }
+      }
       if (
         finalStatus === 'completed' ||
         finalStatus === 'failed' ||

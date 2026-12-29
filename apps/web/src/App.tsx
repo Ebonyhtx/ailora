@@ -6,6 +6,7 @@ import type {
   EventLogEntry,
   PresenceState,
   ProgressState,
+  RunLiveActivity,
   SystemNotice,
   TurnErrorState,
 } from '@ailora/protocol';
@@ -307,6 +308,9 @@ function AppShell() {
   }, [showReceiptEntry]);
 
   const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [liveActivityByRunId, setLiveActivityByRunId] = useState<Record<string, RunLiveActivity>>(
+    {},
+  );
   const [routines, setRoutines] = useState<RoutineRecord[]>([]);
   const [requests, setRequests] = useState<RequestEntry[]>([]);
   const [capsuleItems, setCapsuleItems] = useState<CapsuleItemRecord[]>([]);
@@ -1885,6 +1889,17 @@ function AppShell() {
           });
         }
       } else if (t === 'run.updated' || t === 'run.step.updated') {
+        if (t === 'run.updated') {
+          const nextStatus = evt.payload['status'];
+          if (typeof nextStatus === 'string' && nextStatus !== 'running') {
+            setLiveActivityByRunId((prev) => {
+              if (!(evt.entity_id in prev)) return prev;
+              const next = { ...prev };
+              delete next[evt.entity_id];
+              return next;
+            });
+          }
+        }
         scheduleCoalescedRefresh('runs', () => {
           void ailoraApi
             .listRuns()
@@ -2137,6 +2152,76 @@ function AppShell() {
     ],
   );
 
+  // Reconcile transient in-memory live activity against authoritative runs/detail snapshots.
+  useEffect(() => {
+    setLiveActivityByRunId((prev) => {
+      if (runs.length === 0) {
+        return Object.keys(prev).length === 0 ? prev : {};
+      }
+      const statusById = new Map<string, RunRecord['status']>();
+      let changed = false;
+      const next: Record<string, RunLiveActivity> = { ...prev };
+      for (const run of runs) {
+        statusById.set(run.id, run.status);
+        if (run.status !== 'running') {
+          if (run.id in next) {
+            delete next[run.id];
+            changed = true;
+          }
+          continue;
+        }
+        if (run.live_activity) {
+          const existing = next[run.id];
+          const existingMs = existing ? Date.parse(existing.updated_at) : -1;
+          const incomingMs = Date.parse(run.live_activity.updated_at);
+          if (
+            !existing ||
+            (Number.isFinite(incomingMs) &&
+              (!Number.isFinite(existingMs) || incomingMs > existingMs))
+          ) {
+            next[run.id] = run.live_activity;
+            changed = true;
+          }
+        }
+      }
+      for (const runId of Object.keys(next)) {
+        const status = statusById.get(runId);
+        if (status !== undefined && status !== 'running') {
+          delete next[runId];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [runs]);
+
+  useEffect(() => {
+    if (!inspectRunDetail) return;
+    const run = inspectRunDetail.run;
+    const incoming = inspectRunDetail.live_activity ?? null;
+    setLiveActivityByRunId((prev) => {
+      if (run.status !== 'running') {
+        if (!(run.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[run.id];
+        return next;
+      }
+      if (!incoming) return prev;
+      const existing = prev[run.id];
+      const existingMs = existing ? Date.parse(existing.updated_at) : -1;
+      const incomingMs = Date.parse(incoming.updated_at);
+      if (
+        existing &&
+        Number.isFinite(existingMs) &&
+        Number.isFinite(incomingMs) &&
+        existingMs >= incomingMs
+      ) {
+        return prev;
+      }
+      return { ...prev, [run.id]: incoming };
+    });
+  }, [inspectRunDetail]);
+
   // Realtime WS multiplexer when paired & initial desk cursor hydrated
   useEffect(() => {
     if (!deskHydrated) return;
@@ -2152,6 +2237,20 @@ function AppShell() {
       onEvent: handleSyncEvent,
       onPresence: (st) => setPresence(st),
       onProgress: (st) => setProgress(st),
+      onRunActivity: (activity) => {
+        setLiveActivityByRunId((prev) => {
+          const existing = prev[activity.run_id];
+          if (
+            existing &&
+            Number.isFinite(Date.parse(existing.updated_at)) &&
+            Number.isFinite(Date.parse(activity.updated_at)) &&
+            Date.parse(existing.updated_at) > Date.parse(activity.updated_at)
+          ) {
+            return prev;
+          }
+          return { ...prev, [activity.run_id]: activity };
+        });
+      },
       onStreamUpdate: (stream) => {
         if (stream.status !== 'streaming') {
           if (stream.threadId === activeThreadIdRef.current) {
@@ -4241,6 +4340,7 @@ function AppShell() {
           timezone={userState.timezone}
           routines={routines}
           runs={runs}
+          liveActivityByRunId={liveActivityByRunId}
           requests={requests}
           capsuleItems={capsuleItems}
           digestItems={digestItems}
@@ -5525,6 +5625,13 @@ function AppShell() {
             <FootprintDetailDialog
               open
               detail={inspectRunDetail}
+              liveActivity={
+                inspectRunDetail
+                  ? (liveActivityByRunId[inspectRunDetail.run.id] ??
+                    inspectRunDetail.live_activity ??
+                    null)
+                  : null
+              }
               loading={inspectRunLoading}
               error={inspectRunError}
               onRetry={retryInspectRun}

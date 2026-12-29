@@ -110,6 +110,12 @@ describe('ADR-0070 200-turn long-session context harness', () => {
           text,
           turn,
         });
+        if (turn === 0) {
+          // Bind the thread-local constraint claim to its originating message in this thread (ADR-0116 C7).
+          db.prepare(
+            "UPDATE claims SET source_message_id = ? WHERE id = 'clm_early_constraint'",
+          ).run(id);
+        }
 
         const assessment = compactor.assessThreadBudget(THREAD_ID, {
           contextWindow,

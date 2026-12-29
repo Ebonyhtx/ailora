@@ -43,6 +43,7 @@ describe('ADR-0069 Phase 3 deterministic app bundle digest', () => {
         artifact_kind: 'static_html',
         artifact_kinds: ['static_html'],
         human_judgment_criteria: ['视觉质感'],
+        human_checkpoints: [{ id: 'delivery-visual', kind: 'delivery', title: '确认视觉质感' }],
       } satisfies BriefJson;
       const run = store.spawnRun({
         schema_version: '1.0',

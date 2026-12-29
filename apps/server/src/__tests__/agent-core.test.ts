@@ -337,7 +337,8 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       expect(meta.task_kind).toBe('document');
       expect(meta.delegate.acceptance_criteria).toEqual(['三份文档各一个文件', '全部保存到收藏']);
       expect(meta.delegate.deliverables).toHaveLength(3);
-      expect(meta.intent).toContain('Acceptance criteria:');
+      // ADR-0116 C6.4: acceptance criteria live once in spec.acceptance_criteria, not duplicated in intent.
+      expect(meta.intent).not.toContain('Acceptance criteria:');
       expect(meta.intent).toContain('Deliverables:');
       expect(meta.intent).toContain('春.md');
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
@@ -3015,7 +3016,10 @@ describe('Interaction prompt cache stability across steward memory updates', () 
       const second = loadTurnAgentContext(...args);
       expect(second.prefixSha256).toBe(first.prefixSha256);
       expect(second.promptParts.dynamicSuffix).toContain('<memory_update');
-      expect(second.promptParts.dynamicSuffix).toContain('用户喜欢暖纸色界面');
+      expect(second.promptParts.dynamicSuffix).toContain('你喜欢暖纸色界面');
+      // ADR-0116 C7: single USER.md delta without 3x duplication across MEMORY.md / Core memory changes.
+      expect(second.promptParts.dynamicSuffix).not.toContain('### Core memory changes');
+      expect(second.promptParts.dynamicSuffix).not.toContain('### MEMORY.md changes');
 
       // The delta is re-emitted relative to the frozen baseline on every turn (including after
       // ordinary history compaction) until the baseline itself is refreshed, so it cannot go stale.
@@ -3023,7 +3027,7 @@ describe('Interaction prompt cache stability across steward memory updates', () 
         const repeated = loadTurnAgentContext(...args);
         expect(repeated.prefixSha256).toBe(first.prefixSha256);
         expect(repeated.promptParts.dynamicSuffix).toContain('<memory_update');
-        expect(repeated.promptParts.dynamicSuffix).toContain('用户喜欢暖纸色界面');
+        expect(repeated.promptParts.dynamicSuffix).toContain('你喜欢暖纸色界面');
       }
 
       // Explicit IDENTITY/SOUL edits intentionally refresh the frozen baseline once.

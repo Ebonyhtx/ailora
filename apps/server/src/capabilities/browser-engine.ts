@@ -575,8 +575,48 @@ export function resolveArtifactVerificationCsp(
  * Clean-Room Evaluator must provide the same startup surface or legitimate bridge-using apps
  * would fail with ReferenceError only in verification.
  */
-const MICRO_CARD_BRIDGE_BOOTSTRAP = `<script>(function () {
-  var stateStore = {};
+export const MICRO_CARD_BRIDGE_BOOTSTRAP = `<script>(function () {
+  var VERIFY_STORAGE_KEY = '__ailora_verify_board_state__';
+  var WINDOW_NAME_PREFIX = '__AILORA_VERIFY_STATE__:';
+  var nativeLs = null;
+  try {
+    var candidateLs = window.localStorage;
+    if (candidateLs) {
+      candidateLs.setItem('__ailora_probe__', '1');
+      candidateLs.removeItem('__ailora_probe__');
+      nativeLs = candidateLs;
+    }
+  } catch (e) {
+    nativeLs = null;
+  }
+  function loadPersistedState() {
+    var raw = null;
+    if (nativeLs) {
+      try { raw = nativeLs.getItem(VERIFY_STORAGE_KEY); } catch (e) { raw = null; }
+    }
+    if (!raw) {
+      try {
+        if (typeof window.name === 'string' && window.name.indexOf(WINDOW_NAME_PREFIX) === 0) {
+          raw = window.name.slice(WINDOW_NAME_PREFIX.length);
+        }
+      } catch (e) {}
+    }
+    if (!raw) return {};
+    try {
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch (e) {}
+    return {};
+  }
+  var stateStore = loadPersistedState();
+  function persistState() {
+    var serialized;
+    try { serialized = JSON.stringify(stateStore); } catch (e) { return; }
+    if (nativeLs) {
+      try { nativeLs.setItem(VERIFY_STORAGE_KEY, serialized); return; } catch (e) {}
+    }
+    try { window.name = WINDOW_NAME_PREFIX + serialized; } catch (e) {}
+  }
   function clone(o) { try { return JSON.parse(JSON.stringify(o)); } catch (e) { return {}; } }
   var storageApi = Object.freeze({
     get: function (k, f) {
@@ -588,13 +628,20 @@ const MICRO_CARD_BRIDGE_BOOTSTRAP = `<script>(function () {
     },
     set: function (k, v) {
       var key = String(k || '').slice(0, 180);
-      if (key) stateStore[key] = v;
+      if (key) {
+        stateStore[key] = v;
+        persistState();
+      }
     },
-    remove: function (k) { delete stateStore[String(k || '')]; },
+    remove: function (k) {
+      delete stateStore[String(k || '')];
+      persistState();
+    },
     clear: function () {
       for (var p in stateStore) {
         if (Object.prototype.hasOwnProperty.call(stateStore, p)) delete stateStore[p];
       }
+      persistState();
     },
     keys: function () { return Object.keys(stateStore); },
     all: function () { return clone(stateStore); }
@@ -622,11 +669,7 @@ const MICRO_CARD_BRIDGE_BOOTSTRAP = `<script>(function () {
       toDelete.forEach(function (k) { storageApi.remove(k); });
     }
   };
-  try {
-    var nativeLs = window.localStorage;
-    nativeLs.setItem('__ailora_probe__', '1');
-    nativeLs.removeItem('__ailora_probe__');
-  } catch (e) {
+  if (!nativeLs) {
     try {
       Object.defineProperty(window, 'localStorage', {
         configurable: true,
@@ -650,13 +693,14 @@ const MICRO_CARD_BRIDGE_BOOTSTRAP = `<script>(function () {
         for (var pk in patch) {
           if (Object.prototype.hasOwnProperty.call(patch, pk)) stateStore[pk] = patch[pk];
         }
+        persistState();
       }
     },
     citeToChat: function () {}
   });
 })();</script>`;
 
-function injectMicroCardBridge(html: string): string {
+export function injectMicroCardBridge(html: string): string {
   if (/<head\b[^>]*>/i.test(html)) {
     return html.replace(/<head\b[^>]*>/i, (match) => `${match}${MICRO_CARD_BRIDGE_BOOTSTRAP}`);
   }

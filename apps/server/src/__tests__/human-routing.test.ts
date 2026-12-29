@@ -636,6 +636,9 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
           artifact_kind: 'markdown_document',
           artifact_kinds: ['markdown_document'],
           human_judgment_criteria: ['文风克制'],
+          human_checkpoints: [
+            { id: 'tone_review', kind: 'delivery', title: '确认交付文风', required: true },
+          ],
         },
         { title: '写一篇随笔', criteria: ['内容准确'] },
       );
@@ -786,6 +789,9 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
           artifact_kind: 'markdown_document',
           artifact_kinds: ['markdown_document'],
           human_judgment_criteria: ['文风克制'],
+          human_checkpoints: [
+            { id: 'delivery_review', kind: 'delivery', title: '确认随笔交付', required: true },
+          ],
         },
         { title: '写一篇随笔', criteria: ['内容准确'] },
       );
@@ -996,6 +1002,9 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
           artifact_kind: 'markdown_document',
           artifact_kinds: ['markdown_document'],
           human_judgment_criteria: ['文风克制'],
+          human_checkpoints: [
+            { id: 'delivery_review', kind: 'delivery', title: '确认修复后交付', required: true },
+          ],
         },
         { title: '写一篇随笔', criteria: ['内容完整'] },
       );
@@ -1399,6 +1408,9 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
           artifact_kinds: ['markdown_document'],
           check_criteria: [{ check_id: 'doc.file_exists' }],
           human_judgment_criteria: ['文风温柔'],
+          human_checkpoints: [
+            { id: 'tone_review', kind: 'aesthetic', title: '确认文风', required: true },
+          ],
         }),
         runId,
       );
@@ -1649,6 +1661,7 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
         artifact_kind: 'markdown_document',
         artifact_kinds: ['markdown_document'],
         human_judgment_criteria: ['文风克制'],
+        human_checkpoints: [{ id: 'plan_review', kind: 'plan', title: '确认结构', required: true }],
       };
       const runId = spawnRun(h.runStore, 'human:text:revision-adds-checkpoint', baseBrief, {
         title: '写一篇随笔',
@@ -1674,6 +1687,7 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
         verificationBrief: {
           ...baseBrief,
           human_checkpoints: [
+            ...(baseBrief.human_checkpoints ?? []),
             { id: 'look_check', kind: 'aesthetic', title: '确认观感', required: true },
           ],
         },

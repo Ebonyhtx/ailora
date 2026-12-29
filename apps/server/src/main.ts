@@ -56,6 +56,7 @@ import {
   BrowserSessionManager,
   HostAgentInstaller,
   HostAgentLoginManager,
+  RunLiveActivityRegistry,
   RunnerRegistry,
   RunWorker,
   SameHostRunnerManager,
@@ -396,6 +397,12 @@ export function startAiloraServer(
 
   const auth = new AuthAndPairingService(db);
   const wsHub = new RealtimeWsHub(db);
+  const liveActivityRegistry = new RunLiveActivityRegistry({
+    onBroadcast: (activity) => {
+      wsHub.broadcastRunActivity(activity);
+    },
+  });
+  wsHub.setRunLiveActivityProvider((runId) => liveActivityRegistry.get(runId));
   const systemTimer = new SystemTimerScheduler({
     warn: (fields, message) => logger.warn(fields, message),
   });
@@ -616,6 +623,7 @@ export function startAiloraServer(
     dataDir: config.dataDir,
     browserPort: browserSessionManager,
     linkChecker: watchLinkChecker,
+    getLastLiveActivityMs: (runId) => liveActivityRegistry.getLastActivityMs(runId),
   });
 
   // ADR-0071: historical external CLI adapters are no longer registered for new dispatch;
@@ -766,6 +774,7 @@ export function startAiloraServer(
         vault.isUnlocked ? vault.listHandlesInNamespaces(['connector', 'general']) : [],
       deskBridge: workerDeskBridge,
       watchObserver,
+      liveActivityRegistry,
       workerRegistry,
       workerRuntimeRegistry,
       onSlotAvailable: triggerRunDrain,
@@ -1036,6 +1045,8 @@ export function startAiloraServer(
       runnerRegistry.cancelRun(existing.id, 'user_cancelled');
       cancelA2aRun(existing.id);
       const stopped = runStore.requestExplicitStop(existing.id);
+      liveActivityRegistry.clear(existing.id);
+      watchObserver.resolveLivenessForRun(existing.id);
       // Suspended runs have no live adapter finally; still quiesce retained persistent jobs.
       await runWorker.quiesceRunSandboxJobs(existing.id);
       progress.note({
@@ -1059,6 +1070,8 @@ export function startAiloraServer(
         };
       }
       const paused = pool.interruptRun(existing.id, 'user_paused');
+      liveActivityRegistry.clear(existing.id);
+      watchObserver.resolveLivenessForRun(existing.id);
       progress.note({
         threadId: existing.thread_id,
         runId: existing.id,
@@ -1216,6 +1229,7 @@ export function startAiloraServer(
           const maxTokens = Math.min(1024, Math.max(256, Array.from(userText).length * 2));
           const res = await gateway.generateText({
             tier,
+            scenario: 'quick',
             plane: 'interaction',
             usageScope: 'sidecar',
             traceId: `voice_polish_${randomUUID().slice(0, 8)}`,
@@ -1312,6 +1326,8 @@ export function startAiloraServer(
     onApprovalDecided: triggerRunDrain,
     onRunResumed: triggerRunDrain,
     onRunCancelled: (runId, reason) => {
+      liveActivityRegistry.clear(runId);
+      watchObserver.resolveLivenessForRun(runId);
       runnerRegistry.cancelRun(runId, reason ?? 'run_cancelled');
       cancelA2aRun(runId);
       if (runWorker) {

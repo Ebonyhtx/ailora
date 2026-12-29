@@ -11,7 +11,6 @@ import {
   DEFAULT_MODEL_CONTEXT_WINDOW,
   MAX_CONTEXT_EPISODES,
   buildContextBudgetBreakdown,
-  emptyContextBudgetParts,
   estimateTextTokens,
   type ContextBudgetParts,
   type ContextLevel,
@@ -29,6 +28,7 @@ import {
   loadContextRawMessages,
   loadPinnedFacts,
   renderPinnedFactsForPrompt,
+  type BaselineMemoryDocs,
   type EpisodeSource,
   type HydratedPinnedFact,
   type RawMessageRow,
@@ -377,6 +377,8 @@ export interface EvaluateThreadLedgerOptions {
   /** `all` counts every recent row (status/compaction); `drop-last` matches a turn's history slice. */
   readonly historySelection?: 'all' | 'drop-last' | 'exclude-id' | undefined;
   readonly excludeMessageId?: string | undefined;
+  /** Explicit frozen baseline docs used to exclude already-covered claims from pinned facts. */
+  readonly baselineMemoryDocs?: BaselineMemoryDocs | undefined;
 }
 
 /**
@@ -399,7 +401,9 @@ export function evaluateThreadLedger(
         `<episode seq="${episode.seq}" source="${episode.source}" created_at="${episode.created_at}">\n${projectModelText(episode.summary_md)}\n</episode>`,
     )
     .join('\n\n');
-  const pinnedFacts = loadPinnedFacts(db, threadId, nowIso);
+  const pinnedFacts = loadPinnedFacts(db, threadId, nowIso, {
+    excludeCoveredByBaseline: options.baselineMemoryDocs ?? true,
+  });
   const pinnedFactsText = renderPinnedFactsForPrompt(pinnedFacts);
   const chronologicalMsgs = loadContextRawMessages(db, threadId, latestEpisode);
   let rawRows: readonly RawMessageRow[];
@@ -455,12 +459,28 @@ export function evaluateThreadLedger(
   };
 }
 
+/**
+ * Non-thread base budget parts passed from prompt assembly to compaction and status.
+ * `workspaceSnapshotTokens` and `declarativeAnswersTokens` are tracked separately from
+ * `currentUserTokens` (ADR-0116 C2) so post-turn async soft compaction can zero out
+ * `currentUserTokens` without dropping the ~2k-token live workspace snapshot budget.
+ */
+export interface ThreadBudgetBaseParts extends ContextBudgetParts {
+  readonly workspaceSnapshotTokens?: number | undefined;
+  readonly declarativeAnswersTokens?: number | undefined;
+}
+
+export interface PartialThreadBudgetBaseParts extends Partial<ContextBudgetParts> {
+  readonly workspaceSnapshotTokens?: number | undefined;
+  readonly declarativeAnswersTokens?: number | undefined;
+}
+
 export interface MergeThreadBudgetInput {
   readonly ledger: Pick<
     ThreadLedgerEvaluation,
     'episodeTokens' | 'pinnedFactTokens' | 'historyMessageTokens' | 'historyAttachmentTokens'
   >;
-  readonly baseParts?: Partial<ContextBudgetParts> | undefined;
+  readonly baseParts?: PartialThreadBudgetBaseParts | undefined;
   /** Legacy additive base token count folded into frozenPrefixTokens. */
   readonly baseTokens?: number | undefined;
 }
@@ -468,15 +488,23 @@ export interface MergeThreadBudgetInput {
 export function buildThreadBudgetParts(input: MergeThreadBudgetInput): ContextBudgetParts {
   const base = input.baseParts ?? {};
   const baseTokens = Math.max(0, Math.floor(input.baseTokens ?? 0));
+  const workspaceSnapshotTokens = Math.max(0, Math.floor(base.workspaceSnapshotTokens ?? 0));
+  const declarativeAnswersTokens = Math.max(0, Math.floor(base.declarativeAnswersTokens ?? 0));
   return {
-    ...emptyContextBudgetParts(),
-    ...base,
     frozenPrefixTokens: Math.max(0, Math.floor(base.frozenPrefixTokens ?? 0)) + baseTokens,
+    directContractTokens: Math.max(0, Math.floor(base.directContractTokens ?? 0)),
+    toolSchemaTokens: Math.max(0, Math.floor(base.toolSchemaTokens ?? 0)),
     episodeTokens: input.ledger.episodeTokens,
     pinnedFactTokens: input.ledger.pinnedFactTokens,
     historyMessageTokens: input.ledger.historyMessageTokens,
+    recalledClaimTokens: Math.max(0, Math.floor(base.recalledClaimTokens ?? 0)),
+    memoryUpdateTokens: Math.max(0, Math.floor(base.memoryUpdateTokens ?? 0)),
     attachmentTokens:
       Math.max(0, Math.floor(base.attachmentTokens ?? 0)) + input.ledger.historyAttachmentTokens,
+    currentUserTokens:
+      Math.max(0, Math.floor(base.currentUserTokens ?? 0)) +
+      workspaceSnapshotTokens +
+      declarativeAnswersTokens,
   };
 }
 
@@ -485,7 +513,7 @@ export function evaluateThreadBudget(
   threadId: string,
   input: {
     readonly contextWindow?: number | undefined;
-    readonly baseParts?: Partial<ContextBudgetParts> | undefined;
+    readonly baseParts?: PartialThreadBudgetBaseParts | undefined;
     readonly baseTokens?: number | undefined;
     readonly nowIso?: string | undefined;
   } = {},
@@ -541,7 +569,7 @@ export function buildThreadContextStatus(input: {
   readonly threadId: string;
   readonly contextWindow?: number | undefined;
   readonly baseTokens?: number | undefined;
-  readonly baseParts?: Partial<ContextBudgetParts> | undefined;
+  readonly baseParts?: PartialThreadBudgetBaseParts | undefined;
   readonly nowIso?: string | undefined;
 }): ThreadContextStatus {
   const { db, threadId } = input;
