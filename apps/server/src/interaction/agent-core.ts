@@ -1495,12 +1495,10 @@ export function loadTurnAgentContext(
     currentUserTokens: measuredCurrent.textTokens + 8,
     workspaceSnapshotTokens,
     declarativeAnswersTokens,
+    frozenPinnedFactTokens,
   };
   const budgetParts = buildThreadBudgetParts({
-    ledger: {
-      ...ledger,
-      pinnedFactTokens: frozenPinnedFactTokens,
-    },
+    ledger,
     baseParts: baseBudgetParts,
   });
   const contextBudget = buildContextBudgetBreakdown(budgetParts, contextWindow);

@@ -9,6 +9,7 @@ import {
   IdentityAndMarkdownProjector,
   MemorySteward,
   ThreadCompactor,
+  buildThreadContextStatus,
   loadContextRawMessages,
   loadPinnedFacts,
   syncPinnedFactsForThread,
@@ -18,6 +19,7 @@ import {
   buildLiveWorkspaceSnapshot,
   loadTurnAgentContext,
 } from '../interaction/agent-core.js';
+import { serializeToolDefinitionsForBudget } from '../interaction/tool-budget.js';
 import { AILORA_SELF_HANDBOOK } from '../interaction/self-handbook.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
 import { presentMainAcceptance } from '../interaction/acceptance-presentation.js';
@@ -1262,6 +1264,459 @@ describe('ADR-0116 Stage 1 Worker B: Steward compaction, memory dedupe, KV prefi
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('aligns ThreadCompactor budget accounting 1:1 with frozen pinned_facts_md across mid-session adds, deletions, empty baselines, and near-hard-limit compaction', async () => {
+    // Part A: Mid-session add & delete 1:1 parity + zero double-counting + explicit 0 frozen baseline.
+    {
+      const db = createTestDb();
+      const dir = makeTempDir('ailora-budget-parity-a-');
+      try {
+        const steward = new MemorySteward(db);
+        const compactor = new ThreadCompactor(db);
+        const nowIso = '2026-12-30T16:00:00.000Z';
+
+        withImmediateTx(db, () => {
+          db.prepare(
+            `INSERT INTO routines (
+               id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+               next_run_at, created_at, thread_id, source_text
+             ) VALUES ('rtn_par_1', '晨间记录', '0 8 * * *', NULL, '{}', 'run_once', 1, ?, ?, 'thread_main', '每天早上八点整理当日核心目标与日程安排')`,
+          ).run(nowIso, nowIso);
+        });
+        syncPinnedFactsForThread(db, 'thread_main', nowIso);
+
+        const turn1 = loadTurnAgentContext(
+          db,
+          steward,
+          dir,
+          '开启今天对话',
+          'thread_main',
+          '开启今天对话',
+          '["delegate_worker"]',
+          BASE_CAPS,
+          'msg_unpersisted_t1',
+          128_000,
+        );
+        expect(turn1.contextBudget.pinnedFactTokens).toBeGreaterThan(0);
+        expect(turn1.baseBudgetParts.frozenPinnedFactTokens).toBe(
+          turn1.contextBudget.pinnedFactTokens,
+        );
+
+        // Mid-session addition: insert a new routine AND a thread-local core claim.
+        withImmediateTx(db, () => {
+          db.prepare(
+            `INSERT INTO routines (
+               id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+               next_run_at, created_at, thread_id, source_text
+             ) VALUES ('rtn_par_2', '晚间复盘', '0 22 * * *', NULL, '{}', 'run_once', 1, ?, ?, 'thread_main', '每晚十点记录三件值得保留的进展与明日待办')`,
+          ).run('2026-12-30T16:01:00.000Z', '2026-12-30T16:01:00.000Z');
+          insertMessage(db, {
+            id: 'msg_par_claim_src',
+            role: 'user',
+            content: { text: '本线程的季度归档截止日定在下周三晚上六点' },
+            createdAt: '2026-12-30T16:01:05.000Z',
+          });
+        });
+        steward.upsertClaim({
+          topic: 'fact',
+          tier: 'core',
+          text: '季度归档截止日定在下周三晚上六点',
+          sourceQuote: '本线程的季度归档截止日定在下周三晚上六点',
+          sourceMessageId: 'msg_par_claim_src',
+          nowIso: '2026-12-30T16:01:06.000Z',
+        });
+        syncPinnedFactsForThread(db, 'thread_main', '2026-12-30T16:01:07.000Z');
+
+        const turnAdd = loadTurnAgentContext(
+          db,
+          steward,
+          dir,
+          '查看当前安排',
+          'thread_main',
+          '查看当前安排',
+          '["delegate_worker"]',
+          BASE_CAPS,
+          'msg_unpersisted_add',
+          128_000,
+        );
+        expect(turnAdd.contextBudget.memoryUpdateTokens).toBeGreaterThan(0);
+        expect(turnAdd.contextBudget.pinnedFactTokens).toBe(turn1.contextBudget.pinnedFactTokens);
+
+        const liveStatusAdd = buildThreadContextStatus({
+          db,
+          threadId: 'thread_main',
+          contextWindow: 128_000,
+        });
+        expect(liveStatusAdd.budget.pinnedFactTokens).toBeGreaterThan(
+          turn1.contextBudget.pinnedFactTokens,
+        );
+
+        const assessAdd = compactor.assessThreadBudget('thread_main', {
+          contextWindow: 128_000,
+          baseParts: turnAdd.baseBudgetParts,
+          excludeMessageId: 'msg_unpersisted_add',
+        });
+        expect(assessAdd.breakdown.pinnedFactTokens).toBe(turnAdd.contextBudget.pinnedFactTokens);
+        expect(assessAdd.breakdown.pinnedFactTokens).toBe(turn1.contextBudget.pinnedFactTokens);
+        expect(assessAdd.breakdown.pinnedFactTokens).not.toBe(
+          liveStatusAdd.budget.pinnedFactTokens,
+        );
+        expect(assessAdd.breakdown.totalTokens).toBe(turnAdd.contextBudget.totalTokens);
+        expect(assessAdd.estimatedTokens).toBe(turnAdd.contextBudget.totalTokens);
+        expect(assessAdd.breakdown).toEqual(turnAdd.contextBudget);
+
+        // Mid-session deletion: remove all routines and the thread-local claim so live pinnedFacts is empty.
+        withImmediateTx(db, () => {
+          db.prepare("DELETE FROM routines WHERE thread_id = 'thread_main'").run();
+          db.prepare("DELETE FROM claims WHERE source_message_id = 'msg_par_claim_src'").run();
+        });
+        syncPinnedFactsForThread(db, 'thread_main', '2026-12-30T16:02:00.000Z');
+        expect(loadPinnedFacts(db, 'thread_main', '2026-12-30T16:02:01.000Z')).toHaveLength(0);
+
+        const turnDel = loadTurnAgentContext(
+          db,
+          steward,
+          dir,
+          '刚刚清空了定时安排',
+          'thread_main',
+          '刚刚清空了定时安排',
+          '["delegate_worker"]',
+          BASE_CAPS,
+          'msg_unpersisted_del',
+          128_000,
+        );
+        expect(turnDel.contextBudget.pinnedFactTokens).toBe(turn1.contextBudget.pinnedFactTokens);
+        expect(turnDel.contextBudget.pinnedFactTokens).toBeGreaterThan(0);
+
+        const assessDel = compactor.assessThreadBudget('thread_main', {
+          contextWindow: 128_000,
+          baseParts: turnDel.baseBudgetParts,
+          excludeMessageId: 'msg_unpersisted_del',
+        });
+        expect(assessDel.breakdown.pinnedFactTokens).toBe(turnDel.contextBudget.pinnedFactTokens);
+        expect(assessDel.breakdown.pinnedFactTokens).toBeGreaterThan(0);
+        expect(assessDel.breakdown.totalTokens).toBe(turnDel.contextBudget.totalTokens);
+        expect(assessDel.estimatedTokens).toBe(turnDel.contextBudget.totalTokens);
+        expect(assessDel.breakdown).toEqual(turnDel.contextBudget);
+
+        // Read-only status omitting frozenPinnedFactTokens continues reporting live pinnedFactTokens === 0.
+        const liveStatusDel = buildThreadContextStatus({
+          db,
+          threadId: 'thread_main',
+          contextWindow: 128_000,
+        });
+        expect(liveStatusDel.budget.pinnedFactTokens).toBe(0);
+
+        // Explicit 0 frozen baseline: starting with zero pinned facts and adding a routine mid-session
+        // must keep frozenPinnedFactTokens === 0 (!== undefined) and never fall back to live ledger tokens.
+        db.prepare(
+          `INSERT INTO threads (id, kind, title, created_at, updated_at)
+           VALUES ('thr_empty_frozen', 'branch', 'Empty Frozen', ?, ?)`,
+        ).run(nowIso, nowIso);
+        const emptyT1 = loadTurnAgentContext(
+          db,
+          steward,
+          dir,
+          '空基线开场',
+          'thr_empty_frozen',
+          '空基线开场',
+          '["delegate_worker"]',
+          BASE_CAPS,
+          'msg_unpersisted_empty_1',
+          128_000,
+        );
+        expect(emptyT1.baseBudgetParts.frozenPinnedFactTokens).toBe(0);
+        expect(emptyT1.contextBudget.pinnedFactTokens).toBe(0);
+
+        withImmediateTx(db, () => {
+          db.prepare(
+            `INSERT INTO routines (
+               id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+               next_run_at, created_at, thread_id, source_text
+             ) VALUES ('rtn_empty_add', '午间散步', '0 13 * * *', NULL, '{}', 'run_once', 1, ?, ?, 'thr_empty_frozen', '每天下午一点提醒起身散步十五分钟并补充温水')`,
+          ).run('2026-12-30T16:03:00.000Z', '2026-12-30T16:03:00.000Z');
+        });
+        syncPinnedFactsForThread(db, 'thr_empty_frozen', '2026-12-30T16:03:01.000Z');
+
+        const emptyT2 = loadTurnAgentContext(
+          db,
+          steward,
+          dir,
+          '加上午间提醒了',
+          'thr_empty_frozen',
+          '加上午间提醒了',
+          '["delegate_worker"]',
+          BASE_CAPS,
+          'msg_unpersisted_empty_2',
+          128_000,
+        );
+        expect(emptyT2.baseBudgetParts.frozenPinnedFactTokens).toBe(0);
+        expect(emptyT2.contextBudget.pinnedFactTokens).toBe(0);
+        expect(emptyT2.contextBudget.memoryUpdateTokens).toBeGreaterThan(0);
+
+        const liveStatusEmpty = buildThreadContextStatus({
+          db,
+          threadId: 'thr_empty_frozen',
+          contextWindow: 128_000,
+        });
+        expect(liveStatusEmpty.budget.pinnedFactTokens).toBeGreaterThan(0);
+
+        const assessEmpty = compactor.assessThreadBudget('thr_empty_frozen', {
+          contextWindow: 128_000,
+          baseParts: emptyT2.baseBudgetParts,
+          excludeMessageId: 'msg_unpersisted_empty_2',
+        });
+        expect(assessEmpty.breakdown.pinnedFactTokens).toBe(0);
+        expect(assessEmpty.breakdown.totalTokens).toBe(emptyT2.contextBudget.totalTokens);
+        expect(assessEmpty.estimatedTokens).toBe(emptyT2.contextBudget.totalTokens);
+        expect(assessEmpty.breakdown).toEqual(emptyT2.contextBudget);
+      } finally {
+        db.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    // Part B: Near-hard-limit deletion compacts cleanly instead of false ERR_LLM_INVALID: context_overflow.
+    {
+      const db = createTestDb();
+      const dir = makeTempDir('ailora-budget-parity-b-');
+      try {
+        const steward = new MemorySteward(db);
+        const runStore = new RunStore(db);
+        const compactor = new ThreadCompactor(db);
+        const baseMs = Date.parse('2026-12-30T17:00:00.000Z');
+        const t0Iso = new Date(baseMs).toISOString();
+
+        // Seed 10 routines (1,540 CJK chars total) so frozenPinnedFactTokens is ~1,840 while
+        // deleting all 10 produces a removal delta (1,736 chars < MAX_MEMORY_DELTA_CHARS 1800,
+        // 10 changes < MAX_MEMORY_DELTA_CHANGES 24) that keeps TurnPromptBaseline frozen.
+        const routineLabels = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸'];
+        const cjkBody =
+          '定时整理工作室日常手记与书桌物料清点核对确认档案编号并同步归类当日完成事项确保每项跟进清晰有序不遗漏任何细节顺带核查备忘清单与后续节奏安排复核长期目标进度记录每周灵感摘抄与资料整理情况归档核心笔记内容保持工作台整洁高效'
+            .repeat(2)
+            .slice(0, 148);
+        withImmediateTx(db, () => {
+          for (let i = 0; i < 10; i += 1) {
+            const text = `例行事项${routineLabels[i]}：${cjkBody}`;
+            db.prepare(
+              `INSERT INTO routines (
+                 id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+                 next_run_at, created_at, thread_id, source_text
+               ) VALUES (?, ?, '0 9 * * *', NULL, '{}', 'run_once', 1, ?, ?, 'thread_main', ?)`,
+            ).run(`rtn_hard_${i}`, `例行事项${routineLabels[i]}`, t0Iso, t0Iso, text);
+          }
+        });
+        syncPinnedFactsForThread(db, 'thread_main', t0Iso);
+
+        // Build exact Main tool schemas + definitions matching MainTurnRouter.
+        const mainTools = createInteractionAgentTools({
+          db,
+          runStore,
+          threadId: 'thread_main',
+          traceId: 'tr_budget_probe',
+          dataDir: dir,
+          flushEvents: () => undefined,
+        });
+        const toolSchemasJson = JSON.stringify(Object.keys(mainTools));
+        const toolDefinitionsText = serializeToolDefinitionsForBudget(mainTools);
+
+        // Turn 1 freezes TurnPromptBaseline.pinned_facts_md (~1,780 tokens).
+        const freezeTurn = loadTurnAgentContext(
+          db,
+          steward,
+          dir,
+          '先冻结基线',
+          'thread_main',
+          '先冻结基线',
+          toolSchemasJson,
+          BASE_CAPS,
+          'msg_freeze_probe',
+          128_000,
+          toolDefinitionsText,
+        );
+        expect(freezeTurn.contextBudget.pinnedFactTokens).toBeGreaterThan(1_600);
+
+        // Persist 2 large compactable older (user, ailora) turns + 1 short recent turn so extractive
+        // compaction frees ~800 history tokens while keeping totalBefore < 6 * frozenPinnedFactTokens
+        // (the exact regime where totalBefore >= 0.90*W and totalBefore - frozenPinned < 0.75*W).
+        const fillerUnit = 'autumn breeze cedar lantern pebble harbor meadow willow ';
+        withImmediateTx(db, () => {
+          for (let turn = 0; turn < 2; turn += 1) {
+            insertMessage(db, {
+              id: `msg_old_u_${turn}`,
+              role: 'user',
+              content: { text: `older discussion topic ${fillerUnit.repeat(20)}` },
+              createdAt: new Date(baseMs + (turn * 2 + 1) * 1000).toISOString(),
+            });
+            insertMessage(db, {
+              id: `msg_old_a_${turn}`,
+              role: 'ailora',
+              content: { text: `older response summary ${fillerUnit.repeat(20)}` },
+              createdAt: new Date(baseMs + (turn * 2 + 2) * 1000).toISOString(),
+            });
+          }
+          insertMessage(db, {
+            id: 'msg_recent_u',
+            role: 'user',
+            content: { text: '好的，继续下一步。' },
+            createdAt: new Date(baseMs + 9_000).toISOString(),
+          });
+          insertMessage(db, {
+            id: 'msg_recent_a',
+            role: 'ailora',
+            content: { text: '明白，随时可以开始。' },
+            createdAt: new Date(baseMs + 10_000).toISOString(),
+          });
+        });
+
+        // Delete all 10 routines and re-sync: live pinnedFactTokens becomes 0 while frozen
+        // pinned_facts_md remains frozen in semiStaticAnchor.
+        withImmediateTx(db, () => {
+          db.prepare("DELETE FROM routines WHERE thread_id = 'thread_main'").run();
+        });
+        syncPinnedFactsForThread(db, 'thread_main', new Date(baseMs + 11_000).toISOString());
+        expect(loadPinnedFacts(db, 'thread_main', new Date(baseMs + 12_000).toISOString())).toEqual(
+          [],
+        );
+
+        const nextPromptText = '帮我梳理接下来的工作重点';
+        const probeWide = loadTurnAgentContext(
+          db,
+          steward,
+          dir,
+          nextPromptText,
+          'thread_main',
+          nextPromptText,
+          toolSchemasJson,
+          BASE_CAPS,
+          'msg_probe',
+          128_000,
+          toolDefinitionsText,
+        );
+        // Confirm baseline stayed frozen (did NOT refresh) and live pinned facts are 0.
+        expect(probeWide.contextBudget.pinnedFactTokens).toBe(
+          freezeTurn.contextBudget.pinnedFactTokens,
+        );
+        expect(
+          buildThreadContextStatus({ db, threadId: 'thread_main', contextWindow: 128_000 }).budget
+            .pinnedFactTokens,
+        ).toBe(0);
+
+        // Calibrate contextWindow W >= 8_192 inside the exact bug regime:
+        //   totalTokens >= hardLimitTokens (0.90 * W)
+        //   AND totalTokens - pinnedFactTokens < highWaterTokens (0.75 * W)
+        const totalBefore = probeWide.contextBudget.totalTokens;
+        const frozenPinned = probeWide.contextBudget.pinnedFactTokens;
+        const nonPinnedTotal = totalBefore - frozenPinned;
+        const minWindowForBugRegime = Math.floor(nonPinnedTotal / 0.75) + 2;
+        const maxWindowForHardLimit = Math.floor(totalBefore / 0.9);
+        expect(maxWindowForHardLimit).toBeGreaterThanOrEqual(minWindowForBugRegime);
+        const calibratedWindow = Math.max(
+          8_192,
+          Math.floor((minWindowForBugRegime + maxWindowForHardLimit) / 2),
+        );
+
+        const turnBefore = loadTurnAgentContext(
+          db,
+          steward,
+          dir,
+          nextPromptText,
+          'thread_main',
+          nextPromptText,
+          toolSchemasJson,
+          BASE_CAPS,
+          'msg_probe',
+          calibratedWindow,
+          toolDefinitionsText,
+        );
+        expect(turnBefore.contextBudget.shouldCompactHard).toBe(true);
+        expect(
+          turnBefore.contextBudget.totalTokens - turnBefore.contextBudget.pinnedFactTokens,
+        ).toBeLessThan(turnBefore.contextBudget.highWaterTokens);
+
+        const assessBefore = compactor.assessThreadBudget('thread_main', {
+          contextWindow: calibratedWindow,
+          baseParts: turnBefore.baseBudgetParts,
+          excludeMessageId: 'msg_probe',
+        });
+        expect(assessBefore.shouldCompactSoft).toBe(true);
+        expect(assessBefore.shouldCompactHard).toBe(true);
+        expect(assessBefore.breakdown.pinnedFactTokens).toBe(
+          turnBefore.contextBudget.pinnedFactTokens,
+        );
+        expect(assessBefore.breakdown.totalTokens).toBe(turnBefore.contextBudget.totalTokens);
+        expect(assessBefore.estimatedTokens).toBe(turnBefore.contextBudget.totalTokens);
+
+        // Run a real MainTurnRouter.handleUserTurn configured with new ThreadCompactor(db) and
+        // contextWindow: calibratedWindow. Previously this skipped compaction and threw
+        // ERR_LLM_INVALID (context_overflow); now it compacts older turns and replies cleanly.
+        let episodesAtStreamTime = 0;
+        const routerGateway = {
+          isTierReady: () => true,
+          getPrimaryRouteMeta: () => ({
+            route: {
+              provider: 'openai_compatible',
+              apiProtocol: 'openai_chat',
+              modelId: 'test-window-model',
+              credentialHandle: 'cred://test',
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+            inferred: {
+              protocol: 'openai_chat',
+              contextWindow: calibratedWindow,
+              capabilities: { ...BASE_CAPS },
+            },
+          }),
+          streamText: vi.fn(async () => {
+            episodesAtStreamTime = (
+              db
+                .prepare(
+                  "SELECT COUNT(*) AS cnt FROM thread_episodes WHERE thread_id = 'thread_main'",
+                )
+                .get() as { cnt: number }
+            ).cnt;
+            async function* textStream() {
+              yield '已经帮你整理好接下来的重点安排。';
+            }
+            return {
+              textStream: textStream(),
+              finalize: async () => ({ text: '已经帮你整理好接下来的重点安排。' }),
+            };
+          }),
+        } as unknown as ModelGateway;
+
+        const router = new MainTurnRouter(
+          db,
+          runStore,
+          steward,
+          routerGateway,
+          undefined,
+          undefined,
+          {
+            dataDir: dir,
+            compactor: new ThreadCompactor(db),
+          },
+        );
+
+        const result = await router.handleUserTurn({
+          threadId: 'thread_main',
+          text: nextPromptText,
+        });
+        expect(result.kind).toBe('direct_reply');
+        expect(episodesAtStreamTime).toBeGreaterThanOrEqual(1);
+        const episodeCount = (
+          db
+            .prepare("SELECT COUNT(*) AS cnt FROM thread_episodes WHERE thread_id = 'thread_main'")
+            .get() as { cnt: number }
+        ).cnt;
+        expect(episodeCount).toBeGreaterThanOrEqual(1);
+      } finally {
+        db.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
   });
 });

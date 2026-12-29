@@ -464,15 +464,21 @@ export function evaluateThreadLedger(
  * `workspaceSnapshotTokens` and `declarativeAnswersTokens` are tracked separately from
  * `currentUserTokens` (ADR-0116 C2) so post-turn async soft compaction can zero out
  * `currentUserTokens` without dropping the ~2k-token live workspace snapshot budget.
+ * When `frozenPinnedFactTokens` is provided, it overrides live `ledger.pinnedFactTokens`
+ * so prompt assembly and `ThreadCompactor` share exact accounting for the frozen
+ * `TurnPromptBaseline.pinned_facts_md` block while read-only status callers that omit it
+ * continue reporting live pinned-fact usage.
  */
 export interface ThreadBudgetBaseParts extends ContextBudgetParts {
   readonly workspaceSnapshotTokens?: number | undefined;
   readonly declarativeAnswersTokens?: number | undefined;
+  readonly frozenPinnedFactTokens?: number | undefined;
 }
 
 export interface PartialThreadBudgetBaseParts extends Partial<ContextBudgetParts> {
   readonly workspaceSnapshotTokens?: number | undefined;
   readonly declarativeAnswersTokens?: number | undefined;
+  readonly frozenPinnedFactTokens?: number | undefined;
 }
 
 export interface MergeThreadBudgetInput {
@@ -490,12 +496,16 @@ export function buildThreadBudgetParts(input: MergeThreadBudgetInput): ContextBu
   const baseTokens = Math.max(0, Math.floor(input.baseTokens ?? 0));
   const workspaceSnapshotTokens = Math.max(0, Math.floor(base.workspaceSnapshotTokens ?? 0));
   const declarativeAnswersTokens = Math.max(0, Math.floor(base.declarativeAnswersTokens ?? 0));
+  const pinnedFactTokens =
+    base.frozenPinnedFactTokens !== undefined
+      ? Math.max(0, Math.floor(base.frozenPinnedFactTokens))
+      : input.ledger.pinnedFactTokens;
   return {
     frozenPrefixTokens: Math.max(0, Math.floor(base.frozenPrefixTokens ?? 0)) + baseTokens,
     directContractTokens: Math.max(0, Math.floor(base.directContractTokens ?? 0)),
     toolSchemaTokens: Math.max(0, Math.floor(base.toolSchemaTokens ?? 0)),
     episodeTokens: input.ledger.episodeTokens,
-    pinnedFactTokens: input.ledger.pinnedFactTokens,
+    pinnedFactTokens,
     historyMessageTokens: input.ledger.historyMessageTokens,
     recalledClaimTokens: Math.max(0, Math.floor(base.recalledClaimTokens ?? 0)),
     memoryUpdateTokens: Math.max(0, Math.floor(base.memoryUpdateTokens ?? 0)),
