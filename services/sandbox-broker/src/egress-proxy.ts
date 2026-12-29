@@ -15,6 +15,8 @@ import {
   isBlockedIpAddress,
   isEgressEligibleHostname,
   normalizeEgressHostname,
+  parseProxyAuthority,
+  stripProxyHopByHopHeaders,
 } from '@ailora/protocol';
 
 export const DEFAULT_EGRESS_PROXY_PORT = 3128;
@@ -105,31 +107,7 @@ function parseAuthority(
   authority: string,
   defaultPort: number,
 ): { host: string; port: number } | null {
-  const trimmed = authority.trim();
-  if (!trimmed) return null;
-  let hostname: string;
-  let portText: string | null = null;
-  if (trimmed.startsWith('[')) {
-    const closing = trimmed.indexOf(']');
-    if (closing < 2) return null;
-    hostname = trimmed.slice(1, closing);
-    const rest = trimmed.slice(closing + 1);
-    if (rest.startsWith(':')) portText = rest.slice(1);
-    else if (rest.length > 0) return null;
-  } else {
-    const lastColon = trimmed.lastIndexOf(':');
-    if (lastColon >= 0 && trimmed.indexOf(':') === lastColon) {
-      hostname = trimmed.slice(0, lastColon);
-      portText = trimmed.slice(lastColon + 1);
-    } else {
-      hostname = trimmed;
-    }
-  }
-  if (!hostname) return null;
-  if (portText !== null && !/^\d{1,5}$/.test(portText)) return null;
-  const port = portText === null ? defaultPort : Number.parseInt(portText, 10);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  return { host: hostname, port };
+  return parseProxyAuthority(authority, defaultPort);
 }
 
 function readJsonBody(req: IncomingMessage): Promise<unknown> {
@@ -243,18 +221,6 @@ function defaultLookup(dnsServers?: readonly string[]): EgressProxyDnsLookup {
   };
 }
 
-const HOP_BY_HOP_HEADERS = new Set([
-  'connection',
-  'keep-alive',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'proxy-connection',
-  'te',
-  'trailer',
-  'transfer-encoding',
-  'upgrade',
-]);
-
 /**
  * Builds the upstream request headers for an absolute-form HTTP proxy request:
  * strips hop-by-hop and proxy-* headers, rewrites `Host` to the validated target
@@ -265,26 +231,10 @@ export function buildUpstreamRequestHeaders(
   rawHeaders: IncomingHttpHeaders,
   targetAuthority: string,
 ): Record<string, string | string[] | undefined> {
-  const connectionTokens = new Set<string>();
-  for (const [key, value] of Object.entries(rawHeaders)) {
-    if (key.toLowerCase() !== 'connection' || value === undefined) continue;
-    const values = Array.isArray(value) ? value : [value];
-    for (const part of values.join(',').split(',')) {
-      const token = part.trim().toLowerCase();
-      if (token) connectionTokens.add(token);
-    }
-  }
+  const stripped = stripProxyHopByHopHeaders(rawHeaders);
   const headers: Record<string, string | string[] | undefined> = {};
-  for (const [key, value] of Object.entries(rawHeaders)) {
-    const lower = key.toLowerCase();
-    if (
-      lower === 'host' ||
-      lower.startsWith('proxy-') ||
-      HOP_BY_HOP_HEADERS.has(lower) ||
-      connectionTokens.has(lower)
-    ) {
-      continue;
-    }
+  for (const [key, value] of Object.entries(stripped)) {
+    if (key.toLowerCase() === 'host') continue;
     headers[key] = value;
   }
   headers['host'] = targetAuthority;
@@ -300,28 +250,7 @@ export function buildUpstreamRequestHeaders(
 export function buildDownstreamResponseHeaders(
   rawHeaders: IncomingHttpHeaders,
 ): Record<string, string | string[] | undefined> {
-  const connectionTokens = new Set<string>();
-  for (const [key, value] of Object.entries(rawHeaders)) {
-    if (key.toLowerCase() !== 'connection' || value === undefined) continue;
-    const values = Array.isArray(value) ? value : [value];
-    for (const part of values.join(',').split(',')) {
-      const token = part.trim().toLowerCase();
-      if (token) connectionTokens.add(token);
-    }
-  }
-  const headers: Record<string, string | string[] | undefined> = {};
-  for (const [key, value] of Object.entries(rawHeaders)) {
-    const lower = key.toLowerCase();
-    if (
-      lower.startsWith('proxy-') ||
-      HOP_BY_HOP_HEADERS.has(lower) ||
-      connectionTokens.has(lower)
-    ) {
-      continue;
-    }
-    headers[key] = value;
-  }
-  return headers;
+  return stripProxyHopByHopHeaders(rawHeaders);
 }
 
 export async function startEgressProxy(options: EgressProxyOptions): Promise<EgressProxyHandle> {

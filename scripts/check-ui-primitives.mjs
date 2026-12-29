@@ -4,7 +4,7 @@
  *  1) Zero hand-drawn `<svg>` UI icons outside vendored MIT `lucide-animated`
  *     and explicitly allowlisted non-icon artwork/charts (`AppSquircleIcon`,
  *     `ChatStream` line chart, `SoundRibbon` waveform, `StatusMark`,
- *     `animated-beam`, `animated-circular-progress-bar`, `ui/Spinner`).
+ *     `animated-beam`, `ui/Spinner`).
  *  2) `components/motion/icons/index.tsx` may ONLY re-export vendored library icons
  *     (zero `<svg>` or `<path>` definitions).
  *  3) Top bookmark ribbon active indicator stays circular (`border-radius: 999px`).
@@ -22,7 +22,6 @@ const ALLOWED_SVG_FILES = new Set([
   'components/motion/SoundRibbon.tsx',
   'components/reactbits/StatusMark.tsx',
   'components/magicui/animated-beam.tsx',
-  'components/magicui/animated-circular-progress-bar.tsx',
   'components/ui/Spinner.tsx',
 ]);
 

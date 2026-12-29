@@ -1376,6 +1376,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
 
       // 4. Explicit provider-rejected reasoning field is stripped per call, never poisoning
       // subsequent calls' user-authoritative reasoning configuration (ADR-0075).
+      await steward.flushPendingExtractions('thread_main');
       await new Promise((r) => setTimeout(r, 25));
       expect(providerOptsAttempted).toBeGreaterThanOrEqual(1);
       let freshOptsAttempted = 0;

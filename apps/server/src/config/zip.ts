@@ -1,4 +1,5 @@
-import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { inflateRawSync } from 'node:zlib';
+import { zipSync, type Zippable } from 'fflate';
 import { AiloraError } from '@ailora/protocol';
 
 export interface ZipInputEntry {
@@ -57,103 +58,53 @@ export function normalizeZipPath(rawPath: string): string {
   return cleanSegments.join('/');
 }
 
-function toDosTimeDate(date: Date): { readonly dosTime: number; readonly dosDate: number } {
-  const year = Math.max(1980, Math.min(2107, date.getUTCFullYear()));
-  const month = date.getUTCMonth() + 1;
-  const day = date.getUTCDate();
-  const hours = date.getUTCHours();
-  const minutes = date.getUTCMinutes();
-  const seconds = Math.floor(date.getUTCSeconds() / 2);
-  const dosTime = ((hours & 0x1f) << 11) | ((minutes & 0x3f) << 5) | (seconds & 0x1f);
-  const dosDate = (((year - 1980) & 0x7f) << 9) | ((month & 0x0f) << 5) | (day & 0x1f);
-  return { dosTime, dosDate };
-}
-
 /**
- * Pure Node (`node:zlib`) ZIP archive encoder supporting UTF-8 filenames and Store/Deflate.
+ * ZIP archive encoder powered by `fflate` supporting UTF-8 filenames and Store/Deflate.
  */
 export function createZipArchive(entries: readonly ZipInputEntry[]): Buffer {
-  const localParts: Buffer[] = [];
-  const centralParts: Buffer[] = [];
-  let localOffset = 0;
+  const zippable = Object.create(null) as Zippable;
+  const seenPaths = new Set<string>();
 
   for (const entry of entries) {
     const cleanPath = normalizeZipPath(entry.path);
-    const nameBuf = Buffer.from(cleanPath, 'utf8');
+    if (seenPaths.has(cleanPath)) {
+      throw new AiloraError('ERR_VALIDATION', `Duplicate ZIP entry path: "${cleanPath}"`);
+    }
+    seenPaths.add(cleanPath);
     const rawBuf = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data, 'utf8');
-    const checksum = crc32(rawBuf);
-    const deflated = rawBuf.length >= 64 ? deflateRawSync(rawBuf, { level: 6 }) : rawBuf;
-    const useDeflate = rawBuf.length >= 64 && deflated.length < rawBuf.length;
-    const payload = useDeflate ? deflated : rawBuf;
-    const method = useDeflate ? 8 : 0;
-    const { dosTime, dosDate } = toDosTimeDate(entry.mtime ?? new Date());
-
-    const lfh = Buffer.allocUnsafe(30 + nameBuf.length);
-    lfh.writeUInt32LE(0x04034b50, 0);
-    lfh.writeUInt16LE(20, 4);
-    lfh.writeUInt16LE(0x0800, 6);
-    lfh.writeUInt16LE(method, 8);
-    lfh.writeUInt16LE(dosTime, 10);
-    lfh.writeUInt16LE(dosDate, 12);
-    lfh.writeUInt32LE(checksum, 14);
-    lfh.writeUInt32LE(payload.length, 18);
-    lfh.writeUInt32LE(rawBuf.length, 22);
-    lfh.writeUInt16LE(nameBuf.length, 26);
-    lfh.writeUInt16LE(0, 28);
-    nameBuf.copy(lfh, 30);
-
-    const cdh = Buffer.allocUnsafe(46 + nameBuf.length);
-    cdh.writeUInt32LE(0x02014b50, 0);
-    cdh.writeUInt16LE(20, 4);
-    cdh.writeUInt16LE(20, 6);
-    cdh.writeUInt16LE(0x0800, 8);
-    cdh.writeUInt16LE(method, 10);
-    cdh.writeUInt16LE(dosTime, 12);
-    cdh.writeUInt16LE(dosDate, 14);
-    cdh.writeUInt32LE(checksum, 16);
-    cdh.writeUInt32LE(payload.length, 20);
-    cdh.writeUInt32LE(rawBuf.length, 24);
-    cdh.writeUInt16LE(nameBuf.length, 28);
-    cdh.writeUInt16LE(0, 30);
-    cdh.writeUInt16LE(0, 32);
-    cdh.writeUInt16LE(0, 34);
-    cdh.writeUInt16LE(0, 36);
-    cdh.writeUInt32LE(0, 38);
-    cdh.writeUInt32LE(localOffset >>> 0, 42);
-    nameBuf.copy(cdh, 46);
-
-    localParts.push(lfh, payload);
-    centralParts.push(cdh);
-    localOffset += lfh.length + payload.length;
+    const bytes = new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength);
+    zippable[cleanPath] = [
+      bytes,
+      {
+        level: rawBuf.length >= 64 ? 6 : 0,
+        ...(entry.mtime ? { mtime: entry.mtime } : {}),
+      },
+    ];
   }
 
-  const centralDirBuf = Buffer.concat(centralParts);
-  const eocd = Buffer.allocUnsafe(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(centralParts.length, 8);
-  eocd.writeUInt16LE(centralParts.length, 10);
-  eocd.writeUInt32LE(centralDirBuf.length >>> 0, 12);
-  eocd.writeUInt32LE(localOffset >>> 0, 16);
-  eocd.writeUInt16LE(0, 20);
+  return Buffer.from(zipSync(zippable));
+}
 
-  return Buffer.concat([...localParts, centralDirBuf, eocd]);
+interface ScannedCentralEntry {
+  readonly safePath: string;
+  readonly method: number;
+  readonly expectedCrc: number;
+  readonly declaredSize: number;
+  readonly dataStart: number;
+  readonly dataEnd: number;
 }
 
 /**
- * Safe ZIP archive reader with zip-slip path rejection, entry cap, and decompression-bomb guard.
+ * Single-parser Central Directory security validation: rejects multi-disk archives, disk/total
+ * entry count mismatches, ZIP64 structures, encrypted entries, Unix symlinks (`0xa000`), special
+ * devices, zip-slip paths, duplicate raw/normalized paths, unsupported compression methods,
+ * truncated local headers/payloads, and declared decompression bombs.
  */
-export function readZipArchive(
+function scanCentralDirectorySecurity(
   zipBuffer: Buffer,
-  options: {
-    readonly maxEntries?: number | undefined;
-    readonly maxTotalBytes?: number | undefined;
-  } = {},
-): ZipOutputEntry[] {
-  const maxEntries = options.maxEntries ?? 1000;
-  const maxTotalBytes = options.maxTotalBytes ?? 128 * 1024 * 1024;
-
+  maxEntries: number,
+  maxTotalBytes: number,
+): readonly ScannedCentralEntry[] {
   if (zipBuffer.length < 22) {
     throw new AiloraError('ERR_VALIDATION', 'ZIP buffer too small');
   }
@@ -162,35 +113,61 @@ export function readZipArchive(
   let eocdOffset = -1;
   for (let i = zipBuffer.length - 22; i >= minScan; i -= 1) {
     if (zipBuffer.readUInt32LE(i) === 0x06054b50) {
-      eocdOffset = i;
-      break;
+      const commentLen = zipBuffer.readUInt16LE(i + 20);
+      if (i + 22 + commentLen === zipBuffer.length) {
+        eocdOffset = i;
+        break;
+      }
     }
   }
   if (eocdOffset < 0) {
     throw new AiloraError('ERR_VALIDATION', 'Invalid ZIP archive (missing EOCD)');
   }
 
+  const diskNumber = zipBuffer.readUInt16LE(eocdOffset + 4);
+  const cdDisk = zipBuffer.readUInt16LE(eocdOffset + 6);
+  const entriesOnDisk = zipBuffer.readUInt16LE(eocdOffset + 8);
   const entryCount = zipBuffer.readUInt16LE(eocdOffset + 10);
+  const cdSize = zipBuffer.readUInt32LE(eocdOffset + 12);
+  const cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
+
+  if (diskNumber !== 0 || cdDisk !== 0) {
+    throw new AiloraError('ERR_VALIDATION', 'Multi-disk ZIP archives are not supported');
+  }
+  if (entriesOnDisk !== entryCount) {
+    throw new AiloraError('ERR_VALIDATION', 'ZIP central directory entry count mismatch');
+  }
+  const hasZip64Locator =
+    eocdOffset >= 20 && zipBuffer.readUInt32LE(eocdOffset - 20) === 0x07064b50;
+  if (
+    hasZip64Locator ||
+    entryCount === 0xffff ||
+    cdSize === 0xffffffff ||
+    cdOffset === 0xffffffff
+  ) {
+    throw new AiloraError('ERR_VALIDATION', 'ZIP64 archives are not supported');
+  }
   if (entryCount > maxEntries) {
     throw new AiloraError(
       'ERR_VALIDATION',
       `ZIP contains too many entries (${entryCount} > ${maxEntries})`,
     );
   }
-  const cdSize = zipBuffer.readUInt32LE(eocdOffset + 12);
-  const cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
   if (cdOffset + cdSize > eocdOffset) {
     throw new AiloraError('ERR_VALIDATION', 'Corrupt ZIP central directory bounds');
   }
 
-  const entries: ZipOutputEntry[] = [];
+  const scanned: ScannedCentralEntry[] = [];
+  const seenRawNames = new Set<string>();
+  const seenSafePaths = new Set<string>();
   let cursor = cdOffset;
-  let runningBytes = 0;
+  let runningDeclaredBytes = 0;
 
   for (let idx = 0; idx < entryCount; idx += 1) {
     if (cursor + 46 > eocdOffset || zipBuffer.readUInt32LE(cursor) !== 0x02014b50) {
       throw new AiloraError('ERR_VALIDATION', 'Corrupt ZIP central directory header');
     }
+    const generalFlag = zipBuffer.readUInt16LE(cursor + 8);
     const method = zipBuffer.readUInt16LE(cursor + 10);
     const expectedCrc = zipBuffer.readUInt32LE(cursor + 16);
     const compressedSize = zipBuffer.readUInt32LE(cursor + 20);
@@ -202,7 +179,27 @@ export function readZipArchive(
     const localHeaderOffset = zipBuffer.readUInt32LE(cursor + 42);
     const unixMode = (externalAttrs >>> 16) & 0xffff;
 
+    const entryRecordEnd = cursor + 46 + nameLen + extraLen + commentLen;
+    if (entryRecordEnd > cdOffset + cdSize || entryRecordEnd > eocdOffset) {
+      throw new AiloraError('ERR_VALIDATION', 'Corrupt ZIP central directory entry length');
+    }
+    if ((generalFlag & 0x0041) !== 0) {
+      throw new AiloraError('ERR_VALIDATION', 'Encrypted ZIP entries are not supported');
+    }
+    if (
+      compressedSize === 0xffffffff ||
+      declaredSize === 0xffffffff ||
+      localHeaderOffset === 0xffffffff
+    ) {
+      throw new AiloraError('ERR_VALIDATION', 'ZIP64 entry fields are not supported');
+    }
+
     const rawName = zipBuffer.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+    if (seenRawNames.has(rawName)) {
+      throw new AiloraError('ERR_VALIDATION', `Duplicate ZIP entry blocked: "${rawName}"`);
+    }
+    seenRawNames.add(rawName);
+
     if (unixMode !== 0) {
       const fileType = unixMode & 0xf000;
       if (fileType === 0xa000) {
@@ -212,7 +209,7 @@ export function readZipArchive(
         throw new AiloraError('ERR_VALIDATION', `Special file ZIP entry blocked: "${rawName}"`);
       }
     }
-    cursor += 46 + nameLen + extraLen + commentLen;
+    cursor = entryRecordEnd;
 
     if (rawName.endsWith('/')) {
       normalizeZipPath(rawName.slice(0, -1));
@@ -220,9 +217,21 @@ export function readZipArchive(
     }
 
     const safePath = normalizeZipPath(rawName);
-    if (declaredSize > maxTotalBytes || runningBytes + declaredSize > maxTotalBytes) {
+    if (seenSafePaths.has(safePath)) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Duplicate normalized ZIP path blocked: "${safePath}"`,
+      );
+    }
+    seenSafePaths.add(safePath);
+
+    if (method !== 0 && method !== 8) {
+      throw new AiloraError('ERR_VALIDATION', `Unsupported ZIP compression method: ${method}`);
+    }
+    if (declaredSize > maxTotalBytes || runningDeclaredBytes + declaredSize > maxTotalBytes) {
       throw new AiloraError('ERR_VALIDATION', 'ZIP expanded payload exceeds size limit');
     }
+    runningDeclaredBytes += declaredSize;
 
     if (
       localHeaderOffset + 30 > zipBuffer.length ||
@@ -230,37 +239,119 @@ export function readZipArchive(
     ) {
       throw new AiloraError('ERR_VALIDATION', 'Corrupt ZIP local file header');
     }
-
     const lhNameLen = zipBuffer.readUInt16LE(localHeaderOffset + 26);
     const lhExtraLen = zipBuffer.readUInt16LE(localHeaderOffset + 28);
     const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
     const dataEnd = dataStart + compressedSize;
-    if (dataEnd > zipBuffer.length) {
+    if (dataEnd > zipBuffer.length || dataStart > dataEnd) {
       throw new AiloraError('ERR_VALIDATION', 'Truncated ZIP entry payload');
     }
 
-    const compressedSlice = zipBuffer.subarray(dataStart, dataEnd);
-    let data: Buffer;
-    if (method === 0) {
-      data = Buffer.from(compressedSlice);
-    } else if (method === 8) {
-      data = inflateRawSync(compressedSlice, {
-        maxOutputLength: maxTotalBytes - runningBytes,
-      });
-    } else {
-      throw new AiloraError('ERR_VALIDATION', `Unsupported ZIP compression method: ${method}`);
+    scanned.push({ safePath, method, expectedCrc, declaredSize, dataStart, dataEnd });
+  }
+
+  if (cursor !== cdOffset + cdSize) {
+    throw new AiloraError('ERR_VALIDATION', 'Trailing bytes in ZIP central directory');
+  }
+
+  return scanned;
+}
+
+/**
+ * Native bounded raw-deflate inflate via `node:zlib` `maxOutputLength`: halts inside C++ zlib
+ * at `cap` bytes with zero allocation overshoot (preventing multi-gigabyte decompression-bomb OOM)
+ * and fails closed if actual size differs from `declaredSize`.
+ */
+function inflateBoundedRaw(
+  compressed: Buffer,
+  declaredSize: number,
+  maxAllowedBytes: number,
+  safePath: string,
+): Buffer {
+  const cap = Math.min(declaredSize, maxAllowedBytes);
+  // node:zlib requires maxOutputLength >= 1; when cap is 0 (empty deflated file or 0-declared
+  // bomb), cap C++ zlib at 1 byte and reject any non-empty output as exceeding the limit.
+  const zlibMaxOutputLength = Math.max(1, cap);
+  let data: Buffer;
+  try {
+    data = inflateRawSync(compressed, { maxOutputLength: zlibMaxOutputLength });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ERR_BUFFER_TOO_LARGE') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `ZIP decompressed payload exceeds limit for "${safePath}"`,
+      );
+    }
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Failed to decompress ZIP entry "${safePath}": ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  if (data.byteLength > cap) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `ZIP decompressed payload exceeds limit for "${safePath}"`,
+    );
+  }
+  if (data.byteLength !== declaredSize) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `ZIP declared/actual size mismatch for "${safePath}" (${declaredSize} != ${data.byteLength})`,
+    );
+  }
+
+  return data;
+}
+
+/**
+ * Safe ZIP archive reader with single-parser security validation, symlink/special-file/duplicate/
+ * ZIP64/encryption rejection, zip-slip normalization, CRC-32 verification, and zero-overshoot
+ * native `maxOutputLength` decompression-bomb enforcement.
+ */
+export function readZipArchive(
+  zipBuffer: Buffer,
+  options: {
+    readonly maxEntries?: number | undefined;
+    readonly maxTotalBytes?: number | undefined;
+  } = {},
+): ZipOutputEntry[] {
+  const maxEntries = options.maxEntries ?? 1000;
+  const maxTotalBytes = options.maxTotalBytes ?? 128 * 1024 * 1024;
+  const scanned = scanCentralDirectorySecurity(zipBuffer, maxEntries, maxTotalBytes);
+  if (scanned.length === 0) return [];
+
+  const entries: ZipOutputEntry[] = [];
+  let actualBytes = 0;
+  for (const item of scanned) {
+    const remainingBudget = maxTotalBytes - actualBytes;
+    if (item.declaredSize > remainingBudget) {
+      throw new AiloraError('ERR_VALIDATION', 'ZIP expanded payload exceeds size limit');
     }
 
-    runningBytes += data.length;
-    if (runningBytes > maxTotalBytes) {
+    const compressedSlice = zipBuffer.subarray(item.dataStart, item.dataEnd);
+    let data: Buffer;
+    if (item.method === 0) {
+      if (compressedSlice.byteLength !== item.declaredSize) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `ZIP stored entry size mismatch for "${item.safePath}"`,
+        );
+      }
+      data = Buffer.from(compressedSlice);
+    } else {
+      data = inflateBoundedRaw(compressedSlice, item.declaredSize, remainingBudget, item.safePath);
+    }
+
+    actualBytes += data.byteLength;
+    if (actualBytes > maxTotalBytes) {
       throw new AiloraError('ERR_VALIDATION', 'ZIP decompressed payload exceeds limit');
     }
-
-    if (crc32(data) !== expectedCrc) {
-      throw new AiloraError('ERR_VALIDATION', `ZIP CRC-32 mismatch for "${safePath}"`);
+    if (crc32(data) !== item.expectedCrc) {
+      throw new AiloraError('ERR_VALIDATION', `ZIP CRC-32 mismatch for "${item.safePath}"`);
     }
-
-    entries.push({ path: safePath, data });
+    entries.push({ path: item.safePath, data });
   }
 
   return entries;

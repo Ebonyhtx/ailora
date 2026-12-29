@@ -4,11 +4,6 @@
  *  - ONE calm monochrome outlined/tonal button & switch language across every dialog and view
  *  - ONE uniform control height (38px visual / 44px hit), radius (10px), segmented track, and 1080p crisp type scale
  */
-@property --bb-angle {
-  syntax: '<angle>';
-  initial-value: 0deg;
-  inherits: false;
-}
 
 @layer components {
   html,

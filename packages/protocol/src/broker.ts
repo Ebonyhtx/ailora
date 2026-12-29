@@ -615,6 +615,8 @@ export const BrokerHealthResponseSchema = z
   .object({
     status: z.enum(['ok', 'degraded']),
     execution_mode: SandboxExecutionModeSchema.optional(),
+    os_sandbox_active: z.boolean().optional(),
+    os_sandbox_reason: z.string().optional(),
     active_jobs: z.number().int().nonnegative(),
     max_concurrent_jobs: z.number().int().positive(),
     browser_active: z.boolean(),

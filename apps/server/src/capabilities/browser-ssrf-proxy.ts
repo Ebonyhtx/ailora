@@ -23,24 +23,14 @@ import {
   isBlockedIpAddress,
   isInternalEgressHostname,
   normalizeEgressHostname,
+  parseProxyAuthority,
+  stripProxyHopByHopHeaders,
 } from '@ailora/protocol';
 import { normalizeHttpProxyUrl } from '../config/env.js';
 
 const SOCKET_IDLE_TIMEOUT_MS = 60_000;
 const CONNECT_TIMEOUT_MS = 10_000;
 const MAX_CONCURRENT_CONNECTIONS = 128;
-
-const HOP_BY_HOP_HEADERS = new Set([
-  'connection',
-  'keep-alive',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'proxy-connection',
-  'te',
-  'trailer',
-  'transfer-encoding',
-  'upgrade',
-]);
 
 export interface ProxyResolvedAddress {
   readonly address: string;
@@ -284,32 +274,7 @@ function parseAuthority(
   rawAuthority: string,
   defaultPort: number,
 ): { readonly host: string; readonly port: number } | null {
-  const value = rawAuthority.trim();
-  if (!value || /[\s/@]/.test(value)) return null;
-  let host: string;
-  let portStr = '';
-  if (value.startsWith('[')) {
-    const closeIdx = value.indexOf(']');
-    if (closeIdx < 2) return null;
-    host = value.slice(1, closeIdx);
-    const rest = value.slice(closeIdx + 1);
-    if (rest.startsWith(':')) portStr = rest.slice(1);
-    else if (rest.length > 0) return null;
-  } else {
-    const colonIdx = value.lastIndexOf(':');
-    if (colonIdx > 0 && value.indexOf(':') === colonIdx) {
-      host = value.slice(0, colonIdx);
-      portStr = value.slice(colonIdx + 1);
-    } else {
-      host = value;
-    }
-  }
-  if (portStr && !/^\d{1,5}$/.test(portStr)) return null;
-  const port = portStr ? Number.parseInt(portStr, 10) : defaultPort;
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  const normalized = normalizeEgressHostname(host);
-  if (!normalized) return null;
-  return { host: normalized, port };
+  return parseProxyAuthority(rawAuthority, defaultPort);
 }
 
 function isInternalBrowserHostname(host: string): boolean {
@@ -373,29 +338,7 @@ export async function validateBrowserProxyTarget(
 }
 
 function stripHopByHopHeaders(rawHeaders: IncomingHttpHeaders): Record<string, string | string[]> {
-  const connectionTokens = new Set<string>();
-  for (const [key, value] of Object.entries(rawHeaders)) {
-    if (key.toLowerCase() !== 'connection' || value === undefined) continue;
-    const values = Array.isArray(value) ? value : [value];
-    for (const part of values.join(',').split(',')) {
-      const token = part.trim().toLowerCase();
-      if (token) connectionTokens.add(token);
-    }
-  }
-  const out: Record<string, string | string[]> = {};
-  for (const [key, value] of Object.entries(rawHeaders)) {
-    if (value === undefined) continue;
-    const lower = key.toLowerCase();
-    if (
-      lower.startsWith('proxy-') ||
-      HOP_BY_HOP_HEADERS.has(lower) ||
-      connectionTokens.has(lower)
-    ) {
-      continue;
-    }
-    out[key] = value;
-  }
-  return out;
+  return stripProxyHopByHopHeaders(rawHeaders);
 }
 
 function createDefaultConnectSocket(trackedSockets: Set<Duplex>): ProxySocketConnector {

@@ -59,11 +59,13 @@ export interface ThreadBudgetAssessment {
   readonly baseTokens: number;
   readonly softLimitTokens: number;
   readonly hardLimitTokens: number;
+  readonly asyncSoftWaterTokens: number;
   readonly highWaterTokens: number;
   readonly lowWaterTokens: number;
   readonly contextWindowTokens: number;
   readonly pressureRatio: number;
   readonly level: ContextLevel;
+  readonly shouldCompactAsyncSoft: boolean;
   readonly shouldCompactSoft: boolean;
   readonly shouldCompactHard: boolean;
   readonly breakdown: ThreadContextBudgetBreakdown;
@@ -172,11 +174,13 @@ export class ThreadCompactor {
       baseTokens,
       softLimitTokens: breakdown.highWaterTokens,
       hardLimitTokens: breakdown.hardLimitTokens,
+      asyncSoftWaterTokens: breakdown.asyncSoftWaterTokens,
       highWaterTokens: breakdown.highWaterTokens,
       lowWaterTokens: breakdown.lowWaterTokens,
       contextWindowTokens: breakdown.contextWindowTokens,
       pressureRatio: breakdown.pressureRatio,
       level: breakdown.level,
+      shouldCompactAsyncSoft: breakdown.shouldCompactAsyncSoft,
       shouldCompactSoft: breakdown.shouldCompactSoft,
       shouldCompactHard: breakdown.shouldCompactHard,
       breakdown,
@@ -192,6 +196,11 @@ export class ThreadCompactor {
     readonly excludeMessageId?: string | undefined;
     readonly keepRecentCount?: number | undefined;
     readonly force?: boolean | undefined;
+    /**
+     * When true (between-turn async soft compaction, ADR-0115), triggers proactively at 60%
+     * (`0.60` `shouldCompactAsyncSoft`) while prompt caches are warm instead of waiting for 75%.
+     */
+    readonly proactiveAsync?: boolean | undefined;
     readonly nowIso?: string | undefined;
   }): Promise<CompactionResult> {
     const requestedKeep = Math.max(2, input.keepRecentCount ?? DEFAULT_KEEP_RECENT);
@@ -203,7 +212,10 @@ export class ThreadCompactor {
       nowIso: input.nowIso,
     };
     const assessment = this.assessThreadBudget(input.threadId, assessmentOptions);
-    if (!input.force && !assessment.shouldCompactSoft) {
+    const meetsThreshold = input.proactiveAsync
+      ? assessment.shouldCompactAsyncSoft
+      : assessment.shouldCompactSoft;
+    if (!input.force && !meetsThreshold) {
       return { compacted: false, compactedMessageCount: 0, summaryTokenCount: 0 };
     }
 
@@ -369,6 +381,7 @@ export class ThreadCompactor {
         baseTokens: input.baseTokens,
         baseParts: input.baseParts,
         excludeMessageId: input.excludeMessageId,
+        proactiveAsync: true,
       });
     } finally {
       this.inFlightThreads.delete(input.threadId);

@@ -645,7 +645,7 @@ export class HandoffStore {
       }
 
       const failed = handoff.status === 'failed' || handoff.acceptance === 'failed';
-      const attention = options.gate.evaluateAndEnqueue({
+      const candidate: Parameters<AttentionGate['evaluateAndEnqueue']>[0] = {
         kind: 'run_alert',
         refId: handoff.run_id,
         title: handoff.title,
@@ -658,7 +658,11 @@ export class HandoffStore {
             ? freshness.valid_until
             : null,
         nowIso,
-      });
+      };
+      const attention =
+        !failed && options.userRequested !== true
+          ? options.gate.coalesceCompletionAlert(candidate).row
+          : options.gate.evaluateAndEnqueue(candidate);
       if (attention.surface_target === 'capsule') {
         const envelope = this.updateDecision(handoff.id, 'send', 'pending', nowIso, false);
         return {

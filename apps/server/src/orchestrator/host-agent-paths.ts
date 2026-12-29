@@ -1,4 +1,4 @@
-import { execFile, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import {
@@ -6,6 +6,7 @@ import {
   type HostAgentCredentialEnvVar,
   type KnownExternalAgentCliSpec,
 } from '@ailora/protocol';
+import { terminateChildProcessTree as terminateProcessTreeShared } from '../config/process-tree.js';
 
 /**
  * Injected Vault credential bridge so `server-orchestrator` stays decoupled from `server-vault`
@@ -114,64 +115,5 @@ export function terminateChildProcessTree(
   child: ChildProcess | null | undefined,
   platform: NodeJS.Platform = process.platform,
 ): Promise<void> {
-  if (!child || child.exitCode !== null || child.signalCode !== null) {
-    return Promise.resolve();
-  }
-  const pid = child.pid;
-  return new Promise<void>((resolveDone) => {
-    let settled = false;
-    const finish = (): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(fallbackTimer);
-      resolveDone();
-    };
-    child.once('exit', finish);
-    const fallbackTimer = setTimeout(() => {
-      try {
-        if (pid && platform !== 'win32') {
-          try {
-            process.kill(-pid, 'SIGKILL');
-          } catch {
-            child.kill('SIGKILL');
-          }
-        } else {
-          child.kill('SIGKILL');
-        }
-      } catch {
-        // already exited
-      }
-      finish();
-    }, 2500);
-    fallbackTimer.unref?.();
-
-    if (pid && platform === 'win32') {
-      execFile(
-        'taskkill',
-        ['/PID', String(pid), '/T', '/F'],
-        { shell: false, windowsHide: true, timeout: 2000 },
-        () => {
-          try {
-            if (child.exitCode === null) child.kill();
-          } catch {
-            // ignore
-          }
-        },
-      );
-      return;
-    }
-    try {
-      if (pid) {
-        try {
-          process.kill(-pid, 'SIGTERM');
-        } catch {
-          child.kill('SIGTERM');
-        }
-      } else {
-        child.kill('SIGTERM');
-      }
-    } catch {
-      finish();
-    }
-  });
+  return terminateProcessTreeShared(child, { platform, timeoutMs: 2_500, hardKillAfterMs: 500 });
 }

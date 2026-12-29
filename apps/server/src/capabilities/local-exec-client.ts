@@ -15,7 +15,7 @@
  * - Cross-platform shell resolution (POSIX `/bin/sh` or Windows Git `sh.exe` / `cmd.exe` fallback)
  *   and full OS process-tree cleanup on timeout, abort, kill, or server shutdown.
  */
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import {
   accessSync,
   constants as fsConstants,
@@ -57,12 +57,14 @@ import {
   type PreapprovalStore,
 } from '../approval/index.js';
 import { buildWorkerChildEnv } from '../config/child-env.js';
+import { killProcessTree, waitForChildExit } from '../config/process-tree.js';
 import { prepareSandboxWorkspaceDir, resolveSafeDataPath } from '../config/workspace-fs.js';
 import {
   resolveHostHttpProxyUrl,
   startLocalBrowserSsrfProxy,
   type BrowserSsrfProxyHandle,
 } from './browser-ssrf-proxy.js';
+import { probeOsSandboxSupport, wrapSpawnSpecWithOsSandbox } from './os-sandbox.js';
 import type {
   ExecSandboxApprovalContext,
   SandboxAuthorizationReceipt,
@@ -168,6 +170,7 @@ interface ActivePersistentJob {
   readonly useCase: string;
   readonly child: ChildProcess;
   readonly jobProxy: BrowserSsrfProxyHandle | null;
+  readonly sandboxCleanup: () => void;
   readonly startedAt: string;
   readonly expiresAt: string;
   status: BrokerJobStatus;
@@ -356,63 +359,6 @@ function resolveDefaultCargoBuildJobs(baseEnv: NodeJS.ProcessEnv): string | unde
   return undefined;
 }
 
-function killProcessTree(child: ChildProcess): void {
-  const pid = child.pid;
-  if (!pid) return;
-  if (process.platform === 'win32') {
-    try {
-      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {
-        // best-effort tree cleanup
-      });
-    } catch {
-      // ignore
-    }
-    try {
-      child.kill();
-    } catch {
-      // ignore
-    }
-    return;
-  }
-  try {
-    process.kill(-pid, 'SIGTERM');
-  } catch {
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      // ignore
-    }
-  }
-  const hardTimer = setTimeout(() => {
-    try {
-      process.kill(-pid, 'SIGKILL');
-    } catch {
-      // already exited
-    }
-  }, 500);
-  hardTimer.unref?.();
-  child.once('exit', () => clearTimeout(hardTimer));
-}
-
-function waitForChildExit(child: ChildProcess, timeoutMs = 1_500): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-  return new Promise((resolveExit) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      child.off('exit', finish);
-      child.off('close', finish);
-      resolveExit();
-    };
-    const timer = setTimeout(finish, timeoutMs);
-    timer.unref?.();
-    child.once('exit', finish);
-    child.once('close', finish);
-  });
-}
-
 function mapContainerPathArg(
   arg: string,
   mounts: {
@@ -516,9 +462,12 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     const runningPersistent = [...this.persistentJobs.values()].filter(
       (j) => j.status === 'running' || j.status === 'starting',
     ).length;
+    const osProbe = await probeOsSandboxSupport({ env: this.baseEnv });
     return BrokerHealthResponseSchema.parse({
       status: this.disposed ? 'degraded' : 'ok',
       execution_mode: 'local_process',
+      os_sandbox_active: osProbe.active,
+      os_sandbox_reason: osProbe.reason,
       active_jobs: this.activeOneShotCount + runningPersistent,
       max_concurrent_jobs: this.maxConcurrentJobs,
       browser_active: false,
@@ -1085,6 +1034,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     // Reserve concurrency slot synchronously BEFORE any async proxy startup (prevents TOCTOU burst).
     this.activeOneShotCount += 1;
     let jobProxy: BrowserSsrfProxyHandle | null = null;
+    let sandboxCleanup: (() => void) | null = null;
     try {
       const mounts = this.resolveMounts(input);
       const spawnSpec = this.resolveSpawnSpec(input.command, mounts);
@@ -1108,8 +1058,33 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       }
 
       const startMs = this.now();
+      const effectiveSpec = await wrapSpawnSpecWithOsSandbox({
+        executable: spawnSpec.executable,
+        args: spawnSpec.args,
+        dataDir: this.dataDir,
+        allowWritePaths: [
+          mounts.scratchAbs,
+          ...(mounts.evidenceAbs ? [mounts.evidenceAbs] : []),
+          this.resolveRunHomeDir(input.run_id),
+          this.cacheDir,
+        ],
+        networkProfile: input.network_profile,
+        abortSignal: signal,
+        baseEnv: this.baseEnv,
+      });
+      sandboxCleanup = effectiveSpec.cleanup;
+      // Re-check cancellation/shutdown AFTER async sandbox wrap before spawning a child.
+      if (this.disposed || this.cancelEpoch !== epoch) {
+        throw new AiloraError(
+          'ERR_SANDBOX_BROKER_UNAVAILABLE',
+          'Local workspace executor has shut down or been cancelled',
+        );
+      }
+      if (signal?.aborted) {
+        throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+      }
       return await new Promise<BrokerExecResponse>((resolveExec, rejectExec) => {
-        const child = spawn(spawnSpec.executable, spawnSpec.args, {
+        const child = spawn(effectiveSpec.executable, [...effectiveSpec.args], {
           cwd: mounts.scratchAbs,
           env: built.env,
           stdio: ['pipe', 'pipe', 'pipe'],
@@ -1217,6 +1192,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       });
     } finally {
       this.activeOneShotCount = Math.max(0, this.activeOneShotCount - 1);
+      sandboxCleanup?.();
       if (jobProxy) {
         await jobProxy.close().catch(() => undefined);
       }
@@ -1347,6 +1323,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     const epoch = this.cancelEpoch;
     this.pendingPersistentStarts += 1;
     let jobProxy: BrowserSsrfProxyHandle | null = null;
+    let sandboxCleanup: (() => void) | null = null;
     try {
       const mounts = this.resolveMounts(input);
       const spawnSpec = this.resolveSpawnSpec(input.command, mounts);
@@ -1372,7 +1349,36 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         throw new AiloraError('ERR_CONFLICT', `Local job "${input.job_id}" already exists`);
       }
 
-      const child = spawn(spawnSpec.executable, spawnSpec.args, {
+      const effectiveSpec = await wrapSpawnSpecWithOsSandbox({
+        executable: spawnSpec.executable,
+        args: spawnSpec.args,
+        dataDir: this.dataDir,
+        allowWritePaths: [
+          mounts.scratchAbs,
+          ...(mounts.evidenceAbs ? [mounts.evidenceAbs] : []),
+          this.resolveRunHomeDir(input.run_id),
+          this.cacheDir,
+        ],
+        networkProfile: input.network_profile,
+        abortSignal: signal,
+        baseEnv: this.baseEnv,
+      });
+      sandboxCleanup = effectiveSpec.cleanup;
+      // Re-check cancellation/shutdown/duplicate ID AFTER async sandbox wrap before spawning.
+      if (this.disposed || this.cancelEpoch !== epoch) {
+        throw new AiloraError(
+          'ERR_SANDBOX_BROKER_UNAVAILABLE',
+          'Local workspace executor has shut down or been cancelled',
+        );
+      }
+      if (signal?.aborted) {
+        throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+      }
+      if (this.persistentJobs.has(input.job_id)) {
+        throw new AiloraError('ERR_CONFLICT', `Local job "${input.job_id}" already exists`);
+      }
+
+      const child = spawn(effectiveSpec.executable, [...effectiveSpec.args], {
         cwd: mounts.scratchAbs,
         env: built.env,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -1388,10 +1394,16 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
 
       const ownedProxy = jobProxy;
       jobProxy = null;
+      const ownedCleanup = sandboxCleanup;
+      sandboxCleanup = null;
       const closeOwnedProxy = () => {
         if (ownedProxy) {
           void ownedProxy.close().catch(() => undefined);
         }
+      };
+      const closeOwnedResources = () => {
+        ownedCleanup();
+        closeOwnedProxy();
       };
 
       const record: ActivePersistentJob = {
@@ -1402,6 +1414,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         useCase: receipt.use_case,
         child,
         jobProxy: ownedProxy,
+        sandboxCleanup: ownedCleanup,
         startedAt,
         expiresAt,
         status: 'running',
@@ -1441,7 +1454,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
           clearTimeout(record.ttlTimer);
           record.ttlTimer = null;
         }
-        closeOwnedProxy();
+        closeOwnedResources();
         this.pruneTerminalPersistentJobs();
       });
 
@@ -1455,7 +1468,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
           clearTimeout(record.ttlTimer);
           record.ttlTimer = null;
         }
-        closeOwnedProxy();
+        closeOwnedResources();
         this.pruneTerminalPersistentJobs();
       });
 
@@ -1466,6 +1479,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
           record.endedAt = new Date(this.now()).toISOString();
           killProcessTree(child);
         }
+        // Close egress proxy immediately; sandbox mount cleanup runs once the child actually exits.
         closeOwnedProxy();
       }, ttlMs);
       record.ttlTimer.unref?.();
@@ -1480,6 +1494,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       });
     } finally {
       this.pendingPersistentStarts = Math.max(0, this.pendingPersistentStarts - 1);
+      sandboxCleanup?.();
       if (jobProxy) {
         await jobProxy.close().catch(() => undefined);
       }
@@ -1570,6 +1585,9 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     if (job.jobProxy) {
       await job.jobProxy.close().catch(() => undefined);
     }
+    if (job.child.exitCode !== null || job.child.signalCode !== null) {
+      job.sandboxCleanup();
+    }
     this.pruneTerminalPersistentJobs();
     return BrokerJobKillResponseSchema.parse({
       job_id: job.jobId,
@@ -1607,6 +1625,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     this.cancelEpoch += 1;
     const waitExits: Promise<void>[] = [];
     const closeProxies: Promise<void>[] = [];
+    const pendingCleanups: Array<() => void> = [];
     for (const child of [...this.activeOneShotChildren]) {
       killProcessTree(child);
       waitExits.push(waitForChildExit(child));
@@ -1622,13 +1641,20 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         job.endedAt = new Date(this.now()).toISOString();
         killProcessTree(job.child);
         waitExits.push(waitForChildExit(job.child));
+      } else if (job.child.exitCode === null && job.child.signalCode === null) {
+        killProcessTree(job.child);
+        waitExits.push(waitForChildExit(job.child));
       }
       if (job.jobProxy) {
         closeProxies.push(job.jobProxy.close().catch(() => undefined));
       }
+      pendingCleanups.push(job.sandboxCleanup);
     }
     this.persistentJobs.clear();
     await Promise.all([...waitExits, ...closeProxies]);
+    for (const cleanup of pendingCleanups) {
+      cleanup();
+    }
   }
 
   async shutdown(): Promise<void> {

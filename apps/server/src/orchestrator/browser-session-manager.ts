@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { parse as parseDomain } from 'tldts';
 import {
   AiloraError,
   BrowserActionRequestSchema,
@@ -89,51 +90,6 @@ interface BrowserSessionRow {
   updated_at: string;
 }
 
-const SHARED_TENANT_HOSTING_SUFFIXES = new Set([
-  'github.io',
-  'gitlab.io',
-  'pages.dev',
-  'workers.dev',
-  'vercel.app',
-  'netlify.app',
-  'herokuapp.com',
-  'appspot.com',
-  'web.app',
-  'firebaseapp.com',
-  'azurewebsites.net',
-  'cloudfront.net',
-  'amazonaws.com',
-  'onrender.com',
-  'fly.dev',
-  'railway.app',
-]);
-
-const MULTI_LABEL_PUBLIC_SUFFIXES = new Set([
-  'co.uk',
-  'org.uk',
-  'ac.uk',
-  'gov.uk',
-  'com.cn',
-  'net.cn',
-  'org.cn',
-  'gov.cn',
-  'edu.cn',
-  'com.au',
-  'net.au',
-  'org.au',
-  'co.jp',
-  'ne.jp',
-  'or.jp',
-  'com.hk',
-  'com.tw',
-  'com.sg',
-  'co.kr',
-  'com.br',
-  'co.in',
-  'co.nz',
-  'com.mx',
-]);
-
 function isIpOrLocalHost(hostname: string): boolean {
   if (!hostname || hostname === 'localhost' || !hostname.includes('.')) return true;
   if (hostname.includes(':')) return true;
@@ -141,31 +97,28 @@ function isIpOrLocalHost(hostname: string): boolean {
   return false;
 }
 
+/**
+ * Resolves the registrable base domain (eTLD+1) using Mozilla's Public Suffix List via `tldts`
+ * with `allowPrivateDomains: true` so multi-tenant hosting suffixes (`github.io`, `vercel.app`,
+ * `pages.dev`, `onrender.com`, etc.) and multi-label ccTLDs isolate per tenant automatically.
+ */
 function registrableBaseDomain(hostname: string): string | null {
-  const clean = hostname.toLowerCase().replace(/\.$/, '');
+  const clean = hostname.toLowerCase().replace(/\.+$/, '');
   if (isIpOrLocalHost(clean)) return null;
-  const parts = clean.split('.').filter(Boolean);
-  if (parts.length < 2) return null;
-  const lastTwo = parts.slice(-2).join('.');
-  if (SHARED_TENANT_HOSTING_SUFFIXES.has(lastTwo)) {
-    // Subdomains under multi-tenant hosting suffixes are separate origins (never same site).
-    return clean;
-  }
-  if (MULTI_LABEL_PUBLIC_SUFFIXES.has(lastTwo)) {
-    return parts.length >= 3 ? parts.slice(-3).join('.') : null;
-  }
-  return lastTwo;
+  const parsed = parseDomain(clean, { allowPrivateDomains: true });
+  if (parsed.isIp || !parsed.domain) return null;
+  return parsed.domain;
 }
 
-function isSameBaseDomainOrigin(originA: string, originB: string): boolean {
+export function isSameBaseDomainOrigin(originA: string, originB: string): boolean {
   try {
     const urlA = new URL(originA);
     const urlB = new URL(originB);
     // Require exact scheme and port parity (never downgrade https -> http or hop ports).
     if (urlA.protocol !== urlB.protocol) return false;
     if (urlA.port !== urlB.port) return false;
-    const hostA = urlA.hostname.toLowerCase().replace(/\.$/, '');
-    const hostB = urlB.hostname.toLowerCase().replace(/\.$/, '');
+    const hostA = urlA.hostname.toLowerCase().replace(/\.+$/, '');
+    const hostB = urlB.hostname.toLowerCase().replace(/\.+$/, '');
     if (hostA === hostB) return true;
     const baseA = registrableBaseDomain(hostA);
     const baseB = registrableBaseDomain(hostB);
@@ -386,34 +339,28 @@ function isIpLiteralHost(host: string): boolean {
   return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':');
 }
 
-function isGenericSecondLevelCcTld(bareDomain: string): boolean {
-  const labels = bareDomain.split('.');
-  return (
-    labels.length === 2 &&
-    labels[1]!.length === 2 &&
-    /^(?:co|com|org|net|gov|edu|ac|ne|or|go|gr|lg|mil)$/.test(labels[0]!)
-  );
-}
-
 /**
  * RFC 6265 strict cookie applicability check for `targetHost`:
  * - Host-only cookies (no leading `.`) match ONLY exact `targetHost`.
- * - Explicit domain cookies (leading `.`) match `targetHost` or a parent domain of `targetHost`
- *   (NEVER child subdomains like `admin.example.com` when saving `example.com`, and NEVER IP literals
- *   or 2-label ccTLD public suffixes).
+ * - Explicit domain cookies (leading `.`) match `targetHost` or a registrable parent domain of
+ *   `targetHost` (NEVER child subdomains, IP literals, or ICANN/private public suffixes per PSL).
  */
-function cookieDomainMatchesHost(cookieDomain: string, targetHost: string): boolean {
-  const raw = cookieDomain.trim().toLowerCase();
-  const normalizedTarget = targetHost.trim().toLowerCase().replace(/^\.+/, '');
+export function cookieDomainMatchesHost(cookieDomain: string, targetHost: string): boolean {
+  const raw = cookieDomain.trim().toLowerCase().replace(/\.+$/, '');
+  const normalizedTarget = targetHost
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+|\.+$/g, '');
   if (!raw || !normalizedTarget) return false;
   if (!raw.startsWith('.')) {
     return raw === normalizedTarget;
   }
   const bare = raw.slice(1);
   if (!bare || bare.startsWith('.')) return false;
-  if (bare === normalizedTarget) return true;
   if (isIpLiteralHost(normalizedTarget) || isIpLiteralHost(bare)) return false;
-  if (!bare.includes('.') || isGenericSecondLevelCcTld(bare)) return false;
+  const parsedBare = parseDomain(bare, { allowPrivateDomains: true });
+  if (parsedBare.isIp || !parsedBare.domain) return false;
+  if (bare === normalizedTarget) return true;
   return normalizedTarget.endsWith(`.${bare}`);
 }
 

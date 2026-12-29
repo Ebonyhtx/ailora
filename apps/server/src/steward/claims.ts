@@ -57,6 +57,25 @@ export interface RecalledClaim {
   readonly score: number;
 }
 
+export const DEFAULT_CLAIM_EXTRACTION_BATCH_SIZE = 3;
+export const DEFAULT_CLAIM_EXTRACTION_IDLE_MS = 45_000;
+
+export interface TurnClaimExtractionInput {
+  readonly traceId: string;
+  readonly threadId: string;
+  readonly messageId: string;
+  readonly userText: string;
+  readonly recentContextText?: string | undefined;
+  readonly nowIso?: string | undefined;
+  readonly onExtracted?:
+    ((result: { readonly extractedClaims: readonly ClaimRow[] }) => void) | undefined;
+}
+
+interface PendingThreadExtraction {
+  readonly turns: TurnClaimExtractionInput[];
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
 function isMemoryPaused(db: DatabaseSync): boolean {
   const row = db.prepare('SELECT memory_paused FROM user_state WHERE id = 1').get() as
     { memory_paused: number } | undefined;
@@ -69,11 +88,32 @@ function isMemoryPaused(db: DatabaseSync): boolean {
  */
 export class MemorySteward {
   private readonly changeListeners = new Set<() => void>();
+  private readonly pendingExtractions = new Map<string, PendingThreadExtraction>();
+  private readonly inFlightFlushes = new Set<
+    Promise<{ readonly extractedClaims: readonly ClaimRow[] }>
+  >();
+  private readonly batchSize: number;
+  private readonly idleDebounceMs: number;
+  private readonly abortController = new AbortController();
+  private disposed = false;
 
   constructor(
     private readonly db: DatabaseSync,
     private readonly gateway?: ModelGateway | undefined,
-  ) {}
+    options: {
+      readonly extractionBatchSize?: number | undefined;
+      readonly extractionIdleDebounceMs?: number | undefined;
+    } = {},
+  ) {
+    this.batchSize = Math.max(
+      1,
+      options.extractionBatchSize ?? DEFAULT_CLAIM_EXTRACTION_BATCH_SIZE,
+    );
+    this.idleDebounceMs = Math.max(
+      50,
+      options.extractionIdleDebounceMs ?? DEFAULT_CLAIM_EXTRACTION_IDLE_MS,
+    );
+  }
 
   /**
    * Registers a debounced projection listener fired after claim writes (create/update/forget/
@@ -644,7 +684,7 @@ export class MemorySteward {
     const trimmed = input.userText.trim();
 
     const isLowSignalTurn = trimmed.length < 8 || trimmed.startsWith('/');
-    if (!this.gateway || isMemoryPaused(this.db) || isLowSignalTurn) {
+    if (this.disposed || !this.gateway || isMemoryPaused(this.db) || isLowSignalTurn) {
       return { extractedClaims: [] };
     }
 
@@ -659,6 +699,7 @@ export class MemorySteward {
       layer: 'steward',
       traceId: input.traceId,
       maxOutputTokens: 256,
+      abortSignal: this.abortController.signal,
       system: [
         'Extract ONLY durable, self-contained long-term facts, preferences, explicit rules, or ongoing projects worth remembering weeks later.',
         'Write each claim in the SAME language as Current utterance as a complete, clear sentence with explicit subject.',
@@ -667,6 +708,9 @@ export class MemorySteward {
       ].join(' '),
       prompt: promptText,
     });
+    if (this.disposed) {
+      return { extractedClaims: [] };
+    }
 
     const cleanedJson = gen.text
       .replace(/^```(?:json)?[ \t]*\r?\n?/i, '')
@@ -749,5 +793,263 @@ export class MemorySteward {
     }
 
     return { extractedClaims };
+  }
+
+  /**
+   * Idle-batched claim extraction (ADR-0115): accumulates eligible turns per thread and flushes
+   * in a single `steward` LLM call once `batchSize` turns accumulate (default 3) or after
+   * `idleDebounceMs` (default 45 s) of inactivity, preserving verbatim per-message provenance.
+   */
+  enqueueTurnForExtraction(input: TurnClaimExtractionInput): void {
+    const trimmed = input.userText.trim();
+    if (
+      this.disposed ||
+      !this.gateway ||
+      isMemoryPaused(this.db) ||
+      trimmed.length < 8 ||
+      trimmed.startsWith('/')
+    ) {
+      return;
+    }
+    let bucket = this.pendingExtractions.get(input.threadId);
+    if (!bucket) {
+      bucket = { turns: [], timer: null };
+      this.pendingExtractions.set(input.threadId, bucket);
+    }
+    bucket.turns.push(input);
+    if (bucket.timer) {
+      clearTimeout(bucket.timer);
+      bucket.timer = null;
+    }
+    if (bucket.turns.length >= this.batchSize) {
+      void this.flushPendingExtractions(input.threadId).catch(() => undefined);
+      return;
+    }
+    bucket.timer = setTimeout(() => {
+      void this.flushPendingExtractions(input.threadId).catch(() => undefined);
+    }, this.idleDebounceMs);
+    bucket.timer.unref?.();
+  }
+
+  getPendingExtractionCount(threadId?: string): number {
+    if (threadId !== undefined) {
+      return this.pendingExtractions.get(threadId)?.turns.length ?? 0;
+    }
+    let total = 0;
+    for (const bucket of this.pendingExtractions.values()) {
+      total += bucket.turns.length;
+    }
+    return total;
+  }
+
+  async flushPendingExtractions(
+    threadId?: string,
+  ): Promise<{ readonly extractedClaims: readonly ClaimRow[] }> {
+    const priorInFlight = [...this.inFlightFlushes];
+    const work = this.runFlushPendingExtractions(threadId);
+    this.inFlightFlushes.add(work);
+    try {
+      const result = await work;
+      if (threadId === undefined && priorInFlight.length > 0) {
+        await Promise.allSettled(priorInFlight);
+      }
+      return result;
+    } finally {
+      this.inFlightFlushes.delete(work);
+    }
+  }
+
+  private async runFlushPendingExtractions(
+    threadId?: string,
+  ): Promise<{ readonly extractedClaims: readonly ClaimRow[] }> {
+    const targetThreads =
+      threadId !== undefined
+        ? this.pendingExtractions.has(threadId)
+          ? [threadId]
+          : []
+        : [...this.pendingExtractions.keys()];
+
+    const allClaims: ClaimRow[] = [];
+    const isolateThreadErrors = threadId === undefined;
+    for (const tid of targetThreads) {
+      if (this.disposed) break;
+      const bucket = this.pendingExtractions.get(tid);
+      if (!bucket) continue;
+      if (bucket.timer) {
+        clearTimeout(bucket.timer);
+        bucket.timer = null;
+      }
+      this.pendingExtractions.delete(tid);
+      const turns = bucket.turns;
+      if (turns.length === 0) continue;
+
+      let batchResult: { readonly extractedClaims: readonly ClaimRow[] };
+      try {
+        if (turns.length === 1) {
+          batchResult = await this.processTurnAsync(turns[0]!);
+        } else {
+          batchResult = await this.processBatchedTurnsAsync(turns);
+        }
+      } catch (err) {
+        if (isolateThreadErrors || this.disposed) {
+          continue;
+        }
+        throw err;
+      }
+      if (this.disposed) break;
+      allClaims.push(...batchResult.extractedClaims);
+      if (batchResult.extractedClaims.length > 0) {
+        // Invoke only the latest registered callback for this thread batch so identical
+        // per-turn closures (e.g. `syncIdentityDocs`) run once with the freshest timestamp.
+        let latestCb: TurnClaimExtractionInput['onExtracted'];
+        for (let i = turns.length - 1; i >= 0; i -= 1) {
+          if (turns[i]?.onExtracted) {
+            latestCb = turns[i]!.onExtracted;
+            break;
+          }
+        }
+        if (latestCb) {
+          try {
+            latestCb(batchResult);
+          } catch {
+            // callback failures must not abort flushing remaining threads
+          }
+        }
+      }
+    }
+    return { extractedClaims: allClaims };
+  }
+
+  private async processBatchedTurnsAsync(
+    turns: readonly TurnClaimExtractionInput[],
+  ): Promise<{ readonly extractedClaims: readonly ClaimRow[] }> {
+    if (this.disposed || !this.gateway || isMemoryPaused(this.db) || turns.length === 0) {
+      return { extractedClaims: [] };
+    }
+    const lastTurn = turns[turns.length - 1]!;
+    const nowIso = lastTurn.nowIso ?? new Date().toISOString();
+    const renderedTurns = turns.map((turn, idx) => `[Turn ${idx}] ${turn.userText}`).join('\n\n');
+    const contextHeader = lastTurn.recentContextText?.trim()
+      ? `Recent context (read-only disambiguation):\n${lastTurn.recentContextText.trim()}\n\n`
+      : '';
+
+    const gen = await this.gateway.generateText({
+      tier: 'fast_cheap',
+      scenario: 'steward',
+      plane: 'steward',
+      layer: 'steward',
+      traceId: lastTurn.traceId,
+      maxOutputTokens: 384,
+      abortSignal: this.abortController.signal,
+      system: [
+        'Extract ONLY durable, self-contained long-term facts, preferences, explicit rules, or ongoing projects worth remembering weeks later from the numbered user turns.',
+        'Write each claim in the SAME language as its source turn as a complete, clear sentence with explicit subject.',
+        'Ignore transient UI confirmations, greetings, temporary bug reports, or ambiguous short fragments.',
+        'Return STRICT JSON array: [{"turn_index":0,"topic":"preference|fact|person|group|rule|project","tier":"core|archival","text":"complete self-contained sentence","source_quote":"exact verbatim substring from that turn"}]. Return [] if none.',
+      ].join(' '),
+      prompt: `${contextHeader}User turns:\n${renderedTurns}`,
+    });
+    if (this.disposed) {
+      return { extractedClaims: [] };
+    }
+
+    const cleanedJson = gen.text
+      .replace(/^```(?:json)?[ \t]*\r?\n?/i, '')
+      .replace(/\r?\n?```[ \t]*$/i, '')
+      .trim();
+
+    let candidates: Array<{
+      turn_index?: number;
+      topic: ClaimTopic;
+      tier?: ClaimTier;
+      text: string;
+      source_quote: string;
+    }>;
+    try {
+      const parsed = safeJsonParse<unknown>(cleanedJson);
+      if (!Array.isArray(parsed)) return { extractedClaims: [] };
+      candidates = parsed as typeof candidates;
+    } catch {
+      return { extractedClaims: [] };
+    }
+
+    const SECRET_LEAK_RE =
+      /(?:sk-[a-zA-Z0-9_-]{10,}|ghp_[a-zA-Z0-9]{16,}|AIza[a-zA-Z0-9_-]{16,}|Bearer\s+[a-zA-Z0-9._-]{10,}|-----BEGIN\s+[A-Z ]*PRIVATE KEY-----|cred:\/\/[a-z0-9_-]+)/i;
+    const VALID_TOPICS = new Set<ClaimTopic>([
+      'preference',
+      'fact',
+      'person',
+      'group',
+      'rule',
+      'project',
+    ]);
+
+    const extractedClaims: ClaimRow[] = [];
+    for (const item of candidates) {
+      if (!item || typeof item.text !== 'string' || typeof item.source_quote !== 'string') continue;
+      const cleanText = item.text.trim();
+      const normalizedQuote = item.source_quote.trim();
+      if (!normalizedQuote) continue;
+      if (cleanText.includes('\uFFFD') || normalizedQuote.includes('\uFFFD')) continue;
+      const minLen = item.topic === 'person' ? 4 : 8;
+      if (cleanText.replace(/[\s，。！？,.!?]/g, '').length < minLen) continue;
+      if (SECRET_LEAK_RE.test(cleanText) || SECRET_LEAK_RE.test(normalizedQuote)) continue;
+      if (!VALID_TOPICS.has(item.topic)) continue;
+
+      const indexedTurn =
+        typeof item.turn_index === 'number' &&
+        Number.isInteger(item.turn_index) &&
+        item.turn_index >= 0 &&
+        item.turn_index < turns.length
+          ? turns[item.turn_index]
+          : undefined;
+      const matchedTurn =
+        indexedTurn && indexedTurn.userText.includes(item.source_quote)
+          ? indexedTurn
+          : turns.find((t) => t.userText.includes(item.source_quote));
+      if (!matchedTurn) continue;
+
+      const normalizedTier: ClaimTier = item.tier === 'core' ? 'core' : 'archival';
+      const existingActive = this.db
+        .prepare("SELECT text FROM claims WHERE status = 'active' AND topic = ?")
+        .all(item.topic) as Array<{ text: string }>;
+      const lowered = cleanText.toLowerCase();
+      const isDuplicate = existingActive.some((row) => {
+        const prev = row.text.trim().toLowerCase();
+        return (
+          prev === lowered ||
+          (prev.length >= 12 && (prev.includes(lowered) || lowered.includes(prev)))
+        );
+      });
+      if (isDuplicate) continue;
+
+      const created = this.upsertClaim({
+        topic: item.topic,
+        tier: normalizedTier,
+        text: cleanText,
+        sourceMessageId: matchedTurn.messageId,
+        sourceQuote: item.source_quote,
+        actor: 'steward',
+        reason: 'post_turn_batched_extraction',
+        nowIso: matchedTurn.nowIso ?? nowIso,
+      });
+      extractedClaims.push(created);
+    }
+
+    return { extractedClaims };
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const bucket of this.pendingExtractions.values()) {
+      if (bucket.timer) {
+        clearTimeout(bucket.timer);
+        bucket.timer = null;
+      }
+    }
+    this.pendingExtractions.clear();
+    if (!this.abortController.signal.aborted) {
+      this.abortController.abort(new Error('MemorySteward disposed'));
+    }
   }
 }

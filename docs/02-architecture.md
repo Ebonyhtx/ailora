@@ -101,7 +101,7 @@ User
      ├─ worker subagent (depth 1, execution → structured handoff; cannot spawn)
      └─ clean-room evaluator/verifier (depth 1, pipeline-dispatched root; 11 read-only tools + submit_verdict; cannot spawn)
 Background system maintenance (not subagents): steward / Attention / WATCH
-Deterministic checks (not Agents): Layer 0 watch/carrier-floor.ts + legacy watch/acceptance-catalog.ts
+Deterministic checks (not Agents): Layer 0 watch/carrier-floor.ts
 ```
 
 - **Roles & depth**: `main` / `worker` / `verifier` (ADR-0040 amended by ADR-0047); hard cap `MAX_SUBAGENT_DEPTH = 1` (main depth 0, main children depth 1; spawning beyond depth 1 rejected). Enforced at protocol validation, tool authorization, and run creation. Allowed edges: main→worker/verifier; worker/verifier→none. The `coordinator` role is retired: historical coordinator runs are read-only (resume/redo rejected; unfinished ones are frozen `interrupted` with `legacy_role_retired`), new coordinator dispatch is rejected with `ERR_VALIDATION`, and legacy coordinator handoff rows normalize to `worker` on read. Verifier is a pipeline-dispatched read-only sibling of worker. Deterministic checks and steward/Attention/WATCH are not subagents; steward/Attention/WATCH only write state/queues/candidates/audits and never address the user or instruct subagents.

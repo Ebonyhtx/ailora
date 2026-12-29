@@ -1452,9 +1452,11 @@ describe('ADR-0100 multi-provider EmailConnector & full webhook integration', ()
     expect(replayPrompt.indexOf('INJECT_OUTLOOK_BODY_TOKEN_8822')).toBeGreaterThan(replayStartIdx);
     expect(replayPrompt.indexOf('INJECT_OUTLOOK_BODY_TOKEN_8822')).toBeLessThan(replayEndIdx);
     expect(stewardSpy).not.toHaveBeenCalled();
+    expect(h.steward.getPendingExtractionCount(outlookBranchId)).toBe(0);
 
     // A normal turn on thread_main still triggers steward extraction cleanly with zero email leakage.
     await h.router.handleUserTurn({ threadId: 'thread_main', text: '我平时喜欢喝乌龙茶' });
+    await h.steward.flushPendingExtractions('thread_main').catch(() => undefined);
     expect(stewardSpy).toHaveBeenCalledTimes(1);
     const stewardArg = stewardSpy.mock.calls[0]?.[0] as { recentContextText?: string };
     expect(stewardArg.recentContextText ?? '').not.toContain(subjectInjection);

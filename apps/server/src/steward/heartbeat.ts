@@ -1,7 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import { wrapUntrustedToolResult } from '@ailora/protocol';
 import { SYSTEM_META_KEYS, readSystemMeta, writeSystemMeta } from '../config/system-meta.js';
-import { appendAuditLog, withImmediateTx } from '../db/index.js';
+import {
+  activeStreamsTable,
+  appendAuditLog,
+  approvalsTable,
+  createDrizzleDb,
+  humanCheckpointsTable,
+  messagesTable,
+  withImmediateTx,
+} from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
 import { AttentionGate, loadUiPrefs, type AttentionKind } from './attention-gate.js';
 import { getLatestLookCandidates, prepareLookCandidates } from './look-candidates.js';
@@ -12,8 +21,115 @@ export const HEARTBEAT_QUIET_REFLECTION_MS = 15 * 60 * 1000;
 export const HEARTBEAT_EVENT_DELAY_MS = 15_000;
 export const HEARTBEAT_EVENT_COOLDOWN_MS = 30 * 60 * 1000;
 export const HEARTBEAT_CANDIDATE_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+export const HEARTBEAT_ACTIVE_USER_DEFER_MS = 60_000;
+export const HEARTBEAT_STREAM_DEFER_MS = 15_000;
 export const HEARTBEAT_JUDGE_TIMEOUT_MS = 4_000;
 export const HEARTBEAT_SCHEDULER_POLL_MS = 60_000;
+
+/**
+ * Returns the UTC epoch timestamp until which non-urgent proactive nudges should defer because
+ * the user is actively engaged (live streaming response or non-email user message sent within
+ * `activeWindowMs`), or `null` when idle. Used by both `runHeartbeatWake` and `nextHeartbeatDueMs`
+ * so deferred wakes back off cleanly instead of hot-spinning the scheduler (ADR-0115).
+ */
+export function getActiveEngagementDeferUntilMs(
+  db: DatabaseSync,
+  nowMs: number,
+  activeWindowMs = HEARTBEAT_ACTIVE_USER_DEFER_MS,
+): number | null {
+  const drizzle = createDrizzleDb(db);
+  const liveStream = drizzle
+    .select({ stream_id: activeStreamsTable.stream_id })
+    .from(activeStreamsTable)
+    .where(eq(activeStreamsTable.status, 'streaming'))
+    .limit(1)
+    .get();
+  if (liveStream) return nowMs + HEARTBEAT_STREAM_DEFER_MS;
+
+  const cutoffIso = new Date(nowMs - activeWindowMs).toISOString();
+  const recentUserMsg = drizzle
+    .select({ created_at: messagesTable.created_at })
+    .from(messagesTable)
+    .where(
+      and(
+        eq(messagesTable.role, 'user'),
+        gt(messagesTable.created_at, cutoffIso),
+        sql`json_extract(${messagesTable.content_json}, '$.email_source') IS NULL`,
+      ),
+    )
+    .orderBy(desc(messagesTable.created_at))
+    .limit(1)
+    .get();
+  if (!recentUserMsg) return null;
+  const msgMs = Date.parse(recentUserMsg.created_at);
+  return Number.isFinite(msgMs)
+    ? Math.max(nowMs + 1_000, msgMs + activeWindowMs + 1_000)
+    : nowMs + activeWindowMs;
+}
+
+export function isUserActivelyEngaged(
+  db: DatabaseSync,
+  nowMs: number,
+  activeWindowMs = HEARTBEAT_ACTIVE_USER_DEFER_MS,
+): boolean {
+  return getActiveEngagementDeferUntilMs(db, nowMs, activeWindowMs) !== null;
+}
+
+function isDedupeKeyHandled(
+  db: DatabaseSync,
+  dedupeKey: string,
+  state: HeartbeatState,
+  nowMs: number,
+): boolean {
+  const until = state.candidate_cooldowns[dedupeKey];
+  if (until && Date.parse(until) > nowMs) return true;
+  const cutoff = new Date(nowMs - HEARTBEAT_CANDIDATE_COOLDOWN_MS).toISOString();
+  const row = db
+    .prepare(
+      `SELECT 1 AS hit FROM attention_queue
+       WHERE dedupe_key = ? AND (resolved_at IS NULL OR created_at >= ?)
+       LIMIT 1`,
+    )
+    .get(dedupeKey, cutoff) as { hit?: number } | undefined;
+  return Boolean(row);
+}
+
+function hasUnhandledPendingApprovalOrCheckpoint(
+  db: DatabaseSync,
+  state: HeartbeatState,
+  nowMs: number,
+  nowIso: string,
+): boolean {
+  const drizzle = createDrizzleDb(db);
+  const pendingApprovals = drizzle
+    .select({ id: approvalsTable.id })
+    .from(approvalsTable)
+    .where(
+      and(
+        eq(approvalsTable.status, 'pending'),
+        or(isNull(approvalsTable.expires_at), gt(approvalsTable.expires_at, nowIso)),
+      ),
+    )
+    .limit(16)
+    .all();
+  for (const row of pendingApprovals) {
+    if (!isDedupeKeyHandled(db, `heartbeat:approval:${row.id}`, state, nowMs)) {
+      return true;
+    }
+  }
+  const pendingCheckpoints = drizzle
+    .select({ id: humanCheckpointsTable.id })
+    .from(humanCheckpointsTable)
+    .where(eq(humanCheckpointsTable.status, 'pending'))
+    .limit(16)
+    .all();
+  for (const row of pendingCheckpoints) {
+    if (!isDedupeKeyHandled(db, `heartbeat:checkpoint:${row.id}`, state, nowMs)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export interface HeartbeatPrefs {
   readonly enabled: boolean;
@@ -466,7 +582,20 @@ export function nextHeartbeatDueMs(db: DatabaseSync, nowMs: number): number {
   const reflection = findReflectionActivity(db, state);
   if (reflection) candidates.push(reflection.dueAtMs);
   const earliest = Math.min(...candidates);
-  return Number.isFinite(earliest) ? Math.max(nowMs + 1, earliest) : nowMs + 60 * 60 * 1000;
+  if (!Number.isFinite(earliest)) return nowMs + 60 * 60 * 1000;
+  let nextDue = Math.max(nowMs + 1, earliest);
+  // Prevent 1 ms hot-spin when a due event/window/reflection is deferred during active user
+  // engagement; explicit pending approvals/checkpoints stay exempt and wake promptly.
+  if (earliest <= nowMs) {
+    const deferUntil = getActiveEngagementDeferUntilMs(db, nowMs);
+    if (
+      deferUntil !== null &&
+      !hasUnhandledPendingApprovalOrCheckpoint(db, state, nowMs, new Date(nowMs).toISOString())
+    ) {
+      nextDue = Math.max(nextDue, deferUntil);
+    }
+  }
+  return nextDue;
 }
 
 /**
@@ -754,17 +883,7 @@ function candidateAlreadyHandled(
   state: HeartbeatState,
   nowMs: number,
 ): boolean {
-  const until = state.candidate_cooldowns[candidate.dedupeKey];
-  if (until && Date.parse(until) > nowMs) return true;
-  const cutoff = new Date(nowMs - HEARTBEAT_CANDIDATE_COOLDOWN_MS).toISOString();
-  const row = db
-    .prepare(
-      `SELECT 1 AS hit FROM attention_queue
-       WHERE dedupe_key = ? AND (resolved_at IS NULL OR created_at >= ?)
-       LIMIT 1`,
-    )
-    .get(candidate.dedupeKey, cutoff) as { hit?: number } | undefined;
-  return Boolean(row);
+  return isDedupeKeyHandled(db, candidate.dedupeKey, state, nowMs);
 }
 
 function attentionKindForCandidate(candidate: HeartbeatCandidate): AttentionKind {
@@ -981,10 +1100,98 @@ export async function runHeartbeatWake(input: {
 
   const explicitApprovalCandidate =
     candidate.kind === 'waiting_approval' || candidate.kind === 'waiting_checkpoint';
-  if (!prefs.enabled && !explicitApprovalCandidate) return finishSilent('disabled');
+
+  // ADR-0115: Explicit approval/checkpoint candidates are never suppressible by the judge;
+  // route them deterministically with zero LLM call so they cost $0 and never drop if the
+  // cheap model is unavailable or times out.
+  if (explicitApprovalCandidate) {
+    const attention = input.gate.evaluateAndEnqueue({
+      kind: attentionKindForCandidate(candidate),
+      refId: candidate.refId,
+      title: candidate.title,
+      urgency: candidate.urgency,
+      actionability: candidate.actionability,
+      requiresExplicitApproval: true,
+      preferredSurface: 'capsule',
+      userRequested: false,
+      dedupeKey: candidate.dedupeKey,
+      expiresAt: candidate.expiresAt,
+      cooldownHours: 6,
+      nowIso,
+    });
+    const decision: HeartbeatDecision = 'notify';
+    reason = 'deterministic_approval_gate';
+    surfaceTarget = attention.surface_target;
+    attentionId = attention.id;
+    const nextCooldowns: Record<string, string> = {
+      ...state.candidate_cooldowns,
+      [candidate.dedupeKey]: new Date(nowMs + HEARTBEAT_CANDIDATE_COOLDOWN_MS).toISOString(),
+    };
+    const nextEventCooldowns: Record<string, string> = { ...state.event_cooldowns };
+    if (trigger === 'event') {
+      nextEventCooldowns[triggerKey] = new Date(nowMs + HEARTBEAT_EVENT_COOLDOWN_MS).toISOString();
+    }
+    const nextState = nextStateBase({
+      decision,
+      reason,
+      candidate,
+      surfaceTarget,
+      attentionId,
+      candidateCooldowns: nextCooldowns,
+      eventCooldowns: nextEventCooldowns,
+    });
+    saveHeartbeatState(input.db, nextState, nowIso, {
+      action: 'steward.heartbeat.wake',
+      targetRef: `heartbeat:${trigger}:${triggerKey}`,
+      metadata: {
+        trigger,
+        trigger_key: triggerKey,
+        candidate_count: snapshot.candidates.length,
+        candidate_key: candidate.key,
+        candidate_kind: candidate.kind,
+        decision,
+        reason,
+        surface_target: surfaceTarget,
+        attention_id: attentionId,
+        model_used: false,
+        model_cost_usd: 0,
+        model_trace_id: null,
+        look_prepared_at: snapshot.look_prepared_at,
+        counts: snapshot.counts,
+      },
+    });
+    return {
+      skipped: false,
+      reason,
+      trigger,
+      trigger_key: triggerKey,
+      decision,
+      candidate_key: candidate.key,
+      candidate_kind: candidate.kind,
+      surface_target: surfaceTarget,
+      attention_id: attentionId,
+      model_cost_usd: 0,
+    };
+  }
+
+  if (!prefs.enabled) return finishSilent('disabled');
   const uiPrefs = loadUiPrefs(input.db);
-  if (!uiPrefs.proactive_reminders_enabled && !explicitApprovalCandidate) {
+  if (!uiPrefs.proactive_reminders_enabled) {
     return finishSilent('proactive_preferences');
+  }
+  if (isUserActivelyEngaged(input.db, nowMs)) {
+    return {
+      skipped: true,
+      reason: 'user_actively_engaged',
+      trigger,
+      trigger_key: triggerKey,
+      decision: null,
+      candidate_key: candidate.key,
+      candidate_kind: candidate.kind,
+      surface_target: null,
+      attention_id: null,
+      model_cost_usd: 0,
+    };
   }
   if (trigger === 'event') {
     const cooldownUntil = state.event_cooldowns[triggerKey];

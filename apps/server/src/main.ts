@@ -1668,6 +1668,14 @@ export function startAiloraServer(
         sandboxStatusProbe.stop();
         litestreamStatusProbe.stop();
         systemTimer.stop();
+        await Promise.race([
+          steward.flushPendingExtractions().catch(() => undefined),
+          new Promise<void>((resolveWait) => {
+            const t = setTimeout(resolveWait, 1_500);
+            t.unref?.();
+          }),
+        ]);
+        steward.dispose();
         if (memoryExportTimer) clearTimeout(memoryExportTimer);
         unsubscribeClaims();
         await browserSessionManager.shutdown();

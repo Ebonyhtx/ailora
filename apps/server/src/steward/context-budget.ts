@@ -6,6 +6,7 @@
  */
 
 export const DEFAULT_MODEL_CONTEXT_WINDOW = 128_000;
+export const THREAD_CONTEXT_ASYNC_SOFT_WATER_RATIO = 0.6;
 export const THREAD_CONTEXT_HIGH_WATER_RATIO = 0.75;
 export const THREAD_CONTEXT_LOW_WATER_RATIO = 0.4;
 export const THREAD_CONTEXT_HARD_WATER_RATIO = 0.9;
@@ -31,17 +32,20 @@ export interface ContextBudgetParts {
 export interface ThreadContextBudgetBreakdown extends ContextBudgetParts {
   readonly totalTokens: number;
   readonly contextWindowTokens: number;
+  readonly asyncSoftWaterTokens: number;
   readonly highWaterTokens: number;
   readonly lowWaterTokens: number;
   readonly hardLimitTokens: number;
   readonly pressureRatio: number;
   readonly level: ContextLevel;
+  readonly shouldCompactAsyncSoft: boolean;
   readonly shouldCompactSoft: boolean;
   readonly shouldCompactHard: boolean;
 }
 
 export interface ContextThresholds {
   readonly contextWindowTokens: number;
+  readonly asyncSoftWaterTokens: number;
   readonly highWaterTokens: number;
   readonly lowWaterTokens: number;
   readonly hardLimitTokens: number;
@@ -71,6 +75,7 @@ export function resolveContextThresholds(contextWindow?: number | undefined): Co
   );
   return {
     contextWindowTokens,
+    asyncSoftWaterTokens: Math.floor(contextWindowTokens * THREAD_CONTEXT_ASYNC_SOFT_WATER_RATIO),
     highWaterTokens: Math.floor(contextWindowTokens * THREAD_CONTEXT_HIGH_WATER_RATIO),
     lowWaterTokens: Math.floor(contextWindowTokens * THREAD_CONTEXT_LOW_WATER_RATIO),
     hardLimitTokens: Math.floor(contextWindowTokens * THREAD_CONTEXT_HARD_WATER_RATIO),
@@ -107,6 +112,7 @@ export function buildContextBudgetBreakdown(
     ...thresholds,
     pressureRatio,
     level,
+    shouldCompactAsyncSoft: totalTokens >= thresholds.asyncSoftWaterTokens,
     shouldCompactSoft: totalTokens >= thresholds.highWaterTokens,
     shouldCompactHard: totalTokens >= thresholds.hardLimitTokens,
   };

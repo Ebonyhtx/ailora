@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   APP_BUNDLE_MAX_BYTES,
   APP_BUNDLE_MAX_FILE_BYTES,
@@ -39,7 +39,7 @@ import {
 import { exportBackupZip, planAndRestoreBackup } from '../interaction/backup.js';
 import { purgeUnreferencedLibraryPaths } from '../interaction/library-fs.js';
 import { createZipArchive, readZipArchive } from '../config/zip.js';
-import { runDeterministicAcceptance } from '../watch/acceptance-catalog.js';
+import { runCarrierFloor } from '../watch/carrier-floor.js';
 import { createSqliteFallbackDeskBridge } from '../orchestrator/run-worker.js';
 
 const SECRET = 'bundle-preview-secret-32-bytes-min';
@@ -1092,24 +1092,10 @@ describe('bundle publication bridge and deterministic acceptance', () => {
     }
   });
 
-  it('runs deterministic web checks for app_bundle targets and delegates browser smoke to verifyBundle', async () => {
+  it('runs Layer 0 carrier floor checks for app_bundle targets and fails closed on tampered blobs', async () => {
     const root = mkdtempSync(join(tmpdir(), 'ailora-bundle-accept-'));
-    const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
-      void db;
-      runMigrations(db);
       const { stored } = makeBundleFixture(root);
-      const verifyBundle = vi.fn(async () => ({
-        ok: true,
-        verifiable: true,
-        errors: [],
-        warnings: [],
-        smoke_tested_in_browser: true,
-        interactive_count: 1,
-      }));
-      const verifyHtml = vi.fn(async () => {
-        throw new Error('verifyHtml must not be used for app_bundle');
-      });
       const target = {
         title: 'Bundle App',
         kind: 'static_html',
@@ -1117,105 +1103,38 @@ describe('bundle publication bridge and deterministic acceptance', () => {
         presentationSurface: 'app_bundle' as const,
         bundleManifestJson: stored.manifestJson,
       };
-      const passed = await runDeterministicAcceptance({
+      const passed = await runCarrierFloor({
         runId: 'run_bundle_accept',
         dataDir: root,
         targets: [target],
-        browserPort: { verifyBundle, verifyHtml },
       });
       expect(passed.passed).toBe(true);
       expect(passed.status).toBe('passed');
-      expect(verifyBundle).toHaveBeenCalledTimes(1);
-      expect(verifyHtml).not.toHaveBeenCalled();
       expect(passed.checks.map((check) => check.check_id)).toEqual(
         expect.arrayContaining([
-          'web.file_exists_readable',
-          'web.size_within_limit',
-          'web.syntax_parse',
-          'web.static_self_contained_csp',
-          'web.browser_render_smoke',
+          'carrier.path_safe',
+          'carrier.file_readable',
+          'carrier.size_within_profile',
+          'carrier.snapshot_frozen',
+          'carrier.surface_compatible',
+          'carrier.bundle_manifest_valid',
+          'carrier.static_syntax_parse',
         ]),
       );
-      expect(
-        passed.checks.find((check) => check.check_id === 'web.syntax_parse')?.summary_ref,
-      ).toBe('bundle_static_syntax_ok');
-      expect(
-        passed.checks.find((check) => check.check_id === 'web.static_self_contained_csp')
-          ?.summary_ref,
-      ).toBe('bundle_surface_compatible');
-      expect(
-        passed.checks.find((check) => check.check_id === 'web.browser_render_smoke'),
-      ).toMatchObject({ status: 'passed', smoke_tested_in_browser: true });
 
-      // Browser failure surfaces honestly and never silently passes.
-      const failingBrowser = await runDeterministicAcceptance({
-        runId: 'run_bundle_accept_fail',
-        dataDir: root,
-        targets: [target],
-        browserPort: {
-          verifyBundle: async () => ({
-            ok: false,
-            verifiable: true,
-            errors: ['Uncaught page error: boom'],
-            warnings: [],
-            smoke_tested_in_browser: true,
-            interactive_count: 0,
-          }),
-        },
-      });
-      expect(failingBrowser.passed).toBe(false);
-      expect(failingBrowser.status).toBe('failed');
-      expect(
-        failingBrowser.checks.find((check) => check.check_id === 'web.browser_render_smoke')
-          ?.summary_ref,
-      ).toContain('boom');
-
-      // Tampered stored blob fails static checks before any browser call.
+      // Tampered stored blob fails carrier floor deterministically.
       writeFileSync(join(stored.bundleDirAbs, 'blobs', stored.files[0]!.sha256), Buffer.from('x'));
-      const tamperedBundle = vi.fn(async () => ({
-        ok: true,
-        verifiable: true,
-        errors: [],
-        warnings: [],
-        smoke_tested_in_browser: true,
-        interactive_count: 1,
-      }));
-      const tampered = await runDeterministicAcceptance({
+      const tampered = await runCarrierFloor({
         runId: 'run_bundle_accept_tamper',
         dataDir: root,
         targets: [target],
-        browserPort: { verifyBundle: tamperedBundle },
       });
       expect(tampered.passed).toBe(false);
-      expect(tamperedBundle).not.toHaveBeenCalled();
-
-      // Smoke-only criteria must still fail on manifest/blob verification before browser launch.
-      const smokeOnlyBundle = vi.fn(async () => ({
-        ok: true,
-        verifiable: true,
-        errors: [],
-        warnings: [],
-        smoke_tested_in_browser: true,
-        interactive_count: 1,
-      }));
-      const smokeOnlyTampered = await runDeterministicAcceptance({
-        runId: 'run_bundle_accept_smoke_only_tamper',
-        dataDir: root,
-        targets: [target],
-        checkCriteria: [{ check_id: 'web.browser_render_smoke' }],
-        browserPort: { verifyBundle: smokeOnlyBundle },
-      });
-      expect(smokeOnlyTampered.passed).toBe(false);
-      expect(smokeOnlyBundle).not.toHaveBeenCalled();
+      expect(tampered.status).toBe('failed');
       expect(
-        smokeOnlyTampered.checks.find((check) => check.check_id === 'web.browser_render_smoke'),
-      ).toMatchObject({
-        status: 'failed',
-        summary_ref: 'browser_smoke_not_run_static_checks_failed',
-        smoke_tested_in_browser: false,
-      });
+        tampered.checks.find((check) => check.check_id === 'carrier.bundle_manifest_valid')?.status,
+      ).toBe('failed');
     } finally {
-      db.close();
       rmSync(root, { recursive: true, force: true });
     }
   });

@@ -1,4 +1,6 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
+import emailAddresses from 'email-addresses';
+import { Webhook } from 'standardwebhooks';
 import {
   AiloraError,
   INBOUND_EMAIL_MAX_WEBHOOK_BYTES,
@@ -185,27 +187,27 @@ function readSignatureHeader(
   return collectHeaderEntries(headers, names).join(' ');
 }
 
-function decodeSvixSecret(secret: string): Buffer | null {
+function normalizeSvixSecret(secret: string): string | null {
   const trimmed = secret.trim();
   if (!trimmed.startsWith('whsec_')) return null;
   const raw = trimmed.slice('whsec_'.length);
   if (raw.length < 16 || raw.length > 512) return null;
-  // Normalize base64url to standard base64 if needed.
+  // Normalize base64url to canonical padded base64 for `standardwebhooks` (`@scure/base`).
   const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
   if (!/^[A-Za-z0-9+/]+=*$/.test(b64)) return null;
   try {
     const decoded = Buffer.from(b64, 'base64');
-    return decoded.length >= 12 ? decoded : null;
+    return decoded.length >= 12 ? `whsec_${decoded.toString('base64')}` : null;
   } catch {
     return null;
   }
 }
 
 /**
- * Cryptographic Svix / Standard Webhooks HMAC-SHA256 verification (ADR-0100).
- * Used identically by Resend (`email.received`) and AgentMail (`message.received`).
- * Fail-closed on missing/conflicting headers, invalid timestamp, expired replay window (>5 min),
- * malformed `whsec_` key, or constant-time signature mismatch over exact raw wire bytes.
+ * Cryptographic Svix / Standard Webhooks HMAC-SHA256 verification powered by `standardwebhooks`
+ * (ADR-0100 / ADR-0115). Used identically by Resend (`email.received`) and AgentMail
+ * (`message.received`). Fail-closed on missing/conflicting headers, invalid timestamp, expired
+ * replay window (>5 min), malformed `whsec_` key, or constant-time signature mismatch.
  */
 export function verifySvixWebhookSignature(input: {
   readonly rawBody: string | Uint8Array;
@@ -234,26 +236,54 @@ export function verifySvixWebhookSignature(input: {
   if (!Number.isFinite(timestampSec) || Math.abs(nowSec - timestampSec) > tolerance) {
     return { ok: false, reason: 'timestamp_out_of_window' };
   }
-  const keyBytes = decodeSvixSecret(input.secret);
-  if (!keyBytes) {
+  const normalizedSecret = normalizeSvixSecret(input.secret);
+  if (!normalizedSecret) {
     return { ok: false, reason: 'invalid_signing_secret' };
   }
-  const bodyBuf =
-    typeof input.rawBody === 'string'
-      ? Buffer.from(input.rawBody, 'utf8')
-      : Buffer.from(input.rawBody.buffer, input.rawBody.byteOffset, input.rawBody.byteLength);
-  const prefixBuf = Buffer.from(`${svixId}.${svixTimestamp}.`, 'utf8');
-  const expectedB64 = createHmac('sha256', keyBytes)
-    .update(prefixBuf)
-    .update(bodyBuf)
-    .digest('base64');
-  const expectedBuf = Buffer.from(expectedB64, 'utf8');
 
   // Support whitespace-separated signatures as well as RFC 9110 bare-comma or `, `-joined proxies.
-  const entries = svixSignature.split(/\s+|,(?=v\d+,)/).filter(Boolean);
-  for (const rawEntry of entries) {
-    // Fetch Headers joins repeated `svix-signature` headers with `, `; strip boundary commas.
-    const entry = rawEntry.replace(/^,+|,+$/g, '');
+  const normalizedEntries = svixSignature
+    .split(/\s+|,(?=v\d+,)/)
+    .map((entry) => entry.replace(/^,+|,+$/g, ''))
+    .filter(Boolean);
+
+  let webhook: Webhook;
+  try {
+    webhook = new Webhook(normalizedSecret);
+  } catch {
+    return { ok: false, reason: 'invalid_signing_secret' };
+  }
+
+  const bodyPayload =
+    typeof input.rawBody === 'string'
+      ? input.rawBody
+      : Buffer.from(input.rawBody.buffer, input.rawBody.byteOffset, input.rawBody.byteLength);
+
+  if (input.nowMs === undefined && input.toleranceSec === undefined) {
+    try {
+      webhook.verify(
+        bodyPayload,
+        {
+          'webhook-id': svixId,
+          'webhook-timestamp': svixTimestamp,
+          'webhook-signature': normalizedEntries.join(' '),
+        },
+        { jsonParse: false },
+      );
+      return { ok: true, svixId, timestampSec };
+    } catch (err) {
+      if (err instanceof Error && /timestamp/i.test(err.message)) {
+        return { ok: false, reason: 'timestamp_out_of_window' };
+      }
+      return { ok: false, reason: 'signature_mismatch' };
+    }
+  }
+
+  const expectedSigned = webhook.sign(svixId, new Date(timestampSec * 1000), bodyPayload);
+  const expectedSig = expectedSigned.startsWith('v1,') ? expectedSigned.slice(3) : expectedSigned;
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+
+  for (const entry of normalizedEntries) {
     const commaIdx = entry.indexOf(',');
     if (commaIdx <= 0) continue;
     const version = entry.slice(0, commaIdx);
@@ -269,9 +299,9 @@ export function verifySvixWebhookSignature(input: {
 }
 
 /**
- * Extracts exactly one plain email address from an RFC 5322 `From:` header.
+ * Extracts exactly one plain email address from an RFC 5322 `From:` header via `email-addresses`.
  * Defends against display-name spoofing (`"owner@example.com" <attacker@evil.example>` resolves to
- * `attacker@evil.example`) and fails closed (`null`) on multi-address or malformed headers.
+ * `attacker@evil.example`) and fails closed (`null`) on multi-address, group, or malformed headers.
  */
 export function extractSingleEmailAddress(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -279,51 +309,48 @@ export function extractSingleEmailAddress(raw: unknown): string | null {
   if (!trimmed || trimmed.length > 512) return null;
   if (trimmed.includes('\r') || trimmed.includes('\n')) return null;
 
-  const openCount = (trimmed.match(/</g) ?? []).length;
-  const closeCount = (trimmed.match(/>/g) ?? []).length;
-  if (openCount > 0 || closeCount > 0) {
-    if (openCount !== 1 || closeCount !== 1) return null;
-    const openIdx = trimmed.indexOf('<');
-    const closeIdx = trimmed.indexOf('>');
-    if (closeIdx <= openIdx + 1) return null;
-    if (trimmed.slice(closeIdx + 1).trim().length > 0) return null;
-    const displayPart = trimmed.slice(0, openIdx).trim();
-    // Reject unquoted commas/semicolons in the prefix, which signal multiple senders.
-    let inQuotes = false;
-    let escaped = false;
-    for (let i = 0; i < displayPart.length; i += 1) {
-      const ch = displayPart[i]!;
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (ch === '\\' && inQuotes) {
-        escaped = true;
-        continue;
-      }
-      if (ch === '"') {
-        inQuotes = !inQuotes;
-        continue;
-      }
-      if (!inQuotes && (ch === ',' || ch === ';')) return null;
-    }
-    if (inQuotes) return null;
-    return normalizeEmailAddress(trimmed.slice(openIdx + 1, closeIdx));
+  const parsed = emailAddresses.parseOneAddress({
+    input: trimmed,
+    rfc6532: true,
+    rejectTLD: true,
+  });
+  if (!parsed || parsed.type !== 'mailbox' || !parsed.address) {
+    return null;
   }
-
-  if (trimmed.includes(',') || trimmed.includes(';')) return null;
-  return normalizeEmailAddress(trimmed);
+  return normalizeEmailAddress(parsed.address);
 }
 
 function normalizeEmailListFromUnknown(raw: unknown): string[] {
   const candidates: string[] = [];
+  const collectFromString = (value: string) => {
+    const single = extractSingleEmailAddress(value);
+    if (single) {
+      candidates.push(single);
+      return;
+    }
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > 4096 || trimmed.includes('\r') || trimmed.includes('\n')) {
+      return;
+    }
+    const parsedList = emailAddresses.parseAddressList({
+      input: trimmed,
+      rfc6532: true,
+      rejectTLD: true,
+    });
+    if (!parsedList) return;
+    for (const entry of parsedList) {
+      if (entry.type === 'mailbox' && entry.address) {
+        const normalized = normalizeEmailAddress(entry.address);
+        if (normalized) candidates.push(normalized);
+      }
+    }
+  };
+
   if (typeof raw === 'string') {
-    const single = extractSingleEmailAddress(raw);
-    if (single) candidates.push(single);
+    collectFromString(raw);
   } else if (Array.isArray(raw)) {
     for (const item of raw) {
-      const extracted = extractSingleEmailAddress(item);
-      if (extracted) candidates.push(extracted);
+      if (typeof item === 'string') collectFromString(item);
     }
   }
   return normalizeEmailRecipientList([candidates]);

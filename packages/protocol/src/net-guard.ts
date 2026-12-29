@@ -216,3 +216,85 @@ export function hostMatchesEgressAllowlist(
   }
   return false;
 }
+
+/**
+ * Parses an HTTP CONNECT / Host authority (`host`, `host:port`, `[ipv6]:port`) into a normalized
+ * hostname and validated TCP port. Shared between `browser-ssrf-proxy` and `sandbox-broker`
+ * `egress-proxy` so authority parsing cannot drift (ADR-0115).
+ */
+export function parseProxyAuthority(
+  rawAuthority: string,
+  defaultPort: number,
+): { readonly host: string; readonly port: number } | null {
+  const value = rawAuthority.trim();
+  if (!value || /[\s/@]/.test(value)) return null;
+  let host: string;
+  let portStr: string | null = null;
+  if (value.startsWith('[')) {
+    const closeIdx = value.indexOf(']');
+    if (closeIdx < 2) return null;
+    host = value.slice(1, closeIdx);
+    const rest = value.slice(closeIdx + 1);
+    if (rest.startsWith(':')) portStr = rest.slice(1);
+    else if (rest.length > 0) return null;
+  } else {
+    const colonIdx = value.lastIndexOf(':');
+    if (colonIdx === 0) return null;
+    if (colonIdx > 0 && value.indexOf(':') === colonIdx) {
+      host = value.slice(0, colonIdx);
+      portStr = value.slice(colonIdx + 1);
+    } else {
+      host = value;
+    }
+  }
+  if (portStr !== null && !/^\d{1,5}$/.test(portStr)) return null;
+  const port = portStr !== null ? Number.parseInt(portStr, 10) : defaultPort;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const normalized = normalizeEgressHostname(host);
+  if (!normalized) return null;
+  return { host: normalized, port };
+}
+
+export const PROXY_HOP_BY_HOP_HEADERS: ReadonlySet<string> = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+]);
+
+/**
+ * Strips RFC 9110 hop-by-hop headers, `proxy-*` headers, and any headers nominated in
+ * `Connection:` before forwarding an HTTP proxy request upstream.
+ */
+export function stripProxyHopByHopHeaders(
+  rawHeaders: Readonly<Record<string, string | string[] | undefined>>,
+): Record<string, string | string[]> {
+  const connectionTokens = new Set<string>();
+  for (const [key, value] of Object.entries(rawHeaders)) {
+    if (key.toLowerCase() !== 'connection' || value === undefined) continue;
+    const values = Array.isArray(value) ? value : [value];
+    for (const part of values.join(',').split(',')) {
+      const token = part.trim().toLowerCase();
+      if (token) connectionTokens.add(token);
+    }
+  }
+  const out: Record<string, string | string[]> = {};
+  for (const [key, value] of Object.entries(rawHeaders)) {
+    if (value === undefined) continue;
+    const lower = key.toLowerCase();
+    if (
+      lower.startsWith('proxy-') ||
+      PROXY_HOP_BY_HOP_HEADERS.has(lower) ||
+      connectionTokens.has(lower)
+    ) {
+      continue;
+    }
+    out[key] = value;
+  }
+  return out;
+}

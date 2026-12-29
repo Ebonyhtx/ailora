@@ -12,6 +12,7 @@ import {
   type VoiceErrorCode,
 } from '@ailora/protocol';
 import { buildWorkerChildEnv } from '../../config/child-env.js';
+import { killProcessTree } from '../../config/process-tree.js';
 
 const STARTUP_TIMEOUT_MS = 30_000;
 const SESSION_START_TIMEOUT_MS = 10_000;
@@ -596,27 +597,8 @@ export class VoiceSidecarManager {
     } catch {
       // ignore
     }
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      // ignore
-    }
-    // Escalate to SIGKILL if a Python/ONNX inference thread ignores SIGTERM (ADR-0111).
-    // Note: Node.js sets `child.killed = true` synchronously when SIGTERM is sent, so check
-    // `exitCode === null && signalCode === null` rather than `!child.killed`.
-    if (child.exitCode === null && child.signalCode === null) {
-      const sigkillTimer = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) {
-          try {
-            child.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
-        }
-      }, 1_500);
-      sigkillTimer.unref?.();
-      child.once('exit', () => clearTimeout(sigkillTimer));
-    }
+    // Escalate to SIGKILL if a Python/ONNX inference thread ignores SIGTERM (ADR-0111 / ADR-0115).
+    killProcessTree(child, { hardKillAfterMs: 1_500 });
   }
 
   async openSession(input: {

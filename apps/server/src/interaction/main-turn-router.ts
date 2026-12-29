@@ -1594,16 +1594,14 @@ export class MainTurnRouter {
         (t) => t.name === 'manage_commitment' && t.ok && t.meta?.['one_shot'] === true,
       );
       if (!wasAborted && !createdOneShotCommitment && !isEmailTaintedTurn) {
-        void this.steward
-          .processTurnAsync({
-            traceId,
-            threadId: input.threadId,
-            messageId: userMsg.id,
-            userText: displayFallbackText,
-            recentContextText: context.historyTextLines.slice(-4).join('\n'),
-            nowIso: doneIso,
-          })
-          .then((res) => {
+        this.steward.enqueueTurnForExtraction({
+          traceId,
+          threadId: input.threadId,
+          messageId: userMsg.id,
+          userText: displayFallbackText,
+          recentContextText: context.historyTextLines.slice(-4).join('\n'),
+          nowIso: doneIso,
+          onExtracted: (res) => {
             if (res.extractedClaims.length > 0) {
               this.runtimeProjector?.syncIdentityDocs(
                 { displayName: loadCharacterState(this.db).character.display_name },
@@ -1611,18 +1609,23 @@ export class MainTurnRouter {
               );
             }
             this.wsHub?.flushPendingEvents();
-          })
-          .catch(() => undefined);
+          },
+        });
       }
 
       if (!wasAborted && !createdOneShotCommitment) {
+        // Post-turn `userMsg` and `replyMsg` are already persisted in history, so zero out
+        // pre-turn current-user/attachment estimates to avoid double-counting them in the ledger.
         void this.compactor
           .maybeCompactThreadAsync({
             threadId: input.threadId,
             traceId,
             contextWindow: routeMeta.inferred.contextWindow,
-            baseParts: context.baseBudgetParts,
-            excludeMessageId: userMsg.id,
+            baseParts: {
+              ...context.baseBudgetParts,
+              currentUserTokens: 0,
+              attachmentTokens: 0,
+            },
           })
           .catch(() => undefined);
       }

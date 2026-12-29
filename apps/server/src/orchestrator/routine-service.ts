@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { Cron } from 'croner';
 import { AiloraError, WorkerAdapterKindSchema, safeJsonParse } from '@ailora/protocol';
 import { z } from 'zod';
 import {
@@ -85,102 +86,19 @@ const CRON_ALIASES: Readonly<Record<string, string>> = {
   '@weekly': '0 8 * * 1',
 };
 
-function matchesCronField(field: string, value: number, min: number, max: number): boolean {
-  if (field === '*') return true;
-  for (const part of field.split(',')) {
-    const [rangePart, stepPart] = part.split('/');
-    const step = stepPart ? Number.parseInt(stepPart, 10) : 1;
-    if (!Number.isInteger(step) || step < 1) {
-      throw new AiloraError('ERR_VALIDATION', `Invalid cron step "${part}"`);
-    }
-
-    if (rangePart === '*') {
-      if ((value - min) % step === 0) return true;
-      continue;
-    }
-
-    if (rangePart?.includes('-')) {
-      const [loRaw, hiRaw] = rangePart.split('-');
-      const lo = Number.parseInt(loRaw ?? '', 10);
-      const hi = Number.parseInt(hiRaw ?? '', 10);
-      if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo < min || hi > max || lo > hi) {
-        throw new AiloraError('ERR_VALIDATION', `Invalid cron range "${part}"`);
-      }
-      if (value >= lo && value <= hi && (value - lo) % step === 0) return true;
-      continue;
-    }
-
-    const exact = Number.parseInt(rangePart ?? '', 10);
-    if (!Number.isInteger(exact) || exact < min || exact > max) {
-      throw new AiloraError('ERR_VALIDATION', `Invalid cron value "${part}"`);
-    }
-    if (value === exact) return true;
-  }
-  return false;
-}
-
-function extractZonedCalendarFields(
-  date: Date,
-  timeZone: string,
-): {
-  readonly minute: number;
-  readonly hour: number;
-  readonly dom: number;
-  readonly month: number;
-  readonly dow: number;
-} {
-  if (!timeZone || timeZone === 'UTC' || timeZone === 'Etc/UTC') {
-    return {
-      minute: date.getUTCMinutes(),
-      hour: date.getUTCHours(),
-      dom: date.getUTCDate(),
-      month: date.getUTCMonth() + 1,
-      dow: date.getUTCDay(),
-    };
-  }
+function resolveSafeCronTimeZone(timeZone: string): string {
+  if (!timeZone || timeZone === 'UTC' || timeZone === 'Etc/UTC') return 'UTC';
   try {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      weekday: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    }).formatToParts(date);
-    const get = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value ?? '';
-    const dowMap: Readonly<Record<string, number>> = {
-      Sun: 0,
-      Mon: 1,
-      Tue: 2,
-      Wed: 3,
-      Thu: 4,
-      Fri: 5,
-      Sat: 6,
-    };
-    const hourRaw = Number.parseInt(get('hour'), 10);
-    return {
-      minute: Number.parseInt(get('minute'), 10),
-      hour: hourRaw === 24 ? 0 : hourRaw,
-      dom: Number.parseInt(get('day'), 10),
-      month: Number.parseInt(get('month'), 10),
-      dow: dowMap[get('weekday')] ?? date.getUTCDay(),
-    };
+    new Intl.DateTimeFormat('en-US', { timeZone }).format(0);
+    return timeZone;
   } catch {
-    return {
-      minute: date.getUTCMinutes(),
-      hour: date.getUTCHours(),
-      dom: date.getUTCDate(),
-      month: date.getUTCMonth() + 1,
-      dow: date.getUTCDay(),
-    };
+    return 'UTC';
   }
 }
 
 /**
  * Computes the next execution timestamp strictly after `afterMs` for standard 5-field cron expressions
- * (evaluated in `timeZone`, defaulting to UTC for deterministic tests) or `@once`.
+ * (evaluated in `timeZone`, defaulting to UTC for deterministic tests) or `@once`, powered by `croner`.
  */
 export function computeNextCronTimestamp(
   rawExpr: string,
@@ -196,29 +114,26 @@ export function computeNextCronTimestamp(
   if (fields.length !== 5) {
     throw new AiloraError('ERR_VALIDATION', `Expected 5-field cron expression, got "${rawExpr}"`);
   }
-  const [minF, hourF, domF, monF, dowF] = fields as [string, string, string, string, string];
 
-  const startMinuteMs = Math.floor(afterMs / 60_000) * 60_000 + 60_000;
-  // Scan up to 32 days (46,080 minutes) deterministically cleanly covering @weekly/@daily/hourly.
-  for (let i = 0; i < 46_080; i++) {
-    const candidate = new Date(startMinuteMs + i * 60_000);
-    const { minute, hour, dom, month, dow } = extractZonedCalendarFields(candidate, timeZone);
-
-    if (
-      matchesCronField(minF, minute, 0, 59) &&
-      matchesCronField(hourF, hour, 0, 23) &&
-      matchesCronField(domF, dom, 1, 31) &&
-      matchesCronField(monF, month, 1, 12) &&
-      matchesCronField(dowF, dow, 0, 6)
-    ) {
-      return candidate.toISOString();
-    }
+  const resolvedTz = resolveSafeCronTimeZone(timeZone);
+  let next: Date | null;
+  try {
+    const job = new Cron(expr, {
+      mode: '5-part',
+      timezone: resolvedTz,
+      paused: true,
+    });
+    next = job.nextRun(new Date(afterMs));
+  } catch (err) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Invalid cron expression "${rawExpr}": ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
-
-  throw new AiloraError(
-    'ERR_VALIDATION',
-    `No valid execution window found within 32 days for "${rawExpr}"`,
-  );
+  if (!next) {
+    throw new AiloraError('ERR_VALIDATION', `No valid execution window found for "${rawExpr}"`);
+  }
+  return next.toISOString();
 }
 
 export interface RegisterRoutineInput {
