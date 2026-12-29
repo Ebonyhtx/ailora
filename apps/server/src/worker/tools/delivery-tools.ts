@@ -18,6 +18,10 @@ import {
   scanBundleDirectory,
   storeBundleDirectory,
 } from '../../config/bundle-static.js';
+import {
+  hasValidHostHtmlSmokeReceiptForHtml,
+  recordHostHtmlSmokeReceipt,
+} from '../../config/html-smoke-receipt.js';
 import { guessMimeType } from '../../config/workspace-fs.js';
 import {
   appendAuditLog,
@@ -548,19 +552,7 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
 
         if (boardRequests.length > 0) {
           const requestedKind = spec.metadata?.['task_kind'];
-          const intentHay = `${spec.title} ${spec.intent}`;
-          const explicitlyApp =
-            requestedKind === 'interactive_app' ||
-            /(?:应用|画板|网页|面板|计算器|计时|清单|打卡|图表|看板|转盘|web\b|html\b|app\b|board\b|widget|dashboard|tracker)/i.test(
-              intentHay,
-            );
-          const isDocumentTask =
-            requestedKind === 'document' ||
-            (!explicitlyApp &&
-              /(?:文章|散文|随笔|日记|故事|小说|作文|文档|笔记|报告|摘要|总结|书评|随感|随记|essay|article|report|document|note|markdown)/i.test(
-                intentHay,
-              ));
-          if (isDocumentTask) {
+          if (requestedKind === 'document') {
             return {
               ok: false,
               error:
@@ -755,8 +747,13 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
                 continue;
               }
               const rawHtml = readFileSync(htmlRes.absPath, 'utf8');
+              const alreadySmokeVerified = hasValidHostHtmlSmokeReceiptForHtml(
+                ctx.db,
+                spec.runId,
+                rawHtml,
+              );
               const verification = await verifyInteractiveAppHtml(rawHtml, {
-                runBrowserSmoke: true,
+                runBrowserSmoke: !alreadySmokeVerified,
                 browserPort: ctx.browserSessionManager,
                 runId: spec.runId,
               });
@@ -769,6 +766,12 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
                     verification.errors.join('; ') || 'Browser verification unavailable or failed.',
                 });
                 continue;
+              }
+              if (verification.smokeTestedInBrowser) {
+                recordHostHtmlSmokeReceipt(ctx.db, spec.runId, {
+                  rawHtml,
+                  sanitizedHtml: sanitizeBoardHtml(rawHtml),
+                });
               }
               const normPath = htmlRes.relPosix.replace(/^\//, '');
               const prePublished = state.deliverables.find(

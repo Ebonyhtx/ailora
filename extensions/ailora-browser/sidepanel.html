@@ -75,6 +75,15 @@
         <p class="sp-muted sp-xs">
           默认无需手动填令牌，直接点击「一键连接 Ailora」即可；撤销令牌会立即断开并清理本地记录。
         </p>
+        <div class="sp-never-share-block">
+          <div class="sp-drawer-head">
+            <h3>永不共享站点</h3>
+          </div>
+          <div id="neverShareList" class="sp-never-share-list"></div>
+          <p id="neverShareEmpty" class="sp-muted sp-xs">
+            暂无禁止站点。在敏感网站（如网银、密码管理）上点「永不共享」即可永久排除。
+          </p>
+        </div>
       </section>
 
       <section id="onboardingCard" class="sp-onboarding">
@@ -100,7 +109,7 @@
             手动填写连接地址或配对码
           </button>
           <p class="sp-muted sp-xs">
-            不导出 Cookie 或密码；涉及付款、删除与外发信息时依然会停下来请你确认。
+            仅协同你放进「Ailora」标签组的网页，不收集无关标签页与浏览记录；遇到密码框、跨站跳转、付款、删除与外发都会停下来请你确认。
           </p>
         </div>
       </section>
@@ -127,7 +136,7 @@
             />
             <p class="sp-empty-title">随时开口，我在旁边</p>
             <p class="sp-muted sp-xs">
-              我能直接看到并协助操作你当前打开的网页，也可以随时切回纯对话模式。
+              把需要协助的网页点一下「加入标签组」（或拖进红色 Ailora 标签组），其他标签页不会被访问。
             </p>
             <div class="sp-chips">
               <button
@@ -169,16 +178,27 @@
                 <span id="tabBadge" class="sp-context-dot" data-granted="false" aria-hidden="true"></span>
                 <span id="tabInfo" class="sp-context-title">正在读取当前标签页…</span>
               </div>
-              <button
-                id="companionToggle"
-                class="sp-toggle-pill"
-                type="button"
-                role="switch"
-                aria-checked="true"
-                title="开启后，Ailora 可直接查看与协助操作当前标签页"
-              >
-                <span id="companionToggleLabel">协同浏览</span>
-              </button>
+              <div class="sp-context-actions">
+                <button
+                  id="neverShareBtn"
+                  class="sp-never-share-pill"
+                  type="button"
+                  title="将当前网站加入永不共享名单"
+                  hidden
+                >
+                  永不共享
+                </button>
+                <button
+                  id="companionToggle"
+                  class="sp-toggle-pill"
+                  type="button"
+                  role="switch"
+                  aria-checked="false"
+                  title="把当前标签页加入或移出「Ailora」专用标签组"
+                >
+                  <span id="companionToggleLabel">加入标签组</span>
+                </button>
+              </div>
             </div>
 
             <div class="sp-composer-input-row">

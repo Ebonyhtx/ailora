@@ -177,6 +177,7 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
           deliverable_count: 1,
           artifact_kind: 'markdown_document',
           artifact_kinds: ['markdown_document'],
+          verify_depth: 'deep',
         },
         { criteria: ['内容准确'] },
       );
@@ -296,6 +297,7 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
           deliverable_count: 1,
           artifact_kind: 'markdown_document',
           artifact_kinds: ['markdown_document'],
+          verify_depth: 'deep',
         },
         {
           criteria: ['内容准确'],
@@ -307,6 +309,12 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
         runId: semanticRun,
         createdBy: 'main',
         acceptanceCriteria: [],
+        verificationBrief: {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+          verify_depth: 'auto',
+        },
       });
       expect(downgrade.route_downgrade_prevented).toBe(true);
       expect(downgrade.routeDecision.route).toBe('independent_eval');
@@ -500,6 +508,7 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
           deliverable_count: 1,
           artifact_kind: 'markdown_document',
           artifact_kinds: ['markdown_document'],
+          verify_depth: 'deep',
         },
         { title: '写一篇随笔', criteria: ['旧要求：内容准确'] },
       );

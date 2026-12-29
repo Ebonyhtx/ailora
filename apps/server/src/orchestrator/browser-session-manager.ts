@@ -89,6 +89,93 @@ interface BrowserSessionRow {
   updated_at: string;
 }
 
+const SHARED_TENANT_HOSTING_SUFFIXES = new Set([
+  'github.io',
+  'gitlab.io',
+  'pages.dev',
+  'workers.dev',
+  'vercel.app',
+  'netlify.app',
+  'herokuapp.com',
+  'appspot.com',
+  'web.app',
+  'firebaseapp.com',
+  'azurewebsites.net',
+  'cloudfront.net',
+  'amazonaws.com',
+  'onrender.com',
+  'fly.dev',
+  'railway.app',
+]);
+
+const MULTI_LABEL_PUBLIC_SUFFIXES = new Set([
+  'co.uk',
+  'org.uk',
+  'ac.uk',
+  'gov.uk',
+  'com.cn',
+  'net.cn',
+  'org.cn',
+  'gov.cn',
+  'edu.cn',
+  'com.au',
+  'net.au',
+  'org.au',
+  'co.jp',
+  'ne.jp',
+  'or.jp',
+  'com.hk',
+  'com.tw',
+  'com.sg',
+  'co.kr',
+  'com.br',
+  'co.in',
+  'co.nz',
+  'com.mx',
+]);
+
+function isIpOrLocalHost(hostname: string): boolean {
+  if (!hostname || hostname === 'localhost' || !hostname.includes('.')) return true;
+  if (hostname.includes(':')) return true;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) return true;
+  return false;
+}
+
+function registrableBaseDomain(hostname: string): string | null {
+  const clean = hostname.toLowerCase().replace(/\.$/, '');
+  if (isIpOrLocalHost(clean)) return null;
+  const parts = clean.split('.').filter(Boolean);
+  if (parts.length < 2) return null;
+  const lastTwo = parts.slice(-2).join('.');
+  if (SHARED_TENANT_HOSTING_SUFFIXES.has(lastTwo)) {
+    // Subdomains under multi-tenant hosting suffixes are separate origins (never same site).
+    return clean;
+  }
+  if (MULTI_LABEL_PUBLIC_SUFFIXES.has(lastTwo)) {
+    return parts.length >= 3 ? parts.slice(-3).join('.') : null;
+  }
+  return lastTwo;
+}
+
+function isSameBaseDomainOrigin(originA: string, originB: string): boolean {
+  try {
+    const urlA = new URL(originA);
+    const urlB = new URL(originB);
+    // Require exact scheme and port parity (never downgrade https -> http or hop ports).
+    if (urlA.protocol !== urlB.protocol) return false;
+    if (urlA.port !== urlB.port) return false;
+    const hostA = urlA.hostname.toLowerCase().replace(/\.$/, '');
+    const hostB = urlB.hostname.toLowerCase().replace(/\.$/, '');
+    if (hostA === hostB) return true;
+    const baseA = registrableBaseDomain(hostA);
+    const baseB = registrableBaseDomain(hostB);
+    if (!baseA || !baseB) return false;
+    return baseA === baseB;
+  } catch {
+    return false;
+  }
+}
+
 export interface BrowserLiveCardCallbacks {
   create(input: { readonly session: BrowserSessionRecord; readonly threadId: string }): {
     readonly cardId: string;
@@ -404,6 +491,8 @@ export class BrowserSessionManager implements BrowserSessionPort {
   private readonly authenticatedSessions = new Set<string>();
   /** Live `/ws/browser/:id` state observers notified on in-page navigations and tab switches (ADR-0106). */
   private readonly liveStateListeners = new Map<string, Set<() => void>>();
+  /** Maps active `extension-tab` session IDs to their owning bridge `token_id` (ADR-0112 B6). */
+  private readonly sessionBridgeTokens = new Map<string, string>();
 
   constructor(private readonly options: BrowserSessionManagerOptions) {
     this.engine = options.managedEngine ?? new PlaywrightCdpBrowserEngine();
@@ -874,6 +963,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       runIdOrNull ?? undefined,
     );
     let origin = '';
+    let extensionTokenId: string | undefined;
     if (provider === 'extension-tab') {
       if (effectiveOriginChannel === 'inbound_email') {
         throw new AiloraError(
@@ -892,7 +982,16 @@ export class BrowserSessionManager implements BrowserSessionPort {
       if (!tabId) {
         throw new AiloraError('ERR_VALIDATION', 'extension-tab sessions require a granted tab_id');
       }
-      const grant = this.bridge.listActiveGrants().find((g) => g.tab_id === tabId);
+      // ADR-0112 (B6): bind extension-tab sessions by (token_id, tab_id) when tokenId is supplied,
+      // and prefer connected grants so identical numeric tab IDs across browsers never collide.
+      const connectedGrants = this.bridge.listConnectedGrants();
+      const grant =
+        (input.tokenId
+          ? connectedGrants.find((g) => g.token_id === input.tokenId && g.tab_id === tabId)
+          : connectedGrants.find((g) => g.connected && g.tab_id === tabId)) ??
+        (input.tokenId
+          ? this.bridge.listActiveGrants(input.tokenId).find((g) => g.tab_id === tabId)
+          : this.bridge.listActiveGrants().find((g) => g.tab_id === tabId));
       if (!grant) {
         throw new AiloraError(
           'ERR_BROWSER_BRIDGE_UNAVAILABLE',
@@ -900,17 +999,25 @@ export class BrowserSessionManager implements BrowserSessionPort {
         );
       }
       origin = grant.origin;
+      extensionTokenId = grant.token_id;
       // ADR-0109: reuse an existing open agent session for the same (run_id, extension-tab, tab_id)
       // instead of spawning duplicate browser_sessions rows on repeated worker tool calls.
       if (runIdOrNull && input.actor !== 'user') {
-        const existing = this.options.db
+        const existingRows = this.options.db
           .prepare(
             `SELECT * FROM browser_sessions
              WHERE run_id = ? AND provider = 'extension-tab' AND tab_id = ? AND state != 'closed'
-             ORDER BY updated_at DESC LIMIT 1`,
+             ORDER BY updated_at DESC`,
           )
-          .get(runIdOrNull, tabId) as unknown as BrowserSessionRow | undefined;
+          .all(runIdOrNull, tabId) as unknown as BrowserSessionRow[];
+        const existing = existingRows.find((candidate) => {
+          const boundToken = this.sessionBridgeTokens.get(candidate.id);
+          return !boundToken || boundToken === extensionTokenId;
+        });
         if (existing) {
+          if (extensionTokenId && !this.sessionBridgeTokens.has(existing.id)) {
+            this.sessionBridgeTokens.set(existing.id, extensionTokenId);
+          }
           if (input.url) {
             const navResult = await this.performAction({
               session_id: existing.id,
@@ -975,6 +1082,9 @@ export class BrowserSessionManager implements BrowserSessionPort {
         nowIso,
         nowIso,
       );
+    if (extensionTokenId) {
+      this.sessionBridgeTokens.set(sessionId, extensionTokenId);
+    }
     this.recordEvent(
       sessionId,
       standaloneUserSession ? 'user' : 'system',
@@ -1115,10 +1225,43 @@ export class BrowserSessionManager implements BrowserSessionPort {
     }
   }
 
+  private isOriginGrantedInExtensionGroup(
+    sessionId: string,
+    origin: string,
+    excludeTabId?: string | null | undefined,
+  ): boolean {
+    const boundTokenId = this.sessionBridgeTokens.get(sessionId);
+    return this.bridge
+      .listConnectedGrants()
+      .some(
+        (grant) =>
+          grant.connected &&
+          (!boundTokenId || grant.token_id === boundTokenId) &&
+          (!excludeTabId || grant.tab_id !== excludeTabId) &&
+          grant.origin === origin,
+      );
+  }
+
+  private async validatePublicUrlWithoutDomainCheck(rawUrl: string): Promise<string> {
+    if (isPrivateOrLocalUrl(rawUrl)) {
+      throw new AiloraError(
+        'ERR_SSRF_BLOCKED',
+        'Browser navigation to private/local URLs is blocked',
+      );
+    }
+    const url = new URL(rawUrl);
+    const dnsValidator = this.options.validateRequestUrl ?? validateBrowserRequestUrl;
+    if (dnsValidator) {
+      await dnsValidator(url.toString());
+    }
+    return url.toString();
+  }
+
   private async assertUrlAllowed(
     session: BrowserSessionRow,
     rawUrl: string,
     actor: 'agent' | 'user' = 'agent',
+    options?: { readonly excludeTabId?: string | null | undefined },
   ): Promise<string> {
     if (isPrivateOrLocalUrl(rawUrl)) {
       throw new AiloraError(
@@ -1131,13 +1274,25 @@ export class BrowserSessionManager implements BrowserSessionPort {
     const allowed = parseStringArray(session.allowed_domains_json);
     const userUnrestricted =
       actor === 'user' && (session.state === 'user_takeover' || allowed.length === 0);
-    // ADR-0109: connected local Chrome companion tabs can follow public http(s) links/navigations
-    // across origins (e.g. clicking into a live stream or search result) while keeping private/local
-    // SSRF blocking unconditionally enforced.
-    const companionPublicNav = session.provider === 'extension-tab' && Boolean(origin);
+    // ADR-0112 (S3, BLOCK-2): extension-tab sessions stay confined to explicitly allowed origins
+    // or origins already granted on a *distinct* user-opened tab inside the `Ailora` Tab Group.
+    // Excluding `session.tab_id` for same-tab agent actions prevents a cross-origin link click or
+    // redirect on the current tab from self-approving its new origin and expanding
+    // `allowed_domains_json`, while explicit `tabs(switch)` passes the *previous* tab id so the
+    // distinct target tab's grant is honored.
+    const excludeTabId =
+      options && 'excludeTabId' in options
+        ? options.excludeTabId
+        : actor === 'agent'
+          ? session.tab_id
+          : undefined;
+    const grantedInAiloraGroup =
+      session.provider === 'extension-tab' &&
+      Boolean(origin) &&
+      this.isOriginGrantedInExtensionGroup(session.id, origin!, excludeTabId);
     if (
       !userUnrestricted &&
-      !companionPublicNav &&
+      !grantedInAiloraGroup &&
       (!origin || !originMatchesAllowedDomains(url.toString(), allowed))
     ) {
       throw new AiloraError(
@@ -1150,7 +1305,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
     if (dnsValidator) {
       await dnsValidator(url.toString());
     }
-    if ((userUnrestricted || companionPublicNav) && origin && !allowed.includes(origin)) {
+    if ((userUnrestricted || grantedInAiloraGroup) && origin && !allowed.includes(origin)) {
       const nextAllowed = [...allowed, origin].slice(0, 24);
       this.updateSessionRow(
         session.id,
@@ -1230,15 +1385,19 @@ export class BrowserSessionManager implements BrowserSessionPort {
       | 'browser_scroll'
       | 'browser_screenshot'
       | 'browser_click'
-      | 'browser_type';
+      | 'browser_type'
+      | 'browser_delete'
+      | 'browser_send';
     readonly origin: string;
     readonly effects: readonly BrowserStructuredEffect[];
     readonly action?: 'click' | 'type' | undefined;
     readonly impactSummary: string;
+    readonly riskTier?: 'low' | 'medium' | 'high' | undefined;
     /** Prefer a fresh once approval for this exact action over a reusable grant. */
     readonly preferActiveApproval?: boolean | undefined;
     readonly deferConsumption?: boolean | undefined;
     readonly originChannel?: string | undefined;
+    readonly crossOriginJump?: boolean | undefined;
   }): AuthorizedActionRequest | undefined {
     const origin = normalizeOrigin(input.origin, { assumeHttps: true });
     if (!origin) {
@@ -1260,6 +1419,9 @@ export class BrowserSessionManager implements BrowserSessionPort {
     }
     const runId = input.session.run_id ?? 'browser';
     const nowMs = this.nowMs();
+    const resolvedRiskTier =
+      input.riskTier ??
+      (input.useCase === 'browser_delete' || input.useCase === 'browser_send' ? 'high' : 'medium');
     let approvalId = input.request.approval_id;
     if (!approvalId && input.preferActiveApproval) {
       const active = this.options.approvalGate.findActiveApprovalForRun({
@@ -1267,24 +1429,32 @@ export class BrowserSessionManager implements BrowserSessionPort {
         destination: origin,
         use_case: input.useCase,
         run_id: runId,
-        risk_tier: 'medium',
+        risk_tier: resolvedRiskTier,
         nowMs,
       });
       if (active) approvalId = active.id;
     }
     const isReadOnlyEffects =
       input.effects.length > 0 && input.effects.every((effect) => effect === 'read_only');
-    // ADR-0108 / ADR-0109: a host-verified actively connected local Chrome companion tab authorizes
-    // non-red-line browsing & interactive UI control on that tab (payments, deletes, external sends,
-    // credentials, permission_mode='ask', browser='deny', and inbound_email stay strictly fail-closed);
-    // clean unauthenticated cloud sessions honor web_fetch === 'auto' for read-only actions only.
+    // ADR-0108 / ADR-0109 / ADR-0112: a host-verified actively connected local Chrome tab inside
+    // the `Ailora` Tab Group authorizes non-red-line browsing & UI interactions on its authorized
+    // origin (cross-origin jumps to unauthorized domains, payments, deletes, external sends, form
+    // submits, password fields, credentials, permission_mode='ask', browser='deny', and
+    // inbound_email stay strictly fail-closed).
+    const boundTokenId = this.sessionBridgeTokens.get(input.session.id);
     const extensionTabGranted =
       input.session.provider === 'extension-tab' &&
       Boolean(input.session.tab_id) &&
       input.originChannel !== 'inbound_email' &&
+      input.crossOriginJump !== true &&
       this.bridge
         .listConnectedGrants()
-        .some((grant) => grant.connected && grant.tab_id === input.session.tab_id);
+        .some(
+          (grant) =>
+            grant.connected &&
+            grant.tab_id === input.session.tab_id &&
+            (!boundTokenId || grant.token_id === boundTokenId),
+        );
     const sessionAuthenticated =
       this.authenticatedSessions.has(input.session.id) ||
       this.sessionSecrets.has(input.session.id) ||
@@ -1307,7 +1477,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       ...(input.request.routine_id ? { routine_id: input.request.routine_id } : {}),
       ...(input.request.permission_mode ? { permission_mode: input.request.permission_mode } : {}),
       ...(input.originChannel ? { origin_channel: input.originChannel } : {}),
-      risk_tier: 'medium',
+      risk_tier: resolvedRiskTier,
       detail: {
         origin,
         effects: [...input.effects],
@@ -2109,8 +2279,13 @@ export class BrowserSessionManager implements BrowserSessionPort {
       }
     } else if (row.tab_id) {
       // Best-effort indicator cleanup on the granted Chrome extension tab.
+      const boundTokenId = this.sessionBridgeTokens.get(sessionId);
       await this.bridge
-        .dispatchAction({ tabId: row.tab_id, action: 'close' })
+        .dispatchAction({
+          ...(boundTokenId ? { tokenId: boundTokenId } : {}),
+          tabId: row.tab_id,
+          action: 'close',
+        })
         .catch(() => undefined);
     }
     const closed = this.updateSessionRow(
@@ -2127,6 +2302,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
     );
     this.recordEvent(sessionId, actor, 'close', closed.url, true, { reason }, nowIso);
     this.authenticatedSessions.delete(sessionId);
+    this.sessionBridgeTokens.delete(sessionId);
     this.recordFootprint(closed, reason, nowIso);
     appendAuditLog(this.options.db, {
       actor: `browser:${actor}`,
@@ -2164,6 +2340,29 @@ export class BrowserSessionManager implements BrowserSessionPort {
   }
 
   /**
+   * Lists active run IDs currently owning `extension-tab` sessions bound to a given extension
+   * bridge token so Side Panel emergency stop cancels cross-thread/routine runs too.
+   */
+  listActiveExtensionRunIdsForToken(tokenId: string): string[] {
+    const rows = this.options.db
+      .prepare(
+        `SELECT id, run_id, tab_id FROM browser_sessions
+         WHERE provider = 'extension-tab' AND state != 'closed' AND run_id IS NOT NULL`,
+      )
+      .all() as Array<{ id: string; run_id: string | null; tab_id: string | null }>;
+    const tokenTabIds = new Set(this.bridge.listActiveGrants(tokenId).map((g) => g.tab_id));
+    const runIds = new Set<string>();
+    for (const row of rows) {
+      if (!row.run_id) continue;
+      const boundToken = this.sessionBridgeTokens.get(row.id);
+      if (boundToken === tokenId || (!boundToken && row.tab_id && tokenTabIds.has(row.tab_id))) {
+        runIds.add(row.run_id);
+      }
+    }
+    return [...runIds];
+  }
+
+  /**
    * Closes all active `extension-tab` sessions bound to a thread or a specific extension bridge
    * token (including cross-thread routine/branch sessions operating tabs granted by that token)
    * when invoked from Side Panel emergency stop (ADR-0111).
@@ -2187,16 +2386,29 @@ export class BrowserSessionManager implements BrowserSessionPort {
     }
     const sql =
       clauses.length > 0
-        ? `SELECT DISTINCT bs.id FROM browser_sessions bs
+        ? `SELECT DISTINCT bs.id, bs.thread_id, r.thread_id AS run_thread_id FROM browser_sessions bs
            LEFT JOIN runs r ON r.id = bs.run_id
            WHERE bs.provider = 'extension-tab'
              AND bs.state != 'closed'
              AND (${clauses.join(' OR ')})`
-        : `SELECT id FROM browser_sessions
+        : `SELECT id, thread_id, NULL AS run_thread_id FROM browser_sessions
            WHERE provider = 'extension-tab' AND state != 'closed'`;
-    const rows = this.options.db.prepare(sql).all(...params) as Array<{ id: string }>;
+    const rows = this.options.db.prepare(sql).all(...params) as Array<{
+      id: string;
+      thread_id: string | null;
+      run_thread_id: string | null;
+    }>;
     let closedCount = 0;
     for (const row of rows) {
+      if (tokenId) {
+        const boundToken = this.sessionBridgeTokens.get(row.id);
+        const matchesThread =
+          Boolean(threadId) && (row.thread_id === threadId || row.run_thread_id === threadId);
+        // Never close a same-numbered tab owned by another paired Chrome browser.
+        if (boundToken && boundToken !== tokenId && !matchesThread) {
+          continue;
+        }
+      }
       try {
         await this.closeSession(row.id, reason, 'user');
         closedCount += 1;
@@ -2261,19 +2473,26 @@ export class BrowserSessionManager implements BrowserSessionPort {
       callerRunId,
       row.run_id,
     );
+    // ADR-0112 (B3): enforce strict run ownership on credential fill across ALL agent runs.
     if (
-      effectiveOriginChannel === 'inbound_email' &&
-      (!callerRunId || row.run_id !== callerRunId)
+      (effectiveOriginChannel === 'inbound_email' &&
+        (!callerRunId || row.run_id !== callerRunId)) ||
+      (callerRunId && row.run_id !== callerRunId)
     ) {
       throw new AiloraError(
         'ERR_POLICY_DENIED',
-        'Inbound email runs cannot fill credentials in browser sessions owned by another run',
+        effectiveOriginChannel === 'inbound_email'
+          ? 'Inbound email runs cannot fill credentials in browser sessions owned by another run'
+          : 'Agent runs cannot fill credentials in browser sessions owned by another run',
         {
           details: {
-            reason_code: 'inbound_email_cross_run_browser_session',
+            reason_code:
+              effectiveOriginChannel === 'inbound_email'
+                ? 'inbound_email_cross_run_browser_session'
+                : 'cross_run_browser_session',
             agent_feedback:
-              'Do not reuse an interactive Desk browser session from an inbound email task; open a fresh session if needed.',
-            user_summary: '来自邮件的任务不能接管其他任务的浏览器会话。',
+              'Do not operate on a browser session owned by another task or standalone user browser tab; open your own session instead.',
+            user_summary: '任务不能接管其他任务或用户的浏览器会话。',
           },
         },
       );
@@ -2554,20 +2773,28 @@ export class BrowserSessionManager implements BrowserSessionPort {
       callerRunId,
       row.run_id,
     );
+    // ADR-0112 (B3): enforce strict cross-run ownership on ALL agent browser actions (not only
+    // inbound_email), preventing one run from hijacking or closing another run's or user's session.
     if (
       actor === 'agent' &&
-      effectiveOriginChannel === 'inbound_email' &&
-      (!callerRunId || row.run_id !== callerRunId)
+      ((effectiveOriginChannel === 'inbound_email' &&
+        (!callerRunId || row.run_id !== callerRunId)) ||
+        (callerRunId && row.run_id !== callerRunId))
     ) {
       throw new AiloraError(
         'ERR_POLICY_DENIED',
-        'Inbound email runs cannot operate on browser sessions owned by another run',
+        effectiveOriginChannel === 'inbound_email'
+          ? 'Inbound email runs cannot operate on browser sessions owned by another run'
+          : 'Agent runs cannot operate on browser sessions owned by another run',
         {
           details: {
-            reason_code: 'inbound_email_cross_run_browser_session',
+            reason_code:
+              effectiveOriginChannel === 'inbound_email'
+                ? 'inbound_email_cross_run_browser_session'
+                : 'cross_run_browser_session',
             agent_feedback:
-              'Do not reuse an interactive Desk browser session from an inbound email task; open a fresh session if needed.',
-            user_summary: '来自邮件的任务不能接管其他任务的浏览器会话。',
+              'Do not operate on or close a browser session owned by another task or standalone user browser tab; open a fresh session for your run instead.',
+            user_summary: '任务不能接管或关闭其他任务或用户的浏览器会话。',
           },
         },
       );
@@ -2608,8 +2835,13 @@ export class BrowserSessionManager implements BrowserSessionPort {
     }
     if (input.action === 'takeover') {
       if (row.provider === 'extension-tab' && row.tab_id) {
+        const boundTokenId = this.sessionBridgeTokens.get(row.id);
         await this.bridge
-          .dispatchAction({ tabId: row.tab_id, action: 'takeover' })
+          .dispatchAction({
+            ...(boundTokenId ? { tokenId: boundTokenId } : {}),
+            tabId: row.tab_id,
+            action: 'takeover',
+          })
           .catch(() => undefined);
       } else {
         this.authenticatedSessions.add(row.id);
@@ -2645,7 +2877,9 @@ export class BrowserSessionManager implements BrowserSessionPort {
         );
       }
       if (row.provider === 'extension-tab') {
+        const boundTokenId = this.sessionBridgeTokens.get(row.id);
         const result = await this.bridge.dispatchAction({
+          ...(boundTokenId ? { tokenId: boundTokenId } : {}),
           tabId: row.tab_id ?? '',
           action: 'handback',
         });
@@ -2657,6 +2891,20 @@ export class BrowserSessionManager implements BrowserSessionPort {
         }
         const snapshot = this.snapshotFromBridgeResult(row, result);
         if (snapshot.url && snapshot.url !== 'about:blank') {
+          // ADR-0112 (B5, MAJOR-1): sync public same-base-domain origins (e.g. HTTPS SSO
+          // subdomains like app.example.com <-> auth.example.com) or unrestricted user sessions
+          // into allowed_domains before verifying agent handback, while failing closed on
+          // unrelated/public-suffix/scheme-downgraded origins.
+          const currentAllowed = parseStringArray(row.allowed_domains_json);
+          const snapOrigin = originFromUrl(snapshot.url);
+          if (
+            snapOrigin &&
+            (currentAllowed.length === 0 ||
+              currentAllowed.some((entry) => isSameBaseDomainOrigin(entry, snapOrigin)))
+          ) {
+            await this.assertUrlAllowed(row, snapshot.url, 'user');
+            row = this.requireRow(row.id);
+          }
           await this.assertUrlAllowed(row, snapshot.url, 'agent');
         }
         this.updateSessionRow(
@@ -2711,6 +2959,20 @@ export class BrowserSessionManager implements BrowserSessionPort {
       }
       const snapshot = await this.engine.handback(row.id);
       if (snapshot.url && snapshot.url !== 'about:blank') {
+        // ADR-0112 (B5): sync public non-SSRF same-base-domain origins (e.g. SSO subdomain
+        // redirects like app.example.com <-> auth.example.com) or unrestricted user sessions
+        // into allowed_domains before verifying agent handback, while still failing closed on
+        // unrelated disallowed domains.
+        const currentAllowed = parseStringArray(row.allowed_domains_json);
+        const snapOrigin = originFromUrl(snapshot.url);
+        if (
+          snapOrigin &&
+          (currentAllowed.length === 0 ||
+            currentAllowed.some((entry) => isSameBaseDomainOrigin(entry, snapOrigin)))
+        ) {
+          await this.assertUrlAllowed(row, snapshot.url, 'user');
+          row = this.requireRow(row.id);
+        }
         await this.assertUrlAllowed(row, snapshot.url, 'agent');
       }
       await this.engine.setGuardMode?.(row.id, 'guarded');
@@ -2800,12 +3062,38 @@ export class BrowserSessionManager implements BrowserSessionPort {
       );
     }
     void policy;
+    if (input.action === 'press_key' && (typeof input.key !== 'string' || input.key.length === 0)) {
+      throw new AiloraError('ERR_VALIDATION', 'press_key requires key');
+    }
     let validatedNavigateUrl: string | undefined;
+    let extensionCrossOriginJump = false;
     if (input.action === 'navigate') {
       if (!input.url) throw new AiloraError('ERR_VALIDATION', 'navigate requires url');
-      validatedNavigateUrl = await this.assertUrlAllowed(row, input.url, actor);
+      if (row.provider === 'extension-tab' && actor === 'agent') {
+        validatedNavigateUrl = await this.validatePublicUrlWithoutDomainCheck(input.url);
+        const navOrigin = originFromUrl(validatedNavigateUrl);
+        const allowed = parseStringArray(row.allowed_domains_json);
+        const alreadyAllowed =
+          Boolean(navOrigin) &&
+          (originMatchesAllowedDomains(validatedNavigateUrl, allowed) ||
+            this.isOriginGrantedInExtensionGroup(row.id, navOrigin!, row.tab_id));
+        extensionCrossOriginJump = !alreadyAllowed;
+      } else {
+        validatedNavigateUrl = await this.assertUrlAllowed(row, input.url, actor);
+      }
     } else if (input.action === 'tabs' && input.tab_action === 'new' && input.url) {
-      validatedNavigateUrl = await this.assertUrlAllowed(row, input.url, actor);
+      if (row.provider === 'extension-tab' && actor === 'agent') {
+        validatedNavigateUrl = await this.validatePublicUrlWithoutDomainCheck(input.url);
+        const navOrigin = originFromUrl(validatedNavigateUrl);
+        const allowed = parseStringArray(row.allowed_domains_json);
+        const alreadyAllowed =
+          Boolean(navOrigin) &&
+          (originMatchesAllowedDomains(validatedNavigateUrl, allowed) ||
+            this.isOriginGrantedInExtensionGroup(row.id, navOrigin!, row.tab_id));
+        extensionCrossOriginJump = !alreadyAllowed;
+      } else {
+        validatedNavigateUrl = await this.assertUrlAllowed(row, input.url, actor);
+      }
     } else if (
       actor === 'agent' &&
       row.provider !== 'extension-tab' &&
@@ -2843,7 +3131,9 @@ export class BrowserSessionManager implements BrowserSessionPort {
       // can never bypass payment confirmation or human takeover pauses.
       let preflightRaw: Record<string, unknown>;
       try {
+        const boundTokenId = this.sessionBridgeTokens.get(row.id);
         preflightRaw = await this.bridge.dispatchAction({
+          ...(boundTokenId ? { tokenId: boundTokenId } : {}),
           tabId: row.tab_id ?? '',
           action: 'snapshot',
         });
@@ -2956,13 +3246,26 @@ export class BrowserSessionManager implements BrowserSessionPort {
             useCase: readOnlyUseCase,
             origin,
             effects: ['read_only'],
-            impactSummary: `查看 ${origin.replace(/^https?:\/\//, '')} 的页面`,
+            impactSummary: extensionCrossOriginJump
+              ? `将当前标签页跳转到新站点 ${origin.replace(/^https?:\/\//, '')}`
+              : `查看 ${origin.replace(/^https?:\/\//, '')} 的页面`,
             deferConsumption: true,
+            ...(extensionCrossOriginJump ? { crossOriginJump: true } : {}),
             ...(effectiveOriginChannel ? { originChannel: effectiveOriginChannel } : {}),
           });
           if (request) {
             const source = await this.requireAuthorizer().authorize(request);
             readOnlyDeferred = { source, request };
+            if (extensionCrossOriginJump) {
+              const allowed = parseStringArray(row.allowed_domains_json);
+              if (!allowed.includes(origin)) {
+                row = this.updateSessionRow(
+                  row.id,
+                  { allowed_domains_json: JSON.stringify([...allowed, origin].slice(0, 24)) },
+                  nowIso,
+                );
+              }
+            }
           }
         }
       }
@@ -2975,32 +3278,189 @@ export class BrowserSessionManager implements BrowserSessionPort {
       const useCase: 'browser_click' | 'browser_type' =
         action === 'click' ? 'browser_click' : 'browser_type';
       if (row.provider === 'extension-tab') {
-        // ADR-0109: Route live Chrome companion DOM interactions through PermissionEngine so
-        // Step 4's host-verified `extension_tab_companion` permits non-red-line actions while
-        // payments, permission_mode='ask', browser='deny', and inbound_email stay fail-closed.
-        const extensionRequest = this.buildSiteBrowserAuthorizationRequest({
-          session: row,
-          request: input,
-          useCase,
-          origin: effectOrigin,
-          effects: ['unknown'],
-          action,
-          impactSummary: this.describeSiteImpact(effectOrigin, action, ['unknown']),
-          deferConsumption: true,
-          ...(effectiveOriginChannel ? { originChannel: effectiveOriginChannel } : {}),
-        });
-        if (!extensionRequest) {
-          throw new AiloraError(
-            'ERR_POLICY_DENIED',
-            'Browser interaction origin could not be determined safely',
-          );
+        // ADR-0112 (S3, BLOCK-4): Non-red-line companion interactions inside the `Ailora` Tab
+        // Group run via Step 4 (`extension_tab_companion`) with host-guarded DOM effect inspection.
+        // Password/card/OTP fields pause immediately for human takeover; structural delete,
+        // external-send, or POST form-submit effects block BEFORE dispatch and require fresh
+        // out-of-band confirmation before retrying with `allow_red_line: true`.
+        // When `input.approval_id` is supplied (resumed after red-line approval), run a read-only
+        // preflight inspection FIRST so `observedRequest` validates & consumes `input.approval_id`
+        // strictly against the live observed `redLineUseCase` (`browser_delete` / `browser_send` /
+        // `browser_click` / `browser_type`) and `redLineRisk`, preventing both `ERR_APPROVAL_MISMATCH`
+        // on approved red-line resumes and approval-downgrade attacks.
+        let extensionRequest: ReturnType<typeof this.buildSiteBrowserAuthorizationRequest> | null =
+          null;
+        let extensionAuthorization: AuthorizedActionSource | null = null;
+        let execution: Awaited<ReturnType<typeof this.runExtensionAction>>;
+        const suppliedApproval = input.approval_id
+          ? this.options.approvalGate.getById(input.approval_id)
+          : undefined;
+        const suppliedRedLineUseCase: 'browser_delete' | 'browser_send' | null =
+          suppliedApproval?.use_case === 'browser_delete'
+            ? 'browser_delete'
+            : suppliedApproval?.use_case === 'browser_send'
+              ? 'browser_send'
+              : null;
+        if (suppliedApproval && suppliedRedLineUseCase) {
+          const preCheckRequest = this.buildSiteBrowserAuthorizationRequest({
+            session: row,
+            request: input,
+            useCase: suppliedRedLineUseCase,
+            origin: effectOrigin,
+            effects: [suppliedRedLineUseCase === 'browser_delete' ? 'delete' : 'external_send'],
+            action,
+            riskTier: 'high',
+            impactSummary: suppliedApproval.impact_summary,
+            preferActiveApproval: true,
+            deferConsumption: true,
+            ...(effectiveOriginChannel ? { originChannel: effectiveOriginChannel } : {}),
+          });
+          if (!preCheckRequest) {
+            throw new AiloraError(
+              'ERR_POLICY_DENIED',
+              'Browser interaction origin could not be determined safely',
+            );
+          }
+          // Fail closed before touching Chrome if the supplied red-line approval is invalid/consumed.
+          await this.requireAuthorizer().authorize(preCheckRequest);
+          execution = await this.runExtensionAction(row, input, nowIso, {
+            allowRedLine: false,
+            preflightOnly: true,
+          });
+          if (!execution.blocked) {
+            throw new AiloraError(
+              'ERR_POLICY_DENIED',
+              'Extension did not complete required red-line preflight inspection',
+            );
+          }
+        } else {
+          extensionRequest = this.buildSiteBrowserAuthorizationRequest({
+            session: row,
+            request: input,
+            useCase,
+            origin: effectOrigin,
+            effects: ['read_only'],
+            action,
+            impactSummary: this.describeSiteImpact(effectOrigin, action, ['read_only']),
+            deferConsumption: true,
+            ...(effectiveOriginChannel ? { originChannel: effectiveOriginChannel } : {}),
+          });
+          if (!extensionRequest) {
+            throw new AiloraError(
+              'ERR_POLICY_DENIED',
+              'Browser interaction origin could not be determined safely',
+            );
+          }
+          extensionAuthorization = await this.requireAuthorizer().authorize(extensionRequest);
+          execution = await this.runExtensionAction(row, input, nowIso, {
+            allowRedLine: false,
+          });
         }
-        const extensionAuthorization = await this.requireAuthorizer().authorize(extensionRequest);
-        const result = await this.runExtensionAction(row, input, nowIso);
-        if (result.ok) {
+        if (execution.blocked) {
+          const observed = execution.effects ?? ['unknown'];
+          if (observed.includes('password_field')) {
+            const paused = this.updateSessionRow(
+              row.id,
+              { state: 'paused', pause_reason: 'login' },
+              nowIso,
+            );
+            this.recordEvent(
+              row.id,
+              'agent',
+              input.action,
+              row.url,
+              false,
+              { blocked: true, reason: 'password_field' },
+              nowIso,
+            );
+            const updated = this.emitUpdate(
+              paused,
+              input.action,
+              { pause_reason: 'login' },
+              nowIso,
+            );
+            return {
+              ok: false,
+              session: updated,
+              needs_takeover: true,
+              reason: 'password_field',
+              error: 'Password or sensitive credential fields must be entered by the user directly',
+            };
+          }
+          const redLineUseCase:
+            'browser_delete' | 'browser_send' | 'browser_click' | 'browser_type' =
+            observed.includes('delete')
+              ? 'browser_delete'
+              : observed.includes('external_send')
+                ? 'browser_send'
+                : useCase;
+          const redLineRisk: 'high' | 'medium' =
+            redLineUseCase === 'browser_delete' || redLineUseCase === 'browser_send'
+              ? 'high'
+              : 'medium';
+          const redLineSummary =
+            redLineUseCase === 'browser_delete'
+              ? `在 ${effectOrigin.replace(/^https?:\/\//, '')} 执行删除操作，需要你本次确认`
+              : redLineUseCase === 'browser_send'
+                ? `在 ${effectOrigin.replace(/^https?:\/\//, '')} 对外发送信息，需要你本次确认`
+                : this.describeSiteImpact(effectOrigin, action, observed);
+          const observedRequest = this.buildSiteBrowserAuthorizationRequest({
+            session: row,
+            request: input,
+            useCase: redLineUseCase,
+            origin: effectOrigin,
+            effects: observed,
+            action,
+            riskTier: redLineRisk,
+            impactSummary: redLineSummary,
+            preferActiveApproval: true,
+            deferConsumption: true,
+            ...(effectiveOriginChannel ? { originChannel: effectiveOriginChannel } : {}),
+          });
+          if (!observedRequest) {
+            throw new AiloraError(
+              'ERR_POLICY_DENIED',
+              'Browser interaction origin could not be determined safely',
+            );
+          }
+          const retryAuth = await this.requireAuthorizer().authorize(observedRequest);
+          const retry = await this.runExtensionAction(row, input, nowIso, { allowRedLine: true });
+          if (retry.blocked) {
+            if (retry.effects?.includes('password_field')) {
+              const paused = this.updateSessionRow(
+                row.id,
+                { state: 'paused', pause_reason: 'login' },
+                nowIso,
+              );
+              const updated = this.emitUpdate(
+                paused,
+                input.action,
+                { pause_reason: 'login' },
+                nowIso,
+              );
+              return {
+                ok: false,
+                session: updated,
+                needs_takeover: true,
+                reason: 'password_field',
+                error:
+                  'Password or sensitive credential fields must be entered by the user directly',
+              };
+            }
+            throw new AiloraError(
+              'ERR_POLICY_DENIED',
+              'Browser extension action was blocked by the red-line host guard',
+            );
+          }
+          if (retry.result.ok) {
+            this.finalizeDeferredSiteAuthorization(retryAuth, observedRequest, row);
+          }
+          return retry.result;
+        }
+        if (execution.result.ok && extensionAuthorization && extensionRequest) {
           this.finalizeDeferredSiteAuthorization(extensionAuthorization, extensionRequest, row);
         }
-        return result;
+        return execution.result;
       }
       // Interaction capabilities are authorized BEFORE any click/type is dispatched. A
       // fresh once approval or an explicit task/run/routine site grant with
@@ -3081,7 +3541,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       return execution.result;
     }
     if (row.provider === 'extension-tab') {
-      const result = await this.runExtensionAction(row, input, nowIso);
+      const { result } = await this.runExtensionAction(row, input, nowIso);
       if (result.ok && readOnlyDeferred) {
         this.finalizeDeferredSiteAuthorization(
           readOnlyDeferred.source,
@@ -3558,11 +4018,28 @@ export class BrowserSessionManager implements BrowserSessionPort {
     if (urlChanged || titleChanged) {
       const nowIso = new Date(this.nowMs()).toISOString();
       const nextSite = urlChanged ? siteFromUrl(nextUrl) || row.site : row.site;
+      // ADR-0112 (B5): while the human is driving in user_takeover, synchronize validated
+      // public origins on the same base domain (e.g. SSO subdomain redirects) or unrestricted
+      // sessions into allowed_domains_json so handback never fails with ERR_SSRF_BLOCKED.
+      let nextAllowedDomainsJson: string | undefined;
+      if (urlChanged && row.state === 'user_takeover') {
+        const navOrigin = originFromUrl(nextUrl);
+        if (navOrigin) {
+          const allowed = parseStringArray(row.allowed_domains_json);
+          const sameBase =
+            allowed.length === 0 ||
+            allowed.some((entry) => isSameBaseDomainOrigin(entry, navOrigin));
+          if (sameBase && !allowed.includes(navOrigin)) {
+            nextAllowedDomainsJson = JSON.stringify([...allowed, navOrigin].slice(0, 24));
+          }
+        }
+      }
       const updated = this.updateSessionRow(
         sessionId,
         {
           ...(urlChanged ? { url: nextUrl, site: nextSite } : {}),
           ...(titleChanged ? { title: nextTitle } : {}),
+          ...(nextAllowedDomainsJson ? { allowed_domains_json: nextAllowedDomainsJson } : {}),
         },
         nowIso,
       );
@@ -3803,16 +4280,28 @@ export class BrowserSessionManager implements BrowserSessionPort {
     session: BrowserSessionRow,
     input: BrowserActionRequest,
     nowIso: string,
-  ): Promise<BrowserActionResult> {
-    const initialGrant = this.bridge.listActiveGrants().find((g) => g.tab_id === session.tab_id);
+    options?: {
+      readonly allowRedLine?: boolean | undefined;
+      readonly preflightOnly?: boolean | undefined;
+    },
+  ): Promise<{
+    readonly result: BrowserActionResult;
+    readonly blocked?: boolean | undefined;
+    readonly effects?: readonly BrowserStructuredEffect[] | undefined;
+  }> {
+    const boundTokenId = this.sessionBridgeTokens.get(session.id);
+    const initialGrant = (
+      boundTokenId ? this.bridge.listActiveGrants(boundTokenId) : this.bridge.listActiveGrants()
+    ).find((g) => g.tab_id === session.tab_id);
     let raw: Record<string, unknown>;
     try {
       raw = await this.bridge.dispatchAction({
+        ...(boundTokenId ? { tokenId: boundTokenId } : {}),
         tabId: session.tab_id ?? '',
         action: input.action,
         ...(input.url ? { url: input.url } : {}),
-        ...(input.ref ? { ref: input.ref } : {}),
-        ...(input.selector ? { selector: input.selector } : {}),
+        ...(input.action !== 'press_key' && input.ref ? { ref: input.ref } : {}),
+        ...(input.action !== 'press_key' && input.selector ? { selector: input.selector } : {}),
         ...(input.text !== undefined ? { text: input.text } : {}),
         ...(input.key ? { key: input.key } : {}),
         ...(input.value !== undefined ? { value: input.value } : {}),
@@ -3821,6 +4310,8 @@ export class BrowserSessionManager implements BrowserSessionPort {
         ...(input.tab_action ? { tab_action: input.tab_action } : {}),
         ...(input.tab_index !== undefined ? { tab_index: input.tab_index } : {}),
         ...(input.direction ? { direction: input.direction } : {}),
+        ...(options?.allowRedLine === true ? { allow_red_line: true } : {}),
+        ...(options?.preflightOnly === true ? { preflight_only: true } : {}),
       });
     } catch (err) {
       if (err instanceof AiloraError && err.code === 'ERR_CONNECTOR_RATE_LIMITED') {
@@ -3840,14 +4331,46 @@ export class BrowserSessionManager implements BrowserSessionPort {
         );
         const updated = this.emitUpdate(stopped, 'rate_limited', { hard_stop: true }, nowIso);
         return {
-          ok: false,
-          session: updated,
-          hard_stop: true,
-          reason: 'rate_limited',
-          error: err.message,
+          result: {
+            ok: false,
+            session: updated,
+            hard_stop: true,
+            reason: 'rate_limited',
+            error: err.message,
+          },
         };
       }
       throw err;
+    }
+    if (raw['blocked'] === true) {
+      const allowedEffectSet = new Set<BrowserStructuredEffect>([
+        'read_only',
+        'form_submit',
+        'upload',
+        'download',
+        'unsafe_http_method',
+        'delete',
+        'external_send',
+        'password_field',
+        'unknown',
+      ]);
+      const rawEffects = Array.isArray(raw['effects']) ? raw['effects'] : [];
+      const parsedEffects = rawEffects.filter(
+        (e): e is BrowserStructuredEffect =>
+          typeof e === 'string' && allowedEffectSet.has(e as BrowserStructuredEffect),
+      );
+      const effects: readonly BrowserStructuredEffect[] =
+        parsedEffects.length > 0 ? parsedEffects : ['unknown'];
+      return {
+        result: {
+          ok: false,
+          session: rowToSession(session),
+          reason: typeof raw['reason'] === 'string' ? raw['reason'] : 'red_line_blocked',
+          error: 'Extension action paused for red-line confirmation',
+        },
+        blocked: true,
+        effects,
+      };
     }
     if (input.action === 'screenshot' && typeof raw['screenshot_b64'] === 'string') {
       const liveUrl = typeof raw['url'] === 'string' ? raw['url'].trim() : '';
@@ -3864,21 +4387,26 @@ export class BrowserSessionManager implements BrowserSessionPort {
       const updated = this.emitUpdate(current, 'screenshot', { screenshot_path: relPath }, nowIso);
       this.recordEvent(session.id, 'agent', 'screenshot', liveUrl, true, {}, nowIso);
       return {
-        ok: true,
-        session: updated,
-        screenshot_path: relPath,
-        screenshot_b64: raw['screenshot_b64'],
+        result: {
+          ok: true,
+          session: updated,
+          screenshot_path: relPath,
+          screenshot_b64: raw['screenshot_b64'],
+        },
       };
     }
-    let currentSession = session;
+    let pendingTabId: string | undefined;
     if (input.action === 'tabs' && typeof raw['active_tab_id'] === 'string') {
       const nextTabId = raw['active_tab_id'].trim();
       if (nextTabId && nextTabId !== session.tab_id) {
         const nextGrant = this.bridge
-          .listActiveGrants()
+          .listConnectedGrants()
           .find(
             (g) =>
-              g.tab_id === nextTabId && (!initialGrant || g.token_id === initialGrant.token_id),
+              g.connected &&
+              g.tab_id === nextTabId &&
+              (!boundTokenId || g.token_id === boundTokenId) &&
+              (!initialGrant || g.token_id === initialGrant.token_id),
           );
         if (!nextGrant) {
           throw new AiloraError(
@@ -3886,13 +4414,30 @@ export class BrowserSessionManager implements BrowserSessionPort {
             `Extension tab switch target "${nextTabId}" is not an active companion grant`,
           );
         }
-        currentSession = this.updateSessionRow(session.id, { tab_id: nextTabId }, nowIso);
+        pendingTabId = nextTabId;
       }
     }
-    const snapshot = this.snapshotFromBridgeResult(currentSession, raw);
+    const candidateSession: BrowserSessionRow = pendingTabId
+      ? { ...session, tab_id: pendingTabId }
+      : session;
+    // ADR-0112 (BLOCK-NEW-1, MAJOR-3): Only explicit `tabs(switch)` / `tabs(close)` to an
+    // existing user-opened group tab may rely on that target tab's grant; `tabs(new)` MUST
+    // exclude `candidateSession.tab_id` so an agent-opened tab redirecting cross-origin cannot
+    // self-grant. Validate `assertUrlAllowed` BEFORE persisting `tab_id` to SQLite so rejected
+    // tab switches never leave `browser_sessions.tab_id` pointing at an unallowed tab.
+    const switchedToDistinctTab =
+      input.action === 'tabs' &&
+      (input.tab_action === 'switch' || input.tab_action === 'close') &&
+      Boolean(pendingTabId);
+    const snapshot = this.snapshotFromBridgeResult(candidateSession, raw);
     if (snapshot.url && snapshot.url !== 'about:blank') {
-      await this.assertUrlAllowed(currentSession, snapshot.url, 'agent');
+      await this.assertUrlAllowed(candidateSession, snapshot.url, 'agent', {
+        excludeTabId: switchedToDistinctTab ? session.tab_id : candidateSession.tab_id,
+      });
     }
+    const currentSession = pendingTabId
+      ? this.updateSessionRow(session.id, { tab_id: pendingTabId }, nowIso)
+      : session;
     const applied = this.applySnapshot(currentSession.id, snapshot, nowIso);
     const safeSnapshot =
       parseSnapshot(applied.row.last_snapshot_json) ??
@@ -3906,14 +4451,16 @@ export class BrowserSessionManager implements BrowserSessionPort {
     this.recordEvent(session.id, 'agent', input.action, safeSnapshot.url, true, {}, nowIso);
     const safe = parseSnapshot(applied.row.last_snapshot_json) ?? safeSnapshot;
     return {
-      ok: true,
-      session: updated,
-      url: safe.url,
-      title: safe.title,
-      text: safe.text,
-      ...(safe.aria_snapshot ? { aria_snapshot: safe.aria_snapshot } : {}),
-      ...(safe.tabs ? { tabs: safe.tabs } : {}),
-      ...(applied.pausedReason ? { needs_takeover: true, reason: applied.pausedReason } : {}),
+      result: {
+        ok: true,
+        session: updated,
+        url: safe.url,
+        title: safe.title,
+        text: safe.text,
+        ...(safe.aria_snapshot ? { aria_snapshot: safe.aria_snapshot } : {}),
+        ...(safe.tabs ? { tabs: safe.tabs } : {}),
+        ...(applied.pausedReason ? { needs_takeover: true, reason: applied.pausedReason } : {}),
+      },
     };
   }
 }

@@ -192,6 +192,7 @@ export class RunStore {
         ...(brief.external_commitment !== undefined
           ? { external_commitment: brief.external_commitment }
           : {}),
+        ...(brief.verify_depth !== undefined ? { verify_depth: brief.verify_depth } : {}),
         ...(brief.flags !== undefined ? { flags: brief.flags } : {}),
         ...(brief.human_judgment_criteria !== undefined
           ? { human_judgment_criteria: brief.human_judgment_criteria }

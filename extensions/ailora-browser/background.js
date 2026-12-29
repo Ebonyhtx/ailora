@@ -361,6 +361,7 @@ async function loadConfig() {
     'pairingToken',
     'autoConnect',
     'companionEnabled',
+    'neverShareHosts',
   ]);
   const bridgeUrl =
     typeof stored.bridgeUrl === 'string' && stored.bridgeUrl.trim()
@@ -370,13 +371,87 @@ async function loadConfig() {
     typeof stored.appOrigin === 'string' && /^https?:\/\//.test(stored.appOrigin.trim())
       ? new URL(stored.appOrigin.trim()).origin
       : deriveAppOriginFromBridgeUrl(bridgeUrl) || defaults.appOrigin;
+  const neverShareHosts = Array.isArray(stored.neverShareHosts)
+    ? stored.neverShareHosts.map((h) => normalizeNeverShareHost(h)).filter((h) => Boolean(h))
+    : [];
   return {
     appOrigin,
     bridgeUrl,
     pairingToken: typeof stored.pairingToken === 'string' ? stored.pairingToken.trim() : '',
     autoConnect: stored.autoConnect === true,
     companionEnabled: stored.companionEnabled !== false,
+    neverShareHosts: Array.from(new Set(neverShareHosts)),
   };
+}
+
+function normalizeNeverShareHost(raw) {
+  if (typeof raw !== 'string') return '';
+  let candidate = raw.trim().toLowerCase();
+  if (!candidate) return '';
+  if (/^https?:\/\//.test(candidate)) {
+    try {
+      candidate = new URL(candidate).hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+  }
+  candidate = candidate.replace(/^\.+/, '').replace(/\/.*$/, '').replace(/:\d+$/, '');
+  if (!candidate || candidate.length > 253 || /[^a-z0-9.-]/.test(candidate)) return '';
+  return candidate;
+}
+
+function isNeverShareUrl(rawUrl, neverShareHosts) {
+  if (!Array.isArray(neverShareHosts) || neverShareHosts.length === 0) return false;
+  let host = '';
+  try {
+    host = new URL(rawUrl).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (!host) return false;
+  return neverShareHosts.some((blocked) => host === blocked || host.endsWith(`.${blocked}`));
+}
+
+async function saveNeverShareHosts(hosts) {
+  const clean = Array.from(
+    new Set(
+      (Array.isArray(hosts) ? hosts : [])
+        .map((h) => normalizeNeverShareHost(h))
+        .filter((h) => Boolean(h)),
+    ),
+  ).slice(0, 100);
+  await chrome.storage.local.set({ neverShareHosts: clean });
+  return clean;
+}
+
+async function isTabInAiloraGroup(tab) {
+  if (!tab || typeof tab.id !== 'number') return false;
+  if (!chrome.tabGroups || typeof chrome.tabGroups.get !== 'function') {
+    const granted = await loadGrantedOrigins();
+    return Boolean(granted[String(tab.id)]);
+  }
+  const noneId =
+    typeof chrome.tabGroups.TAB_GROUP_ID_NONE === 'number'
+      ? chrome.tabGroups.TAB_GROUP_ID_NONE
+      : -1;
+  if (typeof tab.groupId !== 'number' || tab.groupId === noneId || tab.groupId < 0) {
+    return false;
+  }
+  try {
+    const group = await chrome.tabGroups.get(tab.groupId);
+    if (group && group.title === 'Ailora') {
+      ailoraTabGroupId = group.id;
+      return true;
+    }
+    if (ailoraTabGroupId === tab.groupId) {
+      ailoraTabGroupId = null;
+    }
+  } catch {
+    if (ailoraTabGroupId === tab.groupId) {
+      ailoraTabGroupId = null;
+    }
+  }
+  return false;
 }
 
 async function loadGrantedOrigins() {
@@ -665,8 +740,12 @@ async function clearLocalPairingState() {
 }
 
 /* =========================================================================
- * Seamless Serialized Companion Active-Tab Sync (ADR-0109 Major-3)
- * ========================================================================= */
+ * Dedicated `Ailora` Tab-Group Companion Sync (ADR-0112)
+ * =========================================================================
+ * Only tabs explicitly placed in the `Ailora` Tab Group (and not in `neverShareHosts`)
+ * are granted to the bridge. Unrelated tabs outside the group are NEVER silently
+ * auto-granted or reported to the VPS.
+ */
 
 function syncCompanionActiveTab(options = {}) {
   const task = companionSyncQueue.then(() => syncCompanionActiveTabInternal(options));
@@ -675,13 +754,8 @@ function syncCompanionActiveTab(options = {}) {
 }
 
 async function syncCompanionActiveTabInternal(options = {}) {
-  if (!socket || socket.readyState !== WebSocket.OPEN || !socketAuthenticated) {
-    return null;
-  }
+  const wsReady = Boolean(socket && socket.readyState === WebSocket.OPEN && socketAuthenticated);
   const config = await loadConfig();
-  if (!config.companionEnabled) {
-    return null;
-  }
 
   let tab = options.tab || null;
   if (!tab) {
@@ -695,44 +769,51 @@ async function syncCompanionActiveTabInternal(options = {}) {
       tab = fallback[0] || null;
     }
   }
-  if (!tab || typeof tab.id !== 'number' || typeof tab.url !== 'string') return null;
-
-  const origin = extractHttpOrigin(tab.url);
-  if (!origin) return null;
-  if (isSameAppOrigin(tab.url, config.appOrigin)) {
-    return null;
-  }
-  const allowLoopback = isAppOriginLoopback(config.appOrigin);
-  if (!isPublicWebUrl(tab.url, allowLoopback)) {
-    return null;
-  }
-
+  if (!tab || typeof tab.id !== 'number') return null;
   const tabKey = String(tab.id);
   const grantedOrigins = await loadGrantedOrigins();
-  const prevOrigin = grantedOrigins[tabKey];
-  const prevAuto = await loadAutoSyncedTabKey();
+  const inGroup = await isTabInAiloraGroup(tab);
 
-  if (
-    prevAuto &&
-    prevAuto !== tabKey &&
-    grantedOrigins[prevAuto] &&
-    (tabActiveActionCounts.get(prevAuto) || 0) === 0
-  ) {
-    const prevIdNum = Number(prevAuto);
-    delete grantedOrigins[prevAuto];
-    safeSend({ type: 'revoke_tab', tab_id: prevAuto });
-    if (Number.isInteger(prevIdNum) && prevIdNum >= 0) {
-      bumpTabIndicatorEpoch(prevAuto);
-      await detachDebugger(prevIdNum);
-      await showIndicator(prevIdNum, 'off');
+  if (!inGroup) {
+    // ADR-0112 (BLOCK-3): Revoke immediately whenever a previously granted tab leaves the
+    // `Ailora` Tab Group — even while the WebSocket is temporarily disconnected.
+    if (grantedOrigins[tabKey]) {
+      await revokeCurrentTab({ tabId: tab.id, skipUngroup: true });
     }
+    return null;
+  }
+
+  if (typeof tab.url !== 'string') return null;
+  const origin = extractHttpOrigin(tab.url);
+  const allowLoopback = isAppOriginLoopback(config.appOrigin);
+  if (
+    !origin ||
+    isSameAppOrigin(tab.url, config.appOrigin) ||
+    !isPublicWebUrl(tab.url, allowLoopback) ||
+    isNeverShareUrl(tab.url, config.neverShareHosts)
+  ) {
+    if (grantedOrigins[tabKey]) {
+      await revokeCurrentTab({ tabId: tab.id, skipUngroup: true });
+    }
+    return null;
+  }
+
+  if (!wsReady || !config.companionEnabled) {
+    return null;
+  }
+
+  const prevOrigin = grantedOrigins[tabKey];
+  // ADR-0112 (BLOCK-2): Never auto-grant a newly navigated cross-origin URL while an agent
+  // action is in flight on this tab; let the server's `assertUrlAllowed` boundary decide.
+  if ((tabActiveActionCounts.get(tabKey) || 0) > 0 && prevOrigin && prevOrigin !== origin) {
+    return null;
   }
 
   grantedOrigins[tabKey] = origin;
   await saveGrantedOrigins(grantedOrigins);
   await saveAutoSyncedTabKey(tabKey);
 
-  if (prevOrigin !== origin || options.forceAnnounce || prevAuto !== tabKey) {
+  if (prevOrigin !== origin || options.forceAnnounce) {
     safeSend({
       type: 'grant_tab',
       tab_id: tabKey,
@@ -754,6 +835,7 @@ async function syncCompanionActiveTabInternal(options = {}) {
     hasToken: true,
     companionEnabled: true,
     grantedOrigins,
+    neverShareHosts: config.neverShareHosts,
   });
   return { tabId: tabKey, origin, title: tab.title || origin };
 }
@@ -761,6 +843,7 @@ async function syncCompanionActiveTabInternal(options = {}) {
 async function setCompanionEnabled(enabled) {
   const next = Boolean(enabled);
   await chrome.storage.local.set({ companionEnabled: next });
+  const config = await loadConfig();
   if (!next) {
     await detachAllDebuggers();
     const grantedOrigins = await loadGrantedOrigins();
@@ -770,28 +853,42 @@ async function setCompanionEnabled(enabled) {
       const idNum = Number(tabKey);
       if (Number.isInteger(idNum) && idNum >= 0) {
         await showIndicator(idNum, 'off');
+        if (chrome.tabs && typeof chrome.tabs.ungroup === 'function') {
+          await chrome.tabs.ungroup(idNum).catch(() => undefined);
+        }
       }
     }
+    ailoraTabGroupId = null;
     await saveAutoSyncedTabKey(null);
     await saveGrantedOrigins({});
     broadcastToPanel({
       type: 'bridge_status',
       connected: Boolean(socket && socket.readyState === WebSocket.OPEN && socketAuthenticated),
-      hasToken: Boolean((await loadConfig()).pairingToken),
+      hasToken: Boolean(config.pairingToken),
       companionEnabled: false,
       grantedOrigins: {},
+      neverShareHosts: config.neverShareHosts,
     });
     return { ok: true, companionEnabled: false };
   }
 
-  await syncCompanionActiveTab({ forceAnnounce: true });
+  // Re-sync any tabs already sitting in the `Ailora` Tab Group (without touching unrelated tabs).
+  if (chrome.tabs && typeof chrome.tabs.query === 'function') {
+    const allTabs = await chrome.tabs.query({}).catch(() => []);
+    for (const candidate of allTabs) {
+      if (await isTabInAiloraGroup(candidate)) {
+        await syncCompanionActiveTab({ tab: candidate, forceAnnounce: true });
+      }
+    }
+  }
   const grantedOrigins = await loadGrantedOrigins();
   broadcastToPanel({
     type: 'bridge_status',
     connected: Boolean(socket && socket.readyState === WebSocket.OPEN && socketAuthenticated),
-    hasToken: Boolean((await loadConfig()).pairingToken),
+    hasToken: Boolean(config.pairingToken),
     companionEnabled: true,
     grantedOrigins,
+    neverShareHosts: config.neverShareHosts,
   });
   return { ok: true, companionEnabled: true };
 }
@@ -800,10 +897,18 @@ async function setCompanionEnabled(enabled) {
  * Tab Inspection, Origin Sync & Action Execution
  * ========================================================================= */
 
-async function ensureTabAccessible(tabIdNum) {
+async function ensureTabAccessible(tabIdNum, options = {}) {
+  const requireGroup = options.requireGroup !== false;
   const tab = await chrome.tabs.get(tabIdNum);
   if (!tab || typeof tab.url !== 'string' || !tab.url) {
     throw new Error('Target tab URL is unavailable');
+  }
+  if (requireGroup) {
+    const inGroup = await isTabInAiloraGroup(tab);
+    if (!inGroup) {
+      await revokeCurrentTab({ tabId: tabIdNum, skipUngroup: true });
+      throw new Error('Tab is not inside the Ailora Tab Group');
+    }
   }
   const config = await loadConfig();
   const origin = extractHttpOrigin(tab.url);
@@ -813,6 +918,10 @@ async function ensureTabAccessible(tabIdNum) {
   if (isSameAppOrigin(tab.url, config.appOrigin)) {
     throw new Error('Cannot automate Ailora desk tab directly');
   }
+  if (isNeverShareUrl(tab.url, config.neverShareHosts)) {
+    await revokeCurrentTab({ tabId: tabIdNum, skipUngroup: true });
+    throw new Error('This site is on your Never-Share list');
+  }
   const allowLoopback = isAppOriginLoopback(config.appOrigin);
   if (!isPublicWebUrl(tab.url, allowLoopback)) {
     throw new Error('Cannot automate private/local network pages');
@@ -821,27 +930,10 @@ async function ensureTabAccessible(tabIdNum) {
 }
 
 async function syncTabOriginAfterNavigation(tabIdNum) {
-  const { tab, origin } = await ensureTabAccessible(tabIdNum);
-  const tabKey = String(tabIdNum);
-  const grantedOrigins = await loadGrantedOrigins();
-  if (grantedOrigins[tabKey] !== origin) {
-    grantedOrigins[tabKey] = origin;
-    await saveGrantedOrigins(grantedOrigins);
-    safeSend({
-      type: 'grant_tab',
-      tab_id: tabKey,
-      origin,
-      title: tab.title || origin,
-    });
-    broadcastToPanel({
-      type: 'bridge_status',
-      connected: Boolean(socket && socket.readyState === WebSocket.OPEN && socketAuthenticated),
-      hasToken: true,
-      companionEnabled: (await loadConfig()).companionEnabled,
-      grantedOrigins,
-    });
-  }
-  return { tab, origin };
+  // ADR-0112 (BLOCK-2): Agent-caused navigations MUST NOT auto-emit `grant_tab` for a new
+  // origin. Verify the tab is still in the `Ailora` group, public, and not Never-Share; the
+  // server's `assertUrlAllowed` enforces whether the landed cross-origin URL is permitted.
+  return await ensureTabAccessible(tabIdNum);
 }
 
 async function executeAction(tabId, frame) {
@@ -949,10 +1041,189 @@ async function resolveTargetPointInTab(tabIdNum, ref, selector) {
   );
 }
 
+/**
+ * ADR-0112 (S3): Structural DOM red-line inspection executed BEFORE dispatching CDP input on a
+ * companion tab (zero finite prose keyword lists — inspects HTML/ARIA form/input/method structure):
+ * - Password, credit-card, or OTP inputs (`password_field`) always pause for user takeover.
+ * - Explicit DELETE method (`formmethod="delete"`, `data-method="delete"`) emits `delete`.
+ * - Non-GET `<form>` submission containing a compose `<textarea>` / `[contenteditable]` emits
+ *   `external_send`; other non-GET `<form>` submissions emit `form_submit`.
+ */
+async function inspectActionRedLinesInTab(tabIdNum, frame) {
+  const action = frame.action;
+  if (
+    action !== 'click' &&
+    action !== 'type' &&
+    action !== 'press_key' &&
+    action !== 'select_option'
+  ) {
+    return { blocked: false, effects: ['read_only'] };
+  }
+  const allowNonSecretRedLines = frame.allow_red_line === true;
+  const res = await runInTab(
+    tabIdNum,
+    (act, targetRef, targetSel, rawKey, submitFlag, allowNonSecret) => {
+      const reg = globalThis.__ailoraRefs;
+      const refEl = targetRef && reg instanceof Map ? reg.get(targetRef) : null;
+      const el =
+        act === 'press_key'
+          ? document.activeElement
+          : targetRef
+            ? refEl && refEl.isConnected
+              ? refEl
+              : null
+            : targetSel
+              ? document.querySelector(targetSel)
+              : document.activeElement;
+      if (!el || !(el instanceof Element)) {
+        return { blocked: false, effects: ['read_only'] };
+      }
+
+      const isSecretField = (node) => {
+        const inputEl =
+          node instanceof HTMLInputElement ? node : node.closest ? node.closest('input') : null;
+        if (!(inputEl instanceof HTMLInputElement)) return false;
+        const t = (inputEl.type || '').toLowerCase();
+        if (t === 'password') return true;
+        const tokens = (inputEl.getAttribute('autocomplete') || '')
+          .toLowerCase()
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean);
+        return tokens.some(
+          (tok) =>
+            tok === 'current-password' ||
+            tok === 'new-password' ||
+            tok === 'one-time-code' ||
+            tok.startsWith('cc-'),
+        );
+      };
+
+      // ADR-0112 (BLOCK-3): Secret fields (password / OTP / credit card) are ALWAYS blocked
+      // for human takeover, even when `allow_red_line === true`.
+      if ((act === 'type' || act === 'click' || act === 'press_key') && isSecretField(el)) {
+        return {
+          blocked: true,
+          reason: 'password_field',
+          effects: ['password_field'],
+          url: location.href,
+          title: document.title || '',
+        };
+      }
+
+      if (allowNonSecret) {
+        return { blocked: false, effects: ['read_only'] };
+      }
+
+      // ADR-0112 (MAJOR-5): Resolve nested icon/span clicks up to the effective button/input
+      // control, and honor HTML5 `form="..."` associations as well as ancestor `<form>`.
+      const control =
+        (el.closest
+          ? el.closest('button, input[type="submit"], input[type="image"], a[data-method]')
+          : null) || el;
+
+      const effects = [];
+      const formMethodAttr = (
+        control.getAttribute('formmethod') ||
+        control.getAttribute('data-method') ||
+        el.getAttribute('formmethod') ||
+        el.getAttribute('data-method') ||
+        ''
+      )
+        .toLowerCase()
+        .trim();
+      if (formMethodAttr === 'delete') {
+        effects.push('delete');
+      }
+
+      const form =
+        ('form' in control && control.form instanceof HTMLFormElement ? control.form : null) ||
+        (control.closest ? control.closest('form') : null);
+      const isSubmitControl =
+        (control instanceof HTMLButtonElement &&
+          ((control.getAttribute('type') || '').toLowerCase() === 'submit' ||
+            (!control.hasAttribute('type') && Boolean(form)))) ||
+        (control instanceof HTMLInputElement &&
+          ((control.type || '').toLowerCase() === 'submit' ||
+            (control.type || '').toLowerCase() === 'image'));
+      const keyStr = String(rawKey || '');
+      const isSpaceSubmit =
+        act === 'press_key' &&
+        isSubmitControl &&
+        (keyStr === ' ' || keyStr === 'Space' || keyStr === 'Spacebar');
+      const isEnterSubmit =
+        Boolean(form) &&
+        ((act === 'type' && submitFlag === true) ||
+          (act === 'press_key' && (keyStr === 'Enter' || keyStr === '\r' || keyStr === '\n')));
+
+      if (form && ((act === 'click' && isSubmitControl) || isSpaceSubmit || isEnterSubmit)) {
+        const method = (formMethodAttr || form.getAttribute('method') || 'get')
+          .toLowerCase()
+          .trim();
+        if (method === 'delete') {
+          if (!effects.includes('delete')) effects.push('delete');
+        } else if (method === 'post' || method === 'put' || method === 'patch') {
+          const hasComposeBody = Boolean(
+            form.querySelector(
+              'textarea, [contenteditable="true"], [role="textbox"][aria-multiline="true"]',
+            ),
+          );
+          if (hasComposeBody) {
+            effects.push('external_send');
+          } else {
+            effects.push('form_submit');
+          }
+        }
+      }
+
+      if (effects.length > 0) {
+        return {
+          blocked: true,
+          reason: 'red_line_blocked',
+          effects,
+          url: location.href,
+          title: document.title || '',
+        };
+      }
+      return { blocked: false, effects: ['read_only'] };
+    },
+    [
+      action,
+      action === 'press_key' ? '' : frame.ref || '',
+      action === 'press_key' ? '' : frame.selector || '',
+      action === 'press_key' ? frame.key || 'Enter' : frame.key || '',
+      frame.submit === true,
+      allowNonSecretRedLines,
+    ],
+  );
+  return res && typeof res === 'object' ? res : { blocked: false, effects: ['read_only'] };
+}
+
 async function executeCompanionTabAction(tabIdNum, frame) {
   const { action } = frame;
   const config = await loadConfig();
   const allowLoopback = isAppOriginLoopback(config.appOrigin);
+  if (
+    action === 'click' ||
+    action === 'type' ||
+    action === 'press_key' ||
+    action === 'select_option'
+  ) {
+    const redLineCheck = await inspectActionRedLinesInTab(tabIdNum, frame);
+    if (redLineCheck && redLineCheck.blocked === true) {
+      return redLineCheck;
+    }
+    if (frame.preflight_only === true) {
+      return {
+        blocked: true,
+        reason: 'preflight_inspection',
+        effects:
+          Array.isArray(redLineCheck?.effects) && redLineCheck.effects.length > 0
+            ? redLineCheck.effects
+            : ['read_only'],
+      };
+    }
+  }
 
   if (action === 'navigate') {
     if (!frame.url) throw new Error('Missing URL');
@@ -965,10 +1236,12 @@ async function executeCompanionTabAction(tabIdNum, frame) {
     if (isSameAppOrigin(parsedUrl.toString(), config.appOrigin)) {
       throw new Error('Navigation to Ailora desk origin is blocked');
     }
+    if (isNeverShareUrl(parsedUrl.toString(), config.neverShareHosts)) {
+      throw new Error('This site is on your Never-Share list');
+    }
     if (!isPublicWebUrl(parsedUrl.toString(), allowLoopback)) {
       throw new Error('Only public http/https navigation URLs are permitted');
     }
-    await groupCompanionTab(tabIdNum);
     await chrome.tabs.update(tabIdNum, { url: parsedUrl.toString() });
     await waitForTabComplete(tabIdNum, 20_000);
     await syncTabOriginAfterNavigation(tabIdNum);
@@ -1027,12 +1300,16 @@ async function executeCompanionTabAction(tabIdNum, frame) {
     const grantedOrigins = await loadGrantedOrigins();
     const grantedTabIds = new Set(Object.keys(grantedOrigins));
     const windowTabs = await chrome.tabs.query({ windowId: current.windowId });
-    const companionTabs = windowTabs.filter((t) => {
-      if (typeof t.id !== 'number' || typeof t.url !== 'string') return false;
-      if (!grantedTabIds.has(String(t.id))) return false;
-      if (isSameAppOrigin(t.url, config.appOrigin)) return false;
-      return isPublicWebUrl(t.url, allowLoopback);
-    });
+    const companionTabs = [];
+    for (const t of windowTabs) {
+      if (typeof t.id !== 'number' || typeof t.url !== 'string') continue;
+      if (!grantedTabIds.has(String(t.id))) continue;
+      if (isSameAppOrigin(t.url, config.appOrigin)) continue;
+      if (isNeverShareUrl(t.url, config.neverShareHosts)) continue;
+      if (!isPublicWebUrl(t.url, allowLoopback)) continue;
+      if (!(await isTabInAiloraGroup(t))) continue;
+      companionTabs.push(t);
+    }
     const toTabList = (list) =>
       list.map((t, index) => ({
         index,
@@ -1045,22 +1322,42 @@ async function executeCompanionTabAction(tabIdNum, frame) {
       return { ...snap, active_tab_id: String(tabIdNum), tabs: toTabList(companionTabs) };
     }
     if (tabAction === 'new') {
-      const targetUrl = frame.url || 'https://www.google.com';
-      if (isSameAppOrigin(targetUrl, config.appOrigin)) {
-        throw new Error('Opening Ailora desk origin in a new companion tab is blocked');
+      const targetUrl = frame.url || current.url || 'about:blank';
+      if (targetUrl !== 'about:blank') {
+        if (isSameAppOrigin(targetUrl, config.appOrigin)) {
+          throw new Error('Opening Ailora desk origin in a new companion tab is blocked');
+        }
+        if (isNeverShareUrl(targetUrl, config.neverShareHosts)) {
+          throw new Error('This site is on your Never-Share list');
+        }
+        if (!isPublicWebUrl(targetUrl, allowLoopback)) {
+          throw new Error('Only public http/https URLs can be opened in a new tab');
+        }
       }
-      if (!isPublicWebUrl(targetUrl, allowLoopback)) {
-        throw new Error('Only public http/https URLs can be opened in a new tab');
-      }
+      const expectedOrigin = targetUrl !== 'about:blank' ? extractHttpOrigin(targetUrl) : null;
       const created = await chrome.tabs.create({
         windowId: current.windowId,
         url: targetUrl,
         active: true,
       });
       if (created && typeof created.id === 'number') {
-        await groupCompanionTab(created.id);
         await waitForTabComplete(created.id, 15_000);
-        const { tab: loadedNew, origin: newOrigin } = await ensureTabAccessible(created.id);
+        let loadedNew;
+        let newOrigin;
+        try {
+          // ADR-0112 (BLOCK-NEW-1): Validate accessibility and cross-origin redirect BEFORE
+          // adding the new tab to the `Ailora` group or emitting `grant_tab`.
+          const checked = await ensureTabAccessible(created.id, { requireGroup: false });
+          loadedNew = checked.tab;
+          newOrigin = checked.origin;
+          if (expectedOrigin && newOrigin !== expectedOrigin) {
+            throw new Error('Cross-origin redirect during new tab creation requires confirmation');
+          }
+        } catch (err) {
+          await chrome.tabs.remove(created.id).catch(() => undefined);
+          throw err;
+        }
+        await groupCompanionTab(created.id);
         const nextGranted = await loadGrantedOrigins();
         nextGranted[String(created.id)] = newOrigin;
         await saveGrantedOrigins(nextGranted);
@@ -1112,7 +1409,6 @@ async function executeCompanionTabAction(tabIdNum, frame) {
   }
 
   if (action === 'click') {
-    await groupCompanionTab(tabIdNum);
     const point = await resolveTargetPointInTab(tabIdNum, frame.ref, frame.selector);
     if (point.error) throw new Error(point.error);
     const cdpReady =
@@ -1206,7 +1502,6 @@ async function executeCompanionTabAction(tabIdNum, frame) {
   }
 
   if (action === 'type') {
-    await groupCompanionTab(tabIdNum);
     const text = typeof frame.text === 'string' ? frame.text : '';
     const hasTarget = Boolean(frame.ref || frame.selector);
     const point = hasTarget
@@ -1367,8 +1662,10 @@ async function executeCompanionTabAction(tabIdNum, frame) {
   }
 
   if (action === 'press_key') {
-    await groupCompanionTab(tabIdNum);
-    const rawKey = frame.key || 'Enter';
+    if (typeof frame.key !== 'string' || frame.key.length === 0) {
+      throw new Error('press_key requires a non-empty key');
+    }
+    const rawKey = frame.key;
     const meta = resolveKeyMeta(rawKey);
     const cdpReady = await ensureDebuggerAttached(tabIdNum);
     if (cdpReady) {
@@ -1461,7 +1758,6 @@ async function executeCompanionTabAction(tabIdNum, frame) {
   }
 
   if (action === 'scroll') {
-    await groupCompanionTab(tabIdNum);
     const direction = frame.direction || 'down';
     const cdpReady = await ensureDebuggerAttached(tabIdNum);
     if (cdpReady) {
@@ -1704,7 +2000,16 @@ async function snapshotTab(tabId) {
     const paymentUrl = /(?:^|\/)(?:checkout|payment|pay|billing|order\/confirm|cart)(?:\/|$|\?)/i;
     const url = location.href;
     const title = document.title || '';
+    const hasPaymentIframe = Array.from(document.querySelectorAll('iframe')).some((ifr) => {
+      const allowAttr = (ifr.getAttribute('allow') || '').toLowerCase();
+      if (allowAttr.includes('payment')) return true;
+      const src = (ifr.getAttribute('src') || '').toLowerCase();
+      return /(?:js\.stripe\.com|checkout\.stripe\.com|paypal\.com\/checkout|checkoutshopper|braintreegateway)/i.test(
+        src,
+      );
+    });
     const looksLikePayment =
+      hasPaymentIframe ||
       paymentUrl.test(new URL(url).pathname) ||
       paymentPattern.test(text) ||
       paymentPattern.test(title);
@@ -1788,6 +2093,9 @@ async function reannounceGrantedTabs(targetSocket) {
     }
     try {
       const { tab, origin } = await ensureTabAccessible(tabIdNum);
+      if (!(await isTabInAiloraGroup(tab))) {
+        throw new Error('Tab is outside Ailora Tab Group');
+      }
       if (socket !== targetSocket || targetSocket.readyState !== WebSocket.OPEN) return;
       if (grantedOrigins[tabKey] !== origin) {
         grantedOrigins[tabKey] = origin;
@@ -1808,8 +2116,13 @@ async function reannounceGrantedTabs(targetSocket) {
   if (mutated) {
     await saveGrantedOrigins(grantedOrigins);
   }
-  if (config.companionEnabled) {
-    await syncCompanionActiveTab({ forceAnnounce: true });
+  if (config.companionEnabled && chrome.tabs && typeof chrome.tabs.query === 'function') {
+    const allTabs = await chrome.tabs.query({}).catch(() => []);
+    for (const candidate of allTabs) {
+      if (await isTabInAiloraGroup(candidate)) {
+        await syncCompanionActiveTab({ tab: candidate, forceAnnounce: true });
+      }
+    }
   }
 }
 
@@ -2314,7 +2627,7 @@ async function grantCurrentTab(payload = {}) {
   let tab;
   let origin;
   try {
-    const checked = await ensureTabAccessible(tabIdNum);
+    const checked = await ensureTabAccessible(tabIdNum, { requireGroup: false });
     tab = checked.tab;
     origin = checked.origin;
   } catch (err) {
@@ -2331,33 +2644,46 @@ async function grantCurrentTab(payload = {}) {
       return { ok: false, error: '尚未连接到 Ailora，请先点击「一键连接 Ailora」' };
     }
   }
+  await groupCompanionTab(tab.id);
   const grantedOrigins = await loadGrantedOrigins();
   const tabKey = String(tab.id);
   grantedOrigins[tabKey] = origin;
   await saveGrantedOrigins(grantedOrigins);
   await saveAutoSyncedTabKey(tabKey);
+  await chrome.storage.local.set({ companionEnabled: true });
   safeSend({
     type: 'grant_tab',
     tab_id: tabKey,
     origin,
     title: tab.title || origin,
   });
+  const freshConfig = await loadConfig();
   broadcastToPanel({
     type: 'bridge_status',
     connected: true,
     hasToken: true,
     companionEnabled: true,
     grantedOrigins,
+    neverShareHosts: freshConfig.neverShareHosts,
   });
   return { ok: true, tabId: tabKey, origin, title: tab.title || origin };
 }
 
 async function revokeCurrentTab(payload = {}) {
   let tab = null;
-  if (typeof payload.tabId === 'number' || typeof payload.tabId === 'string') {
-    const numericId = Number(payload.tabId);
-    if (Number.isInteger(numericId) && numericId >= 0) {
-      tab = await chrome.tabs.get(numericId).catch(() => null);
+  const hasExplicitTabId = typeof payload.tabId === 'number' || typeof payload.tabId === 'string';
+  if (hasExplicitTabId) {
+    const rawStr = String(payload.tabId).trim();
+    const numericId = rawStr === '' ? Number.NaN : Number(rawStr);
+    if (!Number.isInteger(numericId) || numericId < 0) {
+      return { ok: false, error: '无效的标签页 ID' };
+    }
+    tab = await chrome.tabs.get(numericId).catch(() => null);
+    if (!tab) {
+      // Never fall back to the active tab when an explicit tabId was already closed;
+      // clean up that closed tab's grant cleanly instead.
+      await cleanupClosedTab(String(numericId));
+      return { ok: true };
     }
   }
   if (!tab) {
@@ -2369,6 +2695,14 @@ async function revokeCurrentTab(payload = {}) {
   bumpTabIndicatorEpoch(tabKey);
   await detachDebugger(tab.id);
   safeSend({ type: 'revoke_tab', tab_id: tabKey });
+  if (
+    payload.skipUngroup !== true &&
+    chrome.tabs &&
+    typeof chrome.tabs.ungroup === 'function' &&
+    (await isTabInAiloraGroup(tab))
+  ) {
+    await chrome.tabs.ungroup(tab.id).catch(() => undefined);
+  }
   const grantedOrigins = await loadGrantedOrigins();
   delete grantedOrigins[tabKey];
   if ((await loadAutoSyncedTabKey()) === tabKey) {
@@ -2383,8 +2717,49 @@ async function revokeCurrentTab(payload = {}) {
     hasToken: Boolean(config.pairingToken),
     companionEnabled: config.companionEnabled,
     grantedOrigins,
+    neverShareHosts: config.neverShareHosts,
   });
   return { ok: true };
+}
+
+async function addNeverShareHost(rawHost) {
+  const host = normalizeNeverShareHost(rawHost);
+  if (!host) return { ok: false, error: '无效的站点域名' };
+  const config = await loadConfig();
+  const next = await saveNeverShareHosts([...config.neverShareHosts, host]);
+  // Immediately revoke & detach any granted tab matching the newly blocked host.
+  const grantedOrigins = await loadGrantedOrigins();
+  for (const [tabKey, origin] of Object.entries(grantedOrigins)) {
+    if (isNeverShareUrl(origin, [host])) {
+      await revokeCurrentTab({ tabId: Number(tabKey) });
+    }
+  }
+  const freshGranted = await loadGrantedOrigins();
+  broadcastToPanel({
+    type: 'bridge_status',
+    connected: Boolean(socket && socket.readyState === WebSocket.OPEN && socketAuthenticated),
+    hasToken: Boolean(config.pairingToken),
+    companionEnabled: config.companionEnabled,
+    grantedOrigins: freshGranted,
+    neverShareHosts: next,
+  });
+  return { ok: true, host, neverShareHosts: next };
+}
+
+async function removeNeverShareHost(rawHost) {
+  const host = normalizeNeverShareHost(rawHost);
+  const config = await loadConfig();
+  const next = await saveNeverShareHosts(config.neverShareHosts.filter((h) => h !== host));
+  const grantedOrigins = await loadGrantedOrigins();
+  broadcastToPanel({
+    type: 'bridge_status',
+    connected: Boolean(socket && socket.readyState === WebSocket.OPEN && socketAuthenticated),
+    hasToken: Boolean(config.pairingToken),
+    companionEnabled: config.companionEnabled,
+    grantedOrigins,
+    neverShareHosts: next,
+  });
+  return { ok: true, neverShareHosts: next };
 }
 
 async function ensureConnectedForChat() {
@@ -2471,6 +2846,8 @@ async function cleanupClosedTab(tabKey) {
 if (chrome.tabs && chrome.tabs.onActivated) {
   chrome.tabs.onActivated.addListener((activeInfo) => {
     if (!socket || socket.readyState !== WebSocket.OPEN || !socketAuthenticated) return;
+    // ADR-0112: only sync if the tab is ALREADY inside the `Ailora` Tab Group.
+    // Unrelated tabs are never auto-granted or reported to the VPS.
     void chrome.tabs
       .get(activeInfo.tabId)
       .then((tab) => syncCompanionActiveTab({ tab }))
@@ -2480,14 +2857,72 @@ if (chrome.tabs && chrome.tabs.onActivated) {
 
 if (chrome.tabs && chrome.tabs.onUpdated) {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    if (!socket || socket.readyState !== WebSocket.OPEN || !socketAuthenticated) return;
-    if (!changeInfo.url && !changeInfo.title && changeInfo.status !== 'complete') return;
-    if (tab && tab.active) {
+    if (
+      changeInfo.groupId === undefined &&
+      !changeInfo.url &&
+      !changeInfo.title &&
+      changeInfo.status !== 'complete'
+    ) {
+      return;
+    }
+    if (tab) {
+      // ADR-0112 (BLOCK-3): Always run sync even when WS is temporarily offline so ungrouping
+      // or navigating onto a Never-Share host revokes local grants and detaches CDP immediately.
       void syncCompanionActiveTab({
         tab,
+        forceAnnounce: changeInfo.groupId !== undefined,
         titleChanged: Boolean(changeInfo.title),
       });
     }
+  });
+}
+
+if (chrome.tabGroups && chrome.tabGroups.onUpdated) {
+  chrome.tabGroups.onUpdated.addListener((group) => {
+    // ADR-0112 (MAJOR-NEW-2): Never gate on volatile in-memory `ailoraTabGroupId` (which resets
+    // on MV3 SW sleep and only tracks one window). Whenever ANY group is renamed away from
+    // `'Ailora'`, revoke every previously granted tab inside that group.
+    if (group && group.title !== 'Ailora') {
+      if (group.id === ailoraTabGroupId) {
+        ailoraTabGroupId = null;
+      }
+      void Promise.all([
+        loadGrantedOrigins(),
+        chrome.tabs.query({ groupId: group.id }).catch(() => []),
+      ])
+        .then(async ([granted, tabs]) => {
+          for (const t of tabs) {
+            if (typeof t.id === 'number' && granted[String(t.id)]) {
+              await revokeCurrentTab({ tabId: t.id, skipUngroup: true });
+            }
+          }
+        })
+        .catch(() => undefined);
+    }
+  });
+}
+
+if (chrome.tabGroups && chrome.tabGroups.onRemoved) {
+  chrome.tabGroups.onRemoved.addListener((group) => {
+    if (group && group.id === ailoraTabGroupId) {
+      ailoraTabGroupId = null;
+    }
+    // Unconditionally scan all granted tabs so MV3 SW sleep or multi-window group dissolution
+    // never leaves stale grants behind.
+    void loadGrantedOrigins()
+      .then(async (granted) => {
+        for (const key of Object.keys(granted)) {
+          const idNum = Number(key);
+          if (!Number.isInteger(idNum)) continue;
+          const tab = await chrome.tabs.get(idNum).catch(() => null);
+          if (!tab) {
+            await cleanupClosedTab(key);
+          } else if (!(await isTabInAiloraGroup(tab))) {
+            await revokeCurrentTab({ tabId: idNum, skipUngroup: true });
+          }
+        }
+      })
+      .catch(() => undefined);
   });
 }
 
@@ -2532,6 +2967,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         appOrigin: config.appOrigin,
         bridgeUrl: config.bridgeUrl,
         grantedOrigins,
+        neverShareHosts: config.neverShareHosts,
       });
       return;
     }
@@ -2566,6 +3002,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     }
     if (message.type === 'revoke_tab') {
       sendResponse(await revokeCurrentTab(message));
+      return;
+    }
+    if (message.type === 'add_never_share_host') {
+      sendResponse(await addNeverShareHost(message.host));
+      return;
+    }
+    if (message.type === 'remove_never_share_host') {
+      sendResponse(await removeNeverShareHost(message.host));
       return;
     }
     if (message.type === 'open_ailora') {

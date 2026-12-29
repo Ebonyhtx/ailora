@@ -146,7 +146,7 @@ function createTargetHttpServer() {
       return;
     }
     res.end(
-      `<!doctype html><html><head><meta charset="utf-8"><title>Extension E2E Target${pathName === '/next' ? ' Next' : ''}</title></head><body><h1>Extension E2E Target</h1><button id="btn" type="button">Click me</button><input id="name" type="text" /><p>${pathName}</p><script>document.getElementById('btn').addEventListener('click',(e)=>{document.getElementById('btn').textContent=e.isTrusted?'Clicked Trusted':'Clicked Untrusted';});</script></body></html>`,
+      `<!doctype html><html><head><meta charset="utf-8"><title>Extension E2E Target${pathName === '/next' ? ' Next' : ''}</title></head><body><h1>Extension E2E Target</h1><button id="btn" type="button">Click me</button><input id="name" type="text" /><input id="pw" type="password" autocomplete="current-password" /><p>${pathName}</p><script>document.getElementById('btn').addEventListener('click',(e)=>{document.getElementById('btn').textContent=e.isTrusted?'Clicked Trusted':'Clicked Untrusted';});</script></body></html>`,
     );
   });
   return new Promise((resolvePromise) => {
@@ -641,7 +641,8 @@ async function main() {
     );
     report.checks.real_server_connected = true;
 
-    // 2) Seamless automatic active-tab companion sync (ZERO manual per-tab grant click required!).
+    // 2) Dedicated Tab-Group Isolation (ADR-0112):
+    // Opening/focusing a normal ungrouped tab MUST NOT silently auto-grant it to the server!
     targetServer = await createTargetHttpServer();
     const targetUrl = `http://127.0.0.1:${targetServer.port}/`;
     const targetPage = await context.newPage();
@@ -653,6 +654,22 @@ async function main() {
       return found ? { id: String(found.id), url: found.url, title: found.title } : null;
     }, targetUrl);
     assert(targetTab, 'target tab not found via chrome.tabs');
+    await sleep(450);
+    const grantsBeforeGroup = await fetchJson(`${baseUrl}/api/browser/bridge/status`, {
+      headers: { authorization: `Bearer ${redeemed.device_token}` },
+    });
+    assert(
+      !(grantsBeforeGroup.grants ?? []).some((g) => g.tab_id === targetTab.id),
+      'ungrouped tab was silently auto-granted — violates ADR-0112 Tab-Group isolation!',
+    );
+    report.checks.ungrouped_tab_not_auto_granted = true;
+
+    // Explicitly add targetTab to the `Ailora` Tab Group via extension grant_tab action!
+    const grantRes = await side.evaluate(
+      (id) => chrome.runtime.sendMessage({ type: 'grant_tab', tabId: id }),
+      Number(targetTab.id),
+    );
+    assert(grantRes && grantRes.ok === true, `grant_tab failed: ${JSON.stringify(grantRes)}`);
     await waitFor(
       async () => {
         const grantsAfter = await fetchJson(`${baseUrl}/api/browser/bridge/status`, {
@@ -663,9 +680,9 @@ async function main() {
         );
       },
       8000,
-      'automatic companion active-tab sync on real server',
+      'Ailora Tab-Group grant sync on real server',
     );
-    report.checks.auto_companion_tab_sync = true;
+    report.checks.tab_group_grant_sync = true;
 
     await side
       .screenshot({ path: join(opts.outDir, 'sidepanel-connected.png') })
@@ -735,15 +752,20 @@ async function main() {
       'mock bridge connected status',
     );
 
-    await targetPage.bringToFront();
+    // Explicitly grant targetTab into the Ailora Tab Group on the mock bridge (ungrouped tabs stay private).
+    const mockGrantRes = await side.evaluate(
+      (id) => chrome.runtime.sendMessage({ type: 'grant_tab', tabId: id }),
+      Number(targetTab.id),
+    );
+    assert(mockGrantRes && mockGrantRes.ok === true, 'mock grant_tab failed');
     const grantFrame = await mockBridge.waitForFrame(
       (frame) => frame.type === 'grant_tab' && frame.tab_id === targetTab.id,
     );
     assert(
       grantFrame.frame.origin === `http://127.0.0.1:${targetServer.port}`,
-      'mock auto grant_tab origin mismatch',
+      'mock tab-group grant_tab origin mismatch',
     );
-    report.checks.mock_auto_grant_tab_frame = true;
+    report.checks.mock_tab_group_grant_frame = true;
 
     const actionResults = {};
     const sendAction = async (frame) => {
@@ -797,6 +819,23 @@ async function main() {
     const typedValue = await targetPage.locator('#name').inputValue();
     assert(typedValue === '你好 Ailora', `CDP type mismatch: got "${typedValue}"`);
     report.checks.cdp_trusted_type = true;
+
+    // ADR-0112 (S3): Password input red-line MUST block BEFORE typing!
+    const pwBlocked = await sendAction({
+      request_id: 'req_type_pw',
+      action: 'type',
+      selector: '#pw',
+      text: 'super-secret',
+    });
+    assert(
+      pwBlocked.blocked === true &&
+        Array.isArray(pwBlocked.effects) &&
+        pwBlocked.effects.includes('password_field'),
+      `password field was not blocked: ${JSON.stringify(pwBlocked)}`,
+    );
+    const pwValue = await targetPage.locator('#pw').inputValue();
+    assert(pwValue === '', `password field received typed value: "${pwValue}"`);
+    report.checks.password_field_blocked = true;
 
     // Real navigate -> /feed full-viewport overflow:hidden SPA page!
     const feedResult = await sendAction({
@@ -858,7 +897,7 @@ async function main() {
     );
     assert(lingeringIndicator === false, 'in-page indicator should vanish when idle');
     report.checks.transient_indicator_clean = true;
-    report.checks.mock_actions_round_trip = Object.keys(actionResults).length === 7;
+    report.checks.mock_actions_round_trip = Object.keys(actionResults).length === 8;
 
     // 4b) Verify live streamed chat.delta Markdown rendering + `#approvals?id=...` deep-link.
     mockConn.send({
@@ -947,16 +986,30 @@ async function main() {
     await side.screenshot({ path: join(opts.outDir, 'sidepanel-chat.png') }).catch(() => undefined);
     report.checks.sidepanel_stream_delta_rendered = true;
 
-    // 4c) Companion Browse toggle OFF revokes active tab & detaches debugger cleanly.
-    await side.locator('#companionToggle').click();
-    const revokeFrame = await mockBridge.waitForFrame((frame) => frame.type === 'revoke_tab');
-    assert(revokeFrame.frame.tab_id === targetTab.id, 'companion toggle off revoke_tab mismatch');
-    await waitFor(
-      async () => (await side.locator('#companionToggle').getAttribute('aria-checked')) === 'false',
-      5000,
-      'companion toggle aria-checked false',
+    // 4c) Removing tab from `Ailora` Tab Group revokes grant & detaches debugger cleanly;
+    // adding host to Never-Share list blocks re-granting until removed.
+    const revokeRes = await side.evaluate(
+      (id) => chrome.runtime.sendMessage({ type: 'revoke_tab', tabId: id }),
+      Number(targetTab.id),
     );
-    report.checks.companion_toggle_off_cleanup = true;
+    assert(revokeRes && revokeRes.ok === true, 'revoke_tab failed');
+    const revokeFrame = await mockBridge.waitForFrame((frame) => frame.type === 'revoke_tab');
+    assert(revokeFrame.frame.tab_id === targetTab.id, 'tab ungroup revoke_tab mismatch');
+    report.checks.tab_ungroup_auto_revoked = true;
+
+    const addNs = await side.evaluate(() =>
+      chrome.runtime.sendMessage({ type: 'add_never_share_host', host: '127.0.0.1' }),
+    );
+    assert(addNs && addNs.ok === true, 'add_never_share_host failed');
+    const blockedGrant = await side.evaluate(
+      (id) => chrome.runtime.sendMessage({ type: 'grant_tab', tabId: id }),
+      Number(targetTab.id),
+    );
+    assert(blockedGrant && blockedGrant.ok === false, 'never-share site should refuse grant_tab');
+    await side.evaluate(() =>
+      chrome.runtime.sendMessage({ type: 'remove_never_share_host', host: '127.0.0.1' }),
+    );
+    report.checks.never_share_site_blocked = true;
 
     // disconnect cleanup (token remains stored)
     if (await side.locator('#settingsDrawer').isHidden()) {

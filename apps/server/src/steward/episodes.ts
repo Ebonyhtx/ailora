@@ -2,11 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { safeJsonParse } from '@ailora/protocol';
 import { projectModelText, type ModelGateway } from '../llm/index.js';
-import {
-  MAX_CONTEXT_EPISODES,
-  RECENT_RAW_MESSAGE_LIMIT,
-  estimateTextTokens,
-} from './context-budget.js';
+import { MAX_CONTEXT_EPISODES, estimateTextTokens } from './context-budget.js';
 
 export type EpisodeSource = 'model' | 'extractive' | 'legacy_import';
 
@@ -394,11 +390,14 @@ export function loadContextRawMessages(
   threadId: string,
   latestEpisode: ThreadEpisodeRow | null,
 ): readonly RawMessageRow[] {
+  // ADR-0113: never slice with an arbitrary sliding LIMIT 60 window (which drops one oldest row
+  // every turn and invalidates the entire provider KV cache). Token-budget episode compaction
+  // bounds the active raw tail cleanly at deterministic episode boundaries instead.
   if (!latestEpisode) {
-    return loadRawMessagesAfterBoundary(db, threadId, { kind: 'start' }, RECENT_RAW_MESSAGE_LIMIT);
+    return loadRawMessagesAfterBoundary(db, threadId, { kind: 'start' });
   }
   const boundary = resolveEpisodeCutoff(db, threadId, latestEpisode);
-  return loadRawMessagesAfterBoundary(db, threadId, boundary, RECENT_RAW_MESSAGE_LIMIT);
+  return loadRawMessagesAfterBoundary(db, threadId, boundary);
 }
 
 export function extractEpisodeEntities(text: string): readonly string[] {

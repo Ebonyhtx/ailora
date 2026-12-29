@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { estimateTextTokens } from './context-budget.js';
 
 export const OBSERVATION_KEEP_RECENT_MESSAGES = 8;
+export const OBSERVATION_MASK_STEP = 8;
 export const OBSERVATION_LARGE_TEXT_TOKEN_THRESHOLD = 1500;
 
 export interface ObservationAttachmentRef {
@@ -79,6 +80,7 @@ export function projectHistoryForModel(
   entries: readonly ObservationHistoryEntry[],
   options: {
     readonly keepRecent?: number | undefined;
+    readonly maskStep?: number | undefined;
     readonly largeTextTokenThreshold?: number | undefined;
   } = {},
 ): readonly ObservationProjection[] {
@@ -87,7 +89,26 @@ export function projectHistoryForModel(
     64,
     options.largeTextTokenThreshold ?? OBSERVATION_LARGE_TEXT_TOKEN_THRESHOLD,
   );
-  const maskBeforeIndex = Math.max(0, entries.length - keepRecent);
+  // ADR-0113: quantize masking cutoffs for KV-cache prefix stability:
+  // - For long histories (rawCutoff >= 8), quantize in fixed 8-message blocks so prefixes
+  //   remain byte-identical across 8 consecutive turns.
+  // - For mid-length histories (1 <= rawCutoff < 8), quantize in 2-message turn pairs so
+  //   early large observations/emails outside keepRecent are still masked promptly.
+  const step =
+    options.maskStep !== undefined
+      ? Math.max(1, Math.floor(options.maskStep))
+      : options.keepRecent !== undefined && options.keepRecent < OBSERVATION_MASK_STEP
+        ? 1
+        : OBSERVATION_MASK_STEP;
+  const rawCutoff = Math.max(0, entries.length - keepRecent);
+  const maskBeforeIndex =
+    rawCutoff <= 0
+      ? 0
+      : rawCutoff >= step
+        ? Math.floor(rawCutoff / step) * step
+        : options.maskStep !== undefined
+          ? 0
+          : Math.floor(rawCutoff / 2) * 2;
 
   return entries.map((entry, index) => {
     if (index >= maskBeforeIndex) {

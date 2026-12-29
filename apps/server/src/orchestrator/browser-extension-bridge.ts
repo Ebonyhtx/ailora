@@ -528,6 +528,7 @@ export class BrowserExtensionBridge {
   }
 
   async dispatchAction(input: {
+    readonly tokenId?: string | undefined;
     readonly tabId: string;
     readonly action: BrowserActionName;
     readonly url?: string | undefined;
@@ -541,9 +542,18 @@ export class BrowserExtensionBridge {
     readonly tab_action?: 'list' | 'switch' | 'close' | 'new' | undefined;
     readonly tab_index?: number | undefined;
     readonly direction?: 'up' | 'down' | 'top' | 'bottom' | undefined;
+    readonly allow_red_line?: boolean | undefined;
+    readonly preflight_only?: boolean | undefined;
     readonly timeoutMs?: number | undefined;
   }): Promise<Record<string, unknown>> {
-    const grant = this.listActiveGrants().find((g) => g.tab_id === input.tabId);
+    // ADR-0112 (B6): strictly bind extension dispatch by (token_id, tab_id) when tokenId is
+    // provided so identical numeric Chrome tab IDs across multiple paired browsers never collide.
+    const candidates = input.tokenId
+      ? this.listActiveGrants(input.tokenId)
+      : this.listActiveGrants();
+    const grant =
+      candidates.find((g) => g.tab_id === input.tabId && this.connections.has(g.token_id)) ??
+      candidates.find((g) => g.tab_id === input.tabId);
     if (!grant) {
       throw new AiloraError(
         'ERR_BROWSER_BRIDGE_UNAVAILABLE',
@@ -586,6 +596,8 @@ export class BrowserExtensionBridge {
         ...(input.tab_action ? { tab_action: input.tab_action } : {}),
         ...(input.tab_index !== undefined ? { tab_index: input.tab_index } : {}),
         ...(input.direction ? { direction: input.direction } : {}),
+        ...(input.allow_red_line === true ? { allow_red_line: true } : {}),
+        ...(input.preflight_only === true ? { preflight_only: true } : {}),
       });
     });
   }

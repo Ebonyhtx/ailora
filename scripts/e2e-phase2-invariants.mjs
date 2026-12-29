@@ -464,6 +464,7 @@ async function scenario(name, fn) {
         deliverable_count: 1,
         artifact_kind: 'markdown_document',
         artifact_kinds: ['markdown_document'],
+        verify_depth: 'deep',
       },
     });
     await scenario(
@@ -678,6 +679,7 @@ async function scenario(name, fn) {
         deliverable_count: 1,
         artifact_kind: 'markdown_document',
         artifact_kinds: ['markdown_document'],
+        verify_depth: 'deep',
       },
     });
     await scenario(

@@ -998,7 +998,12 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         ) => Promise<{ ok: boolean; run_id: string }>;
       };
       const res = await delegate.execute(
-        { goal: '创建三个相互独立的轻快应用之一：静心清单。' },
+        {
+          goal: '创建三个相互独立的轻快应用之一：静心清单。',
+          deliverables: [
+            { kind: 'app', description: '静心清单微应用', path_hint: 'apps/app/index.html' },
+          ],
+        },
         { toolCallId: 'tc_multi_kind', messages: [] },
       );
       expect(res.ok).toBe(true);
@@ -2696,7 +2701,11 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         .prepare('SELECT acceptance_criteria_json FROM runs WHERE id = ?')
         .get(res.run_id) as { acceptance_criteria_json: string };
       const criteria = JSON.parse(runRow.acceptance_criteria_json) as string[];
-      expect(criteria).toEqual(['Markdown 文件里恰好三篇随笔，各自标题明确']);
+      // ADR-0113: no silent regex rewriting or '篇幅适中' injection; preserve model criteria faithfully.
+      expect(criteria).toEqual([
+        'Markdown 文件里恰好三篇随笔，各自标题明确',
+        '篇幅都在 400–600 字区间',
+      ]);
       const metaRow = db
         .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
         .get(res.run_id) as { value_json: string };
@@ -2704,10 +2713,10 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         intent: string;
         delegate: { constraints: string[]; deliverables: Array<{ description: string }> };
       };
-      expect(meta.intent).toContain('篇幅适中');
-      expect(meta.intent).not.toContain('400–600');
-      expect(meta.delegate.constraints[0]).toContain('篇幅适中');
-      expect(meta.delegate.deliverables[0]?.description).not.toContain('400–600');
+      expect(meta.intent).not.toContain('篇幅适中');
+      expect(meta.intent).toContain('400–600');
+      expect(meta.delegate.constraints[0]).toContain('400–600');
+      expect(meta.delegate.deliverables[0]?.description).toContain('400–600');
 
       // Explicit numeric limits from the user are preserved.
       db.prepare(

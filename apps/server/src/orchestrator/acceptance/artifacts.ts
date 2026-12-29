@@ -42,6 +42,7 @@ export interface BriefJson {
   readonly artifact_kinds?: readonly string[] | undefined;
   readonly check_criteria?: readonly unknown[] | undefined;
   readonly external_commitment?: boolean | undefined;
+  readonly verify_depth?: 'auto' | 'deep' | undefined;
   readonly flags?:
     | {
         readonly cross_artifact_consistency?: boolean | undefined;

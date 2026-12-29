@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Ailora",
-  "version": "2.0.0",
-  "description": "Ailora 浏览器伴侣：在 Chrome 侧栏随时对话，并通过原生浏览器协议实时协助查看与操作网页。",
+  "version": "2.1.0",
+  "description": "Ailora 浏览器伴侣：仅在「Ailora」专用标签组内安全协同浏览，侧栏随时对话，密码与敏感操作先确认。",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/icon-16.png",

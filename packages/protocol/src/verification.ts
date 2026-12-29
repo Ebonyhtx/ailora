@@ -84,6 +84,8 @@ export const ROUTE_REASON_CODES = [
   'no_deliverable_no_external_commitment',
   'single_surface_only_artifact',
   'surface_only_multi_artifact',
+  'verified_single_html_fast_track',
+  'explicit_deep_verification',
   'single_allowlisted_artifact_all_criteria_mapped',
   'external_commitment',
   'semantic_criteria',
@@ -611,6 +613,9 @@ export const HumanCheckpointDeclarationSchema = z
   .strict();
 export type HumanCheckpointDeclaration = z.infer<typeof HumanCheckpointDeclarationSchema>;
 
+export const VerifyDepthSchema = z.enum(['auto', 'deep']);
+export type VerifyDepth = z.infer<typeof VerifyDepthSchema>;
+
 /**
  * Structured brief persisted with a Run and passed to the server route derivation. Structured
  * criteria are deliberately loose here so malformed declared predicates reach route derivation
@@ -623,6 +628,7 @@ export const VerificationBriefSchema = z
     artifact_kinds: z.array(z.string().max(64)).max(24).optional(),
     check_criteria: z.array(z.unknown()).max(24).optional(),
     external_commitment: z.boolean().optional(),
+    verify_depth: VerifyDepthSchema.optional(),
     flags: RouteBriefFlagsSchema.optional(),
     human_judgment_criteria: z.array(z.string().min(1).max(500)).max(24).optional(),
     human_checkpoints: z.array(HumanCheckpointDeclarationSchema).max(8).optional(),
@@ -727,6 +733,14 @@ export interface RouteBriefInput {
   readonly acceptance_criteria?: readonly string[] | undefined;
   readonly check_criteria?: readonly unknown[] | undefined;
   readonly external_commitment?: boolean | undefined;
+  /** Host-verified signal: external actions already passed ApprovalGate prior to execution (ADR-0113). */
+  readonly external_commitment_preapproved?: boolean | undefined;
+  /** Explicit model escalation signal for Layer-2 independent verification (ADR-0113). */
+  readonly verify_depth?: VerifyDepth | undefined;
+  /** Host-verified signal: single-file static_html passed Layer-0 Chromium smoke check (ADR-0113). */
+  readonly browser_smoke_verified?: boolean | undefined;
+  /** Host-verified signal: deliverable is a multi-file app_bundle requiring Layer-2 verification. */
+  readonly is_app_bundle?: boolean | undefined;
   readonly flags?: RouteBriefFlags | undefined;
   readonly human_judgment_criteria?: readonly string[] | undefined;
   readonly human_checkpoints?: readonly HumanCheckpointDeclaration[] | undefined;
@@ -837,11 +851,13 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
   const base = { mapping_version: ROUTE_MAPPING_VERSION } as const;
 
   const anyHumanOnlyKind = kindsRaw.some((kind) => isHumanOnlyArtifactKind(kind));
+  const unapprovedExternalCommitment =
+    input.external_commitment === true && input.external_commitment_preapproved !== true;
   const humanReasons: HumanCheckpointReason[] = [];
   if (humanCriteria.length > 0) humanReasons.push('declared_human_criteria');
   if (requiredCheckpoints.length > 0) humanReasons.push('declared_checkpoint');
   if (anyHumanOnlyKind) humanReasons.push('human_only_artifact_kind');
-  if (input.external_commitment === true) humanReasons.push('external_commitment');
+  if (unapprovedExternalCommitment) humanReasons.push('external_commitment');
   const uniqueHumanReasons = uniqueCodes(humanReasons);
   const humanRouteFields =
     uniqueHumanReasons.length > 0
@@ -852,7 +868,7 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
       : EMPTY_HUMAN_ROUTE;
   const humanRouteCodes = humanReasonCodes(uniqueHumanReasons);
 
-  if (input.external_commitment === true) {
+  if (unapprovedExternalCommitment) {
     return {
       ...base,
       route: 'independent_eval',
@@ -866,18 +882,25 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
   }
 
   if (count <= 0) {
+    const preapprovedOnly =
+      input.external_commitment === true && input.external_commitment_preapproved === true;
     if (
       kindsRaw.length > 0 ||
       rawCriteria.length > 0 ||
-      acceptanceText.length > 0 ||
-      uniqueHumanReasons.length > 0
+      (!preapprovedOnly && acceptanceText.length > 0) ||
+      uniqueHumanReasons.length > 0 ||
+      input.verify_depth === 'deep'
     ) {
       return {
         ...base,
         route: 'independent_eval',
         matched_rule_id: 'R-EVAL-FC-01',
         criterion_check_ids: validateStructuredCriteria(rawCriteria, '').ids,
-        reason_codes: uniqueCodes<RouteReasonCode>(['incomplete_manifest', ...humanRouteCodes]),
+        reason_codes: uniqueCodes<RouteReasonCode>([
+          ...(input.verify_depth === 'deep' ? (['explicit_deep_verification'] as const) : []),
+          'incomplete_manifest',
+          ...humanRouteCodes,
+        ]),
         ...humanRouteFields,
       };
     }
@@ -893,25 +916,28 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
 
   const flags = input.flags ?? {};
   const criteria = validateStructuredCriteria(rawCriteria, singleKind ?? '');
+  const deepRequested = input.verify_depth === 'deep';
   const flagsComplex =
     flags.cross_artifact_consistency === true ||
     flags.external_fact_check === true ||
     flags.dynamic_content === true ||
-    flags.interactive_semantics === true ||
     flags.user_intent_alignment === true;
 
-  // ADR-0089: allow single OR homogeneous multi-document sets whose kinds are all in
-  // SURFACE_ONLY_ARTIFACT_KINDS (markdown/plain_text/json/csv) to stay `surface_only`
-  // when no criteria or complex flags (such as cross_artifact_consistency) are declared.
-  const surfaceCandidate =
+  // ADR-0113 Zero-List Layer-1 Main Fast-Track:
+  // 1) Single or homogeneous text/Markdown/JSON/CSV deliverables stay `surface_only` even when
+  //    human-readable `acceptance_criteria` are attached, unless explicit `verify_depth: "deep"`,
+  //    complex flags, or structured `check_criteria` require Layer-2 evaluation.
+  const surfaceDocCandidate =
+    !deepRequested &&
+    input.is_app_bundle !== true &&
     count >= 1 &&
     kindsRaw.length === count &&
     new Set(kindsRaw).size === 1 &&
     kindsRaw.every((kind) => isSurfaceOnlyArtifactKind(kind)) &&
-    acceptanceText.length === 0 &&
     rawCriteria.length === 0 &&
-    !flagsComplex;
-  if (surfaceCandidate) {
+    !flagsComplex &&
+    flags.interactive_semantics !== true;
+  if (surfaceDocCandidate) {
     return {
       ...base,
       route: 'surface_only',
@@ -920,6 +946,32 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
       criterion_check_ids: [],
       reason_codes: uniqueCodes<RouteReasonCode>([
         count === 1 ? 'single_surface_only_artifact' : 'surface_only_multi_artifact',
+        ...humanRouteCodes,
+      ]),
+      ...humanRouteFields,
+    };
+  }
+
+  // 2) Single-file `static_html` micro-app with a host-minted Layer-0 Chromium smoke receipt
+  //    (`browser_smoke_verified === true`, not `app_bundle`) stays on Layer-1 fast-track unless
+  //    `verify_depth === 'deep'` or complex cross-artifact/external-fact flags are declared.
+  const verifiedSingleHtmlCandidate =
+    !deepRequested &&
+    input.is_app_bundle !== true &&
+    input.browser_smoke_verified === true &&
+    count === 1 &&
+    singleKind === 'static_html' &&
+    rawCriteria.length === 0 &&
+    !flagsComplex;
+  if (verifiedSingleHtmlCandidate) {
+    return {
+      ...base,
+      route: 'surface_only',
+      matched_rule_id: 'R-SURFACE-01',
+      artifact_kind: 'static_html',
+      criterion_check_ids: [],
+      reason_codes: uniqueCodes<RouteReasonCode>([
+        'verified_single_html_fast_track',
         ...humanRouteCodes,
       ]),
       ...humanRouteFields,
@@ -947,6 +999,7 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
   }
 
   const evalReasons: RouteReasonCode[] = [];
+  if (deepRequested) evalReasons.push('explicit_deep_verification');
   if (count > 1) evalReasons.push('multi_artifact');
   if (flags.cross_artifact_consistency === true) evalReasons.push('cross_artifact_consistency');
   if (flags.external_fact_check === true) evalReasons.push('external_fact_check');
@@ -975,6 +1028,7 @@ export function buildVerificationBrief(input: {
   readonly artifactKinds?: readonly string[] | undefined;
   readonly checkCriteria?: readonly unknown[] | undefined;
   readonly externalCommitment?: boolean | undefined;
+  readonly verifyDepth?: VerifyDepth | undefined;
   readonly flags?: RouteBriefFlags | undefined;
   readonly humanJudgmentCriteria?: readonly string[] | undefined;
   readonly humanCheckpoints?: readonly HumanCheckpointDeclaration[] | undefined;
@@ -991,6 +1045,9 @@ export function buildVerificationBrief(input: {
   }
   if (input.externalCommitment !== undefined) {
     brief['external_commitment'] = input.externalCommitment;
+  }
+  if (input.verifyDepth !== undefined) {
+    brief['verify_depth'] = input.verifyDepth;
   }
   if (input.flags !== undefined) {
     brief['flags'] = input.flags;

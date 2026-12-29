@@ -1488,15 +1488,27 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
     expect(missingParamsJson.matched_rule_id).toBe('R-EVAL-FC-01');
     expect(missingParamsJson.reason_codes).toEqual(['unmapped_criterion']);
 
-    const semantic = deriveRouteDecision({
+    // ADR-0113: single markdown_document with prose acceptance_criteria stays Layer-1 surface_only;
+    // explicit verify_depth="deep" routes to independent_eval.
+    const fastDoc = deriveRouteDecision({
       deliverable_count: 1,
       artifact_kind: 'markdown_document',
       artifact_kinds: ['markdown_document'],
       acceptance_criteria: ['文笔自然、内容准确'],
     });
+    expect(fastDoc.route).toBe('surface_only');
+    expect(fastDoc.matched_rule_id).toBe('R-SURFACE-01');
+
+    const semantic = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      acceptance_criteria: ['文笔自然、内容准确'],
+      verify_depth: 'deep',
+    });
     expect(semantic.route).toBe('independent_eval');
     expect(semantic.matched_rule_id).toBe('R-EVAL-01');
-    expect(semantic.reason_codes).toEqual(['semantic_criteria']);
+    expect(semantic.reason_codes).toEqual(['explicit_deep_verification', 'semantic_criteria']);
 
     const interactive = deriveRouteDecision({
       deliverable_count: 1,
@@ -2265,12 +2277,16 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       artifact_kinds: ['markdown_document'],
       human_checkpoints: [{ id: 'opt-1', kind: 'custom', title: '可选确认', required: false }],
       acceptance_criteria: ['内容准确'],
+      verify_depth: 'deep',
     });
     expect(optionalCheckpointOnly.route).toBe('independent_eval');
     expect(optionalCheckpointOnly.matched_rule_id).toBe('R-EVAL-01');
     expect(optionalCheckpointOnly.human_checkpoint_required).toBe(false);
     expect(optionalCheckpointOnly.human_checkpoint_reasons).toEqual([]);
-    expect(optionalCheckpointOnly.reason_codes).toEqual(['semantic_criteria']);
+    expect(optionalCheckpointOnly.reason_codes).toEqual([
+      'explicit_deep_verification',
+      'semantic_criteria',
+    ]);
 
     const humanCriteriaPlusSemantic = deriveRouteDecision({
       deliverable_count: 1,
@@ -2278,12 +2294,17 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       artifact_kinds: ['markdown_document'],
       acceptance_criteria: ['内容准确'],
       human_judgment_criteria: ['文风克制'],
+      verify_depth: 'deep',
     });
     expect(humanCriteriaPlusSemantic.route).toBe('independent_eval');
     expect(humanCriteriaPlusSemantic.matched_rule_id).toBe('R-EVAL-01');
     expect(humanCriteriaPlusSemantic.human_checkpoint_required).toBe(true);
     expect(humanCriteriaPlusSemantic.human_checkpoint_reasons).toEqual(['declared_human_criteria']);
-    expect(humanCriteriaPlusSemantic.reason_codes).toEqual(['semantic_criteria', 'human_judgment']);
+    expect(humanCriteriaPlusSemantic.reason_codes).toEqual([
+      'explicit_deep_verification',
+      'semantic_criteria',
+      'human_judgment',
+    ]);
 
     const mediaUnmarked = deriveRouteDecision({
       deliverable_count: 1,
@@ -2352,6 +2373,7 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       artifact_kind: 'markdown_document',
       artifact_kinds: ['markdown_document'],
       acceptance_criteria: ['色调温暖、选图高级、价格可接受'],
+      verify_depth: 'deep',
     });
     expect(freeTextNoDowngrade.route).toBe('independent_eval');
     expect(freeTextNoDowngrade.matched_rule_id).toBe('R-EVAL-01');

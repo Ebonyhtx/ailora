@@ -1,5 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { safeJsonParse } from '@ailora/protocol';
+import {
+  clipUntrustedText,
+  defangUntrustedMarkup,
+  escapeUntrustedAttribute,
+  safeJsonParse,
+} from '@ailora/protocol';
 import { isExtractableOfficeDocument, isPlainTextMime } from '../config/office-preview.js';
 import { projectModelText } from '../llm/index.js';
 import {
@@ -286,18 +291,23 @@ export interface HistoryTokenEstimate {
 /** Renders composer context refs exactly as they are sent to the model. */
 export function buildContextRefsTextBlock(refs: readonly ComposerContextRef[] | undefined): string {
   if (!refs || refs.length === 0) return '';
+  const safeAttr = (value: string, maxChars: number): string =>
+    clipUntrustedText(escapeUntrustedAttribute(value), maxChars);
   return refs
     .map((ref) => {
       const attrs = [
-        `kind="${ref.kind}"`,
-        `title="${ref.title.replace(/["\r\n]/g, ' ').slice(0, 120)}"`,
-        ...(ref.subtitle ? [`meta="${ref.subtitle.replace(/["\r\n]/g, ' ').slice(0, 140)}"`] : []),
-        ...(ref.url ? [`url="${ref.url.replace(/["\r\n]/g, '')}"`] : []),
-        ...(ref.path ? [`path="${ref.path.replace(/["\r\n]/g, '')}"`] : []),
-        ...(ref.library_item_id ? [`library_item_id="${ref.library_item_id}"`] : []),
-        ...(ref.board_id ? [`board_id="${ref.board_id}"`] : []),
+        `trust="untrusted"`,
+        `kind="${safeAttr(ref.kind, 40)}"`,
+        `title="${safeAttr(ref.title, 120)}"`,
+        ...(ref.subtitle ? [`meta="${safeAttr(ref.subtitle, 140)}"`] : []),
+        ...(ref.url ? [`url="${safeAttr(ref.url, 300)}"`] : []),
+        ...(ref.path ? [`path="${safeAttr(ref.path, 300)}"`] : []),
+        ...(ref.library_item_id ? [`library_item_id="${safeAttr(ref.library_item_id, 80)}"`] : []),
+        ...(ref.board_id ? [`board_id="${safeAttr(ref.board_id, 80)}"`] : []),
       ].join(' ');
-      const body = ref.content ? `\n${ref.content.slice(0, 16_000)}\n` : '';
+      const body = ref.content
+        ? `\n${clipUntrustedText(defangUntrustedMarkup(ref.content), 16_000)}\n`
+        : '';
       return `<attached_context_ref ${attrs}>${body}</attached_context_ref>`;
     })
     .join('\n');

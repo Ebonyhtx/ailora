@@ -46,32 +46,21 @@ export function selectEvaluatorBudgetTier(input: SelectBudgetTierInput): EvalBud
         : [];
   const count = input.deliverableCount ?? kinds.length;
   const flags = input.flags ?? {};
-  const anyComplexFlag =
-    flags.cross_artifact_consistency === true ||
-    flags.external_fact_check === true ||
+  const anyDeepFlag =
+    flags.cross_artifact_consistency === true || flags.external_fact_check === true;
+  const anyStandardFlag =
     flags.dynamic_content === true ||
     flags.interactive_semantics === true ||
     flags.user_intent_alignment === true;
   const requiresDeep =
     input.deepSignal === true ||
     count > 1 ||
-    anyComplexFlag ||
-    kinds.some((kind) =>
-      [
-        'static_html',
-        'code_patch',
-        'image_png',
-        'image_jpeg',
-        'image_webp',
-        'image_gif',
-        'pdf_document',
-        'audio_file',
-        'video_file',
-      ].includes(kind),
-    );
+    anyDeepFlag ||
+    kinds.some((kind) => kind === 'app_bundle' || kind === 'code_patch');
   if (requiresDeep) return 'deep';
   const lightEligible =
     count <= 1 &&
+    !anyStandardFlag &&
     (kinds.length === 0 ||
       kinds.every((kind) =>
         ['markdown_document', 'plain_text_document', 'json_data', 'csv_data'].includes(kind),

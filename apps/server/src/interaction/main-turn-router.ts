@@ -194,22 +194,6 @@ function nextCausalIso(afterIso: string): string {
   return new Date(safeMs).toISOString();
 }
 
-function isConversationalPauseIntent(text: string): boolean {
-  const t = text.trim();
-  if (!t) return false;
-  return /^(?:先停(?:一下|下)?|停一下|暂停(?:任务)?|先暂停(?:任务)?)(?:吧|啦|啊|了)?[。！!.?？]*$/i.test(
-    t,
-  );
-}
-
-function isConversationalStopIntent(text: string): boolean {
-  const t = text.trim();
-  if (!t) return false;
-  return /^(?:停|停下|停止|别做了|先别做了|不用做了|取消(?:这个|当前)?任务|stop|cancel)(?:吧|啦|啊|了)?[。！!.?？]*$/i.test(
-    t,
-  );
-}
-
 function deriveConciseBranchTitle(seedText: string): string {
   const clean = stripInlineMarkdownForPlainTitle(
     seedText
@@ -328,6 +312,26 @@ export class MainTurnRouter {
   private readonly logger?: Logger | undefined;
   private readonly compactor: ThreadCompactor;
   private donePresenceTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly probeCacheTtlMs = 15_000;
+  private cachedSandboxProbe: {
+    readonly value: SandboxRuntimeStatus | null | undefined;
+    readonly updatedAt: number;
+    readonly isAsync: boolean;
+  } | null = null;
+  private sandboxProbeInFlight: Promise<SandboxRuntimeStatus | null | undefined> | null = null;
+  private cachedBrowserProbe: {
+    readonly value: BrowserRuntimeStatus | null | undefined;
+    readonly updatedAt: number;
+    readonly isAsync: boolean;
+  } | null = null;
+  private browserProbeInFlight: Promise<BrowserRuntimeStatus | null | undefined> | null = null;
+  private cachedExternalProfilesProbe: {
+    readonly value: readonly AgentProfileCard[] | undefined;
+    readonly updatedAt: number;
+    readonly isAsync: boolean;
+  } | null = null;
+  private externalProfilesProbeInFlight: Promise<readonly AgentProfileCard[] | undefined> | null =
+    null;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -575,7 +579,7 @@ export class MainTurnRouter {
 
     if (
       !input.emailSource &&
-      (control.kind === 'stop' || isConversationalStopIntent(cleanText)) &&
+      control.kind === 'stop' &&
       activeRuns.length === 0 &&
       this.activeThreadAbort.has(input.threadId)
     ) {
@@ -585,12 +589,8 @@ export class MainTurnRouter {
       return this.systemNoticeOutcome(userMsg, input.threadId, { notice: 'turn_stopped' }, stopIso);
     }
 
-    const wantsPause = !input.emailSource && isConversationalPauseIntent(cleanText);
-    if (
-      !input.emailSource &&
-      (wantsPause || control.kind === 'stop' || isConversationalStopIntent(cleanText)) &&
-      activeRuns.length > 0
-    ) {
+    const wantsPause = !input.emailSource && control.kind === 'pause';
+    if (!input.emailSource && (wantsPause || control.kind === 'stop') && activeRuns.length > 0) {
       const isExplicitSlashStop = control.kind === 'stop';
       if (wantsPause) {
         const pauseIso = nextCausalIso(userCreatedAt);
@@ -752,7 +752,7 @@ export class MainTurnRouter {
       }
     }
 
-    if (control.kind === 'stop') {
+    if (control.kind === 'stop' || control.kind === 'pause') {
       const replyIso = nextCausalIso(userCreatedAt);
       return this.systemNoticeOutcome(
         userMsg,
@@ -779,12 +779,6 @@ export class MainTurnRouter {
 
     if (durableIntent) {
       const cleanIntent = durableIntent.intent.trim();
-      const isBoardIntent =
-        /^(?:我要创建一个应用|创建一个应用|帮我(?:加|建|做|新建|创建)一个?(?:画板|应用)|Help me create (?:a board|an app))/i.test(
-          cleanIntent,
-        );
-      const isDocumentRequest =
-        /(?:文档|文件|文章|报告|笔记|散文|手册|\.md\b|\bmd\b|markdown)/i.test(cleanIntent);
       const fullIntent = cleanIntent;
       const replyIso = nextCausalIso(userCreatedAt);
       const spawned = this.runStore.spawnRun(
@@ -794,9 +788,7 @@ export class MainTurnRouter {
           trace_id: traceId,
           thread_id: input.threadId,
           session_key: `ailora:web:${input.threadId}`,
-          title:
-            durableIntent.title?.trim() ||
-            (isBoardIntent ? `新建应用 · ${cleanIntent.slice(0, 24)}` : cleanIntent.slice(0, 64)),
+          title: durableIntent.title?.trim() || cleanIntent.slice(0, 64),
           intent: fullIntent,
           acceptance_criteria: [],
           mode: durableIntent.sopId ? 'sop' : 'react',
@@ -830,11 +822,7 @@ export class MainTurnRouter {
           .run(
             spawned.run.id,
             JSON.stringify({
-              task_kind: isBoardIntent
-                ? 'interactive_app'
-                : isDocumentRequest
-                  ? 'document'
-                  : 'general',
+              task_kind: 'general',
               route_stage: durableIntent.stage,
               intent: fullIntent,
               ...(isEmailTaintedTurn ? { origin_channel: 'inbound_email' } : {}),
@@ -846,7 +834,7 @@ export class MainTurnRouter {
       const notice: SystemNotice = {
         notice: 'run_started',
         run_id: spawned.run.id,
-        run_kind: isBoardIntent ? 'app' : isDocumentRequest ? 'document' : 'general',
+        run_kind: 'general',
       };
       this.wsHub?.broadcastFrame({
         kind: 'system.notice',
@@ -1017,41 +1005,122 @@ export class MainTurnRouter {
     let turnError: TurnErrorState | undefined;
 
     try {
-      // ADR-0070 Tier 0: assess the full context ledger (frozen prefix, tools, episodes,
-      // pinned facts, raw history, recalled claims, memory delta, attachments, current turn),
-      // compact at the 75% high-water mark toward the 40% low-water target, then re-check.
-      // ADR-0086: resolve fresh async sandbox/package capability truth instead of freezing a
-      // stale synchronous probe snapshot into the main Agent prompt.
-      let runtimeSandboxStatus: SandboxRuntimeStatus | null | undefined;
-      try {
-        runtimeSandboxStatus = await this.sandboxStatus?.();
-      } catch {
-        runtimeSandboxStatus = undefined;
-      }
-      let runtimeBrowserStatus: BrowserRuntimeStatus | null | undefined;
-      try {
-        runtimeBrowserStatus = await this.browserStatus?.();
-      } catch {
-        runtimeBrowserStatus = undefined;
-      }
-      let externalProfiles: readonly AgentProfileCard[] | undefined;
-      if (this.runtimeProfiles) {
+      // ADR-0113 (MAJOR-4): read synchronous probes fresh on every turn (<1ms) so real-time
+      // Chrome tab-group changes and policy flips are immediately visible; stale-while-revalidate
+      // cache async probes (e.g. external CLI discovery) in background so turns never block 1.2s.
+      const resolveCachedProbe = async <T>(
+        getter: (() => T | Promise<T>) | undefined,
+        getCache: () => {
+          readonly value: T;
+          readonly updatedAt: number;
+          readonly isAsync: boolean;
+        } | null,
+        setCache: (entry: {
+          readonly value: T;
+          readonly updatedAt: number;
+          readonly isAsync: boolean;
+        }) => void,
+        getInFlight: () => Promise<T> | null,
+        setInFlight: (p: Promise<T> | null) => void,
+        transform: (raw: T) => T,
+        fallback: T,
+      ): Promise<T> => {
+        if (!getter) return fallback;
+        const now = Date.now();
+        const cached = getCache();
+        if (cached && cached.isAsync && now - cached.updatedAt < this.probeCacheTtlMs) {
+          return cached.value;
+        }
+        let raw: T | Promise<T>;
+        try {
+          raw = getter();
+        } catch {
+          return cached ? cached.value : fallback;
+        }
+        if (
+          raw === null ||
+          raw === undefined ||
+          typeof (raw as PromiseLike<T>).then !== 'function'
+        ) {
+          const val = transform(raw as T);
+          setCache({ value: val, updatedAt: now, isAsync: false });
+          return val;
+        }
+        let pending = getInFlight();
+        if (!pending) {
+          pending = Promise.resolve(raw)
+            .then((resolved) => {
+              const val = transform(resolved);
+              setCache({ value: val, updatedAt: Date.now(), isAsync: true });
+              return val;
+            })
+            .catch(() => getCache()?.value ?? fallback)
+            .finally(() => {
+              setInFlight(null);
+            });
+          setInFlight(pending);
+        }
+        if (cached) {
+          // Return warm snapshot in 0ms while refresh finishes asynchronously.
+          return cached.value;
+        }
         let timer: NodeJS.Timeout | undefined;
         try {
-          const all = await Promise.race([
-            Promise.resolve(this.runtimeProfiles()),
-            new Promise<readonly AgentProfileCard[]>((resolveTimeout) => {
-              timer = setTimeout(() => resolveTimeout([]), 1200);
+          return await Promise.race([
+            pending,
+            new Promise<T>((resolveTimeout) => {
+              timer = setTimeout(() => resolveTimeout(fallback), 250);
               timer.unref?.();
             }),
           ]);
-          externalProfiles = all.filter((profile) => profile.runtime_kind !== 'builtin');
-        } catch {
-          externalProfiles = undefined;
         } finally {
           if (timer) clearTimeout(timer);
         }
-      }
+      };
+
+      const runtimeSandboxStatus = await resolveCachedProbe<
+        SandboxRuntimeStatus | null | undefined
+      >(
+        this.sandboxStatus,
+        () => this.cachedSandboxProbe,
+        (entry) => {
+          this.cachedSandboxProbe = entry;
+        },
+        () => this.sandboxProbeInFlight,
+        (p) => {
+          this.sandboxProbeInFlight = p;
+        },
+        (v) => v,
+        undefined,
+      );
+      const runtimeBrowserStatus = await resolveCachedProbe<
+        BrowserRuntimeStatus | null | undefined
+      >(
+        this.browserStatus,
+        () => this.cachedBrowserProbe,
+        (entry) => {
+          this.cachedBrowserProbe = entry;
+        },
+        () => this.browserProbeInFlight,
+        (p) => {
+          this.browserProbeInFlight = p;
+        },
+        (v) => v,
+        undefined,
+      );
+      const externalProfiles = await resolveCachedProbe<readonly AgentProfileCard[] | undefined>(
+        this.runtimeProfiles,
+        () => this.cachedExternalProfilesProbe,
+        (entry) => {
+          this.cachedExternalProfilesProbe = entry;
+        },
+        () => this.externalProfilesProbeInFlight,
+        (p) => {
+          this.externalProfilesProbeInFlight = p;
+        },
+        (all) => (all ? all.filter((profile) => profile.runtime_kind !== 'builtin') : undefined),
+        undefined,
+      );
       const loadCurrentContext = () =>
         loadTurnAgentContext(
           this.db,
@@ -1095,27 +1164,30 @@ export class MainTurnRouter {
           { details: { reason: 'context_overflow' } },
         );
       }
-      const systemPrompt = [
-        context.promptParts.immutablePrefix,
-        context.promptParts.semiStaticAnchor,
-      ]
-        .filter(Boolean)
-        .join('\n\n');
+      const systemBlocks = [
+        { text: context.promptParts.immutablePrefix, cacheControl: true },
+        ...(context.promptParts.semiStaticAnchor.trim()
+          ? [{ text: context.promptParts.semiStaticAnchor, cacheControl: true }]
+          : []),
+      ];
+      const systemPrompt = systemBlocks.map((b) => b.text).join('\n\n');
       const allowReplacementChar = requestMentionsReplacementChar(
         context.modelMessages,
         cleanText || displayFallbackText,
       );
 
-      // ADR-0089: direct turns stream natural text natively without a strict JSON wrapper.
-      // Mutating tools still persist unforgeable runtime receipts via ActionReceiptLedger.
+      // ADR-0089 + ADR-0113: split immutablePrefix & semiStaticAnchor cache blocks and wire
+      // prefixSha256 telemetry against a stable per-thread cacheKey.
       const handle = await this.gateway.streamText({
         tier: 'balanced',
         scenario: 'dialogue',
         plane: 'interaction',
         usageScope: 'main_turn',
         traceId,
-        cacheKey: `ailora:${input.threadId}:${context.promptParts.prefixSha256.slice(0, 16)}`,
+        cacheKey: `ailora:${input.threadId}`,
+        prefixSha256: context.promptParts.prefixSha256,
         system: systemPrompt,
+        systemBlocks,
         messages: context.modelMessages,
         tools,
         maxSteps: 6,
@@ -1245,8 +1317,10 @@ export class MainTurnRouter {
               plane: 'interaction',
               usageScope: 'main_turn',
               traceId,
-              cacheKey: `ailora:${input.threadId}:${context.promptParts.prefixSha256.slice(0, 16)}`,
+              cacheKey: `ailora:${input.threadId}`,
+              prefixSha256: context.promptParts.prefixSha256,
               system: systemPrompt,
+              systemBlocks,
               messages: followUpMessages,
               maxSteps: 1,
               abortSignal: abortController.signal,

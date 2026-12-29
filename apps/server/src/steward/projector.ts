@@ -664,6 +664,56 @@ export class IdentityAndMarkdownProjector {
                WHERE doc_key = ?`,
             )
             .run(contentMd, digest, nowIso, docKey);
+        } else if (docKey === 'MEMORY.md' && existing.last_edited_by === 'user') {
+          // ADR-0113: preserve user edits to MEMORY.md without permanently freezing steward
+          // auto-projection — append only brand-new active core claims created after the edit.
+          const normalizeMemoryLine = (raw: string): string =>
+            raw
+              .replace(/^\s*[-*]\s+/, '')
+              .replace(/^\[\d{4}-\d{2}-\d{2}\]\s*/, '')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .toLowerCase();
+          const existingNormalized = new Set(
+            existing.content_md
+              .split(/\r?\n/)
+              .map(normalizeMemoryLine)
+              .filter((line) => line.length >= 3),
+          );
+          const additions: string[] = [];
+          for (const c of coreClaims) {
+            if (c.text.includes('\uFFFD')) continue;
+            if (c.created_at <= existing.updated_at) continue;
+            const norm = normalizeMemoryLine(c.text);
+            if (!norm || existingNormalized.has(norm)) continue;
+            existingNormalized.add(norm);
+            const hasDate = /\b20\d{2}-\d{2}-\d{2}\b/.test(c.text);
+            const datePrefix = !hasDate && c.created_at ? `[${c.created_at.slice(0, 10)}] ` : '';
+            additions.push(`- ${datePrefix}${c.text}`);
+          }
+          if (additions.length === 0) continue;
+          const mergedMd = `${existing.content_md.trimEnd()}\n${additions.join('\n')}\n`;
+          const mergedDigest = sha256Hex(mergedMd);
+          if (mergedDigest === existing.sha256) continue;
+          this.db
+            .prepare(
+              `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
+               VALUES (?, ?, ?, ?, 'agent', 'identity_doc_steward_append', ?)`,
+            )
+            .run(
+              `snp_${randomUUID()}`,
+              `identity_docs/${docKey}`,
+              existing.sha256,
+              JSON.stringify(existing),
+              nowIso,
+            );
+          this.db
+            .prepare(
+              `UPDATE identity_docs
+               SET content_md = ?, sha256 = ?, version = version + 1, updated_at = ?
+               WHERE doc_key = ?`,
+            )
+            .run(mergedMd, mergedDigest, nowIso, docKey);
         } else {
           continue;
         }
@@ -763,30 +813,58 @@ export class IdentityAndMarkdownProjector {
 
     let reconciledClaims = 0;
     if (docKey === 'MEMORY.md') {
-      const bullets = clean
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(
-          (line) =>
-            line.startsWith('- ') &&
-            !line.includes('(No pinned core facts yet)') &&
-            !line.startsWith('- （'),
-        )
-        .map((line) => line.slice(2).trim())
-        .filter((line) => line.length >= 3);
+      const stripDatePrefix = (raw: string): string =>
+        raw.replace(/^\[\d{4}-\d{2}-\d{2}\]\s*/, '').trim();
+      const normalizeForMatch = (raw: string): string =>
+        stripDatePrefix(raw).replace(/\s+/g, ' ').trim().toLowerCase();
+
+      const parsedBullets: Array<{
+        readonly text: string;
+        readonly topic: 'fact' | 'preference' | 'rule';
+      }> = [];
+      let currentTopic: 'fact' | 'preference' | 'rule' = 'fact';
+      for (const rawLine of clean.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (line.startsWith('## ')) {
+          if (/偏好|习惯|preference/i.test(line)) currentTopic = 'preference';
+          else if (/约定|规则|原则|rule|commitment/i.test(line)) currentTopic = 'rule';
+          else currentTopic = 'fact';
+          continue;
+        }
+        if (
+          !/^[-*]\s+/.test(line) ||
+          line.includes('(No pinned core facts yet)') ||
+          /^[-*]\s+（/.test(line)
+        ) {
+          continue;
+        }
+        const stripped = stripDatePrefix(line.replace(/^[-*]\s+/, '').trim());
+        if (stripped.length >= 3) {
+          parsedBullets.push({ text: stripped, topic: currentTopic });
+        }
+      }
 
       const existingCore = this.db
         .prepare("SELECT text FROM claims WHERE status = 'active' AND tier = 'core'")
         .all() as Array<{ text: string }>;
-      const knownTexts = new Set(existingCore.map((r) => r.text));
+      const knownNorms = new Set(existingCore.map((r) => normalizeForMatch(r.text)));
+      const activeGoals = this.db
+        .prepare("SELECT title, subtitle FROM goals WHERE status = 'active' AND kind = 'goal'")
+        .all() as Array<{ title: string; subtitle: string | null }>;
+      for (const g of activeGoals) {
+        knownNorms.add(normalizeForMatch(g.title));
+        if (g.subtitle) knownNorms.add(normalizeForMatch(`${g.title}（${g.subtitle}）`));
+      }
 
-      for (const bullet of bullets) {
-        if (knownTexts.has(bullet)) continue;
+      for (const bullet of parsedBullets) {
+        const norm = normalizeForMatch(bullet.text);
+        if (!norm || knownNorms.has(norm)) continue;
+        knownNorms.add(norm);
         this.steward.upsertClaim({
-          topic: 'fact',
+          topic: bullet.topic,
           tier: 'core',
-          text: bullet,
-          sourceQuote: bullet,
+          text: bullet.text,
+          sourceQuote: bullet.text,
           sourceUri: `identity_docs/${docKey}`,
           actor: 'user',
           reason: 'reconciled_from_MEMORY.md',

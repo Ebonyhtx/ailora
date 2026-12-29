@@ -164,6 +164,10 @@ function spawnRun(
   brief: VerificationBrief,
   options: { readonly title?: string; readonly criteria?: readonly string[] } = {},
 ): string {
+  const effectiveBrief: VerificationBrief =
+    options.criteria && options.criteria.length > 0 && brief.verify_depth === undefined
+      ? { ...brief, verify_depth: 'deep' }
+      : brief;
   return store.spawnRun({
     schema_version: '1.0',
     idempotency_key: key,
@@ -177,7 +181,7 @@ function spawnRun(
     credential_scope: [],
     constraints: { max_rounds: 8, max_cost_usd: 1.0, timeout_ms: 120_000, durability: 'async' },
     input_refs: [],
-    verification_brief: brief,
+    verification_brief: effectiveBrief,
   }).run.id;
 }
 

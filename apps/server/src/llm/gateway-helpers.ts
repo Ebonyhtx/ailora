@@ -38,43 +38,84 @@ export function normalizeUsage(usage: LanguageModelUsage | undefined): {
   };
 }
 
+export interface SystemPromptBlock {
+  readonly text: string;
+  readonly cacheControl?: boolean | undefined;
+}
+
 /**
  * Applies Anthropic ephemeral prompt cache breakpoints (`<= 4` total) cleanly without
  * duplicating `system` messages when history already begins with a system entry.
+ * Supports multi-block `systemBlocks` (ADR-0113) so `immutablePrefix` keeps its own cache
+ * breakpoint independent of a changing `semiStaticAnchor`.
  */
 export function applyProviderCacheHints(
   route: Pick<ModelRouteCandidate, 'provider' | 'modelId' | 'apiProtocol' | 'capabilities'>,
   system: string | undefined,
   messages: ModelMessage[] | undefined,
+  systemBlocks?: readonly SystemPromptBlock[] | undefined,
 ): {
   readonly system: string | undefined;
   readonly messages: ModelMessage[] | undefined;
 } {
+  const nonEmptyBlocks = (systemBlocks ?? []).filter((b) => b.text.trim().length > 0);
+  const effectiveSystem =
+    nonEmptyBlocks.length > 0 ? nonEmptyBlocks.map((b) => b.text).join('\n\n') : system;
+
   if (!messages || messages.length === 0) {
-    return { system, messages };
+    return { system: effectiveSystem, messages };
   }
   const protocol = resolveApiProtocol(route.provider, route.apiProtocol);
   const cachingEnabled = route.capabilities?.promptCaching ?? true;
   if (protocol !== 'anthropic_messages' || !cachingEnabled) {
-    return { system, messages };
+    return { system: effectiveSystem, messages };
   }
 
   const annotated: ModelMessage[] = messages.map((m) => ({ ...m }));
-  let nextSystem = system;
+  let nextSystem = effectiveSystem;
   let breakpointsUsed = 0;
 
-  if (nextSystem && nextSystem.length >= 1024 && annotated[0]?.role !== 'system') {
-    annotated.unshift({
-      role: 'system',
-      content: nextSystem,
-      providerOptions: {
-        anthropic: {
-          cacheControl: { type: 'ephemeral' },
+  if (annotated[0]?.role !== 'system') {
+    if (nonEmptyBlocks.length > 0) {
+      const systemMessages: ModelMessage[] = [];
+      for (const block of nonEmptyBlocks) {
+        const shouldCache =
+          block.cacheControl !== false && block.text.length >= 1024 && breakpointsUsed < 3;
+        if (shouldCache) {
+          breakpointsUsed += 1;
+          systemMessages.push({
+            role: 'system',
+            content: block.text,
+            providerOptions: {
+              anthropic: {
+                cacheControl: { type: 'ephemeral' },
+              },
+            },
+          });
+        } else {
+          systemMessages.push({
+            role: 'system',
+            content: block.text,
+          });
+        }
+      }
+      if (breakpointsUsed > 0) {
+        annotated.unshift(...systemMessages);
+        nextSystem = undefined;
+      }
+    } else if (nextSystem && nextSystem.length >= 1024) {
+      annotated.unshift({
+        role: 'system',
+        content: nextSystem,
+        providerOptions: {
+          anthropic: {
+            cacheControl: { type: 'ephemeral' },
+          },
         },
-      },
-    });
-    nextSystem = undefined;
-    breakpointsUsed += 1;
+      });
+      nextSystem = undefined;
+      breakpointsUsed += 1;
+    }
   }
 
   if (messages.length >= 4 && breakpointsUsed < 4) {

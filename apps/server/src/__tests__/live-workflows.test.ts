@@ -263,7 +263,8 @@ function setupLiveHarness(
           capturedPrompts.push(promptInfo.text);
           const isInteractiveApp =
             promptInfo.text.includes('INTERACTIVE APP SKILL') ||
-            promptInfo.text.includes('<interactive_app_skill');
+            promptInfo.text.includes('<interactive_app_skill') ||
+            /Goal \/ Intent:.*(?:创建一个应用|计算器|阅读追踪)/.test(promptInfo.text);
           if (!isInteractiveApp) {
             return liveTextResponse('## 晨间小记\n一切井然有序。');
           }

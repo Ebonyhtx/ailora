@@ -57,6 +57,9 @@ export const BrowserStructuredEffectSchema = z.enum([
   'upload',
   'download',
   'unsafe_http_method',
+  'delete',
+  'external_send',
+  'password_field',
   'unknown',
 ]);
 export type BrowserStructuredEffect = z.infer<typeof BrowserStructuredEffectSchema>;
@@ -390,6 +393,8 @@ export interface BrowserSessionOpenInput {
   readonly allowedDomains?: readonly string[] | undefined;
   readonly profileKey?: string | undefined;
   readonly tabId?: string | undefined;
+  /** Owning extension bridge pairing token id to disambiguate multi-browser tab IDs (ADR-0112). */
+  readonly tokenId?: string | undefined;
   readonly url?: string | undefined;
   readonly routineId?: string | undefined;
   readonly permissionMode?: 'auto' | 'ask' | undefined;
@@ -918,6 +923,10 @@ export const BrowserBridgeServerFrameSchema = z.discriminatedUnion('type', [
       tab_action: z.enum(['list', 'switch', 'close', 'new']).optional(),
       tab_index: z.number().int().min(0).max(64).optional(),
       direction: z.enum(['up', 'down', 'top', 'bottom']).optional(),
+      /** Explicit post-approval bypass for host-guarded red-line DOM effects (ADR-0112). */
+      allow_red_line: z.boolean().optional(),
+      /** Read-only red-line DOM inspection without dispatching input (ADR-0112). */
+      preflight_only: z.boolean().optional(),
     })
     .strict(),
   z

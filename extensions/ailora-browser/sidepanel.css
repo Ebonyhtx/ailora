@@ -779,6 +779,76 @@ textarea:focus-visible {
   text-overflow: ellipsis;
 }
 
+.sp-context-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.sp-never-share-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.sp-never-share-pill:hover:not(:disabled) {
+  border-color: #d99f8f;
+  color: #8f2f1c;
+  background: var(--vermilion-soft);
+}
+
+.sp-never-share-pill[data-blocked='true'] {
+  border-color: #d99f8f;
+  color: #8f2f1c;
+  background: var(--vermilion-soft);
+}
+
+.sp-never-share-block {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.sp-never-share-block h3 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.sp-never-share-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.sp-never-share-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--paper-soft);
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.sp-never-share-chip button {
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 13px;
+  line-height: 1;
+}
+
 .sp-toggle-pill {
   padding: 2px 10px;
   border-radius: 999px;
@@ -790,7 +860,8 @@ textarea:focus-visible {
   flex-shrink: 0;
 }
 
-.sp-toggle-pill[aria-checked='true'] {
+.sp-toggle-pill[aria-checked='true'],
+button.sp-toggle-pill[aria-checked='true']:hover:not(:disabled) {
   border-color: #b7d7c5;
   background: var(--sage-soft);
   color: var(--sage);

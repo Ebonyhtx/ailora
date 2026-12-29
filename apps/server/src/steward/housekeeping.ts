@@ -60,8 +60,6 @@ export interface HousekeepingReport {
   readonly trashReminded?: number | undefined;
 }
 
-const NOISE_FRAGMENT_RE = /^(?:先不设提醒|好|好的|收到|谢谢|按等号.*)$/i;
-
 /**
  * Sleep-time consolidation & nightly housekeeping (`docs/02` Plane 4 & `docs/13` Section 2):
  * decays unused claim salience, supersedes duplicate active texts, demotes excess core claims,
@@ -458,9 +456,7 @@ export function runNightlyHousekeeping(input: {
         continue;
       }
 
-      const isNoise =
-        (clean.length < 7 && c.topic !== 'person' && !/^用户/.test(clean)) ||
-        NOISE_FRAGMENT_RE.test(clean);
+      const isNoise = clean.length < 7 && c.topic !== 'person' && !/^用户/.test(clean);
       if (isNoise) {
         input.db
           .prepare(

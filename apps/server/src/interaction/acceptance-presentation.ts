@@ -33,22 +33,9 @@ class PresentationInvalidError extends Error {
   }
 }
 
-// Scoped UI-affordance guard: delivery cards/attachments come exclusively from the runtime
-// ledger, so model prose must not promise an attached card/preview when no deliverable will
-// be attached. Narrowed by ADR-0089 so ordinary mentions of "card" or "below" are not rejected.
-const UNBACKED_DELIVERABLE_CLAIM_RE =
-  /(?:卡片已|附件已|预览已|放在下面|在下面|已附上|已附带|可下载|deliverable\s*card|attached\s+below|shown\s+below)/i;
-
-function isPresentableReply(
-  text: string,
-  includeDeliverables: boolean,
-  hasDeliverables: boolean,
-): boolean {
+function isPresentableReply(text: string): boolean {
   if (!text || text.length < 2) return false;
   if (containsInternalFailureLeak(text)) return false;
-  if ((!includeDeliverables || !hasDeliverables) && UNBACKED_DELIVERABLE_CLAIM_RE.test(text)) {
-    return false;
-  }
   return true;
 }
 
@@ -685,13 +672,7 @@ export async function presentMainAcceptance(
               ? false
               : includeDeliverables;
         const cleaned = cleanPresentationText(decision.replyText);
-        if (
-          !isPresentableReply(
-            cleaned,
-            finalIncludeDeliverables,
-            input.handoff.presentation_context.has_deliverables,
-          )
-        ) {
+        if (!isPresentableReply(cleaned)) {
           throw new PresentationInvalidError();
         }
         return {
@@ -714,8 +695,7 @@ export async function presentMainAcceptance(
           };
         }
         const cleaned = cleanPresentationText(decision.replyText);
-        if (!isPresentableReply(cleaned, includeDeliverables, false))
-          throw new PresentationInvalidError();
+        if (!isPresentableReply(cleaned)) throw new PresentationInvalidError();
         return {
           action: input.runtimeAction,
           safeSummaryKey: input.runtimeSafeSummaryKey,
@@ -724,13 +704,7 @@ export async function presentMainAcceptance(
         };
       }
       const cleaned = cleanPresentationText(response.text);
-      if (
-        !isPresentableReply(
-          cleaned,
-          includeDeliverables,
-          input.handoff.presentation_context.has_deliverables,
-        )
-      ) {
+      if (!isPresentableReply(cleaned)) {
         throw new PresentationInvalidError();
       }
       return {

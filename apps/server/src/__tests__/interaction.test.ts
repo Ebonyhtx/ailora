@@ -1286,7 +1286,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       const stopTurnRes = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ text: '停下', client_mutation_id: 'm_conv_stop_1' }),
+        body: JSON.stringify({ text: '/stop', client_mutation_id: 'm_conv_stop_1' }),
       });
       expect(stopTurnRes.status).toBe(201);
       const stopTurnJson = (await stopTurnRes.json()) as {
@@ -2108,7 +2108,8 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       const docMeta = ctx.db
         .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
         .get(docOut.run!.id) as { value_json: string };
-      expect(JSON.parse(docMeta.value_json).task_kind).toBe('document');
+      // ADR-0113: /run no longer guesses task_kind via prose regexes.
+      expect(JSON.parse(docMeta.value_json).task_kind).toBe('general');
 
       // A plain sentence is no longer dispatched by a semantic regex. With a model that
       // does not call `delegate_worker`, the turn stays a direct reply.
@@ -4566,7 +4567,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
       const multiPause = await ctx.router.handleUserTurn({
         threadId: 'thread_main',
-        text: '先停一下',
+        text: '/pause',
       });
       expect(multiPause.kind).toBe('system_notice');
       expect(multiPause.notice?.notice).toBe('need_run_choice');
@@ -4577,20 +4578,17 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(ctx.runStore.requireRun(first.run.id).status).toBe('queued');
       expect(ctx.runStore.requireRun(second.run.id).status).toBe('queued');
 
-      const multiStop = await ctx.router.handleUserTurn({
+      // Conversational prose is NOT hijacked by brittle pause/stop regexes (ADR-0113).
+      const casualText = await ctx.router.handleUserTurn({
         threadId: 'thread_main',
-        text: '停止',
+        text: '先停一下',
       });
-      expect(multiStop.kind).toBe('system_notice');
-      expect(multiStop.notice?.notice).toBe('need_run_choice');
-      expect([...(multiStop.notice?.run_titles ?? [])].sort()).toEqual(['任务乙', '任务甲'].sort());
-      expect(multiStop.replyMessage).toBeUndefined();
-      expect(ctx.runStore.requireRun(first.run.id).status).toBe('queued');
+      expect(casualText.kind).toBe('direct_reply');
 
       ctx.runStore.transitionRun(second.run.id, 'cancelled', { reason: 'cleanup' });
       const singlePause = await ctx.router.handleUserTurn({
         threadId: 'thread_main',
-        text: '先停一下',
+        text: '/pause',
       });
       expect(singlePause.kind).toBe('system_notice');
       expect(singlePause.notice?.notice).toBe('run_paused');
@@ -6355,10 +6353,14 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       expect(wrongAction.safeSummaryKey).toBe('delivered_with_warning');
       expect(wrongAction.presentationText).toBe('');
 
-      const cardClaimWithoutDeliverables = await presentMainAcceptance({
+      // ADR-0113: presentation no longer relies on brittle prose regexes (UNBACKED_DELIVERABLE_CLAIM_RE);
+      // internal failure leaks (ERR_* / raw paths) are still blocked structurally.
+      const internalLeakBlocked = await presentMainAcceptance({
         gateway: {
           isTierReady: () => true,
-          generateText: async () => ({ text: '做好了，成品放在下面的卡片里。' }),
+          generateText: async () => ({
+            text: '出错了：ERR_ACCEPTANCE_FAILED in tasks/run_123/a.md',
+          }),
         } as unknown as ModelGateway,
         traceId: 'tr_present_5',
         route: 'check_only',
@@ -6366,11 +6368,11 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         runtimeAction: 'deliver',
         runtimeSafeSummaryKey: 'delivered',
       });
-      expect(cardClaimWithoutDeliverables.errorState).toEqual({
+      expect(internalLeakBlocked.errorState).toEqual({
         code: 'turn_response_invalid',
         retryable: true,
       });
-      expect(cardClaimWithoutDeliverables.presentationText).toBe('');
+      expect(internalLeakBlocked.presentationText).toBe('');
 
       for (const [index, input] of [
         {

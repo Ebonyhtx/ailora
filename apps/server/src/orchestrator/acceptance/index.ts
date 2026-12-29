@@ -1,6 +1,9 @@
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  MAX_BOARD_HTML_BYTES,
   ROUTE_MAPPING_VERSION,
+  sanitizeBoardHtml,
   type AcceptanceAction,
   type AcceptanceEvidence,
   type AcceptanceSafeSummaryKey,
@@ -9,9 +12,16 @@ import {
   type VerificationDecision,
   type VerificationVerdict,
 } from '@ailora/protocol';
+import {
+  hasValidHostHtmlSmokeReceipt,
+  recordHostHtmlSmokeReceipt,
+} from '../../config/html-smoke-receipt.js';
+import { isRunExternalCommitmentPreapproved } from '../../config/system-meta.js';
+import { resolveSafeDataPath } from '../../config/workspace-fs.js';
 import { appendAuditLog, parseAcceptanceCriteriaJson } from '../../db/index.js';
 import { projectModelText } from '../../llm/index.js';
 import type { WorkerRunResult } from '../../worker/index.js';
+import { verifyInteractiveAppHtml } from '../../worker/skills/interactive-app.js';
 import {
   loadPersistedEvaluatorVerdict,
   parseEvaluatorVerdictSummary,
@@ -252,7 +262,12 @@ async function runWorkerAcceptancePipeline(
     }
   };
 
-  const collectAndReconcile = (): void => {
+  let layer0BrowserSmokeVerified = false;
+  let layer0HtmlSmokeError: string | null = null;
+
+  const collectAndReconcile = async (): Promise<void> => {
+    layer0BrowserSmokeVerified = false;
+    layer0HtmlSmokeError = null;
     artifacts = collectArtifacts({
       db,
       dataDir,
@@ -262,19 +277,63 @@ async function runWorkerAcceptancePipeline(
       includeTree: false,
       adapterKind: input.adapterKind,
     });
+    const isSingleMicroHtml =
+      artifacts.length === 1 &&
+      artifacts[0]?.kind === 'static_html' &&
+      artifacts[0]?.presentationSurface !== 'app_bundle' &&
+      artifacts[0].bytes <= MAX_BOARD_HTML_BYTES;
+    if (isSingleMicroHtml) {
+      const target = artifacts[0]!;
+      layer0BrowserSmokeVerified = hasValidHostHtmlSmokeReceipt(db, run.id, target.sha256);
+      if (!layer0BrowserSmokeVerified && input.browserPort && target.storagePath) {
+        try {
+          const safe = resolveSafeDataPath(dataDir, target.storagePath);
+          if (existsSync(safe.absPath)) {
+            const st = lstatSync(safe.absPath);
+            if (!st.isSymbolicLink() && st.isFile() && st.size <= MAX_BOARD_HTML_BYTES) {
+              const rawHtml = readFileSync(safe.absPath, 'utf8');
+              const verified = await verifyInteractiveAppHtml(rawHtml, {
+                runBrowserSmoke: true,
+                browserPort: input.browserPort,
+                runId: run.id,
+              });
+              if (verified.ok && verified.smokeTestedInBrowser) {
+                recordHostHtmlSmokeReceipt(db, run.id, {
+                  rawHtml,
+                  sanitizedHtml: sanitizeBoardHtml(rawHtml),
+                });
+                layer0BrowserSmokeVerified = true;
+              } else if (!verified.ok) {
+                layer0HtmlSmokeError =
+                  verified.errors.join('; ') || 'Layer-0 HTML browser smoke check failed';
+              }
+            }
+          }
+        } catch {
+          // Leave layer0BrowserSmokeVerified=false; carrier floor / Layer 2 handles normally.
+        }
+      }
+    }
+    const escalatedAfterRepair = taskState.defect_repair_attempts > 0;
+    const externalCommitmentPreapproved = isRunExternalCommitmentPreapproved(db, run.id);
+    const effectiveVerifyDepth =
+      brief.verify_depth === 'deep' || escalatedAfterRepair ? 'deep' : brief.verify_depth;
     routeDecision = reconcileRoute({
       db,
       run: currentRun,
       criteria,
       brief,
       artifacts,
+      browserSmokeVerified: layer0BrowserSmokeVerified && !escalatedAfterRepair,
+      externalCommitmentPreapproved,
+      ...(effectiveVerifyDepth !== undefined ? { verifyDepthOverride: effectiveVerifyDepth } : {}),
     });
     routeDecision = getOrCreateRouteForRun(store.requireRun(run.id), criteria);
   };
 
   const inspectCurrent = async (): Promise<NormalizedInspection> => {
     input.onProgress?.({ state: 'checking', reason: 'carrier_floor' });
-    return inspectCarrierFloorStage({
+    const carrier = await inspectCarrierFloorStage({
       db,
       dataDir,
       run: store.requireRun(run.id),
@@ -284,6 +343,39 @@ async function runWorkerAcceptancePipeline(
       watchObserver: input.watchObserver,
       ...(input.browserPort ? { browserPort: input.browserPort } : {}),
     });
+    if (layer0HtmlSmokeError) {
+      return {
+        ...carrier,
+        passed: false,
+        status: 'failed',
+        failure_class: 'deliverable_defect',
+        note: layer0HtmlSmokeError.slice(0, 400),
+        acceptance_evidence: [
+          ...carrier.acceptance_evidence,
+          {
+            check_id: 'web.browser_render_smoke',
+            kind: 'browser',
+            status: 'failed',
+            summary_ref: layer0HtmlSmokeError.slice(0, 400),
+          },
+        ],
+      };
+    }
+    if (layer0BrowserSmokeVerified && carrier.passed) {
+      return {
+        ...carrier,
+        acceptance_evidence: [
+          ...carrier.acceptance_evidence,
+          {
+            check_id: 'web.browser_render_smoke',
+            kind: 'browser',
+            status: 'passed',
+            summary_ref: 'host_layer0_browser_smoke_verified',
+          },
+        ],
+      };
+    }
+    return carrier;
   };
 
   const makeBlockedInterruptionResult = (
@@ -398,7 +490,7 @@ async function runWorkerAcceptancePipeline(
     return makeCancelledResult();
   }
   if (res.status === 'completed') {
-    collectAndReconcile();
+    await collectAndReconcile();
     inspection = await inspectCurrent();
     if (isRunTerminatedOrAborted()) {
       return makeCancelledResult();
@@ -604,7 +696,7 @@ async function runWorkerAcceptancePipeline(
       }
       input.persistSummary(res.summary);
       refreshLatestBrief();
-      collectAndReconcile();
+      await collectAndReconcile();
       inspection = await inspectCurrent();
       if (isRunTerminatedOrAborted()) {
         res = { ...res, status: 'cancelled' };
@@ -729,7 +821,9 @@ async function runWorkerAcceptancePipeline(
 
       if (routeDecision.route === 'surface_only') {
         machineAccepted = true;
-        acceptanceStatus = 'surface_only_unverified';
+        acceptanceStatus = routeDecision.reason_codes.includes('verified_single_html_fast_track')
+          ? 'verified_pass'
+          : 'surface_only_unverified';
         done = true;
         break;
       }
@@ -1161,8 +1255,15 @@ async function runWorkerAcceptancePipeline(
         safeSummaryKey = interactive ? 'delivered_interactive_app' : 'delivered';
         action = 'deliver';
       } else if (acceptedRoute === 'surface_only') {
-        acceptanceStatus = 'surface_only_unverified';
-        safeSummaryKey = 'surface_only_unverified';
+        const verifiedSingleHtml = routeDecision.reason_codes.includes(
+          'verified_single_html_fast_track',
+        );
+        acceptanceStatus = verifiedSingleHtml ? 'verified_pass' : 'surface_only_unverified';
+        safeSummaryKey = verifiedSingleHtml
+          ? interactive
+            ? 'delivered_interactive_app'
+            : 'delivered'
+          : 'surface_only_unverified';
         action = 'deliver';
       } else {
         acceptanceStatus = 'verified_pass';

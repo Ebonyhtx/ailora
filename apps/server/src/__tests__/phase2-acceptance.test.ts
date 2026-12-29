@@ -559,6 +559,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           deliverable_count: 1,
           artifact_kind: 'markdown_document',
           artifact_kinds: ['markdown_document'],
+          verify_depth: 'deep',
         },
       });
       expect(run.verification_route).toBe('independent_eval');
@@ -741,6 +742,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           deliverable_count: 1,
           artifact_kind: 'markdown_document',
           artifact_kinds: ['markdown_document'],
+          verify_depth: 'deep',
         },
       });
       expect(run.verification_route).toBe('independent_eval');
@@ -855,6 +857,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           deliverable_count: 1,
           artifact_kind: 'markdown_document',
           artifact_kinds: ['markdown_document'],
+          verify_depth: 'deep',
         },
       });
       await worker.drainQueuedRuns(3);
@@ -1277,6 +1280,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           deliverable_count: 1,
           artifact_kind: 'markdown_document',
           artifact_kinds: ['markdown_document'],
+          verify_depth: 'deep',
         },
       });
       await worker.drainQueuedRuns(3);
@@ -2435,6 +2439,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           deliverable_count: 2,
           artifact_kind: 'markdown_document',
           artifact_kinds: ['markdown_document', 'markdown_document'],
+          verify_depth: 'deep',
         },
       });
       expect(workerRun.verification_route).toBe('independent_eval');

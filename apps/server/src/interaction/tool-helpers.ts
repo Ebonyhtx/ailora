@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { stripInlineMarkdownForPlainTitle } from '@ailora/protocol';
+import { isSurfaceOnlyArtifactKind, stripInlineMarkdownForPlainTitle } from '@ailora/protocol';
 import { projectModelText } from '../llm/index.js';
 function boundedLevenshtein(a: string, b: string, maxDistance: number): number {
   if (Math.abs(a.length - b.length) > maxDistance) return maxDistance + 1;
@@ -121,89 +121,49 @@ export function deriveDelegatedTitle(goal: string): string {
   return stripInlineMarkdownForPlainTitle(text).slice(0, 64) || '台下任务';
 }
 
+/**
+ * Structural task-kind derivation from explicit brief fields only (ADR-0113).
+ * Never guesses task kinds from prose keywords (so a document discussing calculators or apps
+ * is never misclassified into `interactive_app`).
+ */
 export function inferDelegatedTaskKind(input: {
   readonly goal: string;
   readonly deliverables?:
-    readonly { readonly kind: string; readonly path_hint?: string | undefined }[] | undefined;
+    | readonly {
+        readonly kind: string;
+        readonly path_hint?: string | undefined;
+        readonly artifact_kind?: string | undefined;
+      }[]
+    | undefined;
+  readonly artifactKind?: string | undefined;
+  readonly artifactKinds?: readonly string[] | undefined;
 }): 'general' | 'interactive_app' | 'document' | 'avatar_pack' | 'research' {
-  const goal = input.goal;
-  if (/(?:头像|立绘|虚拟形象|avatar\s*(?:pack|gallery|redesign))/i.test(goal)) return 'avatar_pack';
+  const declaredKinds = [
+    ...(input.artifactKinds ?? []),
+    ...(input.artifactKind ? [input.artifactKind] : []),
+    ...(input.deliverables ?? []).map((d) => d.artifact_kind ?? ''),
+  ]
+    .map((k) => k.trim())
+    .filter((k) => k.length > 0);
+
   if (
-    input.deliverables?.some((d) => d.kind === 'app' || d.path_hint?.endsWith('.html')) ||
-    /(?:(?:创建|做|写|生成|制作|开发|搭|建)\s*(?:[一二两三四五六七八九十0-9]+\s*个)?\s*(?:(?:彼此独立|相互独立|独立|轻快|小巧|小)的?)*\s*(?:应用|小应用|微应用|网页应用|交互应用)|交互(?:网页|应用)|计算器|网页应用|html\s*app|interactive\s*app|(?:修改|更新|优化|调整).{0,12}应用|\bapp\b)/i.test(
-      goal,
-    )
+    input.deliverables?.some(
+      (d) =>
+        d.kind === 'app' ||
+        d.artifact_kind?.trim() === 'static_html' ||
+        /\.x?html?$/i.test(d.path_hint?.trim() ?? ''),
+    ) ||
+    declaredKinds.includes('static_html')
   ) {
     return 'interactive_app';
   }
   if (
     input.deliverables?.some((d) => d.kind === 'report' || d.kind === 'file') ||
-    /(?:写|撰写|起草|生成|整理|输出|报告|文章|笔记|散文|手册|文档|\.md\b)/i.test(goal)
+    (declaredKinds.length > 0 && declaredKinds.every((k) => isSurfaceOnlyArtifactKind(k)))
   ) {
     return 'document';
   }
-  if (/(?:调研|研究|搜集|对比|research|investigate)/i.test(goal)) return 'research';
   return 'general';
-}
-
-const NUMERIC_LENGTH_RANGE_RE =
-  /(\d+(?:\.\d+)?)\s*(?:[-–—~～]|至|到)\s*(\d+(?:\.\d+)?)\s*(?:个)?(?:汉字|字|词|words?|characters?)/gi;
-const NUMERIC_LENGTH_SINGLE_RE = /(\d+(?:\.\d+)?)\s*(?:个)?(?:汉字|字|词|words?|characters?)/gi;
-const VAGUE_CJK_LENGTH_RE = /(?:几百|几千|几十|数[百千万]|上百|上千)\s*(?:个)?字/;
-const PRECISE_CJK_LENGTH_RE = /[一二两三四五六七八九十百千万零]+\s*(?:个)?字/;
-
-function extractNumericTokens(text: string): Set<string> {
-  const out = new Set<string>();
-  for (const match of text.matchAll(/\d+(?:\.\d+)?/g)) {
-    out.add(String(Number(match[0])));
-  }
-  return out;
-}
-
-function lengthNumbersIn(text: string): readonly number[] {
-  const nums: number[] = [];
-  for (const match of text.matchAll(NUMERIC_LENGTH_RANGE_RE)) {
-    const a = Number(match[1]);
-    const b = Number(match[2]);
-    if (Number.isFinite(a)) nums.push(a);
-    if (Number.isFinite(b)) nums.push(b);
-  }
-  // Avoid double-counting numbers already consumed by range matches; single regex still
-  // matches the trailing "600 字" of "400–600 字", so filter by scan order is unnecessary
-  // for the equality check.
-  for (const match of text.matchAll(NUMERIC_LENGTH_SINGLE_RE)) {
-    const a = Number(match[1]);
-    if (Number.isFinite(a)) nums.push(a);
-  }
-  return nums;
-}
-
-function userAllowsNumericLength(userText: string, text: string): boolean {
-  const needed = lengthNumbersIn(text);
-  if (needed.length === 0) return true;
-  const userDigits = extractNumericTokens(userText);
-  const allPresent = needed.every((n) => userDigits.has(String(Number(n))));
-  if (allPresent) return true;
-  const hasPreciseCjk = PRECISE_CJK_LENGTH_RE.test(userText) && !VAGUE_CJK_LENGTH_RE.test(userText);
-  return hasPreciseCjk;
-}
-
-export function hasUnsupportedNumericLength(text: string, userText: string): boolean {
-  const needed = lengthNumbersIn(text);
-  if (needed.length === 0) return false;
-  return !userAllowsNumericLength(userText, text);
-}
-
-export function softenUnsupportedLengthBounds(text: string, userText: string): string {
-  if (!hasUnsupportedNumericLength(text, userText)) return text;
-  const stripped = text
-    .replace(NUMERIC_LENGTH_RANGE_RE, '篇幅适中')
-    .replace(NUMERIC_LENGTH_SINGLE_RE, '篇幅适中');
-  return stripped
-    .replace(/[ \t]+([，。；、])/g, '$1')
-    .replace(/([，、；])\s*篇幅适中\s*([，。；])/g, '$1$2')
-    .replace(/ {2,}/g, ' ')
-    .trim();
 }
 
 export function latestUserMessageText(db: DatabaseSync, threadId: string): string {

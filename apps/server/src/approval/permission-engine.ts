@@ -543,11 +543,12 @@ export class PermissionEngine {
     // - `read_source` under `web_fetch_policy === 'auto'`
     // - clean unauthenticated `server-headless` read-only browsing under `web_fetch_policy === 'auto'`
     // - host-verified connected local Chrome companion browsing & non-red-line UI interactions
-    //   (`extension_tab_read_only` for read-only actions, `extension_tab_companion` for click/type
-    //   per ADR-0108/ADR-0109).
+    //   inside the `Ailora` Tab Group (`extension_tab_read_only` for read-only actions,
+    //   `extension_tab_companion` for non-red-line click/type per ADR-0108/ADR-0109/ADR-0112).
     // Protected spend/red-line use cases (`browser_purchase`, `browser_delete`, `browser_send`,
-    // `browser_fill_credential`), `riskTier === 'high'`, explicit `approval_id`, `permission_mode === 'ask'`,
-    // and `inbound_email` tainted runs NEVER match Step 4.
+    // `browser_fill_credential`), red-line DOM effects (`form_submit`, `unsafe_http_method`,
+    // `delete`, `external_send`, `password_field`), `riskTier === 'high'`, explicit `approval_id`,
+    // `permission_mode === 'ask'`, and `inbound_email` tainted runs NEVER match Step 4.
     const isReadOnlyBrowserUseCase =
       useCase === 'browser_navigate' ||
       useCase === 'browser_snapshot' ||
@@ -563,8 +564,13 @@ export class PermissionEngine {
       isReadOnlyBrowserUseCase &&
       (request.permission_mode ?? 'auto') !== 'ask' &&
       request.detail?.extension_tab_granted === true;
+    // ADR-0112 (BLOCK-1): Positive read-only effect classification ONLY — never a negative
+    // deny-list. Missing, unknown, upload, download, form_submit, unsafe_http_method, delete,
+    // external_send, and password_field effects all fail closed out of Step 4.
     const isExtensionTabCompanion =
       connector === 'browser' &&
+      classification.capability === 'site' &&
+      classification.reason_code === 'browser_site_read_only' &&
       isCompanionInteractionUseCase &&
       (request.permission_mode ?? 'auto') !== 'ask' &&
       request.detail?.extension_tab_granted === true;

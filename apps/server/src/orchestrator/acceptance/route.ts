@@ -30,6 +30,9 @@ function deriveInputFromBrief(params: {
   readonly criteria: readonly string[];
   readonly artifacts: readonly CollectedArtifact[];
   readonly forceExternalCommitment?: boolean | undefined;
+  readonly externalCommitmentPreapproved?: boolean | undefined;
+  readonly browserSmokeVerified?: boolean | undefined;
+  readonly verifyDepthOverride?: 'auto' | 'deep' | undefined;
 }): RouteBriefInput {
   const actualKinds = params.artifacts.map((artifact) =>
     inferCanonicalKind({
@@ -56,6 +59,10 @@ function deriveInputFromBrief(params: {
     params.artifacts.length > 0
       ? params.artifacts.length
       : (params.brief.deliverable_count ?? (kinds.length > 0 ? kinds.length : 0));
+  const isAppBundle = params.artifacts.some(
+    (artifact) => artifact.presentationSurface === 'app_bundle',
+  );
+  const effectiveVerifyDepth = params.verifyDepthOverride ?? params.brief.verify_depth;
   return {
     deliverable_count: count,
     ...(kinds.length > 0 ? { artifact_kinds: kinds } : {}),
@@ -69,6 +76,12 @@ function deriveInputFromBrief(params: {
             params.brief.external_commitment === true || params.forceExternalCommitment === true,
         }
       : {}),
+    ...(params.externalCommitmentPreapproved === true
+      ? { external_commitment_preapproved: true }
+      : {}),
+    ...(effectiveVerifyDepth !== undefined ? { verify_depth: effectiveVerifyDepth } : {}),
+    ...(params.browserSmokeVerified === true ? { browser_smoke_verified: true } : {}),
+    ...(isAppBundle ? { is_app_bundle: true } : {}),
     ...(params.brief.flags !== undefined ? { flags: params.brief.flags } : {}),
     ...(params.brief.human_judgment_criteria !== undefined
       ? { human_judgment_criteria: params.brief.human_judgment_criteria }
@@ -200,13 +213,28 @@ export function reconcileRoute(params: {
   readonly criteria: readonly string[];
   readonly brief: BriefJson;
   readonly artifacts: readonly CollectedArtifact[];
+  readonly browserSmokeVerified?: boolean | undefined;
+  readonly externalCommitmentPreapproved?: boolean | undefined;
+  readonly verifyDepthOverride?: 'auto' | 'deep' | undefined;
 }): RouteDecision {
   const { db, run, criteria, brief, artifacts } = params;
   const persisted = loadRouteDecision(run, criteria);
+  const preapprovedExternal =
+    params.externalCommitmentPreapproved === true && artifacts.length === 0;
   const forceExternal =
-    persisted.route === 'external_commitment' || brief.external_commitment === true;
+    persisted.route === 'external_commitment' ||
+    persisted.matched_rule_id === 'R-EVAL-EXT-01' ||
+    brief.external_commitment === true;
   let derived = deriveRouteDecision(
-    deriveInputFromBrief({ brief, criteria, artifacts, forceExternalCommitment: forceExternal }),
+    deriveInputFromBrief({
+      brief,
+      criteria,
+      artifacts,
+      forceExternalCommitment: forceExternal,
+      externalCommitmentPreapproved: preapprovedExternal,
+      browserSmokeVerified: params.browserSmokeVerified,
+      verifyDepthOverride: params.verifyDepthOverride,
+    }),
   );
 
   const persistedIsLegacy =
@@ -235,18 +263,24 @@ export function reconcileRoute(params: {
     };
   }
 
+  const persistedHumanReasons =
+    preapprovedExternal && !persistedIsLegacy && persisted.matched_rule_id === 'R-EVAL-EXT-01'
+      ? persisted.human_checkpoint_reasons.filter((reason) => reason !== 'external_commitment')
+      : persisted.human_checkpoint_reasons;
   const mergedHumanReasons = uniqueStrings([
-    ...persisted.human_checkpoint_reasons,
+    ...persistedHumanReasons,
     ...derived.human_checkpoint_reasons,
   ]);
   if (
+    !preapprovedExternal &&
     (persisted.route === 'external_commitment' || derived.matched_rule_id === 'R-EVAL-EXT-01') &&
     !mergedHumanReasons.includes('external_commitment')
   ) {
     mergedHumanReasons.push('external_commitment');
   }
   const mergedHumanRequired =
-    persisted.human_checkpoint_required ||
+    (persisted.human_checkpoint_required &&
+      !(preapprovedExternal && persistedHumanReasons.length === 0)) ||
     derived.human_checkpoint_required ||
     mergedHumanReasons.length > 0;
 
@@ -256,8 +290,22 @@ export function reconcileRoute(params: {
     human_checkpoint_reasons: mergedHumanRequired ? mergedHumanReasons : [],
   };
 
+  // ADR-0113 host-verified Layer-1 fast-track promotions:
+  // 1) Single-file static_html passed real Layer-0 Chromium smoke check (unforgeable receipt).
+  // 2) Pre-approved external action (e.g. send_email already approved via ApprovalGate) has
+  //    no remaining unapproved external commitment.
+  const hostFastTrackAllowed =
+    !persistedIsLegacy &&
+    ((params.browserSmokeVerified === true &&
+      persisted.matched_rule_id === 'R-EVAL-01' &&
+      withHuman.route === 'surface_only' &&
+      withHuman.reason_codes.includes('verified_single_html_fast_track')) ||
+      (preapprovedExternal &&
+        persisted.matched_rule_id === 'R-EVAL-EXT-01' &&
+        withHuman.matched_rule_id !== 'R-EVAL-EXT-01'));
+
   let target: RouteDecision;
-  if (persistedIsLegacy) {
+  if (persistedIsLegacy || hostFastTrackAllowed) {
     target = withHuman;
   } else {
     const stricter = stricterVerificationRoute(persisted.route, withHuman.route);

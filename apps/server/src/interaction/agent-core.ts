@@ -5,6 +5,7 @@ import {
   AILORA_WORKING_CHARTER,
   DeclarativeAnswerRecordSchema,
   DeclarativeUiComponentSchema,
+  defangUntrustedMarkup,
   formatAppDeliveryContractForMain,
   safeJsonParse,
   validateDeclarativeAnswer,
@@ -693,10 +694,18 @@ export function buildLiveWorkspaceSnapshot(
     });
     lines.push(`mcp_servers_active (${names.length}): ${names.join(', ')}`);
   }
+  const safeSnapshotLabel = (raw: string | null | undefined, maxChars = 120): string =>
+    defangUntrustedMarkup(
+      String(raw ?? '')
+        .replace(/[\r\n]+/g, ' ')
+        .trim(),
+    ).slice(0, maxChars);
   if (activeRuns.length > 0) {
     lines.push(
       `active_workers (${activeRuns.length}): ` +
-        activeRuns.map((r) => `[${r.id}] ${r.title} (${r.status}/${r.worker_adapter})`).join(' | '),
+        activeRuns
+          .map((r) => `[${r.id}] ${safeSnapshotLabel(r.title)} (${r.status}/${r.worker_adapter})`)
+          .join(' | '),
     );
   }
   if (interruptedRuns.length > 0) {
@@ -713,7 +722,7 @@ export function buildLiveWorkspaceSnapshot(
             } catch {
               legacyNote = '';
             }
-            return `[${r.id}] ${r.title} (interrupted${legacyNote})`;
+            return `[${r.id}] ${safeSnapshotLabel(r.title)} (interrupted${legacyNote})`;
           })
           .join(' | '),
     );
@@ -721,7 +730,7 @@ export function buildLiveWorkspaceSnapshot(
   if (failedRuns.length > 0) {
     lines.push(
       `failed_workers (${failedRuns.length}; retry with steer_worker action="redo" run_id="..." or delegate_worker retry_of_run_id="..." to reuse installed workspace dependencies): ` +
-        failedRuns.map((r) => `[${r.id}] ${r.title} (failed)`).join(' | '),
+        failedRuns.map((r) => `[${r.id}] ${safeSnapshotLabel(r.title)} (failed)`).join(' | '),
     );
   }
   if (goals.length > 0) {
@@ -729,7 +738,10 @@ export function buildLiveWorkspaceSnapshot(
       `watch_active (${goals.length}): ` +
         goals
           .slice(0, 10)
-          .map((g) => `[${g.id}] ${g.title}${g.subtitle ? ` — ${g.subtitle}` : ''}`)
+          .map(
+            (g) =>
+              `[${g.id}] ${safeSnapshotLabel(g.title)}${g.subtitle ? ` — ${safeSnapshotLabel(g.subtitle, 100)}` : ''}`,
+          )
           .join(' | '),
     );
   } else {
@@ -739,14 +751,21 @@ export function buildLiveWorkspaceSnapshot(
     lines.push(
       `commitments (${routines.length}): ` +
         routines
-          .map((r) => `[${r.id}] ${r.title} (${r.cron_expr})${r.enabled === 0 ? ' [paused]' : ''}`)
+          .map(
+            (r) =>
+              `[${r.id}] ${safeSnapshotLabel(r.title)} (${r.cron_expr})${r.enabled === 0 ? ' [paused]' : ''}`,
+          )
           .join(' | '),
     );
   }
   if (boards.length > 0) {
     lines.push(
       `apps (${boards.length}): ` +
-        boards.map((b) => `[${b.id}] ${b.title}${b.pinned_to_rail ? ' [pinned]' : ''}`).join(' | '),
+        boards
+          .map(
+            (b) => `[${b.id}] ${safeSnapshotLabel(b.title)}${b.pinned_to_rail ? ' [pinned]' : ''}`,
+          )
+          .join(' | '),
     );
   }
   if (libItems.length > 0) {
@@ -754,7 +773,7 @@ export function buildLiveWorkspaceSnapshot(
       `collection_recent (${libItems.length}): ` +
         libItems
           .slice(0, 8)
-          .map((i) => `[${i.id}] ${i.title} (${i.artifact_kind})`)
+          .map((i) => `[${i.id}] ${safeSnapshotLabel(i.title)} (${i.artifact_kind})`)
           .join(' | '),
     );
   }
@@ -1219,9 +1238,9 @@ export function loadTurnAgentContext(
     inboundEmailTainted,
   );
   const declarativeAnswers = collectDeclarativeAnswersForPrompt(db, threadId);
-  const recalledItems = steward.recallClaims({ query, limit: 6 });
-  const recalled = recalledItems.map((item) => item.claim.text);
-  const recalledClaimIds = recalledItems.map((item) => item.claim.id);
+  // ADR-0113: disable zero-hit FTS core-claim fallback so unrelated turns do not re-dump
+  // core claims already injected in USER.md / MEMORY.md / <pinned_facts>.
+  const rawRecalledItems = steward.recallClaims({ query, limit: 6, allowFallback: false });
   const alignBody = readAlignmentDocument(dataDir).body;
   const preferences = readProactivePreferences(dataDir, 3000);
 
@@ -1329,6 +1348,39 @@ export function loadTurnAgentContext(
   const pinnedCoreMemory = baseline.memory_md.trim()
     ? baseline.memory_md.trim()
     : (baseline.core_claims_md ?? currentCoreClaimsMd);
+
+  // ADR-0113: deduplicate <recalled_claims> against lines already present in USER.md,
+  // MEMORY.md (or pinned core fallback), and <pinned_facts> so identical claims are never
+  // injected 2x-4x in the same prompt.
+  const normalizeClaimForPromptDedupe = (raw: string): string =>
+    raw
+      .replace(/^\s*[-*]\s+/, '')
+      .replace(/^\[\d{4}-\d{2}-\d{2}\]\s*/, '')
+      .replace(/^(?:用户|你)/, '')
+      .replace(/[\s，。！？、；：,.!?;:'"“”‘’]+/g, '')
+      .trim()
+      .toLowerCase();
+  const alreadyInjectedNorms = new Set<string>();
+  const registerInjectedText = (docText: string | undefined): void => {
+    if (!docText) return;
+    for (const line of docText.split(/\r?\n/)) {
+      const norm = normalizeClaimForPromptDedupe(line);
+      if (norm.length >= 3) alreadyInjectedNorms.add(norm);
+    }
+  };
+  registerInjectedText(baseline.user_md);
+  registerInjectedText(pinnedCoreMemory);
+  registerInjectedText(pinnedFactsText);
+  registerInjectedText(memoryUpdate);
+
+  const dedupedRecalledItems = rawRecalledItems.filter((item) => {
+    const norm = normalizeClaimForPromptDedupe(item.claim.text);
+    if (!norm || alreadyInjectedNorms.has(norm)) return false;
+    alreadyInjectedNorms.add(norm);
+    return true;
+  });
+  const recalled = dedupedRecalledItems.map((item) => item.claim.text);
+  const recalledClaimIds = dedupedRecalledItems.map((item) => item.claim.id);
 
   const promptParts = buildPrefixStablePrompt({
     systemContract: `${AILORA_SELF_KNOWLEDGE_CONTRACT}${preferenceNote}`,

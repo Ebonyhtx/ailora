@@ -1,11 +1,13 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import {
   AiloraError,
   EmailSendInputSchema,
+  MAX_BOARD_HTML_BYTES,
   normalizeEmailRecipientList,
   normalizeOrigin,
+  sanitizeBoardHtml,
   wrapUntrustedExternalContent,
   type ApprovalActionDetail,
   type BrowserActionName,
@@ -16,6 +18,7 @@ import {
   normalizeReadDestination,
   type ActionAuthorizer,
 } from '../../approval/index.js';
+import { recordHostHtmlSmokeReceipt } from '../../config/html-smoke-receipt.js';
 import { appendAuditLog, appendEventLog } from '../../db/index.js';
 import type { WorkerApprovalRequest } from '../adapter.js';
 import { isPrivateOrLocalHostname, resolveWorkerFile } from '../builtin-tool-utils.js';
@@ -635,12 +638,34 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
             );
             return { ok: false, error: `HTML file "${resolved.relPosix}" not found.` };
           }
+          const htmlStat = lstatSync(resolved.absPath);
+          if (!htmlStat.isFile() || htmlStat.size > MAX_BOARD_HTML_BYTES) {
+            endStep(
+              sid,
+              `浏览器烟测 ${html_path}`,
+              'worker.browser',
+              false,
+              `文件超过单文件交互应用体积上限（${MAX_BOARD_HTML_BYTES} 字节）。`,
+              { html_path },
+              { html_path },
+            );
+            return {
+              ok: false,
+              error: `HTML file "${resolved.relPosix}" exceeds MAX_BOARD_HTML_BYTES (${MAX_BOARD_HTML_BYTES} bytes).`,
+            };
+          }
           const html = readFileSync(resolved.absPath, 'utf8');
           const verified = await verifyInteractiveAppHtml(html, {
             runBrowserSmoke: true,
             browserPort: ctx.browserSessionManager,
             runId: spec.runId,
           });
+          if (verified.ok && verified.smokeTestedInBrowser) {
+            recordHostHtmlSmokeReceipt(ctx.db, spec.runId, {
+              rawHtml: html,
+              sanitizedHtml: sanitizeBoardHtml(html),
+            });
+          }
           const browserUnavailable = verified.ok && !verified.smokeTestedInBrowser;
           endStep(
             sid,
@@ -707,6 +732,35 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
           };
         }
         if (action === 'list_credentials') {
+          // ADR-0112 (B2): enforce inbound_email taint isolation, browser connector deny policy,
+          // and active skill allowed_tools gate before revealing personal_vault_items metadata.
+          if (effectiveOriginChannel === 'inbound_email') {
+            return policyDenialFromError(
+              'browser',
+              new AiloraError(
+                'ERR_POLICY_DENIED',
+                'Inbound email runs cannot list saved personal vault credentials',
+                {
+                  details: {
+                    reason_code: 'inbound_email_credentials_disabled',
+                    agent_feedback:
+                      'Listing saved personal credentials is disabled on inbound-email runs. Do not attempt credential discovery or login from an email-triggered task.',
+                    user_summary: '来自邮件的任务不能查看已保存的个人网站凭据。',
+                  },
+                },
+              ),
+              { action: 'list_credentials' },
+            );
+          }
+          if (ctx.browserSessionManager.getRuntimeStatus?.().policy_mode === 'deny') {
+            return policyDenialFromError(
+              'browser',
+              new AiloraError('ERR_APPROVAL_DENIED', 'Browser connector is denied by policy'),
+              { action: 'list_credentials' },
+            );
+          }
+          const skillDenied = checkActiveSkill('browser');
+          if (skillDenied) return { ok: false, skill_scope_denied: true, error: skillDenied };
           const rows = ctx.db
             .prepare(
               `SELECT id, name, site_url, origin FROM personal_vault_items

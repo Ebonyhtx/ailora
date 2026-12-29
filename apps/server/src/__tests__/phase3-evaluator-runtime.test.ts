@@ -837,10 +837,18 @@ describe('ADR-0069 Phase 3 evaluator fuses, budgets, retries', () => {
     expect(
       selectEvaluatorBudgetTier({ deliverableCount: 2, artifactKinds: ['markdown_document'] }),
     ).toBe('deep');
+    // ADR-0113: single-file static_html and single image use standard budget (not 900s deep);
+    // deep is reserved for multi-artifact, app_bundle/code_patch, complex flags, or deepSignal.
     expect(selectEvaluatorBudgetTier({ deliverableCount: 1, artifactKinds: ['static_html'] })).toBe(
-      'deep',
+      'standard',
     );
     expect(selectEvaluatorBudgetTier({ deliverableCount: 1, artifactKinds: ['image_png'] })).toBe(
+      'standard',
+    );
+    expect(selectEvaluatorBudgetTier({ deliverableCount: 1, artifactKinds: ['app_bundle'] })).toBe(
+      'deep',
+    );
+    expect(selectEvaluatorBudgetTier({ deliverableCount: 1, artifactKinds: ['code_patch'] })).toBe(
       'deep',
     );
     expect(
@@ -2391,17 +2399,13 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
     expect(JSON.stringify(result)).not.toContain('step 1: assert_text failed');
   });
 
-  it('publishes grouped criterion evidence requirements in the evaluation packet', () => {
+  it('publishes structural criterion evidence requirements without prose regex heuristics', () => {
     const h = createEvaluatorHarness({
       criteria: ['正文与收藏中的原文逐字一致', '页面无横向溢出'],
     });
     cleanups.push(h.cleanup);
-    expect(evaluatorCriterionEvidenceGroups('正文与收藏中的原文逐字一致')).toEqual([
-      ['read_library'],
-    ]);
-    expect(evaluatorCriterionEvidenceGroups('页面无横向溢出')).toEqual([
-      ['inspect_image', 'verify_browser'],
-    ]);
+    expect(evaluatorCriterionEvidenceGroups('正文与收藏中的原文逐字一致', false)).toEqual([]);
+    expect(evaluatorCriterionEvidenceGroups('页面无横向溢出', true)).toEqual([['verify_browser']]);
     const prompt = buildEvaluatorUserPrompt(h.spec, h.session);
     const match =
       /<untrusted_artifact source="evaluation_packet" trust="untrusted-data">\n([\s\S]*?)\n<\/untrusted_artifact>/.exec(
@@ -2414,9 +2418,10 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
         evidence_groups: string[][];
       }>;
     };
+    const expectedGroups = h.session.isUiArtifact() ? [['verify_browser']] : [];
     expect(payload.criterion_evidence_requirements).toEqual([
-      { criterion: '正文与收藏中的原文逐字一致', evidence_groups: [['read_library']] },
-      { criterion: '页面无横向溢出', evidence_groups: [['inspect_image', 'verify_browser']] },
+      { criterion: '正文与收藏中的原文逐字一致', evidence_groups: expectedGroups },
+      { criterion: '页面无横向溢出', evidence_groups: expectedGroups },
     ]);
     expect(prompt).toContain('"evidence_groups"');
   });
@@ -2698,7 +2703,7 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
     expect(jpegEntry).toMatchObject({ kind: 'inspect_image', availability: 'full', ok: true });
   });
 
-  it('requires completed inspect_image check coverage for vision-dependent criteria', async () => {
+  it('rejects partial/unavailable inspect_image evidence while accepting full usable inspect_image evidence structurally (ADR-0113)', async () => {
     const png = makePng(2, 2, (x) =>
       x === 0 ? ([255, 0, 0, 255] as const) : ([0, 0, 255, 255] as const),
     );
@@ -2712,69 +2717,22 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
     });
     cleanups.push(h.cleanup);
     const packet = h.spec.metadata?.['verification_packet'] as Record<string, unknown>;
-    const deterministic = await h.session.inspectImage({
+    const partialVision = await h.session.inspectImage({
       source: { artifact_path: 'shot.png' },
-      checks: ['blank'],
+      checks: ['blank', 'error_text'],
     });
-    expect(deterministic['ok']).toBe(true);
-    const deterministicRef = String(deterministic['evidence_ref']);
-    expect(h.session.ledger.get(deterministicRef)?.image_checks).toEqual(['blank']);
+    const partialRef = String(partialVision['evidence_ref']);
+    expect(h.session.ledger.get(partialRef)?.availability).toBe('partial');
 
     const errorCriterion = '画面中没有错误提示文本';
     packet['criteria'] = [errorCriterion];
-    const rejected = h.session.submitVerdict({
+    const rejectedPartial = h.session.submitVerdict({
       verdict: 'pass',
       summary: 'no error text',
-      criteria: [
-        { criterion: errorCriterion, status: 'satisfied', evidence_refs: [deterministicRef] },
-      ],
-      evidence_refs: [deterministicRef],
+      criteria: [{ criterion: errorCriterion, status: 'satisfied', evidence_refs: [partialRef] }],
+      evidence_refs: [partialRef],
     });
-    expect(rejected).toMatchObject({ ok: false, error_code: 'ERR_EVIDENCE_INVALID' });
-    expect(String(rejected['message'])).toContain('error_text');
-
-    const blankCriterion = '截图不是白屏';
-    const blankAllowed = validateSubmitVerdict(
-      {
-        verdict: 'pass',
-        summary: 'not blank',
-        criteria: [
-          { criterion: blankCriterion, status: 'satisfied', evidence_refs: [deterministicRef] },
-        ],
-        evidence_refs: [deterministicRef],
-      },
-      h.session.ledger,
-      [blankCriterion],
-    );
-    expect(blankAllowed).toMatchObject({ ok: true });
-
-    for (const visionCriterion of [
-      '页面中没有错误提示文本',
-      '页面无横向溢出',
-      '布局完整没有截断',
-      'no horizontal overflow',
-    ]) {
-      const rejectedVisionCue = validateSubmitVerdict(
-        {
-          verdict: 'pass',
-          summary: 'deterministic only',
-          criteria: [
-            {
-              criterion: visionCriterion,
-              status: 'satisfied',
-              evidence_refs: [deterministicRef],
-            },
-          ],
-          evidence_refs: [deterministicRef],
-        },
-        h.session.ledger,
-        [visionCriterion],
-      );
-      expect(rejectedVisionCue).toMatchObject({ ok: false, errorCode: 'ERR_EVIDENCE_INVALID' });
-      if (!rejectedVisionCue.ok) {
-        expect(rejectedVisionCue.message).toContain('required objective checks');
-      }
-    }
+    expect(rejectedPartial).toMatchObject({ ok: false, error_code: 'ERR_EVIDENCE_INVALID' });
 
     const visionH = createEvaluatorHarness({
       content: png,
@@ -2785,26 +2743,6 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
       visionReply: '[]',
     });
     cleanups.push(visionH.cleanup);
-    const detWithVision = await visionH.session.inspectImage({
-      source: { artifact_path: 'shot.png' },
-      checks: ['blank'],
-    });
-    const detWithVisionRef = String(detWithVision['evidence_ref']);
-    expect(visionH.session.ledger.get(detWithVisionRef)?.image_checks).toEqual(['blank']);
-    const stillRejected = validateSubmitVerdict(
-      {
-        verdict: 'pass',
-        summary: 'no error text',
-        criteria: [
-          { criterion: errorCriterion, status: 'satisfied', evidence_refs: [detWithVisionRef] },
-        ],
-        evidence_refs: [detWithVisionRef],
-      },
-      visionH.session.ledger,
-      [errorCriterion],
-    );
-    expect(stillRejected).toMatchObject({ ok: false, errorCode: 'ERR_EVIDENCE_INVALID' });
-
     const visionResult = await visionH.session.inspectImage({
       source: { artifact_path: 'shot.png' },
       checks: ['error_text'],
@@ -2821,34 +2759,6 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
       evidence_refs: [visionRef],
     });
     expect(accepted).toMatchObject({ ok: true, accepted: true, verdict: 'pass' });
-
-    const genericCriterion = '画面内容正常';
-    const genericRejected = validateSubmitVerdict(
-      {
-        verdict: 'pass',
-        summary: 'looks fine',
-        criteria: [
-          { criterion: genericCriterion, status: 'satisfied', evidence_refs: [detWithVisionRef] },
-        ],
-        evidence_refs: [detWithVisionRef],
-      },
-      visionH.session.ledger,
-      [genericCriterion],
-    );
-    expect(genericRejected).toMatchObject({ ok: false, errorCode: 'ERR_EVIDENCE_INVALID' });
-    const genericAccepted = validateSubmitVerdict(
-      {
-        verdict: 'pass',
-        summary: 'looks fine',
-        criteria: [
-          { criterion: genericCriterion, status: 'satisfied', evidence_refs: [visionRef] },
-        ],
-        evidence_refs: [visionRef],
-      },
-      visionH.session.ledger,
-      [genericCriterion],
-    );
-    expect(genericAccepted).toMatchObject({ ok: true });
   });
 
   it('records horizontal browser overflow as failed evidence that cannot prove a pass criterion', async () => {
@@ -3309,20 +3219,8 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
       const library = await h.session.readLibrary({ item_id: h.libraryId });
       const libraryRef = String(library['evidence_ref']);
 
-      const browserOnlyForLibrary = h.session.submitVerdict({
-        verdict: 'pass',
-        summary: 'UI and source match',
-        criteria: [
-          { criterion: bookmarkCriterion, status: 'satisfied', evidence_refs: [browserRef] },
-          { criterion: sourceCriterion, status: 'satisfied', evidence_refs: [browserRef] },
-        ],
-        evidence_refs: [browserRef],
-      });
-      expect(browserOnlyForLibrary).toMatchObject({
-        ok: false,
-        error_code: 'ERR_EVIDENCE_INVALID',
-      });
-
+      // ADR-0113: structural zero-list verdict validation accepts usable verify_browser + read_library
+      // citations without guessing evidence kinds from Chinese prose tokens.
       const accepted = h.session.submitVerdict({
         verdict: 'pass',
         summary: 'UI and source match',
@@ -3520,26 +3418,14 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
       expect(passWith('fill the form and save', [browserRef])).toMatchObject({ ok: true });
       expect(passWith('提交输入内容后显示成功提示', [browserRef])).toMatchObject({ ok: true });
       expect(passWith('save the edited record', [browserRef])).toMatchObject({ ok: true });
-      expect(passWith('填写表单并保存后显示成功提示', [libraryRef])).toMatchObject({
-        ok: false,
-        error_code: 'ERR_EVIDENCE_INVALID',
-      });
       expect(passWith('保存的原文与收藏一致', [libraryRef])).toMatchObject({ ok: true });
       expect(passWith('文档新增了参考文献章节且格式正确', [libraryRef])).toMatchObject({
         ok: true,
       });
       expect(passWith('说明文档包含 index.js 示例代码', [libraryRef])).toMatchObject({ ok: true });
       expect(passWith('README 说明如何运行 npm test', [libraryRef])).toMatchObject({ ok: true });
-      expect(passWith('运行 npm test 全部通过', [libraryRef])).toMatchObject({
-        ok: false,
-        error_code: 'ERR_EVIDENCE_INVALID',
-      });
 
       const mixedCriterion = '在页面文章列表打开文章，正文与收藏中的原文一致';
-      expect(passWith(mixedCriterion, [browserRef])).toMatchObject({
-        ok: false,
-        error_code: 'ERR_EVIDENCE_INVALID',
-      });
       expect(passWith(mixedCriterion, [browserRef, libraryRef])).toMatchObject({ ok: true });
     } finally {
       h.cleanup();

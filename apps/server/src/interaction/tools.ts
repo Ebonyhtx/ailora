@@ -108,11 +108,9 @@ export type RunControlFn = (input: {
 import {
   cleanModelText,
   deriveDelegatedTitle,
-  hasUnsupportedNumericLength,
   inferDelegatedTaskKind,
   latestUserMessageText,
   resolveDelegatedContextRefs,
-  softenUnsupportedLengthBounds,
 } from './tool-helpers.js';
 import { createInlineMemoryTools } from './inline-memory-tools.js';
 export { deriveDelegatedTitle } from './tool-helpers.js';
@@ -2158,21 +2156,16 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               : latestUserMessageText(ctx.db, ctx.threadId);
         const cleanDelegateText = (value: string): string =>
           projectModelText(value, { stripXmlTags: true }).trim();
-        const rawCriteria = input.acceptance_criteria ?? [];
-        const acceptanceCriteria = rawCriteria
-          .filter((criterion) => !hasUnsupportedNumericLength(criterion, userText))
+        const acceptanceCriteria = (input.acceptance_criteria ?? [])
           .map((criterion) => cleanDelegateText(criterion))
           .filter((criterion) => criterion.length > 0);
-        const droppedCriteriaCount = rawCriteria.length - acceptanceCriteria.length;
-        const goal =
-          cleanDelegateText(softenUnsupportedLengthBounds(input.goal.trim(), userText)) ||
-          '完成任务';
+        const goal = cleanDelegateText(input.goal.trim()) || '完成任务';
         const normalizedConstraints = (input.constraints ?? [])
-          .map((c) => cleanDelegateText(softenUnsupportedLengthBounds(c, userText)))
+          .map((c) => cleanDelegateText(c))
           .filter((c) => c.length > 0);
         const normalizedDeliverables = (input.deliverables ?? []).map((d) => ({
           ...d,
-          description: cleanDelegateText(softenUnsupportedLengthBounds(d.description, userText)),
+          description: cleanDelegateText(d.description),
         }));
         const normalizedHumanCriteria = (input.human_judgment_criteria ?? [])
           .map((criterion) => cleanDelegateText(criterion))
@@ -2287,7 +2280,6 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         } => {
           const goalText = cleanDelegateText(params.goalText) || goal;
           const appCriteriaRaw = (params.extraCriteria ?? [])
-            .filter((criterion) => !hasUnsupportedNumericLength(criterion, userText))
             .map((criterion) => cleanDelegateText(criterion))
             .filter((criterion) => criterion.length > 0);
           const combinedCriteria = [...acceptanceCriteria, ...appCriteriaRaw];
@@ -2296,6 +2288,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             : inferDelegatedTaskKind({
                 goal: goalText,
                 ...(input.deliverables ? { deliverables: input.deliverables } : {}),
+                ...(input.artifact_kind ? { artifactKind: input.artifact_kind } : {}),
+                ...(input.artifact_kinds ? { artifactKinds: input.artifact_kinds } : {}),
               });
           const runTitle =
             stripInlineMarkdownForPlainTitle(cleanDelegateText(params.runTitle))
@@ -2405,6 +2399,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             ...(input.external_commitment !== undefined
               ? { externalCommitment: input.external_commitment }
               : {}),
+            ...(input.verify_depth !== undefined ? { verifyDepth: input.verify_depth } : {}),
             ...(routeFlags !== undefined ? { flags: routeFlags } : {}),
             ...(normalizedHumanCriteria.length > 0
               ? { humanJudgmentCriteria: normalizedHumanCriteria }
@@ -2609,13 +2604,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           const sharedUserRequest =
             ctx.originChannel === 'inbound_email'
               ? ''
-              : cleanDelegateText(softenUnsupportedLengthBounds(userText, userText))
-                  .slice(0, 1_200)
-                  .trim();
+              : cleanDelegateText(userText).slice(0, 1_200).trim();
           const spawnedApps = projectApps.map((app) => {
-            const appOwnGoal =
-              cleanDelegateText(softenUnsupportedLengthBounds(app.goal.trim(), userText)) ||
-              '完成任务';
+            const appOwnGoal = cleanDelegateText(app.goal.trim()) || '完成任务';
             const appGoal =
               sharedUserRequest && !appOwnGoal.includes(sharedUserRequest)
                 ? `${appOwnGoal}\n\nOriginal user request (shared context):\n${sharedUserRequest}`
@@ -2654,11 +2645,6 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             runtime_backend: workerProfile,
             ...(runtimeSelection.target_agent
               ? { target_agent: runtimeSelection.target_agent }
-              : {}),
-            ...(droppedCriteriaCount > 0
-              ? {
-                  note: `Removed ${droppedCriteriaCount} unstated numeric-length acceptance criterion${droppedCriteriaCount === 1 ? '' : 'a'} that the user never specified.`,
-                }
               : {}),
           };
         }
@@ -2769,11 +2755,6 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           agent_role: agentRole,
           ...(retrySourceRun
             ? { retry_of_run_id: retrySourceRun.id, workspace_seeded: seededWorkspace }
-            : {}),
-          ...(droppedCriteriaCount > 0
-            ? {
-                note: `Removed ${droppedCriteriaCount} unstated numeric-length acceptance criterion${droppedCriteriaCount === 1 ? '' : 'a'} that the user never specified.`,
-              }
             : {}),
         };
       },

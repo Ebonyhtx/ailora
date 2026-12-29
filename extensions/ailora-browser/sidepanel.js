@@ -26,6 +26,9 @@ const tabInfoEl = document.getElementById('tabInfo');
 const tabBadgeEl = document.getElementById('tabBadge');
 const companionToggleBtn = document.getElementById('companionToggle');
 const companionToggleLabel = document.getElementById('companionToggleLabel');
+const neverShareBtn = document.getElementById('neverShareBtn');
+const neverShareListEl = document.getElementById('neverShareList');
+const neverShareEmptyEl = document.getElementById('neverShareEmpty');
 
 const approvalBar = document.getElementById('approvalBar');
 const approvalTitle = document.getElementById('approvalTitle');
@@ -76,6 +79,7 @@ const state = {
   appOrigin: 'http://127.0.0.1:8080',
   bridgeUrl: 'ws://127.0.0.1:8080/browser-bridge',
   grantedOrigins: {},
+  neverShareHosts: [],
   currentTab: null,
   messages: [],
   pendingApprovals: [],
@@ -315,45 +319,109 @@ function renderConnectionViews() {
   }
 }
 
-function renderTabState() {
-  companionToggleBtn.setAttribute('aria-checked', state.companionEnabled ? 'true' : 'false');
-  companionToggleLabel.textContent = state.companionEnabled ? '协同浏览' : '仅对话';
+function isCurrentTabNeverShared() {
+  const tab = state.currentTab;
+  if (!tab || !tab.origin) return false;
+  let host = '';
+  try {
+    host = new URL(tab.origin).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  return (state.neverShareHosts || []).some(
+    (blocked) => host === blocked || host.endsWith(`.${blocked}`),
+  );
+}
 
+function renderNeverShareList() {
+  if (!neverShareListEl || !neverShareEmptyEl) return;
+  const hosts = Array.isArray(state.neverShareHosts) ? state.neverShareHosts : [];
+  neverShareListEl.textContent = '';
+  neverShareEmptyEl.hidden = hosts.length > 0;
+  for (const host of hosts) {
+    const chip = document.createElement('span');
+    chip.className = 'sp-never-share-chip';
+    const label = document.createElement('span');
+    label.textContent = host;
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.textContent = '×';
+    removeBtn.setAttribute('aria-label', `移除 ${host}`);
+    removeBtn.addEventListener('click', async () => {
+      const res = await chrome.runtime.sendMessage({ type: 'remove_never_share_host', host });
+      if (res && res.ok) {
+        state.neverShareHosts = res.neverShareHosts || [];
+        renderNeverShareList();
+        renderTabState();
+      }
+    });
+    chip.appendChild(label);
+    chip.appendChild(removeBtn);
+    neverShareListEl.appendChild(chip);
+  }
+}
+
+function renderTabState() {
+  renderNeverShareList();
   const tab = state.currentTab;
   const grantedKeys = Object.keys(state.grantedOrigins || {});
-
-  if (!state.companionEnabled) {
-    tabBadgeEl.dataset.granted = 'false';
-    tabInfoEl.textContent = '已切换纯对话模式（不操作网页）';
-    return;
-  }
+  const synced = isCurrentTabGranted();
+  const blocked = isCurrentTabNeverShared();
 
   if (!tab || !tab.url) {
+    companionToggleBtn.setAttribute('aria-checked', 'false');
+    companionToggleLabel.textContent = '加入标签组';
+    if (neverShareBtn) neverShareBtn.hidden = true;
     tabBadgeEl.dataset.granted = grantedKeys.length > 0 ? 'true' : 'false';
     tabInfoEl.textContent =
-      grantedKeys.length > 0 ? '已连接本机浏览器标签页' : '打开任意网页即可协同浏览';
+      grantedKeys.length > 0
+        ? `Ailora 标签组内已有 ${grantedKeys.length} 个网页`
+        : '打开网页并加入 Ailora 标签组即可协同';
     return;
   }
 
   if (isAiloraDeskTab(tab)) {
+    companionToggleBtn.setAttribute('aria-checked', 'false');
+    companionToggleLabel.textContent = '加入标签组';
+    if (neverShareBtn) neverShareBtn.hidden = true;
     const otherSynced = grantedKeys.length > 0;
     tabBadgeEl.dataset.granted = otherSynced ? 'true' : 'false';
     tabInfoEl.textContent = otherSynced
-      ? 'Ailora 工作台 · 保持已连接网页协同'
-      : '当前在 Ailora 工作台 · 切到网页即可协同';
+      ? `Ailora 工作台 · 标签组内保持 ${grantedKeys.length} 个网页协同`
+      : '当前在 Ailora 工作台 · 切到网页后可加入标签组';
     return;
   }
 
   const canBrowse = Boolean(tab.origin && /^https?:$/.test(tab.protocol || ''));
   if (!canBrowse) {
+    companionToggleBtn.setAttribute('aria-checked', 'false');
+    companionToggleLabel.textContent = '加入标签组';
+    if (neverShareBtn) neverShareBtn.hidden = true;
     tabBadgeEl.dataset.granted = 'false';
     tabInfoEl.textContent = '浏览器内置页 · 仅支持对话';
     return;
   }
 
-  const synced = isCurrentTabGranted();
+  if (neverShareBtn) {
+    neverShareBtn.hidden = false;
+    neverShareBtn.dataset.blocked = blocked ? 'true' : 'false';
+    neverShareBtn.textContent = blocked ? '已禁共享' : '永不共享';
+  }
+
+  if (blocked) {
+    companionToggleBtn.setAttribute('aria-checked', 'false');
+    companionToggleLabel.textContent = '已禁共享';
+    tabBadgeEl.dataset.granted = 'false';
+    tabInfoEl.textContent = `${tab.host} · 已加入永不共享名单`;
+    return;
+  }
+
+  companionToggleBtn.setAttribute('aria-checked', synced ? 'true' : 'false');
+  companionToggleLabel.textContent = synced ? '已加入标签组' : '加入标签组';
   tabBadgeEl.dataset.granted = synced ? 'true' : 'false';
-  tabInfoEl.textContent = `${tab.title || tab.host}`;
+  tabInfoEl.textContent = synced
+    ? `Ailora 标签组 · ${tab.title || tab.host}`
+    : `${tab.title || tab.host}（未共享）`;
 }
 
 function renderActivity() {
@@ -489,6 +557,9 @@ async function refreshStatus(options = {}) {
   if (response.grantedOrigins && typeof response.grantedOrigins === 'object') {
     state.grantedOrigins = response.grantedOrigins;
   }
+  if (Array.isArray(response.neverShareHosts)) {
+    state.neverShareHosts = response.neverShareHosts;
+  }
   renderConnectionViews();
   renderTabState();
   renderActivity();
@@ -562,6 +633,9 @@ function handleRuntimeBroadcast(message) {
     }
     if (message.grantedOrigins && typeof message.grantedOrigins === 'object') {
       state.grantedOrigins = message.grantedOrigins;
+    }
+    if (Array.isArray(message.neverShareHosts)) {
+      state.neverShareHosts = message.neverShareHosts;
     }
     if (message.revoked) {
       pairingTokenInput.value = '';
@@ -738,18 +812,25 @@ autoPairBtn.addEventListener('click', async () => {
 
 companionToggleBtn.addEventListener('click', async () => {
   clearNotice();
-  const next = !state.companionEnabled;
+  if (!state.currentTab || typeof state.currentTab.id !== 'number') {
+    showNotice('请先切换到想要协同的普通网页标签');
+    return;
+  }
+  if (isCurrentTabNeverShared()) {
+    showNotice('当前网站在「永不共享」名单中，请先点击「已禁共享」移出名单');
+    return;
+  }
+  const currentlyGranted = isCurrentTabGranted();
   companionToggleBtn.disabled = true;
   try {
     const res = await chrome.runtime.sendMessage({
-      type: 'set_companion_enabled',
-      enabled: next,
+      type: currentlyGranted ? 'revoke_tab' : 'grant_tab',
+      tabId: state.currentTab.id,
     });
     if (res && res.ok) {
-      state.companionEnabled = Boolean(res.companionEnabled);
       await refreshStatus({ preserveInputs: true });
     } else {
-      showNotice((res && res.error) || '切换模式失败');
+      showNotice((res && res.error) || '更新标签组状态失败');
     }
   } finally {
     companionToggleBtn.disabled = false;
@@ -757,15 +838,46 @@ companionToggleBtn.addEventListener('click', async () => {
   }
 });
 
+if (neverShareBtn) {
+  neverShareBtn.addEventListener('click', async () => {
+    clearNotice();
+    const tab = state.currentTab;
+    if (!tab || !tab.origin) return;
+    let host = '';
+    try {
+      host = new URL(tab.origin).hostname.toLowerCase();
+    } catch {
+      return;
+    }
+    if (!host) return;
+    const blocked = isCurrentTabNeverShared();
+    const res = await chrome.runtime.sendMessage({
+      type: blocked ? 'remove_never_share_host' : 'add_never_share_host',
+      host,
+    });
+    if (res && res.ok) {
+      state.neverShareHosts = res.neverShareHosts || [];
+      await refreshStatus({ preserveInputs: true });
+    } else {
+      showNotice((res && res.error) || '更新永不共享名单失败');
+    }
+  });
+}
+
 saveBtn.addEventListener('click', async () => {
   clearNotice();
   const bridgeUrl = bridgeUrlInput.value.trim();
-  const pairingToken = pairingTokenInput.value.trim();
+  const typedToken = pairingTokenInput.value.trim();
   const appOrigin = deriveAppOrigin(bridgeUrl, state.appOrigin);
-  await chrome.storage.local.set({ appOrigin, bridgeUrl, pairingToken });
+  // Preserve existing saved pairingToken when user edits bridgeUrl without re-typing token.
+  const patch = { appOrigin, bridgeUrl };
+  if (typedToken) {
+    patch.pairingToken = typedToken;
+    state.hasToken = true;
+  }
+  await chrome.storage.local.set(patch);
   state.appOrigin = appOrigin;
   state.bridgeUrl = bridgeUrl;
-  state.hasToken = Boolean(pairingToken);
   setStatusDisplay('已保存配置', state.connected ? 'connected' : 'idle');
   renderConnectionViews();
 });
@@ -788,9 +900,15 @@ connectBtn.addEventListener('click', async () => {
     }
   }
   const bridgeUrl = bridgeUrlInput.value.trim();
-  const pairingToken = pairingTokenInput.value.trim();
+  const typedToken = pairingTokenInput.value.trim();
   const appOrigin = deriveAppOrigin(bridgeUrl, state.appOrigin);
-  await chrome.storage.local.set({ appOrigin, bridgeUrl, pairingToken });
+  // Preserve existing saved pairingToken when connecting without re-typing token (MINOR-5).
+  const patch = { appOrigin, bridgeUrl };
+  if (typedToken) {
+    patch.pairingToken = typedToken;
+    state.hasToken = true;
+  }
+  await chrome.storage.local.set(patch);
   state.disconnectedManually = false;
   state.busyConnecting = true;
   renderConnectionViews();

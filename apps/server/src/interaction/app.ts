@@ -1418,27 +1418,33 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
                      AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused')`,
                 )
                 .all(targetThreadId) as Array<{ id: string }>;
+              const activeRunIdSet = new Set(activeWorkerRows.map((r) => r.id));
+              for (const tokenRunId of deps.browserSessionManager.listActiveExtensionRunIdsForToken(
+                tokenId,
+              )) {
+                activeRunIdSet.add(tokenRunId);
+              }
               const cancelledRunIds: string[] = [];
               const stopPromises: Promise<unknown>[] = [];
-              for (const runRow of activeWorkerRows) {
+              for (const activeRunId of activeRunIdSet) {
                 try {
                   if (deps.runControl) {
                     stopPromises.push(
                       Promise.resolve(
                         deps.runControl({
-                          runId: runRow.id,
+                          runId: activeRunId,
                           action: 'cancel',
                           instruction: 'Stopped from browser Side Panel',
                         }),
                       ).catch(() => undefined),
                     );
-                    cancelledRunIds.push(runRow.id);
+                    cancelledRunIds.push(activeRunId);
                   } else {
-                    deps.runStore.transitionRun(runRow.id, 'cancelled', {
+                    deps.runStore.transitionRun(activeRunId, 'cancelled', {
                       reason: 'Stopped from browser Side Panel',
                     });
-                    deps.onRunCancelled?.(runRow.id, 'user_stopped');
-                    cancelledRunIds.push(runRow.id);
+                    deps.onRunCancelled?.(activeRunId, 'user_stopped');
+                    cancelledRunIds.push(activeRunId);
                   }
                 } catch {
                   // Continue stopping remaining active runs.

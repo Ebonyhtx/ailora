@@ -141,6 +141,9 @@ export interface GenerateChatRequest {
   readonly traceId: string;
   readonly runId?: string | undefined;
   readonly system?: string | undefined;
+  /** Optional ordered system blocks for multi-breakpoint prompt caching (ADR-0113). */
+  readonly systemBlocks?:
+    readonly { readonly text: string; readonly cacheControl?: boolean | undefined }[] | undefined;
   readonly prompt?: string | undefined;
   readonly messages?: ModelMessage[] | undefined;
   readonly tools?: ToolSet | undefined;
@@ -1487,7 +1490,12 @@ export class ModelGateway {
         let executeSawStepActivity = false;
         try {
           const stripFields = this.getStripFieldsForRoute(candidate);
-          let hinted = applyProviderCacheHints(candidate, req.system, req.messages);
+          let hinted = applyProviderCacheHints(
+            candidate,
+            req.system,
+            req.messages,
+            req.systemBlocks,
+          );
 
           const executeWithOptions = async (overrideStrip?: ReadonlySet<string>) => {
             executeSawStepActivity = false;
@@ -1913,7 +1921,12 @@ export class ModelGateway {
                 resolveApiProtocol(candidate.provider, candidate.apiProtocol),
               );
               if (repaired === 0) throw details.error;
-              hinted = applyProviderCacheHints(candidate, req.system, req.messages);
+              hinted = applyProviderCacheHints(
+                candidate,
+                req.system,
+                req.messages,
+                req.systemBlocks,
+              );
               result = await executeWithOptions();
             } else if (details.error.httpStatus === 400 && !executeSawStepActivity) {
               const hint = details.rejectedFieldHint;
@@ -2073,7 +2086,7 @@ export class ModelGateway {
     const createSlot = (binding: ResolvedModelBinding) => {
       const candidate = binding.candidate;
       const stripFields = this.getStripFieldsForRoute(candidate);
-      let hinted = applyProviderCacheHints(candidate, req.system, req.messages);
+      let hinted = applyProviderCacheHints(candidate, req.system, req.messages, req.systemBlocks);
       let streamError: unknown = null;
       let didRepairReasoning = false;
       let slotAttempt = 0;
@@ -2087,7 +2100,7 @@ export class ModelGateway {
         if (repaired === 0) return false;
         // Repair is persisted on caller-owned worker messages and the cache hints are
         // recomputed so the retried request uses the same deterministic repaired prefix.
-        hinted = applyProviderCacheHints(candidate, req.system, req.messages);
+        hinted = applyProviderCacheHints(candidate, req.system, req.messages, req.systemBlocks);
         return true;
       };
       const open = async (activeStrip: ReadonlySet<string>) => {

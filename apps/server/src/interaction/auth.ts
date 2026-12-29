@@ -518,7 +518,9 @@ export class AuthAndPairingService {
       return { deviceId: entry.deviceId, platform: entry.platform, authKind: 'ws_ticket' };
     }
 
-    if (input.cookieSessionToken && input.originHeader) {
+    // ADR-0112 (B8): Cookie-authenticated WebSocket upgrades ALWAYS require a valid Origin header
+    // (fail closed against Cross-Site WebSocket Hijacking when Origin is omitted).
+    if (input.cookieSessionToken) {
       this.assertOriginAllowed(input.originHeader, input.hostHeader, input.allowedOrigins);
     }
 
@@ -575,14 +577,16 @@ export class AuthAndPairingService {
             // ignore malformed configured origin
           }
         }
+        const isLoopbackOrigin =
+          originHostname === 'localhost' ||
+          originHostname === '127.0.0.1' ||
+          originHostname === '[::1]' ||
+          originHostname === '::1';
         if (anyConfiguredForHostname) {
           if (sameHostnameSchemes.has(parsedOrigin.protocol)) {
             return;
           }
-        } else if (
-          parsedOrigin.protocol === 'https:' ||
-          (parsedOrigin.protocol === 'http:' && anyConfiguredHttp)
-        ) {
+        } else if (isLoopbackOrigin && parsedOrigin.protocol === 'http:' && anyConfiguredHttp) {
           return;
         }
       }

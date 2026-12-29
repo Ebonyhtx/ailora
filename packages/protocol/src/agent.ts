@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { CheckpointKindSchema } from './checkpoints.js';
 import { AiloraError } from './errors.js';
-import { RouteBriefFlagsSchema } from './verification.js';
+import { RouteBriefFlagsSchema, VerifyDepthSchema } from './verification.js';
 
 /**
  * One Agent Core execution contracts (`docs/adr/0021-one-agent-core-turn-task.md`):
@@ -160,15 +160,10 @@ export const DelegateWorkerInputSchema = z
     acceptance_criteria: z.array(z.string().min(1).max(300)).max(8).optional(),
     deliverables: z.array(DelegateDeliverableSchema).max(12).optional(),
     artifact_kind: z.string().max(64).optional(),
-    artifact_kinds: z
-      .array(z.string().max(64))
-      .max(24)
-      .optional()
-      .describe(
-        'Canonical kinds (markdown_document, static_html, json_data, etc.); omit if unsure.',
-      ),
+    artifact_kinds: z.array(z.string().max(64)).max(24).optional().describe('markdown_document'),
     check_criteria: z.array(z.unknown()).max(24).optional(),
     external_commitment: z.boolean().optional(),
+    verify_depth: VerifyDepthSchema.optional(),
     route_flags: RouteBriefFlagsSchema.optional(),
     human_judgment_criteria: z.array(z.string().min(1).max(500)).max(24).optional(),
     human_checkpoints: z

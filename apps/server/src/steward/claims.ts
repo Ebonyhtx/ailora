@@ -132,10 +132,50 @@ export class MemorySteward {
       const validAt = input.validAt !== undefined ? input.validAt : (existing?.valid_at ?? nowIso);
       const invalidAt =
         input.invalidAt !== undefined ? input.invalidAt : (existing?.invalid_at ?? null);
-      const supersedesId =
+      let supersedesId =
         input.supersedesClaimId !== undefined
           ? input.supersedesClaimId
           : (existing?.supersedes_claim_id ?? null);
+
+      // ADR-0113 (MAJOR-3): automatic conflict superseding when a newer claim updates the same
+      // structured subject (`Subject: value` with space after ASCII colon, or `主题：值`) in the
+      // same topic. Explicitly rejects URL schemes (`://`), digit-colon-digit timestamps (`09:00`),
+      // and never lets an archival claim silently supersede an active `core` claim.
+      if (!existing && !supersedesId) {
+        const parseStructuredSubject = (
+          raw: string,
+        ): { readonly subject: string; readonly value: string } | null => {
+          const trimmed = raw.trim();
+          const match = /^([^:：\n]{2,40})(?:：\s*|:\s+)(.+)$/.exec(trimmed);
+          if (!match?.[1] || !match[2]) return null;
+          const subject = match[1].trim();
+          const value = match[2].trim();
+          if (!subject || !value) return null;
+          // Reject URLs (`https://...`) and timestamps (`09:00`, `14:30`).
+          if (value.startsWith('//') || /\d:\d/.test(trimmed)) return null;
+          if (/^https?$/i.test(subject)) return null;
+          return { subject: subject.toLowerCase(), value: value.toLowerCase() };
+        };
+        const incoming = parseStructuredSubject(input.text);
+        if (incoming) {
+          const sameTopicRows = this.db
+            .prepare(
+              `SELECT id, text, tier FROM claims
+               WHERE status = 'active' AND topic = ?
+               ORDER BY updated_at DESC LIMIT 80`,
+            )
+            .all(input.topic) as Array<{ id: string; text: string; tier: ClaimTier }>;
+          for (const prev of sameTopicRows) {
+            if (prev.tier === 'core' && tier !== 'core') continue;
+            const prevParsed = parseStructuredSubject(prev.text);
+            if (!prevParsed) continue;
+            if (prevParsed.subject === incoming.subject && prevParsed.value !== incoming.value) {
+              supersedesId = prev.id;
+              break;
+            }
+          }
+        }
+      }
 
       if (supersedesId) {
         this.db
@@ -431,6 +471,8 @@ export class MemorySteward {
     readonly limit?: number | undefined;
     readonly vectorSimilarityById?: Readonly<Record<string, number>> | undefined;
     readonly includePending?: boolean | undefined;
+    /** When false, zero FTS hits return [] instead of re-dumping top salience core claims. */
+    readonly allowFallback?: boolean | undefined;
   }): readonly RecalledClaim[] {
     const atIso = options.activeAtIso ?? new Date().toISOString();
     const limit = Math.min(50, Math.max(1, options.limit ?? 12));
@@ -465,7 +507,7 @@ export class MemorySteward {
       }
     }
 
-    if (candidateMap.size === 0) {
+    if (candidateMap.size === 0 && options.allowFallback !== false) {
       const fallbackSql = options.topic
         ? `SELECT * FROM claims
            WHERE status = 'active' AND topic = ?${tierFilterBare}
@@ -486,11 +528,17 @@ export class MemorySteward {
       }
     }
 
+    const hasVectorScores =
+      options.vectorSimilarityById !== undefined &&
+      Object.keys(options.vectorSimilarityById).length > 0;
     const scored: RecalledClaim[] = [];
     for (const entry of candidateMap.values()) {
-      const vecSim = Math.max(0, Math.min(1, options.vectorSimilarityById?.[entry.claim.id] ?? 0));
-      const hybridScore =
-        0.7 * vecSim + 0.3 * entry.bm25Score + 0.1 * Math.max(0, Math.min(1, entry.claim.salience));
+      const salience = Math.max(0, Math.min(1, entry.claim.salience));
+      const hybridScore = hasVectorScores
+        ? 0.65 * Math.max(0, Math.min(1, options.vectorSimilarityById?.[entry.claim.id] ?? 0)) +
+          0.25 * entry.bm25Score +
+          0.1 * salience
+        : 0.75 * entry.bm25Score + 0.25 * salience;
       scored.push({
         claim: entry.claim,
         score: Math.round(hybridScore * 10_000) / 10_000,
@@ -595,11 +643,7 @@ export class MemorySteward {
     const nowIso = input.nowIso ?? new Date().toISOString();
     const trimmed = input.userText.trim();
 
-    const isLowSignalTurn =
-      trimmed.length < 8 ||
-      /^(?:\/[a-z]+|你好|哈喽|早上?好|午安|晚安|在吗|试试|测试|好|好的|行|可以|先不设提醒|先不用|不用了|嗯|了解|明白|知道了|收到|谢谢|多谢|按等号.*|你怎么没反应.*|按钮没反应.*|ok|yes|no)[。.!！?？\s]*$/i.test(
-        trimmed,
-      );
+    const isLowSignalTurn = trimmed.length < 8 || trimmed.startsWith('/');
     if (!this.gateway || isMemoryPaused(this.db) || isLowSignalTurn) {
       return { extractedClaims: [] };
     }
@@ -645,8 +689,6 @@ export class MemorySteward {
 
     const SECRET_LEAK_RE =
       /(?:sk-[a-zA-Z0-9_-]{10,}|ghp_[a-zA-Z0-9]{16,}|AIza[a-zA-Z0-9_-]{16,}|Bearer\s+[a-zA-Z0-9._-]{10,}|-----BEGIN\s+[A-Z ]*PRIVATE KEY-----|cred:\/\/[a-z0-9_-]+)/i;
-    const TRANSIENT_NOISE_RE =
-      /^(?:先不设提醒|先不用|不用了|好|好的|收到|谢谢|测试|按等号.*|你怎么没反应.*|按钮没反应.*)$/i;
     const VALID_TOPICS = new Set<ClaimTopic>([
       'preference',
       'fact',
@@ -669,10 +711,7 @@ export class MemorySteward {
       const minLen = item.topic === 'person' ? 4 : 8;
       if (cleanText.replace(/[\s，。！？,.!?]/g, '').length < minLen) continue;
 
-      // Gate 2: Reject transient acknowledgements & ephemeral bug reports
-      if (TRANSIENT_NOISE_RE.test(cleanText) || TRANSIENT_NOISE_RE.test(normalizedQuote)) continue;
-
-      // Gate 3: Secret-redaction guard (never persist raw keys/tokens/handles into memory)
+      // Gate 2: Secret-redaction guard (never persist raw keys/tokens/handles into memory)
       if (SECRET_LEAK_RE.test(cleanText) || SECRET_LEAK_RE.test(normalizedQuote)) continue;
 
       // Gate 4: Two-stage verbatim provenance check

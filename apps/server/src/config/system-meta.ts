@@ -145,3 +145,107 @@ export function runHasExternalCommitment(db: DatabaseSync, runId: string): boole
   }
   return false;
 }
+
+/**
+ * Structural host verification for ADR-0113 (BLOCK-5): returns `true` ONLY when:
+ * 1. At least one `email.sent` receipt exists for `runId` AND every such receipt is backed by
+ *    either a consumed `ApprovalGate` email grant (`connector = 'email'`, `use_case IN ('email_send', 'send_email')`,
+ *    `status = 'approved'`, `consumed_at IS NOT NULL`) or a non-revoked `email_recipient` autonomy grant.
+ * 2. Zero pending or denied approvals exist on `runId`, zero `email.consumption_missed` audits exist,
+ *    and zero non-email external approvals or non-email capability mutations occurred on `runId`.
+ * Fails closed (`false`) whenever no verified email-send receipt exists (no generic fallback).
+ */
+export function isRunExternalCommitmentPreapproved(db: DatabaseSync, runId: string): boolean {
+  try {
+    const unresolvedOrDenied = db
+      .prepare(
+        "SELECT 1 AS present FROM approvals WHERE run_id = ? AND status IN ('pending', 'denied') LIMIT 1",
+      )
+      .get(runId) as { present?: number } | undefined;
+    if (unresolvedOrDenied) return false;
+
+    const nonEmailApproval = db
+      .prepare(
+        "SELECT 1 AS present FROM approvals WHERE run_id = ? AND connector != 'email' LIMIT 1",
+      )
+      .get(runId) as { present?: number } | undefined;
+    if (nonEmailApproval) return false;
+
+    const missed = db
+      .prepare(
+        "SELECT 1 AS present FROM audit_logs WHERE target_ref = ? AND action = 'email.consumption_missed' LIMIT 1",
+      )
+      .get(runId) as { present?: number } | undefined;
+    if (missed) return false;
+
+    const otherExternalMutation = db
+      .prepare(
+        `SELECT 1 AS present FROM audit_logs
+         WHERE target_ref = ?
+           AND plane = 'capabilities'
+           AND action NOT IN ('email.sent', 'web.fetch', 'web.search', 'worker.finish')
+         LIMIT 1`,
+      )
+      .get(runId) as { present?: number } | undefined;
+    if (otherExternalMutation) return false;
+
+    const browserSessionUsed = db
+      .prepare('SELECT 1 AS present FROM browser_sessions WHERE run_id = ? LIMIT 1')
+      .get(runId) as { present?: number } | undefined;
+    if (browserSessionUsed) return false;
+
+    const autoAllowedExternalMutation = db
+      .prepare(
+        `SELECT 1 AS present FROM audit_logs
+         WHERE plane = 'approval'
+           AND action = 'permission.auto_allowed'
+           AND json_extract(metadata_json, '$.run_id') = ?
+           AND COALESCE(json_extract(metadata_json, '$.connector'), '') NOT IN ('email', 'http', 'web', 'sandbox')
+         LIMIT 1`,
+      )
+      .get(runId) as { present?: number } | undefined;
+    if (autoAllowedExternalMutation) return false;
+
+    const emailRows = db
+      .prepare(
+        "SELECT metadata_json FROM audit_logs WHERE target_ref = ? AND action = 'email.sent'",
+      )
+      .all(runId) as Array<{ metadata_json?: string | null }>;
+    if (emailRows.length === 0) return false;
+
+    const checkApprovalStmt = db.prepare(
+      `SELECT 1 AS ok FROM approvals
+       WHERE id = ?
+         AND run_id = ?
+         AND connector = 'email'
+         AND use_case IN ('email_send', 'send_email')
+         AND status = 'approved'
+         AND consumed_at IS NOT NULL
+       LIMIT 1`,
+    );
+    const checkGrantStmt = db.prepare(
+      `SELECT 1 AS ok FROM autonomy_grants
+       WHERE id = ?
+         AND kind = 'email_recipient'
+         AND revoked_at IS NULL
+       LIMIT 1`,
+    );
+    for (const row of emailRows) {
+      if (!row.metadata_json) return false;
+      let meta: Record<string, unknown>;
+      try {
+        meta = JSON.parse(row.metadata_json) as Record<string, unknown>;
+      } catch {
+        return false;
+      }
+      const approvalId = typeof meta['approval_id'] === 'string' ? meta['approval_id'].trim() : '';
+      const grantId = typeof meta['grant_id'] === 'string' ? meta['grant_id'].trim() : '';
+      const approvalOk = approvalId ? Boolean(checkApprovalStmt.get(approvalId, runId)) : false;
+      const grantOk = grantId ? Boolean(checkGrantStmt.get(grantId)) : false;
+      if (!approvalOk && !grantOk) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -10,7 +10,11 @@ import {
   type RouteDecision,
 } from '@ailora/protocol';
 import { CheckpointStore } from '../../approval/index.js';
-import { resolveLocalHumanGatePolicy, runHasExternalCommitment } from '../../config/system-meta.js';
+import {
+  isRunExternalCommitmentPreapproved,
+  resolveLocalHumanGatePolicy,
+  runHasExternalCommitment,
+} from '../../config/system-meta.js';
 import type { RunRow } from '../checkpointer.js';
 import {
   runtimeSafeTitle,
@@ -216,14 +220,17 @@ export function resolveHumanDeliveryGate(params: {
   const humanCriteriaText = (params.brief.human_judgment_criteria ?? [])
     .map((criterion) => String(criterion).trim())
     .filter(Boolean);
+  const preapprovedExternal =
+    params.artifacts.length === 0 && isRunExternalCommitmentPreapproved(params.db, params.run.id);
   const externalCommitment =
-    params.routeDecision.route === 'external_commitment' ||
-    params.routeDecision.matched_rule_id === 'R-EVAL-EXT-01' ||
-    params.routeDecision.matched_rule_id === 'R-EXT-01' ||
-    params.routeDecision.human_checkpoint_reasons.includes('external_commitment') ||
-    params.brief.external_commitment === true ||
-    params.routeDecision.reason_codes.includes('external_commitment') ||
-    runHasExternalCommitment(params.db, params.run.id);
+    !preapprovedExternal &&
+    (params.routeDecision.route === 'external_commitment' ||
+      params.routeDecision.matched_rule_id === 'R-EVAL-EXT-01' ||
+      params.routeDecision.matched_rule_id === 'R-EXT-01' ||
+      params.routeDecision.human_checkpoint_reasons.includes('external_commitment') ||
+      params.brief.external_commitment === true ||
+      params.routeDecision.reason_codes.includes('external_commitment') ||
+      runHasExternalCommitment(params.db, params.run.id));
   const hasSpend = declaredRequired.some((cp) => cp.kind === 'spend');
   const routeNeedsHuman = routeNeedsHumanJudgment(params.routeDecision);
   const policy = resolveLocalHumanGatePolicy({

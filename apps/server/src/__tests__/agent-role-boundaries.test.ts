@@ -188,6 +188,7 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
         verification_brief: {
           deliverable_count: 1,
           artifact_kind: 'markdown_document',
+          verify_depth: 'deep',
         },
       }).run;
       expect(workerRun.agent_role).toBe('worker');
