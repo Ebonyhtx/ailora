@@ -22,7 +22,7 @@ interface MaximizeIconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const MaximizeIcon = forwardRef<MaximizeIconHandle, MaximizeIconProps>(
+const MaximizeIcon = /*#__PURE__*/ forwardRef<MaximizeIconHandle, MaximizeIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

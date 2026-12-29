@@ -17,7 +17,7 @@ interface RedoIconProps extends HTMLAttributes<HTMLSpanElement> {
 
 const CUSTOM_EASING = cubicBezier(0.25, 0.1, 0.25, 1);
 
-const RedoIcon = forwardRef<RedoIconHandle, RedoIconProps>(
+const RedoIcon = /*#__PURE__*/ forwardRef<RedoIconHandle, RedoIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

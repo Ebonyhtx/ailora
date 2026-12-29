@@ -42,7 +42,7 @@ const VARIANTS: Variants = {
   }),
 };
 
-const CalendarDaysIcon = forwardRef<CalendarDaysIconHandle, CalendarDaysIconProps>(
+const CalendarDaysIcon = /*#__PURE__*/ forwardRef<CalendarDaysIconHandle, CalendarDaysIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

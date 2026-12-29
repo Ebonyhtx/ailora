@@ -33,7 +33,7 @@ const PATH_VARIANTS: Variants = {
   },
 };
 
-const PenToolIcon = forwardRef<PenToolIconHandle, PenToolIconProps>(
+const PenToolIcon = /*#__PURE__*/ forwardRef<PenToolIconHandle, PenToolIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

@@ -804,6 +804,156 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     if (title && summary && summary !== title) return `${title}：${summary}`;
     return summary || title || '';
   };
+  const extractBridgeMessageAttachments = (
+    row: Record<string, unknown>,
+  ): Array<{
+    title: string;
+    kind: string;
+    library_item_id?: string;
+    board_id?: string;
+  }> => {
+    const content =
+      typeof row['content_json'] === 'string'
+        ? safeJsonParse<Record<string, unknown>>(row['content_json'])
+        : null;
+    if (!content || typeof content !== 'object') return [];
+    const results: Array<{
+      title: string;
+      kind: string;
+      library_item_id?: string;
+      board_id?: string;
+    }> = [];
+    const pushItem = (raw: unknown, fallbackKind: string) => {
+      if (!raw || typeof raw !== 'object') return;
+      const item = raw as Record<string, unknown>;
+      const titleRaw =
+        typeof item['title'] === 'string' && item['title'].trim()
+          ? item['title'].trim()
+          : typeof item['name'] === 'string' && item['name'].trim()
+            ? item['name'].trim()
+            : '';
+      if (!titleRaw) return;
+      const kindRaw =
+        typeof item['kind'] === 'string' && item['kind'].trim()
+          ? item['kind'].trim().slice(0, 64)
+          : fallbackKind;
+      const libraryId =
+        typeof item['library_item_id'] === 'string' && item['library_item_id'].trim()
+          ? item['library_item_id'].trim().slice(0, 128)
+          : undefined;
+      const boardId =
+        typeof item['board_id'] === 'string' && item['board_id'].trim()
+          ? item['board_id'].trim().slice(0, 128)
+          : undefined;
+      results.push({
+        title: titleRaw.slice(0, 200),
+        kind: kindRaw,
+        ...(libraryId ? { library_item_id: libraryId } : {}),
+        ...(boardId ? { board_id: boardId } : {}),
+      });
+    };
+    const blocks = Array.isArray(content['blocks']) ? content['blocks'] : [];
+    for (const block of blocks) {
+      if (!block || typeof block !== 'object') continue;
+      const b = block as Record<string, unknown>;
+      if (b['type'] === 'delivery_group' && Array.isArray(b['items'])) {
+        for (const item of b['items']) {
+          pushItem(item, 'deliverable');
+          if (results.length >= 12) return results;
+        }
+      } else if (b['type'] === 'board_preview') {
+        pushItem(b, 'board');
+        if (results.length >= 12) return results;
+      }
+    }
+    const attachments = Array.isArray(content['attachments']) ? content['attachments'] : [];
+    for (const att of attachments) {
+      pushItem(att, 'attachment');
+      if (results.length >= 12) return results;
+    }
+    return results;
+  };
+  const readBridgeUiContext = (): { readonly theme?: string; readonly locale?: string } => {
+    let theme: string | undefined;
+    let locale: string | undefined;
+    try {
+      const themeRow = deps.db
+        .prepare("SELECT value FROM system_meta WHERE key = 'theme_id'")
+        .get() as { value?: string } | undefined;
+      if (typeof themeRow?.value === 'string' && themeRow.value.trim()) {
+        theme = themeRow.value.trim().slice(0, 40);
+      }
+    } catch {
+      // Minimal test harnesses without system_meta.
+    }
+    try {
+      const userRow = deps.db.prepare('SELECT locale FROM user_state WHERE id = 1').get() as
+        { locale?: string } | undefined;
+      if (typeof userRow?.locale === 'string' && userRow.locale.trim()) {
+        locale = userRow.locale.trim().slice(0, 24);
+      }
+    } catch {
+      // Minimal test harnesses without user_state.
+    }
+    return {
+      ...(theme ? { theme } : {}),
+      ...(locale ? { locale } : {}),
+    };
+  };
+  const readPendingBridgeCheckpoints = (threadId: string) => {
+    try {
+      const rows = deps.db
+        .prepare(
+          `SELECT id, run_id, title, kind
+           FROM human_checkpoints
+           WHERE status = 'pending'
+             AND thread_id = ?
+           ORDER BY created_at DESC
+           LIMIT 20`,
+        )
+        .all(threadId) as Array<{
+        id: string;
+        run_id: string;
+        title: string;
+        kind: string;
+      }>;
+      return rows.map((row) => ({
+        id: row.id,
+        run_id: row.run_id,
+        title: row.title || row.kind || 'checkpoint',
+        kind: row.kind || 'checkpoint',
+      }));
+    } catch {
+      return [];
+    }
+  };
+  const readThreadBridgeProgress = (
+    threadId: string,
+  ): { state: string; label?: string } | undefined => {
+    try {
+      const row = deps.db
+        .prepare(
+          `SELECT status, title
+           FROM runs
+           WHERE thread_id = ?
+             AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')
+           ORDER BY updated_at DESC
+           LIMIT 1`,
+        )
+        .get(threadId) as { status?: string; title?: string } | undefined;
+      if (!row?.status) return undefined;
+      const label =
+        typeof row.title === 'string' && row.title.trim()
+          ? row.title.trim().slice(0, 160)
+          : undefined;
+      return {
+        state: row.status,
+        ...(label ? { label } : {}),
+      };
+    } catch {
+      return undefined;
+    }
+  };
   const readPendingBridgeApprovals = (threadId: string) => {
     const nowIso = new Date().toISOString();
     const rows = deps.db
@@ -862,6 +1012,82 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     }
     return true;
   };
+  const listAccessibleChatThreads = (): Array<{
+    id: string;
+    title: string;
+    kind: 'main' | 'branch';
+    updated_at: string;
+  }> => {
+    try {
+      let rows: Array<{
+        id: string;
+        title: string;
+        kind: 'main' | 'branch';
+        updated_at: string;
+      }>;
+      try {
+        rows = deps.db
+          .prepare(
+            `SELECT t.id, t.title, t.kind, t.updated_at
+             FROM threads t
+             WHERE t.kind IN ('main', 'branch')
+               AND t.archived_at IS NULL
+               AND (
+                 t.kind = 'main'
+                 OR (
+                   NOT EXISTS (SELECT 1 FROM inbound_emails ie WHERE ie.routed_thread_id = t.id)
+                   AND NOT EXISTS (
+                     SELECT 1 FROM messages m
+                     WHERE m.thread_id = t.id
+                       AND json_extract(m.content_json, '$.email_source') IS NOT NULL
+                   )
+                 )
+               )
+             ORDER BY CASE t.kind WHEN 'main' THEN 0 ELSE 1 END, t.pinned DESC, t.updated_at DESC
+             LIMIT 30`,
+          )
+          .all() as Array<{
+          id: string;
+          title: string;
+          kind: 'main' | 'branch';
+          updated_at: string;
+        }>;
+      } catch {
+        // Minimal test harnesses without inbound_emails table.
+        rows = deps.db
+          .prepare(
+            `SELECT t.id, t.title, t.kind, t.updated_at
+             FROM threads t
+             WHERE t.kind IN ('main', 'branch')
+               AND t.archived_at IS NULL
+               AND (
+                 t.kind = 'main'
+                 OR NOT EXISTS (
+                   SELECT 1 FROM messages m
+                   WHERE m.thread_id = t.id
+                     AND json_extract(m.content_json, '$.email_source') IS NOT NULL
+                 )
+               )
+             ORDER BY CASE t.kind WHEN 'main' THEN 0 ELSE 1 END, t.pinned DESC, t.updated_at DESC
+             LIMIT 30`,
+          )
+          .all() as Array<{
+          id: string;
+          title: string;
+          kind: 'main' | 'branch';
+          updated_at: string;
+        }>;
+      }
+      return rows.map((row) => ({
+        id: row.id,
+        title: row.title || (row.kind === 'main' ? '主对话' : row.id),
+        kind: row.kind,
+        updated_at: row.updated_at || new Date().toISOString(),
+      }));
+    } catch {
+      return [];
+    }
+  };
   const resolveEventThreadId = (event: {
     readonly entity_type?: string | undefined;
     readonly entity_id?: string | undefined;
@@ -892,13 +1118,45 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     if (approvalId) {
       const aprRow = deps.db
         .prepare(
-          `SELECT m.thread_id
+          `SELECT COALESCE(m.thread_id, r.thread_id) AS thread_id
            FROM approvals a
            LEFT JOIN messages m ON m.id = a.card_message_id
+           LEFT JOIN runs r ON r.id = a.run_id
            WHERE a.id = ?`,
         )
         .get(approvalId) as { thread_id?: string | null } | undefined;
       if (typeof aprRow?.thread_id === 'string') return aprRow.thread_id;
+    }
+    const checkpointId =
+      typeof payload?.['checkpoint_id'] === 'string' && payload['checkpoint_id']
+        ? payload['checkpoint_id']
+        : event.entity_type === 'checkpoint' && typeof event.entity_id === 'string'
+          ? event.entity_id
+          : null;
+    if (checkpointId) {
+      try {
+        const cpRow = deps.db
+          .prepare('SELECT thread_id FROM human_checkpoints WHERE id = ?')
+          .get(checkpointId) as { thread_id?: string | null } | undefined;
+        if (typeof cpRow?.thread_id === 'string') return cpRow.thread_id;
+      } catch {
+        // Minimal test harnesses without human_checkpoints table.
+      }
+    }
+    const runId =
+      typeof payload?.['run_id'] === 'string' && payload['run_id']
+        ? payload['run_id']
+        : event.entity_type === 'run' && typeof event.entity_id === 'string'
+          ? event.entity_id
+          : null;
+    if (runId) {
+      try {
+        const runRow = deps.db.prepare('SELECT thread_id FROM runs WHERE id = ?').get(runId) as
+          { thread_id?: string | null } | undefined;
+        if (typeof runRow?.thread_id === 'string') return runRow.thread_id;
+      } catch {
+        // Ignore missing table in minimal harnesses.
+      }
     }
     return null;
   };
@@ -1075,6 +1333,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
                 detach();
                 ws.close(code ?? 1000, reason ?? 'Pairing token revoked');
               },
+              Date.now(),
+              readBridgeUiContext(),
             );
             deps.wsHub.flushPendingEvents();
             if (detached || !attachedConn) return;
@@ -1103,6 +1363,53 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
                   });
                   return;
                 }
+                if (kind === 'progress.state') {
+                  // ADR-0114 (BLOCK-1): Never forward global progress frames with raw
+                  // `active_run_id` from unrelated/email/workspace runs. Only emit a
+                  // sanitized, thread-scoped progress update belonging to `subscribedThreadId`.
+                  const activeRunId =
+                    typeof parsedFrame.active_run_id === 'string' && parsedFrame.active_run_id
+                      ? parsedFrame.active_run_id
+                      : null;
+                  if (activeRunId) {
+                    let ownerThreadId: string | null = null;
+                    try {
+                      const runRow = deps.db
+                        .prepare('SELECT thread_id FROM runs WHERE id = ?')
+                        .get(activeRunId) as { thread_id?: string | null } | undefined;
+                      ownerThreadId =
+                        typeof runRow?.thread_id === 'string' ? runRow.thread_id : null;
+                    } catch {
+                      ownerThreadId = null;
+                    }
+                    if (ownerThreadId !== subscribedThreadId) return;
+                    safeSendFrame(ws, {
+                      type: 'chat_event',
+                      frame: {
+                        kind: 'progress.state',
+                        thread_id: subscribedThreadId,
+                        state: parsedFrame.state,
+                        updated_at: parsedFrame.updated_at,
+                      },
+                    });
+                    return;
+                  }
+                  if (
+                    parsedFrame.state === 'idle' &&
+                    !readThreadBridgeProgress(subscribedThreadId)
+                  ) {
+                    safeSendFrame(ws, {
+                      type: 'chat_event',
+                      frame: {
+                        kind: 'progress.state',
+                        thread_id: subscribedThreadId,
+                        state: 'idle',
+                        updated_at: parsedFrame.updated_at,
+                      },
+                    });
+                  }
+                  return;
+                }
                 if (kind === 'event' && parsedFrame.event) {
                   const eventType = parsedFrame.event.event_type;
                   const payload = parsedFrame.event.payload;
@@ -1126,7 +1433,14 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
                     });
                     return;
                   }
-                  if (eventType === 'card.updated' || eventType === 'approval.dismissed') {
+                  if (
+                    eventType === 'card.updated' ||
+                    eventType === 'approval.dismissed' ||
+                    eventType === 'checkpoint.decided' ||
+                    eventType === 'checkpoint.rejected' ||
+                    eventType === 'run.updated'
+                  ) {
+                    // Fail-closed: drop events whose thread cannot be proven to match subscribedThreadId.
                     const eventThreadId = resolveEventThreadId(parsedFrame.event);
                     if (eventThreadId !== subscribedThreadId) return;
                     safeSendFrame(ws, {
@@ -1136,6 +1450,19 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
                         event: {
                           event_type: eventType,
                           payload: { thread_id: subscribedThreadId },
+                        },
+                      },
+                    });
+                    return;
+                  }
+                  if (eventType === 'settings.updated') {
+                    safeSendFrame(ws, {
+                      type: 'chat_event',
+                      frame: {
+                        kind: 'event',
+                        event: {
+                          event_type: eventType,
+                          payload: {},
                         },
                       },
                     });
@@ -1226,19 +1553,32 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
                   const role: 'user' | 'ailora' | 'system' =
                     roleRaw === 'user' ? 'user' : roleRaw === 'ailora' ? 'ailora' : 'system';
                   const text = extractBridgeMessageText(row);
+                  const attachments = extractBridgeMessageAttachments(row);
                   return {
                     id: String(row['id'] ?? ''),
                     role,
                     text,
                     created_at: String(row['created_at'] ?? new Date().toISOString()),
+                    ...(attachments.length > 0 ? { attachments } : {}),
                   };
                 })
-                .filter((item) => item.id.length > 0 && item.text.length > 0);
+                .filter(
+                  (item) =>
+                    item.id.length > 0 &&
+                    (item.text.length > 0 || (item.attachments?.length ?? 0) > 0),
+                );
+              const uiContext = readBridgeUiContext();
+              const progress = readThreadBridgeProgress(targetThreadId);
               safeSendFrame(ws, {
                 type: 'chat_history',
                 thread_id: targetThreadId,
                 messages,
                 pending_approvals: readPendingBridgeApprovals(targetThreadId),
+                pending_checkpoints: readPendingBridgeCheckpoints(targetThreadId),
+                threads: listAccessibleChatThreads(),
+                ...(progress ? { progress } : {}),
+                ...(uiContext.theme ? { theme: uiContext.theme } : {}),
+                ...(uiContext.locale ? { locale: uiContext.locale } : {}),
               });
               if (payload.active_stream?.text) {
                 safeSendFrame(ws, {

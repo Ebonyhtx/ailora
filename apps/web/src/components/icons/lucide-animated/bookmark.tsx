@@ -28,7 +28,7 @@ const BOOKMARK_VARIANTS: Variants = {
   },
 };
 
-const BookmarkIcon = forwardRef<BookmarkIconHandle, BookmarkIconProps>(
+const BookmarkIcon = /*#__PURE__*/ forwardRef<BookmarkIconHandle, BookmarkIconProps>(
   ({ className, size = 28, onMouseEnter, onMouseLeave, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

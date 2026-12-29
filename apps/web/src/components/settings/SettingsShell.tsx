@@ -4,6 +4,7 @@ import { Tabs as BaseTabs } from '@base-ui/react/tabs';
 import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
 import type { LocaleCode } from '../../lib/types.js';
 import { useAiloraMotion } from '../../lib/motion-runtime.js';
+import { useIsCompactViewport } from '../../lib/use-compact-viewport.js';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { BlurFade } from '../magicui/blur-fade.js';
 import { filterSettingsTabs, type SettingsTabId } from './search-index.js';
@@ -56,6 +57,7 @@ export function SettingsShell({
   children,
 }: SettingsShellProps) {
   const motion = useAiloraMotion();
+  const isCompactViewport = useIsCompactViewport();
   const tabs: ReadonlyArray<{
     readonly id: SettingsTabId;
     readonly label: string;
@@ -142,9 +144,21 @@ export function SettingsShell({
             <h2 id="ailora-settings-heading" className="ailora-serif settings-heading">
               {copy.settingsTitle}
             </h2>
-            <span className="settings-seal" aria-hidden="true">
-              {copy.settings.shell.seal}
-            </span>
+            <div className="settings-sidebar-head-actions">
+              <span className="settings-seal" aria-hidden="true">
+                {copy.settings.shell.seal}
+              </span>
+              {isCompactViewport ? (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label={copy.closeLabel}
+                  className="settings-close-btn settings-mobile-close-btn"
+                >
+                  <AnimatedX size={20} weight="regular" />
+                </button>
+              ) : null}
+            </div>
           </div>
 
           <label className="settings-search">
@@ -220,19 +234,21 @@ export function SettingsShell({
         </aside>
 
         <div className="settings-main">
-          <header className="settings-main-head">
-            <div className="settings-main-heading">
-              <h3 className="ailora-serif settings-pane-title">{paneTitle}</h3>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={copy.closeLabel}
-              className="settings-close-btn"
-            >
-              <AnimatedX size={20} weight="regular" />
-            </button>
-          </header>
+          {!isCompactViewport ? (
+            <header className="settings-main-head">
+              <div className="settings-main-heading">
+                <h3 className="ailora-serif settings-pane-title">{paneTitle}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={copy.closeLabel}
+                className="settings-close-btn"
+              >
+                <AnimatedX size={20} weight="regular" />
+              </button>
+            </header>
+          ) : null}
 
           {notice ? (
             <div

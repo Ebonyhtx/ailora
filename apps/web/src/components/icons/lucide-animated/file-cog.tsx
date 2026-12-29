@@ -17,7 +17,7 @@ const G_VARIANTS: Variants = {
   animate: { rotate: 180 },
 };
 
-const FileCogIcon = forwardRef<FileCogIconHandle, HTMLAttributes<HTMLSpanElement>>(
+const FileCogIcon = /*#__PURE__*/ forwardRef<FileCogIconHandle, HTMLAttributes<HTMLSpanElement>>(
   ({ onMouseEnter, onMouseLeave, className, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

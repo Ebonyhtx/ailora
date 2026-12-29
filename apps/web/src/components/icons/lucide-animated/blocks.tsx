@@ -21,7 +21,7 @@ const VARIANTS: Variants = {
   animate: { translateX: -4, translateY: 4 },
 };
 
-const BlocksIcon = forwardRef<BlocksIconHandle, BlocksIconProps>(
+const BlocksIcon = /*#__PURE__*/ forwardRef<BlocksIconHandle, BlocksIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

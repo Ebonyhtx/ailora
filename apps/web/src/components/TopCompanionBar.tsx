@@ -4,7 +4,6 @@ import { Globe, Mail, Pin, PinOff } from 'lucide-react';
 import { Tooltip } from './ui/Tooltip.js';
 import { Button } from './ui/button.js';
 import { ConfirmDialog } from './ui/ConfirmDialog.js';
-import { CoolMode } from './magicui/cool-mode.js';
 import type { PresenceState, ProgressState } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {
@@ -15,6 +14,7 @@ import type {
   WorkspaceView,
 } from '../lib/types.js';
 import { CompanionVisual } from './PortraitFrame.js';
+import { useIsCompactViewport } from '../lib/use-compact-viewport.js';
 import { SoundRibbon, resolveRibbonState } from './motion/SoundRibbon.js';
 import { TextMorph } from './motion/TextMorph.js';
 import { AnimatedShinyText } from './magicui/animated-shiny-text.js';
@@ -208,8 +208,10 @@ export function TopCompanionBar({
     await onRenameBranch(id, trimmed);
   };
 
+  const isCompactViewport = useIsCompactViewport();
   const compactMode = companionPanelOpen || workspaceView !== 'dialogue';
-  const effectiveRibbonOpen = ribbonOpen || companionPanelOpen || workspaceView !== 'dialogue';
+  const effectiveRibbonOpen =
+    ribbonOpen || companionPanelOpen || (!isCompactViewport && workspaceView !== 'dialogue');
   const companionAriaLabel =
     !progressActive && presence === 'idle'
       ? displayName || 'Ailora'
@@ -606,19 +608,17 @@ export function TopCompanionBar({
               <span className="ribbon-divider" aria-hidden="true" />
 
               <Tooltip label={copy.ribbonAddApp}>
-                <CoolMode count={20}>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label={copy.ribbonAddApp}
-                    onClick={() => {
-                      setBranchMenuOpen(false);
-                      onWhisperCreateApp();
-                    }}
-                  >
-                    <AnimatedPlus size={22} weight="regular" />
-                  </button>
-                </CoolMode>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={copy.ribbonAddApp}
+                  onClick={() => {
+                    setBranchMenuOpen(false);
+                    onWhisperCreateApp();
+                  }}
+                >
+                  <AnimatedPlus size={22} weight="regular" />
+                </button>
               </Tooltip>
 
               {workspaceView === 'dialogue' && !companionPanelOpen ? (

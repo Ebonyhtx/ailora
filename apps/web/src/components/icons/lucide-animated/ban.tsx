@@ -54,7 +54,7 @@ const LINE_VARIANTS: Variants = {
   }),
 };
 
-const BanIcon = forwardRef<BanIconHandle, BanIconProps>(
+const BanIcon = /*#__PURE__*/ forwardRef<BanIconHandle, BanIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

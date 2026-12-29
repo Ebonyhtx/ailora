@@ -679,7 +679,7 @@
     font-size: var(--ailora-text-xs);
   }
 
-  /* ---------------------------------------------------------------- Magic UI BorderBeam outer ring (ZERO bleed, full even corner coverage) */
+  /* ---------------------------------------------------------------- Composer pill frame & card corner normalization */
   .composer-pill-beam-host {
     position: relative;
     padding: var(--ailora-space-2);
@@ -897,26 +897,6 @@
     box-shadow: var(--ailora-shadow-lifted) !important;
     padding: 0 !important;
   }
-  .ailora-border-beam-fill {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: 140%;
-    aspect-ratio: 1 / 1;
-    border-radius: var(--ailora-radius-pill);
-    background: conic-gradient(
-      from 0deg,
-      transparent 0deg,
-      #38bdf8 55deg,
-      #9c40ff 130deg,
-      #f472b6 195deg,
-      #ffaa40 260deg,
-      transparent 335deg,
-      transparent 360deg
-    );
-    transform: translate(-50%, -50%) rotate(var(--bb-angle, 0deg));
-    animation: ailora-beam-spin var(--bb-duration, 4.2s) linear var(--bb-delay, 0s) infinite;
-  }
   .composer-pill-beam-host > .composer-pill {
     position: relative;
     z-index: 1;
@@ -930,14 +910,6 @@
     transform: none !important;
     box-shadow: var(--ailora-shadow-lifted), var(--ailora-highlight-top) !important;
     border-color: transparent !important;
-  }
-  .ailora-border-beam-reverse {
-    animation-direction: reverse;
-  }
-  @keyframes ailora-beam-spin {
-    to {
-      --bb-angle: 360deg;
-    }
   }
 
   /* ---------------------------------------------------------------- Magic UI RippleButton + Global Delegated Ripple */

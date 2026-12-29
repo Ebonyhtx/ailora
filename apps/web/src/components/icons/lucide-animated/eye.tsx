@@ -15,7 +15,7 @@ interface EyeIconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const EyeIcon = forwardRef<EyeIconHandle, EyeIconProps>(
+const EyeIcon = /*#__PURE__*/ forwardRef<EyeIconHandle, EyeIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

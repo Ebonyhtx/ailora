@@ -32,7 +32,7 @@ const LINE_VARIANTS: Variants = {
   animate: { pathLength: [0, 1], pathOffset: [1, 0], opacity: [0, 1] },
 };
 
-const HeartPulseIcon = forwardRef<HeartPulseIconHandle, HeartPulseIconProps>(
+const HeartPulseIcon = /*#__PURE__*/ forwardRef<HeartPulseIconHandle, HeartPulseIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const heartDrawControls = useAnimation();
     const heartPulseControls = useAnimation();

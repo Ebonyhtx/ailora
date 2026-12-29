@@ -15,7 +15,7 @@ interface PlusIconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const PlusIcon = forwardRef<PlusIconHandle, PlusIconProps>(
+const PlusIcon = /*#__PURE__*/ forwardRef<PlusIconHandle, PlusIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

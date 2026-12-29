@@ -33,7 +33,7 @@ const PATH_VARIANTS: Variants = {
   },
 };
 
-const LinkIcon = forwardRef<LinkIconHandle, LinkIconProps>(
+const LinkIcon = /*#__PURE__*/ forwardRef<LinkIconHandle, LinkIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

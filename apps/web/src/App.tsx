@@ -101,8 +101,13 @@ import {
   type ComposerHandle,
 } from './components/composer/ComposerIsland.js';
 import { CompanionPanel } from './components/CompanionPanel.js';
+import { MobileBottomNav } from './components/MobileBottomNav.js';
 import { SurfaceBoundary } from './components/ui/SurfaceBoundary.js';
 import { TopCompanionBar } from './components/TopCompanionBar.js';
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import { useVisualViewport } from './lib/use-visual-viewport.js';
+import { useStreamStore } from './stores/stream-store.js';
+import { useHashLocation } from 'wouter/use-hash-location';
 
 const loadDialogs = () => import('./components/Dialogs.js');
 const BrowserSessionDialog = lazy(() =>
@@ -157,7 +162,28 @@ const ReceiptDrawer = lazy(() =>
   import('./components/ReceiptDrawer.js').then((module) => ({ default: module.ReceiptDrawer })),
 );
 
+function createAiloraQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: 0,
+        refetchOnWindowFocus: false,
+        staleTime: 15_000,
+      },
+    },
+  });
+}
+
 export function App() {
+  const [queryClient] = useState(createAiloraQueryClient);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <AppShell />
+    </QueryClientProvider>
+  );
+}
+
+function AppShell() {
   const [authStatus, setAuthStatus] = useState<
     'checking' | 'unpaired' | 'onboarding_model' | 'paired'
   >('checking');
@@ -240,7 +266,12 @@ export function App() {
   const [threads, setThreads] = useState<ThreadRecord[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string>('thread_main');
   const [messages, setMessages] = useState<MessageRecord[]>([]);
-  const [streamingByThread, setStreamingByThread] = useState<Record<string, string>>({});
+  const isStreamingActiveThread = useStreamStore(
+    (state) => state.byThread[activeThreadId] !== undefined,
+  );
+  const queryClient = useQueryClient();
+  const [hashPath] = useHashLocation();
+  useVisualViewport();
   const [turnErrorByThread, setTurnErrorByThread] = useState<Record<string, TurnErrorState>>({});
   const [threadAlertsById, setThreadAlertsById] = useState<
     Record<
@@ -248,7 +279,6 @@ export function App() {
       { readonly threadId: string; readonly excerpt: string; readonly createdAt: string }
     >
   >({});
-  const streamingText = streamingByThread[activeThreadId] ?? null;
   const turnError = turnErrorByThread[activeThreadId] ?? null;
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [scrollTarget, setScrollTarget] = useState<{
@@ -782,12 +812,7 @@ export function App() {
       .stopThread(threadId)
       .then((res) => {
         if (!res.stopped) return;
-        setStreamingByThread((prev) => {
-          if (!(threadId in prev)) return prev;
-          const next = { ...prev };
-          delete next[threadId];
-          return next;
-        });
+        useStreamStore.getState().clearThreadStream(threadId);
         showTransientNote(copy.common.stoppedReply);
       })
       .catch(() => undefined);
@@ -975,7 +1000,7 @@ export function App() {
         inspectRequestDetail !== null ||
         inspectBrowserSession !== null;
       if (anyModalOpen) return;
-      if (streamingText !== null) {
+      if (useStreamStore.getState().byThread[activeThreadIdRef.current] !== undefined) {
         evt.preventDefault();
         handleStopActiveStream();
         return;
@@ -998,15 +1023,33 @@ export function App() {
     openDocKey,
     searchOpen,
     settingsOpen,
-    streamingText,
   ]);
 
-  // Desktop keyboard shortcuts: Cmd/Ctrl+K search, Cmd/Ctrl+, settings, Cmd/Ctrl+Shift+P quick files.
+  // Desktop keyboard shortcuts: Cmd/Ctrl+K search (allowed even while focused in the main
+  // composer, ADR-0114), Cmd/Ctrl+, settings, Cmd/Ctrl+Shift+P quick files.
   useEffect(() => {
     const onKeyDown = (evt: KeyboardEvent) => {
       if (evt.isComposing || evt.defaultPrevented) return;
       if (!(evt.metaKey || evt.ctrlKey) || evt.altKey) return;
+      if (document.querySelector('dialog[open]')) return;
+      const key = evt.key.toLowerCase();
       const target = evt.target as HTMLElement | null;
+      const isMainComposer = target?.id === 'ailoraComposer';
+      if (key === 'k' && !evt.shiftKey) {
+        if (
+          target &&
+          !isMainComposer &&
+          (target.isContentEditable ||
+            target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT')
+        ) {
+          return;
+        }
+        evt.preventDefault();
+        setSearchOpen(true);
+        return;
+      }
       if (
         target &&
         (target.isContentEditable ||
@@ -1014,13 +1057,6 @@ export function App() {
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT')
       ) {
-        return;
-      }
-      if (document.querySelector('dialog[open]')) return;
-      const key = evt.key.toLowerCase();
-      if (key === 'k' && !evt.shiftKey) {
-        evt.preventDefault();
-        setSearchOpen(true);
         return;
       }
       if (key === ',' && !evt.shiftKey) {
@@ -1038,6 +1074,13 @@ export function App() {
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [handleOpenSettings, openCollectionFile]);
+
+  // Clear transient hot streams whenever auth leaves the paired state (MINOR-13).
+  useEffect(() => {
+    if (authStatus !== 'paired') {
+      useStreamStore.getState().resetAllStreams();
+    }
+  }, [authStatus]);
 
   const loadMessagesForThread = useCallback(
     async (
@@ -1062,6 +1105,13 @@ export function App() {
           outboxRef.current?.list().catch(() => []) ?? Promise.resolve([]),
         ]);
         if (fetchSeq !== messagesFetchSeqRef.current || activeThreadIdRef.current !== threadId) {
+          if (
+            options?.clearStreamOnSettled &&
+            activeThreadIdRef.current !== threadId &&
+            !res.active_stream
+          ) {
+            useStreamStore.getState().clearThreadStream(threadId);
+          }
           return;
         }
 
@@ -1185,24 +1235,16 @@ export function App() {
           (activeSendMutationsByThreadRef.current.get(threadId)?.size ?? 0) > 0;
         if (res.active_stream) {
           const snap = res.active_stream;
-          setStreamingByThread((prev) => {
-            const cur = prev[threadId] ?? '';
-            return {
-              ...prev,
-              [threadId]: cur.length > snap.text.length ? cur : snap.text,
-            };
-          });
+          const cur = useStreamStore.getState().byThread[threadId] ?? '';
+          useStreamStore
+            .getState()
+            .setThreadStream(threadId, cur.length > snap.text.length ? cur : snap.text);
           setPresence((prev) => (prev === 'idle' ? (snap.text ? 'working' : 'thinking') : prev));
         } else if (
           res.active_stream === null &&
           (options?.clearStreamOnSettled || !hasInFlightSend)
         ) {
-          setStreamingByThread((prev) => {
-            if (!(threadId in prev)) return prev;
-            const next = { ...prev };
-            delete next[threadId];
-            return next;
-          });
+          useStreamStore.getState().clearThreadStream(threadId);
         }
       } catch {
         // Handled silently; sync loop retries if online
@@ -2118,24 +2160,14 @@ export function App() {
               16,
             );
           } else {
-            setStreamingByThread((prev) => {
-              if (!(stream.threadId in prev)) return prev;
-              const next = { ...prev };
-              delete next[stream.threadId];
-              return next;
-            });
+            useStreamStore.getState().clearThreadStream(stream.threadId);
           }
           return;
         }
-        setStreamingByThread((prev) => ({ ...prev, [stream.threadId]: stream.text }));
+        useStreamStore.getState().setThreadStream(stream.threadId, stream.text);
       },
       onTurnError: ({ threadId, error }) => {
-        setStreamingByThread((prev) => {
-          if (!(threadId in prev)) return prev;
-          const next = { ...prev };
-          delete next[threadId];
-          return next;
-        });
+        useStreamStore.getState().clearThreadStream(threadId);
         setTurnErrorByThread((prev) => ({ ...prev, [threadId]: error }));
         // ChatStream already displays the centered inline turn-error-state pill whenever the Dialogue pane is visible
         // (including desktop split-screen); only show the floating transient note when Dialogue is hidden.
@@ -2211,7 +2243,12 @@ export function App() {
 
   useEffect(() => {
     if (authStatus !== 'paired') return;
-    if (wsStatus === 'connected' && !hasActiveRun && !streamingText && !inspectingActiveRun) {
+    if (
+      wsStatus === 'connected' &&
+      !hasActiveRun &&
+      !isStreamingActiveThread &&
+      !inspectingActiveRun
+    ) {
       return;
     }
 
@@ -2244,7 +2281,14 @@ export function App() {
     return () => {
       window.clearInterval(timer);
     };
-  }, [authStatus, handleSyncEvent, hasActiveRun, inspectingActiveRun, streamingText, wsStatus]);
+  }, [
+    authStatus,
+    handleSyncEvent,
+    hasActiveRun,
+    inspectingActiveRun,
+    isStreamingActiveThread,
+    wsStatus,
+  ]);
 
   // Onboarding handlers
   const handleBootstrapComplete = useCallback(
@@ -2630,7 +2674,7 @@ export function App() {
         return next;
       });
       if (!isOfflineNow) {
-        setStreamingByThread((prev) => ({ ...prev, [targetThreadId]: prev[targetThreadId] ?? '' }));
+        useStreamStore.getState().startThreadStream(targetThreadId);
       }
 
       const attachmentRefs =
@@ -2645,12 +2689,7 @@ export function App() {
             m.id === optimistic.id ? { ...m, pending_sync: true, sync_status: 'pending' } : m,
           ),
         );
-        setStreamingByThread((prev) => {
-          if (!(targetThreadId in prev)) return prev;
-          const next = { ...prev };
-          delete next[targetThreadId];
-          return next;
-        });
+        useStreamStore.getState().clearThreadStream(targetThreadId);
         await outboxRef.current?.enqueue({
           client_mutation_id: mutationId,
           entity_type: 'message',
@@ -2775,12 +2814,7 @@ export function App() {
         const setForThread = activeSendMutationsByThreadRef.current.get(targetThreadId);
         setForThread?.delete(mutationId);
         if (!setForThread || setForThread.size === 0) {
-          setStreamingByThread((prev) => {
-            if (!(targetThreadId in prev)) return prev;
-            const next = { ...prev };
-            delete next[targetThreadId];
-            return next;
-          });
+          useStreamStore.getState().clearThreadStream(targetThreadId);
         }
         activeSendsRef.current = Math.max(0, activeSendsRef.current - 1);
         setActiveSends((c) => Math.max(0, c - 1));
@@ -3090,12 +3124,7 @@ export function App() {
         setActiveThreadId(fallbackMain);
       }
       await ailoraApi.deleteThread(threadId);
-      setStreamingByThread((prev) => {
-        if (!(threadId in prev)) return prev;
-        const next = { ...prev };
-        delete next[threadId];
-        return next;
-      });
+      useStreamStore.getState().clearThreadStream(threadId);
       const [list, reqRes] = await Promise.all([
         ailoraApi.listThreads(true),
         ailoraApi.listRequests().catch(() => null),
@@ -3548,6 +3577,55 @@ export function App() {
     [beginBrowserBusy, endBrowserBusy, locale, refreshBrowserWorkspace, showTransientNote],
   );
 
+  // Consume one-shot workspace hash deep links via wouter's `useHashLocation` (ADR-0114).
+  // Scrubs the consumed hash so switching workspaces never snaps back, parses
+  // `#collection?board=<id>` / `#collection?item=<id>`, and refreshes Mailbox/Browser data.
+  useEffect(() => {
+    if (authStatus !== 'paired') return;
+    const raw = hashPath || '/';
+    const qIdx = raw.indexOf('?');
+    const pathPart = (qIdx >= 0 ? raw.slice(0, qIdx) : raw).toLowerCase();
+    const params = qIdx >= 0 ? new URLSearchParams(raw.slice(qIdx + 1)) : null;
+
+    let consumed = false;
+    if (pathPart === '/watch') {
+      setWorkspaceView('watch');
+      consumed = true;
+    } else if (pathPart === '/collection') {
+      setWorkspaceView('collection');
+      const boardId = params?.get('board')?.trim();
+      const itemId = params?.get('item')?.trim();
+      if (boardId) {
+        setSelectedLibraryItemId(null);
+        setActiveBoardId(boardId);
+      } else if (itemId) {
+        setActiveBoardId(null);
+        setSelectedLibraryItemId(itemId);
+      }
+      consumed = true;
+    } else if (pathPart === '/mailbox') {
+      setWorkspaceView('mailbox');
+      void refreshMailbox();
+      consumed = true;
+    } else if (pathPart === '/browser') {
+      setWorkspaceView('browser');
+      void refreshBrowserWorkspace();
+      consumed = true;
+    }
+
+    if (consumed && typeof window !== 'undefined' && window.location.hash) {
+      try {
+        window.history.replaceState(
+          null,
+          '',
+          `${window.location.pathname}${window.location.search}`,
+        );
+      } catch {
+        // Ignore restricted history APIs in test environments.
+      }
+    }
+  }, [authStatus, hashPath, refreshBrowserWorkspace, refreshMailbox]);
+
   const handleSaveBrowserSiteLogin = useCallback(
     async (sessionId: string) => {
       setBrowserSavingLogin(true);
@@ -3897,12 +3975,19 @@ export function App() {
 
   const effectivePresence: PresenceState = useMemo(() => {
     if (presence === 'wait' || hasVisibleWaitSlip) return 'wait';
-    if (streamingText !== null || hasActiveRun || presence === 'working') return 'working';
+    if (isStreamingActiveThread || hasActiveRun || presence === 'working') return 'working';
     if (activeSends > 0 || presence === 'thinking') return 'thinking';
     if (presence === 'done') return 'done';
     if (composerListening || presence === 'listening') return 'listening';
     return 'idle';
-  }, [activeSends, composerListening, hasActiveRun, hasVisibleWaitSlip, presence, streamingText]);
+  }, [
+    activeSends,
+    composerListening,
+    hasActiveRun,
+    hasVisibleWaitSlip,
+    isStreamingActiveThread,
+    presence,
+  ]);
 
   const effectiveProgress: ProgressState = useMemo(() => {
     if (progress !== 'idle') return progress;
@@ -4050,22 +4135,34 @@ export function App() {
             setSplitDocked(false);
             setActiveBoardId(null);
             setSelectedLibraryItemId(null);
+            if (typeof window !== 'undefined' && window.matchMedia?.('(max-width:639px)').matches) {
+              setRibbonOpen(false);
+            }
             runCalmViewTransition(() => setWorkspaceView('dialogue'));
           }}
           onOpenWatch={() => {
             setActiveBoardId(null);
             setSelectedLibraryItemId(null);
+            if (typeof window !== 'undefined' && window.matchMedia?.('(max-width:639px)').matches) {
+              setRibbonOpen(false);
+            }
             runCalmViewTransition(() => setWorkspaceView('watch'));
           }}
           onOpenCollection={() => {
             setActiveBoardId(null);
             setSelectedLibraryItemId(null);
+            if (typeof window !== 'undefined' && window.matchMedia?.('(max-width:639px)').matches) {
+              setRibbonOpen(false);
+            }
             runCalmViewTransition(() => setWorkspaceView('collection'));
           }}
           onOpenMailbox={() => {
             setSplitDocked(false);
             setActiveBoardId(null);
             setSelectedLibraryItemId(null);
+            if (typeof window !== 'undefined' && window.matchMedia?.('(max-width:639px)').matches) {
+              setRibbonOpen(false);
+            }
             runCalmViewTransition(() => setWorkspaceView('mailbox'));
             void refreshMailbox();
           }}
@@ -4074,6 +4171,9 @@ export function App() {
             setSplitDocked(false);
             setActiveBoardId(null);
             setSelectedLibraryItemId(null);
+            if (typeof window !== 'undefined' && window.matchMedia?.('(max-width:639px)').matches) {
+              setRibbonOpen(false);
+            }
             runCalmViewTransition(() => setWorkspaceView('browser'));
             void refreshBrowserWorkspace();
           }}
@@ -4216,7 +4316,6 @@ export function App() {
                 <ChatStream
                   threadId={activeThreadId}
                   messages={messages}
-                  streamingText={streamingText}
                   turnError={turnError}
                   copy={copy}
                   locale={locale}
@@ -4269,7 +4368,7 @@ export function App() {
                   onAttachmentStaged={handleAttachmentStagedFromComposer}
                   onNotifyError={handleNotifyFromComposer}
                   onOpenVoiceSettings={handleOpenVoiceSettings}
-                  streaming={streamingText !== null}
+                  streaming={isStreamingActiveThread}
                   onStop={handleStopActiveStream}
                   onSubmitDraft={handleSubmitComposerDraft}
                 />
@@ -4786,8 +4885,20 @@ export function App() {
               copy={copy}
               locale={locale}
               onClose={() => setSearchOpen(false)}
-              onRunSearch={(q) => ailoraApi.search(q)}
-              onSelectThread={handleSelectThread}
+              onRunSearch={(q) =>
+                queryClient.fetchQuery({
+                  queryKey: ['ailora', 'search', q],
+                  queryFn: () => ailoraApi.search(q),
+                  staleTime: 5_000,
+                })
+              }
+              onSelectThread={(threadId, messageId) => {
+                if (messageId) {
+                  focusRequestMessageInDialogue(threadId, messageId);
+                } else {
+                  handleSelectThread(threadId);
+                }
+              }}
               onSelectLibraryItem={(itemId) => {
                 openLibraryItemOrBoard(itemId);
               }}
@@ -5317,7 +5428,7 @@ export function App() {
                 applyFontScale('comfortable');
                 applyMotionIntensity('full');
                 setMessages([]);
-                setStreamingByThread({});
+                useStreamStore.getState().resetAllStreams();
                 setRuns([]);
                 setRoutines([]);
                 setRequests([]);
@@ -5625,6 +5736,46 @@ export function App() {
             />
           </SurfaceBoundary>
         ) : null}
+
+        <MobileBottomNav
+          activeWorkspace={workspaceView === 'dialogue' ? 'chat' : workspaceView}
+          copy={copy}
+          hidden={
+            ribbonOpen ||
+            settingsOpen ||
+            searchOpen ||
+            openDocKey !== null ||
+            inspectRunDetail !== null ||
+            inspectRoutineDetail !== null ||
+            inspectRequestDetail !== null ||
+            inspectBrowserSession !== null ||
+            companionPanelOpen
+          }
+          unreadMailCount={mailboxData?.summary.unhandled_count ?? 0}
+          watchBadgeCount={goals.filter((g) => g.status === 'active').length}
+          activeCloudBrowserCount={
+            browserSessions.filter((s) => s.state !== 'closed' && s.provider !== 'extension-tab')
+              .length
+          }
+          onSelectWorkspace={(tab) => {
+            setSplitDocked(false);
+            setActiveBoardId(null);
+            setSelectedLibraryItemId(null);
+            if (tab === 'chat') {
+              runCalmViewTransition(() => setWorkspaceView('dialogue'));
+            } else if (tab === 'watch') {
+              runCalmViewTransition(() => setWorkspaceView('watch'));
+            } else if (tab === 'collection') {
+              runCalmViewTransition(() => setWorkspaceView('collection'));
+            } else if (tab === 'mailbox') {
+              runCalmViewTransition(() => setWorkspaceView('mailbox'));
+              void refreshMailbox();
+            } else if (tab === 'browser') {
+              runCalmViewTransition(() => setWorkspaceView('browser'));
+              void refreshBrowserWorkspace();
+            }
+          }}
+        />
       </div>
     </AiloraMotionProvider>
   );

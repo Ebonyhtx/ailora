@@ -34,7 +34,7 @@ const CHECK_VARIANTS: Variants = {
   },
 };
 
-const MonitorCheckIcon = forwardRef<MonitorCheckIconHandle, MonitorCheckIconProps>(
+const MonitorCheckIcon = /*#__PURE__*/ forwardRef<MonitorCheckIconHandle, MonitorCheckIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

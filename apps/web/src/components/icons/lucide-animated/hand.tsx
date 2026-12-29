@@ -15,7 +15,7 @@ interface HandIconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const HandIcon = forwardRef<HandIconHandle, HandIconProps>(
+const HandIcon = /*#__PURE__*/ forwardRef<HandIconHandle, HandIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

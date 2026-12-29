@@ -29,7 +29,7 @@ const ARROW_VARIANTS: Variants = {
   },
 };
 
-const UploadIcon = forwardRef<UploadIconHandle, UploadIconProps>(
+const UploadIcon = /*#__PURE__*/ forwardRef<UploadIconHandle, UploadIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

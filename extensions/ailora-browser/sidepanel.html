@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
     <title>Ailora</title>
     <link rel="stylesheet" href="sidepanel.css" />
   </head>
@@ -115,6 +116,16 @@
       </section>
 
       <section id="companionView" class="sp-companion" hidden>
+        <div id="threadBar" class="sp-thread-bar" hidden>
+          <label class="sp-thread-label" for="threadSelect" id="threadLabel">对话</label>
+          <select id="threadSelect" class="sp-thread-select" aria-label="切换对话"></select>
+        </div>
+
+        <div id="reconnectBanner" class="sp-reconnect-banner" role="status" hidden>
+          <span id="reconnectText" class="sp-reconnect-text">连接已暂时断开，正在自动重连…</span>
+          <button id="reconnectRetry" class="sp-compact-btn" type="button">重试</button>
+        </div>
+
         <div id="approvalBar" class="sp-approval-bar" hidden>
           <div class="sp-approval-copy">
             <strong id="approvalTitle">有待你确认的关键操作</strong>

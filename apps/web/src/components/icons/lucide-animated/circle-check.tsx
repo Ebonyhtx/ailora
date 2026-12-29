@@ -35,7 +35,7 @@ const PATH_VARIANTS: Variants = {
   },
 };
 
-const CircleCheckIcon = forwardRef<CircleCheckIconHandle, CircleCheckIconProps>(
+const CircleCheckIcon = /*#__PURE__*/ forwardRef<CircleCheckIconHandle, CircleCheckIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

@@ -15,7 +15,7 @@ interface RefreshCCWIcoWIcon extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const RefreshCWIcon = forwardRef<RefreshCCWIconWIcon, RefreshCCWIcoWIcon>(
+const RefreshCWIcon = /*#__PURE__*/ forwardRef<RefreshCCWIconWIcon, RefreshCCWIcoWIcon>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

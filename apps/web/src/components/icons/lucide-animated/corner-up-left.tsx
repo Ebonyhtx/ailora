@@ -28,7 +28,7 @@ interface CornerUpLeftIconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const CornerUpLeftIcon = forwardRef<CornerUpLeftIconHandle, CornerUpLeftIconProps>(
+const CornerUpLeftIcon = /*#__PURE__*/ forwardRef<CornerUpLeftIconHandle, CornerUpLeftIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

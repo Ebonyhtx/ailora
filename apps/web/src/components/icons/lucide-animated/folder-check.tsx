@@ -34,7 +34,7 @@ const CHECK_VARIANTS: Variants = {
   },
 };
 
-const FolderCheckIcon = forwardRef<FolderCheckIconHandle, FolderCheckIconProps>(
+const FolderCheckIcon = /*#__PURE__*/ forwardRef<FolderCheckIconHandle, FolderCheckIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

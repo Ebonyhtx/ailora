@@ -29,7 +29,7 @@ const VARIANTS: Variants = {
   },
 };
 
-const FolderOpenIcon = forwardRef<FolderOpenIconHandle, FolderOpenIconProps>(
+const FolderOpenIcon = /*#__PURE__*/ forwardRef<FolderOpenIconHandle, FolderOpenIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

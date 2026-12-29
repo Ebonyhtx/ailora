@@ -52,7 +52,7 @@ const RECT_4_VARIANTS: Variants = {
   },
 };
 
-const LayoutGridIcon = forwardRef<LayoutGridIconHandle, LayoutGridIconProps>(
+const LayoutGridIcon = /*#__PURE__*/ forwardRef<LayoutGridIconHandle, LayoutGridIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

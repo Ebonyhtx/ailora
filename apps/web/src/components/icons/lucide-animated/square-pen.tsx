@@ -29,7 +29,7 @@ const PEN_VARIANTS: Variants = {
   },
 };
 
-const SquarePenIcon = forwardRef<SquarePenIconHandle, SquarePenIconProps>(
+const SquarePenIcon = /*#__PURE__*/ forwardRef<SquarePenIconHandle, SquarePenIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

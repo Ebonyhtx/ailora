@@ -30,7 +30,7 @@ const SVG_TRANSITION: Transition = {
   ease: 'easeInOut',
 };
 
-const MoonIcon = forwardRef<MoonIconHandle, MoonIconProps>(
+const MoonIcon = /*#__PURE__*/ forwardRef<MoonIconHandle, MoonIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

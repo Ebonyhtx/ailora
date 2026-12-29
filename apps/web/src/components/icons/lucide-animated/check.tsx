@@ -37,7 +37,7 @@ const PATH_VARIANTS: Variants = {
   },
 };
 
-const CheckIcon = forwardRef<CheckIconHandle, CheckIconProps>(
+const CheckIcon = /*#__PURE__*/ forwardRef<CheckIconHandle, CheckIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

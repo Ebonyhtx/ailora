@@ -28,7 +28,7 @@ const ICON_VARIANTS: Variants = {
     },
   },
 };
-const BadgeAlertIcon = forwardRef<BadgeAlertIconHandle, BadgeAlertIconProps>(
+const BadgeAlertIcon = /*#__PURE__*/ forwardRef<BadgeAlertIconHandle, BadgeAlertIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

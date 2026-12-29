@@ -40,69 +40,70 @@ const DOT_VARIANTS: Variants = {
   }),
 };
 
-const MessageCircleMoreIcon = forwardRef<MessageCircleMoreIconHandle, MessageCircleMoreIconProps>(
-  ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
-    const controls = useAnimation();
-    const isControlledRef = useRef(false);
+const MessageCircleMoreIcon = /*#__PURE__*/ forwardRef<
+  MessageCircleMoreIconHandle,
+  MessageCircleMoreIconProps
+>(({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
+  const controls = useAnimation();
+  const isControlledRef = useRef(false);
 
-    useImperativeHandle(ref, () => {
-      isControlledRef.current = true;
+  useImperativeHandle(ref, () => {
+    isControlledRef.current = true;
 
-      return {
-        startAnimation: () => controls.start('animate'),
-        stopAnimation: () => controls.start('normal'),
-      };
-    });
+    return {
+      startAnimation: () => controls.start('animate'),
+      stopAnimation: () => controls.start('normal'),
+    };
+  });
 
-    const handleMouseEnter = useCallback(
-      (e: React.MouseEvent<HTMLSpanElement>) => {
-        if (isControlledRef.current) {
-          onMouseEnter?.(e);
-        } else {
-          controls.start('animate');
-        }
-      },
-      [controls, onMouseEnter],
-    );
+  const handleMouseEnter = useCallback(
+    (e: React.MouseEvent<HTMLSpanElement>) => {
+      if (isControlledRef.current) {
+        onMouseEnter?.(e);
+      } else {
+        controls.start('animate');
+      }
+    },
+    [controls, onMouseEnter],
+  );
 
-    const handleMouseLeave = useCallback(
-      (e: React.MouseEvent<HTMLSpanElement>) => {
-        if (isControlledRef.current) {
-          onMouseLeave?.(e);
-        } else {
-          controls.start('normal');
-        }
-      },
-      [controls, onMouseLeave],
-    );
+  const handleMouseLeave = useCallback(
+    (e: React.MouseEvent<HTMLSpanElement>) => {
+      if (isControlledRef.current) {
+        onMouseLeave?.(e);
+      } else {
+        controls.start('normal');
+      }
+    },
+    [controls, onMouseLeave],
+  );
 
-    return (
-      <span
-        className={cn('la-icon inline-flex items-center justify-center leading-none', className)}
-        onMouseEnter={handleMouseEnter}
-        onMouseLeave={handleMouseLeave}
-        {...props}
+  return (
+    <span
+      className={cn('la-icon inline-flex items-center justify-center leading-none', className)}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      {...props}
+    >
+      <svg
+        fill="none"
+        height={size}
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.9"
+        viewBox="0 0 24 24"
+        width={size}
+        xmlns="http://www.w3.org/2000/svg"
       >
-        <svg
-          fill="none"
-          height={size}
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="1.9"
-          viewBox="0 0 24 24"
-          width={size}
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />
-          <motion.path animate={controls} custom={0} d="M8 12h.01" variants={DOT_VARIANTS} />
-          <motion.path animate={controls} custom={1} d="M12 12h.01" variants={DOT_VARIANTS} />
-          <motion.path animate={controls} custom={2} d="M16 12h.01" variants={DOT_VARIANTS} />
-        </svg>
-      </span>
-    );
-  },
-);
+        <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />
+        <motion.path animate={controls} custom={0} d="M8 12h.01" variants={DOT_VARIANTS} />
+        <motion.path animate={controls} custom={1} d="M12 12h.01" variants={DOT_VARIANTS} />
+        <motion.path animate={controls} custom={2} d="M16 12h.01" variants={DOT_VARIANTS} />
+      </svg>
+    </span>
+  );
+});
 
 MessageCircleMoreIcon.displayName = 'MessageCircleMoreIcon';
 

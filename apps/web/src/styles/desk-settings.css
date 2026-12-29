@@ -271,6 +271,14 @@
       max-height: 90dvh;
     }
   }
+  .settings-sidebar-head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--ailora-space-8);
+  }
+  .settings-mobile-close-btn {
+    display: none;
+  }
   .settings-layout {
     display: flex;
     width: 100%;
@@ -453,7 +461,7 @@
   }
   .settings-main-head {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: var(--ailora-space-16);
     padding: var(--ailora-space-24) var(--ailora-space-32) var(--ailora-space-16);
@@ -2142,6 +2150,28 @@
       width: 100%;
     }
     .settings-sidebar-foot {
+      display: none;
+    }
+  }
+  @media (max-width: 639px) {
+    dialog.ailora-dialog.ailora-dialog-settings {
+      width: 100vw;
+      max-width: 100vw;
+      height: 100dvh;
+      max-height: 100dvh;
+      margin: 0;
+      border: 0;
+      border-radius: 0;
+    }
+    .settings-sidebar {
+      gap: var(--ailora-space-8);
+      padding: max(var(--ailora-space-10), env(safe-area-inset-top)) var(--ailora-space-12)
+        var(--ailora-space-8);
+    }
+    .settings-mobile-close-btn {
+      display: inline-flex;
+    }
+    .settings-main-head {
       display: none;
     }
   }

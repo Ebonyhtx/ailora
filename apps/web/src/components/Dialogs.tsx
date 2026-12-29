@@ -65,7 +65,7 @@ export function SearchDialog({
   locale: LocaleCode;
   onClose: () => void;
   onRunSearch: (q: string) => Promise<SearchResultPayload>;
-  onSelectThread: (threadId: string) => void;
+  onSelectThread: (threadId: string, messageId?: string) => void;
   onSelectLibraryItem?: ((itemId: string) => void) | undefined;
   onSelectBoard?: ((boardId: string) => void) | undefined;
   onSelectGoal?: ((goalId: string) => void) | undefined;
@@ -256,7 +256,7 @@ export function SearchDialog({
                         <button
                           type="button"
                           onClick={() => {
-                            onSelectThread(m.thread_id);
+                            onSelectThread(m.thread_id, m.id);
                             onClose();
                           }}
                           className="w-full rounded-xl p-3 text-left text-sm ailora-serif border-0 cursor-pointer"

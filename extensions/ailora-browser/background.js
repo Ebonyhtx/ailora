@@ -15,6 +15,20 @@
  *   server-side.
  */
 
+import {
+  deriveAppOriginFromBridgeUrl,
+  deriveBridgeUrlFromAppOrigin,
+  extractHttpOrigin,
+  isAppOriginLoopback,
+  isLoopbackHost,
+  isNeverShareUrl,
+  isPublicWebUrl,
+  isSameAppOrigin,
+  normalizeNeverShareHost,
+} from './lib/url-policy.js';
+import { ACTION_LABELS, resolveKeyMeta } from './lib/key-map.js';
+import { inspectActionRedLinesInPage } from './lib/redline-inspector.js';
+
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const HELLO_TIMEOUT_MS = 10_000;
 const DEBUGGER_IDLE_DETACH_MS = 30_000;
@@ -23,39 +37,6 @@ const RECONNECT_DELAYS_MS = [2000, 4000, 8000, 15000, 30000];
 const FALLBACK_DEFAULTS = {
   appOrigin: 'http://127.0.0.1:8080',
   bridgeUrl: 'ws://127.0.0.1:8080/browser-bridge',
-};
-
-const ACTION_LABELS = {
-  snapshot: '正在查看当前网页…',
-  scroll: '正在滑动浏览页面…',
-  click: '正在点击页面元素…',
-  type: '正在输入内容…',
-  press_key: '正在发送按键…',
-  select_option: '正在选择下拉选项…',
-  hover: '正在悬停查看…',
-  navigate: '正在打开网页…',
-  back: '正在返回上一页…',
-  wait: '正在等待页面加载…',
-  screenshot: '正在截取当前画面…',
-  tabs: '正在整理标签页…',
-};
-
-const CDP_KEY_MAP = {
-  ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 },
-  ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38 },
-  ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37 },
-  ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39 },
-  Enter: { key: 'Enter', code: 'Enter', keyCode: 13, text: '\r' },
-  Escape: { key: 'Escape', code: 'Escape', keyCode: 27 },
-  Tab: { key: 'Tab', code: 'Tab', keyCode: 9 },
-  Backspace: { key: 'Backspace', code: 'Backspace', keyCode: 8 },
-  Delete: { key: 'Delete', code: 'Delete', keyCode: 46 },
-  Space: { key: ' ', code: 'Space', keyCode: 32, text: ' ' },
-  ' ': { key: ' ', code: 'Space', keyCode: 32, text: ' ' },
-  PageDown: { key: 'PageDown', code: 'PageDown', keyCode: 34 },
-  PageUp: { key: 'PageUp', code: 'PageUp', keyCode: 33 },
-  Home: { key: 'Home', code: 'Home', keyCode: 36 },
-  End: { key: 'End', code: 'End', keyCode: 35 },
 };
 
 let socket = null;
@@ -69,6 +50,7 @@ let manualDisconnect = false;
 let connectEpoch = 0;
 let cachedDefaults = null;
 let ailoraTabGroupId = null;
+let lastUiPrefs = { theme: undefined, locale: undefined };
 let companionSyncQueue = Promise.resolve();
 
 const tabActiveActionCounts = new Map();
@@ -150,174 +132,6 @@ async function syncKeepaliveAlarm(enabled) {
   }
 }
 
-function deriveAppOriginFromBridgeUrl(bridgeUrl) {
-  if (typeof bridgeUrl !== 'string' || !bridgeUrl.trim()) return '';
-  try {
-    const parsed = new URL(bridgeUrl.trim());
-    if (parsed.protocol === 'wss:') return `https://${parsed.host}`;
-    if (parsed.protocol === 'ws:') return `http://${parsed.host}`;
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
-  } catch {
-    // Ignore malformed bridge URL.
-  }
-  return '';
-}
-
-function deriveBridgeUrlFromAppOrigin(appOrigin) {
-  if (typeof appOrigin !== 'string' || !appOrigin.trim()) return '';
-  try {
-    const parsed = new URL(appOrigin.trim());
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    if (parsed.username || parsed.password) return '';
-    const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${wsProto}//${parsed.host}/browser-bridge`;
-  } catch {
-    return '';
-  }
-}
-
-/* =========================================================================
- * Strict Host / Loopback / SSRF Classification (ADR-0109 BLOCK-3)
- * ========================================================================= */
-
-function normalizeHost(hostname) {
-  return (hostname || '')
-    .toLowerCase()
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.+$/, '');
-}
-
-function parseIpv4Octets(host) {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!m) return null;
-  const nums = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
-  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
-  return nums;
-}
-
-function decodeIpv4MappedIpv6(host) {
-  const dotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(host);
-  if (dotted) return parseIpv4Octets(dotted[1]);
-  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
-  if (hex) {
-    const hi = Number.parseInt(hex[1], 16);
-    const lo = Number.parseInt(hex[2], 16);
-    return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
-  }
-  return null;
-}
-
-function isIpv4PrivateOrSpecial(octets) {
-  const [a, b] = octets;
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / Tailscale 100.64.0.0/10
-  if (a === 169 && b === 254) return true; // Link-local / cloud metadata
-  if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
-  if (a === 192 && b === 168) return true; // RFC1918
-  if (a >= 224) return true; // Multicast / reserved
-  return false;
-}
-
-function isLoopbackHost(hostname) {
-  const host = normalizeHost(hostname);
-  if (!host) return false;
-  if (host === 'localhost' || host.endsWith('.localhost')) return true;
-  if (host === '::1' || host === '0:0:0:0:0:0:0:1') return true;
-  const ipv4 = parseIpv4Octets(host);
-  if (ipv4) return ipv4[0] === 127;
-  if (host.includes(':')) {
-    const mapped = decodeIpv4MappedIpv6(host);
-    if (mapped) return mapped[0] === 127;
-  }
-  return false;
-}
-
-function isRestrictedHost(hostname) {
-  const host = normalizeHost(hostname);
-  if (!host) return true;
-  if (host.includes(':')) {
-    if (host === '::' || host === '::1' || /^0(?::0){7}$/.test(host)) return true;
-    const mapped = decodeIpv4MappedIpv6(host);
-    if (mapped) return isIpv4PrivateOrSpecial(mapped);
-    if (/^f[cd][0-9a-f]{0,2}:/i.test(host)) return true; // fc00::/7 ULA
-    if (/^fe[89ab][0-9a-f]:/i.test(host)) return true; // fe80::/10 link-local
-    if (/^ff[0-9a-f]{0,2}:/i.test(host)) return true; // ff00::/8 multicast
-    return false;
-  }
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal')
-  ) {
-    return true;
-  }
-  // Reject integer/hex IP encodings and dotless single-label intranet hostnames.
-  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host) || !host.includes('.')) {
-    return true;
-  }
-  const ipv4 = parseIpv4Octets(host);
-  if (ipv4) return isIpv4PrivateOrSpecial(ipv4);
-  return false;
-}
-
-function effectivePort(parsedUrl) {
-  if (parsedUrl.port) return parsedUrl.port;
-  return parsedUrl.protocol === 'https:' ? '443' : '80';
-}
-
-function isSameAppOrigin(rawUrl, appOrigin) {
-  if (!rawUrl || !appOrigin) return false;
-  try {
-    const u = new URL(rawUrl);
-    const app = new URL(appOrigin);
-    if (u.origin === app.origin) return true;
-    if (
-      u.protocol === app.protocol &&
-      effectivePort(u) === effectivePort(app) &&
-      isLoopbackHost(u.hostname) &&
-      isLoopbackHost(app.hostname)
-    ) {
-      return true;
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
-
-function extractHttpOrigin(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl) return '';
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    return parsed.origin;
-  } catch {
-    return '';
-  }
-}
-
-function isPublicWebUrl(rawUrl, allowLoopbackOnly = false) {
-  if (typeof rawUrl !== 'string' || !rawUrl) return false;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-    if (allowLoopbackOnly && isLoopbackHost(parsed.hostname)) return true;
-    return !isRestrictedHost(parsed.hostname);
-  } catch {
-    return false;
-  }
-}
-
-function isAppOriginLoopback(appOrigin) {
-  if (!appOrigin) return false;
-  try {
-    return isLoopbackHost(new URL(appOrigin).hostname);
-  } catch {
-    return false;
-  }
-}
-
 async function loadServerDefaults() {
   if (cachedDefaults) return cachedDefaults;
   try {
@@ -382,34 +196,6 @@ async function loadConfig() {
     companionEnabled: stored.companionEnabled !== false,
     neverShareHosts: Array.from(new Set(neverShareHosts)),
   };
-}
-
-function normalizeNeverShareHost(raw) {
-  if (typeof raw !== 'string') return '';
-  let candidate = raw.trim().toLowerCase();
-  if (!candidate) return '';
-  if (/^https?:\/\//.test(candidate)) {
-    try {
-      candidate = new URL(candidate).hostname.toLowerCase();
-    } catch {
-      return '';
-    }
-  }
-  candidate = candidate.replace(/^\.+/, '').replace(/\/.*$/, '').replace(/:\d+$/, '');
-  if (!candidate || candidate.length > 253 || /[^a-z0-9.-]/.test(candidate)) return '';
-  return candidate;
-}
-
-function isNeverShareUrl(rawUrl, neverShareHosts) {
-  if (!Array.isArray(neverShareHosts) || neverShareHosts.length === 0) return false;
-  let host = '';
-  try {
-    host = new URL(rawUrl).hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  if (!host) return false;
-  return neverShareHosts.some((blocked) => host === blocked || host.endsWith(`.${blocked}`));
 }
 
 async function saveNeverShareHosts(hosts) {
@@ -613,23 +399,6 @@ async function groupCompanionTab(tabIdNum) {
   } catch {
     // Tab grouping is a progressive visual enhancement; never fail browser actions.
   }
-}
-
-function resolveKeyMeta(rawKey) {
-  if (Object.prototype.hasOwnProperty.call(CDP_KEY_MAP, rawKey)) {
-    return CDP_KEY_MAP[rawKey];
-  }
-  if (rawKey.length === 1 && /^[a-zA-Z]$/.test(rawKey)) {
-    const upper = rawKey.toUpperCase();
-    return { key: rawKey, code: `Key${upper}`, keyCode: upper.charCodeAt(0), text: rawKey };
-  }
-  if (rawKey.length === 1 && /^[0-9]$/.test(rawKey)) {
-    return { key: rawKey, code: `Digit${rawKey}`, keyCode: rawKey.charCodeAt(0), text: rawKey };
-  }
-  if (rawKey.length === 1) {
-    return { key: rawKey, code: rawKey, keyCode: rawKey.charCodeAt(0), text: rawKey };
-  }
-  return { key: rawKey, code: rawKey, keyCode: 0 };
 }
 
 /* =========================================================================
@@ -1060,142 +829,14 @@ async function inspectActionRedLinesInTab(tabIdNum, frame) {
     return { blocked: false, effects: ['read_only'] };
   }
   const allowNonSecretRedLines = frame.allow_red_line === true;
-  const res = await runInTab(
-    tabIdNum,
-    (act, targetRef, targetSel, rawKey, submitFlag, allowNonSecret) => {
-      const reg = globalThis.__ailoraRefs;
-      const refEl = targetRef && reg instanceof Map ? reg.get(targetRef) : null;
-      const el =
-        act === 'press_key'
-          ? document.activeElement
-          : targetRef
-            ? refEl && refEl.isConnected
-              ? refEl
-              : null
-            : targetSel
-              ? document.querySelector(targetSel)
-              : document.activeElement;
-      if (!el || !(el instanceof Element)) {
-        return { blocked: false, effects: ['read_only'] };
-      }
-
-      const isSecretField = (node) => {
-        const inputEl =
-          node instanceof HTMLInputElement ? node : node.closest ? node.closest('input') : null;
-        if (!(inputEl instanceof HTMLInputElement)) return false;
-        const t = (inputEl.type || '').toLowerCase();
-        if (t === 'password') return true;
-        const tokens = (inputEl.getAttribute('autocomplete') || '')
-          .toLowerCase()
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean);
-        return tokens.some(
-          (tok) =>
-            tok === 'current-password' ||
-            tok === 'new-password' ||
-            tok === 'one-time-code' ||
-            tok.startsWith('cc-'),
-        );
-      };
-
-      // ADR-0112 (BLOCK-3): Secret fields (password / OTP / credit card) are ALWAYS blocked
-      // for human takeover, even when `allow_red_line === true`.
-      if ((act === 'type' || act === 'click' || act === 'press_key') && isSecretField(el)) {
-        return {
-          blocked: true,
-          reason: 'password_field',
-          effects: ['password_field'],
-          url: location.href,
-          title: document.title || '',
-        };
-      }
-
-      if (allowNonSecret) {
-        return { blocked: false, effects: ['read_only'] };
-      }
-
-      // ADR-0112 (MAJOR-5): Resolve nested icon/span clicks up to the effective button/input
-      // control, and honor HTML5 `form="..."` associations as well as ancestor `<form>`.
-      const control =
-        (el.closest
-          ? el.closest('button, input[type="submit"], input[type="image"], a[data-method]')
-          : null) || el;
-
-      const effects = [];
-      const formMethodAttr = (
-        control.getAttribute('formmethod') ||
-        control.getAttribute('data-method') ||
-        el.getAttribute('formmethod') ||
-        el.getAttribute('data-method') ||
-        ''
-      )
-        .toLowerCase()
-        .trim();
-      if (formMethodAttr === 'delete') {
-        effects.push('delete');
-      }
-
-      const form =
-        ('form' in control && control.form instanceof HTMLFormElement ? control.form : null) ||
-        (control.closest ? control.closest('form') : null);
-      const isSubmitControl =
-        (control instanceof HTMLButtonElement &&
-          ((control.getAttribute('type') || '').toLowerCase() === 'submit' ||
-            (!control.hasAttribute('type') && Boolean(form)))) ||
-        (control instanceof HTMLInputElement &&
-          ((control.type || '').toLowerCase() === 'submit' ||
-            (control.type || '').toLowerCase() === 'image'));
-      const keyStr = String(rawKey || '');
-      const isSpaceSubmit =
-        act === 'press_key' &&
-        isSubmitControl &&
-        (keyStr === ' ' || keyStr === 'Space' || keyStr === 'Spacebar');
-      const isEnterSubmit =
-        Boolean(form) &&
-        ((act === 'type' && submitFlag === true) ||
-          (act === 'press_key' && (keyStr === 'Enter' || keyStr === '\r' || keyStr === '\n')));
-
-      if (form && ((act === 'click' && isSubmitControl) || isSpaceSubmit || isEnterSubmit)) {
-        const method = (formMethodAttr || form.getAttribute('method') || 'get')
-          .toLowerCase()
-          .trim();
-        if (method === 'delete') {
-          if (!effects.includes('delete')) effects.push('delete');
-        } else if (method === 'post' || method === 'put' || method === 'patch') {
-          const hasComposeBody = Boolean(
-            form.querySelector(
-              'textarea, [contenteditable="true"], [role="textbox"][aria-multiline="true"]',
-            ),
-          );
-          if (hasComposeBody) {
-            effects.push('external_send');
-          } else {
-            effects.push('form_submit');
-          }
-        }
-      }
-
-      if (effects.length > 0) {
-        return {
-          blocked: true,
-          reason: 'red_line_blocked',
-          effects,
-          url: location.href,
-          title: document.title || '',
-        };
-      }
-      return { blocked: false, effects: ['read_only'] };
-    },
-    [
-      action,
-      action === 'press_key' ? '' : frame.ref || '',
-      action === 'press_key' ? '' : frame.selector || '',
-      action === 'press_key' ? frame.key || 'Enter' : frame.key || '',
-      frame.submit === true,
-      allowNonSecretRedLines,
-    ],
-  );
+  const res = await runInTab(tabIdNum, inspectActionRedLinesInPage, [
+    action,
+    action === 'press_key' ? '' : frame.ref || '',
+    action === 'press_key' ? '' : frame.selector || '',
+    action === 'press_key' ? frame.key || 'Enter' : frame.key || '',
+    frame.submit === true,
+    allowNonSecretRedLines,
+  ]);
   return res && typeof res === 'object' ? res : { blocked: false, effects: ['read_only'] };
 }
 
@@ -1242,8 +883,19 @@ async function executeCompanionTabAction(tabIdNum, frame) {
     if (!isPublicWebUrl(parsedUrl.toString(), allowLoopback)) {
       throw new Error('Only public http/https navigation URLs are permitted');
     }
-    await chrome.tabs.update(tabIdNum, { url: parsedUrl.toString() });
-    await waitForTabComplete(tabIdNum, 20_000);
+    const prevTab = await chrome.tabs.get(tabIdNum).catch(() => null);
+    const prevUrl = typeof prevTab?.url === 'string' ? prevTab.url : '';
+    const navWait = prepareTabNavigationWait(tabIdNum, 20_000, {
+      previousUrl: prevUrl,
+      targetUrl: parsedUrl.toString(),
+    });
+    try {
+      await chrome.tabs.update(tabIdNum, { url: parsedUrl.toString() });
+    } catch (err) {
+      navWait.cancel();
+      throw err;
+    }
+    await navWait.wait();
     await syncTabOriginAfterNavigation(tabIdNum);
     return await snapshotTab(tabIdNum);
   }
@@ -1341,7 +993,9 @@ async function executeCompanionTabAction(tabIdNum, frame) {
         active: true,
       });
       if (created && typeof created.id === 'number') {
-        await waitForTabComplete(created.id, 15_000);
+        await waitForTabComplete(created.id, 15_000, {
+          targetUrl: targetUrl !== 'about:blank' ? targetUrl : undefined,
+        });
         let loadedNew;
         let newOrigin;
         try {
@@ -1894,20 +1548,115 @@ async function executeCompanionTabAction(tabIdNum, frame) {
   throw new Error(`Unsupported action ${action}`);
 }
 
-function waitForTabComplete(tabId, timeoutMs) {
+function prepareTabNavigationWait(tabId, timeoutMs, options = {}) {
+  const previousUrl = typeof options.previousUrl === 'string' ? options.previousUrl : '';
+  const targetUrl = typeof options.targetUrl === 'string' ? options.targetUrl : '';
+  let settled = false;
+  let sawLoading = false;
+  let resolvePromise = null;
+  const promise = new Promise((resolve) => {
+    resolvePromise = resolve;
+  });
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    chrome.tabs.onUpdated.removeListener(listener);
+    if (resolvePromise) resolvePromise();
+  };
+  const timer = setTimeout(finish, timeoutMs);
+  const listener = (updatedId, info, updatedTab) => {
+    if (updatedId !== tabId) return;
+    if (info.status === 'loading') {
+      sawLoading = true;
+      return;
+    }
+    if (info.status === 'complete' && !updatedTab?.pendingUrl) {
+      finish();
+    }
+  };
+  chrome.tabs.onUpdated.addListener(listener);
+  return {
+    cancel: finish,
+    wait: () => {
+      if (!settled && chrome.tabs && typeof chrome.tabs.get === 'function') {
+        void chrome.tabs
+          .get(tabId)
+          .then((tab) => {
+            if (settled) return;
+            if (!tab) {
+              finish();
+              return;
+            }
+            if (tab.pendingUrl) return;
+            if (tab.status !== 'complete') {
+              sawLoading = true;
+              return;
+            }
+            const currentUrl = typeof tab.url === 'string' ? tab.url : '';
+            const navigatedAway = previousUrl ? currentUrl !== previousUrl : true;
+            const reachedTarget = !targetUrl || currentUrl === targetUrl || navigatedAway;
+            if (
+              sawLoading ||
+              (reachedTarget &&
+                (!previousUrl || currentUrl !== previousUrl || targetUrl === previousUrl))
+            ) {
+              finish();
+            }
+          })
+          .catch(() => {
+            finish();
+          });
+      }
+      return promise;
+    },
+  };
+}
+
+function waitForTabComplete(tabId, timeoutMs, options = {}) {
+  const targetUrl = typeof options.targetUrl === 'string' ? options.targetUrl : '';
   return new Promise((resolve) => {
-    const timer = setTimeout(() => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       chrome.tabs.onUpdated.removeListener(listener);
       resolve();
-    }, timeoutMs);
-    const listener = (updatedId, info) => {
-      if (updatedId === tabId && info.status === 'complete') {
-        clearTimeout(timer);
-        chrome.tabs.onUpdated.removeListener(listener);
-        resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    const listener = (updatedId, info, updatedTab) => {
+      if (updatedId === tabId && info.status === 'complete' && !updatedTab?.pendingUrl) {
+        finish();
       }
     };
+    // ADR-0114: register listener BEFORE querying current tab status so already-complete
+    // tabs never stall, while requiring `!tab.pendingUrl` so pre-commit navigations never
+    // resolve prematurely on the old document.
     chrome.tabs.onUpdated.addListener(listener);
+    if (chrome.tabs && typeof chrome.tabs.get === 'function') {
+      void chrome.tabs
+        .get(tabId)
+        .then((tab) => {
+          if (settled) return;
+          if (!tab) {
+            finish();
+            return;
+          }
+          if (tab.pendingUrl) return;
+          if (tab.status === 'complete') {
+            if (
+              !targetUrl ||
+              (typeof tab.url === 'string' && tab.url && tab.url !== 'about:blank')
+            ) {
+              finish();
+            }
+          }
+        })
+        .catch(() => {
+          finish();
+        });
+    }
   });
 }
 
@@ -2283,6 +2032,8 @@ async function connect(options = {}) {
       if (frame.type === 'hello_ack') {
         socketAuthenticated = true;
         reconnectAttempt = 0;
+        if (typeof frame.theme === 'string' && frame.theme) lastUiPrefs.theme = frame.theme;
+        if (typeof frame.locale === 'string' && frame.locale) lastUiPrefs.locale = frame.locale;
         startHeartbeat(currentSocket);
         resolveOnce({ ok: true });
         const latestCfg = await loadConfig();
@@ -2291,6 +2042,8 @@ async function connect(options = {}) {
           connected: true,
           hasToken: true,
           companionEnabled: latestCfg.companionEnabled,
+          ...(lastUiPrefs.theme ? { theme: lastUiPrefs.theme } : {}),
+          ...(lastUiPrefs.locale ? { locale: lastUiPrefs.locale } : {}),
         });
         await reannounceGrantedTabs(currentSocket);
         return;
@@ -2328,11 +2081,20 @@ async function connect(options = {}) {
       }
       if (!socketAuthenticated) return;
       if (frame.type === 'chat_history') {
+        if (typeof frame.theme === 'string' && frame.theme) lastUiPrefs.theme = frame.theme;
+        if (typeof frame.locale === 'string' && frame.locale) lastUiPrefs.locale = frame.locale;
         broadcastToPanel({
           type: 'bridge_chat_history',
           thread_id: frame.thread_id,
           messages: frame.messages,
           pending_approvals: frame.pending_approvals,
+          ...(Array.isArray(frame.pending_checkpoints)
+            ? { pending_checkpoints: frame.pending_checkpoints }
+            : {}),
+          ...(Array.isArray(frame.threads) ? { threads: frame.threads } : {}),
+          ...(frame.progress ? { progress: frame.progress } : {}),
+          ...(frame.theme ? { theme: frame.theme } : {}),
+          ...(frame.locale ? { locale: frame.locale } : {}),
         });
         return;
       }
@@ -2968,6 +2730,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         bridgeUrl: config.bridgeUrl,
         grantedOrigins,
         neverShareHosts: config.neverShareHosts,
+        ...(lastUiPrefs.theme ? { theme: lastUiPrefs.theme } : {}),
+        ...(lastUiPrefs.locale ? { locale: lastUiPrefs.locale } : {}),
       });
       return;
     }

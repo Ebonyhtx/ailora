@@ -15,7 +15,7 @@ interface RotateCCWIconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const RotateCCWIcon = forwardRef<RotateCCWIconHandle, RotateCCWIconProps>(
+const RotateCCWIcon = /*#__PURE__*/ forwardRef<RotateCCWIconHandle, RotateCCWIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

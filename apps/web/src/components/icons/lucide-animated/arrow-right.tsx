@@ -37,7 +37,7 @@ const SECONDARY_PATH_VARIANTS: Variants = {
   },
 };
 
-const ArrowRightIcon = forwardRef<ArrowRightIconHandle, ArrowRightIconProps>(
+const ArrowRightIcon = /*#__PURE__*/ forwardRef<ArrowRightIconHandle, ArrowRightIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

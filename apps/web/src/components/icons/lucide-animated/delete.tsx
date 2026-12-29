@@ -27,7 +27,7 @@ const SPRING_TRANSITION: Transition = {
   damping: 30,
 };
 
-const DeleteIcon = forwardRef<DeleteIconHandle, DeleteIconProps>(
+const DeleteIcon = /*#__PURE__*/ forwardRef<DeleteIconHandle, DeleteIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

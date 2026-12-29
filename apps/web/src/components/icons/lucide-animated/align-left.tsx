@@ -23,7 +23,7 @@ const DEFAULT_TRANSITION: Transition = {
   mass: 0.3,
 };
 
-const AlignLeftIcon = forwardRef<AlignLeftIconHandle, AlignLeftIconProps>(
+const AlignLeftIcon = /*#__PURE__*/ forwardRef<AlignLeftIconHandle, AlignLeftIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

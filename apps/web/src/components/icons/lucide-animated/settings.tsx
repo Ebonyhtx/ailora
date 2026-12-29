@@ -15,7 +15,7 @@ interface SettingsIconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const SettingsIcon = forwardRef<SettingsIconHandle, SettingsIconProps>(
+const SettingsIcon = /*#__PURE__*/ forwardRef<SettingsIconHandle, SettingsIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

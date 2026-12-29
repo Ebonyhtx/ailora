@@ -265,11 +265,7 @@ export function EditorialDocView({
                 }}
               />
             ) : (
-              <div
-                onClick={() => setEditing(true)}
-                title={copy.docTitles[docKey]}
-                className="ailora-serif text-md leading-[1.82] cursor-text"
-              >
+              <div title={copy.docTitles[docKey]} className="ailora-serif text-md leading-[1.82]">
                 {renderLiteraryMarkdown(draft)}
               </div>
             )}

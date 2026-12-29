@@ -15,7 +15,7 @@ interface VolumeIconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const VolumeIcon = forwardRef<VolumeIconHandle, VolumeIconProps>(
+const VolumeIcon = /*#__PURE__*/ forwardRef<VolumeIconHandle, VolumeIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const [isHovered, setIsHovered] = useState(false);
     const isControlledRef = useRef(false);

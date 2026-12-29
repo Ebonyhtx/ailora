@@ -1,7 +1,24 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import vm from 'node:vm';
+
+/**
+ * Inlines static relative ESM imports (`import { ... } from './lib/...js';`) from
+ * `extensions/ailora-browser/background.js` so Node `vm.runInNewContext` unit tests can
+ * execute the modular MV3 service worker directly (ADR-0114).
+ */
+function readBundledExtensionBackgroundForVm(bgPath: string): string {
+  const dir = dirname(bgPath);
+  const raw = readFileSync(bgPath, 'utf8');
+  return raw.replace(
+    /import\s*\{[\s\S]*?\}\s*from\s*['"](\.\/lib\/[^'"]+)['"]\s*;/g,
+    (_match, relPath: string) => {
+      const modSrc = readFileSync(resolve(dir, relPath), 'utf8');
+      return modSrc.replace(/^\s*export\s+(?=(?:async\s+)?(?:function|const|let|var)\b)/gm, '');
+    },
+  );
+}
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import { serve } from '@hono/node-server';
@@ -1860,7 +1877,7 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
 
   it('enforces extension background.js origin confinement, ungranted handback rejection, and indicator cleanup before permission removal', async () => {
     const bgPath = resolve(process.cwd(), '../../extensions/ailora-browser/background.js');
-    const code = readFileSync(bgPath, 'utf8');
+    const code = readBundledExtensionBackgroundForVm(bgPath);
     const ops: string[] = [];
     let storage: Record<string, unknown> = {
       grantedOrigins: { '7': 'https://example.com' },
@@ -3419,9 +3436,8 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
   });
 
   it('verifies MV3 background.js heartbeat, alarms watchdog, 1008 stop, connectEpoch race settlement, and offline tab prune revoke (ADR-0105)', async () => {
-    const bgSource = readFileSync(
+    const bgSource = readBundledExtensionBackgroundForVm(
       resolve(process.cwd(), '..', '..', 'extensions', 'ailora-browser', 'background.js'),
-      'utf8',
     );
     const store: Record<string, unknown> = {
       bridgeUrl: 'wss://ailora.example/browser-bridge',
@@ -5552,9 +5568,8 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
       // 4. Verify `extensions/ailora-browser/background.js` dispatches real CDP 1.3 commands
       // (`Input.dispatchMouseEvent` mouseWheel & click, `Input.dispatchKeyEvent`, `Input.insertText`,
       // `Page.captureScreenshot`) and detaches cleanly on `close`.
-      const bgCode = readFileSync(
+      const bgCode = readBundledExtensionBackgroundForVm(
         resolve(process.cwd(), '../../extensions/ailora-browser/background.js'),
-        'utf8',
       );
       const cdpSent: Array<{ method: string; params?: Record<string, unknown> }> = [];
       let attached = false;

@@ -21,7 +21,7 @@ const SVG_VARIANTS: Variants = {
   animate: { rotate: [0, -10, 10, -10, 0] },
 };
 
-const BellIcon = forwardRef<BellIconHandle, BellIconProps>(
+const BellIcon = /*#__PURE__*/ forwardRef<BellIconHandle, BellIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

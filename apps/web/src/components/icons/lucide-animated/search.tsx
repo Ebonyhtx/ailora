@@ -15,7 +15,7 @@ interface SearchIconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const SearchIcon = forwardRef<SearchIconHandle, SearchIconProps>(
+const SearchIcon = /*#__PURE__*/ forwardRef<SearchIconHandle, SearchIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

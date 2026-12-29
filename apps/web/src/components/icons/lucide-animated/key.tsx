@@ -15,7 +15,7 @@ interface KeyIconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const KeyIcon = forwardRef<KeyIconHandle, KeyIconProps>(
+const KeyIcon = /*#__PURE__*/ forwardRef<KeyIconHandle, KeyIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

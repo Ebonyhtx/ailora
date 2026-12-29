@@ -41,7 +41,7 @@ const PLUS_LINE_VARIANTS: Variants = {
   }),
 };
 
-const BookmarkPlusIcon = forwardRef<BookmarkPlusIconHandle, BookmarkPlusIconProps>(
+const BookmarkPlusIcon = /*#__PURE__*/ forwardRef<BookmarkPlusIconHandle, BookmarkPlusIconProps>(
   ({ className, size = 28, onMouseEnter, onMouseLeave, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

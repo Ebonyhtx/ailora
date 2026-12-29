@@ -22,7 +22,7 @@ const DEFAULT_TRANSITION: Transition = {
   damping: 25,
 };
 
-const MinimizeIcon = forwardRef<MinimizeIconHandle, MinimizeIconProps>(
+const MinimizeIcon = /*#__PURE__*/ forwardRef<MinimizeIconHandle, MinimizeIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

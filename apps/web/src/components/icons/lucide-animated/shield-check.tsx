@@ -37,7 +37,7 @@ const PATH_VARIANTS: Variants = {
   },
 };
 
-const ShieldCheckIcon = forwardRef<ShieldCheckIconHandle, ShieldCheckIconProps>(
+const ShieldCheckIcon = /*#__PURE__*/ forwardRef<ShieldCheckIconHandle, ShieldCheckIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

@@ -16,7 +16,7 @@ interface FileTextIconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const FILE_TEXT = forwardRef<FileTextIconHandle, FileTextIconProps>(
+const FILE_TEXT = /*#__PURE__*/ forwardRef<FileTextIconHandle, FileTextIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

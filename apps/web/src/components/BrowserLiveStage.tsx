@@ -767,11 +767,40 @@ export function BrowserLiveStage({
     };
   }, [isClosed, isManaged, isTakeover, sendLive, toViewportCoords]);
 
+  const touchGestureRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    scrolled: boolean;
+    coords: { readonly x: number; readonly y: number };
+  } | null>(null);
+
   const handleStagePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (!isTakeover || !isManaged) return;
       const coords = toViewportCoords(e.clientX, e.clientY);
       if (!coords) return;
+      // ADR-0114: On touch devices, suppress auto-focusing the hidden IME input (which pops
+      // up the soft keyboard on every tap) and distinguish 1-finger drag scroll vs short tap.
+      if (e.pointerType === 'touch') {
+        touchGestureRef.current = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          scrolled: false,
+          coords,
+        };
+        try {
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+        } catch {
+          // ignore
+        }
+        return;
+      }
       if (imeProxyRef.current) {
         imeProxyRef.current.focus({ preventScroll: true });
       } else {
@@ -819,6 +848,34 @@ export function BrowserLiveStage({
 
   const handleStagePointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType === 'touch' && touchGestureRef.current?.pointerId === e.pointerId) {
+        const gesture = touchGestureRef.current;
+        touchGestureRef.current = null;
+        try {
+          if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+            e.currentTarget.releasePointerCapture?.(e.pointerId);
+          }
+        } catch {
+          // ignore
+        }
+        if (!gesture.scrolled && isTakeover && isManaged) {
+          sendLiveOrReport({
+            type: 'mouse',
+            event: 'down',
+            x: gesture.coords.x,
+            y: gesture.coords.y,
+            button: 'left',
+          });
+          sendLive({
+            type: 'mouse',
+            event: 'up',
+            x: gesture.coords.x,
+            y: gesture.coords.y,
+            button: 'left',
+          });
+        }
+        return;
+      }
       const heldButton = activePointerButtonRef.current;
       const heldClickCount = activePointerClickCountRef.current;
       activePointerButtonRef.current = null;
@@ -847,11 +904,14 @@ export function BrowserLiveStage({
         ...(modifiers > 0 ? { modifiers } : {}),
       });
     },
-    [isManaged, isTakeover, sendLive, toViewportCoords],
+    [isManaged, isTakeover, sendLive, sendLiveOrReport, toViewportCoords],
   );
 
   const handleStagePointerCancel = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      if (touchGestureRef.current?.pointerId === e.pointerId) {
+        touchGestureRef.current = null;
+      }
       const heldButton = activePointerButtonRef.current;
       activePointerButtonRef.current = null;
       activePointerClickCountRef.current = 1;
@@ -877,7 +937,34 @@ export function BrowserLiveStage({
 
   const handleStagePointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!isTakeover || !isManaged || e.pointerType === 'touch') return;
+      if (!isTakeover || !isManaged) return;
+      if (e.pointerType === 'touch') {
+        const gesture = touchGestureRef.current;
+        if (!gesture || gesture.pointerId !== e.pointerId) return;
+        const dx = e.clientX - gesture.lastX;
+        const dy = e.clientY - gesture.lastY;
+        if (
+          !gesture.scrolled &&
+          Math.hypot(e.clientX - gesture.startX, e.clientY - gesture.startY) >= 8
+        ) {
+          gesture.scrolled = true;
+        }
+        if (gesture.scrolled && (Math.abs(dx) >= 2 || Math.abs(dy) >= 2)) {
+          const now = Date.now();
+          if (now - lastMoveSentAtRef.current < 28) return;
+          lastMoveSentAtRef.current = now;
+          gesture.lastX = e.clientX;
+          gesture.lastY = e.clientY;
+          sendLive({
+            type: 'wheel',
+            x: gesture.coords.x,
+            y: gesture.coords.y,
+            delta_x: Math.max(-5000, Math.min(5000, Math.round(-dx * 1.4))),
+            delta_y: Math.max(-5000, Math.min(5000, Math.round(-dy * 1.4))),
+          });
+        }
+        return;
+      }
       const minInterval = activePointerButtonRef.current !== null ? 32 : 50;
       const now = Date.now();
       if (now - lastMoveSentAtRef.current < minInterval) return;
@@ -1311,7 +1398,15 @@ export function BrowserLiveStage({
                   aria-label={bw.toggleKeyboardLabel}
                   title={bw.toggleKeyboardLabel}
                   data-testid="browser-toggle-keyboard"
-                  onClick={() => setQuickKeysOpen((v) => !v)}
+                  onClick={() => {
+                    const nextOpen = !quickKeysOpen;
+                    setQuickKeysOpen(nextOpen);
+                    if (nextOpen) {
+                      imeProxyRef.current?.focus({ preventScroll: true });
+                    } else {
+                      imeProxyRef.current?.blur();
+                    }
+                  }}
                   className="ailora-hit inline-flex items-center justify-center rounded-full border cursor-pointer p-2"
                   style={{
                     background: quickKeysOpen ? 'var(--ailora-surface-subtle)' : 'transparent',

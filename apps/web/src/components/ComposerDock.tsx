@@ -5,7 +5,6 @@ import { Film, Square as Stop, Target } from 'lucide-react';
 import { Tooltip } from './ui/Tooltip.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import { SoundRibbon } from './motion/SoundRibbon.js';
-import { BorderBeam } from './magicui/border-beam.js';
 import {
   AnimatedArrowUp,
   AnimatedMicrophone,
@@ -74,6 +73,7 @@ export interface ComposerDockProps {
   readonly onStageFiles: (files: FileList | readonly File[]) => void;
   readonly onRemoveAttachment: (libraryItemId: string) => void;
   readonly onToggleVoice: () => void;
+  readonly onCancelVoice?: (() => void) | undefined;
   readonly onSend: () => void;
   readonly onStop?: (() => void) | undefined;
   readonly onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -132,6 +132,7 @@ export function ComposerDock({
   onStageFiles,
   onRemoveAttachment,
   onToggleVoice,
+  onCancelVoice,
   onSend,
   onStop,
   onKeyDown,
@@ -564,10 +565,7 @@ export function ComposerDock({
         </div>
       ) : null}
 
-      <div className="composer-pill-beam-host">
-        {composerFocused || streaming ? (
-          <BorderBeam duration={4.4} colorFrom="#ffaa40" colorTo="#9c40ff" />
-        ) : null}
+      <div className="composer-pill-beam-host" data-focused={composerFocused ? 'true' : 'false'}>
         <div
           className="composer-pill"
           onFocusCapture={() => setComposerFocused(true)}
@@ -811,6 +809,20 @@ export function ComposerDock({
                   ) : (
                     <Maximize2 size={16} weight="regular" aria-hidden="true" />
                   )}
+                </button>
+              </Tooltip>
+            ) : null}
+
+            {(voiceState === 'listening' || voiceState === 'polishing') && onCancelVoice ? (
+              <Tooltip label={copy.cancelAction}>
+                <button
+                  type="button"
+                  className="icon-btn shrink-0 composer-voice-cancel-btn"
+                  data-testid="composer-voice-cancel"
+                  aria-label={copy.cancelAction}
+                  onClick={onCancelVoice}
+                >
+                  <AnimatedX size={18} weight="regular" />
                 </button>
               </Tooltip>
             ) : null}

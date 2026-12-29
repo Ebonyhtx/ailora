@@ -67,7 +67,7 @@ const MINUTE_HAND_VARIANTS: Variants = {
   },
 };
 
-const HistoryIcon = forwardRef<HistoryIconHandle, HistoryIconProps>(
+const HistoryIcon = /*#__PURE__*/ forwardRef<HistoryIconHandle, HistoryIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

@@ -52,7 +52,7 @@ const MINUTE_HAND_VARIANTS: Variants = {
   },
 };
 
-const ClockIcon = forwardRef<ClockIconHandle, ClockIconProps>(
+const ClockIcon = /*#__PURE__*/ forwardRef<ClockIconHandle, ClockIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

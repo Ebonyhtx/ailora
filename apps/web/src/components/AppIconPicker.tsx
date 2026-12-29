@@ -150,11 +150,7 @@ export function AppIconPicker({
                       data-active={active ? 'true' : 'false'}
                       onClick={() => void commit(withAppIconChoice(displayed, { glyph }))}
                     >
-                      <GlyphIcon
-                        size={20}
-                        weight={active ? 'fill' : 'regular'}
-                        aria-hidden="true"
-                      />
+                      <GlyphIcon size={20} strokeWidth={active ? 2.2 : 1.75} aria-hidden="true" />
                     </button>
                   );
                 })}

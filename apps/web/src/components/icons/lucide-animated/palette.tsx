@@ -69,7 +69,7 @@ const DOT_VARIANTS: Variants = {
   },
 };
 
-const PaletteIcon = forwardRef<PaletteIconHandle, PaletteIconProps>(
+const PaletteIcon = /*#__PURE__*/ forwardRef<PaletteIconHandle, PaletteIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

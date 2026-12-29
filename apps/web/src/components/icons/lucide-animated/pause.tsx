@@ -47,7 +47,7 @@ const RIGHT_RECT_VARIANTS: Variants = {
   },
 };
 
-const PauseIcon = forwardRef<PauseIconHandle, PauseIconProps>(
+const PauseIcon = /*#__PURE__*/ forwardRef<PauseIconHandle, PauseIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

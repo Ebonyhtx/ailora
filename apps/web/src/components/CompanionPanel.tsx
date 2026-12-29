@@ -189,6 +189,8 @@ export function CompanionPanel({
   const [dismissingReminderIds, setDismissingReminderIds] = useState<readonly string[]>([]);
   const [dismissingAllReminders, setDismissingAllReminders] = useState(false);
   const [leavingReminders, setLeavingReminders] = useState<readonly CapsuleItemRecord[]>([]);
+  const [sheetDragY, setSheetDragY] = useState(0);
+  const sheetDragStartYRef = useRef<number | null>(null);
   const reminderListRef = useRef<HTMLUListElement | null>(null);
   const previousReminderTopsRef = useRef<Map<string, number>>(new Map());
   const previousVisibleRemindersRef = useRef<readonly CapsuleItemRecord[]>([]);
@@ -468,751 +470,778 @@ export function CompanionPanel({
     }));
   };
 
+  useEffect(() => {
+    if (!open) {
+      sheetDragStartYRef.current = null;
+      setSheetDragY(0);
+    }
+  }, [open]);
+
   return (
-    <aside
-      aria-label={copy.common.companionPanelAriaLabel}
-      aria-hidden={!open}
-      inert={!open}
-      className="companion-panel"
-      data-open={open ? 'true' : 'false'}
-      data-progress={progress}
-    >
-      <div className="companion-sheet-grabber" aria-hidden="true" />
-      {/* Enlarged Left Companion Portrait + bottom-right Edit Pen */}
-      <div className="relative flex flex-col items-center pt-5 pb-4 px-4">
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={copy.closeLabel}
-          className="icon-btn companion-panel-close"
+    <>
+      {open ? (
+        <div className="companion-sheet-backdrop" aria-hidden="true" onClick={onClose} />
+      ) : null}
+      <aside
+        aria-label={copy.common.companionPanelAriaLabel}
+        aria-hidden={!open}
+        inert={!open}
+        className="companion-panel"
+        data-open={open ? 'true' : 'false'}
+        data-progress={progress}
+        data-dragging={open && sheetDragY > 0 ? 'true' : 'false'}
+        style={open && sheetDragY > 0 ? { transform: `translateY(${sheetDragY}px)` } : undefined}
+      >
+        <div
+          className="companion-sheet-grabber-hit"
+          aria-hidden="true"
+          onPointerDown={(e) => {
+            sheetDragStartYRef.current = e.clientY;
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+          }}
+          onPointerMove={(e) => {
+            if (sheetDragStartYRef.current === null) return;
+            const delta = Math.max(0, e.clientY - sheetDragStartYRef.current);
+            setSheetDragY(delta);
+          }}
+          onPointerUp={(e) => {
+            if (sheetDragStartYRef.current === null) return;
+            const delta = Math.max(0, e.clientY - sheetDragStartYRef.current);
+            sheetDragStartYRef.current = null;
+            setSheetDragY(0);
+            try {
+              if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+            } catch {
+              // ignore
+            }
+            if (delta >= 72) {
+              onClose();
+            }
+          }}
+          onPointerCancel={() => {
+            sheetDragStartYRef.current = null;
+            setSheetDragY(0);
+          }}
+          onLostPointerCapture={() => {
+            sheetDragStartYRef.current = null;
+            setSheetDragY(0);
+          }}
         >
-          <AnimatedX size={19} weight="regular" />
-        </button>
-
-        <div className="companion-portrait-lg">
-          <div className="h-full w-full overflow-hidden rounded-[29px] md:rounded-[29px]">
-            <CompanionVisual
-              presence={presence}
-              progress={progress}
-              liveVideoEnabled={liveVideoEnabled}
-              presetId={presetId}
-              avatarConfig={avatarConfig}
-              sizePx={192}
-              alt={displayName}
-            />
-          </div>
-          <Tooltip label={copy.whisperEditPortrait}>
-            <button
-              type="button"
-              onClick={onWhisperEditPortrait}
-              aria-label={copy.whisperEditPortrait}
-
-              className="companion-edit-pen"
-            >
-              <AnimatedPencil size={18} weight="regular" />
-            </button>
-          </Tooltip>
+          <div className="companion-sheet-grabber" />
         </div>
-
-        <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
-          <span className="ailora-serif text-base font-medium">{displayName || 'Ailora'}</span>
-          {progress !== 'idle' ? (
-            <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-              · {copy.progressLabels[progress]}
-            </span>
-          ) : presence !== 'idle' ? (
-            <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-              · {copy.presenceLabels[presence]}
-            </span>
-          ) : null}
-          {progress === 'needs_attention' && onDismissAttention ? (
-            <button
-              type="button"
-              disabled={dismissingAttention}
-              aria-label={copy.common.attentionDismissAria}
-              onClick={() => {
-                if (dismissingAttention) return;
-                setDismissingAttention(true);
-                void Promise.resolve()
-                  .then(() => onDismissAttention())
-                  .catch(() => undefined)
-                  .finally(() => setDismissingAttention(false));
-              }}
-              className="inline-flex items-center justify-center rounded-full px-2.5 text-xs border-0 cursor-pointer disabled:opacity-50"
-              style={{
-                minHeight: 44,
-                background: 'var(--ailora-surface-subtle)',
-                color: 'var(--ailora-text-secondary)',
-              }}
-            >
-              {copy.common.attentionDismissLabel}
-            </button>
-          ) : null}
-        </div>
-        {avatarConfig?.kind === 'custom_file' && onRestoreDefaultAvatar ? (
+        {/* Enlarged Left Companion Portrait + bottom-right Edit Pen */}
+        <div className="relative flex flex-col items-center pt-5 pb-4 px-4">
           <button
             type="button"
-            onClick={onRestoreDefaultAvatar}
-            className="mt-1 rounded-full px-2.5 py-0.5 text-xs border-0 bg-transparent cursor-pointer transition-opacity opacity-70 hover:opacity-100"
-            style={{ color: 'var(--ailora-text-muted)' }}
+            onClick={onClose}
+            aria-label={copy.closeLabel}
+            className="icon-btn companion-panel-close"
           >
-            {copy.restoreDefaultAvatar}
+            <AnimatedX size={19} weight="regular" />
           </button>
-        ) : null}
-      </div>
 
-      {/* Pure-Icon Tabs: Tracks (足迹) / Requests (请示) / Personality (性格) + mobile-only Browse (浏览) */}
-      <BaseTabs.Root
-        value={activeTab}
-        onValueChange={(value) => {
-          if (typeof value === 'string') onChangeTab(value as typeof activeTab);
-        }}
-      >
-        <BaseTabs.List
-          aria-label={copy.companionSectionsAriaLabel}
-          className={
-            showBrowserTab
-              ? 'grid grid-cols-4 gap-1.5 px-5 pb-3'
-              : 'grid grid-cols-3 gap-1.5 px-5 pb-3'
-          }
-          style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
-        >
-          {panelTabs.map(({ key: tabKey, label: tooltip, Icon }) => (
-            <Tooltip key={tabKey} label={tooltip}>
-              <BaseTabs.Tab
-                value={tabKey}
-                id={`companion-tab-${tabKey}`}
-                aria-controls={`companion-panel-${tabKey}`}
-                aria-label={tooltip}
-                className="icon-btn companion-panel-tab w-full rounded-xl"
-                data-active={activeTab === tabKey ? 'true' : 'false'}
+          <div className="companion-portrait-lg">
+            <div className="h-full w-full overflow-hidden rounded-[29px] md:rounded-[29px]">
+              <CompanionVisual
+                presence={presence}
+                progress={progress}
+                liveVideoEnabled={liveVideoEnabled}
+                presetId={presetId}
+                avatarConfig={avatarConfig}
+                sizePx={192}
+                alt={displayName}
+              />
+            </div>
+            <Tooltip label={copy.whisperEditPortrait}>
+              <button
+                type="button"
+                onClick={onWhisperEditPortrait}
+                aria-label={copy.whisperEditPortrait}
+
+                className="companion-edit-pen"
+              >
+                <AnimatedPencil size={18} weight="regular" />
+              </button>
+            </Tooltip>
+          </div>
+
+          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
+            <span className="ailora-serif text-base font-medium">{displayName || 'Ailora'}</span>
+            {progress !== 'idle' ? (
+              <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                · {copy.progressLabels[progress]}
+              </span>
+            ) : presence !== 'idle' ? (
+              <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                · {copy.presenceLabels[presence]}
+              </span>
+            ) : null}
+            {progress === 'needs_attention' && onDismissAttention ? (
+              <button
+                type="button"
+                disabled={dismissingAttention}
+                aria-label={copy.common.attentionDismissAria}
+                onClick={() => {
+                  if (dismissingAttention) return;
+                  setDismissingAttention(true);
+                  void Promise.resolve()
+                    .then(() => onDismissAttention())
+                    .catch(() => undefined)
+                    .finally(() => setDismissingAttention(false));
+                }}
+                className="inline-flex items-center justify-center rounded-full px-2.5 text-xs border-0 cursor-pointer disabled:opacity-50"
                 style={{
-                  background: activeTab === tabKey ? 'var(--ailora-surface-subtle)' : 'transparent',
-                  color:
-                    activeTab === tabKey
-                      ? 'var(--ailora-text-primary)'
-                      : 'var(--ailora-text-secondary)',
+                  minHeight: 44,
+                  background: 'var(--ailora-surface-subtle)',
+                  color: 'var(--ailora-text-secondary)',
                 }}
               >
-                <Icon
-                  size={21}
-                  weight={activeTab === tabKey ? 'fill' : 'regular'}
-                  active={activeTab === tabKey}
-                />
-              </BaseTabs.Tab>
-            </Tooltip>
+                {copy.common.attentionDismissLabel}
+              </button>
+            ) : null}
+          </div>
+          {avatarConfig?.kind === 'custom_file' && onRestoreDefaultAvatar ? (
+            <button
+              type="button"
+              onClick={onRestoreDefaultAvatar}
+              className="mt-1 rounded-full px-2.5 py-0.5 text-xs border-0 bg-transparent cursor-pointer transition-opacity opacity-70 hover:opacity-100"
+              style={{ color: 'var(--ailora-text-muted)' }}
+            >
+              {copy.restoreDefaultAvatar}
+            </button>
+          ) : null}
+        </div>
+
+        {/* Pure-Icon Tabs: Tracks (足迹) / Requests (请示) / Personality (性格) + mobile-only Browse (浏览) */}
+        <BaseTabs.Root
+          value={activeTab}
+          onValueChange={(value) => {
+            if (typeof value === 'string') onChangeTab(value as typeof activeTab);
+          }}
+        >
+          <BaseTabs.List
+            aria-label={copy.companionSectionsAriaLabel}
+            className={
+              showBrowserTab
+                ? 'grid grid-cols-4 gap-1.5 px-5 pb-3'
+                : 'grid grid-cols-3 gap-1.5 px-5 pb-3'
+            }
+            style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
+          >
+            {panelTabs.map(({ key: tabKey, label: tooltip, Icon }) => (
+              <Tooltip key={tabKey} label={tooltip}>
+                <BaseTabs.Tab
+                  value={tabKey}
+                  id={`companion-tab-${tabKey}`}
+                  aria-controls={`companion-panel-${tabKey}`}
+                  aria-label={tooltip}
+                  className="icon-btn companion-panel-tab w-full rounded-xl"
+                  data-active={activeTab === tabKey ? 'true' : 'false'}
+                  style={{
+                    background:
+                      activeTab === tabKey ? 'var(--ailora-surface-subtle)' : 'transparent',
+                    color:
+                      activeTab === tabKey
+                        ? 'var(--ailora-text-primary)'
+                        : 'var(--ailora-text-secondary)',
+                  }}
+                >
+                  <Icon
+                    size={21}
+                    weight={activeTab === tabKey ? 'fill' : 'regular'}
+                    active={activeTab === tabKey}
+                  />
+                </BaseTabs.Tab>
+              </Tooltip>
+            ))}
+          </BaseTabs.List>
+        </BaseTabs.Root>
+
+        {/* Panel Body */}
+        {panelTabs
+          .filter((t) => t.key !== activeTab)
+          .map((t) => (
+            <div
+              key={`companion-panel-${t.key}`}
+              id={`companion-panel-${t.key}`}
+              role="tabpanel"
+              aria-labelledby={`companion-tab-${t.key}`}
+              hidden
+            />
           ))}
-        </BaseTabs.List>
-      </BaseTabs.Root>
-
-      {/* Panel Body */}
-      {panelTabs
-        .filter((t) => t.key !== activeTab)
-        .map((t) => (
-          <div
-            key={`companion-panel-${t.key}`}
-            id={`companion-panel-${t.key}`}
-            role="tabpanel"
-            aria-labelledby={`companion-tab-${t.key}`}
-            hidden
-          />
-        ))}
-      <div
-        id={`companion-panel-${activeTab}`}
-        role="tabpanel"
-        aria-labelledby={`companion-tab-${activeTab}`}
-        className="flex-1 min-h-0 overflow-y-auto px-4 py-4 pb-8 ailora-panel-scroll space-y-5"
-      >
-        {activeTab === 'tracks' ? (
-          <>
-            {/* Top Block: 约定 (Routines) */}
-            {orderedRoutines.length > 0 ? (
-              <section data-section="commitments" className="space-y-2">
-                <div
-                  className="text-xs font-medium px-1"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {copy.companionCommitments}
-                </div>
-                <ul className="space-y-1.5 list-none p-0 m-0">
-                  {visibleRoutines.map((rt) => {
-                    const isEnabled = rt.enabled === 1;
-                    const isOneShot = rt.cron_expr.trim() === '@once';
-                    return (
-                      <li key={rt.id}>
-                        <button
-                          type="button"
-                          onClick={() => onInspectRoutine?.(rt.id)}
-                          className="w-full text-left flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-xs border-0 cursor-pointer "
-                          style={{
-                            background: 'var(--ailora-surface-elevated)',
-                            opacity: isEnabled ? 1 : 0.62,
-                          }}
-                        >
-                          <span
-                            className="companion-routine-badge"
-                            data-kind={isOneShot ? 'once' : 'recurring'}
-                            aria-hidden="true"
-                          >
-                            {isOneShot ? (
-                              <AnimatedClock size={18} weight="regular" />
-                            ) : (
-                              <AnimatedCalendarDays size={18} weight="regular" />
-                            )}
-                          </span>
-                          <span className="min-w-0 flex-1 space-y-0.5">
-                            <span className="block truncate font-medium text-xs">
-                              {stripInlineMarkdownForPlainTitle(rt.title)}
-                            </span>
-                            <span
-                              className="block text-xs leading-snug"
-                              style={{ color: 'var(--ailora-text-secondary)' }}
-                            >
-                              {formatCommitmentNextRun(rt.next_run_at, isEnabled, locale, timezone)}
-                            </span>
-                            <span
-                              className="block text-xs leading-snug"
-                              style={{ color: 'var(--ailora-text-muted)' }}
-                            >
-                              {formatCommitmentCadence(rt.cron_expr, locale)}
-                            </span>
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-                {orderedRoutines.length > 3 ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllCommitments((v) => !v)}
-                    className="w-full text-center py-1 text-xs border-0 bg-transparent cursor-pointer"
-                    style={{ color: 'var(--ailora-text-secondary)' }}
-                  >
-                    {showAllCommitments
-                      ? copy.companionCollapseCommitments
-                      : copy.companionShowAllCommitments}
-                  </button>
-                ) : null}
-              </section>
-            ) : null}
-
-            {/* Active tasks board (4.5): same runs data, current-state view; hidden when empty */}
-            <Suspense fallback={null}>
-              <ActiveRunsBoard
-                runs={runs}
-                requests={requests}
-                copy={copy}
-                locale={locale}
-                timezone={timezone}
-                onInspectRun={onInspectRun}
-              />
-            </Suspense>
-
-            {/* Desktop active browser session handle (when mobile browser tab is hidden) */}
-            {!showBrowserTab &&
-            sortedBrowserSessions.some((session) => session.state !== 'closed') ? (
-              <section
-                className="space-y-1.5"
-                data-section="desktop-active-browsers"
-                aria-label={copy.browserActiveHeading}
-              >
-                <div
-                  className="text-xs font-medium px-1"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {copy.browserActiveHeading}
-                </div>
-                <ul className="space-y-1.5 list-none p-0 m-0">
-                  {sortedBrowserSessions
-                    .filter((session) => session.state !== 'closed')
-                    .map((session) => (
-                      <li key={session.id}>
-                        <button
-                          type="button"
-                          onClick={() => onInspectBrowserSession?.(session.id)}
-                          className="ailora-hit w-full text-left flex items-start gap-2.5 rounded-xl px-3 py-2 text-xs border-0 cursor-pointer"
-                          style={{
-                            background: 'var(--ailora-surface-elevated)',
-                            color: 'var(--ailora-text-primary)',
-                          }}
-                        >
-                          <span
-                            className="shrink-0 mt-0.5 inline-flex"
-                            style={{ color: 'var(--ailora-accent-indigo)' }}
-                          >
-                            <AnimatedCompass size={16} weight="regular" />
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate font-medium">
-                              {session.title || session.site || session.url}
-                            </span>
-                            <span
-                              className="block truncate mt-0.5"
-                              style={{ color: 'var(--ailora-text-muted)' }}
-                            >
-                              {session.site || session.url} · {browserStateLabel(session)}
-                            </span>
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                </ul>
-              </section>
-            ) : null}
-
-            {/* Chronological Date-Grouped Footprints (zero extra header noise) */}
-            {groupedRuns.length === 0 && orderedRoutines.length === 0 ? (
-              <div
-                className="py-10 text-center text-xs"
-                style={{ color: 'var(--ailora-text-muted)' }}
-              >
-                {copy.common.companionQuietDesk}
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {groupedRuns.map((bucket, bucketIndex) => {
-                  const defaultCollapsed = bucketIndex > 1;
-                  const isCollapsed = collapsedDays[bucket.label] ?? defaultCollapsed;
-                  return (
-                    <section
-                      key={bucket.label}
-                      data-section="footprint-dates"
-                      className="space-y-1.5"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => toggleDay(bucket.label, defaultCollapsed)}
-                        className="flex items-center gap-1 px-1 py-0.5 text-xs font-medium border-0 bg-transparent cursor-pointer"
-                        style={{ color: 'var(--ailora-text-muted)' }}
-                      >
-                        {isCollapsed ? (
-                          <ChevronRight size={16} aria-hidden="true" />
-                        ) : (
-                          <ChevronDown size={16} aria-hidden="true" />
-                        )}
-                        <span>{bucket.label}</span>
-                      </button>
-
-                      {!isCollapsed ? (
-                        <ul className="space-y-1 list-none p-0 m-0">
-                          {bucket.items.map((run) => {
-                            const isWaiting =
-                              run.status === 'awaiting_approval' || run.status === 'awaiting_user';
-                            const isRunning = run.status === 'running' || run.status === 'queued';
-                            const rawSubtitle =
-                              isRunning || isWaiting
-                                ? run.active_step_name || run.summary_md || ''
-                                : run.summary_md || run.active_step_name || '';
-                            const fallbackSubtitle = rawSubtitle
-                              .replace(/[#*`>_~[\]]/g, ' ')
-                              .replace(/\s+/g, ' ')
-                              .trim();
-                            const plan = run.plan;
-                            const subtitle =
-                              run.has_plan && plan && plan.total > 0
-                                ? isRunning
-                                  ? `${plan.done}/${plan.total} · ${plan.current_step_title || fallbackSubtitle}`
-                                  : copy.common.companionStepsDoneTemplate
-                                      .replace('{done}', String(plan.done))
-                                      .replace('{total}', String(plan.total))
-                                : fallbackSubtitle;
-                            return (
-                              <li key={run.id}>
-                                <button
-                                  type="button"
-                                  onClick={() => onInspectRun(run.id)}
-                                  data-run-id={run.id}
-                                  data-status={run.status}
-                                  className="w-full flex items-start justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs cursor-pointer border-0 "
-                                  style={{
-                                    background: 'var(--ailora-surface-elevated)',
-                                    color: 'var(--ailora-text-primary)',
-                                    boxShadow: isWaiting
-                                      ? 'inset 2px 0 0 var(--ailora-accent-amber)'
-                                      : undefined,
-                                  }}
-                                >
-                                  <div className="min-w-0 flex-1 space-y-0.5">
-                                    <div className="flex items-center gap-1.5 min-w-0">
-                                      {isWaiting ? (
-                                        <span
-                                          className="shrink-0 inline-flex"
-                                          style={{ color: 'var(--ailora-accent-amber)' }}
-                                        >
-                                          <AnimatedClock size={16} weight="regular" />
-                                        </span>
-                                      ) : isRunning ? (
-                                        <Loader2
-                                          size={16}
-                                          className="animate-spin motion-reduce:animate-none shrink-0"
-                                          style={{ color: 'var(--ailora-text-secondary)' }}
-                                          aria-hidden="true"
-                                        />
-                                      ) : null}
-                                      <span className="truncate font-medium">
-                                        {stripInlineMarkdownForPlainTitle(run.title)}
-                                      </span>
-                                      {isWaiting ? (
-                                        <span className="active-run-badge">
-                                          {copy.common.companionWaitingBadge}
-                                        </span>
-                                      ) : null}
-                                    </div>
-                                    {subtitle ? (
-                                      <div
-                                        className="truncate text-xs"
-                                        style={{ color: 'var(--ailora-text-muted)' }}
-                                      >
-                                        {subtitle}
-                                      </div>
-                                    ) : null}
-                                  </div>
-                                  <span
-                                    className="inline-flex items-center gap-1.5 shrink-0 pt-0.5"
-                                    style={{ color: 'var(--ailora-text-muted)' }}
-                                  >
-                                    {(run.child_run_count ?? 0) > 0 ? (
-                                      <span
-                                        className="rounded-full px-1.5 py-0.5 text-xs"
-                                        style={{ background: 'var(--ailora-surface-subtle)' }}
-                                      >
-                                        +{run.child_run_count}
-                                      </span>
-                                    ) : null}
-                                    <span>{formatShortTime(run.updated_at, locale, timezone)}</span>
-                                  </span>
-                                </button>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      ) : null}
-                    </section>
-                  );
-                })}
-              </div>
-            )}
-          </>
-        ) : null}
-
-        {activeTab === 'requests' ? (
-          <section className="space-y-4">
-            {threadAlerts.length > 0 ? (
-              <div className="space-y-1.5" data-testid="companion-thread-alerts">
-                <div
-                  className="text-xs font-medium px-1"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {copy.common.companionThreadAlertsTitle}
-                </div>
-                <ul className="space-y-1.5 list-none p-0 m-0">
-                  {threadAlerts.map((alert) => (
-                    <li
-                      key={alert.threadId}
-                      className="flex items-center gap-1 rounded-xl pl-3 pr-1 py-1"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        color: 'var(--ailora-text-primary)',
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onOpenThreadAlert?.(alert.threadId)}
-                        className="flex-1 min-w-0 flex flex-col gap-0.5 text-left text-xs border-0 bg-transparent p-0 py-1 cursor-pointer"
-                        style={{ color: 'inherit' }}
-                      >
-                        <span className="font-medium truncate">{alert.threadTitle}</span>
-                        {alert.excerpt ? (
-                          <span
-                            className="truncate text-xs"
-                            style={{ color: 'var(--ailora-text-secondary)' }}
-                          >
-                            {alert.excerpt}
-                          </span>
-                        ) : null}
-                      </button>
-                      {onDismissThreadAlert ? (
-                        <button
-                          type="button"
-                          aria-label={copy.closeLabel}
-                          onClick={() => onDismissThreadAlert(alert.threadId)}
-                          className="reminder-dismiss-icon-btn shrink-0"
-                        >
-                          <AnimatedX size={15} weight="regular" />
-                        </button>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-            {displayedReminders.length > 0 ? (
-              <div className="space-y-2.5" data-testid="companion-reminders">
-                <div className="flex items-center justify-between gap-2 px-1">
+        <div
+          id={`companion-panel-${activeTab}`}
+          role="tabpanel"
+          aria-labelledby={`companion-tab-${activeTab}`}
+          className="flex-1 min-h-0 overflow-y-auto px-4 py-4 pb-8 ailora-panel-scroll space-y-5"
+        >
+          {activeTab === 'tracks' ? (
+            <>
+              {/* Top Block: 约定 (Routines) */}
+              {orderedRoutines.length > 0 ? (
+                <section data-section="commitments" className="space-y-2">
                   <div
-                    className="text-xs font-medium"
+                    className="text-xs font-medium px-1"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    {copy.common.companionReminders}
+                    {copy.companionCommitments}
                   </div>
-                  {onDismissAllReminders && visibleReminders.length > 0 ? (
-                    <ShredderButton
-                      label={copy.common.companionMarkAllRead}
-                      disabled={dismissingAllReminders}
-                      onShred={dismissAllReminders}
-                      className="reminder-mark-all-btn"
-                    />
-                  ) : null}
-                </div>
-                <ul
-                  ref={reminderListRef}
-                  className="space-y-1.5 list-none p-0 m-0 flex flex-col gap-1.5"
-                >
-                  {displayedReminders.map(({ item, leaving }) => {
-                    const linkedRequest =
-                      item.kind === 'run_alert' ? undefined : findRequestForAttention(item);
-                    const dismissing = dismissingReminderIds.includes(item.id);
-                    return (
-                      <li
-                        key={item.id}
-                        data-reminder-id={item.id}
-                        data-reminder-kind={item.kind}
-                        data-leaving={leaving ? 'true' : 'false'}
-                        className="reminder-row"
-                      >
-                        <div
-                          className="reminder-surface flex items-center gap-2 rounded-xl pl-3 pr-1.5 py-1 text-xs"
-                          style={{
-                            background: 'var(--ailora-surface-elevated)',
-                            color: 'var(--ailora-text-primary)',
-                          }}
-                        >
-                          {item.kind === 'run_alert' ? (
-                            <button
-                              type="button"
-                              onClick={() => onInspectRun(item.ref_id)}
-                              className="min-w-0 flex-1 text-left border-0 bg-transparent p-0 cursor-pointer"
-                              style={{ color: 'inherit', minHeight: 44 }}
-                            >
-                              <span className="block break-words">
-                                {stripInlineMarkdownForPlainTitle(item.title)}
-                              </span>
-                            </button>
-                          ) : linkedRequest ? (
-                            <button
-                              type="button"
-                              onClick={() => onInspectRequest(linkedRequest.id)}
-                              className="min-w-0 flex-1 text-left border-0 bg-transparent p-0 cursor-pointer"
-                              style={{ color: 'inherit', minHeight: 44 }}
-                            >
-                              <span className="block break-words">
-                                {stripInlineMarkdownForPlainTitle(item.title)}
-                              </span>
-                            </button>
-                          ) : (
+                  <ul className="space-y-1.5 list-none p-0 m-0">
+                    {visibleRoutines.map((rt) => {
+                      const isEnabled = rt.enabled === 1;
+                      const isOneShot = rt.cron_expr.trim() === '@once';
+                      return (
+                        <li key={rt.id}>
+                          <button
+                            type="button"
+                            onClick={() => onInspectRoutine?.(rt.id)}
+                            className="w-full text-left flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-xs border-0 cursor-pointer "
+                            style={{
+                              background: 'var(--ailora-surface-elevated)',
+                              opacity: isEnabled ? 1 : 0.62,
+                            }}
+                          >
                             <span
-                              className="min-w-0 flex-1 flex items-center"
-                              style={{ minHeight: 44 }}
+                              className="companion-routine-badge"
+                              data-kind={isOneShot ? 'once' : 'recurring'}
+                              aria-hidden="true"
                             >
-                              <span className="block break-words">
-                                {stripInlineMarkdownForPlainTitle(item.title)}
+                              {isOneShot ? (
+                                <AnimatedClock size={18} weight="regular" />
+                              ) : (
+                                <AnimatedCalendarDays size={18} weight="regular" />
+                              )}
+                            </span>
+                            <span className="min-w-0 flex-1 space-y-0.5">
+                              <span className="block truncate font-medium text-xs">
+                                {stripInlineMarkdownForPlainTitle(rt.title)}
+                              </span>
+                              <span
+                                className="block text-xs leading-snug"
+                                style={{ color: 'var(--ailora-text-secondary)' }}
+                              >
+                                {formatCommitmentNextRun(
+                                  rt.next_run_at,
+                                  isEnabled,
+                                  locale,
+                                  timezone,
+                                )}
+                              </span>
+                              <span
+                                className="block text-xs leading-snug"
+                                style={{ color: 'var(--ailora-text-muted)' }}
+                              >
+                                {formatCommitmentCadence(rt.cron_expr, locale)}
                               </span>
                             </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {orderedRoutines.length > 3 ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllCommitments((v) => !v)}
+                      className="w-full text-center py-1 text-xs border-0 bg-transparent cursor-pointer"
+                      style={{ color: 'var(--ailora-text-secondary)' }}
+                    >
+                      {showAllCommitments
+                        ? copy.companionCollapseCommitments
+                        : copy.companionShowAllCommitments}
+                    </button>
+                  ) : null}
+                </section>
+              ) : null}
+
+              {/* Active tasks board (4.5): same runs data, current-state view; hidden when empty */}
+              <Suspense fallback={null}>
+                <ActiveRunsBoard
+                  runs={runs}
+                  requests={requests}
+                  copy={copy}
+                  locale={locale}
+                  timezone={timezone}
+                  onInspectRun={onInspectRun}
+                />
+              </Suspense>
+
+              {/* Desktop active browser session handle (when mobile browser tab is hidden) */}
+              {!showBrowserTab &&
+              sortedBrowserSessions.some((session) => session.state !== 'closed') ? (
+                <section
+                  className="space-y-1.5"
+                  data-section="desktop-active-browsers"
+                  aria-label={copy.browserActiveHeading}
+                >
+                  <div
+                    className="text-xs font-medium px-1"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {copy.browserActiveHeading}
+                  </div>
+                  <ul className="space-y-1.5 list-none p-0 m-0">
+                    {sortedBrowserSessions
+                      .filter((session) => session.state !== 'closed')
+                      .map((session) => (
+                        <li key={session.id}>
+                          <button
+                            type="button"
+                            onClick={() => onInspectBrowserSession?.(session.id)}
+                            className="ailora-hit w-full text-left flex items-start gap-2.5 rounded-xl px-3 py-2 text-xs border-0 cursor-pointer"
+                            style={{
+                              background: 'var(--ailora-surface-elevated)',
+                              color: 'var(--ailora-text-primary)',
+                            }}
+                          >
+                            <span
+                              className="shrink-0 mt-0.5 inline-flex"
+                              style={{ color: 'var(--ailora-accent-indigo)' }}
+                            >
+                              <AnimatedCompass size={16} weight="regular" />
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate font-medium">
+                                {session.title || session.site || session.url}
+                              </span>
+                              <span
+                                className="block truncate mt-0.5"
+                                style={{ color: 'var(--ailora-text-muted)' }}
+                              >
+                                {session.site || session.url} · {browserStateLabel(session)}
+                              </span>
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                  </ul>
+                </section>
+              ) : null}
+
+              {/* Chronological Date-Grouped Footprints (zero extra header noise) */}
+              {groupedRuns.length === 0 && orderedRoutines.length === 0 ? (
+                <div
+                  className="py-10 text-center text-xs"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {copy.common.companionQuietDesk}
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {groupedRuns.map((bucket, bucketIndex) => {
+                    const defaultCollapsed = bucketIndex > 1;
+                    const isCollapsed = collapsedDays[bucket.label] ?? defaultCollapsed;
+                    return (
+                      <section
+                        key={bucket.label}
+                        data-section="footprint-dates"
+                        className="space-y-1.5"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleDay(bucket.label, defaultCollapsed)}
+                          className="flex items-center gap-1 px-1 py-0.5 text-xs font-medium border-0 bg-transparent cursor-pointer"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {isCollapsed ? (
+                            <ChevronRight size={16} aria-hidden="true" />
+                          ) : (
+                            <ChevronDown size={16} aria-hidden="true" />
                           )}
-                          {onDismissReminder ? (
-                            <ShredderButton
-                              label=""
-                              disabled={dismissing}
-                              aria-label={copy.common.companionReminderDismissAriaTemplate.replace(
-                                '{title}',
-                                item.title,
-                              )}
-                              onShred={() => dismissReminder(item)}
-                              icon={<AnimatedX size={16} weight="regular" />}
-                              className="reminder-dismiss-icon-btn px-0 min-w-[36px] min-h-[36px] justify-center"
-                            />
-                          ) : null}
-                        </div>
-                      </li>
+                          <span>{bucket.label}</span>
+                        </button>
+
+                        {!isCollapsed ? (
+                          <ul className="space-y-1 list-none p-0 m-0">
+                            {bucket.items.map((run) => {
+                              const isWaiting =
+                                run.status === 'awaiting_approval' ||
+                                run.status === 'awaiting_user';
+                              const isRunning = run.status === 'running' || run.status === 'queued';
+                              const rawSubtitle =
+                                isRunning || isWaiting
+                                  ? run.active_step_name || run.summary_md || ''
+                                  : run.summary_md || run.active_step_name || '';
+                              const fallbackSubtitle = rawSubtitle
+                                .replace(/[#*`>_~[\]]/g, ' ')
+                                .replace(/\s+/g, ' ')
+                                .trim();
+                              const plan = run.plan;
+                              const subtitle =
+                                run.has_plan && plan && plan.total > 0
+                                  ? isRunning
+                                    ? `${plan.done}/${plan.total} · ${plan.current_step_title || fallbackSubtitle}`
+                                    : copy.common.companionStepsDoneTemplate
+                                        .replace('{done}', String(plan.done))
+                                        .replace('{total}', String(plan.total))
+                                  : fallbackSubtitle;
+                              return (
+                                <li key={run.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => onInspectRun(run.id)}
+                                    data-run-id={run.id}
+                                    data-status={run.status}
+                                    className="w-full flex items-start justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs cursor-pointer border-0 "
+                                    style={{
+                                      background: 'var(--ailora-surface-elevated)',
+                                      color: 'var(--ailora-text-primary)',
+                                      boxShadow: isWaiting
+                                        ? 'inset 2px 0 0 var(--ailora-accent-amber)'
+                                        : undefined,
+                                    }}
+                                  >
+                                    <div className="min-w-0 flex-1 space-y-0.5">
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        {isWaiting ? (
+                                          <span
+                                            className="shrink-0 inline-flex"
+                                            style={{ color: 'var(--ailora-accent-amber)' }}
+                                          >
+                                            <AnimatedClock size={16} weight="regular" />
+                                          </span>
+                                        ) : isRunning ? (
+                                          <Loader2
+                                            size={16}
+                                            className="animate-spin motion-reduce:animate-none shrink-0"
+                                            style={{ color: 'var(--ailora-text-secondary)' }}
+                                            aria-hidden="true"
+                                          />
+                                        ) : null}
+                                        <span className="truncate font-medium">
+                                          {stripInlineMarkdownForPlainTitle(run.title)}
+                                        </span>
+                                        {isWaiting ? (
+                                          <span className="active-run-badge">
+                                            {copy.common.companionWaitingBadge}
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                      {subtitle ? (
+                                        <div
+                                          className="truncate text-xs"
+                                          style={{ color: 'var(--ailora-text-muted)' }}
+                                        >
+                                          {subtitle}
+                                        </div>
+                                      ) : null}
+                                    </div>
+                                    <span
+                                      className="inline-flex items-center gap-1.5 shrink-0 pt-0.5"
+                                      style={{ color: 'var(--ailora-text-muted)' }}
+                                    >
+                                      {(run.child_run_count ?? 0) > 0 ? (
+                                        <span
+                                          className="rounded-full px-1.5 py-0.5 text-xs"
+                                          style={{ background: 'var(--ailora-surface-subtle)' }}
+                                        >
+                                          +{run.child_run_count}
+                                        </span>
+                                      ) : null}
+                                      <span>
+                                        {formatShortTime(run.updated_at, locale, timezone)}
+                                      </span>
+                                    </span>
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        ) : null}
+                      </section>
                     );
                   })}
-                </ul>
-              </div>
-            ) : null}
-            {requests.length === 0 &&
-            displayedReminders.length === 0 &&
-            threadAlerts.length === 0 ? (
-              <div
-                className="py-10 flex flex-col items-center gap-2 text-center text-xs"
-                style={{ color: 'var(--ailora-text-muted)' }}
-              >
-                <img
-                  src="/assets/companion/chibi-tea.webp"
-                  alt=""
-                  width={96}
-                  height={96}
-                  loading="lazy"
-                  decoding="async"
-                  aria-hidden="true"
-                  className="ailora-ink-cutout"
-                />
-                <span>{copy.common.companionRequestsEmpty}</span>
-              </div>
-            ) : requests.length > 0 ? (
-              <ul
-                className={
-                  threadAlerts.length > 0 || displayedReminders.length > 0
-                    ? 'space-y-1.5 list-none p-0 m-0 pt-4 border-t border-[color:var(--ailora-border-subtle)]'
-                    : 'space-y-1.5 list-none p-0 m-0'
-                }
-              >
-                {requests.map((req) => {
-                  const isPositive = req.status === 'approved' || req.status === 'answered';
-                  const isNegative =
-                    req.status === 'denied' || req.status === 'rejected' || req.status === 'stale';
-                  const pillBg = isPositive
-                    ? 'rgba(61, 116, 87, 0.14)'
-                    : isNegative
-                      ? 'rgba(179, 69, 59, 0.14)'
-                      : req.status === 'pending'
-                        ? 'rgba(176, 116, 40, 0.15)'
-                        : 'var(--ailora-surface-subtle)';
-                  const pillInk = isPositive
-                    ? 'var(--ailora-accent-sage)'
-                    : isNegative
-                      ? 'var(--ailora-accent-danger)'
-                      : req.status === 'pending'
-                        ? 'var(--ailora-accent-amber)'
-                        : 'var(--ailora-text-muted)';
+                </div>
+              )}
+            </>
+          ) : null}
 
-                  return (
-                    <li key={req.id}>
-                      <button
-                        type="button"
-                        onClick={() => onInspectRequest(req.id)}
-                        className="w-full flex flex-col gap-1.5 rounded-xl px-3 py-2.5 text-left text-xs border-0 cursor-pointer "
+          {activeTab === 'requests' ? (
+            <section className="space-y-4">
+              {threadAlerts.length > 0 ? (
+                <div className="space-y-1.5" data-testid="companion-thread-alerts">
+                  <div
+                    className="text-xs font-medium px-1"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {copy.common.companionThreadAlertsTitle}
+                  </div>
+                  <ul className="space-y-1.5 list-none p-0 m-0">
+                    {threadAlerts.map((alert) => (
+                      <li
+                        key={alert.threadId}
+                        className="flex items-center gap-1 rounded-xl pl-3 pr-1 py-1"
                         style={{
                           background: 'var(--ailora-surface-elevated)',
                           color: 'var(--ailora-text-primary)',
                         }}
                       >
-                        <span className="flex items-center justify-between gap-2">
-                          <span className="min-w-0 flex-1 truncate font-medium">
-                            {stripInlineMarkdownForPlainTitle(
-                              req.title ||
-                                (req.card_kind === 'email_setup'
-                                  ? copy.chat.setupEmailDefaultTitle
-                                  : req.card_kind === 'external_agent_setup'
-                                    ? copy.chat.setupExternalAgentDefaultTitle
-                                    : ''),
-                            )}
-                          </span>
-                          <span className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onOpenThreadAlert?.(alert.threadId)}
+                          className="flex-1 min-w-0 flex flex-col gap-0.5 text-left text-xs border-0 bg-transparent p-0 py-1 cursor-pointer"
+                          style={{ color: 'inherit' }}
+                        >
+                          <span className="font-medium truncate">{alert.threadTitle}</span>
+                          {alert.excerpt ? (
                             <span
-                              className="rounded-full px-2 py-0.5 text-xs font-medium"
-                              style={{ background: pillBg, color: pillInk }}
+                              className="truncate text-xs"
+                              style={{ color: 'var(--ailora-text-secondary)' }}
                             >
-                              {req.dismissed_at
-                                ? copy.requestStatus.dismissed
-                                : ((copy.requestStatus as Record<string, string>)[req.status] ??
-                                  req.status)}
+                              {alert.excerpt}
                             </span>
-                            <ChevronRight
-                              size={16}
-                              aria-hidden="true"
-                              style={{ color: 'var(--ailora-text-muted)' }}
-                            />
-                          </span>
-                        </span>
-                        <span className="flex items-start justify-between gap-2">
-                          <span
-                            className="min-w-0 flex-1 line-clamp-2 break-words text-xs leading-relaxed"
-                            style={{ color: 'var(--ailora-text-muted)' }}
+                          ) : null}
+                        </button>
+                        {onDismissThreadAlert ? (
+                          <button
+                            type="button"
+                            aria-label={copy.closeLabel}
+                            onClick={() => onDismissThreadAlert(alert.threadId)}
+                            className="reminder-dismiss-icon-btn shrink-0"
                           >
-                            {req.subtitle ?? ''}
-                          </span>
-                          <span
-                            className="shrink-0 text-right"
+                            <AnimatedX size={15} weight="regular" />
+                          </button>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {displayedReminders.length > 0 ? (
+                <div className="space-y-2.5" data-testid="companion-reminders">
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <div
+                      className="text-xs font-medium"
+                      style={{ color: 'var(--ailora-text-muted)' }}
+                    >
+                      {copy.common.companionReminders}
+                    </div>
+                    {onDismissAllReminders && visibleReminders.length > 0 ? (
+                      <ShredderButton
+                        label={copy.common.companionMarkAllRead}
+                        disabled={dismissingAllReminders}
+                        onShred={dismissAllReminders}
+                        className="reminder-mark-all-btn"
+                      />
+                    ) : null}
+                  </div>
+                  <ul
+                    ref={reminderListRef}
+                    className="space-y-1.5 list-none p-0 m-0 flex flex-col gap-1.5"
+                  >
+                    {displayedReminders.map(({ item, leaving }) => {
+                      const linkedRequest =
+                        item.kind === 'run_alert' ? undefined : findRequestForAttention(item);
+                      const dismissing = dismissingReminderIds.includes(item.id);
+                      return (
+                        <li
+                          key={item.id}
+                          data-reminder-id={item.id}
+                          data-reminder-kind={item.kind}
+                          data-leaving={leaving ? 'true' : 'false'}
+                          className="reminder-row"
+                        >
+                          <div
+                            className="reminder-surface flex items-center gap-2 rounded-xl pl-3 pr-1.5 py-1 text-xs"
                             style={{
-                              color: 'var(--ailora-text-muted)',
-                              fontSize: 'var(--ailora-text-xs)',
+                              background: 'var(--ailora-surface-elevated)',
+                              color: 'var(--ailora-text-primary)',
                             }}
                           >
-                            <span className="block">
-                              {formatDeskDate(req.created_at, locale, timezone)}
-                            </span>
-                            {req.status === 'pending' ? (
-                              <span className="block">
-                                {copy.common.companionRequestWaitingTemplate.replace(
-                                  '{elapsed}',
-                                  formatWaitElapsed(req.created_at, Date.now(), locale),
+                            {item.kind === 'run_alert' ? (
+                              <button
+                                type="button"
+                                onClick={() => onInspectRun(item.ref_id)}
+                                className="min-w-0 flex-1 text-left border-0 bg-transparent p-0 cursor-pointer"
+                                style={{ color: 'inherit', minHeight: 44 }}
+                              >
+                                <span className="block break-words">
+                                  {stripInlineMarkdownForPlainTitle(item.title)}
+                                </span>
+                              </button>
+                            ) : linkedRequest ? (
+                              <button
+                                type="button"
+                                onClick={() => onInspectRequest(linkedRequest.id)}
+                                className="min-w-0 flex-1 text-left border-0 bg-transparent p-0 cursor-pointer"
+                                style={{ color: 'inherit', minHeight: 44 }}
+                              >
+                                <span className="block break-words">
+                                  {stripInlineMarkdownForPlainTitle(item.title)}
+                                </span>
+                              </button>
+                            ) : (
+                              <span
+                                className="min-w-0 flex-1 flex items-center"
+                                style={{ minHeight: 44 }}
+                              >
+                                <span className="block break-words">
+                                  {stripInlineMarkdownForPlainTitle(item.title)}
+                                </span>
+                              </span>
+                            )}
+                            {onDismissReminder ? (
+                              <ShredderButton
+                                label=""
+                                disabled={dismissing}
+                                aria-label={copy.common.companionReminderDismissAriaTemplate.replace(
+                                  '{title}',
+                                  item.title,
                                 )}
-                              </span>
+                                onShred={() => dismissReminder(item)}
+                                icon={<AnimatedX size={16} weight="regular" />}
+                                className="reminder-dismiss-icon-btn px-0 min-w-[36px] min-h-[36px] justify-center"
+                              />
                             ) : null}
-                            {req.status === 'pending' &&
-                            formatLongPendingHint(req.created_at, Date.now(), locale) ? (
-                              <span className="block cp-wait-hint">
-                                {formatLongPendingHint(req.created_at, Date.now(), locale)}
-                              </span>
-                            ) : null}
-                          </span>
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : null}
-          </section>
-        ) : null}
-
-        {activeTab === 'personality' ? (
-          <section className="space-y-2.5">
-            {receiptEntry && onOpenReceipt ? (
-              <button
-                type="button"
-                data-receipt-entry="true"
-                onClick={() => onOpenReceipt(receiptEntry.messageId)}
-                className="w-full text-left rounded-2xl px-4 py-3.5 cursor-pointer transition-[transform,opacity] hover:-translate-y-0.5 active:scale-[0.99]"
-                style={{
-                  background: 'var(--ailora-surface-elevated)',
-                  border: '1px solid var(--ailora-border-subtle)',
-                  boxShadow: '0 2px 10px rgba(0, 0, 0, 0.03)',
-                  color: 'var(--ailora-text-primary)',
-                }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="ailora-serif text-base font-medium inline-flex items-center gap-2">
-                    <Quotes
-                      size={16}
-                      aria-hidden="true"
-                      style={{ color: 'var(--ailora-accent-seal)' }}
-                    />
-                    {copy.receiptEntryTitle}
-                  </span>
-                  <ChevronRight
-                    size={16}
-                    aria-hidden="true"
-                    style={{ color: 'var(--ailora-text-muted)' }}
-                  />
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
                 </div>
+              ) : null}
+              {requests.length === 0 &&
+              displayedReminders.length === 0 &&
+              threadAlerts.length === 0 ? (
                 <div
-                  className="mt-1.5 text-xs truncate"
+                  className="py-10 flex flex-col items-center gap-2 text-center text-xs"
                   style={{ color: 'var(--ailora-text-muted)' }}
                 >
-                  {receiptEntry.excerpt?.trim() || copy.receiptEntryDesc}
+                  <img
+                    src="/assets/companion/chibi-tea.webp"
+                    alt=""
+                    width={96}
+                    height={96}
+                    loading="lazy"
+                    decoding="async"
+                    aria-hidden="true"
+                    className="ailora-ink-cutout"
+                  />
+                  <span>{copy.common.companionRequestsEmpty}</span>
                 </div>
-              </button>
-            ) : null}
-            {(['IDENTITY.md', 'SOUL.md', 'USER.md', 'MEMORY.md'] as const).map((docKey) => {
-              const doc = identityDocs.find((d) => d.doc_key === docKey);
-              const excerpt = doc ? stripDocExcerpt(doc.content_md) : '';
-              return (
+              ) : requests.length > 0 ? (
+                <ul
+                  className={
+                    threadAlerts.length > 0 || displayedReminders.length > 0
+                      ? 'space-y-1.5 list-none p-0 m-0 pt-4 border-t border-[color:var(--ailora-border-subtle)]'
+                      : 'space-y-1.5 list-none p-0 m-0'
+                  }
+                >
+                  {requests.map((req) => {
+                    const isPositive = req.status === 'approved' || req.status === 'answered';
+                    const isNegative =
+                      req.status === 'denied' ||
+                      req.status === 'rejected' ||
+                      req.status === 'stale';
+                    const pillBg = isPositive
+                      ? 'rgba(61, 116, 87, 0.14)'
+                      : isNegative
+                        ? 'rgba(179, 69, 59, 0.14)'
+                        : req.status === 'pending'
+                          ? 'rgba(176, 116, 40, 0.15)'
+                          : 'var(--ailora-surface-subtle)';
+                    const pillInk = isPositive
+                      ? 'var(--ailora-accent-sage)'
+                      : isNegative
+                        ? 'var(--ailora-accent-danger)'
+                        : req.status === 'pending'
+                          ? 'var(--ailora-accent-amber)'
+                          : 'var(--ailora-text-muted)';
+
+                    return (
+                      <li key={req.id}>
+                        <button
+                          type="button"
+                          onClick={() => onInspectRequest(req.id)}
+                          className="w-full flex flex-col gap-1.5 rounded-xl px-3 py-2.5 text-left text-xs border-0 cursor-pointer "
+                          style={{
+                            background: 'var(--ailora-surface-elevated)',
+                            color: 'var(--ailora-text-primary)',
+                          }}
+                        >
+                          <span className="flex items-center justify-between gap-2">
+                            <span className="min-w-0 flex-1 truncate font-medium">
+                              {stripInlineMarkdownForPlainTitle(
+                                req.title ||
+                                  (req.card_kind === 'email_setup'
+                                    ? copy.chat.setupEmailDefaultTitle
+                                    : req.card_kind === 'external_agent_setup'
+                                      ? copy.chat.setupExternalAgentDefaultTitle
+                                      : ''),
+                              )}
+                            </span>
+                            <span className="flex items-center gap-1.5 shrink-0">
+                              <span
+                                className="rounded-full px-2 py-0.5 text-xs font-medium"
+                                style={{ background: pillBg, color: pillInk }}
+                              >
+                                {req.dismissed_at
+                                  ? copy.requestStatus.dismissed
+                                  : ((copy.requestStatus as Record<string, string>)[req.status] ??
+                                    req.status)}
+                              </span>
+                              <ChevronRight
+                                size={16}
+                                aria-hidden="true"
+                                style={{ color: 'var(--ailora-text-muted)' }}
+                              />
+                            </span>
+                          </span>
+                          <span className="flex items-start justify-between gap-2">
+                            <span
+                              className="min-w-0 flex-1 line-clamp-2 break-words text-xs leading-relaxed"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {req.subtitle ?? ''}
+                            </span>
+                            <span
+                              className="shrink-0 text-right"
+                              style={{
+                                color: 'var(--ailora-text-muted)',
+                                fontSize: 'var(--ailora-text-xs)',
+                              }}
+                            >
+                              <span className="block">
+                                {formatDeskDate(req.created_at, locale, timezone)}
+                              </span>
+                              {req.status === 'pending' ? (
+                                <span className="block">
+                                  {copy.common.companionRequestWaitingTemplate.replace(
+                                    '{elapsed}',
+                                    formatWaitElapsed(req.created_at, Date.now(), locale),
+                                  )}
+                                </span>
+                              ) : null}
+                              {req.status === 'pending' &&
+                              formatLongPendingHint(req.created_at, Date.now(), locale) ? (
+                                <span className="block cp-wait-hint">
+                                  {formatLongPendingHint(req.created_at, Date.now(), locale)}
+                                </span>
+                              ) : null}
+                            </span>
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
+            </section>
+          ) : null}
+
+          {activeTab === 'personality' ? (
+            <section className="space-y-2.5">
+              {receiptEntry && onOpenReceipt ? (
                 <button
-                  key={docKey}
                   type="button"
-                  onClick={() => onOpenIdentityDoc(docKey)}
+                  data-receipt-entry="true"
+                  onClick={() => onOpenReceipt(receiptEntry.messageId)}
                   className="w-full text-left rounded-2xl px-4 py-3.5 cursor-pointer transition-[transform,opacity] hover:-translate-y-0.5 active:scale-[0.99]"
                   style={{
                     background: 'var(--ailora-surface-elevated)',
@@ -1222,97 +1251,140 @@ export function CompanionPanel({
                   }}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="ailora-serif text-base font-medium">
-                      {copy.docTitles[docKey]}
+                    <span className="ailora-serif text-base font-medium inline-flex items-center gap-2">
+                      <Quotes
+                        size={16}
+                        aria-hidden="true"
+                        style={{ color: 'var(--ailora-accent-seal)' }}
+                      />
+                      {copy.receiptEntryTitle}
                     </span>
-                    <span
-                      className="h-1.5 w-1.5 rounded-full shrink-0"
-                      style={{
-                        background:
-                          docKey === 'IDENTITY.md'
-                            ? 'var(--ailora-accent-seal)'
-                            : docKey === 'SOUL.md'
-                              ? 'var(--ailora-accent-indigo)'
-                              : docKey === 'USER.md'
-                                ? 'var(--ailora-accent-amber)'
-                                : 'var(--ailora-accent-sage)',
-                      }}
+                    <ChevronRight
+                      size={16}
+                      aria-hidden="true"
+                      style={{ color: 'var(--ailora-text-muted)' }}
                     />
                   </div>
-                  {excerpt ? (
-                    <div
-                      className="mt-1.5 text-xs truncate"
-                      style={{ color: 'var(--ailora-text-muted)' }}
-                    >
-                      {excerpt}
-                    </div>
-                  ) : null}
+                  <div
+                    className="mt-1.5 text-xs truncate"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {receiptEntry.excerpt?.trim() || copy.receiptEntryDesc}
+                  </div>
                 </button>
-              );
-            })}
-          </section>
-        ) : null}
+              ) : null}
+              {(['IDENTITY.md', 'SOUL.md', 'USER.md', 'MEMORY.md'] as const).map((docKey) => {
+                const doc = identityDocs.find((d) => d.doc_key === docKey);
+                const excerpt = doc ? stripDocExcerpt(doc.content_md) : '';
+                return (
+                  <button
+                    key={docKey}
+                    type="button"
+                    onClick={() => onOpenIdentityDoc(docKey)}
+                    className="w-full text-left rounded-2xl px-4 py-3.5 cursor-pointer transition-[transform,opacity] hover:-translate-y-0.5 active:scale-[0.99]"
+                    style={{
+                      background: 'var(--ailora-surface-elevated)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                      boxShadow: '0 2px 10px rgba(0, 0, 0, 0.03)',
+                      color: 'var(--ailora-text-primary)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="ailora-serif text-base font-medium">
+                        {copy.docTitles[docKey]}
+                      </span>
+                      <span
+                        className="h-1.5 w-1.5 rounded-full shrink-0"
+                        style={{
+                          background:
+                            docKey === 'IDENTITY.md'
+                              ? 'var(--ailora-accent-seal)'
+                              : docKey === 'SOUL.md'
+                                ? 'var(--ailora-accent-indigo)'
+                                : docKey === 'USER.md'
+                                  ? 'var(--ailora-accent-amber)'
+                                  : 'var(--ailora-accent-sage)',
+                        }}
+                      />
+                    </div>
+                    {excerpt ? (
+                      <div
+                        className="mt-1.5 text-xs truncate"
+                        style={{ color: 'var(--ailora-text-muted)' }}
+                      >
+                        {excerpt}
+                      </div>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </section>
+          ) : null}
 
-        {activeTab === 'browser' && showBrowserTab ? (
-          <section className="space-y-2">
-            <div className="text-xs font-medium px-1" style={{ color: 'var(--ailora-text-muted)' }}>
-              {copy.browserDialogTitle}
-            </div>
-            {sortedBrowserSessions.length === 0 ? (
+          {activeTab === 'browser' && showBrowserTab ? (
+            <section className="space-y-2">
               <div
-                className="py-6 flex flex-col items-center gap-2 text-center text-xs"
+                className="text-xs font-medium px-1"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
-                <img
-                  src="/assets/companion/chibi-sleep.webp"
-                  alt=""
-                  width={92}
-                  height={92}
-                  loading="lazy"
-                  decoding="async"
-                  aria-hidden="true"
-                  className="ailora-ink-cutout"
-                />
-                <span>{copy.browserEmpty}</span>
+                {copy.browserDialogTitle}
               </div>
-            ) : (
-              <ul className="space-y-1.5 list-none p-0 m-0">
-                {sortedBrowserSessions.map((session) => (
-                  <li key={session.id}>
-                    <button
-                      type="button"
-                      onClick={() => onInspectBrowserSession?.(session.id)}
-                      className="w-full text-left flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-xs border-0 cursor-pointer "
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        opacity: session.state === 'closed' ? 0.62 : 1,
-                      }}
-                    >
-                      <span
-                        className="shrink-0 mt-0.5 inline-flex"
-                        style={{ color: 'var(--ailora-accent-indigo)' }}
+              {sortedBrowserSessions.length === 0 ? (
+                <div
+                  className="py-6 flex flex-col items-center gap-2 text-center text-xs"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  <img
+                    src="/assets/companion/chibi-sleep.webp"
+                    alt=""
+                    width={92}
+                    height={92}
+                    loading="lazy"
+                    decoding="async"
+                    aria-hidden="true"
+                    className="ailora-ink-cutout"
+                  />
+                  <span>{copy.browserEmpty}</span>
+                </div>
+              ) : (
+                <ul className="space-y-1.5 list-none p-0 m-0">
+                  {sortedBrowserSessions.map((session) => (
+                    <li key={session.id}>
+                      <button
+                        type="button"
+                        onClick={() => onInspectBrowserSession?.(session.id)}
+                        className="w-full text-left flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-xs border-0 cursor-pointer "
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          opacity: session.state === 'closed' ? 0.62 : 1,
+                        }}
                       >
-                        <AnimatedCompass size={18} weight="regular" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-medium">
-                          {session.title || session.site || session.url}
-                        </span>
                         <span
-                          className="block truncate mt-0.5"
-                          style={{ color: 'var(--ailora-text-muted)' }}
+                          className="shrink-0 mt-0.5 inline-flex"
+                          style={{ color: 'var(--ailora-accent-indigo)' }}
                         >
-                          {session.site || session.url} · {browserStateLabel(session)}
+                          <AnimatedCompass size={18} weight="regular" />
                         </span>
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        ) : null}
-      </div>
-    </aside>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium">
+                            {session.title || session.site || session.url}
+                          </span>
+                          <span
+                            className="block truncate mt-0.5"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            {session.site || session.url} · {browserStateLabel(session)}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          ) : null}
+        </div>
+      </aside>
+    </>
   );
 }

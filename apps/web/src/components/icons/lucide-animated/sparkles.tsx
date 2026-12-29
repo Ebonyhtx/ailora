@@ -49,7 +49,7 @@ const STAR_VARIANTS: Variants = {
   }),
 };
 
-const SparklesIcon = forwardRef<SparklesIconHandle, SparklesIconProps>(
+const SparklesIcon = /*#__PURE__*/ forwardRef<SparklesIconHandle, SparklesIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const starControls = useAnimation();
     const sparkleControls = useAnimation();

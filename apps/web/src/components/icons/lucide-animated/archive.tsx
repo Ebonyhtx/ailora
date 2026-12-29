@@ -47,7 +47,7 @@ const SECONDARY_PATH_VARIANTS: Variants = {
   animate: { d: 'M10 15h4' },
 };
 
-const ArchiveIcon = forwardRef<ArchiveIconHandle, ArchiveIconProps>(
+const ArchiveIcon = /*#__PURE__*/ forwardRef<ArchiveIconHandle, ArchiveIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

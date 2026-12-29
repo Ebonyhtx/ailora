@@ -21,7 +21,7 @@ const DEFAULT_TRANSITION: Transition = {
   duration: 0.5,
 };
 
-const ChevronLeftIcon = forwardRef<ChevronLeftIconHandle, ChevronLeftIconProps>(
+const ChevronLeftIcon = /*#__PURE__*/ forwardRef<ChevronLeftIconHandle, ChevronLeftIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

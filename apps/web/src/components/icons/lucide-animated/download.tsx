@@ -29,7 +29,7 @@ const ARROW_VARIANTS: Variants = {
   },
 };
 
-const DownloadIcon = forwardRef<DownloadIconHandle, DownloadIconProps>(
+const DownloadIcon = /*#__PURE__*/ forwardRef<DownloadIconHandle, DownloadIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

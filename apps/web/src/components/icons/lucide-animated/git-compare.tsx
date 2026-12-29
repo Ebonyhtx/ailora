@@ -23,7 +23,7 @@ const CALCULATE_DELAY = (i: number) => {
   return i * DURATION + 0.1;
 };
 
-const GitCompareIcon = forwardRef<GitCompareIconHandle, GitCompareIconProps>(
+const GitCompareIcon = /*#__PURE__*/ forwardRef<GitCompareIconHandle, GitCompareIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

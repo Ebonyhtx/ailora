@@ -21,7 +21,7 @@ const VARIANTS: Variants = {
   animate: { rotate: [0, -10, 10, -10, 0] },
 };
 
-const CircleHelpIcon = forwardRef<CircleHelpIconHandle, CircleHelpIconProps>(
+const CircleHelpIcon = /*#__PURE__*/ forwardRef<CircleHelpIconHandle, CircleHelpIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

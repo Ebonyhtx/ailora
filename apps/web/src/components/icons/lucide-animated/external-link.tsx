@@ -35,7 +35,7 @@ const ARROW_VARIANTS: Variants = {
   },
 };
 
-const ExternalLinkIcon = forwardRef<ExternalLinkIconHandle, ExternalLinkIconProps>(
+const ExternalLinkIcon = /*#__PURE__*/ forwardRef<ExternalLinkIconHandle, ExternalLinkIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

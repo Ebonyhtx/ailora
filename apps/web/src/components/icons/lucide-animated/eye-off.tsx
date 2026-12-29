@@ -26,7 +26,7 @@ const PATH_VARIANTS: Variants = {
   },
 };
 
-const EyeOffIcon = forwardRef<EyeOffIconHandle, EyeOffIconProps>(
+const EyeOffIcon = /*#__PURE__*/ forwardRef<EyeOffIconHandle, EyeOffIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

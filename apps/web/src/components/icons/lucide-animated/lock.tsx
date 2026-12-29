@@ -15,7 +15,7 @@ interface LockIconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const LockIcon = forwardRef<LockIconHandle, LockIconProps>(
+const LockIcon = /*#__PURE__*/ forwardRef<LockIconHandle, LockIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

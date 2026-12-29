@@ -23,7 +23,7 @@ const DEFAULT_TRANSITION: Transition = {
   mass: 1,
 };
 
-const CopyIcon = forwardRef<CopyIconHandle, CopyIconProps>(
+const CopyIcon = /*#__PURE__*/ forwardRef<CopyIconHandle, CopyIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

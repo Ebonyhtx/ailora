@@ -12,6 +12,9 @@ import { createZipArchive, type ZipInputEntry } from './zip.js';
 export const BROWSER_EXTENSION_BUNDLE_FILES: readonly string[] = [
   'manifest.json',
   'background.js',
+  'lib/url-policy.js',
+  'lib/key-map.js',
+  'lib/redline-inspector.js',
   'sidepanel.html',
   'sidepanel.js',
   'sidepanel.css',

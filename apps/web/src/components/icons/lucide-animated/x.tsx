@@ -27,7 +27,7 @@ const PATH_VARIANTS: Variants = {
   },
 };
 
-const XIcon = forwardRef<XIconHandle, XIconProps>(
+const XIcon = /*#__PURE__*/ forwardRef<XIconHandle, XIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

@@ -22,6 +22,12 @@ const targetServerHint = document.getElementById('targetServerHint');
 const autoPairBtn = document.getElementById('autoPair');
 
 const companionView = document.getElementById('companionView');
+const threadBar = document.getElementById('threadBar');
+const threadLabel = document.getElementById('threadLabel');
+const threadSelect = document.getElementById('threadSelect');
+const reconnectBanner = document.getElementById('reconnectBanner');
+const reconnectText = document.getElementById('reconnectText');
+const reconnectRetryBtn = document.getElementById('reconnectRetry');
 const tabInfoEl = document.getElementById('tabInfo');
 const tabBadgeEl = document.getElementById('tabBadge');
 const companionToggleBtn = document.getElementById('companionToggle');
@@ -70,26 +76,99 @@ const SYSTEM_NOTICE_LABELS = {
   run_started: 'Ailora 正在执行任务…',
 };
 
+const UI_COPY = {
+  'zh-CN': {
+    connected: '已连接 · 在线陪伴',
+    connecting: '正在连接 Ailora…',
+    reconnecting: '连接已暂时断开，正在自动重连…',
+    idle: '尚未连接',
+    disconnected: '已断开连接',
+    waiting: '等待连接…',
+    threadLabel: '对话',
+    mainThread: '主对话',
+    retry: '重试',
+    thinking: '正在思考…',
+    working: 'Ailora 正在处理任务…',
+    onePending: '有 1 项待你确认的事项',
+    manyPending: (n) => `有 ${n} 项待你确认的事项`,
+    openDeskHint: '请在 Ailora 工作台查看并确认。',
+    placeholder: '给 Ailora 发消息，或让我操作当前网页…',
+  },
+  'en-US': {
+    connected: 'Connected · Companion ready',
+    connecting: 'Connecting to Ailora…',
+    reconnecting: 'Connection paused — reconnecting automatically…',
+    idle: 'Not connected',
+    disconnected: 'Disconnected',
+    waiting: 'Waiting to connect…',
+    threadLabel: 'Thread',
+    mainThread: 'Main dialogue',
+    retry: 'Retry',
+    thinking: 'Thinking…',
+    working: 'Ailora is working…',
+    onePending: '1 item waiting for your review',
+    manyPending: (n) => `${n} items waiting for your review`,
+    openDeskHint: 'Open Ailora Desk to review and confirm.',
+    placeholder: 'Message Ailora, or ask me to work on this page…',
+  },
+};
+
 const state = {
   initialized: false,
   connected: false,
   hasToken: false,
+  hasLoadedCompanion: false,
   autoConnect: false,
   companionEnabled: true,
   appOrigin: 'http://127.0.0.1:8080',
   bridgeUrl: 'ws://127.0.0.1:8080/browser-bridge',
+  theme: undefined,
+  locale: 'zh-CN',
+  activeThreadId: 'thread_main',
+  threads: [],
   grantedOrigins: {},
   neverShareHosts: [],
   currentTab: null,
   messages: [],
   pendingApprovals: [],
+  pendingCheckpoints: [],
+  threadProgress: null,
   streaming: null,
   liveActivity: null,
   busyConnecting: false,
   busySending: false,
   disconnectedManually: false,
   syncTimer: null,
+  lastRenderedMessageSig: '',
+  pendingSendsByRequestId: {},
 };
+
+let streamingBubbleEl = null;
+
+function copy() {
+  return UI_COPY[state.locale] || UI_COPY['zh-CN'];
+}
+
+function applyUiPrefs(prefs = {}) {
+  if (typeof prefs.theme === 'string' && prefs.theme) {
+    state.theme = prefs.theme;
+    if (prefs.theme === 'midnight-study' || prefs.theme === 'ink-slate') {
+      document.documentElement.dataset.theme = 'dark';
+    } else if (prefs.theme === 'cotton-paper' || prefs.theme === 'celadon-mist') {
+      document.documentElement.dataset.theme = 'light';
+    } else {
+      delete document.documentElement.dataset.theme;
+    }
+  }
+  if (typeof prefs.locale === 'string' && prefs.locale) {
+    state.locale = prefs.locale.toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN';
+    document.documentElement.lang = state.locale;
+    if (threadLabel) threadLabel.textContent = copy().threadLabel;
+    if (reconnectText) reconnectText.textContent = copy().reconnecting;
+    if (reconnectRetryBtn) reconnectRetryBtn.textContent = copy().retry;
+    chatInput.placeholder = copy().placeholder;
+  }
+}
 
 function showNotice(text) {
   if (!text) return;
@@ -296,27 +375,64 @@ function renderConnectionViews() {
   disconnectBtn.disabled = !state.connected;
   revokeTokenBtn.disabled = !state.hasToken && !state.connected;
 
+  const t = copy();
   if (state.connected) {
     state.disconnectedManually = false;
-    setStatusDisplay('已连接 · 在线陪伴', 'connected');
+    state.hasLoadedCompanion = true;
+    setStatusDisplay(t.connected, 'connected');
     onboardingCard.hidden = true;
     companionView.hidden = false;
+    if (reconnectBanner) reconnectBanner.hidden = true;
+  } else if (state.hasToken && !state.disconnectedManually && state.hasLoadedCompanion) {
+    // ADR-0114: Keep mounted chat history intact behind a calm reconnect banner across
+    // brief disconnects or MV3 service worker wakes instead of bouncing to onboarding.
+    setStatusDisplay(state.busyConnecting ? t.connecting : t.waiting, 'connecting');
+    onboardingCard.hidden = true;
+    companionView.hidden = false;
+    if (reconnectBanner) reconnectBanner.hidden = false;
   } else if (state.busyConnecting) {
-    setStatusDisplay('正在连接 Ailora…', 'connecting');
+    setStatusDisplay(t.connecting, 'connecting');
+    if (reconnectBanner) reconnectBanner.hidden = true;
   } else if (!state.hasToken) {
     state.disconnectedManually = false;
-    setStatusDisplay('尚未连接', 'idle');
+    state.hasLoadedCompanion = false;
+    setStatusDisplay(t.idle, 'idle');
     onboardingCard.hidden = false;
     companionView.hidden = true;
+    if (reconnectBanner) reconnectBanner.hidden = true;
   } else if (state.disconnectedManually) {
-    setStatusDisplay('已断开连接', 'idle');
+    setStatusDisplay(t.disconnected, 'idle');
     onboardingCard.hidden = false;
     companionView.hidden = true;
+    if (reconnectBanner) reconnectBanner.hidden = true;
   } else {
-    setStatusDisplay('等待连接…', 'connecting');
+    setStatusDisplay(t.waiting, 'connecting');
     onboardingCard.hidden = false;
     companionView.hidden = true;
+    if (reconnectBanner) reconnectBanner.hidden = true;
   }
+}
+
+function renderThreadSwitcher() {
+  if (!threadBar || !threadSelect) return;
+  const list = Array.isArray(state.threads) ? state.threads : [];
+  if (list.length === 0) {
+    threadBar.hidden = true;
+    return;
+  }
+  const hasCurrent = list.some((th) => th.id === state.activeThreadId);
+  if (!hasCurrent) {
+    state.activeThreadId = list[0].id;
+  }
+  threadSelect.textContent = '';
+  for (const th of list) {
+    const opt = document.createElement('option');
+    opt.value = th.id;
+    opt.textContent = th.kind === 'main' ? th.title || copy().mainThread : th.title || th.id;
+    if (th.id === state.activeThreadId) opt.selected = true;
+    threadSelect.appendChild(opt);
+  }
+  threadBar.hidden = false;
 }
 
 function isCurrentTabNeverShared() {
@@ -430,20 +546,32 @@ function renderActivity() {
     const title = state.liveActivity.tabTitle ? ` · ${state.liveActivity.tabTitle}` : '';
     activityText.textContent = `${label}${title}`;
     activityBar.hidden = false;
-  } else {
-    activityBar.hidden = true;
+    return;
   }
+  if (
+    state.threadProgress &&
+    state.threadProgress.state &&
+    state.threadProgress.state !== 'idle' &&
+    state.threadProgress.state !== 'done'
+  ) {
+    activityText.textContent = state.threadProgress.label || copy().working;
+    activityBar.hidden = false;
+    return;
+  }
+  activityBar.hidden = true;
 }
 
 function renderApprovals() {
-  const items = state.pendingApprovals;
-  if (!items || items.length === 0) {
+  const approvals = Array.isArray(state.pendingApprovals) ? state.pendingApprovals : [];
+  const checkpoints = Array.isArray(state.pendingCheckpoints) ? state.pendingCheckpoints : [];
+  const total = approvals.length + checkpoints.length;
+  if (total === 0) {
     approvalBar.hidden = true;
     return;
   }
-  approvalTitle.textContent =
-    items.length === 1 ? '有 1 项关键操作待确认' : `有 ${items.length} 项关键操作待确认`;
-  approvalSummary.textContent = items[0]?.summary || '请在 Ailora 页面查看并确认。';
+  approvalTitle.textContent = total === 1 ? copy().onePending : copy().manyPending(total);
+  approvalSummary.textContent =
+    approvals[0]?.summary || checkpoints[0]?.title || copy().openDeskHint;
   approvalBar.hidden = false;
 }
 
@@ -452,10 +580,51 @@ function updateSendButtonState() {
     state.busySending || !state.connected || chatInput.value.trim().length === 0;
 }
 
+function computeMessagesSignature(messages) {
+  return messages
+    .map((m) => {
+      const attKey = Array.isArray(m.attachments)
+        ? m.attachments.map((a) => `${a.title}:${a.board_id || a.library_item_id || ''}`).join(',')
+        : '';
+      return `${m.id}|${m.role}|${m.text}|${attKey}`;
+    })
+    .join('\u001e');
+}
+
+function renderAttachmentChips(container, attachments) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'sp-attachments';
+  for (const att of attachments) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'sp-attachment-chip';
+    chip.textContent = `${att.title} ↗`;
+    chip.title = att.title;
+    chip.addEventListener('click', async () => {
+      const hash = att.board_id
+        ? `#collection?board=${encodeURIComponent(att.board_id)}`
+        : att.library_item_id
+          ? `#collection?item=${encodeURIComponent(att.library_item_id)}`
+          : '#collection';
+      const res = await chrome.runtime.sendMessage({ type: 'open_ailora', hash });
+      if (res && !res.ok && res.error) showNotice(res.error);
+    });
+    wrap.appendChild(chip);
+  }
+  container.appendChild(wrap);
+}
+
 function renderChat() {
   const isStreaming = Boolean(state.streaming && state.streaming.text !== undefined);
   const showStop =
-    (isStreaming && state.streaming.done !== true) || Boolean(state.liveActivity?.active);
+    (isStreaming && state.streaming.done !== true) ||
+    Boolean(state.liveActivity?.active) ||
+    Boolean(
+      state.threadProgress &&
+      state.threadProgress.state !== 'idle' &&
+      state.threadProgress.state !== 'done',
+    );
   chatStopBtn.hidden = !showStop;
   chatSendBtn.hidden = showStop;
   updateSendButtonState();
@@ -465,24 +634,44 @@ function renderChat() {
 
   const atBottom = chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 64;
 
-  chatMessagesEl.textContent = '';
-  for (const msg of state.messages) {
-    const bubble = document.createElement('div');
-    bubble.className = `sp-msg sp-msg-${msg.role}`;
-    if (msg.role === 'ailora') {
-      renderSafeMarkdown(bubble, msg.text);
-    } else {
-      bubble.textContent = msg.text;
+  // ADR-0114: Only rebuild committed message DOM nodes when `state.messages` actually changes.
+  // Streaming deltas update a single dedicated `#streamingBubble` node in place, preserving
+  // user text selection and avoiding full-list rebuilds on every token.
+  const nextSig = computeMessagesSignature(state.messages);
+  if (nextSig !== state.lastRenderedMessageSig) {
+    state.lastRenderedMessageSig = nextSig;
+    chatMessagesEl.textContent = '';
+    streamingBubbleEl = null;
+    for (const msg of state.messages) {
+      const bubble = document.createElement('div');
+      bubble.className = `sp-msg sp-msg-${msg.role}`;
+      bubble.dataset.messageId = msg.id;
+      if (msg.role === 'ailora') {
+        if (msg.text) {
+          renderSafeMarkdown(bubble, msg.text);
+        }
+        renderAttachmentChips(bubble, msg.attachments);
+      } else {
+        bubble.textContent = msg.text;
+        renderAttachmentChips(bubble, msg.attachments);
+      }
+      chatMessagesEl.appendChild(bubble);
     }
-    chatMessagesEl.appendChild(bubble);
   }
+
   if (isStreaming) {
-    const bubble = document.createElement('div');
-    bubble.className = state.streaming.done
+    if (!streamingBubbleEl || streamingBubbleEl.parentNode !== chatMessagesEl) {
+      streamingBubbleEl = document.createElement('div');
+      streamingBubbleEl.id = 'streamingBubble';
+      chatMessagesEl.appendChild(streamingBubbleEl);
+    }
+    streamingBubbleEl.className = state.streaming.done
       ? 'sp-msg sp-msg-ailora'
       : 'sp-msg sp-msg-ailora sp-msg-streaming';
-    renderSafeMarkdown(bubble, state.streaming.text || '正在思考…');
-    chatMessagesEl.appendChild(bubble);
+    renderSafeMarkdown(streamingBubbleEl, state.streaming.text || copy().thinking);
+  } else if (streamingBubbleEl) {
+    streamingBubbleEl.remove();
+    streamingBubbleEl = null;
   }
 
   if (atBottom) {
@@ -493,10 +682,11 @@ function renderChat() {
 function scheduleChatSync(delayMs = 180) {
   if (!state.connected) return;
   if (state.syncTimer !== null) clearTimeout(state.syncTimer);
+  const targetThreadId = state.activeThreadId || 'thread_main';
   state.syncTimer = setTimeout(() => {
     state.syncTimer = null;
     if (state.connected) {
-      void chrome.runtime.sendMessage({ type: 'chat_sync', threadId: 'thread_main', limit: 30 });
+      void chrome.runtime.sendMessage({ type: 'chat_sync', threadId: targetThreadId, limit: 30 });
     }
   }, delayMs);
 }
@@ -560,7 +750,9 @@ async function refreshStatus(options = {}) {
   if (Array.isArray(response.neverShareHosts)) {
     state.neverShareHosts = response.neverShareHosts;
   }
+  applyUiPrefs({ theme: response.theme, locale: response.locale });
   renderConnectionViews();
+  renderThreadSwitcher();
   renderTabState();
   renderActivity();
   renderChat();
@@ -571,14 +763,21 @@ async function refreshStatus(options = {}) {
 
 async function sendChatText(rawText) {
   const text = rawText.trim();
-  if (!text || !state.connected || state.busySending) return;
+  if (!text || !state.connected || state.busySending) return false;
   clearNotice();
   state.busySending = true;
   const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const localMsgId = `local_${requestId}`;
+  const targetThreadId = state.activeThreadId || 'thread_main';
   state.messages = [
     ...state.messages,
-    { id: `local_${requestId}`, role: 'user', text, created_at: new Date().toISOString() },
+    { id: localMsgId, role: 'user', text, created_at: new Date().toISOString() },
   ];
+  state.pendingSendsByRequestId[requestId] = {
+    localMsgId,
+    text,
+    threadId: targetThreadId,
+  };
   state.streaming = { streamId: null, text: '' };
   renderChat();
 
@@ -590,19 +789,26 @@ async function sendChatText(rawText) {
     const response = await chrome.runtime.sendMessage({
       type: 'chat_send',
       requestId,
-      threadId: 'thread_main',
+      threadId: targetThreadId,
       text,
       ...(activeTabId ? { activeTabId } : {}),
     });
     if (!response || !response.ok) {
+      delete state.pendingSendsByRequestId[requestId];
       state.streaming = null;
+      state.messages = state.messages.filter((m) => m.id !== localMsgId);
       showNotice((response && response.error) || '发送失败');
       renderChat();
+      return false;
     }
+    return true;
   } catch (err) {
+    delete state.pendingSendsByRequestId[requestId];
     state.streaming = null;
+    state.messages = state.messages.filter((m) => m.id !== localMsgId);
     showNotice(err instanceof Error ? err.message : '发送消息失败');
     renderChat();
+    return false;
   } finally {
     state.busySending = false;
     renderChat();
@@ -637,17 +843,26 @@ function handleRuntimeBroadcast(message) {
     if (Array.isArray(message.neverShareHosts)) {
       state.neverShareHosts = message.neverShareHosts;
     }
+    applyUiPrefs({ theme: message.theme, locale: message.locale });
     if (message.revoked) {
       pairingTokenInput.value = '';
+      state.hasLoadedCompanion = false;
+      state.threads = [];
+      state.activeThreadId = 'thread_main';
       state.messages = [];
       state.pendingApprovals = [];
+      state.pendingCheckpoints = [];
+      state.pendingSendsByRequestId = {};
+      state.threadProgress = null;
       state.streaming = null;
       state.liveActivity = null;
       showNotice('当前配对令牌已在 Ailora 中撤销，可点击「一键连接 Ailora」重新连接。');
     } else if (message.authError) {
+      state.hasLoadedCompanion = false;
       showNotice('配对令牌无效或已过期，请点击「一键连接 Ailora」重新连接。');
     }
     renderConnectionViews();
+    renderThreadSwitcher();
     renderTabState();
     renderApprovals();
     renderActivity();
@@ -659,19 +874,45 @@ function handleRuntimeBroadcast(message) {
   }
 
   if (message.type === 'bridge_chat_history') {
+    // Ignore stale in-flight history from a previously selected thread (MAJOR-7).
+    if (
+      typeof message.thread_id === 'string' &&
+      message.thread_id &&
+      state.activeThreadId &&
+      message.thread_id !== state.activeThreadId
+    ) {
+      return;
+    }
+    if (typeof message.thread_id === 'string' && message.thread_id) {
+      state.activeThreadId = message.thread_id;
+    }
+    state.hasLoadedCompanion = true;
     state.messages = Array.isArray(message.messages) ? message.messages : [];
     state.pendingApprovals = Array.isArray(message.pending_approvals)
       ? message.pending_approvals
       : [];
+    state.pendingCheckpoints = Array.isArray(message.pending_checkpoints)
+      ? message.pending_checkpoints
+      : [];
+    if (Array.isArray(message.threads)) {
+      state.threads = message.threads;
+    }
+    state.threadProgress = message.progress || null;
+    applyUiPrefs({ theme: message.theme, locale: message.locale });
     if (state.streaming && state.streaming.done) {
       state.streaming = null;
     }
+    renderThreadSwitcher();
     renderApprovals();
+    renderActivity();
     renderChat();
     return;
   }
 
   if (message.type === 'bridge_chat_ack') {
+    if (typeof message.request_id === 'string' && message.request_id) {
+      delete state.pendingSendsByRequestId[message.request_id];
+    }
     if (state.streaming) {
       state.streaming.done = true;
     }
@@ -683,7 +924,27 @@ function handleRuntimeBroadcast(message) {
   if (message.type === 'bridge_error') {
     state.streaming = null;
     state.liveActivity = null;
-    showNotice(message.message || '操作未完成');
+    const reqId = typeof message.request_id === 'string' ? message.request_id : '';
+    const pendingEntry = reqId ? state.pendingSendsByRequestId[reqId] : null;
+    if (pendingEntry) {
+      delete state.pendingSendsByRequestId[reqId];
+      state.messages = state.messages.filter((m) => m.id !== pendingEntry.localMsgId);
+      if (!chatInput.value.trim()) {
+        chatInput.value = pendingEntry.text;
+        chatInput.style.height = 'auto';
+        chatInput.style.height = `${Math.min(chatInput.scrollHeight, 116)}px`;
+        updateSendButtonState();
+      }
+    }
+    // Auto-recover if a previously persisted branch thread was archived or deleted on Desk.
+    if (message.code === 'ERR_NOT_FOUND' && state.activeThreadId !== 'thread_main') {
+      state.activeThreadId = 'thread_main';
+      state.threadProgress = null;
+      void chrome.storage.local.set({ activeThreadId: 'thread_main' }).catch(() => undefined);
+      scheduleChatSync(0);
+    } else {
+      showNotice(message.message || '操作未完成');
+    }
     renderActivity();
     renderChat();
     return;
@@ -691,6 +952,13 @@ function handleRuntimeBroadcast(message) {
 
   if (message.type === 'bridge_chat_event' && message.frame && typeof message.frame === 'object') {
     const frame = message.frame;
+    if (
+      typeof frame.thread_id === 'string' &&
+      frame.thread_id &&
+      frame.thread_id !== state.activeThreadId
+    ) {
+      return;
+    }
     if (frame.kind === 'chat.delta') {
       const chunk = typeof frame.text === 'string' ? frame.text : '';
       const streamId = typeof frame.stream_id === 'string' ? frame.stream_id : null;
@@ -733,14 +1001,38 @@ function handleRuntimeBroadcast(message) {
       scheduleChatSync(120);
       return;
     }
+    if (frame.kind === 'progress.state') {
+      const nextState = typeof frame.state === 'string' ? frame.state : 'idle';
+      state.threadProgress =
+        nextState === 'idle' || nextState === 'done'
+          ? null
+          : { state: nextState, label: state.threadProgress?.label || copy().working };
+      renderActivity();
+      renderChat();
+      return;
+    }
     if (frame.kind === 'event' && frame.event) {
       const et = frame.event.event_type;
+      const evThreadId =
+        frame.event.payload && typeof frame.event.payload.thread_id === 'string'
+          ? frame.event.payload.thread_id
+          : '';
+      if (evThreadId && evThreadId !== state.activeThreadId) {
+        return;
+      }
       if (et === 'message.created' || et === 'message.updated') {
         if (frame.event.payload?.role === 'ailora') {
           state.streaming = null;
         }
         scheduleChatSync(120);
-      } else if (et === 'card.updated' || et === 'approval.dismissed') {
+      } else if (
+        et === 'card.updated' ||
+        et === 'approval.dismissed' ||
+        et === 'checkpoint.decided' ||
+        et === 'checkpoint.rejected' ||
+        et === 'run.updated' ||
+        et === 'settings.updated'
+      ) {
         scheduleChatSync(120);
       } else if (et === 'browser.bridge.updated') {
         void refreshStatus({ preserveInputs: true });
@@ -770,14 +1062,44 @@ openDeskBtn.addEventListener('click', async () => {
 });
 
 openApprovalsBtn.addEventListener('click', async () => {
-  const firstId = state.pendingApprovals[0]?.id;
+  const firstApprovalId = state.pendingApprovals[0]?.id;
   const hash =
-    typeof firstId === 'string' && firstId.trim()
-      ? `#approvals?id=${encodeURIComponent(firstId.trim())}`
+    typeof firstApprovalId === 'string' && firstApprovalId.trim()
+      ? `#approvals?id=${encodeURIComponent(firstApprovalId.trim())}`
       : '#approvals';
   const res = await chrome.runtime.sendMessage({ type: 'open_ailora', hash });
   if (res && !res.ok && res.error) showNotice(res.error);
 });
+
+if (threadSelect) {
+  threadSelect.addEventListener('change', () => {
+    const nextId = threadSelect.value;
+    if (!nextId || nextId === state.activeThreadId) return;
+    state.activeThreadId = nextId;
+    state.streaming = null;
+    state.threadProgress = null;
+    void chrome.storage.local.set({ activeThreadId: nextId }).catch(() => undefined);
+    renderActivity();
+    renderChat();
+    scheduleChatSync(0);
+  });
+}
+
+if (reconnectRetryBtn) {
+  reconnectRetryBtn.addEventListener('click', async () => {
+    clearNotice();
+    state.busyConnecting = true;
+    renderConnectionViews();
+    const res = await chrome.runtime.sendMessage({ type: 'connect' });
+    state.busyConnecting = false;
+    if (res && res.ok) {
+      await refreshStatus({ forceSync: true });
+    } else {
+      showNotice((res && res.error) || '重连失败');
+      await refreshStatus({ preserveInputs: true });
+    }
+  });
+}
 
 autoPairBtn.addEventListener('click', async () => {
   clearNotice();
@@ -943,9 +1265,15 @@ revokeTokenBtn.addEventListener('click', async () => {
     pairingTokenInput.value = '';
     state.connected = false;
     state.hasToken = false;
+    state.hasLoadedCompanion = false;
     state.grantedOrigins = {};
+    state.threads = [];
+    state.activeThreadId = 'thread_main';
     state.messages = [];
     state.pendingApprovals = [];
+    state.pendingCheckpoints = [];
+    state.pendingSendsByRequestId = {};
+    state.threadProgress = null;
     state.streaming = null;
     state.liveActivity = null;
     await refreshStatus({ preserveInputs: true });
@@ -956,9 +1284,13 @@ revokeTokenBtn.addEventListener('click', async () => {
 });
 
 async function handleStopCurrent() {
-  await chrome.runtime.sendMessage({ type: 'chat_stop', threadId: 'thread_main' });
+  await chrome.runtime.sendMessage({
+    type: 'chat_stop',
+    threadId: state.activeThreadId || 'thread_main',
+  });
   state.streaming = null;
   state.liveActivity = null;
+  state.threadProgress = null;
   renderActivity();
   renderChat();
 }
@@ -975,10 +1307,12 @@ chatForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   const text = chatInput.value;
   if (!text.trim()) return;
-  chatInput.value = '';
-  chatInput.style.height = 'auto';
-  updateSendButtonState();
-  await sendChatText(text);
+  const ok = await sendChatText(text);
+  if (ok) {
+    chatInput.value = '';
+    chatInput.style.height = 'auto';
+    updateSendButtonState();
+  }
 });
 
 chatInput.addEventListener('input', () => {
@@ -988,7 +1322,7 @@ chatInput.addEventListener('input', () => {
 });
 
 chatInput.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
     chatForm.requestSubmit();
   }
@@ -1002,8 +1336,11 @@ for (const chip of document.querySelectorAll('.sp-chip')) {
 }
 
 async function init() {
-  const stored = await chrome.storage.local.get(['pairingToken']);
+  const stored = await chrome.storage.local.get(['pairingToken', 'activeThreadId']);
   pairingTokenInput.value = typeof stored.pairingToken === 'string' ? stored.pairingToken : '';
+  if (typeof stored.activeThreadId === 'string' && stored.activeThreadId.trim()) {
+    state.activeThreadId = stored.activeThreadId.trim();
+  }
 
   chrome.runtime.onMessage.addListener(handleRuntimeBroadcast);
   chrome.tabs.onActivated.addListener(() => {

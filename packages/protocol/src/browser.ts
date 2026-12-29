@@ -876,12 +876,22 @@ export const BrowserBridgeClientFrameSchema = z.discriminatedUnion('type', [
 ]);
 export type BrowserBridgeClientFrame = z.infer<typeof BrowserBridgeClientFrameSchema>;
 
+export const BrowserBridgeChatAttachmentSchema = z
+  .object({
+    title: z.string().min(1).max(200),
+    kind: z.string().min(1).max(64),
+    library_item_id: z.string().min(1).max(128).optional(),
+    board_id: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+
 export const BrowserBridgeChatMessageSchema = z
   .object({
     id: z.string().min(1),
     role: z.enum(['user', 'ailora', 'system']),
     text: z.string(),
     created_at: z.string(),
+    attachments: z.array(BrowserBridgeChatAttachmentSchema).max(12).optional(),
   })
   .strict();
 
@@ -893,12 +903,39 @@ export const BrowserBridgePendingApprovalSchema = z
   })
   .strict();
 
+export const BrowserBridgePendingCheckpointSchema = z
+  .object({
+    id: z.string().min(1),
+    run_id: z.string().min(1),
+    title: z.string(),
+    kind: z.string(),
+  })
+  .strict();
+
+export const BrowserBridgeThreadSummarySchema = z
+  .object({
+    id: z.string().min(1),
+    title: z.string(),
+    kind: z.enum(['main', 'branch']),
+    updated_at: z.string(),
+  })
+  .strict();
+
+export const BrowserBridgeProgressSchema = z
+  .object({
+    state: z.string().min(1),
+    label: z.string().max(160).optional(),
+  })
+  .strict();
+
 export const BrowserBridgeServerFrameSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('hello_ack'),
       token_id: z.string().min(1),
       ws_path: z.literal('/browser-bridge'),
+      theme: z.string().max(40).optional(),
+      locale: z.string().max(24).optional(),
     })
     .strict(),
   z
@@ -949,6 +986,11 @@ export const BrowserBridgeServerFrameSchema = z.discriminatedUnion('type', [
       thread_id: z.string().min(1),
       messages: z.array(BrowserBridgeChatMessageSchema),
       pending_approvals: z.array(BrowserBridgePendingApprovalSchema),
+      pending_checkpoints: z.array(BrowserBridgePendingCheckpointSchema).optional(),
+      threads: z.array(BrowserBridgeThreadSummarySchema).optional(),
+      progress: BrowserBridgeProgressSchema.optional(),
+      theme: z.string().max(40).optional(),
+      locale: z.string().max(24).optional(),
     })
     .strict(),
   z

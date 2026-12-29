@@ -128,10 +128,28 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) {
+          const normalized = id.replace(/\\/g, '/');
+          if (
+            normalized.includes('/node_modules/react-markdown/') ||
+            normalized.includes('/node_modules/remark-') ||
+            normalized.includes('/node_modules/mdast-') ||
+            normalized.includes('/node_modules/micromark') ||
+            normalized.includes('/node_modules/hast-') ||
+            normalized.includes('/node_modules/unified/')
+          ) {
+            return 'vendor-markdown';
+          }
+          if (
+            normalized.includes('/node_modules/react/') ||
+            normalized.includes('/node_modules/react-dom/') ||
+            normalized.includes('/node_modules/scheduler/')
+          ) {
             return 'vendor-react';
           }
-          if (id.includes('node_modules/motion') || id.includes('node_modules/framer-motion')) {
+          if (
+            normalized.includes('/node_modules/motion/') ||
+            normalized.includes('/node_modules/framer-motion/')
+          ) {
             return 'vendor-motion';
           }
           return undefined;

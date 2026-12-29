@@ -11,12 +11,11 @@ import {
 } from '@ailora/protocol';
 import {
   Bell,
-  Boat,
-  Book,
+  BookOpen as Book,
+  Box as Cube,
   Calculator,
-  CalendarBlank,
+  Calendar as CalendarBlank,
   Camera,
-  ChartLineUp,
   Check,
   Clock,
   Cloud,
@@ -24,13 +23,12 @@ import {
   Coffee,
   Coins,
   Compass,
-  Cube,
-  Envelope,
+  CupSoda as TeaBag,
   Feather,
-  FilmSlate,
+  Film as FilmSlate,
   Flag,
   Flame,
-  Flower,
+  Flower2 as Flower,
   Gift,
   Globe,
   Headphones,
@@ -38,31 +36,33 @@ import {
   House,
   Key,
   Lamp,
+  Layers as Stack,
   Leaf,
-  MapTrifold,
+  Mail as Envelope,
+  Map as MapTrifold,
   Moon,
-  Mountains,
-  MusicNotes,
-  Note,
+  Mountain as Mountains,
+  Music as MusicNotes,
   Palette,
-  PenNib,
-  PuzzlePiece,
-  Scroll,
+  PenTool as PenNib,
+  Puzzle as PuzzlePiece,
+  ScrollText as Scroll,
   ShieldCheck,
+  Ship as Boat,
   ShoppingBag,
-  Sparkle,
-  Stack,
+  Sparkles as Sparkle,
   Star,
+  StickyNote as Note,
   Sun,
-  TeaBag,
-  TerminalWindow,
+  Terminal as TerminalWindow,
+  TrendingUp as ChartLineUp,
   Trophy,
   Wallet,
-  type Icon,
-} from '@phosphor-icons/react';
+  type LucideIcon,
+} from 'lucide-react';
 import type { BoardRecord } from '../lib/types.js';
 
-export const APP_ICON_COMPONENTS: Readonly<Record<AppIconGlyph, Icon>> = {
+export const APP_ICON_COMPONENTS: Readonly<Record<AppIconGlyph, LucideIcon>> = {
   book: Book,
   scroll: Scroll,
   pen: PenNib,
@@ -273,7 +273,7 @@ export const APP_ICON_COMPONENTS: Readonly<Record<AppIconGlyph, Icon>> = {
   lantern: Lamp,
 };
 
-function LayersCompat(): Icon {
+function LayersCompat(): LucideIcon {
   return Stack;
 }
 
@@ -832,7 +832,7 @@ export function AppSquircleIcon({ spec, size = 44, className = '', label }: AppS
         <GlyphIcon
           className="app-sq-glyph app-sq-macos-glyph"
           size="56%"
-          weight="fill"
+          strokeWidth={2}
           aria-hidden="true"
         />
       )}

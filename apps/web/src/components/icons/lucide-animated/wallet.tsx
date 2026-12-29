@@ -36,7 +36,7 @@ const VARIANTS: Variants = {
   },
 };
 
-const WalletIcon = forwardRef<WalletIconHandle, WalletIconProps>(
+const WalletIcon = /*#__PURE__*/ forwardRef<WalletIconHandle, WalletIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

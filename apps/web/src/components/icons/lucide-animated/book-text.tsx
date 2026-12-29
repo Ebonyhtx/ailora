@@ -15,7 +15,7 @@ interface BookTextIconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const BookTextIcon = forwardRef<BookTextIconHandle, BookTextIconProps>(
+const BookTextIcon = /*#__PURE__*/ forwardRef<BookTextIconHandle, BookTextIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

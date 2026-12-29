@@ -15,7 +15,7 @@ interface CompassIconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: number;
 }
 
-const CompassIcon = forwardRef<CompassIconHandle, CompassIconProps>(
+const CompassIcon = /*#__PURE__*/ forwardRef<CompassIconHandle, CompassIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

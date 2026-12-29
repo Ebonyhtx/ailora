@@ -22,7 +22,7 @@ const DEFAULT_TRANSITION: Transition = {
   damping: 25,
 };
 
-const Maximize2Icon = forwardRef<Maximize2IconHandle, Maximize2IconProps>(
+const Maximize2Icon = /*#__PURE__*/ forwardRef<Maximize2IconHandle, Maximize2IconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

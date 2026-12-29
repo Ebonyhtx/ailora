@@ -27,7 +27,7 @@ const CAPSULE_VARIANTS: Variants = {
   },
 };
 
-const MicIcon = forwardRef<MicIconHandle, MicIconProps>(
+const MicIcon = /*#__PURE__*/ forwardRef<MicIconHandle, MicIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

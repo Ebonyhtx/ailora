@@ -341,6 +341,7 @@ export class BrowserExtensionBridge {
     send: (frame: BrowserBridgeServerFrame) => void,
     close?: (reason?: string, code?: number) => void,
     nowMs = Date.now(),
+    helloMeta?: { readonly theme?: string | undefined; readonly locale?: string | undefined },
   ): unknown {
     const tokenRow = this.db
       .prepare('SELECT expires_at, revoked_at FROM browser_bridge_tokens WHERE id = ?')
@@ -394,7 +395,13 @@ export class BrowserExtensionBridge {
         // Ignore close errors on superseded socket.
       }
     }
-    send({ type: 'hello_ack', token_id: tokenId, ws_path: '/browser-bridge' });
+    send({
+      type: 'hello_ack',
+      token_id: tokenId,
+      ws_path: '/browser-bridge',
+      ...(helloMeta?.theme ? { theme: helloMeta.theme } : {}),
+      ...(helloMeta?.locale ? { locale: helloMeta.locale } : {}),
+    });
     this.notifyChanged('connected', tokenId);
     return connection;
   }

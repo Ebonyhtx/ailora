@@ -30,7 +30,7 @@ const PATH_VARIANTS: Variants = {
   }),
 };
 
-const FolderPlusIcon = forwardRef<FolderPlusIconHandle, FolderPlusIconProps>(
+const FolderPlusIcon = /*#__PURE__*/ forwardRef<FolderPlusIconHandle, FolderPlusIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

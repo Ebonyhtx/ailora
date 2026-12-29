@@ -41,7 +41,7 @@ const X_LINE_VARIANTS: Variants = {
   }),
 };
 
-const BookmarkXIcon = forwardRef<BookmarkXIconHandle, BookmarkXIconProps>(
+const BookmarkXIcon = /*#__PURE__*/ forwardRef<BookmarkXIconHandle, BookmarkXIconProps>(
   ({ className, size = 28, onMouseEnter, onMouseLeave, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

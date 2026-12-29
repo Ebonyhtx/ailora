@@ -45,7 +45,7 @@ const X_VARIANTS: Variants = {
   },
 };
 
-const CpuIcon = forwardRef<CpuIconHandle, CpuIconProps>(
+const CpuIcon = /*#__PURE__*/ forwardRef<CpuIconHandle, CpuIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

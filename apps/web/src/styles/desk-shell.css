@@ -902,13 +902,11 @@
     );
   }
   @media (max-width: 639px) {
-    .composer-dock {
-      padding: var(--ailora-space-8) 0 max(var(--ailora-space-24), env(safe-area-inset-bottom));
-    }
     .chat-scroll {
-      --chat-scroll-top: 196px;
+      --chat-scroll-top: 156px;
       padding-top: var(--chat-scroll-top);
       padding-bottom: var(--ailora-space-64);
+      scroll-padding-bottom: calc(var(--ailora-space-64) + env(safe-area-inset-bottom, 0px));
       -webkit-mask-image: linear-gradient(
         to bottom,
         transparent 0px,
@@ -925,6 +923,85 @@
         var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 36px),
         var(--ailora-mask-ink) 100%
       );
+    }
+    :root[data-keyboard-open='true'] .chat-scroll {
+      --chat-scroll-top: 64px;
+      padding-top: var(--chat-scroll-top);
+      padding-bottom: var(--ailora-space-16);
+    }
+  }
+
+  /* Compact-viewport Mobile Bottom Thumb Navigation Bar (ADR-0114) */
+  .mobile-bottom-nav {
+    display: none;
+  }
+  @media (max-width: 639px) {
+    .mobile-bottom-nav {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: var(--ailora-z-ribbon);
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      align-items: center;
+      gap: var(--ailora-space-2);
+      padding: var(--ailora-space-4) max(var(--ailora-space-8), env(safe-area-inset-left))
+        max(var(--ailora-space-6), env(safe-area-inset-bottom))
+        max(var(--ailora-space-8), env(safe-area-inset-right));
+      background: color-mix(in srgb, var(--ailora-surface-elevated) 96%, transparent);
+      border-top: 1px solid var(--ailora-border-subtle);
+      box-shadow: var(--ailora-shadow-soft);
+      backdrop-filter: blur(12px);
+    }
+    .mobile-bottom-nav[hidden],
+    :root[data-keyboard-open='true'] .mobile-bottom-nav {
+      display: none;
+    }
+    .mobile-bottom-nav-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: var(--ailora-space-2);
+      min-width: 44px;
+      min-height: 44px;
+      padding: var(--ailora-space-4) var(--ailora-space-2);
+      border: 0;
+      border-radius: var(--ailora-radius-medium);
+      background: transparent;
+      color: var(--ailora-text-muted);
+      cursor: pointer;
+      transition:
+        transform var(--ailora-motion-fast, 160ms) ease-out,
+        opacity var(--ailora-motion-fast, 160ms) ease-out;
+    }
+    .mobile-bottom-nav-item[data-active='true'] {
+      color: var(--ailora-accent-seal);
+      background: color-mix(in srgb, var(--ailora-accent-seal) 10%, transparent);
+    }
+    .mobile-bottom-nav-icon-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+    }
+    .mobile-bottom-nav-dot {
+      position: absolute;
+      top: -2px;
+      right: -4px;
+      width: 6px;
+      height: 6px;
+      border-radius: var(--ailora-radius-pill);
+      background: var(--ailora-accent-seal);
+    }
+    .mobile-bottom-nav-label {
+      font-size: var(--ailora-text-xs);
+      line-height: 1.1;
+      font-weight: 500;
+      white-space: nowrap;
     }
   }
   .chat-scroll::-webkit-scrollbar {
@@ -2368,7 +2445,19 @@
   @media (max-width: 639px) {
     .composer-dock {
       padding: var(--ailora-space-8) max(0px, env(safe-area-inset-right))
-        max(var(--ailora-space-24), env(safe-area-inset-bottom)) max(0px, env(safe-area-inset-left));
+        calc(var(--ailora-space-80) + env(safe-area-inset-bottom, 0px))
+        max(0px, env(safe-area-inset-left));
+    }
+    /* When keyboard is open, `.desk-stage` shrinks to `--ailora-vvh` (works on both iOS
+       Safari and Android Chrome), so `.composer-dock` only keeps minimal bottom breathing
+       room without double-subtracting `--ailora-kb-inset`. */
+    :root[data-keyboard-open='true'] .composer-dock {
+      padding: var(--ailora-space-6) max(0px, env(safe-area-inset-right)) var(--ailora-space-8)
+        max(0px, env(safe-area-inset-left));
+    }
+    :root[data-keyboard-open='true'] .desk-stage {
+      height: var(--ailora-vvh, 100dvh);
+      transform: translateY(var(--ailora-vv-top, 0px));
     }
   }
 

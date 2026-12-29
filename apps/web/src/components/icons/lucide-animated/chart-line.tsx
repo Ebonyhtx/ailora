@@ -32,7 +32,7 @@ const VARIANTS: Variants = {
   },
 };
 
-const ChartLineIcon = forwardRef<ChartLineIconHandle, ChartLineIconProps>(
+const ChartLineIcon = /*#__PURE__*/ forwardRef<ChartLineIconHandle, ChartLineIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

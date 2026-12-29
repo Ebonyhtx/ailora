@@ -38,7 +38,7 @@ const ICON_VARIANTS: Variants = {
   },
 };
 
-const MessageSquareIcon = forwardRef<MessageSquareIconHandle, MessageSquareIconProps>(
+const MessageSquareIcon = /*#__PURE__*/ forwardRef<MessageSquareIconHandle, MessageSquareIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

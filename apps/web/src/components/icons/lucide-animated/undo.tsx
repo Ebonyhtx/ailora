@@ -17,7 +17,7 @@ interface UndoIconProps extends HTMLAttributes<HTMLSpanElement> {
 
 const CUSTOM_EASING = cubicBezier(0.25, 0.1, 0.25, 1);
 
-const UndoIcon = forwardRef<UndoIconHandle, UndoIconProps>(
+const UndoIcon = /*#__PURE__*/ forwardRef<UndoIconHandle, UndoIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
     const isControlledRef = useRef(false);

@@ -97,6 +97,9 @@ export interface CommonCopy {
     readonly todayTemplate: string;
     readonly tomorrowTemplate: string;
   };
+  readonly errorBoundaryTitle: string;
+  readonly errorBoundaryBody: string;
+  readonly errorBoundaryReload: string;
 }
 
 export const COMMON_ZH: CommonCopy = {
@@ -269,6 +272,9 @@ export const COMMON_ZH: CommonCopy = {
     todayTemplate: '今天 {time}',
     tomorrowTemplate: '明天 {time}',
   },
+  errorBoundaryTitle: '页面暂时遇到一点状况',
+  errorBoundaryBody: '你的对话和记录都安全保留在本机，刷新一下即可恢复。',
+  errorBoundaryReload: '重新加载',
 };
 
 export const COMMON_EN: CommonCopy = {
@@ -441,4 +447,7 @@ export const COMMON_EN: CommonCopy = {
     todayTemplate: 'Today {time}',
     tomorrowTemplate: 'Tomorrow {time}',
   },
+  errorBoundaryTitle: 'Something went wrong on this page',
+  errorBoundaryBody: 'Your conversation and records are safely saved. Reload to continue.',
+  errorBoundaryReload: 'Reload',
 };

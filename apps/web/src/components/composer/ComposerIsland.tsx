@@ -592,7 +592,20 @@ export const ComposerIsland = memo(
           voice.cancel();
           return;
         }
-        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+        // ADR-0114: On touch / coarse-pointer devices, Enter inserts a newline naturally so
+        // mobile users can compose multi-line messages and tap the explicit Send button.
+        // On desktop, pair `isComposing` with `keyCode === 229` for Safari IME safety.
+        const isTouchPointer =
+          typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(pointer: coarse)').matches;
+        if (
+          e.key === 'Enter' &&
+          !e.shiftKey &&
+          !isTouchPointer &&
+          !e.nativeEvent.isComposing &&
+          e.keyCode !== 229
+        ) {
           e.preventDefault();
           triggerSend();
         }
@@ -696,6 +709,7 @@ export const ComposerIsland = memo(
         onStageFiles={stageFiles}
         onRemoveAttachment={handleRemoveAttachment}
         onToggleVoice={voice.toggle}
+        onCancelVoice={voice.cancel}
         streaming={streaming}
         onStop={onStop}
         onSend={triggerSend}

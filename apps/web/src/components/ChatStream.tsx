@@ -42,6 +42,7 @@ import { MorphingText } from './magicui/morphing-text.js';
 import { useModalOverlay } from './ui/useAiloraDialog.js';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
+import { useStreamStore } from '../stores/stream-store.js';
 import type {
   DeclarativeAnswerPayload,
   DeclarativeAnswerRecord,
@@ -121,7 +122,7 @@ const CheckpointCard = lazy(() =>
 export interface ChatStreamProps {
   readonly threadId: string;
   readonly messages: readonly MessageRecord[];
-  readonly streamingText: string | null;
+  readonly streamingText?: string | null | undefined;
   readonly turnError?: TurnErrorState | null | undefined;
   readonly copy: CopyBundle;
   readonly locale: LocaleCode;
@@ -211,10 +212,63 @@ export interface ChatStreamProps {
     ((sessionId: string, action: 'takeover' | 'handback' | 'stop') => void) | undefined;
 }
 
+const StreamingBubbleSlot = memo(function StreamingBubbleSlot({
+  threadId,
+  fallbackText,
+  hasMessages,
+  composingStatus,
+  gatheringThoughts,
+  onScrollIfNearBottom,
+}: {
+  readonly threadId: string;
+  readonly fallbackText: string | null | undefined;
+  readonly hasMessages: boolean;
+  readonly composingStatus: string;
+  readonly gatheringThoughts: string;
+  readonly onScrollIfNearBottom: () => void;
+}) {
+  const storeText = useStreamStore((state) => state.byThread[threadId]);
+  const text = storeText !== undefined ? storeText : (fallbackText ?? null);
+
+  useLayoutEffect(() => {
+    if (text !== null) {
+      onScrollIfNearBottom();
+    }
+  }, [text, onScrollIfNearBottom]);
+
+  if (text === null) return null;
+  return (
+    <div
+      className={hasMessages ? 'bubble-row chat-flow-streaming' : 'bubble-row'}
+      data-role="ailora"
+    >
+      {text ? (
+        <div className="bubble-paper">{renderLiteraryMarkdown(text)}</div>
+      ) : (
+        <div
+          className="ailora-composing-indicator"
+          role="status"
+          aria-live="polite"
+          aria-label={composingStatus}
+        >
+          <span className="ailora-composing-dots" aria-hidden="true">
+            <span className="ailora-composing-dot" />
+            <span className="ailora-composing-dot" />
+            <span className="ailora-composing-dot" />
+          </span>
+          <span className="ailora-serif ailora-composing-label">
+            <MorphingText texts={[composingStatus, gatheringThoughts]} />
+          </span>
+        </div>
+      )}
+    </div>
+  );
+});
+
 export const ChatStream = memo(function ChatStream({
   threadId,
   messages,
-  streamingText,
+  streamingText = null,
   turnError,
   copy,
   locale,
@@ -595,7 +649,10 @@ export const ChatStream = memo(function ChatStream({
     };
   }, [threadId, chapterDate, scrollTarget]);
 
-  useLayoutEffect(() => {
+  const storeHasStream = useStreamStore((state) => state.byThread[threadId] !== undefined);
+  const hasActiveStream = storeHasStream || streamingText !== null;
+
+  const scrollStreamIfNearBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el || scrollTarget) return;
     if (nearBottomRef.current) {
@@ -604,7 +661,18 @@ export const ChatStream = memo(function ChatStream({
       prevScrollHeightRef.current = el.scrollHeight;
       setShowScrollDown(false);
     }
-  }, [threadId, visibleItems.length, lastVisibleId, totalVirtualSize, streamingText, scrollTarget]);
+  }, [scrollTarget]);
+
+  useLayoutEffect(() => {
+    scrollStreamIfNearBottom();
+  }, [
+    threadId,
+    visibleItems.length,
+    lastVisibleId,
+    totalVirtualSize,
+    hasActiveStream,
+    scrollStreamIfNearBottom,
+  ]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -2490,7 +2558,7 @@ export const ChatStream = memo(function ChatStream({
             <span className="ailora-serif">{formattedChapter}</span>
           </div>
 
-          {visibleItems.length === 0 && streamingText === null ? (
+          {visibleItems.length === 0 && !hasActiveStream ? (
             <div className="my-auto flex flex-col items-center justify-center py-10 px-6">
               <img
                 src="/assets/editorial/empty-chat.webp"
@@ -2524,34 +2592,16 @@ export const ChatStream = memo(function ChatStream({
             </div>
           )}
 
-          {streamingText !== null ? (
-            <div
-              className={visibleItems.length > 0 ? 'bubble-row chat-flow-streaming' : 'bubble-row'}
-              data-role="ailora"
-            >
-              {streamingText ? (
-                <div className="bubble-paper">{renderLiteraryMarkdown(streamingText)}</div>
-              ) : (
-                <div
-                  className="ailora-composing-indicator"
-                  role="status"
-                  aria-live="polite"
-                  aria-label={copy.composingStatus}
-                >
-                  <span className="ailora-composing-dots" aria-hidden="true">
-                    <span className="ailora-composing-dot" />
-                    <span className="ailora-composing-dot" />
-                    <span className="ailora-composing-dot" />
-                  </span>
-                  <span className="ailora-serif ailora-composing-label">
-                    <MorphingText texts={[copy.composingStatus, copy.chat.gatheringThoughts]} />
-                  </span>
-                </div>
-              )}
-            </div>
-          ) : null}
+          <StreamingBubbleSlot
+            threadId={threadId}
+            fallbackText={streamingText}
+            hasMessages={visibleItems.length > 0}
+            composingStatus={copy.composingStatus}
+            gatheringThoughts={copy.chat.gatheringThoughts}
+            onScrollIfNearBottom={scrollStreamIfNearBottom}
+          />
 
-          {turnError && streamingText === null ? (
+          {turnError && !hasActiveStream ? (
             <div
               className="chat-system-error"
               data-testid="turn-error-state"
