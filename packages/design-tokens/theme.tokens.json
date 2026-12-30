@@ -6,92 +6,92 @@
     "themes": {
       "cotton-paper": {
         "bg": {
-          "$value": "#faf6ee",
-          "$description": "Warm sunlit parchment canvas"
+          "$value": "#f7f7f5",
+          "$description": "Crisp neutral editorial paper canvas"
         },
         "chatBg": {
-          "$value": "#faf6ee"
+          "$value": "#f7f7f5"
         },
         "panel": {
-          "$value": "#fffdf9"
+          "$value": "#ffffff"
         },
         "panelSubtle": {
-          "$value": "#f2ece0"
+          "$value": "#f1f1ee"
         },
         "meBubble": {
-          "$value": "#201c18"
+          "$value": "#18181b"
         },
         "ink": {
-          "$value": "#1d1a16"
+          "$value": "#141413"
         },
         "muted": {
-          "$value": "#665e54"
+          "$value": "#5c5c57"
         },
         "faint": {
-          "$value": "#92887b"
+          "$value": "#8a8a84"
         },
         "line": {
-          "$value": "rgba(29, 26, 22, 0.085)"
+          "$value": "rgba(20, 20, 19, 0.08)"
         },
         "accent": {
-          "$value": "#1b5e4c"
+          "$value": "#175948"
         },
         "accentSoft": {
-          "$value": "#e6f2ee"
+          "$value": "#e7f2ef"
         },
         "coral": {
-          "$value": "#b83e2a"
+          "$value": "#c2412d"
         },
         "coralDeep": {
-          "$value": "#963020"
+          "$value": "#9e3120"
         },
         "coralSoft": {
-          "$value": "#fbeae6"
+          "$value": "#fcece9"
         },
         "success": {
-          "$value": "#1b5e4c"
+          "$value": "#175948"
         },
         "danger": {
-          "$value": "#a83628"
+          "$value": "#b43426"
         },
         "elevated": {
           "$value": "#ffffff"
         },
         "surfaceSubtle": {
-          "$value": "#f1ebe0"
+          "$value": "#f1f1ee"
         },
         "ribbon": {
-          "$value": "rgba(255, 253, 249, 0.92)"
+          "$value": "rgba(255, 255, 255, 0.92)"
         },
         "meBubbleInk": {
-          "$value": "#faf6ee"
+          "$value": "#fafafa"
         },
         "textSecondary": {
-          "$value": "#4d453d"
+          "$value": "#3f3f3c"
         },
         "textMuted": {
-          "$value": "#665e54"
+          "$value": "#5c5c57"
         },
         "accentSeal": {
-          "$value": "#b83e2a"
+          "$value": "#c2412d"
         },
         "accentSealInk": {
           "$value": "#ffffff"
         },
         "accentInk": {
-          "$value": "#1d1a16"
+          "$value": "#141413"
         },
         "accentAmber": {
-          "$value": "#8a5816"
+          "$value": "#865414"
         },
         "borderSubtle": {
-          "$value": "rgba(29, 26, 22, 0.085)"
+          "$value": "rgba(20, 20, 19, 0.08)"
         },
         "borderStrong": {
-          "$value": "rgba(29, 26, 22, 0.17)"
+          "$value": "rgba(20, 20, 19, 0.16)"
         },
         "scrollbarThumb": {
-          "$value": "rgba(29, 26, 22, 0.18)"
+          "$value": "rgba(20, 20, 19, 0.18)"
         }
       },
       "celadon-mist": {
@@ -464,12 +464,12 @@
   "texture": {
     "$type": "number",
     "paperGrainOpacityLight": {
-      "$value": 0.026,
-      "$description": "Subtle organic paper grain overlay opacity in light mode"
+      "$value": 0,
+      "$description": "Zero full-screen paper grain overlay in light mode (ADR-0117 Neo Editorial)"
     },
     "paperGrainOpacityDark": {
-      "$value": 0.032,
-      "$description": "Subtle organic paper grain overlay opacity in dark mode"
+      "$value": 0,
+      "$description": "Zero full-screen paper grain overlay in dark mode (ADR-0117 Neo Editorial)"
     }
   },
   "zIndex": {
@@ -562,23 +562,23 @@
     }
   },
   "shadow": {
-    "$description": "Theme-tinted diffusion elevation for squircle islands, cards, and overlays (clean neutral-warm stone, mineral celadon ink, warm obsidian, cool slate).",
+    "$description": "Theme-tinted diffusion elevation for squircle islands, cards, and overlays (crisp neutral ink, mineral celadon ink, warm obsidian, cool slate).",
     "themes": {
       "cotton-paper": {
         "soft": {
-          "$value": "0 1px 2px rgba(25, 24, 22, 0.04), 0 3px 10px rgba(25, 24, 22, 0.04)"
+          "$value": "0 1px 2px rgba(20, 20, 19, 0.03), 0 2px 6px rgba(20, 20, 19, 0.03)"
         },
         "card": {
-          "$value": "0 1px 3px rgba(25, 24, 22, 0.05), 0 8px 24px rgba(25, 24, 22, 0.06)"
+          "$value": "0 1px 2px rgba(20, 20, 19, 0.04), 0 6px 16px rgba(20, 20, 19, 0.045)"
         },
         "lifted": {
-          "$value": "0 3px 8px rgba(25, 24, 22, 0.06), 0 16px 36px rgba(25, 24, 22, 0.09)"
+          "$value": "0 2px 6px rgba(20, 20, 19, 0.05), 0 12px 28px rgba(20, 20, 19, 0.07)"
         },
         "island": {
-          "$value": "0 2px 6px rgba(25, 24, 22, 0.05), 0 14px 36px rgba(25, 24, 22, 0.085)"
+          "$value": "0 2px 5px rgba(20, 20, 19, 0.045), 0 10px 26px rgba(20, 20, 19, 0.065)"
         },
         "overlay": {
-          "$value": "0 18px 48px rgba(25, 24, 22, 0.14), 0 40px 96px rgba(25, 24, 22, 0.16)"
+          "$value": "0 14px 38px rgba(20, 20, 19, 0.12), 0 32px 76px rgba(20, 20, 19, 0.14)"
         }
       },
       "celadon-mist": {

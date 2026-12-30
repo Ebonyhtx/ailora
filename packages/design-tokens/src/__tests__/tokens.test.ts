@@ -24,17 +24,22 @@ describe('@ailora/design-tokens palette & themes', () => {
 
   it('produces complete CSS custom properties without DOM dependency', () => {
     const lightVars = toCssVariables('cotton-paper');
-    expect(lightVars['--ailora-bg']).toBe('#faf6ee');
-    expect(lightVars['--ailora-coral']).toBe('#b83e2a');
-    expect(lightVars['--ailora-grain-opacity']).toBe(
-      String(DESIGN_TOKENS.texture.paperGrainOpacityLight),
-    );
+    expect(lightVars['--ailora-bg']).toBe('#f7f7f5');
+    expect(lightVars['--ailora-panel']).toBe('#ffffff');
+    expect(lightVars['--ailora-panel-subtle']).toBe('#f1f1ee');
+    expect(lightVars['--ailora-ink']).toBe('#141413');
+    expect(lightVars['--ailora-me-bubble']).toBe('#18181b');
+    expect(lightVars['--ailora-user-bubble-ink']).toBe('#fafafa');
+    expect(lightVars['--ailora-coral']).toBe('#c2412d');
+    expect(DESIGN_TOKENS.texture.paperGrainOpacityLight).toBe(0);
+    expect(DESIGN_TOKENS.texture.paperGrainOpacityDark).toBe(0);
+    expect(lightVars['--ailora-grain-opacity']).toBe('0');
     expect(lightVars['--ailora-font-serif']).toContain('"Newsreader Variable"');
     expect(lightVars['--ailora-font-serif']).toContain('"Noto Serif SC Variable"');
     expect(lightVars['--ailora-font-sans']).toContain('Noto Sans SC Variable');
     expect(lightVars['--ailora-surface-elevated']).toBe('#ffffff');
-    expect(lightVars['--ailora-text-secondary']).toBe('#4d453d');
-    expect(lightVars['--ailora-accent-seal']).toBe('#b83e2a');
+    expect(lightVars['--ailora-text-secondary']).toBe('#3f3f3c');
+    expect(lightVars['--ailora-accent-seal']).toBe('#c2412d');
     expect(lightVars['--ailora-motion-micro']).toBe('100ms');
     expect(lightVars['--ailora-motion-wing']).toBe('480ms');
     expect(lightVars['--ailora-z-panel']).toBe('40');
@@ -61,7 +66,7 @@ describe('@ailora/design-tokens palette & themes', () => {
     expect(lightVars['--ailora-selection-bg']).toBeTruthy();
     expect(lightVars['--ailora-scrollbar-thumb']).toBeTruthy();
     expect(lightVars['--ailora-shadow-card']).toBe(getThemeShadows('cotton-paper').card);
-    expect(lightVars['--ailora-shadow-overlay']).toContain('rgba(25, 24, 22');
+    expect(lightVars['--ailora-shadow-overlay']).toContain('rgba(20, 20, 19');
     expect(lightVars['--ailora-highlight-top']).toBe('inset 0 1px 0 rgba(255, 255, 255, 0.22)');
     expect(lightVars['--ailora-sheen']).toBe('rgba(255, 255, 255, 0.22)');
 

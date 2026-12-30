@@ -1,8 +1,10 @@
 import { z } from 'zod';
+import { CredentialHandleSchema } from './runs.js';
 
 /**
- * Shared local voice input protocol contracts (ADR-0095).
- * Local-first two-pass streaming ASR + optional bounded LLM post-correction; zero silent cloud fallback.
+ * Shared voice input protocol contracts (ADR-0095 / ADR-0098 / ADR-0117).
+ * Local-first two-pass streaming ASR + explicit opt-in cloud streaming ASR + bounded LLM
+ * post-correction; zero silent cloud fallback and Vault-only credential custody.
  */
 
 export const VOICE_SAMPLE_RATE = 16_000;
@@ -10,12 +12,12 @@ export const VOICE_MAX_PCM_FRAME_BYTES = 64 * 1024;
 export const VOICE_MAX_UTTERANCE_SECONDS = 120;
 export const VOICE_MAX_HOTWORDS = 100;
 export const VOICE_MAX_HOTWORD_LEN = 48;
-export const VOICE_POST_CORRECTION_TIMEOUT_MS = 1_500;
+export const VOICE_POST_CORRECTION_TIMEOUT_MS = 3_500;
 export const VOICE_POST_CORRECTION_MAX_EDIT_RATIO = 0.35;
 export const VOICE_MAX_AUTO_CONTEXT_HOTWORDS = 24;
 
 /**
- * Curated compact general tech & AI glossary for optional Pass-3 voice proofreading (ADR-0098).
+ * Curated compact general tech & AI glossary for optional Pass-3 voice proofreading (ADR-0098 / ADR-0117).
  * Intentionally concise to stay well under short-prompt limits and avoid ASR/LLM drift.
  */
 export const DEFAULT_BUILTIN_VOICE_HOTWORDS: readonly string[] = [
@@ -55,7 +57,89 @@ export const DEFAULT_BUILTIN_VOICE_HOTWORDS: readonly string[] = [
   'SenseVoice',
   'Paraformer',
   'Kubernetes',
+  'CLI',
+  'AGY',
+  'AGY CLI',
+  'Claude Code',
+  'Codex CLI',
+  'FunASR',
+  'DashScope',
+  'Volcengine',
+  'Seed-ASR',
+  'OAuth',
+  'Webhook',
+  'Vercel',
+  'Tailwind',
+  'Vitest',
 ];
+
+export const VoiceProviderSchema = z.enum(['local', 'volcengine_asr', 'dashscope_asr']);
+export type VoiceProvider = z.infer<typeof VoiceProviderSchema>;
+
+export const VoiceDashscopeModelSchema = z.enum(['qwen3-asr-flash-realtime', 'fun-asr-realtime']);
+export type VoiceDashscopeModel = z.infer<typeof VoiceDashscopeModelSchema>;
+
+export const VoiceVolcengineConfigSchema = z
+  .object({
+    app_id: z.string().trim().min(1).max(128).optional(),
+    access_token_cred: CredentialHandleSchema.optional(),
+    resource_id: z.string().trim().min(1).max(128).optional(),
+    cluster: z.string().trim().min(1).max(128).optional(),
+  })
+  .strict();
+export type VoiceVolcengineConfig = z.infer<typeof VoiceVolcengineConfigSchema>;
+
+export const VoiceDashscopeConfigSchema = z
+  .object({
+    api_key_cred: CredentialHandleSchema.optional(),
+    model: VoiceDashscopeModelSchema.optional(),
+    workspace_id: z.string().trim().min(1).max(128).optional(),
+  })
+  .strict();
+export type VoiceDashscopeConfig = z.infer<typeof VoiceDashscopeConfigSchema>;
+
+export const VoiceVolcenginePatchSchema = z
+  .object({
+    app_id: z.string().trim().max(128).optional(),
+    access_token: z.string().trim().max(512).optional(),
+    access_token_cred: CredentialHandleSchema.optional(),
+    resource_id: z.string().trim().max(128).optional(),
+    cluster: z.string().trim().max(128).optional(),
+    clear_secret: z.boolean().optional(),
+  })
+  .strict();
+export type VoiceVolcenginePatch = z.infer<typeof VoiceVolcenginePatchSchema>;
+
+export const VoiceDashscopePatchSchema = z
+  .object({
+    api_key: z.string().trim().max(512).optional(),
+    api_key_cred: CredentialHandleSchema.optional(),
+    model: VoiceDashscopeModelSchema.optional(),
+    workspace_id: z.string().trim().max(128).optional(),
+    clear_secret: z.boolean().optional(),
+  })
+  .strict();
+export type VoiceDashscopePatch = z.infer<typeof VoiceDashscopePatchSchema>;
+
+export const VoiceCloudProviderStatusSchema = z
+  .object({
+    volcengine_asr: z
+      .object({
+        configured: z.boolean(),
+        app_id: z.string().nullable(),
+        resource_id: z.string(),
+      })
+      .strict(),
+    dashscope_asr: z
+      .object({
+        configured: z.boolean(),
+        model: VoiceDashscopeModelSchema,
+        workspace_id: z.string().nullable(),
+      })
+      .strict(),
+  })
+  .strict();
+export type VoiceCloudProviderStatus = z.infer<typeof VoiceCloudProviderStatusSchema>;
 
 export const VoiceMirrorSourceSchema = z.enum(['modelscope', 'huggingface']);
 export type VoiceMirrorSource = z.infer<typeof VoiceMirrorSourceSchema>;
@@ -116,6 +200,7 @@ export const VoiceHotwordSchema = z
 export const VoiceConfigSchema = z
   .object({
     enabled: z.boolean().default(true),
+    provider: VoiceProviderSchema.default('local'),
     mirror: VoiceMirrorSourceSchema.default('modelscope'),
     idle_unload_minutes: z.number().int().min(1).max(60).default(10),
     post_correction_enabled: z.boolean().default(true),
@@ -123,12 +208,15 @@ export const VoiceConfigSchema = z
     auto_context_hotwords: z.boolean().default(true),
     hotwords: z.array(VoiceHotwordSchema).max(VOICE_MAX_HOTWORDS).default([]),
     input_mode: VoiceInputModeSchema.default('toggle'),
+    cloud_volcengine: VoiceVolcengineConfigSchema.optional(),
+    cloud_dashscope: VoiceDashscopeConfigSchema.optional(),
   })
   .strict();
 export type VoiceConfig = z.infer<typeof VoiceConfigSchema>;
 
 export const DEFAULT_VOICE_CONFIG: VoiceConfig = {
   enabled: true,
+  provider: 'local',
   mirror: 'modelscope',
   idle_unload_minutes: 10,
   post_correction_enabled: true,
@@ -141,6 +229,7 @@ export const DEFAULT_VOICE_CONFIG: VoiceConfig = {
 export const VoiceConfigPatchSchema = z
   .object({
     enabled: z.boolean().optional(),
+    provider: VoiceProviderSchema.optional(),
     mirror: VoiceMirrorSourceSchema.optional(),
     idle_unload_minutes: z.number().int().min(1).max(60).optional(),
     post_correction_enabled: z.boolean().optional(),
@@ -148,6 +237,8 @@ export const VoiceConfigPatchSchema = z
     auto_context_hotwords: z.boolean().optional(),
     hotwords: z.array(VoiceHotwordSchema).max(VOICE_MAX_HOTWORDS).optional(),
     input_mode: VoiceInputModeSchema.optional(),
+    cloud_volcengine: VoiceVolcenginePatchSchema.optional(),
+    cloud_dashscope: VoiceDashscopePatchSchema.optional(),
   })
   .strict();
 export type VoiceConfigPatch = z.infer<typeof VoiceConfigPatchSchema>;
@@ -193,6 +284,18 @@ export const VoiceStatusPayloadSchema = z
     config: VoiceConfigSchema,
     models: z.array(VoiceModelBundleStatusSchema),
     download: VoiceDownloadProgressSchema,
+    cloud: VoiceCloudProviderStatusSchema.default((): VoiceCloudProviderStatus => ({
+      volcengine_asr: {
+        configured: false,
+        app_id: null,
+        resource_id: 'volc.seedasr.sauc.duration',
+      },
+      dashscope_asr: {
+        configured: false,
+        model: 'qwen3-asr-flash-realtime',
+        workspace_id: null,
+      },
+    })),
   })
   .strict();
 export type VoiceStatusPayload = z.infer<typeof VoiceStatusPayloadSchema>;
@@ -247,6 +350,9 @@ export const VoiceErrorCodeSchema = z.enum([
   'VOICE_FRAME_TOO_LARGE',
   'VOICE_DURATION_LIMIT',
   'VOICE_SIDECAR_ERROR',
+  'VOICE_CLOUD_NOT_CONFIGURED',
+  'VOICE_CLOUD_AUTH_FAILED',
+  'VOICE_CLOUD_UNAVAILABLE',
 ]);
 export type VoiceErrorCode = z.infer<typeof VoiceErrorCodeSchema>;
 
@@ -371,17 +477,41 @@ export function computeNormalizedEditDistance(a: string, b: string): number {
 const MAX_EDIT_DISTANCE_TOKENS = 2_000;
 const MAX_EDIT_DISTANCE_CELLS = 2_000_000;
 
+function containsHotwordCaseInsensitive(text: string, hotword: string): boolean {
+  const hw = hotword.trim();
+  if (!hw) return false;
+  const escaped = hw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const prefix = /^[A-Za-z0-9]/.test(hw) ? '(?<![A-Za-z0-9])' : '';
+  const suffix = /[A-Za-z0-9]$/.test(hw) ? '(?![A-Za-z0-9])' : '';
+  return new RegExp(`${prefix}${escaped}${suffix}`, 'i').test(text);
+}
+
+export interface VoiceCorrectionGuardOptions {
+  readonly maxEditRatio?: number | undefined;
+  readonly hotwords?: readonly string[] | undefined;
+}
+
 /**
- * Deterministic safety guard for Pass-3 voice post-correction (ADR-0095).
+ * Deterministic safety guard for Pass-3 voice post-correction (ADR-0095 / ADR-0117).
  * Accepts light punctuation/homophone/filler/hotword cleanup while rejecting empty outputs,
  * multi-paragraph expansions, conversational answers, or over-rewrites whose edit distance
- * exceeds the configured ratio. Fails closed before quadratic DP on oversized strings.
+ * exceeds the length-adaptive and hotword-aware ceiling. Fails closed before quadratic DP on
+ * oversized strings.
  */
 export function shouldAcceptVoiceCorrection(
   original: string,
   candidate: string,
-  maxEditRatio = VOICE_POST_CORRECTION_MAX_EDIT_RATIO,
+  maxEditRatioOrOptions?: number | VoiceCorrectionGuardOptions,
 ): boolean {
+  const configuredRatio =
+    typeof maxEditRatioOrOptions === 'number'
+      ? maxEditRatioOrOptions
+      : (maxEditRatioOrOptions?.maxEditRatio ?? VOICE_POST_CORRECTION_MAX_EDIT_RATIO);
+  const hotwords =
+    typeof maxEditRatioOrOptions === 'object' && maxEditRatioOrOptions !== null
+      ? maxEditRatioOrOptions.hotwords
+      : undefined;
+
   const orig = original.trim();
   const cand = candidate.trim();
   if (!orig || !cand) return false;
@@ -410,13 +540,32 @@ export function shouldAcceptVoiceCorrection(
   ) {
     return false;
   }
+
+  const baseRatio =
+    coreTokensOrig <= 4
+      ? Math.max(configuredRatio, 0.68)
+      : coreTokensOrig <= 8
+        ? Math.max(configuredRatio, 0.52)
+        : configuredRatio;
+
+  const introducedHotword =
+    Array.isArray(hotwords) &&
+    hotwords.some((raw) => {
+      const hw = raw.trim();
+      if (!hw) return false;
+      return containsHotwordCaseInsensitive(cand, hw) && !containsHotwordCaseInsensitive(orig, hw);
+    });
+
+  const effectiveRatio = introducedHotword ? Math.min(0.75, baseRatio + 0.15) : baseRatio;
+  const maxLengthDrift = introducedHotword ? effectiveRatio + 0.15 : effectiveRatio + 0.1;
+
   if (coreTokensOrig > 0) {
     const lengthDrift = Math.abs(coreTokensCand - coreTokensOrig) / Math.max(coreTokensOrig, 4);
-    if (lengthDrift > maxEditRatio + 0.1) return false;
+    if (lengthDrift > maxLengthDrift) return false;
   }
 
   const coreRatio = computeNormalizedEditDistance(origCore, candCore);
-  if (coreRatio > maxEditRatio) return false;
+  if (coreRatio > effectiveRatio) return false;
 
   return true;
 }
@@ -576,14 +725,40 @@ function isValidTechnicalLatinToken(tok: string): boolean {
 export interface ContextVoiceHotwordsInput {
   readonly companionName?: string | null | undefined;
   readonly threadTitle?: string | null | undefined;
+  readonly installedCliNames?: readonly string[] | undefined;
+  readonly appTitles?: readonly string[] | undefined;
   readonly recentTexts?: readonly string[] | undefined;
   readonly memoryTexts?: readonly string[] | undefined;
   readonly maxTerms?: number | undefined;
 }
 
+function isSafeCompactNamedHotword(raw: string): boolean {
+  const clean = raw.trim();
+  if (clean.length < 2 || clean.length > 24) return false;
+  // Allow single ASCII spaces between words (e.g. "AGY CLI", "Claude Code", "Codex CLI"),
+  // while rejecting tabs/non-space whitespace, repeated spaces, or sentence/address punctuation.
+  if (/[^\S ]/.test(clean) || /\s{2,}/.test(clean)) return false;
+  if (/[，。！？、；：,!?;@]/.test(clean)) return false;
+  if (GENERIC_THREAD_TITLES.has(clean.toLowerCase())) return false;
+  if (stripSensitiveSubstrings(clean).trim() !== clean) return false;
+  if (!isSafeContextHotword(clean)) return false;
+  for (const part of clean.split(' ')) {
+    if (
+      SECRET_PREFIX_TOKEN_RE.test(part) ||
+      INTERNAL_ID_TOKEN_RE.test(part) ||
+      UUID_TOKEN_RE.test(part) ||
+      looksHighEntropySecret(part)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Deterministically extracts high-signal proper nouns, names, and technical terms from the
- * active companion profile, active conversation, and normal-sensitivity memory claims (ADR-0098).
+ * active companion profile, active conversation, installed CLI names, app titles, and
+ * normal-sensitivity memory claims (ADR-0098 / ADR-0117).
  * Strips URIs, emails, JWTs, API keys, credential pairs, internal IDs, and high-entropy tokens
  * before tokenization so secrets are never promoted into voice hotwords.
  */
@@ -620,6 +795,13 @@ export function extractContextVoiceHotwords(input: ContextVoiceHotwordsInput): s
     ) {
       if (pushTerm(title)) return out;
     }
+  }
+
+  for (const rawName of [...(input.installedCliNames ?? []), ...(input.appTitles ?? [])]) {
+    if (!rawName) continue;
+    const clean = rawName.trim();
+    if (!isSafeCompactNamedHotword(clean)) continue;
+    if (pushTerm(clean)) return out;
   }
 
   const corpus = [...(input.memoryTexts ?? []), ...(input.recentTexts ?? [])];
