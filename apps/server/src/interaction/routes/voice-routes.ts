@@ -187,6 +187,15 @@ function extractVoiceErrorCode(err: unknown): VoiceErrorCode {
   return 'VOICE_SIDECAR_ERROR';
 }
 
+function isNonRecoverableVoiceStartupError(code: VoiceErrorCode): boolean {
+  return (
+    code === 'VOICE_DISABLED' ||
+    code === 'VOICE_CLOUD_NOT_CONFIGURED' ||
+    code === 'VOICE_CLOUD_AUTH_FAILED' ||
+    code === 'VOICE_RUNTIME_MISSING'
+  );
+}
+
 export function registerVoiceRoutes(
   app: Hono<HonoEnv>,
   deps: InteractionRouteDeps,
@@ -620,12 +629,13 @@ export function registerVoiceRoutes(
                     openingSessionId = null;
                   }
                   preOpenAudioQueue.length = 0;
+                  const code = extractVoiceErrorCode(err);
                   sendFrame(ws, {
                     kind: 'voice.error',
                     session_id: msg.session_id,
-                    code: extractVoiceErrorCode(err),
+                    code,
                     message: err instanceof Error ? err.message : 'Failed to start voice session',
-                    recoverable: true,
+                    recoverable: !isNonRecoverableVoiceStartupError(code),
                   });
                 });
               return;

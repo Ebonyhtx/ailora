@@ -10,10 +10,12 @@ import { serve } from '@hono/node-server';
 import WebSocket from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  AiloraError,
   DEFAULT_VOICE_CONFIG,
   VOICE_POST_CORRECTION_TIMEOUT_MS,
   VoiceConfigSchema,
   type VoiceConfig,
+  type VoiceErrorCode,
   type VoiceStatusPayload,
   type VoiceWsServerFrame,
 } from '@ailora/protocol';
@@ -399,10 +401,12 @@ finals = [e["text"] for e in events if e.get("event") == "final"]
 assert finals == ["你好呀。"], f"Expected exactly one final, got: {finals}"
 assert "zh" in created_languages, f"Expected SenseVoice language='zh', got: {created_languages}"
 
-# Cache caps at 3 offline recognizers
+# Cache caps at 1 lazy single-slot offline recognizer
+assert mod.MAX_OFFLINE_RECOGNIZER_CACHE == 1
 for lang_code in ["en-US", "ja", "ko"]:
     engine._get_offline_recognizer(lang_code)
-assert len(engine.offline_recognizers) <= 3
+assert len(engine.offline_recognizers) == 1
+assert list(engine.offline_recognizers.keys()) == ["ko"]
 
 print(json.dumps({"ok": True, "finals": finals, "langs": created_languages}))
 `;
@@ -415,6 +419,307 @@ print(json.dumps({"ok": True, "finals": finals, "langs": created_languages}))
     expect(parsed.ok).toBe(true);
     expect(parsed.finals).toEqual(['你好呀。']);
     expect(parsed.langs).toContain('zh');
+  });
+
+  it('voice-sidecar.py avoids Paraformer hotwords C++ exit(-1), lazy-loads single-slot SenseVoice, and syncs non-VAD endpoint & multi-segment VAD', () => {
+    const py = findPythonBinary();
+    const scriptPath = fileURLToPath(new URL('../../scripts/voice-sidecar.py', import.meta.url));
+    const pythonCheck = `
+import base64, importlib.util, json, struct, sys, tempfile, types
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("voice_sidecar", r"""${scriptPath}""")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# --- Case 1: Paraformer hotwords C++ exit(-1) guard + lazy single-slot SenseVoice cache ---
+sv_loads = []
+
+class FakeStream:
+    def __init__(self, text=""):
+        self.finished = False
+        self.frames = 0
+        self.result = type("Res", (), {"text": text})()
+    def accept_waveform(self, sr, samples):
+        self.frames += len(samples)
+    def input_finished(self):
+        self.finished = True
+
+class CrashOnHotwordsParaformer:
+    def create_stream(self, hotwords=None):
+        if hotwords is not None:
+            sys.exit(-1)
+        return FakeStream()
+    def is_ready(self, stream):
+        return False
+    def decode_stream(self, stream):
+        pass
+    def get_result(self, stream):
+        return ""
+    def is_endpoint(self, stream):
+        return False
+    def reset(self, stream):
+        stream.frames = 0
+
+class FakeOfflineRec:
+    def __init__(self, language, text_fn=None):
+        self.language = language
+        self.text_fn = text_fn or (lambda samples: f"{language}:{len(samples)}")
+    def create_stream(self):
+        st = FakeStream()
+        st._samples = []
+        def _accept(sr, samples):
+            st._samples.extend(samples)
+        st.accept_waveform = _accept
+        return st
+    def decode_stream(self, stream):
+        stream.result = type("Res", (), {"text": self.text_fn(stream._samples)})()
+
+fake_sherpa_mod = types.ModuleType("sherpa_onnx")
+class _OnlineRecFactory:
+    @staticmethod
+    def from_paraformer(**kwargs):
+        return CrashOnHotwordsParaformer()
+class _OfflineRecFactory:
+    @staticmethod
+    def from_sense_voice(model, tokens, num_threads, use_itn, language):
+        sv_loads.append(language)
+        return FakeOfflineRec(language)
+fake_sherpa_mod.OnlineRecognizer = _OnlineRecFactory
+fake_sherpa_mod.OfflineRecognizer = _OfflineRecFactory
+sys.modules["sherpa_onnx"] = fake_sherpa_mod
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    (root / "paraformer-zh-streaming").mkdir()
+    for fname in ("encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt"):
+        (root / "paraformer-zh-streaming" / fname).write_bytes(b"ok")
+    (root / "sensevoice-small").mkdir()
+    for fname in ("model.int8.onnx", "tokens.txt"):
+        (root / "sensevoice-small" / fname).write_bytes(b"ok")
+
+    engine = mod.VoiceEngine(root, auto_load=True)
+    # Paraformer does NOT support contextual biasing; SenseVoice is NOT eagerly loaded at boot
+    assert engine.online_supports_hotwords is False
+    assert sv_loads == [], f"Expected zero eager SenseVoice loads, got {sv_loads}"
+    assert engine.offline_recognizer is None
+    assert engine._has_offline_model is True
+
+    # Must NOT pass hotwords to Paraformer create_stream (otherwise CrashOnHotwordsParaformer calls sys.exit(-1))
+    ready = engine.start_session("s1", "zh-CN", ["Ailora", "CLI"])
+    assert ready["pass1"] is True
+    assert ready["pass2"] is True
+    assert sv_loads == []
+
+    # First decode lazily loads "zh", then switching to "en-US" replaces it keeping single-slot cache
+    r_zh = engine._get_offline_recognizer("zh-CN")
+    assert r_zh.language == "zh"
+    assert len(engine.offline_recognizers) == 1
+    assert engine.offline_recognizer is r_zh
+
+    r_en = engine._get_offline_recognizer("en-US")
+    assert r_en.language == "en"
+    assert len(engine.offline_recognizers) == 1
+    assert list(engine.offline_recognizers.keys()) == ["en"]
+    assert engine.offline_recognizer is r_en
+    assert sv_loads == ["zh", "en"]
+
+    # Empty models dir still raises RuntimeError
+    empty_dir = root / "empty"
+    empty_dir.mkdir()
+    raised = False
+    try:
+        mod.VoiceEngine(empty_dir, auto_load=True)
+    except RuntimeError:
+        raised = True
+    assert raised, "Expected RuntimeError when no local ASR models exist"
+
+# Fallback to directly injected offline_recognizer when _sv_model_path is None
+injected_engine = mod.VoiceEngine(auto_load=False)
+injected_rec = FakeOfflineRec("injected")
+injected_engine.offline_recognizer = injected_rec
+assert injected_engine._get_offline_recognizer("zh-CN") is injected_rec
+
+# --- Case 2 (MAJOR #6a): Non-VAD endpoint resets fallback_samples so stop_session never re-emits ---
+events = []
+mod.emit = lambda payload: events.append(payload)
+
+class NonVadOnlineRec:
+    def __init__(self):
+        self.partial_text = "第一句"
+        self.endpoint_next = False
+        self.reset_calls = 0
+    def create_stream(self):
+        return FakeStream()
+    def is_ready(self, stream):
+        return False
+    def decode_stream(self, stream):
+        pass
+    def get_result(self, stream):
+        return self.partial_text
+    def is_endpoint(self, stream):
+        return self.endpoint_next
+    def reset(self, stream):
+        self.reset_calls += 1
+        stream.frames = 0
+
+offline_seen_lengths = []
+nonvad_engine = mod.VoiceEngine(auto_load=False)
+nonvad_online = NonVadOnlineRec()
+nonvad_engine.online_recognizer = nonvad_online
+nonvad_engine.offline_recognizer = FakeOfflineRec(
+    "zh",
+    text_fn=lambda samples: (offline_seen_lengths.append(len(samples)), f"offline:{len(samples)}")[1],
+)
+nonvad_engine.start_session("nv1", "zh-CN", [])
+
+voiced_4k = base64.b64encode(struct.pack("<4000h", *([4000] * 4000))).decode("ascii")
+nonvad_online.endpoint_next = True
+nonvad_engine.push_audio("nv1", voiced_4k)
+assert len(nonvad_engine.sessions["nv1"]["fallback_samples"]) == 0
+assert nonvad_online.reset_calls == 1
+
+# Stop right after endpoint (no new speech) -> must NOT re-emit first utterance!
+nonvad_online.endpoint_next = False
+nonvad_engine.stop_session("nv1")
+nv_finals = [e["text"] for e in events if e.get("event") == "final"]
+assert nv_finals == ["第一句"], f"Unexpected non-VAD finals after endpoint+stop: {nv_finals}"
+assert offline_seen_lengths == [], f"Stop should not decode cleared fallback_samples: {offline_seen_lengths}"
+
+# Non-VAD endpoint followed by a brand-new utterance only decodes the new utterance on stop
+events.clear()
+nonvad_engine.start_session("nv2", "zh-CN", [])
+nonvad_online.partial_text = "第一段"
+nonvad_online.endpoint_next = True
+nonvad_engine.push_audio("nv2", voiced_4k)
+nonvad_online.endpoint_next = False
+nonvad_online.partial_text = "第二段"
+voiced_3k = base64.b64encode(struct.pack("<3000h", *([4000] * 3000))).decode("ascii")
+nonvad_engine.push_audio("nv2", voiced_3k)
+nonvad_engine.stop_session("nv2")
+assert offline_seen_lengths == [3000], f"Expected only post-endpoint 3000 samples, got {offline_seen_lengths}"
+
+# --- Case 3 (MAJOR #6b): VAD-active path does NOT reset online stream on is_endpoint ---
+events.clear()
+
+class VadSyncOnlineRec:
+    def __init__(self):
+        self.reset_calls = 0
+        self.endpoint_checked = 0
+    def create_stream(self):
+        return FakeStream()
+    def is_ready(self, stream):
+        return False
+    def decode_stream(self, stream):
+        pass
+    def get_result(self, stream):
+        return "正在说话"
+    def is_endpoint(self, stream):
+        self.endpoint_checked += 1
+        return True
+    def reset(self, stream):
+        self.reset_calls += 1
+
+class DelayedVad:
+    def __init__(self):
+        self.segments = []
+        self.window_calls = 0
+    def accept_waveform(self, chunk):
+        self.window_calls += 1
+        if self.window_calls == 4:
+            self.segments.append(type("Seg", (), {"samples": [0.2] * 6000})())
+    def is_speech_detected(self):
+        return self.window_calls < 4
+    def empty(self):
+        return len(self.segments) == 0
+    @property
+    def front(self):
+        return self.segments[0]
+    def pop(self):
+        self.segments.pop(0)
+    def flush(self):
+        pass
+
+vad_sync_online = VadSyncOnlineRec()
+vad_sync_engine = mod.VoiceEngine(auto_load=False)
+vad_sync_engine.sherpa = type(
+    "FakeSherpaVad",
+    (),
+    {"VoiceActivityDetector": staticmethod(lambda cfg, buffer_size_in_seconds=60.0: DelayedVad())},
+)()
+vad_sync_engine.online_recognizer = vad_sync_online
+vad_sync_engine.offline_recognizer = FakeOfflineRec("zh", text_fn=lambda s: "完整的一句话。")
+vad_sync_engine.vad_config = type("Cfg", (), {"silero_vad": type("S", (), {"window_size": 512})()})()
+vad_sync_engine.start_session("vs1", "zh-CN", [])
+
+voiced_1024 = base64.b64encode(struct.pack("<1024h", *([4000] * 1024))).decode("ascii")
+# First chunk (2 windows): VAD has NOT popped yet -> is_endpoint must NOT reset stream!
+vad_sync_engine.push_audio("vs1", voiced_1024)
+assert vad_sync_online.reset_calls == 0, f"Expected 0 resets before VAD pop, got {vad_sync_online.reset_calls}"
+# Second chunk (2 more windows -> window 4 pops segment): reset happens ONLY after VAD pop!
+vad_sync_engine.push_audio("vs1", voiced_1024)
+assert vad_sync_online.reset_calls == 1, f"Expected 1 reset after VAD pop, got {vad_sync_online.reset_calls}"
+vad_sync_engine.stop_session("vs1")
+
+# --- Case 4 (MAJOR #6c): Multi-segment VAD batch in BOTH push_audio & stop_session ---
+events.clear()
+
+class MultiSegmentVad:
+    def __init__(self):
+        self.segments = []
+        self.calls = 0
+    def accept_waveform(self, chunk):
+        self.calls += 1
+        if self.calls == 2:
+            # Two distinct voiced segments popped in a single push_audio batch (even identical text!)
+            self.segments.append(type("Seg", (), {"samples": [0.25] * 8000})())
+            self.segments.append(type("Seg", (), {"samples": [0.25] * 8000})())
+    def is_speech_detected(self):
+        return False
+    def empty(self):
+        return len(self.segments) == 0
+    @property
+    def front(self):
+        return self.segments[0]
+    def pop(self):
+        self.segments.pop(0)
+    def flush(self):
+        # Two distinct voiced segments popped in a single stop_session flush batch!
+        self.segments.append(type("Seg", (), {"samples": [0.25] * 8000})())
+        self.segments.append(type("Seg", (), {"samples": [0.25] * 8000})())
+
+seg_texts = iter(["好的。", "好的。", "明白。", "明白。"])
+multi_engine = mod.VoiceEngine(auto_load=False)
+multi_engine.sherpa = type(
+    "FakeSherpaMulti",
+    (),
+    {"VoiceActivityDetector": staticmethod(lambda cfg, buffer_size_in_seconds=60.0: MultiSegmentVad())},
+)()
+multi_engine.online_recognizer = CrashOnHotwordsParaformer()
+multi_engine.offline_recognizer = FakeOfflineRec("zh", text_fn=lambda s: next(seg_texts))
+multi_engine.vad_config = type("Cfg", (), {"silero_vad": type("S", (), {"window_size": 512})()})()
+multi_engine.start_session("ms1", "zh-CN", ["Ailora"])
+multi_engine.push_audio("ms1", voiced_1024)
+multi_engine.stop_session("ms1")
+
+multi_finals = [e["text"] for e in events if e.get("event") == "final"]
+assert multi_finals == ["好的。", "好的。", "明白。", "明白。"], f"Expected all 4 multi-segment finals, got {multi_finals}"
+
+print(json.dumps({"ok": True, "sv_loads": sv_loads, "multi_finals": multi_finals}))
+`;
+    const out = execFileSync(py.bin, [...py.prefixArgs, '-B', '-c', pythonCheck], {
+      encoding: 'utf8',
+      timeout: 10_000,
+      windowsHide: true,
+    });
+    const parsed = JSON.parse(out.trim()) as {
+      ok: boolean;
+      sv_loads: string[];
+      multi_finals: string[];
+    };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.sv_loads).toEqual(['zh', 'en']);
+    expect(parsed.multi_finals).toEqual(['好的。', '好的。', '明白。', '明白。']);
   });
 
   it('seals cloud ASR secrets exclusively in Vault under model namespace with zero plaintext leaks in SQLite, audit logs, or HTTP responses', async () => {
@@ -850,6 +1155,20 @@ print(json.dumps({"ok": True, "finals": finals, "langs": created_languages}))
     expect(volcWs.headers['X-Api-Resource-Id']).toBe('volc.seedasr.sauc.duration');
     expect(volcWs.headers['X-Api-Connect-Id']).toBeTruthy();
     expect(volcWs.sent.some((f) => Buffer.isBuffer(f) && f[1] === 0x10)).toBe(true);
+    const volcStartFrame = volcWs.sent.find(
+      (f): f is Buffer => Buffer.isBuffer(f) && f[1] === 0x10,
+    )!;
+    const volcStartLen = volcStartFrame.readUInt32BE(4);
+    const volcStartPayload = JSON.parse(
+      gunzipSync(volcStartFrame.subarray(8, 8 + volcStartLen)).toString('utf8'),
+    ) as {
+      audio: Record<string, unknown>;
+      request: Record<string, unknown>;
+    };
+    // Seed-ASR 2.0 /api/v3/sauc/bigmodel natively code-switches ZH/EN and rejects 2-letter audio.language
+    expect(volcStartPayload.audio['language']).toBeUndefined();
+    expect(volcStartPayload.audio['format']).toBe('pcm');
+    expect(volcStartPayload.request['model_name']).toBe('bigmodel');
     expect(volcWs.sent.some((f) => Buffer.isBuffer(f) && f[1] === 0x20)).toBe(true);
     expect(volcWs.sent.some((f) => Buffer.isBuffer(f) && f[1] === 0x22)).toBe(true);
     expect(volcFrames.some((f) => f.kind === 'voice.partial' && f.text === '反中立的C6I')).toBe(
@@ -1060,10 +1379,18 @@ print(json.dumps({"ok": True, "finals": finals, "langs": created_languages}))
     };
 
     const err401 = await runWsExpectError('dash_auth_401', 'ws_err_401');
-    expect(err401).toMatchObject({ kind: 'voice.error', code: 'VOICE_CLOUD_AUTH_FAILED' });
+    expect(err401).toMatchObject({
+      kind: 'voice.error',
+      code: 'VOICE_CLOUD_AUTH_FAILED',
+      recoverable: false,
+    });
 
     const errUnavailable = await runWsExpectError('dash_task_failed', 'ws_err_503');
-    expect(errUnavailable).toMatchObject({ kind: 'voice.error', code: 'VOICE_CLOUD_UNAVAILABLE' });
+    expect(errUnavailable).toMatchObject({
+      kind: 'voice.error',
+      code: 'VOICE_CLOUD_UNAVAILABLE',
+      recoverable: true,
+    });
 
     // 9. Volcengine API-Key-only mode (when app_id is cleared) sends X-Api-Key header instead of App+Access keys
     voiceService.updateConfig({
@@ -1435,5 +1762,152 @@ print(json.dumps({"ok": True, "finals": finals, "langs": created_languages}))
     const cleared = (await clearRes.json()) as { config: VoiceConfig };
     expect(cleared.config.cloud_volcengine).toBeUndefined();
     expect(cleared.config.cloud_dashscope).toEqual({ model: 'fun-asr-realtime' });
+  });
+
+  it('marks non-recoverable voice startup errors as recoverable: false and transient errors as recoverable: true on /ws/voice', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-voice-recover-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+
+    const db = openAiloraDatabase({ dbPath: join(dir, 'ailora.db') });
+    runMigrations(db);
+    cleanups.push(() => db.close());
+
+    const vault = new SealedVault(join(dir, 'vault', 'vault.enc'));
+    vault.create('r'.repeat(64));
+
+    const auth = new AuthAndPairingService(db);
+    const invite = auth.createPairingInvite();
+    const paired = auth.redeemPairingInvite({
+      inviteId: invite.invite_id,
+      oneTimeSecret: invite.one_time_secret,
+      deviceName: 'WS Recoverable Check',
+      platform: 'web',
+      clientIp: '127.0.0.1',
+    });
+
+    let nextErrorCode: VoiceErrorCode = 'VOICE_DISABLED';
+    const stubVoiceSvc = {
+      getStatus: () => ({
+        state: 'ready' as const,
+        sidecar_alive: false,
+        models_loaded: false,
+        active_sessions: 0,
+        max_sessions: 1,
+        python_available: true,
+        sherpa_available: true,
+        custom_sidecar_configured: false,
+        detail: null,
+        config: { ...DEFAULT_VOICE_CONFIG },
+        models: [],
+        download: {
+          active: false,
+          bundle_id: null,
+          mirror: null,
+          percent: 0,
+          bytes_downloaded: 0,
+          bytes_total: null,
+          error: null,
+        },
+        cloud: {
+          volcengine_asr: {
+            configured: false,
+            app_id: null,
+            resource_id: 'volc.seedasr.sauc.duration',
+          },
+          dashscope_asr: {
+            configured: false,
+            model: 'qwen3-asr-flash-realtime' as const,
+            workspace_id: null,
+          },
+        },
+      }),
+      getStatusAsync: async () => stubVoiceSvc.getStatus(),
+      updateConfig: () => ({ ...DEFAULT_VOICE_CONFIG }),
+      startDownload: () => ({
+        started: false,
+        alreadyRunning: false,
+        status: stubVoiceSvc.getStatus(),
+      }),
+      cancelDownload: () => ({ cancelled: false, status: stubVoiceSvc.getStatus() }),
+      unload: async () => ({ unloaded: false, status: stubVoiceSvc.getStatus() }),
+      openDictationSession: async () => {
+        throw new AiloraError('ERR_INTERNAL', `Simulated ${nextErrorCode}`, {
+          details: { voice_code: nextErrorCode },
+        });
+      },
+      shutdown: async () => undefined,
+    };
+
+    const wsHub = new RealtimeWsHub(db);
+    const gateway = new ModelGateway({ db, vault, catalog: { fast_cheap: [], balanced: [] } });
+    const runStore = new RunStore(db);
+    const steward = new MemorySteward(db, gateway);
+    const { app, injectWebSocket } = createInteractionApp({
+      db,
+      auth,
+      wsHub,
+      router: new MainTurnRouter(db, runStore, steward, gateway, wsHub),
+      runStore,
+      approvalGate: new ApprovalGate(db),
+      steward,
+      projector: new IdentityAndMarkdownProjector(db, steward),
+      attentionGate: new AttentionGate(db),
+      gateway,
+      voiceService: stubVoiceSvc,
+    });
+    const server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
+    injectWebSocket(server);
+    cleanups.push(
+      () =>
+        new Promise<void>((res) => {
+          server.close(() => res());
+        }),
+    );
+    await new Promise<void>((res) => {
+      if (server.listening) res();
+      else server.once('listening', () => res());
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('expected TCP port');
+
+    const cases: ReadonlyArray<{ code: VoiceErrorCode; recoverable: boolean }> = [
+      { code: 'VOICE_DISABLED', recoverable: false },
+      { code: 'VOICE_CLOUD_NOT_CONFIGURED', recoverable: false },
+      { code: 'VOICE_CLOUD_AUTH_FAILED', recoverable: false },
+      { code: 'VOICE_RUNTIME_MISSING', recoverable: false },
+      { code: 'VOICE_BUSY', recoverable: true },
+      { code: 'VOICE_CLOUD_UNAVAILABLE', recoverable: true },
+      { code: 'VOICE_SIDECAR_ERROR', recoverable: true },
+    ];
+
+    for (const tc of cases) {
+      nextErrorCode = tc.code;
+      const errFrame = await new Promise<VoiceWsServerFrame>((resolveWs, rejectWs) => {
+        const client = new WebSocket(`ws://127.0.0.1:${addr.port}/ws/voice`, {
+          headers: {
+            authorization: `Bearer ${paired.deviceToken}`,
+            origin: `http://127.0.0.1:${addr.port}`,
+          },
+        });
+        client.once('error', rejectWs);
+        client.once('open', () => {
+          client.send(
+            JSON.stringify({ type: 'start', session_id: `sid_${tc.code}`, lang: 'zh-CN' }),
+          );
+        });
+        client.on('message', (raw) => {
+          const frame = JSON.parse(raw.toString('utf8')) as VoiceWsServerFrame;
+          if (frame.kind === 'voice.error') {
+            client.close();
+            resolveWs(frame);
+          }
+        });
+      });
+      expect(errFrame).toMatchObject({
+        kind: 'voice.error',
+        code: tc.code,
+        recoverable: tc.recoverable,
+      });
+    }
   });
 });

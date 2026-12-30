@@ -84,12 +84,54 @@ export type VoiceProvider = z.infer<typeof VoiceProviderSchema>;
 export const VoiceDashscopeModelSchema = z.enum(['qwen3-asr-flash-realtime', 'fun-asr-realtime']);
 export type VoiceDashscopeModel = z.infer<typeof VoiceDashscopeModelSchema>;
 
+/**
+ * Returns true if `value` contains any ASCII C0/C1 control character, Unicode line/paragraph
+ * separator, or bidirectional override control character.
+ */
+export function hasForbiddenVoiceControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029 ||
+      code === 0x200e ||
+      code === 0x200f ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const VOICE_CLOUD_FIELD_CONTROL_CHAR_MESSAGE =
+  'Voice cloud fields must not contain control or bidi characters';
+
+const voiceCloudConfigField = (maxLen: number) =>
+  z
+    .string()
+    .refine((v) => !hasForbiddenVoiceControlChar(v), {
+      message: VOICE_CLOUD_FIELD_CONTROL_CHAR_MESSAGE,
+    })
+    .pipe(z.string().trim().min(1).max(maxLen));
+
+const voiceCloudPatchField = (maxLen: number) =>
+  z
+    .string()
+    .refine((v) => !hasForbiddenVoiceControlChar(v), {
+      message: VOICE_CLOUD_FIELD_CONTROL_CHAR_MESSAGE,
+    })
+    .pipe(z.string().trim().max(maxLen));
+
 export const VoiceVolcengineConfigSchema = z
   .object({
-    app_id: z.string().trim().min(1).max(128).optional(),
+    app_id: voiceCloudConfigField(128).optional(),
     access_token_cred: VoiceVolcengineCredHandleSchema.optional(),
-    resource_id: z.string().trim().min(1).max(128).optional(),
-    cluster: z.string().trim().min(1).max(128).optional(),
+    resource_id: voiceCloudConfigField(128).optional(),
+    cluster: voiceCloudConfigField(128).optional(),
   })
   .strict();
 export type VoiceVolcengineConfig = z.infer<typeof VoiceVolcengineConfigSchema>;
@@ -98,17 +140,17 @@ export const VoiceDashscopeConfigSchema = z
   .object({
     api_key_cred: VoiceDashscopeCredHandleSchema.optional(),
     model: VoiceDashscopeModelSchema.optional(),
-    workspace_id: z.string().trim().min(1).max(128).optional(),
+    workspace_id: voiceCloudConfigField(128).optional(),
   })
   .strict();
 export type VoiceDashscopeConfig = z.infer<typeof VoiceDashscopeConfigSchema>;
 
 export const VoiceVolcenginePatchSchema = z
   .object({
-    app_id: z.string().trim().max(128).optional(),
-    access_token: z.string().trim().max(512).optional(),
-    resource_id: z.string().trim().max(128).optional(),
-    cluster: z.string().trim().max(128).optional(),
+    app_id: voiceCloudPatchField(128).optional(),
+    access_token: voiceCloudPatchField(512).optional(),
+    resource_id: voiceCloudPatchField(128).optional(),
+    cluster: voiceCloudPatchField(128).optional(),
     clear_secret: z.boolean().optional(),
   })
   .strict();
@@ -116,9 +158,9 @@ export type VoiceVolcenginePatch = z.infer<typeof VoiceVolcenginePatchSchema>;
 
 export const VoiceDashscopePatchSchema = z
   .object({
-    api_key: z.string().trim().max(512).optional(),
+    api_key: voiceCloudPatchField(512).optional(),
     model: VoiceDashscopeModelSchema.optional(),
-    workspace_id: z.string().trim().max(128).optional(),
+    workspace_id: voiceCloudPatchField(128).optional(),
     clear_secret: z.boolean().optional(),
   })
   .strict();
@@ -167,29 +209,6 @@ export const VoiceModelBundleIdSchema = z.enum([
   'sensevoice-small',
 ]);
 export type VoiceModelBundleId = z.infer<typeof VoiceModelBundleIdSchema>;
-
-/**
- * Returns true if `value` contains any ASCII C0/C1 control character, Unicode line/paragraph
- * separator, or bidirectional override control character.
- */
-export function hasForbiddenVoiceControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (
-      code <= 0x1f ||
-      (code >= 0x7f && code <= 0x9f) ||
-      code === 0x2028 ||
-      code === 0x2029 ||
-      code === 0x200e ||
-      code === 0x200f ||
-      (code >= 0x202a && code <= 0x202e) ||
-      (code >= 0x2066 && code <= 0x2069)
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
 
 export const VoiceHotwordSchema = z
   .string()

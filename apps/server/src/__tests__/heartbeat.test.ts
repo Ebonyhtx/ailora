@@ -428,7 +428,7 @@ describe('ADR-0060 heartbeat steward', () => {
     try {
       const nowMs = Date.parse(SHANGHAI_0900_UTC);
       const nowIso = new Date(nowMs).toISOString();
-      seedGoalWithRoutineRun(db, nowIso);
+      const run = seedGoalWithRoutineRun(db, nowIso);
       const gate = new AttentionGate(db);
       const redactor = new SecretRedactor();
       const vault = new SealedVault(join(dir, 'vault.enc'), redactor);
@@ -478,7 +478,7 @@ describe('ADR-0060 heartbeat steward', () => {
       };
       expect(row.title).toBe('关注有新进展：晨间整理计划');
       expect(row.kind).toBe('digest');
-      expect(row.dedupe_key).toBe('heartbeat:look:goal_hb:new_information');
+      expect(row.dedupe_key).toBe(`heartbeat:look:goal_hb:new_information:${run.id}`);
       expect(row.surface_target).toBe('capsule');
 
       const usage = db

@@ -15,7 +15,6 @@ import {
   classifyCloudHttpError,
   cloudWsDataToBuffer,
   defaultCloudAsrWebSocketFactory,
-  normalizeCloudAsrLang,
   type CloudAsrSessionCallbacks,
   type CloudAsrWebSocketFactory,
   type CloudAsrWebSocketLike,
@@ -248,11 +247,9 @@ function buildVolcengineHeaders(input: {
 
 function buildVolcengineStartPayload(input: {
   readonly sessionId: string;
-  readonly lang?: string | undefined;
   readonly hotwords?: readonly string[] | undefined;
   readonly cluster?: string | undefined;
 }): Record<string, unknown> {
-  const normLang = normalizeCloudAsrLang(input.lang);
   const cleanHotwords = (input.hotwords ?? [])
     .map((w) => w.trim())
     .filter(
@@ -277,13 +274,14 @@ function buildVolcengineStartPayload(input: {
   return {
     user: { uid: input.sessionId },
     ...(input.cluster?.trim() ? { app: { cluster: input.cluster.trim() } } : {}),
+    // Omit audio.language on /api/v3/sauc/bigmodel: Seed-ASR 2.0 handles native Chinese-English
+    // code-switching automatically and rejects short ISO-639 codes ("zh"/"en") with 45000001.
     audio: {
       format: 'pcm',
       codec: 'raw',
       rate: VOICE_SAMPLE_RATE,
       bits: 16,
       channel: 1,
-      ...(normLang ? { language: normLang } : {}),
     },
     request: requestObj,
   };
@@ -501,7 +499,6 @@ export async function openVolcengineAsrSession(
         const startFrame = encodeVolcengineFullClientRequest(
           buildVolcengineStartPayload({
             sessionId: options.sessionId,
-            lang: options.lang,
             hotwords: options.hotwords,
             cluster: options.cluster,
           }),

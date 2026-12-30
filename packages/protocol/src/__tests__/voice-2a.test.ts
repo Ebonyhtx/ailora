@@ -194,6 +194,49 @@ describe('ADR-0117: Voice 2A dual-track protocol contracts, guard & dynamic hotw
     ).toBe(false);
   });
 
+  it('rejects ASCII control, CRLF, and bidi override characters in cloud voice config & patch fields', () => {
+    const badValues = ['val\r\nX-Injected: 1', 'val\n', 'val\r', 'val\u0000x', 'val\u202ex'];
+    for (const bad of badValues) {
+      expect(VoiceVolcengineConfigSchema.safeParse({ app_id: bad }).success).toBe(false);
+      expect(VoiceVolcengineConfigSchema.safeParse({ resource_id: bad }).success).toBe(false);
+      expect(VoiceVolcengineConfigSchema.safeParse({ cluster: bad }).success).toBe(false);
+      expect(VoiceDashscopeConfigSchema.safeParse({ workspace_id: bad }).success).toBe(false);
+
+      expect(VoiceVolcenginePatchSchema.safeParse({ app_id: bad }).success).toBe(false);
+      expect(VoiceVolcenginePatchSchema.safeParse({ access_token: bad }).success).toBe(false);
+      expect(VoiceVolcenginePatchSchema.safeParse({ resource_id: bad }).success).toBe(false);
+      expect(VoiceVolcenginePatchSchema.safeParse({ cluster: bad }).success).toBe(false);
+      expect(VoiceDashscopePatchSchema.safeParse({ api_key: bad }).success).toBe(false);
+      expect(VoiceDashscopePatchSchema.safeParse({ workspace_id: bad }).success).toBe(false);
+    }
+
+    // Trimmed single-line values pass; empty strings remain valid for patch clear semantics only
+    expect(VoiceVolcengineConfigSchema.parse({ app_id: '  app-01  ' }).app_id).toBe('app-01');
+    expect(VoiceVolcengineConfigSchema.safeParse({ app_id: '' }).success).toBe(false);
+    expect(
+      VoiceVolcenginePatchSchema.parse({
+        app_id: '',
+        resource_id: '',
+        cluster: '',
+        access_token: '  tok-01  ',
+      }),
+    ).toEqual({
+      app_id: '',
+      resource_id: '',
+      cluster: '',
+      access_token: 'tok-01',
+    });
+    expect(
+      VoiceDashscopePatchSchema.parse({
+        api_key: '  sk-01  ',
+        workspace_id: '',
+      }),
+    ).toEqual({
+      api_key: 'sk-01',
+      workspace_id: '',
+    });
+  });
+
   it('applies length-adaptive and hotword-aware correction guard while rejecting expansions and replies', () => {
     // Hotword-aware boost accepts short bilingual homophone repair ("反中立的C6I" -> "反重力的CLI")
     expect(

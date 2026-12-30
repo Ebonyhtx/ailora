@@ -14,6 +14,7 @@ import {
   AttentionGate,
   IdentityAndMarkdownProjector,
   MemorySteward,
+  prepareLookCandidates,
   runHeartbeatWake,
   type HeartbeatGateway,
 } from '../steward/index.js';
@@ -500,6 +501,228 @@ describe('ADR-0117 permanent attention dismissal & orphan handoff retirement', (
       db.close();
     }
   });
+
+  it('versions Watch (look) dedupeKey per latest_run_id so dismissing Day-1 silences Day-1 permanently while Day-2 triggers fresh', async () => {
+    const db = setupDb();
+    try {
+      const day1Ms = Date.parse('2026-12-30T01:00:00.000Z'); // 09:00 Asia/Shanghai
+      const day1Iso = new Date(day1Ms).toISOString();
+      db.prepare(
+        `INSERT INTO routines (
+           id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at
+         ) VALUES ('rtn_watch_1', '每日价格关注', '0 9 * * *', 'sop.agent.task', '{"intent":"检查价格变化"}',
+                   'run_once', 1, ?, ?)`,
+      ).run(day1Iso, day1Iso);
+      db.prepare(
+        `INSERT INTO goals (id, kind, parent_id, title, status, created_at, updated_at, thread_id)
+         VALUES ('goal_watch_1', 'goal', NULL, '每日价格关注', 'active', ?, ?, 'thread_main')`,
+      ).run(day1Iso, day1Iso);
+      db.prepare("UPDATE routines SET goal_id = 'goal_watch_1' WHERE id = 'rtn_watch_1'").run();
+
+      const store = new RunStore(db);
+      const day1Run = store.spawnRun(
+        {
+          schema_version: '1.0',
+          idempotency_key: 'adr0117:watch:day1',
+          trace_id: 'tr_adr0117_watch_day1',
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title: 'Day 1 检查',
+          intent: '检查价格变化',
+          acceptance_criteria: [],
+          mode: 'react',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 4,
+            max_cost_usd: 0.25,
+            timeout_ms: 60_000,
+            durability: 'async',
+          },
+          input_refs: [],
+        },
+        day1Iso,
+      ).run;
+      db.prepare(
+        "UPDATE runs SET status = 'completed', updated_at = ?, goal_id = 'goal_watch_1', routine_id = 'rtn_watch_1' WHERE id = ?",
+      ).run(day1Iso, day1Run.id);
+      prepareLookCandidates({ db, nowIso: day1Iso, timeZone: 'Asia/Shanghai' });
+
+      const gate = new AttentionGate(db);
+      const stub = stubHeartbeatGateway('{"decision":"notify","reason":"watch_update"}');
+      const day1Wake = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs: day1Ms });
+      expect(day1Wake.decision).toBe('notify');
+      expect(day1Wake.candidate_kind).toBe('look_new_information');
+      expect(day1Wake.attention_id).toBeTruthy();
+
+      const day1Att = db
+        .prepare('SELECT dedupe_key FROM attention_queue WHERE id = ?')
+        .get(day1Wake.attention_id) as { dedupe_key: string };
+      expect(day1Att.dedupe_key).toBe(`heartbeat:look:goal_watch_1:new_information:${day1Run.id}`);
+
+      // Dismiss Day-1 Watch reminder -> Day-1 remains permanently silenced even after state reset
+      const dismissed = gate.dismissUnread(
+        { id: day1Wake.attention_id! },
+        '2026-12-30T01:10:00.000Z',
+        'user_read',
+      );
+      expect(dismissed.dismissed).toBe(1);
+
+      db.prepare("DELETE FROM system_meta WHERE key = 'heartbeat_state_v1'").run();
+      const sameRunLaterMs = Date.parse('2026-12-30T05:00:00.000Z'); // 13:00 Asia/Shanghai
+      const day1Repeat = await runHeartbeatWake({
+        db,
+        gateway: stub.gateway,
+        gate,
+        nowMs: sameRunLaterMs,
+      });
+      expect(day1Repeat.decision).toBe('silent');
+      expect(day1Repeat.reason).toBe('no_candidates');
+
+      // Day-2 new routine run completes -> fresh versioned dedupeKey triggers a new Watch reminder
+      const day2Ms = Date.parse('2026-12-31T01:00:00.000Z'); // next day 09:00 Asia/Shanghai
+      const day2Iso = new Date(day2Ms).toISOString();
+      const day2Run = store.spawnRun(
+        {
+          schema_version: '1.0',
+          idempotency_key: 'adr0117:watch:day2',
+          trace_id: 'tr_adr0117_watch_day2',
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title: 'Day 2 检查',
+          intent: '检查价格变化',
+          acceptance_criteria: [],
+          mode: 'react',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 4,
+            max_cost_usd: 0.25,
+            timeout_ms: 60_000,
+            durability: 'async',
+          },
+          input_refs: [],
+        },
+        day2Iso,
+      ).run;
+      db.prepare(
+        "UPDATE runs SET status = 'completed', updated_at = ?, goal_id = 'goal_watch_1', routine_id = 'rtn_watch_1' WHERE id = ?",
+      ).run(day2Iso, day2Run.id);
+      prepareLookCandidates({ db, nowIso: day2Iso, timeZone: 'Asia/Shanghai' });
+      db.prepare("DELETE FROM system_meta WHERE key = 'heartbeat_state_v1'").run();
+
+      const day2Wake = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs: day2Ms });
+      expect(day2Wake.decision).toBe('notify');
+      expect(day2Wake.candidate_kind).toBe('look_new_information');
+      expect(day2Wake.attention_id).toBeTruthy();
+      expect(day2Wake.attention_id).not.toBe(day1Wake.attention_id);
+      const day2Att = db
+        .prepare('SELECT dedupe_key FROM attention_queue WHERE id = ?')
+        .get(day2Wake.attention_id) as { dedupe_key: string };
+      expect(day2Att.dedupe_key).toBe(`heartbeat:look:goal_watch_1:new_information:${day2Run.id}`);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('narrows retirePendingHandoff so dismissing non-handoff run_* alerts leaves pending handoffs intact while heartbeat:handoff:* and handoff:* retire exact handoffs', () => {
+    const db = setupDb();
+    try {
+      const nowIso = '2026-12-30T02:00:00.000Z';
+      const run1 = seedRunWithPendingHandoff(db, {
+        key: 'narrow-retire-1',
+        handoffId: 'hnd_keep_1',
+        title: '调研报告 A',
+        runStatus: 'completed',
+        nowIso,
+      });
+      const run2 = seedRunWithPendingHandoff(db, {
+        key: 'narrow-retire-2',
+        handoffId: 'hnd_keep_2',
+        title: '调研报告 B',
+        runStatus: 'completed',
+        nowIso,
+      });
+
+      const gate = new AttentionGate(db);
+
+      // 1. Dismissing a non-handoff run_* alert (e.g. failed_run) MUST NOT retire pending handoffs
+      const failedAlert = gate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: run1.id,
+        title: '有后台任务中断：调研报告',
+        urgency: 0.8,
+        actionability: 0.8,
+        preferredSurface: 'digest',
+        dedupeKey: `heartbeat:run_failed:${run1.id}`,
+        nowIso,
+      });
+      expect(gate.dismissUnread({ id: failedAlert.id }, '2026-12-30T02:01:00.000Z').dismissed).toBe(
+        1,
+      );
+
+      const afterFailedDismiss = db
+        .prepare(
+          'SELECT handoff_id, decision, delivery_status FROM subagent_handoffs ORDER BY handoff_id ASC',
+        )
+        .all() as Array<{ handoff_id: string; decision: string; delivery_status: string }>;
+      expect(afterFailedDismiss).toEqual([
+        { handoff_id: 'hnd_keep_1', decision: 'pending', delivery_status: 'pending' },
+        { handoff_id: 'hnd_keep_2', decision: 'pending', delivery_status: 'pending' },
+      ]);
+
+      // 2. Dismissing a heartbeat:handoff:hnd_keep_1 reminder (even with ref_id = run_*) retires ONLY hnd_keep_1
+      const handoffAlert1 = gate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: run1.id,
+        title: '有结果待呈现：调研报告 A',
+        urgency: 0.65,
+        actionability: 0.65,
+        preferredSurface: 'digest',
+        dedupeKey: 'heartbeat:handoff:hnd_keep_1',
+        nowIso: '2026-12-30T02:02:00.000Z',
+      });
+      expect(
+        gate.dismissUnread({ id: handoffAlert1.id }, '2026-12-30T02:03:00.000Z').dismissed,
+      ).toBe(1);
+
+      const afterH1Dismiss = db
+        .prepare(
+          'SELECT handoff_id, decision, delivery_status FROM subagent_handoffs ORDER BY handoff_id ASC',
+        )
+        .all() as Array<{ handoff_id: string; decision: string; delivery_status: string }>;
+      expect(afterH1Dismiss).toEqual([
+        { handoff_id: 'hnd_keep_1', decision: 'skip', delivery_status: 'archive' },
+        { handoff_id: 'hnd_keep_2', decision: 'pending', delivery_status: 'pending' },
+      ]);
+
+      // 3. Dismissing a handoff:hnd_keep_2 reminder (even with ref_id = run_*) retires ONLY hnd_keep_2
+      const handoffAlert2 = gate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: run2.id,
+        title: '有结果待呈现：调研报告 B',
+        urgency: 0.65,
+        actionability: 0.65,
+        preferredSurface: 'digest',
+        dedupeKey: 'handoff:hnd_keep_2',
+        nowIso: '2026-12-30T02:04:00.000Z',
+      });
+      expect(
+        gate.dismissUnread({ id: handoffAlert2.id }, '2026-12-30T02:05:00.000Z').dismissed,
+      ).toBe(1);
+
+      const afterH2Dismiss = db
+        .prepare(
+          'SELECT handoff_id, decision, delivery_status FROM subagent_handoffs WHERE handoff_id = ?',
+        )
+        .get('hnd_keep_2') as { handoff_id: string; decision: string; delivery_status: string };
+      expect(afterH2Dismiss).toEqual({
+        handoff_id: 'hnd_keep_2',
+        decision: 'skip',
+        delivery_status: 'archive',
+      });
+    } finally {
+      db.close();
+    }
+  });
 });
 
 describe('ADR-0117 multi-step main-turn prose stitching & delegate_worker receipt awareness', () => {
@@ -788,6 +1011,7 @@ describe('ADR-0117 generated-app theme independence (server side)', () => {
     expect(skillMd).not.toContain('--surface-canvas');
     expect(skillMd).not.toContain('--surface-paper');
     expect(skillMd).toContain('100dvh');
+    expect(skillMd).toContain('52–56px');
     expect(skillMd).toContain('4.5:1');
     expect(skillMd).toContain('--ailora-host-*');
 

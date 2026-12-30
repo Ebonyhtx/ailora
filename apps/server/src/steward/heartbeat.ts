@@ -866,7 +866,7 @@ function collectHeartbeatSnapshot(input: {
         detail: item.latest_run_status ?? item.hint,
         urgency: item.hint === 'needs_action' ? 0.7 : 0.45,
         actionability: item.hint === 'needs_action' ? 0.7 : 0.4,
-        dedupeKey: `heartbeat:look:${item.goal_id}:${item.hint}`,
+        dedupeKey: `heartbeat:look:${item.goal_id}:${item.hint}:${item.latest_run_id ?? item.updated_at}`,
         expiresAt: null,
       });
     }

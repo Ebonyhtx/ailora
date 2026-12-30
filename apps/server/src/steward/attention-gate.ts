@@ -563,7 +563,7 @@ export class AttentionGate {
          SET decision = 'skip', delivery_status = 'archive',
              decided_at = COALESCE(decided_at, ?), updated_at = ?
          WHERE decision = 'pending' AND delivery_status = 'pending'
-           AND (handoff_id = ? OR run_id = ? OR ('heartbeat:handoff:' || handoff_id) = ?)`,
+           AND (handoff_id = ? OR ('heartbeat:handoff:' || handoff_id) = ? OR ('handoff:' || handoff_id) = ?)`,
       );
       for (const row of dismissableRows) {
         const res = update.run(nowIso, reason, row.id);
@@ -571,10 +571,11 @@ export class AttentionGate {
         dismissedIds.push(row.id);
         if (
           row.ref_id.startsWith('hnd_') ||
-          row.ref_id.startsWith('run_') ||
-          Boolean(row.dedupe_key?.startsWith('heartbeat:handoff:'))
+          Boolean(row.dedupe_key?.startsWith('heartbeat:handoff:')) ||
+          Boolean(row.dedupe_key?.startsWith('handoff:'))
         ) {
-          retirePendingHandoff.run(nowIso, nowIso, row.ref_id, row.ref_id, row.dedupe_key ?? '');
+          const dedupeKey = row.dedupe_key ?? '';
+          retirePendingHandoff.run(nowIso, nowIso, row.ref_id, dedupeKey, dedupeKey);
         }
         appendEventLog(this.db, {
           eventType: 'capsule.updated',

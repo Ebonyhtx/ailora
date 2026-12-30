@@ -28,7 +28,7 @@ SAMPLE_RATE = 16000
 RMS_SILENCE_GATE = 0.0025
 MIN_TAIL_SAMPLES = SAMPLE_RATE // 6
 MIN_FRESH_DUPLICATE_SAMPLES = SAMPLE_RATE // 3
-MAX_OFFLINE_RECOGNIZER_CACHE = 3
+MAX_OFFLINE_RECOGNIZER_CACHE = 1
 _DEDUPE_PUNCT_RE = re.compile(r"[\s，。！？、；：\"\"''（）《》【】,.!?;:'\"()\[\]-]+")
 
 
@@ -99,10 +99,12 @@ class VoiceEngine:
         self.models_dir = models_dir
         self.sherpa: Any = None
         self.online_recognizer: Any = None
+        self.online_supports_hotwords: bool = False
         self.offline_recognizer: Any = None
         self.offline_recognizers: Dict[str, Any] = {}
         self._sv_model_path: Optional[Path] = None
         self._sv_tokens_path: Optional[Path] = None
+        self._has_offline_model: bool = False
         self._offline_threads: int = 1
         self.vad_config: Any = None
         self.sessions: Dict[str, Dict[str, Any]] = {}
@@ -149,6 +151,9 @@ class VoiceEngine:
                 rule2_min_trailing_silence=1.2,
                 rule3_min_utterance_length=30.0,
             )
+            # Paraformer online models do not support contextual biasing; passing hotwords
+            # to create_stream() terminates C++ sherpa-onnx with exit(-1).
+            self.online_supports_hotwords = False
 
         sv_dir = self.models_dir / "sensevoice-small"
         sv_model = sv_dir / "model.int8.onnx"
@@ -156,17 +161,13 @@ class VoiceEngine:
         if sv_model.is_file() and sv_tok.is_file():
             self._sv_model_path = sv_model
             self._sv_tokens_path = sv_tok
-            default_offline = sherpa_onnx.OfflineRecognizer.from_sense_voice(
-                model=str(sv_model),
-                tokens=str(sv_tok),
-                num_threads=self._offline_threads,
-                use_itn=True,
-                language="auto",
-            )
-            self.offline_recognizer = default_offline
-            self.offline_recognizers["auto"] = default_offline
+            self._has_offline_model = True
 
-        if self.online_recognizer is None and self.offline_recognizer is None:
+        if (
+            self.online_recognizer is None
+            and not self._has_offline_model
+            and self.offline_recognizer is None
+        ):
             raise RuntimeError("No local ASR models found in models directory")
 
     def _get_offline_recognizer(self, lang: str) -> Any:
@@ -176,6 +177,7 @@ class VoiceEngine:
             # Refresh MRU position in insertion-ordered dict.
             del self.offline_recognizers[norm_lang]
             self.offline_recognizers[norm_lang] = cached
+            self.offline_recognizer = cached
             return cached
         if (
             self._sv_model_path is None
@@ -183,6 +185,11 @@ class VoiceEngine:
             or self.sherpa is None
         ):
             return self.offline_recognizer
+        while len(self.offline_recognizers) >= MAX_OFFLINE_RECOGNIZER_CACHE:
+            evict_key = next(iter(self.offline_recognizers.keys()))
+            del self.offline_recognizers[evict_key]
+        if not self.offline_recognizers:
+            self.offline_recognizer = None
         rec = self.sherpa.OfflineRecognizer.from_sense_voice(
             model=str(self._sv_model_path),
             tokens=str(self._sv_tokens_path),
@@ -190,26 +197,23 @@ class VoiceEngine:
             use_itn=True,
             language=norm_lang,
         )
-        if len(self.offline_recognizers) >= MAX_OFFLINE_RECOGNIZER_CACHE:
-            evict_key = next(
-                (k for k in self.offline_recognizers.keys() if k != "auto"),
-                next(iter(self.offline_recognizers.keys())),
-            )
-            del self.offline_recognizers[evict_key]
         self.offline_recognizers[norm_lang] = rec
+        self.offline_recognizer = rec
         return rec
 
     def _create_online_stream(self, hotwords: List[str]) -> Any:
         if self.online_recognizer is None:
             return None
+        if not self.online_supports_hotwords:
+            return self.online_recognizer.create_stream()
         clean_hotwords = [w.strip() for w in hotwords if isinstance(w, str) and w.strip()][:100]
-        if clean_hotwords:
-            hotwords_text = "\n".join(clean_hotwords)
-            try:
-                return self.online_recognizer.create_stream(hotwords=hotwords_text)
-            except TypeError:
-                return self.online_recognizer.create_stream()
-        return self.online_recognizer.create_stream()
+        if not clean_hotwords:
+            return self.online_recognizer.create_stream()
+        hotwords_text = "\n".join(clean_hotwords)
+        try:
+            return self.online_recognizer.create_stream(hotwords=hotwords_text)
+        except TypeError:
+            return self.online_recognizer.create_stream()
 
     def start_session(self, session_id: str, lang: str, hotwords: List[str]) -> Dict[str, Any]:
         norm_lang = normalize_sensevoice_lang(lang)
@@ -246,7 +250,7 @@ class VoiceEngine:
             "event": "session.ready",
             "session_id": session_id,
             "pass1": self.online_recognizer is not None,
-            "pass2": self.offline_recognizer is not None,
+            "pass2": bool(self._has_offline_model or self.offline_recognizer is not None),
         }
 
     def _run_offline_final(
@@ -304,29 +308,31 @@ class VoiceEngine:
                     }
                 )
             if (
-                hasattr(self.online_recognizer, "is_endpoint")
+                state["vad"] is None
+                and hasattr(self.online_recognizer, "is_endpoint")
                 and self.online_recognizer.is_endpoint(stream)
             ):
-                if state["vad"] is None:
-                    candidate = dedupe_adjacent_final(
-                        state["last_final_text"],
-                        state["last_partial"],
-                        state["samples_after_vad_final"],
+                candidate = dedupe_adjacent_final(
+                    state["last_final_text"],
+                    state["last_partial"],
+                    state["samples_after_vad_final"],
+                )
+                if candidate:
+                    emit(
+                        {
+                            "event": "final",
+                            "session_id": session_id,
+                            "utterance_id": utterance_id,
+                            "text": candidate,
+                        }
                     )
-                    if candidate:
-                        emit(
-                            {
-                                "event": "final",
-                                "session_id": session_id,
-                                "utterance_id": utterance_id,
-                                "text": candidate,
-                            }
-                        )
-                        state["last_final_text"] = candidate
-                        state["utterance_index"] += 1
-                        utterance_id = self._next_utterance_id(session_id, state)
-                    state["last_partial"] = ""
-                    state["samples_after_vad_final"] = 0
+                    state["last_final_text"] = candidate
+                    state["utterance_index"] += 1
+                    utterance_id = self._next_utterance_id(session_id, state)
+                state["last_partial"] = ""
+                state["samples_after_vad_final"] = 0
+                if state["fallback_samples"] is not None:
+                    state["fallback_samples"] = array("f")
                 self.online_recognizer.reset(stream)
 
         vad = state["vad"]
@@ -347,8 +353,9 @@ class VoiceEngine:
                 raw_final = self._run_offline_final(
                     seg_samples, state["last_partial"], state["lang"]
                 )
+                seg_voiced_samples = max(state["samples_after_vad_final"], len(seg_samples))
                 final_text = dedupe_adjacent_final(
-                    state["last_final_text"], raw_final, state["samples_after_vad_final"]
+                    state["last_final_text"], raw_final, seg_voiced_samples
                 )
                 if final_text:
                     emit(
@@ -397,8 +404,9 @@ class VoiceEngine:
                 vad.pop()
                 fallback_text = state["last_partial"] if has_fresh_tail else ""
                 raw_final = self._run_offline_final(seg_samples, fallback_text, state["lang"])
+                seg_voiced_samples = max(state["samples_after_vad_final"], len(seg_samples))
                 final_text = dedupe_adjacent_final(
-                    state["last_final_text"], raw_final, state["samples_after_vad_final"]
+                    state["last_final_text"], raw_final, seg_voiced_samples
                 )
                 if final_text:
                     emitted_vad_final = True
@@ -491,7 +499,7 @@ def main() -> int:
         {
             "event": "ready",
             "pass1": engine.online_recognizer is not None,
-            "pass2": engine.offline_recognizer is not None,
+            "pass2": bool(engine._has_offline_model or engine.offline_recognizer is not None),
             "vad": engine.vad_config is not None,
         }
     )
