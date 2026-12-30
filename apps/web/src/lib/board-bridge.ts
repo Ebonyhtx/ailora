@@ -87,7 +87,9 @@ function extractBodyStyleAttr(attrs: string): string {
 
 /**
  * Builds a strict null-origin `<iframe sandbox="allow-scripts">` HTML document with
- * parent DTCG CSS variables, explicit `color-scheme`, and bounded postMessage bridge helpers.
+ * opt-in parent DTCG CSS variables (`--ailora-host-*`) and bounded postMessage bridge helpers.
+ * Full HTML documents keep independent canvas, typography, and `color-scheme` styling;
+ * partial HTML fragments retain comfortable host paper defaults.
  * The document keeps the host's real viewport: no layout or height plumbing is injected.
  */
 export function buildSandboxedBoardDocument(
@@ -313,16 +315,14 @@ export function buildSandboxedBoardDocument(
     }
   }
 
-  return `<!doctype html>
-<html lang="zh-CN">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="color-scheme" content="${polarity}" />
-    <meta http-equiv="Content-Security-Policy" content="${MICRO_CARD_CSP}" />
-    <title>${escapedTitle}</title>
-    <style>
-      :root {
-        color-scheme: ${polarity};
+  const hostTokensCss = `
+        --ailora-host-bg: ${colors.bg};
+        --ailora-host-panel: ${colors.panel};
+        --ailora-host-ink: ${colors.ink};
+        --ailora-host-muted: ${colors.muted};
+        --ailora-host-accent: ${colors.accent};
+        --ailora-host-seal: ${colors.coralDeep};
+        --ailora-host-border: ${colors.line};
         --surface-canvas: ${colors.bg};
         --surface-paper: ${colors.panel};
         --surface-elevated: ${colors.chatBg};
@@ -331,7 +331,20 @@ export function buildSandboxedBoardDocument(
         --text-muted: ${colors.muted};
         --accent-seal: ${colors.coralDeep};
         --accent-indigo: ${colors.accent};
-        --border-subtle: ${colors.line};
+        --border-subtle: ${colors.line};`;
+
+  const baseStyleBlock = hasFullDoc
+    ? `
+    <style>
+      :root {${hostTokensCss}
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; }
+    </style>`
+    : `
+    <style>
+      :root {
+        color-scheme: ${polarity};${hostTokensCss}
       }
       * { box-sizing: border-box; }
       html {
@@ -345,7 +358,7 @@ export function buildSandboxedBoardDocument(
       }
       body {
         margin: 0;
-        ${hasFullDoc ? '' : 'padding: 18px;'}
+        padding: 18px;
         background: var(--surface-paper);
         color: var(--text-primary);
         font-family: 'Inter Variable', 'Noto Sans SC Variable', 'PingFang SC', 'Microsoft YaHei',
@@ -375,7 +388,14 @@ export function buildSandboxedBoardDocument(
         padding: 8px 14px;
         min-height: 44px;
       }
-    </style>
+    </style>`;
+
+  return `<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />${hasFullDoc ? '' : `\n    <meta name="color-scheme" content="${polarity}" />`}
+    <meta http-equiv="Content-Security-Policy" content="${MICRO_CARD_CSP}" />
+    <title>${escapedTitle}</title>${baseStyleBlock}
     <!-- Bridge must exist before any user <head> script runs so window.ailoraBoard,
          window.ailoraStorage and the localStorage shim are available during startup. -->
     <script>${bridgeBootstrap}</script>

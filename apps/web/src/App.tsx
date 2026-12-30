@@ -258,6 +258,8 @@ function AppShell() {
   });
   const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
   const [selectedLibraryItemId, setSelectedLibraryItemId] = useState<string | null>(null);
+  const [immersiveAppStage, setImmersiveAppStage] = useState(false);
+  const [immersiveChromeRevealed, setImmersiveChromeRevealed] = useState(false);
   const [filesTreeRequest, setFilesTreeRequest] = useState<{
     readonly path?: string | undefined;
     readonly nonce: number;
@@ -641,45 +643,72 @@ function AppShell() {
     }
   }, [locale, progress, showTransientNote]);
 
+  const capsuleItemsRef = useRef(capsuleItems);
+  capsuleItemsRef.current = capsuleItems;
+  const digestItemsRef = useRef(digestItems);
+  digestItemsRef.current = digestItems;
+
+  const restoreRemovedReminders = useCallback(
+    (curr: CapsuleItemRecord[], removed: readonly CapsuleItemRecord[]): CapsuleItemRecord[] => {
+      if (removed.length === 0) return curr;
+      const existingIds = new Set(curr.map((entry) => entry.id));
+      const missing = removed.filter((entry) => !existingIds.has(entry.id));
+      return missing.length > 0 ? [...missing, ...curr] : curr;
+    },
+    [],
+  );
+
   const handleDismissReminder = useCallback(
     async (item: CapsuleItemRecord) => {
-      const previousCapsule = capsuleItems;
-      const previousDigest = digestItems;
       const matches = (candidate: CapsuleItemRecord) => reminderIdentityMatches(candidate, item);
-      setCapsuleItems((prev) => prev.filter((candidate) => !matches(candidate)));
-      setDigestItems((prev) => prev.filter((candidate) => !matches(candidate)));
+      const removedCapsule = capsuleItemsRef.current.filter(matches);
+      const removedDigest = digestItemsRef.current.filter(matches);
+      setCapsuleItems((curr) => curr.filter((candidate) => !matches(candidate)));
+      setDigestItems((curr) => curr.filter((candidate) => !matches(candidate)));
       try {
         const result = await ailoraApi.dismissAttention({ id: item.id });
         const dismissed = new Set(result.dismissed_ids);
-        // Reconcile from the snapshot: a protected/no-op response restores the row instead of
-        // letting the optimistic removal silently drop it until the next refresh.
-        setCapsuleItems(previousCapsule.filter((candidate) => !dismissed.has(candidate.id)));
-        setDigestItems(previousDigest.filter((candidate) => !dismissed.has(candidate.id)));
+        // Functional state update: remove server-confirmed ids without overwriting concurrent
+        // dismissals or incoming WS updates; only restore when server reports protected/no-op.
+        setCapsuleItems((curr) => {
+          const pruned = curr.filter((candidate) => !dismissed.has(candidate.id));
+          return dismissed.size === 0 ? restoreRemovedReminders(pruned, removedCapsule) : pruned;
+        });
+        setDigestItems((curr) => {
+          const pruned = curr.filter((candidate) => !dismissed.has(candidate.id));
+          return dismissed.size === 0 ? restoreRemovedReminders(pruned, removedDigest) : pruned;
+        });
       } catch (err) {
-        setCapsuleItems(previousCapsule);
-        setDigestItems(previousDigest);
+        setCapsuleItems((curr) => restoreRemovedReminders(curr, removedCapsule));
+        setDigestItems((curr) => restoreRemovedReminders(curr, removedDigest));
         showTransientNote(formatLocalizedError(err, locale));
       }
     },
-    [capsuleItems, digestItems, locale, showTransientNote],
+    [locale, restoreRemovedReminders, showTransientNote],
   );
 
   const handleDismissAllReminders = useCallback(async () => {
-    const previousCapsule = capsuleItems;
-    const previousDigest = digestItems;
+    const removedCapsule = capsuleItemsRef.current;
+    const removedDigest = digestItemsRef.current;
     setCapsuleItems([]);
     setDigestItems([]);
     try {
       const result = await ailoraApi.dismissAttention({ all: true });
       const dismissed = new Set(result.dismissed_ids);
-      setCapsuleItems(previousCapsule.filter((candidate) => !dismissed.has(candidate.id)));
-      setDigestItems(previousDigest.filter((candidate) => !dismissed.has(candidate.id)));
+      setCapsuleItems((curr) => {
+        const pruned = curr.filter((candidate) => !dismissed.has(candidate.id));
+        return dismissed.size === 0 ? restoreRemovedReminders(pruned, removedCapsule) : pruned;
+      });
+      setDigestItems((curr) => {
+        const pruned = curr.filter((candidate) => !dismissed.has(candidate.id));
+        return dismissed.size === 0 ? restoreRemovedReminders(pruned, removedDigest) : pruned;
+      });
     } catch (err) {
-      setCapsuleItems(previousCapsule);
-      setDigestItems(previousDigest);
+      setCapsuleItems((curr) => restoreRemovedReminders(curr, removedCapsule));
+      setDigestItems((curr) => restoreRemovedReminders(curr, removedDigest));
       showTransientNote(formatLocalizedError(err, locale));
     }
-  }, [capsuleItems, digestItems, locale, showTransientNote]);
+  }, [locale, restoreRemovedReminders, showTransientNote]);
 
   const openLibrarySeqRef = useRef(0);
   const workspaceViewRef = useRef(workspaceView);
@@ -985,8 +1014,26 @@ function AppShell() {
     };
   }, [themePref]);
 
+  useEffect(() => {
+    if (workspaceView !== 'collection') {
+      setImmersiveAppStage(false);
+    }
+  }, [workspaceView]);
+
+  useEffect(() => {
+    setImmersiveChromeRevealed(false);
+  }, [activeBoardId, immersiveAppStage, selectedLibraryItemId, splitDocked, workspaceView]);
+
+  const immersiveChromeHidden =
+    workspaceView === 'collection' &&
+    immersiveAppStage &&
+    (!splitDocked || !isDesktopViewport) &&
+    !companionPanelOpen &&
+    !immersiveChromeRevealed;
+
   // Global Escape key: dismiss hover tooltips cleanly (WCAG 1.4.13), close non-modal
-  // companion drawer, or stop the active assistant stream when no dialog is open.
+  // companion drawer, restore retreated immersive app chrome, or stop the active assistant stream
+  // when no dialog is open.
   useEffect(() => {
     const onKeyDown = (evt: KeyboardEvent) => {
       if (evt.key !== 'Escape') return;
@@ -1013,6 +1060,24 @@ function AppShell() {
       }
       if (companionPanelOpen) {
         runCalmViewTransition(() => setCompanionPanelOpen(false));
+        return;
+      }
+      const target = evt.target as HTMLElement | null;
+      const isEditableTarget = Boolean(
+        target &&
+        (target.isContentEditable ||
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT'),
+      );
+      if (
+        immersiveChromeHidden &&
+        !isEditableTarget &&
+        !document.querySelector('dialog[open]') &&
+        !document.querySelector('[data-immersive-menu="open"]')
+      ) {
+        evt.preventDefault();
+        setImmersiveChromeRevealed(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1022,6 +1087,7 @@ function AppShell() {
   }, [
     companionPanelOpen,
     handleStopActiveStream,
+    immersiveChromeHidden,
     inspectBrowserSession,
     inspectRequestDetail,
     inspectRoutineDetail,
@@ -4228,7 +4294,19 @@ function AppShell() {
 
   return (
     <AiloraMotionProvider intensity={uiPrefs.motion_intensity}>
-      <div className="desk-stage">
+      <div
+        className="desk-stage"
+        data-immersive-app={
+          workspaceView === 'collection' && immersiveAppStage ? 'true' : undefined
+        }
+        data-immersive-chrome-hidden={
+          workspaceView === 'collection' && immersiveAppStage
+            ? immersiveChromeHidden
+              ? 'true'
+              : 'false'
+            : undefined
+        }
+      >
         <div className="ailora-grain" aria-hidden="true" />
         <a href="#ailoraComposer" className="skip-link">
           {copy.skipToComposer}
@@ -4726,6 +4804,7 @@ function AppShell() {
                 selectedItemId={selectedLibraryItemId}
                 onSelectBoard={setActiveBoardId}
                 onSelectItem={setSelectedLibraryItemId}
+                onImmersiveStageChange={setImmersiveAppStage}
                 onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
                 onCiteToChat={handleCiteToChat}
                 onEditAppInChat={(title) =>
@@ -5880,7 +5959,8 @@ function AppShell() {
             inspectRoutineDetail !== null ||
             inspectRequestDetail !== null ||
             inspectBrowserSession !== null ||
-            companionPanelOpen
+            companionPanelOpen ||
+            immersiveChromeHidden
           }
           unreadMailCount={mailboxData?.summary.unhandled_count ?? 0}
           watchBadgeCount={goals.filter((g) => g.status === 'active').length}

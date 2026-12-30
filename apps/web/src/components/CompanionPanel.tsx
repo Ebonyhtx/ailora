@@ -1106,8 +1106,11 @@ export function CompanionPanel({
                     className="space-y-1.5 list-none p-0 m-0 flex flex-col gap-1.5"
                   >
                     {displayedReminders.map(({ item, leaving }) => {
-                      const linkedRequest =
-                        item.kind === 'run_alert' ? undefined : findRequestForAttention(item);
+                      const isRunBacked =
+                        item.kind === 'run_alert' ||
+                        item.ref_id.startsWith('run_') ||
+                        runs.some((r) => r.id === item.ref_id);
+                      const linkedRequest = isRunBacked ? undefined : findRequestForAttention(item);
                       const dismissing = dismissingReminderIds.includes(item.id);
                       return (
                         <li
@@ -1124,7 +1127,7 @@ export function CompanionPanel({
                               color: 'var(--ailora-text-primary)',
                             }}
                           >
-                            {item.kind === 'run_alert' ? (
+                            {isRunBacked ? (
                               <button
                                 type="button"
                                 onClick={() => onInspectRun(item.ref_id)}

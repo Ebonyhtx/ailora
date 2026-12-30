@@ -1,0 +1,613 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { App } from '../App.js';
+import { AiloraWsMultiplexer } from '../lib/ws-multiplexer.js';
+import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
+import { CollectionWorkspace } from '../components/CollectionWorkspace.js';
+import { CompanionPanel } from '../components/CompanionPanel.js';
+import { getCopy } from '../lib/i18n.js';
+import { ailoraApi } from '../lib/api.js';
+import type { BoardRecord, CapsuleItemRecord, LibraryItemRecord, RunRecord } from '../lib/types.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const WEB_ROOT = resolve(__dirname, '../..');
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function makeBoard(overrides: Partial<BoardRecord> = {}): BoardRecord {
+  return {
+    id: 'brd_dark_app',
+    slug: 'dark-dashboard',
+    title: '夜色终端仪表盘',
+    icon: 'layout-grid',
+    kind: 'html_app',
+    pinned_to_rail: 0,
+    sort_order: 1,
+    config_json: JSON.stringify({
+      html: '<!doctype html><html><head><style>body { background: #0c0d10; color: #f4f4f2; }</style></head><body><main>Dark App</main></body></html>',
+      app_mode: 'interactive',
+      state: {},
+    }),
+    archived_to_home_at: null,
+    updated_at: '2026-12-30T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makeLibraryItem(overrides: Partial<LibraryItemRecord> = {}): LibraryItemRecord {
+  return {
+    id: 'lib_html_app',
+    source_run_id: null,
+    title: '交互式画布.html',
+    artifact_kind: 'html_preview',
+    mime_type: 'text/html',
+    bytes: 512,
+    created_at: '2026-12-30T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makeCapsuleItem(overrides: Partial<CapsuleItemRecord> = {}): CapsuleItemRecord {
+  return {
+    id: 'att_1',
+    kind: 'digest',
+    ref_id: 'run_42',
+    title: '后台调研已完成',
+    surface_target: 'digest',
+    expires_at: null,
+    dedupe_key: null,
+    ...overrides,
+  };
+}
+
+function makeRun(overrides: Partial<RunRecord> = {}): RunRecord {
+  return {
+    id: 'run_42',
+    thread_id: 'thread_main',
+    title: '后台调研',
+    mode: 'react',
+    status: 'completed',
+    current_round: 2,
+    max_rounds: 8,
+    summary_md: '调研完成',
+    active_step_name: null,
+    created_at: '2026-12-30T00:00:00.000Z',
+    updated_at: '2026-12-30T00:01:00.000Z',
+    completed_at: '2026-12-30T00:01:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & reminder deep-links', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('decouples full dark HTML docs from host paper/serif/color-scheme overrides while keeping fragment defaults', () => {
+    const darkFullDoc = [
+      '<!doctype html>',
+      '<html lang="zh-CN">',
+      '<head>',
+      '<meta name="color-scheme" content="dark" />',
+      '<style>body { background: #0b0c10; color: #f5f5f5; font-family: monospace; } h1 { font-family: system-ui; }</style>',
+      '</head>',
+      '<body><h1>Dark Studio</h1><button>Launch</button></body>',
+      '</html>',
+    ].join('\n');
+
+    const fullHtml = buildSandboxedBoardDocument(
+      'brd_dark_studio',
+      'Dark Studio',
+      darkFullDoc,
+      'cotton-paper',
+    );
+
+    // Full docs expose opt-in --ailora-host-* tokens and legacy vars on :root without forcing body/heading/color-scheme rules.
+    expect(fullHtml).toContain('--ailora-host-bg:');
+    expect(fullHtml).toContain('--ailora-host-panel:');
+    expect(fullHtml).toContain('--ailora-host-ink:');
+    expect(fullHtml).toContain('--ailora-host-muted:');
+    expect(fullHtml).toContain('--ailora-host-accent:');
+    expect(fullHtml).toContain('--ailora-host-seal:');
+    expect(fullHtml).toContain('--ailora-host-border:');
+    expect(fullHtml).toContain('--surface-paper:');
+    expect(fullHtml).toContain('* { box-sizing: border-box; }');
+    expect(fullHtml).toContain('html, body { margin: 0; }');
+
+    // Host light theme MUST NOT inject body background/serif overrides or light color-scheme onto full docs.
+    expect(fullHtml).not.toContain('background: var(--surface-paper);');
+    expect(fullHtml).not.toContain("font-family: 'Newsreader Variable'");
+    expect(fullHtml).not.toContain('<meta name="color-scheme" content="light" />');
+    expect(fullHtml).not.toContain('color-scheme: light;');
+    expect(fullHtml).not.toContain('padding: 18px;');
+
+    // Minimal reset must precede user head fragments so app styles win cleanly.
+    const resetIdx = fullHtml.indexOf('html, body { margin: 0; }');
+    const userStyleIdx = fullHtml.indexOf('background: #0b0c10;');
+    expect(resetIdx).toBeGreaterThan(-1);
+    expect(userStyleIdx).toBeGreaterThan(resetIdx);
+
+    // HTML fragment keeps comfortable host Cotton Paper default styling & color-scheme.
+    const fragmentHtml = buildSandboxedBoardDocument(
+      'brd_snippet',
+      '小纸条',
+      '<h1>今日备忘</h1><p>喝茶看书</p>',
+      'cotton-paper',
+    );
+    expect(fragmentHtml).toContain('<meta name="color-scheme" content="light" />');
+    expect(fragmentHtml).toContain('color-scheme: light;');
+    expect(fragmentHtml).toContain('padding: 18px;');
+    expect(fragmentHtml).toContain('background: var(--surface-paper);');
+    expect(fragmentHtml).toContain("font-family: 'Newsreader Variable'");
+    expect(fragmentHtml).toContain('--ailora-host-bg:');
+  });
+
+  it('renders full-bleed immersive app stage with floating capsules, split toggle & overflow menu while keeping Markdown reading header intact', async () => {
+    const copy = getCopy('zh-CN');
+    const board = makeBoard();
+    const htmlItem = makeLibraryItem();
+    const mdItem = makeLibraryItem({
+      id: 'lib_md_doc',
+      title: '散文手记.md',
+      artifact_kind: 'markdown',
+      mime_type: 'text/markdown',
+    });
+
+    vi.spyOn(ailoraApi, 'getLibraryRawText').mockImplementation(async (id) => {
+      if (id === htmlItem.id) {
+        return '<!doctype html><html><body style="background:#111;color:#fff"><main>Canvas</main></body></html>';
+      }
+      return '# 散文手记\n\n窗外有风。';
+    });
+
+    const onSelectBoard = vi.fn();
+    const onSelectItem = vi.fn();
+    const onToggleDock = vi.fn();
+    const onEditAppInChat = vi.fn();
+    const onCiteToChat = vi.fn();
+    const onPatchBoard = vi.fn(async () => undefined);
+    const onDeleteBoard = vi.fn(async () => undefined);
+    const onPromoteLibraryToBoard = vi.fn(async () => undefined);
+    const onImmersiveStageChange = vi.fn();
+
+    const commonProps = {
+      copy,
+      locale: 'zh-CN' as const,
+      timezone: 'Asia/Shanghai',
+      resolvedTheme: 'cotton-paper' as const,
+      docked: false,
+      allowDockSplit: true,
+      boards: [board],
+      libraryItems: [htmlItem, mdItem],
+      onSelectBoard,
+      onSelectItem,
+      onToggleDock,
+      onEditAppInChat,
+      onCiteToChat,
+      onUploadFile: vi.fn(async () => undefined),
+      onUpdateLibraryItem: vi.fn(async () => undefined),
+      onDeleteLibraryItem: vi.fn(async () => undefined),
+      onPatchBoard,
+      onReorderBoards: vi.fn(async () => undefined),
+      onDeleteBoard,
+      onPromoteLibraryToBoard,
+      onImmersiveStageChange,
+    };
+
+    // 1. Interactive Board enters full-bleed immersive stage with zero .collection-detail-header.
+    const view = render(<CollectionWorkspace {...commonProps} selectedBoardId={board.id} />);
+    const surface = view.container.querySelector('section.workspace-surface') as HTMLElement;
+    expect(surface.getAttribute('data-stage')).toBe('immersive-app');
+    expect(surface.getAttribute('data-docked')).toBe('false');
+    expect(view.container.querySelector('.collection-detail-header')).toBeNull();
+    expect(onImmersiveStageChange).toHaveBeenCalledWith(true);
+
+    // Top-left capsule has Back button and inline-renamable heading title.
+    expect(within(view.container).getByRole('button', { name: copy.backLabel })).toBeTruthy();
+    expect(within(view.container).getByRole('heading', { name: board.title })).toBeTruthy();
+
+    // Clicking title opens inline rename input and saves via onPatchBoard.
+    fireEvent.click(within(view.container).getByRole('heading', { name: board.title }));
+    const renameInput = within(view.container).getByRole('textbox', {
+      name: copy.fieldTitleLabel,
+    });
+    fireEvent.change(renameInput, { target: { value: '星夜终端' } });
+    fireEvent.submit(renameInput.closest('form')!);
+    await waitFor(() => {
+      expect(onPatchBoard).toHaveBeenCalledWith(board.id, { title: '星夜终端' });
+    });
+
+    // Top-right capsule reuses existing onToggleDock directly.
+    fireEvent.click(within(view.container).getByRole('button', { name: copy.navDockSplit }));
+    expect(onToggleDock).toHaveBeenCalledTimes(1);
+
+    // Top-right overflow menu houses refine, cite, pin, and delete actions cleanly.
+    const openOverflow = () =>
+      fireEvent.click(
+        within(view.container).getByRole('button', { name: copy.collection.manageCollectionAria }),
+      );
+    openOverflow();
+    const boardMenu = within(view.container).getByRole('menu');
+    fireEvent.click(within(boardMenu).getByRole('menuitem', { name: copy.editAppBtn }));
+    expect(onEditAppInChat).toHaveBeenCalledWith(board.title);
+
+    openOverflow();
+    fireEvent.click(
+      within(within(view.container).getByRole('menu')).getByRole('menuitem', {
+        name: copy.citeToChat,
+      }),
+    );
+    expect(onCiteToChat).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'board', board_id: board.id }),
+    );
+
+    openOverflow();
+    fireEvent.click(
+      within(within(view.container).getByRole('menu')).getByRole('menuitem', {
+        name: copy.pinToRibbon,
+      }),
+    );
+    await waitFor(() => {
+      expect(onPatchBoard).toHaveBeenCalledWith(
+        board.id,
+        expect.objectContaining({ pinned_to_rail: true }),
+      );
+    });
+
+    openOverflow();
+    fireEvent.click(
+      within(within(view.container).getByRole('menu')).getByRole('menuitem', {
+        name: copy.branchDelete,
+      }),
+    );
+    expect(within(view.container).getByText(copy.confirmTrashTitle)).toBeTruthy();
+    fireEvent.click(within(view.container).getByRole('button', { name: copy.cancelAction }));
+
+    // 2. Single-file HTML item opens in immersive preview, overflow menu has revision history & source switch.
+    view.rerender(
+      <CollectionWorkspace {...commonProps} selectedBoardId={null} selectedItemId={htmlItem.id} />,
+    );
+    await waitFor(() => {
+      const s = view.container.querySelector('section.workspace-surface') as HTMLElement;
+      expect(s.getAttribute('data-stage')).toBe('immersive-app');
+    });
+    expect(view.container.querySelector('.collection-detail-header')).toBeNull();
+
+    openOverflow();
+    const htmlMenu = within(view.container).getByRole('menu');
+    expect(
+      within(htmlMenu).getByRole('menuitem', { name: copy.collection.revisionHistoryBtn }),
+    ).toBeTruthy();
+    expect(within(htmlMenu).getByRole('menuitem', { name: copy.pinToRibbon })).toBeTruthy();
+    fireEvent.click(within(htmlMenu).getByRole('menuitem', { name: copy.collection.sourceTab }));
+
+    // Switching to source view exits immersive stage and restores normal detail header.
+    await waitFor(() => {
+      const s = view.container.querySelector('section.workspace-surface') as HTMLElement;
+      expect(s.getAttribute('data-stage')).toBeNull();
+      expect(view.container.querySelector('.collection-detail-header')).toBeTruthy();
+    });
+    expect(onImmersiveStageChange).toHaveBeenLastCalledWith(false);
+
+    // 3. Markdown document keeps normal reading header (never immersive stage).
+    view.rerender(
+      <CollectionWorkspace {...commonProps} selectedBoardId={null} selectedItemId={mdItem.id} />,
+    );
+    await waitFor(() => {
+      expect(view.container.querySelector('.collection-detail-header')).toBeTruthy();
+    });
+    expect(
+      view.container.querySelector('section.workspace-surface')?.getAttribute('data-stage'),
+    ).toBeNull();
+
+    // Unmounting resets immersive stage callback to false cleanly.
+    view.rerender(<CollectionWorkspace {...commonProps} selectedBoardId={board.id} />);
+    expect(onImmersiveStageChange).toHaveBeenLastCalledWith(true);
+    view.unmount();
+    expect(onImmersiveStageChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('removes legacy hardcoded calc(100dvh - 176/156/210px) preview heights in desk-panels.css', () => {
+    const panelsCss = readFileSync(resolve(WEB_ROOT, 'src/styles/desk-panels.css'), 'utf8');
+    expect(panelsCss).toContain(".workspace-surface[data-stage='immersive-app']");
+    expect(panelsCss).toContain('height: 100dvh;');
+    expect(panelsCss).not.toContain('calc(100dvh - 176px)');
+    expect(panelsCss).not.toContain('calc(100dvh - 156px)');
+    expect(panelsCss).not.toContain('calc(100dvh - 210px)');
+  });
+
+  it('renders clickable buttons calling onInspectRun for run_alert, run_-prefixed, and run-matched reminders', () => {
+    const copy = getCopy('zh-CN');
+    const onInspectRun = vi.fn();
+    const onInspectRequest = vi.fn();
+    const onDismissReminder = vi.fn(async () => undefined);
+
+    const matchedRun = makeRun({ id: 'custom_exec_9', title: '自定义执行任务' });
+
+    render(
+      <CompanionPanel
+        open
+        activeTab="requests"
+        displayName="Ailora"
+        presence="idle"
+        progress="idle"
+        liveVideoEnabled={false}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        routines={[]}
+        runs={[matchedRun]}
+        requests={[]}
+        capsuleItems={[
+          makeCapsuleItem({
+            id: 'att_alert',
+            kind: 'run_alert',
+            ref_id: 'run_alert_1',
+            title: '提醒一：任务已完成',
+          }),
+          makeCapsuleItem({
+            id: 'att_digest_run_prefix',
+            kind: 'digest',
+            ref_id: 'run_digest_77',
+            title: '提醒二：摘要对应后台运行',
+          }),
+        ]}
+        digestItems={[
+          makeCapsuleItem({
+            id: 'att_digest_run_match',
+            kind: 'digest',
+            ref_id: 'custom_exec_9',
+            title: '提醒三：匹配运行记录',
+          }),
+          makeCapsuleItem({
+            id: 'att_plain_digest',
+            kind: 'digest',
+            ref_id: 'note_plain_1',
+            title: '提醒四：纯文字提示',
+          }),
+        ]}
+        identityDocs={[]}
+        onChangeTab={() => undefined}
+        onClose={() => undefined}
+        onDismissReminder={onDismissReminder}
+        onWhisperEditPortrait={() => undefined}
+        onInspectRun={onInspectRun}
+        onInspectRequest={onInspectRequest}
+        onOpenIdentityDoc={() => undefined}
+      />,
+    );
+
+    const reminders = screen.getByTestId('companion-reminders');
+
+    // 1. kind === 'run_alert' -> clickable button
+    const alertBtn = within(reminders).getByRole('button', { name: '提醒一：任务已完成' });
+    fireEvent.click(alertBtn);
+    expect(onInspectRun).toHaveBeenCalledWith('run_alert_1');
+
+    // 2. kind === 'digest' with ref_id starting with 'run_' -> clickable button (never inert span)
+    const prefixBtn = within(reminders).getByRole('button', { name: '提醒二：摘要对应后台运行' });
+    expect(prefixBtn.tagName).toBe('BUTTON');
+    fireEvent.click(prefixBtn);
+    expect(onInspectRun).toHaveBeenCalledWith('run_digest_77');
+
+    // 3. kind === 'digest' matching runs[] entry -> clickable button
+    const matchBtn = within(reminders).getByRole('button', { name: '提醒三：匹配运行记录' });
+    expect(matchBtn.tagName).toBe('BUTTON');
+    fireEvent.click(matchBtn);
+    expect(onInspectRun).toHaveBeenCalledWith('custom_exec_9');
+
+    // 4. Plain non-run digest without linked request remains an inert span, with dismiss button intact.
+    expect(within(reminders).queryByRole('button', { name: '提醒四：纯文字提示' })).toBeNull();
+    expect(within(reminders).getByText('提醒四：纯文字提示')).toBeTruthy();
+    expect(
+      within(reminders).getByRole('button', {
+        name: '知道了：划掉提醒「提醒二：摘要对应后台运行」',
+      }),
+    ).toBeTruthy();
+  });
+
+  it('retreats top chrome in App immersive app stage, restores on Escape or Split, and prevents stale-closure overwrite on concurrent reminder dismissals', async () => {
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
+    const nowIso = '2026-12-30T00:00:00.000Z';
+    const board = makeBoard({ pinned_to_rail: 1 });
+    const deferredDismiss: Array<{ id: string; resolve: (res: Response) => void }> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url === '/api/auth/session') {
+          return jsonResponse({
+            paired: true,
+            can_bootstrap: false,
+            device_id: 'dev_1',
+            platform: 'web',
+          });
+        }
+        if (url === '/api/settings') {
+          return jsonResponse({
+            user_state: { timezone: 'Asia/Shanghai', locale: 'zh-CN', memory_paused: 0 },
+            theme_id: 'cotton-paper',
+            runtime: { sandbox_ready: false },
+            ui_prefs: {
+              font_scale: 'comfortable',
+              motion_intensity: 'off',
+              quiet_hours_enabled: true,
+              quiet_hours_start: '00:00',
+              quiet_hours_end: '00:00',
+              proactive_reminders_enabled: true,
+              max_proactive_per_day: 3,
+              heartbeat_enabled: true,
+              heartbeat_checks_per_day: 3,
+              auto_approve_personality_edits: true,
+              show_receipt_entry: false,
+            },
+          });
+        }
+        if (url === '/api/character') {
+          return jsonResponse({
+            character: {
+              display_name: '清和',
+              avatar: { kind: 'preset', preset_id: 'companion', video_companion_enabled: false },
+            },
+            style_note: '',
+          });
+        }
+        if (url.startsWith('/api/threads?')) {
+          return jsonResponse({
+            items: [
+              {
+                id: 'thread_main',
+                kind: 'main',
+                title: '主线',
+                parent_thread_id: null,
+                parent_message_id: null,
+                pinned: 1,
+                archived_at: null,
+                created_at: nowIso,
+                updated_at: nowIso,
+              },
+            ],
+          });
+        }
+        if (url.includes('/messages')) return jsonResponse({ items: [], next_cursor: null });
+        if (url === '/api/boards') return jsonResponse({ items: [board] });
+        if (url === '/api/attention/capsule') {
+          return jsonResponse({
+            user_state: { timezone: 'Asia/Shanghai', locale: 'zh-CN', memory_paused: 0 },
+            capsule_items: [
+              makeCapsuleItem({
+                id: 'att_a',
+                kind: 'run_alert',
+                ref_id: 'run_a',
+                title: '并发提醒甲',
+              }),
+              makeCapsuleItem({
+                id: 'att_b',
+                kind: 'run_alert',
+                ref_id: 'run_b',
+                title: '并发提醒乙',
+              }),
+            ],
+            digest_items: [],
+            pending_approvals: [],
+          });
+        }
+        if (url === '/api/attention/dismiss' && method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { id?: string };
+          return new Promise<Response>((resolve) => {
+            deferredDismiss.push({ id: body.id ?? '', resolve });
+          });
+        }
+        if (url === '/api/routines') return jsonResponse({ built_in_sops: [], routines: [] });
+        if (url === '/api/identity') return jsonResponse({ items: [] });
+        if (
+          url === '/api/runs' ||
+          url === '/api/requests' ||
+          url === '/api/goals' ||
+          url === '/api/library' ||
+          url === '/api/browser/sessions'
+        ) {
+          return jsonResponse({ items: [] });
+        }
+        if (url === '/api/mailbox') {
+          return jsonResponse({
+            configured: false,
+            inbox: [],
+            sent: [],
+            summary: { unhandled_count: 0, inbox_count: 0, sent_count: 0 },
+          });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    const { container } = render(<App />);
+
+    // Wait for desk hydration and open pinned board directly from bookmark ribbon.
+    await waitFor(() => {
+      expect(document.getElementById('topCompanionTrigger')).toBeTruthy();
+    });
+    fireEvent.click(document.getElementById('topCompanionTrigger') as HTMLButtonElement);
+    const ribbon = container.querySelector('.bookmark-ribbon') as HTMLElement;
+    await waitFor(() => {
+      expect(within(ribbon).getByRole('button', { name: board.title })).toBeTruthy();
+    });
+    fireEvent.click(within(ribbon).getByRole('button', { name: board.title }));
+
+    const stage = container.querySelector('.desk-stage') as HTMLElement;
+    await waitFor(() => {
+      expect(stage.getAttribute('data-immersive-app')).toBe('true');
+      expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('true');
+    });
+
+    // Pressing Escape when no modal/popover/input is open immediately restores top chrome.
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('false');
+    });
+
+    // Clicking Split (onToggleDock) keeps top chrome visible and sets docked="true".
+    fireEvent.click(screen.getByRole('button', { name: '并排对照' }));
+    await waitFor(() => {
+      expect(
+        container.querySelector('section.workspace-surface')?.getAttribute('data-docked'),
+      ).toBe('true');
+      expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('false');
+    });
+
+    // Clicking Back exits immersive stage cleanly.
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await waitFor(() => {
+      expect(stage.getAttribute('data-immersive-app')).toBeNull();
+    });
+
+    // Open CompanionPanel -> Requests tab and fire two concurrent reminder dismissals.
+    fireEvent.click(document.getElementById('topCompanionTrigger') as HTMLButtonElement);
+    const panel = container.querySelector('aside.companion-panel') as HTMLElement;
+    await waitFor(() => {
+      expect(panel.getAttribute('data-open')).toBe('true');
+    });
+    fireEvent.click(within(panel).getByRole('tab', { name: '请示' }));
+
+    const reminders = () => within(panel).getByTestId('companion-reminders');
+    expect(within(reminders()).getByText('并发提醒甲')).toBeTruthy();
+    expect(within(reminders()).getByText('并发提醒乙')).toBeTruthy();
+
+    fireEvent.click(
+      within(reminders()).getByRole('button', { name: '知道了：划掉提醒「并发提醒甲」' }),
+    );
+    fireEvent.click(
+      within(reminders()).getByRole('button', { name: '知道了：划掉提醒「并发提醒乙」' }),
+    );
+    await waitFor(() => expect(deferredDismiss).toHaveLength(2));
+
+    // Resolve the FIRST dismissal while the second is still in flight — att_b must NOT reappear!
+    deferredDismiss[0]!.resolve(jsonResponse({ ok: true, dismissed: 1, dismissed_ids: ['att_a'] }));
+    await waitFor(() => {
+      expect(within(panel).queryByText('并发提醒甲')).toBeNull();
+    });
+    expect(within(panel).queryByText('并发提醒乙')).toBeNull();
+
+    // Resolve the second dismissal cleanly.
+    deferredDismiss[1]!.resolve(jsonResponse({ ok: true, dismissed: 1, dismissed_ids: ['att_b'] }));
+    await waitFor(() => {
+      expect(within(panel).queryByTestId('companion-reminders')).toBeNull();
+    });
+  });
+});

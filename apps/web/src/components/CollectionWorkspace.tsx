@@ -148,6 +148,7 @@ export interface CollectionWorkspaceProps {
   readonly selectedItemId?: string | null | undefined;
   readonly onSelectBoard: (boardId: string | null) => void;
   readonly onSelectItem?: ((itemId: string | null) => void) | undefined;
+  readonly onImmersiveStageChange?: ((immersive: boolean) => void) | undefined;
   readonly onToggleDock: () => void;
   readonly onCiteToChat: (seed: string | ComposerContextRef) => void;
   readonly onEditAppInChat?: ((boardTitle: string) => void) | undefined;
@@ -680,6 +681,7 @@ export function CollectionWorkspace({
   selectedItemId: externalSelectedItemId,
   onSelectBoard,
   onSelectItem,
+  onImmersiveStageChange,
   onToggleDock,
   onCiteToChat,
   onEditAppInChat,
@@ -709,11 +711,13 @@ export function CollectionWorkspace({
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const [ambientVideoError, setAmbientVideoError] = useState(false);
   const [manageMenuOpen, setManageMenuOpen] = useState(false);
+  const [immersiveMenuOpen, setImmersiveMenuOpen] = useState(false);
   const [flippedBoardIds, setFlippedBoardIds] = useState<Record<string, boolean>>({});
   const [flippedItemIds, setFlippedItemIds] = useState<Record<string, boolean>>({});
   const [itemSnippets, setItemSnippets] = useState<Record<string, string>>({});
   const sourceMenuRef = useRef<HTMLDivElement | null>(null);
   const manageMenuRef = useRef<HTMLDivElement | null>(null);
+  const immersiveMenuRef = useRef<HTMLDivElement | null>(null);
   const [pendingBoardActionId, setPendingBoardActionId] = useState<string | null>(null);
   const [busyBoardActionId, setBusyBoardActionId] = useState<string | null>(null);
   const pendingActionAckRef = useRef<((ok: boolean) => void) | null>(null);
@@ -1487,6 +1491,55 @@ export function CollectionWorkspace({
   const trashCount = (trash?.boards?.length ?? 0) + (trash?.library_items?.length ?? 0);
   const isViewingDetail = Boolean(activeBoard || activeItem || viewingFilesTree || viewingTrash);
   const hasEntityDetailHeader = Boolean(activeBoard || activeItem);
+  const isImmersiveAppStage = Boolean(
+    !viewingTrash &&
+    !viewingFilesTree &&
+    ((activeBoard && activeBoardCfg) ||
+      (activeItem &&
+        activeItemKind === 'html' &&
+        (activeItem.presentation_surface === 'app_bundle' || htmlViewMode === 'preview'))),
+  );
+  const onImmersiveStageChangeRef = useRef(onImmersiveStageChange);
+  onImmersiveStageChangeRef.current = onImmersiveStageChange;
+
+  useEffect(() => {
+    onImmersiveStageChangeRef.current?.(isImmersiveAppStage);
+  }, [isImmersiveAppStage]);
+
+  useEffect(() => {
+    return () => {
+      onImmersiveStageChangeRef.current?.(false);
+    };
+  }, []);
+
+  useEffect(() => {
+    setImmersiveMenuOpen(false);
+  }, [activeBoardId, activeItem?.id, isImmersiveAppStage]);
+
+  useEffect(() => {
+    if (!immersiveMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        immersiveMenuRef.current &&
+        event.target instanceof Node &&
+        !immersiveMenuRef.current.contains(event.target)
+      ) {
+        setImmersiveMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setImmersiveMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [immersiveMenuOpen]);
   const docDirty = rawText !== savedRawText;
   const docCharCount = useMemo(() => rawText.replace(/\s/g, '').length, [rawText]);
   const docLineCount = useMemo(() => (rawText ? rawText.split(/\r\n|\r|\n/).length : 1), [rawText]);
@@ -1581,6 +1634,617 @@ export function CollectionWorkspace({
     );
   }
 
+  const surfaceDragHandlers = {
+    onDragEnter: (e: React.DragEvent<HTMLElement>) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setDragOverUpload(true);
+    },
+    onDragOver: (e: React.DragEvent<HTMLElement>) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+    },
+    onDragLeave: () => {
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) setDragOverUpload(false);
+    },
+    onDrop: (e: React.DragEvent<HTMLElement>) => {
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setDragOverUpload(false);
+      const dropped = Array.from(e.dataTransfer?.files ?? []);
+      for (const f of dropped) {
+        void onUploadFile(f);
+      }
+    },
+  };
+
+  const dragOverOverlay = dragOverUpload ? (
+    <div
+      className="fixed inset-4 z-50 rounded-3xl flex items-center justify-center pointer-events-none backdrop-blur-sm"
+      style={{
+        background: 'color-mix(in srgb, var(--ailora-surface-paper) 84%, transparent)',
+        border: '2px dashed var(--ailora-accent-seal)',
+      }}
+    >
+      <div
+        className="ailora-serif text-base font-medium"
+        style={{ color: 'var(--ailora-accent-seal)' }}
+      >
+        {copy.collection.dropFilesHint}
+      </div>
+    </div>
+  ) : null;
+
+  const sharedDialogs = (
+    <>
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title={
+          deleteTarget?.mode === 'permanent' ? copy.confirmDeleteTitle : copy.confirmTrashTitle
+        }
+        body={deleteTarget?.mode === 'permanent' ? copy.confirmDeleteBody : copy.confirmTrashBody}
+        confirmLabel={
+          deleteTarget?.mode === 'permanent'
+            ? copy.confirmDeleteConfirm
+            : copy.collectionBulkTrashBtn
+        }
+        cancelLabel={copy.cancelAction}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          const target = deleteTarget;
+          setDeleteTarget(null);
+          if (!target) return;
+          if (target.mode === 'permanent') {
+            const permanentDelete =
+              target.kind === 'board' ? onPermanentDeleteBoard : onPermanentDeleteLibraryItem;
+            if (!permanentDelete) return;
+            // Flush any prior pending permanent delete without resetting its countdown.
+            flushPendingPermanentDelete();
+            const label =
+              target.kind === 'board'
+                ? (trash?.boards.find((b) => b.id === target.id)?.title ?? copy.collection.appBadge)
+                : (trash?.library_items.find((i) => i.id === target.id)?.title ??
+                  copy.collection.filterDocs);
+            const nonce = permanentDeleteNonceRef.current + 1;
+            permanentDeleteNonceRef.current = nonce;
+            pendingPermanentRef.current = {
+              kind: target.kind,
+              id: target.id,
+              nonce,
+              execute: () => runTrashAction(target.id, () => permanentDelete(target.id)),
+            };
+            setPendingPermanentDelete({ kind: target.kind, id: target.id, title: label, nonce });
+            return;
+          }
+          void runSoftDelete(target);
+        }}
+      />
+      <CollectionHistoryDialog
+        open={historyOpen}
+        itemId={activeItem && isRevisionHistoryEligibleItem(activeItem) ? activeItem.id : null}
+        itemTitle={activeItem ? activeItem.title : ''}
+        itemContentHash={activeItem?.content_hash ?? null}
+        copy={copy}
+        locale={locale}
+        timezone={timezone}
+        onClose={() => setHistoryOpen(false)}
+        onRestored={(restored) => {
+          invalidateCollectionPreviewCache(restored.id);
+          onLibraryItemSynced?.(restored);
+          if (activeItem?.id === restored.id) {
+            setEditingDoc(false);
+            void ailoraApi
+              .getLibraryRawText(restored.id)
+              .then((txt) => {
+                setRawText(txt);
+                setSavedRawText(txt);
+              })
+              .catch(() => undefined);
+          }
+        }}
+      />
+    </>
+  );
+
+  if (isImmersiveAppStage) {
+    return (
+      <div className="workspace-shell" data-docked={docked ? 'true' : 'false'}>
+        <section
+          ref={surfaceRef}
+          aria-label={copy.collectionTitle}
+          className="workspace-surface"
+          data-stage="immersive-app"
+          data-docked={docked ? 'true' : 'false'}
+          data-view="detail"
+          {...surfaceDragHandlers}
+        >
+          {dragOverOverlay}
+
+          {/* Top-Left Floating Micro-Capsule: Back + Inline-Renamable App Title */}
+          <div className="immersive-app-capsule immersive-app-capsule-left">
+            <button
+              type="button"
+              onClick={() => {
+                runCalmViewTransition(() => {
+                  onSelectBoard(null);
+                  setSelectedItemId(null);
+                  setViewingFilesTree(false);
+                  setViewingTrash(false);
+                  setConfirmEmptyTrash(false);
+                  if (docked) onToggleDock();
+                });
+              }}
+              aria-label={copy.backLabel}
+              className="immersive-capsule-icon-btn"
+            >
+              <ArrowLeft size={18} aria-hidden="true" />
+            </button>
+
+            {renamingDetail && (activeBoard || activeItem) ? (
+              <form
+                onSubmit={(e) => void handleSaveDetailTitle(e)}
+                className="immersive-capsule-rename-form"
+              >
+                <input
+                  type="text"
+                  value={detailTitleDraft}
+                  aria-label={copy.fieldTitleLabel}
+                  onChange={(e) => setDetailTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setRenamingDetail(false);
+                    }
+                  }}
+                  autoFocus
+                  className="immersive-capsule-rename-input ailora-serif"
+                />
+                <button
+                  type="submit"
+                  aria-label={copy.docSaveBtn}
+                  className="immersive-capsule-icon-btn"
+                >
+                  <AnimatedCheck size={16} weight="fill" />
+                </button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setDetailTitleDraft(activeBoard?.title ?? activeItem?.title ?? '');
+                  setRenamingDetail(true);
+                }}
+                title={activeBoard?.title ?? activeItem?.title}
+                className="immersive-capsule-title-btn"
+              >
+                <h1 className="immersive-capsule-title ailora-serif">{activeHeaderTitle}</h1>
+                <Pencil
+                  size={14}
+                  weight="regular"
+                  aria-hidden="true"
+                  className="immersive-capsule-title-edit"
+                />
+              </button>
+            )}
+          </div>
+
+          {/* Top-Right Floating Micro-Capsule: Split Toggle (onToggleDock) + Overflow Actions */}
+          <div
+            className="immersive-app-capsule immersive-app-capsule-right"
+            data-menu-open={immersiveMenuOpen ? 'true' : undefined}
+          >
+            {!activeBoard &&
+            activeItem &&
+            activeItemKind === 'html' &&
+            activeItem.presentation_surface !== 'app_bundle' ? (
+              <Tooltip label={copy.collection.sourceTab}>
+                <button
+                  type="button"
+                  className="immersive-capsule-icon-btn"
+                  aria-label={copy.collection.sourceTab}
+                  onClick={() => {
+                    setImmersiveMenuOpen(false);
+                    setHtmlViewMode('source');
+                  }}
+                >
+                  <Code2 size={17} aria-hidden="true" />
+                </button>
+              </Tooltip>
+            ) : null}
+
+            {allowDockSplit ? (
+              <Tooltip label={docked ? copy.navExpandFull : copy.navDockSplit}>
+                <button
+                  type="button"
+                  className="immersive-capsule-icon-btn"
+                  aria-label={docked ? copy.navExpandFull : copy.navDockSplit}
+                  onClick={onToggleDock}
+                >
+                  {docked ? (
+                    <Maximize2 size={17} aria-hidden="true" />
+                  ) : (
+                    <PanelRight size={17} aria-hidden="true" />
+                  )}
+                </button>
+              </Tooltip>
+            ) : null}
+
+            <div ref={immersiveMenuRef} className="relative">
+              <button
+                type="button"
+                className="immersive-capsule-icon-btn"
+                aria-label={copy.collection.manageCollectionAria}
+                aria-haspopup="menu"
+                aria-expanded={immersiveMenuOpen}
+                onClick={() => setImmersiveMenuOpen((open) => !open)}
+              >
+                <Ellipsis size={18} aria-hidden="true" />
+              </button>
+              {immersiveMenuOpen ? (
+                <div
+                  role="menu"
+                  data-immersive-menu="open"
+                  aria-label={copy.collection.manageCollectionAria}
+                  className="source-filter-menu immersive-overflow-menu"
+                >
+                  {activeBoard && activeBoardCfg ? (
+                    <>
+                      {onEditAppInChat ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setImmersiveMenuOpen(false);
+                            onEditAppInChat(activeBoard.title);
+                          }}
+                          className="source-filter-item"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <AnimatedSparkle size={15} weight="regular" />
+                            <span>{copy.editAppBtn}</span>
+                          </span>
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setImmersiveMenuOpen(false);
+                          onCiteToChat({
+                            id: `board:${activeBoard.id}`,
+                            kind: 'board',
+                            title: activeBoard.title,
+                            subtitle: copy.collection.appBadge,
+                            board_id: activeBoard.id,
+                            ...(activeBoard.entry_library_item_id
+                              ? { library_item_id: activeBoard.entry_library_item_id }
+                              : {}),
+                          });
+                        }}
+                        className="source-filter-item"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <CornerUpRight size={15} aria-hidden="true" />
+                          <span>{copy.citeToChat}</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setImmersiveMenuOpen(false);
+                          void onPatchBoard(activeBoard.id, {
+                            pinned_to_rail: activeBoard.pinned_to_rail !== 1,
+                            archived_to_home_at:
+                              activeBoard.pinned_to_rail === 1 ? new Date().toISOString() : null,
+                          }).catch(() => setActionError(copy.collectionActionFailed));
+                        }}
+                        className="source-filter-item"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          {activeBoard.pinned_to_rail === 1 ? (
+                            <PinOff size={15} aria-hidden="true" />
+                          ) : (
+                            <Pin size={15} aria-hidden="true" />
+                          )}
+                          <span>
+                            {activeBoard.pinned_to_rail === 1
+                              ? copy.moveToCollection
+                              : copy.pinToRibbon}
+                          </span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setImmersiveMenuOpen(false);
+                          setDeleteTarget({ kind: 'board', id: activeBoard.id, mode: 'trash' });
+                        }}
+                        className="source-filter-item immersive-overflow-item-danger"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <AnimatedTrash size={15} weight="regular" />
+                          <span>{copy.branchDelete}</span>
+                        </span>
+                      </button>
+                    </>
+                  ) : activeItem ? (
+                    <>
+                      {onEditAppInChat ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setImmersiveMenuOpen(false);
+                            onEditAppInChat(activeItem.title);
+                          }}
+                          className="source-filter-item"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <AnimatedSparkle size={15} weight="regular" />
+                            <span>{copy.editAppBtn}</span>
+                          </span>
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setImmersiveMenuOpen(false);
+                          onCiteToChat({
+                            id: `lib:${activeItem.id}`,
+                            kind: 'library',
+                            title: formatDisplayTitle(activeItem.title, copy, activeItem.mime_type),
+                            library_item_id: activeItem.id,
+                            ...(rawText ? { content: rawText.slice(0, 8000) } : {}),
+                          });
+                        }}
+                        className="source-filter-item"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <CornerUpRight size={15} aria-hidden="true" />
+                          <span>{copy.citeToChat}</span>
+                        </span>
+                      </button>
+                      {onPromoteLibraryToBoard &&
+                      activeItem.presentation_surface !== 'app_bundle' ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={promotingBoard}
+                          onClick={() => {
+                            setImmersiveMenuOpen(false);
+                            setActionError(null);
+                            setPromotingBoard(true);
+                            void onPromoteLibraryToBoard(activeItem.id)
+                              .catch(() => setActionError(copy.collectionActionFailed))
+                              .finally(() => setPromotingBoard(false));
+                          }}
+                          className="source-filter-item"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Pin size={15} aria-hidden="true" />
+                            <span>{copy.pinToRibbon}</span>
+                          </span>
+                        </button>
+                      ) : null}
+                      {isRevisionHistoryEligibleItem(activeItem) ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setImmersiveMenuOpen(false);
+                            setHistoryOpen(true);
+                          }}
+                          className="source-filter-item"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <History size={15} aria-hidden="true" />
+                            <span>{copy.collection.revisionHistoryBtn}</span>
+                          </span>
+                        </button>
+                      ) : null}
+                      {activeItem.presentation_surface !== 'app_bundle' ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setImmersiveMenuOpen(false);
+                            setHtmlViewMode('source');
+                          }}
+                          className="source-filter-item"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Code2 size={15} aria-hidden="true" />
+                            <span>{copy.collection.sourceTab}</span>
+                          </span>
+                        </button>
+                      ) : null}
+                      {activeItem.presentation_surface !== 'app_bundle' ? (
+                        <a
+                          role="menuitem"
+                          href={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
+                          download={activeItem.title}
+                          onClick={() => setImmersiveMenuOpen(false)}
+                          className="source-filter-item no-underline"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Download size={15} weight="regular" aria-hidden="true" />
+                            <span>{copy.collection.downloadLabel}</span>
+                          </span>
+                        </a>
+                      ) : null}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setImmersiveMenuOpen(false);
+                          setDeleteTarget({ kind: 'item', id: activeItem.id, mode: 'trash' });
+                        }}
+                        className="source-filter-item immersive-overflow-item-danger"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <AnimatedTrash size={15} weight="regular" />
+                          <span>{copy.branchDelete}</span>
+                        </span>
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          {actionError ? (
+            <div role="alert" className="immersive-app-error-banner">
+              {actionError}
+            </div>
+          ) : null}
+
+          {/* Edge-to-Edge App Preview Canvas */}
+          {activeBoard && activeBoardCfg ? (
+            activeBoardIsBundle && activeBoard.entry_library_item_id ? (
+              <BundlePreviewFrame
+                libraryItemId={activeBoard.entry_library_item_id}
+                title={activeBoard.title}
+                copy={copy}
+                frameClassName="collection-preview-frame"
+              />
+            ) : (
+              <SandboxedHtmlFrame
+                ref={iframeRef}
+                title={activeBoard.title}
+                sandbox={MICRO_CARD_SANDBOX}
+                html={stableBoardSrcDoc}
+                className="collection-preview-frame"
+              />
+            )
+          ) : activeItem ? (
+            activeItem.presentation_surface === 'app_bundle' ? (
+              <BundlePreviewFrame
+                libraryItemId={activeItem.id}
+                title={activeItem.title}
+                copy={copy}
+                frameClassName="collection-preview-frame"
+              />
+            ) : (
+              <SandboxedHtmlFrame
+                ref={iframeRef}
+                title={activeItem.title}
+                sandbox={MICRO_CARD_SANDBOX}
+                html={htmlItemSrcDoc}
+                className="collection-preview-frame"
+              />
+            )
+          ) : null}
+
+          {/* Quiet Bottom-Center Floating Action Bar (only when board declares actions) */}
+          {activeBoard && activeBoardCfg && activeBoardActions.length > 0 ? (
+            <section
+              aria-label={copy.collection.appActionsHeading}
+              className="immersive-app-action-bar"
+              data-active={pendingBoardAction || boardActionNotice ? 'true' : undefined}
+            >
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <span
+                  className="text-xs font-medium shrink-0"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {copy.collection.appActionsHeading}
+                </span>
+                {activeBoardActions.map((action) => {
+                  const needsConfirm =
+                    action.kind === 'external' || action.required_approval_class !== 'none';
+                  return (
+                    <button
+                      key={action.id}
+                      type="button"
+                      disabled={busyBoardActionId === action.id}
+                      onClick={() => void requestBoardAction(action)}
+                      className="rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        border: '1px solid var(--ailora-border-subtle)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                      title={needsConfirm ? copy.collection.appActionsHint : undefined}
+                    >
+                      <AnimatedSparkle size={16} weight="regular" />
+                      <span>{action.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {pendingBoardAction ? (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2"
+                  style={{
+                    background: 'var(--ailora-surface-paper)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                  }}
+                >
+                  <span className="text-xs" style={{ color: 'var(--ailora-text-primary)' }}>
+                    {copy.collection.appActionConfirmPrompt(pendingBoardAction.label)}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resolvePendingActionAck(false);
+                        setPendingBoardActionId(null);
+                      }}
+                      className="rounded-full px-3 min-h-[44px] text-xs border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-subtle)',
+                        color: 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      {copy.cancelAction}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        // Detach the bridge acknowledgement before the POST starts. A second
+                        // confirmation arriving while this request is in flight owns its own
+                        // ref entry and must not be settled by this older request's result.
+                        const pendingAck = pendingActionAckRef.current;
+                        pendingActionAckRef.current = null;
+                        void requestBoardAction(pendingBoardAction, true).then((accepted) =>
+                          pendingAck?.(accepted),
+                        );
+                      }}
+                      className="rounded-full px-3 min-h-[44px] text-xs border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-accent-seal)',
+                        color: 'var(--ailora-accent-seal-ink)',
+                      }}
+                    >
+                      {copy.collection.appActionConfirmBtn}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {boardActionNotice ? (
+                <p
+                  role="status"
+                  className="text-xs m-0 text-center"
+                  style={{ color: 'var(--ailora-text-secondary)' }}
+                >
+                  {boardActionNotice}
+                </p>
+              ) : null}
+            </section>
+          ) : null}
+          {sharedDialogs}
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="workspace-shell" data-docked={docked ? 'true' : 'false'}>
       <div ref={trackRef} className="reading-progress" aria-hidden="true">
@@ -1592,46 +2256,9 @@ export function CollectionWorkspace({
         className="workspace-surface ailora-scroll"
         data-docked={docked ? 'true' : 'false'}
         data-view={isViewingDetail ? 'detail' : 'browse'}
-        onDragEnter={(e) => {
-          if (!e.dataTransfer?.types?.includes('Files')) return;
-          e.preventDefault();
-          dragDepthRef.current += 1;
-          setDragOverUpload(true);
-        }}
-        onDragOver={(e) => {
-          if (!e.dataTransfer?.types?.includes('Files')) return;
-          e.preventDefault();
-        }}
-        onDragLeave={() => {
-          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-          if (dragDepthRef.current === 0) setDragOverUpload(false);
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          dragDepthRef.current = 0;
-          setDragOverUpload(false);
-          const dropped = Array.from(e.dataTransfer?.files ?? []);
-          for (const f of dropped) {
-            void onUploadFile(f);
-          }
-        }}
+        {...surfaceDragHandlers}
       >
-        {dragOverUpload ? (
-          <div
-            className="fixed inset-4 z-50 rounded-3xl flex items-center justify-center pointer-events-none backdrop-blur-sm"
-            style={{
-              background: 'color-mix(in srgb, var(--ailora-surface-paper) 84%, transparent)',
-              border: '2px dashed var(--ailora-accent-seal)',
-            }}
-          >
-            <div
-              className="ailora-serif text-base font-medium"
-              style={{ color: 'var(--ailora-accent-seal)' }}
-            >
-              {copy.collection.dropFilesHint}
-            </div>
-          </div>
-        ) : null}
+        {dragOverOverlay}
 
         <div className={docked ? 'space-y-4' : 'mx-auto max-w-[960px] space-y-5'}>
           {actionError ? (
@@ -2663,159 +3290,10 @@ export function CollectionWorkspace({
               onCiteFile={onCiteToChat}
               focusTarget={filesFocusTarget}
             />
-          ) : activeBoard && activeBoardCfg ? (
-            /* Sandboxed App Fullscreen / Split-Docked Viewer */
-            <div className="space-y-3">
-              {activeBoardActions.length > 0 ? (
-                <section
-                  aria-label={copy.collection.appActionsHeading}
-                  className="rounded-2xl px-3.5 py-2.5 space-y-2"
-                  style={{
-                    background: 'var(--ailora-surface-elevated)',
-                    border: '1px solid var(--ailora-border-subtle)',
-                  }}
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className="text-xs font-medium shrink-0"
-                      style={{ color: 'var(--ailora-text-muted)' }}
-                    >
-                      {copy.collection.appActionsHeading}
-                    </span>
-                    {activeBoardActions.map((action) => {
-                      const needsConfirm =
-                        action.kind === 'external' || action.required_approval_class !== 'none';
-                      return (
-                        <button
-                          key={action.id}
-                          type="button"
-                          disabled={busyBoardActionId === action.id}
-                          onClick={() => void requestBoardAction(action)}
-                          className="rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                          style={{
-                            background: 'var(--ailora-surface-paper)',
-                            border: '1px solid var(--ailora-border-subtle)',
-                            color: 'var(--ailora-text-primary)',
-                          }}
-                          title={needsConfirm ? copy.collection.appActionsHint : undefined}
-                        >
-                          <AnimatedSparkle size={16} weight="regular" />
-                          <span>{action.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                    {copy.collection.appActionsHint}
-                  </p>
-                  {pendingBoardAction ? (
-                    <div
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2"
-                      style={{
-                        background: 'var(--ailora-surface-paper)',
-                        border: '1px solid var(--ailora-border-subtle)',
-                      }}
-                    >
-                      <span className="text-xs" style={{ color: 'var(--ailora-text-primary)' }}>
-                        {copy.collection.appActionConfirmPrompt(pendingBoardAction.label)}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            resolvePendingActionAck(false);
-                            setPendingBoardActionId(null);
-                          }}
-                          className="rounded-full px-3 min-h-[44px] text-xs border-0 cursor-pointer"
-                          style={{
-                            background: 'var(--ailora-surface-subtle)',
-                            color: 'var(--ailora-text-secondary)',
-                          }}
-                        >
-                          {copy.cancelAction}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            // Detach the bridge acknowledgement before the POST starts. A second
-                            // confirmation arriving while this request is in flight owns its own
-                            // ref entry and must not be settled by this older request's result.
-                            const pendingAck = pendingActionAckRef.current;
-                            pendingActionAckRef.current = null;
-                            void requestBoardAction(pendingBoardAction, true).then((accepted) =>
-                              pendingAck?.(accepted),
-                            );
-                          }}
-                          className="rounded-full px-3 min-h-[44px] text-xs border-0 cursor-pointer"
-                          style={{
-                            background: 'var(--ailora-accent-seal)',
-                            color: 'var(--ailora-accent-seal-ink)',
-                          }}
-                        >
-                          {copy.collection.appActionConfirmBtn}
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
-                  {boardActionNotice ? (
-                    <p
-                      role="status"
-                      className="text-xs m-0"
-                      style={{ color: 'var(--ailora-text-secondary)' }}
-                    >
-                      {boardActionNotice}
-                    </p>
-                  ) : null}
-                </section>
-              ) : null}
-              {activeBoardIsBundle && activeBoard.entry_library_item_id ? (
-                <BundlePreviewFrame
-                  libraryItemId={activeBoard.entry_library_item_id}
-                  title={activeBoard.title}
-                  copy={copy}
-                  frameClassName="collection-preview-frame w-full rounded-card border-0 shadow-card"
-                  frameStyle={{
-                    background: 'var(--ailora-surface-paper)',
-                  }}
-                />
-              ) : (
-                <SandboxedHtmlFrame
-                  ref={iframeRef}
-                  title={activeBoard.title}
-                  sandbox={MICRO_CARD_SANDBOX}
-                  html={stableBoardSrcDoc}
-                  className="collection-preview-frame w-full rounded-card border-0 shadow-card"
-                  style={{
-                    background: 'var(--ailora-surface-paper)',
-                  }}
-                />
-              )}
-            </div>
           ) : activeItem ? (
             activeItemKind === 'html' ? (
-              /* Standalone or Archived HTML Item: Live Sandboxed Preview + Source Editor + Promote to Ribbon */
-              activeItem.presentation_surface === 'app_bundle' ? (
-                <BundlePreviewFrame
-                  libraryItemId={activeItem.id}
-                  title={activeItem.title}
-                  copy={copy}
-                  frameClassName="collection-preview-frame w-full rounded-card border-0 shadow-card"
-                  frameStyle={{
-                    background: 'var(--ailora-surface-paper)',
-                  }}
-                />
-              ) : htmlViewMode === 'preview' ? (
-                <SandboxedHtmlFrame
-                  ref={iframeRef}
-                  title={activeItem.title}
-                  sandbox={MICRO_CARD_SANDBOX}
-                  html={htmlItemSrcDoc}
-                  className="collection-preview-frame w-full rounded-card border-0 shadow-card"
-                  style={{
-                    background: 'var(--ailora-surface-paper)',
-                  }}
-                />
-              ) : editingDoc ? (
+              /* Single-file HTML Source Viewer & Editor (Preview renders in full-bleed Immersive App Stage above) */
+              editingDoc ? (
                 <div className="collection-doc-sheet rounded-card overflow-hidden">
                   <textarea
                     ref={docTextareaRef}
@@ -3155,7 +3633,7 @@ export function CollectionWorkspace({
               <iframe
                 title={activeItem.title}
                 src={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
-                className="collection-preview-frame w-full rounded-card border-0 shadow-card"
+                className="collection-pdf-frame w-full rounded-card border-0 shadow-card"
                 style={{
                   background: 'var(--ailora-surface-paper)',
                 }}
@@ -4185,73 +4663,7 @@ export function CollectionWorkspace({
             </div>
           )}
         </div>
-        <ConfirmDialog
-          open={deleteTarget !== null}
-          title={
-            deleteTarget?.mode === 'permanent' ? copy.confirmDeleteTitle : copy.confirmTrashTitle
-          }
-          body={deleteTarget?.mode === 'permanent' ? copy.confirmDeleteBody : copy.confirmTrashBody}
-          confirmLabel={
-            deleteTarget?.mode === 'permanent'
-              ? copy.confirmDeleteConfirm
-              : copy.collectionBulkTrashBtn
-          }
-          cancelLabel={copy.cancelAction}
-          onCancel={() => setDeleteTarget(null)}
-          onConfirm={() => {
-            const target = deleteTarget;
-            setDeleteTarget(null);
-            if (!target) return;
-            if (target.mode === 'permanent') {
-              const permanentDelete =
-                target.kind === 'board' ? onPermanentDeleteBoard : onPermanentDeleteLibraryItem;
-              if (!permanentDelete) return;
-              // Flush any prior pending permanent delete without resetting its countdown.
-              flushPendingPermanentDelete();
-              const label =
-                target.kind === 'board'
-                  ? (trash?.boards.find((b) => b.id === target.id)?.title ??
-                    copy.collection.appBadge)
-                  : (trash?.library_items.find((i) => i.id === target.id)?.title ??
-                    copy.collection.filterDocs);
-              const nonce = permanentDeleteNonceRef.current + 1;
-              permanentDeleteNonceRef.current = nonce;
-              pendingPermanentRef.current = {
-                kind: target.kind,
-                id: target.id,
-                nonce,
-                execute: () => runTrashAction(target.id, () => permanentDelete(target.id)),
-              };
-              setPendingPermanentDelete({ kind: target.kind, id: target.id, title: label, nonce });
-              return;
-            }
-            void runSoftDelete(target);
-          }}
-        />
-        <CollectionHistoryDialog
-          open={historyOpen}
-          itemId={activeItem && isRevisionHistoryEligibleItem(activeItem) ? activeItem.id : null}
-          itemTitle={activeItem ? activeItem.title : ''}
-          itemContentHash={activeItem?.content_hash ?? null}
-          copy={copy}
-          locale={locale}
-          timezone={timezone}
-          onClose={() => setHistoryOpen(false)}
-          onRestored={(restored) => {
-            invalidateCollectionPreviewCache(restored.id);
-            onLibraryItemSynced?.(restored);
-            if (activeItem?.id === restored.id) {
-              setEditingDoc(false);
-              void ailoraApi
-                .getLibraryRawText(restored.id)
-                .then((txt) => {
-                  setRawText(txt);
-                  setSavedRawText(txt);
-                })
-                .catch(() => undefined);
-            }
-          }}
-        />
+        {sharedDialogs}
       </section>
       <div className="workspace-top-scrim" aria-hidden="true" />
       <SwipeToast
