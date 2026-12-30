@@ -15,7 +15,7 @@ import {
   updateProactivePreference,
   withStewardJob,
 } from '../steward/index.js';
-import type { DeferredTurnCard, InteractionToolsContext } from './tools.js';
+import type { DeferredTurnCard, InteractionToolsContext } from './tools/shared.js';
 const INBOUND_EMAIL_MEMORY_BLOCK_ERROR =
   'Inbound email turns cannot modify companion identity, preferences, or standing memory documents.';
 
