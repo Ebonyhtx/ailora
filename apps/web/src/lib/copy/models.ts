@@ -285,6 +285,7 @@ export interface ModelsCopy {
   readonly voiceProviderVolcengine: string;
   readonly voiceProviderDashscope: string;
   readonly voiceCloudMissingKeyNotice: string;
+  readonly voiceCloudMissingKeyNoticeExpanded: string;
   readonly voiceCloudOpenConfigBtn: string;
   readonly voiceCloudPrivacyNote: string;
   readonly voiceCloudSectionTitle: string;
@@ -636,6 +637,7 @@ export const MODELS_ZH: ModelsCopy = {
   voiceProviderDashscope: '阿里云百炼实时语音（云端实时）',
   voiceCloudMissingKeyNotice:
     '当前已选云端实时识别，但尚未填写密钥。请展开下方设置区域填入并保存后再开始听写。',
+  voiceCloudMissingKeyNoticeExpanded: '当前已选云端实时识别，请在下方填入并保存密钥后再开始听写。',
   voiceCloudOpenConfigBtn: '展开填写密钥',
   voiceCloudPrivacyNote:
     '音频仅在内存中实时流式传输至所选云端语音服务，不写入磁盘；密钥已加密保存。',
@@ -645,15 +647,15 @@ export const MODELS_ZH: ModelsCopy = {
   voiceVolcResourceIdLabel: 'Resource ID',
   voiceVolcResourceIdPlaceholder: '默认 volc.seedasr.sauc.duration',
   voiceVolcTokenLabel: 'Access Token',
-  voiceVolcTokenPlaceholder: '粘贴 Access Token（保存后加密，不再显示明文）',
+  voiceVolcTokenPlaceholder: '填入服务密钥',
   voiceDashModelLabel: '实时识别模型',
   voiceDashModelQwen3: 'Qwen3-ASR-Flash-Realtime（推荐）',
   voiceDashModelFunAsr: 'Fun-ASR-Realtime',
   voiceDashWorkspaceLabel: '业务空间 ID（可选）',
   voiceDashWorkspacePlaceholder: '留空使用默认空间',
   voiceDashApiKeyLabel: 'API Key',
-  voiceDashApiKeyPlaceholder: '粘贴百炼 API Key（保存后加密，不再显示明文）',
-  voiceSecretConfiguredPlaceholder: '已加密保存 · 输入新密钥可更新',
+  voiceDashApiKeyPlaceholder: '填入服务密钥',
+  voiceSecretConfiguredPlaceholder: '已加密保存，输入可更新',
   voiceSecretConfiguredBadge: '密钥已加密保存',
   voiceSaveCloudBtn: '保存云端配置',
   voiceClearCloudSecretBtn: '清除已存密钥',
@@ -1001,6 +1003,8 @@ export const MODELS_EN: ModelsCopy = {
   voiceProviderDashscope: 'Alibaba Cloud Bailian Realtime ASR (Cloud)',
   voiceCloudMissingKeyNotice:
     'Cloud realtime recognition is selected, but credentials are missing. Open the section below to enter and save them before dictating.',
+  voiceCloudMissingKeyNoticeExpanded:
+    'Cloud realtime recognition is selected. Enter and save your credentials below before dictating.',
   voiceCloudOpenConfigBtn: 'Open credential settings',
   voiceCloudPrivacyNote:
     'Audio streams in memory only to the selected cloud speech service and is never saved to disk; credentials are stored encrypted.',
@@ -1010,15 +1014,15 @@ export const MODELS_EN: ModelsCopy = {
   voiceVolcResourceIdLabel: 'Resource ID',
   voiceVolcResourceIdPlaceholder: 'Default: volc.seedasr.sauc.duration',
   voiceVolcTokenLabel: 'Access Token',
-  voiceVolcTokenPlaceholder: 'Paste Access Token (encrypted on save, never shown again)',
+  voiceVolcTokenPlaceholder: 'Enter service key',
   voiceDashModelLabel: 'Realtime model',
   voiceDashModelQwen3: 'Qwen3-ASR-Flash-Realtime (Recommended)',
   voiceDashModelFunAsr: 'Fun-ASR-Realtime',
   voiceDashWorkspaceLabel: 'Workspace ID (optional)',
   voiceDashWorkspacePlaceholder: 'Leave blank for default workspace',
   voiceDashApiKeyLabel: 'API Key',
-  voiceDashApiKeyPlaceholder: 'Paste Bailian API Key (encrypted on save, never shown again)',
-  voiceSecretConfiguredPlaceholder: 'Encrypted & saved - enter a new key to update',
+  voiceDashApiKeyPlaceholder: 'Enter service key',
+  voiceSecretConfiguredPlaceholder: 'Saved - enter new to update',
   voiceSecretConfiguredBadge: 'Encrypted key saved',
   voiceSaveCloudBtn: 'Save cloud config',
   voiceClearCloudSecretBtn: 'Clear saved key',

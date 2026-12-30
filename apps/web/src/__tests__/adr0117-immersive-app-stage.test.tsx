@@ -277,7 +277,9 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     expect(within(view.container).getByText(copy.confirmTrashTitle)).toBeTruthy();
     fireEvent.click(within(view.container).getByRole('button', { name: copy.cancelAction }));
 
-    // 2. Single-file HTML item opens in immersive preview, overflow menu has revision history & source switch.
+    // 2. Single-file HTML item opens in immersive preview, has NO duplicate standalone source
+    // button in the top-right capsule, reflects open state on `···`, closes on iframe window blur,
+    // and keeps revision history & source switch inside the overflow menu.
     view.rerender(
       <CollectionWorkspace {...commonProps} selectedBoardId={null} selectedItemId={htmlItem.id} />,
     );
@@ -286,6 +288,24 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
       expect(s.getAttribute('data-stage')).toBe('immersive-app');
     });
     expect(view.container.querySelector('.collection-detail-header')).toBeNull();
+    expect(
+      within(view.container).queryByRole('button', { name: copy.collection.sourceTab }),
+    ).toBeNull();
+
+    const overflowTrigger = () =>
+      within(view.container).getByRole('button', { name: copy.collection.manageCollectionAria });
+    expect(overflowTrigger().getAttribute('data-open')).toBeNull();
+
+    openOverflow();
+    expect(overflowTrigger().getAttribute('data-open')).toBe('true');
+    expect(within(view.container).getByRole('menu')).toBeTruthy();
+
+    // Clicking inside the sandboxed app iframe blurs the host window and closes the overflow menu.
+    fireEvent.blur(window);
+    await waitFor(() => {
+      expect(within(view.container).queryByRole('menu')).toBeNull();
+      expect(overflowTrigger().getAttribute('data-open')).toBeNull();
+    });
 
     openOverflow();
     const htmlMenu = within(view.container).getByRole('menu');
@@ -321,20 +341,30 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     expect(onImmersiveStageChange).toHaveBeenLastCalledWith(false);
   });
 
-  it('removes legacy hardcoded calc(100dvh - 176/156/210px) preview heights and keeps capsules non-occluding in desk-panels.css', () => {
+  it('keeps full-bleed floating overlay bar, adaptive dark capsules, danger menu specificity, and split chrome rules in CSS', () => {
     const panelsCss = readFileSync(resolve(WEB_ROOT, 'src/styles/desk-panels.css'), 'utf8');
+    const shellCss = readFileSync(resolve(WEB_ROOT, 'src/styles/desk-shell.css'), 'utf8');
     expect(panelsCss).toContain(".workspace-surface[data-stage='immersive-app']");
     expect(panelsCss).toContain('height: 100dvh;');
-    expect(panelsCss).toContain('.immersive-app-stage-bar {');
     expect(panelsCss).toContain(
       ".desk-stage[data-immersive-chrome-hidden='true'] .mobile-mini-portrait-corner",
     );
+    const barRuleMatch = panelsCss.match(/\.immersive-app-stage-bar\s*\{[^}]*\}/);
+    expect(barRuleMatch).toBeTruthy();
+    expect(barRuleMatch![0]).toContain('position: absolute;');
+    expect(barRuleMatch![0]).toContain('background: transparent;');
+    expect(barRuleMatch![0]).toContain('pointer-events: none;');
+    expect(panelsCss).not.toContain("[data-docked='true'] .immersive-app-stage-bar");
+    expect(panelsCss).toContain('.source-filter-item.immersive-overflow-item-danger');
     const capsuleRuleMatch = panelsCss.match(/\.immersive-app-capsule\s*\{[^}]*\}/);
     expect(capsuleRuleMatch).toBeTruthy();
+    expect(capsuleRuleMatch![0]).toContain('pointer-events: auto;');
     expect(capsuleRuleMatch![0]).not.toContain('position: absolute');
     expect(panelsCss).not.toContain('calc(100dvh - 176px)');
     expect(panelsCss).not.toContain('calc(100dvh - 156px)');
     expect(panelsCss).not.toContain('calc(100dvh - 210px)');
+    expect(shellCss).toContain(".desk-stage[data-split='true'] .top-companion-anchor");
+    expect(shellCss).toContain(".desk-stage[data-split='true'] .top-right-corner");
   });
 
   it('renders clickable buttons calling onInspectRun for run_alert, run_-prefixed, and run-matched reminders', () => {
@@ -559,24 +589,37 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     fireEvent.click(within(ribbon).getByRole('button', { name: board.title }));
 
     const stage = container.querySelector('.desk-stage') as HTMLElement;
+    expect(container.querySelector('.ailora-grain')).toBeNull();
     await waitFor(() => {
       expect(stage.getAttribute('data-immersive-app')).toBe('true');
       expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('true');
+      expect(stage.getAttribute('data-split')).toBe('false');
     });
 
-    // Pressing Escape when no modal/popover/input is open immediately restores top chrome.
+    // Pressing Escape toggles retreated top chrome bidirectionally (hidden -> revealed -> hidden).
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('false');
+    });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('true');
+    });
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => {
       expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('false');
     });
 
-    // Clicking Split (onToggleDock) keeps top chrome visible and sets docked="true".
+    // Clicking Split (onToggleDock) keeps top chrome visible, sets docked="true", and marks
+    // data-split="true" + --ailora-split-left directly on .desk-stage so fixed top chrome aligns.
     fireEvent.click(screen.getByRole('button', { name: '并排对照' }));
     await waitFor(() => {
       expect(
         container.querySelector('section.workspace-surface')?.getAttribute('data-docked'),
       ).toBe('true');
       expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('false');
+      expect(stage.getAttribute('data-split')).toBe('true');
+      expect(stage.style.getPropertyValue('--ailora-split-left')).toMatch(/%$/);
     });
 
     // Clicking Back exits immersive stage cleanly.
@@ -847,6 +890,171 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     await waitFor(() => {
       expect(within(panel).queryByText('普通可划掉提醒')).toBeNull();
       expect(within(panel).getByText('受保护提醒不可丢失')).toBeTruthy();
+    });
+  });
+
+  it('tracks server-confirmed dismissed reminder ids across overlapping single and dismiss-all requests', async () => {
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
+    const nowIso = '2026-12-30T00:00:00.000Z';
+    const pendingRequests: Array<{
+      body: { id?: string; all?: boolean };
+      resolve: (res: Response) => void;
+    }> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url === '/api/auth/session') {
+          return jsonResponse({
+            paired: true,
+            can_bootstrap: false,
+            device_id: 'dev_1',
+            platform: 'web',
+          });
+        }
+        if (url === '/api/settings') {
+          return jsonResponse({
+            user_state: { timezone: 'Asia/Shanghai', locale: 'zh-CN', memory_paused: 0 },
+            theme_id: 'cotton-paper',
+            runtime: { sandbox_ready: false },
+            ui_prefs: {
+              font_scale: 'comfortable',
+              motion_intensity: 'off',
+              quiet_hours_enabled: true,
+              quiet_hours_start: '00:00',
+              quiet_hours_end: '00:00',
+              proactive_reminders_enabled: true,
+              max_proactive_per_day: 3,
+              heartbeat_enabled: true,
+              heartbeat_checks_per_day: 3,
+              auto_approve_personality_edits: true,
+              show_receipt_entry: false,
+            },
+          });
+        }
+        if (url === '/api/character') {
+          return jsonResponse({
+            character: {
+              display_name: '清和',
+              avatar: { kind: 'preset', preset_id: 'companion', video_companion_enabled: false },
+            },
+            style_note: '',
+          });
+        }
+        if (url.startsWith('/api/threads?')) {
+          return jsonResponse({
+            items: [
+              {
+                id: 'thread_main',
+                kind: 'main',
+                title: '主线',
+                parent_thread_id: null,
+                parent_message_id: null,
+                pinned: 1,
+                archived_at: null,
+                created_at: nowIso,
+                updated_at: nowIso,
+              },
+            ],
+          });
+        }
+        if (url.includes('/messages')) return jsonResponse({ items: [], next_cursor: null });
+        if (url === '/api/attention/capsule') {
+          return jsonResponse({
+            user_state: { timezone: 'Asia/Shanghai', locale: 'zh-CN', memory_paused: 0 },
+            capsule_items: [
+              makeCapsuleItem({
+                id: 'att_overlap_1',
+                kind: 'run_alert',
+                ref_id: 'run_o1',
+                title: '重叠提醒甲',
+              }),
+              makeCapsuleItem({
+                id: 'att_overlap_2',
+                kind: 'run_alert',
+                ref_id: 'run_o2',
+                title: '重叠提醒乙',
+              }),
+              makeCapsuleItem({
+                id: 'att_overlap_protected',
+                kind: 'digest',
+                ref_id: 'trash_reminder:overlap',
+                title: '重叠受保护提醒',
+              }),
+            ],
+            digest_items: [],
+            pending_approvals: [],
+          });
+        }
+        if (url === '/api/attention/dismiss' && method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { id?: string; all?: boolean };
+          return new Promise<Response>((resolve) => {
+            pendingRequests.push({ body, resolve });
+          });
+        }
+        if (url === '/api/routines') return jsonResponse({ built_in_sops: [], routines: [] });
+        if (url === '/api/identity') return jsonResponse({ items: [] });
+        if (
+          url === '/api/boards' ||
+          url === '/api/runs' ||
+          url === '/api/requests' ||
+          url === '/api/goals' ||
+          url === '/api/library' ||
+          url === '/api/browser/sessions'
+        ) {
+          return jsonResponse({ items: [] });
+        }
+        if (url === '/api/mailbox') {
+          return jsonResponse({
+            configured: false,
+            inbox: [],
+            sent: [],
+            summary: { unhandled_count: 0, inbox_count: 0, sent_count: 0 },
+          });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    const { container } = render(<App />);
+    await waitFor(() => {
+      expect(document.getElementById('topCompanionTrigger')).toBeTruthy();
+    });
+    fireEvent.click(document.getElementById('topCompanionTrigger') as HTMLButtonElement);
+    fireEvent.click(document.getElementById('topCompanionTrigger') as HTMLButtonElement);
+    const panel = container.querySelector('aside.companion-panel') as HTMLElement;
+    await waitFor(() => {
+      expect(panel.getAttribute('data-open')).toBe('true');
+    });
+    fireEvent.click(within(panel).getByRole('tab', { name: '请示' }));
+
+    const reminders = () => within(panel).getByTestId('companion-reminders');
+    fireEvent.click(
+      within(reminders()).getByRole('button', { name: '知道了：划掉提醒「重叠提醒甲」' }),
+    );
+    fireEvent.click(within(reminders()).getByRole('button', { name: '全部已读' }));
+    await waitFor(() => expect(pendingRequests).toHaveLength(2));
+
+    // Dismiss-all finishes FIRST and confirms att_overlap_1 + att_overlap_2 (leaving protected).
+    pendingRequests[1]!.resolve(
+      jsonResponse({ ok: true, dismissed: 2, dismissed_ids: ['att_overlap_1', 'att_overlap_2'] }),
+    );
+    await waitFor(() => {
+      expect(within(panel).getByText('重叠受保护提醒')).toBeTruthy();
+      expect(within(panel).queryByText('重叠提醒甲')).toBeNull();
+      expect(within(panel).queryByText('重叠提醒乙')).toBeNull();
+    });
+
+    // Single dismiss for att_overlap_1 finishes SECOND with empty dismissed_ids because dismiss-all
+    // already cleared it on the server; att_overlap_1 must NOT be restored!
+    pendingRequests[0]!.resolve(jsonResponse({ ok: true, dismissed: 0, dismissed_ids: [] }));
+    await waitFor(() => {
+      expect(within(panel).queryByText('重叠提醒甲')).toBeNull();
+      expect(within(panel).queryByText('重叠提醒乙')).toBeNull();
+      expect(within(panel).getByText('重叠受保护提醒')).toBeTruthy();
     });
   });
 });

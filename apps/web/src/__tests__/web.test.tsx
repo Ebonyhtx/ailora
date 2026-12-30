@@ -2521,8 +2521,9 @@ describe('Ailora v9.0 Web App', () => {
     expect(htmlIframe.style.height).toBe('');
     expect(htmlIframe.dataset['autoHeight']).toBeUndefined();
 
-    // Toggle Source view & Promote to Ribbon
-    fireEvent.click(screen.getByRole('button', { name: '源码' }));
+    // Toggle Source view via overflow menu (no duplicate top-right button) & Promote to Ribbon
+    fireEvent.click(screen.getByRole('button', { name: '管理收藏' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '源码' }));
     expect(document.body.textContent).toContain('margin: 0');
     fireEvent.click(screen.getByRole('button', { name: '放到书签栏' }));
     await waitFor(() => {

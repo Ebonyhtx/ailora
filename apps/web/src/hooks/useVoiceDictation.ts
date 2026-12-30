@@ -340,6 +340,15 @@ export function useVoiceDictation({
       preSessionTextRef.current = null;
       return;
     }
+    // If the user already edited the draft manually, any trailing final/polish frames would be
+    // discarded; cancel immediately instead of waiting up to 6s in `polishing`.
+    if (frozenRef.current) {
+      teardownTransport('cancel');
+      updateState('idle');
+      resetAnchor();
+      preSessionTextRef.current = null;
+      return;
+    }
     stopCaptureOnly();
     const ws = wsRef.current;
     const sid = sessionIdRef.current;

@@ -173,6 +173,40 @@ export function ComposerDock({
   const isHoldMode = voiceInputMode === 'hold' && Boolean(onVoicePressStart && onVoicePressEnd);
   const isVoicePolishing = voiceState === 'polishing';
   const isVoiceListening = voiceState === 'listening';
+  const isVoiceActive = voiceState !== 'idle';
+  const onVoicePressEndRef = useRef(onVoicePressEnd);
+  onVoicePressEndRef.current = onVoicePressEnd;
+
+  const endHoldSession = (clearSuppressClick: boolean) => {
+    if (clearSuppressClick) {
+      suppressNextVoiceClickRef.current = false;
+    }
+    if (!holdActiveRef.current) return;
+    holdActiveRef.current = false;
+    onVoicePressEndRef.current?.();
+  };
+
+  useEffect(() => {
+    if (!isHoldMode) {
+      endHoldSession(true);
+      return;
+    }
+    const onWindowBlur = () => {
+      endHoldSession(true);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        endHoldSession(true);
+      }
+    };
+    window.addEventListener('blur', onWindowBlur);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('blur', onWindowBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      endHoldSession(true);
+    };
+  }, [isHoldMode]);
 
   const handleVoicePointerDown = (e: PointerEvent<HTMLButtonElement>) => {
     if (!isHoldMode) return;
@@ -187,10 +221,20 @@ export function ComposerDock({
     onVoicePressStart?.();
   };
 
-  const handleVoicePointerRelease = () => {
+  const handleVoicePointerUp = () => {
+    // Keep suppressNextVoiceClickRef=true so the trailing native click after pointerup is absorbed.
+    endHoldSession(false);
+  };
+
+  const handleVoicePointerCancel = () => {
+    endHoldSession(true);
+  };
+
+  const handleVoiceLostPointerCapture = () => {
+    // Normal pointerup releases capture right before click; only clear click suppression when
+    // pointer capture is lost mid-hold (without a preceding pointerup).
     if (!holdActiveRef.current) return;
-    holdActiveRef.current = false;
-    onVoicePressEnd?.();
+    endHoldSession(true);
   };
 
   const handleVoiceClick = () => {
@@ -640,6 +684,7 @@ export function ComposerDock({
         ) : null}
         <div
           className="composer-pill"
+          data-voice-active={isVoiceActive ? 'true' : 'false'}
           onFocusCapture={() => setComposerFocused(true)}
           onBlurCapture={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
@@ -813,7 +858,10 @@ export function ComposerDock({
             </div>
           ) : null}
 
-          <div className="flex w-full items-end gap-1">
+          <div
+            className="composer-main-row flex w-full items-end gap-1"
+            data-voice-active={isVoiceActive ? 'true' : 'false'}
+          >
             <input
               ref={uploadInputRef}
               type="file"
@@ -829,8 +877,7 @@ export function ComposerDock({
             <Tooltip label={copy.composerAttachChat}>
               <button
                 type="button"
-                className="icon-btn shrink-0"
-
+                className="icon-btn composer-attach-btn shrink-0"
                 aria-label={copy.composerAttachChat}
                 onClick={() => uploadInputRef.current?.click()}
               >
@@ -920,10 +967,18 @@ export function ComposerDock({
                 data-voice-mode={voiceInputMode}
                 aria-label={copy.composerVoice}
                 aria-pressed={recording || isVoiceListening || isVoicePolishing}
+                onContextMenu={(e) => {
+                  if (isHoldMode) e.preventDefault();
+                }}
+                onKeyDown={(e) => {
+                  if (isHoldMode && (e.key === 'Enter' || e.key === ' ')) {
+                    suppressNextVoiceClickRef.current = false;
+                  }
+                }}
                 onPointerDown={handleVoicePointerDown}
-                onPointerUp={handleVoicePointerRelease}
-                onPointerCancel={handleVoicePointerRelease}
-                onLostPointerCapture={handleVoicePointerRelease}
+                onPointerUp={handleVoicePointerUp}
+                onPointerCancel={handleVoicePointerCancel}
+                onLostPointerCapture={handleVoiceLostPointerCapture}
                 onClick={handleVoiceClick}
               >
                 {isVoicePolishing ? (

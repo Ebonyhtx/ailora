@@ -1533,11 +1533,16 @@ export function CollectionWorkspace({
         setImmersiveMenuOpen(false);
       }
     };
+    const onWindowBlur = () => {
+      setImmersiveMenuOpen(false);
+    };
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', onWindowBlur);
     };
   }, [immersiveMenuOpen]);
   const docDirty = rawText !== savedRawText;
@@ -1844,25 +1849,6 @@ export function CollectionWorkspace({
               className="immersive-app-capsule immersive-app-capsule-right"
               data-menu-open={immersiveMenuOpen ? 'true' : undefined}
             >
-              {!activeBoard &&
-              activeItem &&
-              activeItemKind === 'html' &&
-              activeItem.presentation_surface !== 'app_bundle' ? (
-                <Tooltip label={copy.collection.sourceTab}>
-                  <button
-                    type="button"
-                    className="immersive-capsule-icon-btn"
-                    aria-label={copy.collection.sourceTab}
-                    onClick={() => {
-                      setImmersiveMenuOpen(false);
-                      setHtmlViewMode('source');
-                    }}
-                  >
-                    <Code2 size={17} aria-hidden="true" />
-                  </button>
-                </Tooltip>
-              ) : null}
-
               {allowDockSplit ? (
                 <Tooltip label={docked ? copy.navExpandFull : copy.navDockSplit}>
                   <button
@@ -1884,6 +1870,7 @@ export function CollectionWorkspace({
                 <button
                   type="button"
                   className="immersive-capsule-icon-btn"
+                  data-open={immersiveMenuOpen ? 'true' : undefined}
                   aria-label={copy.collection.manageCollectionAria}
                   aria-haspopup="menu"
                   aria-expanded={immersiveMenuOpen}

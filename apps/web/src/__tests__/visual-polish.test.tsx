@@ -26,9 +26,12 @@ afterEach(() => {
 describe('Batch 2.1 visual polish contracts', () => {
   it('keeps the chat scroll fade entirely above --chat-scroll-top and mobile ribbon clear of the corner', () => {
     const css = readWebFile('src/styles/desk-shell.css').replace(/\s+/g, ' ');
-    // Base/mobile masks reach full ink under the top chrome (54/36px above --chat-scroll-top).
+    // Base desktop mask reaches full ink 54px above --chat-scroll-top; mobile mask stays
+    // fully transparent down to y=148px (below the live voice pill) and reaches full ink at --chat-scroll-top (172px).
     expect(css).toContain('var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 54px)');
-    expect(css).toContain('var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 36px)');
+    expect(css).toContain('--chat-scroll-top: 172px;');
+    expect(css).toContain('transparent calc(var(--chat-scroll-top) - 24px)');
+    expect(css).toContain('var(--ailora-mask-ink) var(--chat-scroll-top)');
     expect(css).not.toContain('var(--ailora-mask-ink) calc(var(--chat-scroll-top) +');
     // Open desktop ribbon raises the shared top variable so content clears the ribbon; the mask
     // derives from that same variable (browser-level layout assertion lives in audit-ui).

@@ -1354,11 +1354,13 @@
     color: var(--ailora-user-bubble-ink);
   }
   .top-companion-caption[data-live='true'] .ailora-shiny-text {
+    font-weight: 500;
+    color: var(--ailora-user-bubble-ink);
     background-image: linear-gradient(
       115deg,
-      color-mix(in srgb, var(--ailora-user-bubble-ink) 80%, var(--ailora-surface-user-bubble)) 24%,
-      var(--ailora-user-bubble-ink) 50%,
-      color-mix(in srgb, var(--ailora-user-bubble-ink) 80%, var(--ailora-surface-user-bubble)) 76%
+      color-mix(in srgb, var(--ailora-user-bubble-ink) 92%, var(--ailora-surface-user-bubble)) 20%,
+      #ffffff 50%,
+      color-mix(in srgb, var(--ailora-user-bubble-ink) 92%, var(--ailora-surface-user-bubble)) 80%
     );
     background-size: 220% 100%;
     background-clip: text;

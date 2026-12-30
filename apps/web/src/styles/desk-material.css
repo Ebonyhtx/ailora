@@ -197,12 +197,19 @@
   }
 
   /* ---------------------------------------------------------------- Compact Fluid Silk Voice Wave (ADR-0117) */
+  [data-voice-mode='hold'] {
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
   .composer-voice-strip {
     display: flex;
     align-items: center;
     gap: var(--ailora-space-8);
     width: 100%;
     min-height: 26px;
+    margin-top: var(--ailora-space-6);
     padding: 0;
     border: 0;
     background: transparent;
@@ -468,6 +475,20 @@
     }
   }
   @media (max-width: 639px) {
+    .composer-main-row[data-voice-active='true'] {
+      flex-wrap: wrap;
+      align-items: center;
+      row-gap: var(--ailora-space-6);
+    }
+    .composer-main-row[data-voice-active='true'] .composer-textarea {
+      order: -1;
+      flex: 1 0 100%;
+      width: 100%;
+      padding: var(--ailora-space-8) var(--ailora-space-4);
+    }
+    .composer-main-row[data-voice-active='true'] .composer-attach-btn {
+      margin-right: auto;
+    }
     .sound-ribbon-caption {
       width: 38px;
     }

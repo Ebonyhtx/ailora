@@ -789,6 +789,22 @@
     grid-template-columns: minmax(0, 1fr);
   }
   @media (min-width: 1024px) {
+    .desk-stage[data-split='true'] {
+      --ailora-split-left-col: clamp(
+        var(--ailora-layout-split-left-min),
+        var(--ailora-split-left, 54%),
+        calc(100vw - 10px - var(--ailora-layout-split-right-min))
+      );
+    }
+    .desk-stage[data-split='true'] .top-companion-anchor {
+      left: calc(var(--ailora-split-left-col) / 2);
+    }
+    .desk-stage[data-split='true'] .bookmark-ribbon {
+      max-width: max(176px, calc(var(--ailora-split-left-col) - 236px));
+    }
+    .desk-stage[data-split='true'] .top-right-corner {
+      right: calc(100vw - var(--ailora-split-left-col) + 10px + var(--ailora-space-12));
+    }
     .desk-workspace[data-split='true'] {
       grid-template-columns:
         minmax(var(--ailora-layout-split-left-min), var(--ailora-split-left, 54%))
@@ -900,24 +916,24 @@
   }
   @media (max-width: 639px) {
     .chat-scroll {
-      --chat-scroll-top: 184px;
+      --chat-scroll-top: 172px;
       padding-top: var(--chat-scroll-top);
       padding-bottom: var(--ailora-space-64);
       scroll-padding-bottom: calc(var(--ailora-space-64) + env(safe-area-inset-bottom, 0px));
       -webkit-mask-image: linear-gradient(
         to bottom,
         transparent 0px,
-        transparent calc(var(--chat-scroll-top) - 76px),
-        rgba(0, 0, 0, 0.58) calc(var(--chat-scroll-top) - 56px),
-        var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 36px),
+        transparent calc(var(--chat-scroll-top) - 24px),
+        rgba(0, 0, 0, 0.55) calc(var(--chat-scroll-top) - 12px),
+        var(--ailora-mask-ink) var(--chat-scroll-top),
         var(--ailora-mask-ink) 100%
       );
       mask-image: linear-gradient(
         to bottom,
         transparent 0px,
-        transparent calc(var(--chat-scroll-top) - 76px),
-        rgba(0, 0, 0, 0.58) calc(var(--chat-scroll-top) - 56px),
-        var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 36px),
+        transparent calc(var(--chat-scroll-top) - 24px),
+        rgba(0, 0, 0, 0.55) calc(var(--chat-scroll-top) - 12px),
+        var(--ailora-mask-ink) var(--chat-scroll-top),
         var(--ailora-mask-ink) 100%
       );
     }

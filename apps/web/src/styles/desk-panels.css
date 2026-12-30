@@ -468,50 +468,55 @@
   .workspace-surface[data-stage='immersive-app'] .bundle-preview-fallback-text {
     margin: auto;
   }
-  /* Minimal normal-flow top rail housing floating micro-capsules so app top navbars are never occluded. */
+  /* Transparent floating overlay header so full-screen and split apps fill y=0..100dvh edge-to-edge. */
   .immersive-app-stage-bar {
-    flex: 0 0 auto;
-    position: relative;
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
     z-index: var(--ailora-z-raised);
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     gap: var(--ailora-space-8);
-    padding: calc(var(--ailora-space-4) + env(safe-area-inset-top, 0px))
-      calc(var(--ailora-space-12) + env(safe-area-inset-right, 0px)) var(--ailora-space-4)
+    padding: calc(var(--ailora-space-12) + env(safe-area-inset-top, 0px))
+      calc(var(--ailora-space-12) + env(safe-area-inset-right, 0px)) 0
       calc(var(--ailora-space-12) + env(safe-area-inset-left, 0px));
-    background: var(--ailora-surface-canvas);
-    border-bottom: 1px solid var(--ailora-border-subtle);
-  }
-  .workspace-surface[data-stage='immersive-app'][data-docked='true'] .immersive-app-stage-bar,
-  .desk-stage[data-immersive-chrome-hidden='false']
-    .workspace-surface[data-stage='immersive-app']
-    .immersive-app-stage-bar {
-    padding-top: calc(
-      var(--ailora-space-64) + var(--ailora-space-12) + env(safe-area-inset-top, 0px)
-    );
+    background: transparent;
+    border: 0;
+    pointer-events: none;
   }
   .immersive-app-capsule {
+    pointer-events: auto;
     display: inline-flex;
     align-items: center;
     gap: var(--ailora-space-2);
     padding: var(--ailora-space-2);
     border-radius: var(--ailora-radius-pill);
-    background: color-mix(in srgb, var(--ailora-surface-paper) 92%, transparent);
+    background: rgba(20, 20, 22, 0.58);
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
-    border: 1px solid var(--ailora-border-subtle);
-    box-shadow: var(--ailora-shadow-soft);
-    color: var(--ailora-text-primary);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow:
+      var(--ailora-shadow-soft),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    color: #f8fafc;
+    opacity: 0.78;
     transition:
+      opacity var(--ailora-motion-fast, 160ms) var(--ailora-easing-calm),
       background-color var(--ailora-motion-fast, 160ms) var(--ailora-easing-calm),
+      border-color var(--ailora-motion-fast, 160ms) var(--ailora-easing-calm),
       box-shadow var(--ailora-motion-fast, 160ms) var(--ailora-easing-calm);
   }
   .immersive-app-capsule:hover,
   .immersive-app-capsule:focus-within,
   .immersive-app-capsule[data-menu-open='true'] {
-    background: var(--ailora-surface-paper);
-    box-shadow: var(--ailora-shadow-card);
+    opacity: 1;
+    background: rgba(20, 20, 22, 0.8);
+    border-color: rgba(255, 255, 255, 0.26);
+    box-shadow:
+      var(--ailora-shadow-card),
+      inset 0 1px 0 rgba(255, 255, 255, 0.18);
   }
   .immersive-app-capsule-left {
     flex: 0 1 auto;
@@ -522,44 +527,60 @@
     flex: 0 0 auto;
   }
   .immersive-capsule-icon-btn {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: var(--ailora-touch-target-min, 44px);
-    height: var(--ailora-touch-target-min, 44px);
-    min-width: var(--ailora-touch-target-min, 44px);
-    min-height: var(--ailora-touch-target-min, 44px);
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
     padding: 0;
     border: 0;
     border-radius: var(--ailora-radius-pill);
     background: transparent;
-    color: var(--ailora-text-primary);
+    color: #f8fafc;
     cursor: pointer;
     flex-shrink: 0;
     transition: background-color var(--ailora-motion-micro, 100ms) ease-out;
   }
+  .immersive-capsule-icon-btn::before {
+    content: '';
+    position: absolute;
+    inset: -6px;
+  }
   .immersive-capsule-icon-btn:hover,
   .immersive-capsule-icon-btn:focus-visible {
-    background: var(--ailora-surface-subtle);
+    background: rgba(255, 255, 255, 0.14);
+  }
+  .immersive-capsule-icon-btn[data-open='true'] {
+    background: rgba(255, 255, 255, 0.24);
+    color: #ffffff;
   }
   .immersive-capsule-title-btn {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: var(--ailora-space-6);
-    min-height: var(--ailora-touch-target-min, 44px);
+    min-height: 32px;
     max-width: min(240px, 42vw);
     padding: 0 var(--ailora-space-6);
     border: 0;
     border-radius: var(--ailora-radius-pill);
     background: transparent;
-    color: var(--ailora-text-primary);
+    color: #f8fafc;
     text-align: left;
     cursor: pointer;
     min-width: 0;
   }
+  .immersive-capsule-title-btn::before {
+    content: '';
+    position: absolute;
+    inset: -6px 0;
+  }
   .immersive-capsule-title-btn:hover,
   .immersive-capsule-title-btn:focus-visible {
-    background: var(--ailora-surface-subtle);
+    background: rgba(255, 255, 255, 0.14);
   }
   .immersive-capsule-title {
     margin: 0;
@@ -572,13 +593,13 @@
   }
   .immersive-capsule-title-edit {
     flex-shrink: 0;
-    color: var(--ailora-text-muted);
+    color: rgba(248, 250, 252, 0.78);
     opacity: 0;
     transition: opacity var(--ailora-motion-fast, 160ms) ease-out;
   }
   .immersive-capsule-title-btn:hover .immersive-capsule-title-edit,
   .immersive-capsule-title-btn:focus-visible .immersive-capsule-title-edit {
-    opacity: 0.8;
+    opacity: 0.9;
   }
   .immersive-capsule-rename-form {
     display: inline-flex;
@@ -587,29 +608,32 @@
     min-width: 0;
   }
   .immersive-capsule-rename-input {
-    min-height: var(--ailora-touch-target-min, 44px);
+    min-height: 32px;
     width: min(220px, 44vw);
     padding: 0 var(--ailora-space-10);
-    border: 1px solid var(--ailora-border-strong);
+    border: 1px solid rgba(255, 255, 255, 0.3);
     border-radius: var(--ailora-radius-pill);
-    background: var(--ailora-surface-elevated);
-    color: var(--ailora-text-primary);
+    background: rgba(255, 255, 255, 0.14);
+    color: #f8fafc;
     font-size: var(--ailora-text-sm);
     font-weight: 500;
+  }
+  .immersive-capsule-rename-input::placeholder {
+    color: rgba(248, 250, 252, 0.68);
   }
   .immersive-overflow-menu {
     min-width: 176px;
     right: 0;
     z-index: var(--ailora-z-popover);
   }
-  .immersive-overflow-item-danger,
-  .immersive-overflow-item-danger:hover,
-  .immersive-overflow-item-danger:focus-visible {
+  .source-filter-item.immersive-overflow-item-danger,
+  .source-filter-item.immersive-overflow-item-danger:hover,
+  .source-filter-item.immersive-overflow-item-danger:focus-visible {
     color: var(--ailora-accent-danger);
   }
   .immersive-app-error-banner {
     position: absolute;
-    top: calc(var(--ailora-space-64) + env(safe-area-inset-top, 0px));
+    top: calc(var(--ailora-space-48) + var(--ailora-space-12) + env(safe-area-inset-top, 0px));
     left: 50%;
     transform: translateX(-50%);
     z-index: var(--ailora-z-popover);
@@ -677,6 +701,13 @@
     pointer-events: auto;
   }
   @media (max-width: 639px) {
+    .desk-stage[data-immersive-chrome-hidden='false']
+      .workspace-surface[data-stage='immersive-app']:not([data-docked='true'])
+      .immersive-app-stage-bar {
+      padding-top: calc(
+        var(--ailora-space-64) + var(--ailora-space-12) + env(safe-area-inset-top, 0px)
+      );
+    }
     .desk-stage[data-immersive-chrome-hidden='true'] .top-companion-anchor[data-compact='true'] {
       transform: translateY(-16px);
     }

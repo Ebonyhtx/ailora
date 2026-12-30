@@ -335,7 +335,11 @@ export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
           data-testid="settings-voice-cloud-unconfigured"
           role="note"
         >
-          <span>{copy.voiceCloudMissingKeyNotice}</span>
+          <span>
+            {advancedOpen
+              ? copy.voiceCloudMissingKeyNoticeExpanded
+              : copy.voiceCloudMissingKeyNotice}
+          </span>
           {!advancedOpen ? (
             <button
               type="button"

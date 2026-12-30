@@ -443,6 +443,12 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
     // PointerDown starts listening -> renders borderless FluidSilkWave canvas + '听写中' label (zero legacy stream shell).
     fireEvent.pointerDown(voiceBtn, { button: 0, pointerType: 'mouse' });
     expect(voiceBtn.getAttribute('data-voice-state')).toBe('listening');
+    expect(view.container.querySelector('.composer-pill')?.getAttribute('data-voice-active')).toBe(
+      'true',
+    );
+    expect(
+      view.container.querySelector('.composer-main-row')?.getAttribute('data-voice-active'),
+    ).toBe('true');
     expect(screen.getByTestId('fluid-silk-wave').querySelector('canvas')).not.toBeNull();
     expect(screen.getByTestId('composer-voice-label').textContent).toBe('听写中');
     expect(view.container.querySelector(LEGACY_STREAM_SHELL_SELECTOR)).toBeNull();
@@ -453,11 +459,6 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
       await Promise.resolve();
     });
     const sid1 = (JSON.parse(String(ws1.sent[0])) as { session_id: string }).session_id;
-
-    // Manual edit while listening shows calm pause hint instead of silently dropping words.
-    const textarea = screen.getByRole('textbox');
-    fireEvent.change(textarea, { target: { value: '手动输入' } });
-    expect(screen.getByTestId('composer-voice-label').textContent).toBe('已手动编辑，语音暂挂');
 
     // PointerUp ends capture and enters polishing state -> renders Loader2 spinner (never jumps back to mic!).
     fireEvent.pointerUp(voiceBtn, { button: 0, pointerType: 'mouse' });
@@ -500,12 +501,123 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
     expect(voiceBtn.getAttribute('data-voice-state')).toBe('idle');
     expect(screen.queryByTestId('composer-voice-strip')).toBeNull();
 
+    // Session 2: Manual edit freezes dictation and stop() cancels immediately without entering polishing.
+    fireEvent.pointerDown(voiceBtn, { button: 0, pointerType: 'mouse' });
+    expect(voiceBtn.getAttribute('data-voice-state')).toBe('listening');
+    const ws2 = wsFactory.sockets[1]!;
+    await act(async () => {
+      ws2.onopen?.();
+      await Promise.resolve();
+    });
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '手动输入' } });
+    expect(screen.getByTestId('composer-voice-label').textContent).toBe('已手动编辑，语音暂挂');
+
+    fireEvent.pointerUp(voiceBtn, { button: 0, pointerType: 'mouse' });
+    expect(voiceBtn.getAttribute('data-voice-state')).toBe('idle');
+    expect(screen.queryByTestId('composer-voice-polishing-icon')).toBeNull();
+    expect(textarea.value).toBe('手动输入');
+    const ws2Commands = ws2.sent.map((raw) => (JSON.parse(String(raw)) as { type?: string }).type);
+    expect(ws2Commands).toContain('cancel');
+    expect(ws2Commands).not.toContain('stop');
+
     // Switching back to toggle mode via Settings notification updates button mode live.
     act(() => {
       notifyVoiceConfigUpdated('toggle');
     });
     expect(voiceBtn.getAttribute('data-voice-mode')).toBe('toggle');
     expect(errors).toEqual([]);
+  });
+
+  it('hardens hold-to-speak against contextmenu, pointercancel, lostpointercapture, window blur, and visibilitychange', () => {
+    const copy = getCopy('zh-CN');
+    const onToggleVoice = vi.fn();
+    const onVoicePressStart = vi.fn();
+    const onVoicePressEnd = vi.fn();
+
+    function HoldGuardHarness({ mode }: { readonly mode: 'hold' | 'toggle' }) {
+      const composerRef = useRef<HTMLTextAreaElement | null>(null);
+      const uploadRef = useRef<HTMLInputElement | null>(null);
+      return (
+        <AiloraMotionProvider intensity="off">
+          <ComposerDock
+            composerRef={composerRef}
+            uploadInputRef={uploadRef}
+            copy={copy}
+            value=""
+            stagedRefs={[]}
+            stagedAttachments={[]}
+            transientNote={null}
+            recording={false}
+            voiceState="idle"
+            voiceInputMode={mode}
+            onChangeText={vi.fn()}
+            onTypingChange={vi.fn()}
+            onRemoveRef={vi.fn()}
+            onUpdateSnippetRef={vi.fn()}
+            onAddSnippetRef={vi.fn()}
+            onClearReplyQuote={vi.fn()}
+            onStageFiles={vi.fn()}
+            onRemoveAttachment={vi.fn()}
+            onToggleVoice={onToggleVoice}
+            onVoicePressStart={onVoicePressStart}
+            onVoicePressEnd={onVoicePressEnd}
+            onSend={vi.fn()}
+            onKeyDown={vi.fn()}
+          />
+        </AiloraMotionProvider>
+      );
+    }
+
+    const view = render(<HoldGuardHarness mode="hold" />);
+    const voiceBtn = screen.getByRole('button', { name: copy.composerVoice });
+
+    // 1. Long-press contextmenu is suppressed in hold mode.
+    const ctxEvt = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    voiceBtn.dispatchEvent(ctxEvt);
+    expect(ctxEvt.defaultPrevented).toBe(true);
+
+    // 2. Normal pointerdown -> pointerup -> lostpointercapture -> trailing click suppresses trailing click.
+    fireEvent.pointerDown(voiceBtn, { button: 0, pointerType: 'touch' });
+    fireEvent.pointerUp(voiceBtn, { button: 0, pointerType: 'touch' });
+    fireEvent.lostPointerCapture(voiceBtn);
+    fireEvent.click(voiceBtn);
+    expect(onVoicePressStart).toHaveBeenCalledTimes(1);
+    expect(onVoicePressEnd).toHaveBeenCalledTimes(1);
+    expect(onToggleVoice).toHaveBeenCalledTimes(0);
+
+    // 3. pointercancel ends hold AND clears click suppression so a subsequent keyboard click works.
+    fireEvent.pointerDown(voiceBtn, { button: 0, pointerType: 'touch' });
+    fireEvent.pointerCancel(voiceBtn);
+    expect(onVoicePressStart).toHaveBeenCalledTimes(2);
+    expect(onVoicePressEnd).toHaveBeenCalledTimes(2);
+    fireEvent.click(voiceBtn);
+    expect(onToggleVoice).toHaveBeenCalledTimes(1);
+
+    // 4. window blur while holding ends hold and clears click suppression.
+    fireEvent.pointerDown(voiceBtn, { button: 0, pointerType: 'touch' });
+    fireEvent.blur(window);
+    expect(onVoicePressEnd).toHaveBeenCalledTimes(3);
+    fireEvent.click(voiceBtn);
+    expect(onToggleVoice).toHaveBeenCalledTimes(2);
+
+    // 5. document visibilitychange -> hidden while holding ends hold cleanly.
+    const prevVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    try {
+      fireEvent.pointerDown(voiceBtn, { button: 0, pointerType: 'touch' });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      fireEvent(document, new Event('visibilitychange'));
+      expect(onVoicePressEnd).toHaveBeenCalledTimes(4);
+    } finally {
+      if (prevVisibility) Object.defineProperty(document, 'visibilityState', prevVisibility);
+      else delete (document as unknown as { visibilityState?: unknown }).visibilityState;
+    }
+
+    // 6. Toggle mode does not suppress contextmenu.
+    view.rerender(<HoldGuardHarness mode="toggle" />);
+    const toggleCtxEvt = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    voiceBtn.dispatchEvent(toggleCtxEvt);
+    expect(toggleCtxEvt.defaultPrevented).toBe(false);
   });
 
   it('maps VOICE_CLOUD_* errors to plain-language notices with Settings action in ComposerIsland', async () => {
@@ -702,15 +814,23 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
 
     await waitFor(() => {
       expect(patchSpy).toHaveBeenCalledWith({ provider: 'volcengine_asr' });
-      expect(screen.getByTestId('settings-voice-cloud-unconfigured')).toBeTruthy();
+      const callout = screen.getByTestId('settings-voice-cloud-unconfigured');
+      expect(callout.textContent).toContain('请展开下方设置区域');
       expect(screen.getByTestId('settings-voice-status').textContent).toBe('待配置密钥');
     });
 
-    // Open L2 disclosure, enter masked password token, save -> password input clears and shows masked placeholder.
+    // Open L2 disclosure -> L1 notice drops "expand below" instruction and token placeholder stays compact.
     fireEvent.click(screen.getByTestId('settings-voice-advanced-toggle'));
     const appIdInput = (await screen.findByLabelText('App ID')) as HTMLInputElement;
     const tokenInput = screen.getByLabelText('Access Token') as HTMLInputElement;
     expect(tokenInput.type).toBe('password');
+    expect(tokenInput.placeholder).toBe('填入服务密钥');
+    expect(screen.getByTestId('settings-voice-cloud-unconfigured').textContent).not.toContain(
+      '展开下方',
+    );
+    expect(screen.getByTestId('settings-voice-cloud-unconfigured').textContent).toContain(
+      '请在下方填入并保存密钥',
+    );
 
     fireEvent.change(appIdInput, { target: { value: 'app-123' } });
     fireEvent.change(tokenInput, { target: { value: 'tok_secret_value_for_test' } });
@@ -725,7 +845,7 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
         },
       });
       expect(tokenInput.value).toBe('');
-      expect(tokenInput.placeholder).toContain('已加密保存');
+      expect(tokenInput.placeholder).toBe('已加密保存，输入可更新');
       expect(screen.queryByTestId('settings-voice-cloud-unconfigured')).toBeNull();
       expect(screen.getByTestId('settings-voice-status').textContent).toBe('已就绪');
     });
@@ -751,15 +871,45 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
       expect(patchSpy).toHaveBeenCalledWith({ cloud_volcengine: { clear_secret: true } });
       expect(screen.getByTestId('settings-voice-cloud-unconfigured')).toBeTruthy();
     });
+
+    // English VoiceInputCard also swaps L1 notice when L2 opens and uses compact mobile placeholders.
+    cleanup();
+    vi.spyOn(ailoraApi, 'getVoiceStatus').mockResolvedValue(
+      makeBaseStatus({
+        state: 'error',
+        config: { ...localStatus.config, provider: 'dashscope_asr' },
+      }),
+    );
+    render(<VoiceInputCard locale="en-US" onNotify={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-voice-cloud-unconfigured').textContent).toContain(
+        'Open the section below',
+      );
+    });
+    fireEvent.click(screen.getByTestId('settings-voice-advanced-toggle'));
+    const dashKeyInput = (await screen.findByLabelText('API Key')) as HTMLInputElement;
+    expect(dashKeyInput.placeholder).toBe('Enter service key');
+    expect(screen.getByTestId('settings-voice-cloud-unconfigured').textContent).not.toContain(
+      'Open the section below',
+    );
+    expect(screen.getByTestId('settings-voice-cloud-unconfigured').textContent).toContain(
+      'Enter and save your credentials below',
+    );
   });
 
-  it('keeps Neo Editorial stylesheets free of legacy grain, global-ripple, and stream-bar rules', () => {
+  it('keeps Neo Editorial stylesheets free of legacy grain, global-ripple, and stream-bar rules, and preserves mobile voice layout guards', () => {
     const shellCss = readFileSync(resolve(__dirname, '../styles/desk-shell.css'), 'utf8');
     const materialCss = readFileSync(resolve(__dirname, '../styles/desk-material.css'), 'utf8');
+    const batch22Css = readFileSync(resolve(__dirname, '../styles/desk-batch22.css'), 'utf8');
     const systemCss = readFileSync(resolve(__dirname, '../styles/desk-system.css'), 'utf8');
     expect(shellCss).toMatch(/\.ailora-grain\s*\{[^}]*display:\s*none;/);
+    expect(shellCss).toContain('--chat-scroll-top: 172px;');
     expect(materialCss).not.toContain(LEGACY_STREAM_PREFIX);
     expect(materialCss).toContain('.fluid-silk-wave-canvas');
+    expect(materialCss).toContain("[data-voice-mode='hold']");
+    expect(materialCss).toContain(".composer-main-row[data-voice-active='true']");
+    expect(materialCss).toContain('margin-top: var(--ailora-space-6);');
+    expect(batch22Css).toContain('font-weight: 500;');
     expect(systemCss).not.toContain('.ailora-global-ripple');
     expect(existsSync(resolve(__dirname, '../lib/global-ripple.ts'))).toBe(false);
   });

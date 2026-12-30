@@ -648,6 +648,7 @@ function AppShell() {
   const digestItemsRef = useRef(digestItems);
   digestItemsRef.current = digestItems;
   const inFlightDismissCountRef = useRef<Map<string, number>>(new Map());
+  const confirmedDismissedIdsRef = useRef<Set<string>>(new Set());
 
   const retainInFlightDismiss = useCallback((ids: readonly string[]) => {
     const map = inFlightDismissCountRef.current;
@@ -689,43 +690,57 @@ function AppShell() {
       try {
         const result = await ailoraApi.dismissAttention({ id: item.id });
         releaseInFlightDismiss(trackedIds);
-        const dismissed = new Set(result.dismissed_ids);
+        for (const id of result.dismissed_ids) {
+          confirmedDismissedIdsRef.current.add(id);
+        }
+        const confirmedIds = new Set(confirmedDismissedIdsRef.current);
         const activeIds = inFlightDismissCountRef.current;
         const unconfirmedCapsule = removedCapsule.filter(
-          (entry) => !dismissed.has(entry.id) && !activeIds.has(entry.id),
+          (entry) => !confirmedIds.has(entry.id) && !activeIds.has(entry.id),
         );
         const unconfirmedDigest = removedDigest.filter(
-          (entry) => !dismissed.has(entry.id) && !activeIds.has(entry.id),
+          (entry) => !confirmedIds.has(entry.id) && !activeIds.has(entry.id),
         );
         // Functional state update: prune server-confirmed ids and restore any item the server
-        // protected (not in dismissed_ids) without overwriting concurrent in-flight dismissals.
+        // protected (not in confirmed dismissed_ids) without overwriting concurrent dismissals.
         setCapsuleItems((curr) =>
           restoreRemovedReminders(
-            curr.filter((candidate) => !dismissed.has(candidate.id)),
+            curr.filter((candidate) => !confirmedIds.has(candidate.id)),
             unconfirmedCapsule,
           ),
         );
         setDigestItems((curr) =>
           restoreRemovedReminders(
-            curr.filter((candidate) => !dismissed.has(candidate.id)),
+            curr.filter((candidate) => !confirmedIds.has(candidate.id)),
             unconfirmedDigest,
           ),
         );
+        if (activeIds.size === 0) {
+          confirmedDismissedIdsRef.current.clear();
+        }
       } catch (err) {
         releaseInFlightDismiss(trackedIds);
+        const confirmedIds = new Set(confirmedDismissedIdsRef.current);
         const activeIds = inFlightDismissCountRef.current;
         setCapsuleItems((curr) =>
           restoreRemovedReminders(
-            curr,
-            removedCapsule.filter((entry) => !activeIds.has(entry.id)),
+            curr.filter((candidate) => !confirmedIds.has(candidate.id)),
+            removedCapsule.filter(
+              (entry) => !confirmedIds.has(entry.id) && !activeIds.has(entry.id),
+            ),
           ),
         );
         setDigestItems((curr) =>
           restoreRemovedReminders(
-            curr,
-            removedDigest.filter((entry) => !activeIds.has(entry.id)),
+            curr.filter((candidate) => !confirmedIds.has(candidate.id)),
+            removedDigest.filter(
+              (entry) => !confirmedIds.has(entry.id) && !activeIds.has(entry.id),
+            ),
           ),
         );
+        if (activeIds.size === 0) {
+          confirmedDismissedIdsRef.current.clear();
+        }
         showTransientNote(formatLocalizedError(err, locale));
       }
     },
@@ -748,41 +763,51 @@ function AppShell() {
     try {
       const result = await ailoraApi.dismissAttention({ all: true });
       releaseInFlightDismiss(trackedIds);
-      const dismissed = new Set(result.dismissed_ids);
+      for (const id of result.dismissed_ids) {
+        confirmedDismissedIdsRef.current.add(id);
+      }
+      const confirmedIds = new Set(confirmedDismissedIdsRef.current);
       const activeIds = inFlightDismissCountRef.current;
       const unconfirmedCapsule = removedCapsule.filter(
-        (entry) => !dismissed.has(entry.id) && !activeIds.has(entry.id),
+        (entry) => !confirmedIds.has(entry.id) && !activeIds.has(entry.id),
       );
       const unconfirmedDigest = removedDigest.filter(
-        (entry) => !dismissed.has(entry.id) && !activeIds.has(entry.id),
+        (entry) => !confirmedIds.has(entry.id) && !activeIds.has(entry.id),
       );
       setCapsuleItems((curr) =>
         restoreRemovedReminders(
-          curr.filter((candidate) => !dismissed.has(candidate.id)),
+          curr.filter((candidate) => !confirmedIds.has(candidate.id)),
           unconfirmedCapsule,
         ),
       );
       setDigestItems((curr) =>
         restoreRemovedReminders(
-          curr.filter((candidate) => !dismissed.has(candidate.id)),
+          curr.filter((candidate) => !confirmedIds.has(candidate.id)),
           unconfirmedDigest,
         ),
       );
+      if (activeIds.size === 0) {
+        confirmedDismissedIdsRef.current.clear();
+      }
     } catch (err) {
       releaseInFlightDismiss(trackedIds);
+      const confirmedIds = new Set(confirmedDismissedIdsRef.current);
       const activeIds = inFlightDismissCountRef.current;
       setCapsuleItems((curr) =>
         restoreRemovedReminders(
-          curr,
-          removedCapsule.filter((entry) => !activeIds.has(entry.id)),
+          curr.filter((candidate) => !confirmedIds.has(candidate.id)),
+          removedCapsule.filter((entry) => !confirmedIds.has(entry.id) && !activeIds.has(entry.id)),
         ),
       );
       setDigestItems((curr) =>
         restoreRemovedReminders(
-          curr,
-          removedDigest.filter((entry) => !activeIds.has(entry.id)),
+          curr.filter((candidate) => !confirmedIds.has(candidate.id)),
+          removedDigest.filter((entry) => !confirmedIds.has(entry.id) && !activeIds.has(entry.id)),
         ),
       );
+      if (activeIds.size === 0) {
+        confirmedDismissedIdsRef.current.clear();
+      }
       showTransientNote(formatLocalizedError(err, locale));
     }
   }, [
@@ -1107,15 +1132,16 @@ function AppShell() {
     setImmersiveChromeRevealed(false);
   }, [activeBoardId, immersiveAppStage, selectedLibraryItemId, splitDocked, workspaceView]);
 
-  const immersiveChromeHidden =
+  const canToggleImmersiveChrome =
     workspaceView === 'collection' &&
     immersiveAppStage &&
     (!splitDocked || !isDesktopViewport) &&
-    !companionPanelOpen &&
-    !immersiveChromeRevealed;
+    !companionPanelOpen;
+
+  const immersiveChromeHidden = canToggleImmersiveChrome && !immersiveChromeRevealed;
 
   // Global Escape key: dismiss hover tooltips cleanly (WCAG 1.4.13), close non-modal
-  // companion drawer, restore retreated immersive app chrome, or stop the active assistant stream
+  // companion drawer, toggle retreated immersive app chrome, or stop the active assistant stream
   // when no dialog is open.
   useEffect(() => {
     const onKeyDown = (evt: KeyboardEvent) => {
@@ -1154,13 +1180,13 @@ function AppShell() {
           target.tagName === 'SELECT'),
       );
       if (
-        immersiveChromeHidden &&
+        canToggleImmersiveChrome &&
         !isEditableTarget &&
         !document.querySelector('dialog[open]') &&
         !document.querySelector('[data-immersive-menu="open"]')
       ) {
         evt.preventDefault();
-        setImmersiveChromeRevealed(true);
+        setImmersiveChromeRevealed((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1168,9 +1194,9 @@ function AppShell() {
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [
+    canToggleImmersiveChrome,
     companionPanelOpen,
     handleStopActiveStream,
-    immersiveChromeHidden,
     inspectBrowserSession,
     inspectRequestDetail,
     inspectRoutineDetail,
@@ -4341,17 +4367,12 @@ function AppShell() {
   );
 
   if (authStatus === 'checking') {
-    return (
-      <div className="desk-stage flex items-center justify-center">
-        <div className="ailora-grain" aria-hidden="true" />
-      </div>
-    );
+    return <div className="desk-stage flex items-center justify-center" />;
   }
 
   if (authStatus === 'unpaired' || authStatus === 'onboarding_model') {
     return (
       <div className="desk-stage">
-        <div className="ailora-grain" aria-hidden="true" />
         <SurfaceBoundary
           loadingLabel={copy.surfaceLoadingLabel}
           errorLabel={copy.surfaceLoadFailed}
@@ -4379,6 +4400,7 @@ function AppShell() {
     <AiloraMotionProvider intensity={uiPrefs.motion_intensity}>
       <div
         className="desk-stage"
+        data-split={isSplit ? 'true' : 'false'}
         data-immersive-app={
           workspaceView === 'collection' && immersiveAppStage ? 'true' : undefined
         }
@@ -4389,8 +4411,12 @@ function AppShell() {
               : 'false'
             : undefined
         }
+        style={
+          isSplit
+            ? ({ '--ailora-split-left': `${splitLeftPct}%` } as React.CSSProperties)
+            : undefined
+        }
       >
-        <div className="ailora-grain" aria-hidden="true" />
         <a href="#ailoraComposer" className="skip-link">
           {copy.skipToComposer}
         </a>
