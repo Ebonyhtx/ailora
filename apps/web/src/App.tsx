@@ -560,9 +560,12 @@ function AppShell() {
   const inspectRunIdRef = useRef<string | null>(null);
   const inspectRequestIdRef = useRef<string | null>(null);
   const inspectRoutineIdRef = useRef<string | null>(null);
+  const inspectRoutineRunIdsRef = useRef<ReadonlySet<string>>(new Set());
   const inspectRunSeqRef = useRef(0);
   const inspectRequestSeqRef = useRef(0);
   const inspectRoutineSeqRef = useRef(0);
+  const runsRef = useRef<readonly RunRecord[]>(runs);
+  const inspectRunDetailRef = useRef<RunDetailPayload | null>(inspectRunDetail);
   const activeThreadIdRef = useRef(activeThreadId);
   const activeSendsRef = useRef(activeSends);
   const activeSendMutationsByThreadRef = useRef<Map<string, Set<string>>>(new Map());
@@ -587,6 +590,18 @@ function AppShell() {
   useEffect(() => {
     activeSendsRef.current = activeSends;
   }, [activeSends]);
+
+  useEffect(() => {
+    runsRef.current = runs;
+  }, [runs]);
+
+  useEffect(() => {
+    inspectRunDetailRef.current = inspectRunDetail;
+  }, [inspectRunDetail]);
+
+  useEffect(() => {
+    inspectRoutineRunIdsRef.current = new Set(inspectRoutineDetail?.history.map((h) => h.id) ?? []);
+  }, [inspectRoutineDetail]);
 
   const clearTransientNote = useCallback(() => {
     if (noteTimerRef.current !== null) {
@@ -937,6 +952,7 @@ function AppShell() {
       }
       const seq = ++inspectRoutineSeqRef.current;
       inspectRoutineIdRef.current = routineId;
+      inspectRoutineRunIdsRef.current = new Set();
       setInspectRoutineDetail(null);
       setInspectRoutineError(null);
       setInspectRoutineLoading(true);
@@ -972,6 +988,7 @@ function AppShell() {
     }
     inspectRoutineSeqRef.current += 1;
     inspectRoutineIdRef.current = null;
+    inspectRoutineRunIdsRef.current = new Set();
     setInspectRoutineDetail(null);
     setInspectRoutineError(null);
     setInspectRoutineLoading(false);
@@ -2098,7 +2115,17 @@ function AppShell() {
           });
         }
         const openRoutineId = inspectRoutineIdRef.current;
-        if (openRoutineId) {
+        const eventRunId =
+          t === 'run.updated'
+            ? evt.entity_id
+            : typeof evt.payload?.['run_id'] === 'string'
+              ? evt.payload['run_id']
+              : null;
+        if (
+          openRoutineId &&
+          (evt.payload?.['routine_id'] === openRoutineId ||
+            (eventRunId !== null && inspectRoutineRunIdsRef.current.has(eventRunId)))
+        ) {
           const targetRoutineId = openRoutineId;
           const routineSeq = inspectRoutineSeqRef.current;
           scheduleCoalescedRefresh(`routineDetail:${targetRoutineId}`, () => {
@@ -2580,16 +2607,33 @@ function AppShell() {
       }
 
       const targetRunId = inspectRunIdRef.current;
-      if (targetRunId && (inspectingActiveRun || hasActiveRun)) {
-        const runSeq = inspectRunSeqRef.current;
-        void ailoraApi
-          .getRunDetails(targetRunId)
-          .then((detail) => {
-            if (inspectRunIdRef.current === targetRunId && inspectRunSeqRef.current === runSeq) {
-              setInspectRunDetail(detail);
-            }
-          })
-          .catch(() => undefined);
+      if (targetRunId) {
+        const knownRun = runsRef.current.find((r) => r.id === targetRunId);
+        const knownRunActive =
+          knownRun !== undefined && (knownRun.status === 'running' || knownRun.status === 'queued');
+        const knownRunTerminal = knownRun !== undefined && !knownRunActive;
+        const loadedDetail = inspectRunDetailRef.current;
+        const detailLoadedForTarget = loadedDetail !== null && loadedDetail.run.id === targetRunId;
+        const detailActive =
+          detailLoadedForTarget &&
+          (loadedDetail.run.status === 'running' ||
+            loadedDetail.run.status === 'queued' ||
+            (loadedDetail.child_runs ?? []).some(
+              (cr) => cr.run.status === 'running' || cr.run.status === 'queued',
+            ));
+        const shouldPollTargetRun =
+          detailActive || knownRunActive || (!detailLoadedForTarget && !knownRunTerminal);
+        if (shouldPollTargetRun) {
+          const runSeq = inspectRunSeqRef.current;
+          void ailoraApi
+            .getRunDetails(targetRunId)
+            .then((detail) => {
+              if (inspectRunIdRef.current === targetRunId && inspectRunSeqRef.current === runSeq) {
+                setInspectRunDetail(detail);
+              }
+            })
+            .catch(() => undefined);
+        }
       }
     }, 2000);
 
@@ -3884,6 +3928,9 @@ function AppShell() {
         })
         .catch(() => {
           if (inspectRequestIdRef.current === requestId && inspectRequestSeqRef.current === seq) {
+            inspectRequestIdRef.current = null;
+            inspectRequestSeqRef.current += 1;
+            setInspectRequestLoading(false);
             showTransientNote(copy.common.requestOpenFailed);
           }
         })

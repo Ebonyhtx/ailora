@@ -718,6 +718,7 @@ export function CollectionWorkspace({
   const sourceMenuRef = useRef<HTMLDivElement | null>(null);
   const manageMenuRef = useRef<HTMLDivElement | null>(null);
   const immersiveMenuRef = useRef<HTMLDivElement | null>(null);
+  const immersiveOverflowBtnRef = useRef<HTMLButtonElement | null>(null);
   const immersiveRenameRef = useRef<HTMLDivElement | null>(null);
   const [pendingBoardActionId, setPendingBoardActionId] = useState<string | null>(null);
   const [busyBoardActionId, setBusyBoardActionId] = useState<string | null>(null);
@@ -792,6 +793,9 @@ export function CollectionWorkspace({
   const [renameBoardTitle, setRenameBoardTitle] = useState('');
   const [renamingDetail, setRenamingDetail] = useState(false);
   const [detailTitleDraft, setDetailTitleDraft] = useState('');
+  const [savingTitle, setSavingTitle] = useState(false);
+  const savingTitleRef = useRef(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
 
   // Image annotation & zoom state
   const imgContainerRef = useRef<HTMLDivElement | null>(null);
@@ -943,6 +947,7 @@ export function CollectionWorkspace({
       setViewingTrash(false);
       if (selectedBoardId) setSelectedItemId(null);
       setRenamingDetail(false);
+      setRenameError(null);
       setPendingBoardActionId(null);
       setBusyBoardActionId(null);
       setBoardActionNotice(null);
@@ -955,6 +960,7 @@ export function CollectionWorkspace({
       setViewingFilesTree(false);
     }
     setRenamingDetail(false);
+    setRenameError(null);
   }, [activeItem?.id]);
 
   useEffect(() => {
@@ -1237,12 +1243,15 @@ export function CollectionWorkspace({
 
   const handleSaveDetailTitle = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingTitle || savingTitleRef.current) return;
     const next = detailTitleDraft.trim();
-    if (!next) {
-      setRenamingDetail(false);
-      return;
+    if (!next) return;
+    savingTitleRef.current = true;
+    setSavingTitle(true);
+    setRenameError(null);
+    if (!isImmersiveAppStage) {
+      setActionError(null);
     }
-    setActionError(null);
     try {
       if (activeBoard && next !== activeBoard.title) {
         await onPatchBoard(activeBoard.id, { title: next });
@@ -1251,8 +1260,19 @@ export function CollectionWorkspace({
         invalidateCollectionPreviewCache(activeItem.id);
       }
       setRenamingDetail(false);
+      setRenameError(null);
+      if (isImmersiveAppStage) {
+        immersiveOverflowBtnRef.current?.focus();
+      }
     } catch {
-      setActionError(copy.collectionActionFailed);
+      if (isImmersiveAppStage) {
+        setRenameError(copy.collectionActionFailed);
+      } else {
+        setActionError(copy.collectionActionFailed);
+      }
+    } finally {
+      savingTitleRef.current = false;
+      setSavingTitle(false);
     }
   };
 
@@ -1547,34 +1567,44 @@ export function CollectionWorkspace({
   useEffect(() => {
     setImmersiveMenuOpen(false);
     setRenamingDetail(false);
+    setRenameError(null);
   }, [activeBoardId, activeItem?.id, isImmersiveAppStage]);
 
   useEffect(() => {
     if (!isImmersiveAppStage || !renamingDetail) return;
     const onPointerDown = (event: PointerEvent) => {
+      if (savingTitleRef.current) return;
       if (
         immersiveRenameRef.current &&
         event.target instanceof Node &&
         !immersiveRenameRef.current.contains(event.target)
       ) {
         setRenamingDetail(false);
+        setRenameError(null);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      if (!savingTitleRef.current) {
         setRenamingDetail(false);
+        setRenameError(null);
+        immersiveOverflowBtnRef.current?.focus();
       }
     };
     const onWindowBlur = () => {
+      if (savingTitleRef.current) return;
       setRenamingDetail(false);
+      setRenameError(null);
     };
     window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('blur', onWindowBlur);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('blur', onWindowBlur);
     };
   }, [isImmersiveAppStage, renamingDetail]);
@@ -1886,6 +1916,7 @@ export function CollectionWorkspace({
 
               <div ref={immersiveMenuRef} className="relative">
                 <button
+                  ref={immersiveOverflowBtnRef}
                   type="button"
                   className="immersive-capsule-icon-btn"
                   data-open={immersiveMenuOpen ? 'true' : undefined}
@@ -1893,7 +1924,9 @@ export function CollectionWorkspace({
                   aria-haspopup="menu"
                   aria-expanded={immersiveMenuOpen}
                   onClick={() => {
+                    if (savingTitleRef.current) return;
                     setRenamingDetail(false);
+                    setRenameError(null);
                     setImmersiveMenuOpen((open) => !open);
                   }}
                 >
@@ -1930,6 +1963,7 @@ export function CollectionWorkspace({
                           onClick={() => {
                             setImmersiveMenuOpen(false);
                             setDetailTitleDraft(activeBoard.title);
+                            setRenameError(null);
                             setRenamingDetail(true);
                           }}
                           className="source-filter-item"
@@ -2027,6 +2061,7 @@ export function CollectionWorkspace({
                           onClick={() => {
                             setImmersiveMenuOpen(false);
                             setDetailTitleDraft(activeItem.title);
+                            setRenameError(null);
                             setRenamingDetail(true);
                           }}
                           className="source-filter-item"
@@ -2156,6 +2191,17 @@ export function CollectionWorkspace({
               data-testid="immersive-rename-popover"
               role="region"
               aria-label={copy.branchRename}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!savingTitle && !savingTitleRef.current) {
+                    setRenamingDetail(false);
+                    setRenameError(null);
+                    immersiveOverflowBtnRef.current?.focus();
+                  }
+                }
+              }}
               className="immersive-rename-popover"
             >
               <form
@@ -2165,23 +2211,31 @@ export function CollectionWorkspace({
                 <input
                   type="text"
                   value={detailTitleDraft}
+                  disabled={savingTitle}
                   aria-label={copy.fieldTitleLabel}
                   placeholder={copy.fieldTitleLabel}
-                  onChange={(e) => setDetailTitleDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setRenamingDetail(false);
-                    }
+                  onChange={(e) => {
+                    setDetailTitleDraft(e.target.value);
+                    if (renameError) setRenameError(null);
                   }}
                   autoFocus
                   className="immersive-rename-input ailora-serif"
                 />
+                {renameError ? (
+                  <p role="alert" className="immersive-rename-error">
+                    {renameError}
+                  </p>
+                ) : null}
                 <div className="immersive-rename-actions">
                   <button
                     type="button"
-                    onClick={() => setRenamingDetail(false)}
+                    disabled={savingTitle}
+                    onClick={() => {
+                      if (savingTitleRef.current) return;
+                      setRenamingDetail(false);
+                      setRenameError(null);
+                      immersiveOverflowBtnRef.current?.focus();
+                    }}
                     aria-label={copy.cancelAction}
                     className="immersive-rename-btn immersive-rename-btn-cancel"
                   >
@@ -2189,6 +2243,7 @@ export function CollectionWorkspace({
                   </button>
                   <button
                     type="submit"
+                    disabled={savingTitle || !detailTitleDraft.trim()}
                     aria-label={copy.docSaveBtn}
                     className="immersive-rename-btn immersive-rename-btn-save"
                   >
@@ -2429,15 +2484,27 @@ export function CollectionWorkspace({
                       <input
                         type="text"
                         value={detailTitleDraft}
+                        disabled={savingTitle}
                         aria-label={copy.fieldTitleLabel}
-                        onChange={(e) => setDetailTitleDraft(e.target.value)}
+                        onChange={(e) => {
+                          setDetailTitleDraft(e.target.value);
+                          if (renameError) setRenameError(null);
+                        }}
                         onKeyDown={(e) => {
-                          if (e.key === 'Escape') setRenamingDetail(false);
+                          if (e.key === 'Escape' && !savingTitle) {
+                            setRenamingDetail(false);
+                            setRenameError(null);
+                          }
                         }}
                         autoFocus
                         className="ailora-field ailora-serif text-lg font-medium px-3 py-1 w-full max-w-[360px]"
                       />
-                      <button type="submit" aria-label={copy.docSaveBtn} className="icon-btn">
+                      <button
+                        type="submit"
+                        disabled={savingTitle || !detailTitleDraft.trim()}
+                        aria-label={copy.docSaveBtn}
+                        className="icon-btn"
+                      >
                         <AnimatedCheck size={16} weight="fill" />
                       </button>
                     </form>
@@ -2446,6 +2513,7 @@ export function CollectionWorkspace({
                       type="button"
                       onClick={() => {
                         setDetailTitleDraft(activeBoard?.title ?? activeItem?.title ?? '');
+                        setRenameError(null);
                         setRenamingDetail(true);
                       }}
                       title={activeBoard?.title ?? activeItem?.title}

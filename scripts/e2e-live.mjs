@@ -2542,11 +2542,7 @@ async function main() {
                 if (!hit) {
                   return { tag: null, cls: '', banned: false, isStageOrIframe: false, stack: [] };
                 }
-                const isStageOrIframe = Boolean(
-                  hit.matches(
-                    'iframe.collection-preview-frame, .workspace-surface[data-stage="immersive-app"]',
-                  ),
-                );
+                const isStageOrIframe = Boolean(hit.matches('iframe.collection-preview-frame'));
                 const banned = Boolean(
                   hit.closest(
                     '.top-companion-anchor, .bookmark-ribbon, #topCompanionTrigger, .top-right-corner, .mobile-mini-portrait-corner, .mobile-bottom-nav',

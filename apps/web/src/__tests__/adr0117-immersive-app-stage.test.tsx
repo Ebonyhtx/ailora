@@ -448,8 +448,15 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     expect(leftCapsuleMatch![0]).not.toContain('padding-right');
     expect(panelsCss).toMatch(/\.immersive-capsule-icon-btn::before\s*\{[^}]*inset:\s*-6px;/);
     expect(panelsCss).not.toContain('.immersive-capsule-title-btn');
-    // Floating rename popover uses >= 44x44px touch targets.
+    // Floating rename popover uses >= 44x44px touch targets, disabled styling, and inline error style.
     expect(panelsCss).toContain('.immersive-rename-popover');
+    expect(panelsCss).toContain('.immersive-rename-error');
+    expect(panelsCss).toMatch(
+      /\.immersive-rename-input:disabled\s*\{[^}]*opacity:\s*0\.48;[^}]*cursor:\s*not-allowed;/,
+    );
+    expect(panelsCss).toMatch(
+      /\.immersive-rename-btn:disabled\s*\{[^}]*opacity:\s*0\.48;[^}]*cursor:\s*not-allowed;/,
+    );
     expect(panelsCss).toMatch(
       /\.immersive-rename-btn\s*\{[^}]*min-height:\s*var\(--ailora-touch-target-min,\s*44px\);/,
     );
@@ -463,6 +470,8 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     const capsuleRuleMatch = panelsCss.match(/\.immersive-app-capsule\s*\{[^}]*\}/);
     expect(capsuleRuleMatch).toBeTruthy();
     expect(capsuleRuleMatch![0]).toContain('pointer-events: auto;');
+    expect(capsuleRuleMatch![0]).toContain('background: rgba(20, 20, 22, 0.68);');
+    expect(capsuleRuleMatch![0]).toContain('opacity: 0.86;');
     expect(capsuleRuleMatch![0]).not.toContain('position: absolute');
     expect(panelsCss).not.toContain('calc(100dvh - 176px)');
     expect(panelsCss).not.toContain('calc(100dvh - 156px)');
@@ -1422,5 +1431,155 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
       expect(srcDoc).not.toContain('STALE_A');
       expect(srcDoc).not.toContain('<p style="opacity:0.6">…</p>');
     });
+  });
+
+  it('hardens immersive rename popover: empty/in-flight guards, inline role="alert" error, capture Escape isolation, and focus restore to overflow trigger', async () => {
+    const copy = getCopy('zh-CN');
+    const board = makeBoard();
+    let rejectSave!: (err: Error) => void;
+    let patchMode: 'pending' | 'resolve' = 'pending';
+    const onPatchBoard = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          if (patchMode === 'resolve') {
+            resolve();
+            return;
+          }
+          rejectSave = reject;
+        }),
+    );
+
+    const view = render(
+      <CollectionWorkspace
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        resolvedTheme="cotton-paper"
+        docked={false}
+        allowDockSplit
+        boards={[board]}
+        libraryItems={[]}
+        selectedBoardId={board.id}
+        onSelectBoard={vi.fn()}
+        onSelectItem={vi.fn()}
+        onToggleDock={vi.fn()}
+        onCiteToChat={vi.fn()}
+        onUploadFile={vi.fn(async () => undefined)}
+        onUpdateLibraryItem={vi.fn(async () => undefined)}
+        onDeleteLibraryItem={vi.fn(async () => undefined)}
+        onPatchBoard={onPatchBoard}
+        onReorderBoards={vi.fn(async () => undefined)}
+        onDeleteBoard={vi.fn(async () => undefined)}
+      />,
+    );
+
+    const overflowBtn = within(view.container).getByRole('button', {
+      name: copy.collection.manageCollectionAria,
+    }) as HTMLButtonElement;
+    const openRenamePopover = () => {
+      fireEvent.click(overflowBtn);
+      fireEvent.click(
+        within(within(view.container).getByRole('menu')).getByRole('menuitem', {
+          name: copy.branchRename,
+        }),
+      );
+      const popover = within(view.container).getByTestId('immersive-rename-popover');
+      const input = within(popover).getByRole('textbox', {
+        name: copy.fieldTitleLabel,
+      }) as HTMLInputElement;
+      const cancelBtn = within(popover).getByRole('button', {
+        name: copy.cancelAction,
+      }) as HTMLButtonElement;
+      const saveBtn = within(popover).getByRole('button', {
+        name: copy.docSaveBtn,
+      }) as HTMLButtonElement;
+      return { popover, input, cancelBtn, saveBtn };
+    };
+
+    const outerEscapeSpy = vi.fn();
+    const onOuterKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') outerEscapeSpy(e.target);
+    };
+    window.addEventListener('keydown', onOuterKeyDown);
+
+    try {
+      // 1. Disabled on empty/whitespace + in-flight double-submit guard
+      const first = openRenamePopover();
+      fireEvent.change(first.input, { target: { value: '   ' } });
+      expect(first.saveBtn.disabled).toBe(true);
+      fireEvent.submit(first.input.closest('form')!);
+      expect(onPatchBoard).not.toHaveBeenCalled();
+      expect(within(view.container).getByTestId('immersive-rename-popover')).toBeTruthy();
+
+      fireEvent.change(first.input, { target: { value: '双提交保护标题' } });
+      expect(first.saveBtn.disabled).toBe(false);
+      fireEvent.submit(first.input.closest('form')!);
+      fireEvent.submit(first.input.closest('form')!);
+      expect(onPatchBoard).toHaveBeenCalledTimes(1);
+
+      await waitFor(() => {
+        expect(first.input.disabled).toBe(true);
+        expect(first.cancelBtn.disabled).toBe(true);
+        expect(first.saveBtn.disabled).toBe(true);
+      });
+
+      // Escape while saving neither closes the popover nor leaks to outer window Escape listeners
+      fireEvent.keyDown(first.input, { key: 'Escape' });
+      expect(within(view.container).getByTestId('immersive-rename-popover')).toBeTruthy();
+      expect(outerEscapeSpy).not.toHaveBeenCalled();
+
+      // 2. API failure renders inline role="alert" inside popover without .immersive-app-error-banner
+      rejectSave(new Error('network error'));
+      await waitFor(() => {
+        const inlineAlert = within(first.popover).getByRole('alert');
+        expect(inlineAlert.tagName).toBe('P');
+        expect(inlineAlert.className).toContain('immersive-rename-error');
+        expect(inlineAlert.textContent).toBe(copy.collectionActionFailed);
+      });
+      expect(view.container.querySelector('.immersive-app-error-banner')).toBeNull();
+      expect(first.input.disabled).toBe(false);
+      expect(first.cancelBtn.disabled).toBe(false);
+      expect(first.saveBtn.disabled).toBe(false);
+
+      // Editing clears inline error
+      fireEvent.change(first.input, { target: { value: '重新输入标题' } });
+      expect(within(first.popover).queryByRole('alert')).toBeNull();
+
+      // 3 & 4. Escape on Cancel button stops propagation, does not trigger outer listener, restores focus to `···`
+      first.cancelBtn.focus();
+      expect(document.activeElement).toBe(first.cancelBtn);
+      fireEvent.keyDown(first.cancelBtn, { key: 'Escape' });
+      expect(within(view.container).queryByTestId('immersive-rename-popover')).toBeNull();
+      expect(outerEscapeSpy).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(overflowBtn);
+
+      // Escape on Save button also stops propagation and restores focus to `···`
+      const second = openRenamePopover();
+      second.saveBtn.focus();
+      expect(document.activeElement).toBe(second.saveBtn);
+      fireEvent.keyDown(second.saveBtn, { key: 'Escape' });
+      expect(within(view.container).queryByTestId('immersive-rename-popover')).toBeNull();
+      expect(outerEscapeSpy).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(overflowBtn);
+
+      // Clicking Cancel restores focus to `···`
+      const third = openRenamePopover();
+      fireEvent.click(third.cancelBtn);
+      expect(within(view.container).queryByTestId('immersive-rename-popover')).toBeNull();
+      expect(document.activeElement).toBe(overflowBtn);
+
+      // Successful Save closes popover and restores focus to `···`
+      patchMode = 'resolve';
+      const fourth = openRenamePopover();
+      fireEvent.change(fourth.input, { target: { value: '保存成功标题' } });
+      fireEvent.submit(fourth.input.closest('form')!);
+      await waitFor(() => {
+        expect(onPatchBoard).toHaveBeenCalledWith(board.id, { title: '保存成功标题' });
+        expect(within(view.container).queryByTestId('immersive-rename-popover')).toBeNull();
+      });
+      expect(document.activeElement).toBe(overflowBtn);
+    } finally {
+      window.removeEventListener('keydown', onOuterKeyDown);
+    }
   });
 });

@@ -493,7 +493,7 @@
     gap: var(--ailora-space-2);
     padding: var(--ailora-space-2);
     border-radius: var(--ailora-radius-pill);
-    background: rgba(20, 20, 22, 0.58);
+    background: rgba(20, 20, 22, 0.68);
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
     border: 1px solid rgba(255, 255, 255, 0.16);
@@ -501,7 +501,7 @@
       var(--ailora-shadow-soft),
       inset 0 1px 0 rgba(255, 255, 255, 0.12);
     color: #f8fafc;
-    opacity: 0.78;
+    opacity: 0.86;
     transition:
       opacity var(--ailora-motion-fast, 160ms) var(--ailora-easing-calm),
       background-color var(--ailora-motion-fast, 160ms) var(--ailora-easing-calm),
@@ -591,6 +591,16 @@
   .immersive-rename-input::placeholder {
     color: var(--ailora-text-muted);
   }
+  .immersive-rename-input:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+  .immersive-rename-error {
+    margin: 0;
+    color: var(--ailora-accent-danger);
+    font-size: var(--ailora-text-xs);
+    line-height: 1.45;
+  }
   .immersive-rename-actions {
     display: flex;
     align-items: center;
@@ -614,13 +624,17 @@
       border-color var(--ailora-motion-fast, 160ms) var(--ailora-easing-calm),
       color var(--ailora-motion-fast, 160ms) var(--ailora-easing-calm);
   }
+  .immersive-rename-btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
   .immersive-rename-btn-cancel {
     border: 1px solid var(--ailora-border-subtle);
     background: transparent;
     color: var(--ailora-text-secondary);
   }
-  .immersive-rename-btn-cancel:hover,
-  .immersive-rename-btn-cancel:focus-visible {
+  .immersive-rename-btn-cancel:hover:not(:disabled),
+  .immersive-rename-btn-cancel:focus-visible:not(:disabled) {
     background: var(--ailora-surface-subtle);
     color: var(--ailora-text-primary);
   }
@@ -629,8 +643,8 @@
     background: var(--ailora-text-primary);
     color: var(--ailora-surface-paper);
   }
-  .immersive-rename-btn-save:hover,
-  .immersive-rename-btn-save:focus-visible {
+  .immersive-rename-btn-save:hover:not(:disabled),
+  .immersive-rename-btn-save:focus-visible:not(:disabled) {
     opacity: 0.92;
   }
   .immersive-overflow-menu {

@@ -1976,7 +1976,9 @@ export class ModelGateway {
             );
           let hinted = computeHinted(stripFields);
 
+          let activeStreamAbortController: AbortController | undefined;
           const executeWithOptions = async (overrideStrip?: ReadonlySet<string>) => {
+            activeStreamAbortController = undefined;
             executeSawStepActivity = false;
             completedResponseMessages = [];
             openStepExecutedTool = false;
@@ -2081,7 +2083,6 @@ export class ModelGateway {
                   executeSawStepActivity = true;
                 }
                 if (!stepFailed) {
-                  openStepExecutedTool = false;
                   if (hasStepMessages) {
                     const bucketKey =
                       typeof step.stepNumber === 'number' && Number.isFinite(step.stepNumber)
@@ -2097,6 +2098,9 @@ export class ModelGateway {
                       if (bucket) flattened.push(...bucket);
                     }
                     completedResponseMessages = completeMissingToolResults(flattened);
+                  }
+                  if (!openStepExecutedTool || hasStepMessages) {
+                    openStepExecutedTool = false;
                   }
                 }
                 req.onStepFinish?.({ toolNames });
@@ -2115,6 +2119,7 @@ export class ModelGateway {
               // and latency on `'finish-step'`, and terminate degenerate repetition loops cleanly.
               let streamError: unknown;
               const degenerateAbortController = new AbortController();
+              activeStreamAbortController = degenerateAbortController;
               const combinedSignal = req.abortSignal
                 ? AbortSignal.any([req.abortSignal, degenerateAbortController.signal])
                 : degenerateAbortController.signal;
@@ -2291,9 +2296,6 @@ export class ModelGateway {
                     break;
                   }
                   case 'finish-step': {
-                    if (part.finishReason !== 'error' && !executeSawStreamError) {
-                      openStepExecutedTool = false;
-                    }
                     const stepLatencyMs = Math.max(
                       1,
                       Math.round(performance.now() - stepStartedAtMs),
@@ -2397,6 +2399,9 @@ export class ModelGateway {
           try {
             result = await executeWithOptions();
           } catch (innerErr) {
+            if (activeStreamAbortController && !activeStreamAbortController.signal.aborted) {
+              activeStreamAbortController.abort(innerErr);
+            }
             const details = classifyErrorDetails(innerErr, req.traceId);
             if (
               details.error.code === 'ERR_LLM_OUTPUT_BUDGET' ||

@@ -616,6 +616,540 @@ describe('Fix 3 ModelGateway: completed-step partial_response_messages snapshot'
       env.cleanup();
     }
   });
+
+  it('keeps openStepExecutedTool set until onStepFinish commits so Step 2 finish-step failure never emits stale Step 1 partial_response_messages or replays Step 2 tool', async () => {
+    const env = createTempEnv();
+    try {
+      // 1. ModelGateway.generateText: Step 1 completes a tool call; Step 2 executes a tool and
+      // throws inside finish-step (`recordUsageRow`) before `onStepFinish` commits Step 2 messages.
+      {
+        let doStreamCalls = 0;
+        const executedSteps: number[] = [];
+        const gateway = new ModelGateway({
+          db: env.db,
+          vault: env.vault,
+          useStreamingInGenerateText: true,
+          maxAttemptsPerRoute: 3,
+          baseBackoffMs: 0,
+          catalog: { deep: [makeRoute()] },
+          resolveLanguageModel: () =>
+            new MockLanguageModelV4({
+              doStream: async () => {
+                doStreamCalls += 1;
+                if (doStreamCalls === 1) {
+                  return {
+                    stream: simulateReadableStream({
+                      chunks: [
+                        {
+                          type: 'tool-call',
+                          toolCallId: 'tc_fin_step1',
+                          toolName: 'step_tool',
+                          input: '{"step":1}',
+                        },
+                        {
+                          type: 'finish',
+                          finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                          usage: {
+                            inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+                            outputTokens: { total: 10, text: 10, reasoning: 0 },
+                          },
+                        },
+                      ],
+                    }),
+                  };
+                }
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      {
+                        type: 'tool-call',
+                        toolCallId: 'tc_fin_step2',
+                        toolName: 'step_tool',
+                        input: '{"step":2}',
+                      },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                        usage: {
+                          inputTokens: { total: 140, noCache: 140, cacheRead: 0, cacheWrite: 0 },
+                          outputTokens: { total: 14, text: 14, reasoning: 0 },
+                        },
+                      },
+                    ],
+                  }),
+                };
+              },
+            }),
+        });
+
+        const gatewayInternal = gateway as unknown as {
+          recordUsageRow: (entry: unknown) => void;
+        };
+        const origRecordUsageRow = gatewayInternal.recordUsageRow.bind(gateway);
+        let usageWriteCalls = 0;
+        let stepFinishCount = 0;
+        let stepFinishCountAtStep2Throw = -1;
+        vi.spyOn(gatewayInternal, 'recordUsageRow').mockImplementation((entry: unknown) => {
+          usageWriteCalls += 1;
+          if (usageWriteCalls === 2) {
+            stepFinishCountAtStep2Throw = stepFinishCount;
+            throw new Error('SQLITE_BUSY: database is locked during Step 2 finish-step');
+          }
+          origRecordUsageRow(entry);
+        });
+
+        let caught: unknown;
+        try {
+          await gateway.generateText({
+            tier: 'deep',
+            scenario: 'creation',
+            plane: 'capabilities',
+            layer: 'worker',
+            traceId: 'tr_finish_step_window_gw',
+            prompt: 'Execute step 1 then step 2',
+            maxSteps: 4,
+            onStepFinish: () => {
+              stepFinishCount += 1;
+            },
+            tools: {
+              step_tool: tool({
+                description: 'Step tool',
+                inputSchema: jsonSchema({
+                  type: 'object',
+                  properties: { step: { type: 'number' } },
+                  required: ['step'],
+                }),
+                execute: async ({ step }) => {
+                  executedSteps.push(step as number);
+                  return { executed: step };
+                },
+                // Yield one turn in `toModelOutput` so `ai@7.1.5`'s `fullStream` delivers
+                // `finish-step` before `toResponseMessages` -> `onStepFinish` commits Step 2.
+                toModelOutput: async ({ output }) => {
+                  await new Promise<void>((resolve) => setImmediate(resolve));
+                  return { type: 'text', value: JSON.stringify(output) };
+                },
+              }),
+            },
+          });
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(usageWriteCalls).toBe(2);
+        // Proves Step 1 committed via `onStepFinish` while Step 2 threw inside `finish-step`
+        // strictly BEFORE Step 2's `onStepFinish` ran.
+        expect(stepFinishCountAtStep2Throw).toBe(1);
+        expect(executedSteps).toEqual([1, 2]);
+        expect(doStreamCalls).toBe(2);
+        expect(caught).toBeInstanceOf(AiloraError);
+        const err = caught as AiloraError;
+        expect(err.code).toBe('ERR_LLM_TIMEOUT');
+        expect(err.retryable).toBe(false);
+        expect(err.details?.['unrecoverable_step_activity']).toBe(true);
+        expect(err.details?.['partial_response_messages']).toBeUndefined();
+      }
+
+      // 2. End-to-end BuiltinGeneralWorkerAdapter: same Step 2 finish-step failure never
+      // auto-resumes with stale Step 1 snapshot and NEVER replays Step 2's tool.
+      {
+        const { run } = env.runStore.spawnRun(
+          {
+            schema_version: '1.0',
+            idempotency_key: 'idem_finish_step_window_e2e',
+            trace_id: 'tr_finish_step_window_e2e',
+            thread_id: 'thread_main',
+            session_key: 'ailora:web:thread_main',
+            title: 'Finish-step window protection',
+            intent: 'Write step1.md and step2.md.',
+            acceptance_criteria: [],
+            mode: 'react',
+            agent_role: 'worker',
+            credential_scope: [],
+            constraints: {
+              max_rounds: 4,
+              max_cost_usd: 2.0,
+              timeout_ms: 60_000,
+              durability: 'async',
+            },
+            input_refs: [],
+          },
+          NOW,
+        );
+        const workspaceSubdir = `tasks/${run.id}`;
+        mkdirSync(join(env.dir, workspaceSubdir), { recursive: true });
+
+        let doStreamCalls = 0;
+        const gateway = new ModelGateway({
+          db: env.db,
+          vault: env.vault,
+          useStreamingInGenerateText: true,
+          maxAttemptsPerRoute: 3,
+          baseBackoffMs: 0,
+          catalog: { deep: [makeRoute()] },
+          resolveLanguageModel: () =>
+            new MockLanguageModelV4({
+              doStream: async () => {
+                doStreamCalls += 1;
+                if (doStreamCalls === 1) {
+                  return {
+                    stream: simulateReadableStream({
+                      chunks: [
+                        {
+                          type: 'tool-call',
+                          toolCallId: 'tc_win_step1',
+                          toolName: 'write',
+                          input: JSON.stringify({
+                            path: 'win-step1.md',
+                            content: '# Step 1\n',
+                            publish_to_collection: true,
+                          }),
+                        },
+                        {
+                          type: 'finish',
+                          finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                          usage: {
+                            inputTokens: { total: 400, noCache: 400, cacheRead: 0, cacheWrite: 0 },
+                            outputTokens: { total: 40, text: 40, reasoning: 0 },
+                          },
+                        },
+                      ],
+                    }),
+                  };
+                }
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      {
+                        type: 'tool-call',
+                        toolCallId: 'tc_win_step2',
+                        toolName: 'write',
+                        input: JSON.stringify({
+                          path: 'win-step2.md',
+                          content: '# Step 2\n',
+                          publish_to_collection: true,
+                        }),
+                      },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                        usage: {
+                          inputTokens: { total: 500, noCache: 500, cacheRead: 0, cacheWrite: 0 },
+                          outputTokens: { total: 45, text: 45, reasoning: 0 },
+                        },
+                      },
+                    ],
+                  }),
+                };
+              },
+            }),
+        });
+
+        const gatewayInternal = gateway as unknown as {
+          recordUsageRow: (entry: unknown) => void;
+        };
+        const origRecordUsageRow = gatewayInternal.recordUsageRow.bind(gateway);
+        let usageWriteCalls = 0;
+        vi.spyOn(gatewayInternal, 'recordUsageRow').mockImplementation((entry: unknown) => {
+          usageWriteCalls += 1;
+          if (usageWriteCalls === 2) {
+            throw new Error('SQLITE_BUSY: database is locked during Step 2 finish-step');
+          }
+          origRecordUsageRow(entry);
+        });
+
+        // Attach an async `toModelOutput` to the worker's `write` tool so `fullStream`'s
+        // `finish-step` deterministically runs before `onStepFinish` commits Step 2 messages.
+        const origGenerateText = gateway.generateText.bind(gateway);
+        vi.spyOn(gateway, 'generateText').mockImplementation(async (req) => {
+          const writeTool = req.tools?.['write'];
+          if (writeTool && typeof writeTool === 'object') {
+            return origGenerateText({
+              ...req,
+              tools: {
+                ...req.tools,
+                write: {
+                  ...writeTool,
+                  toModelOutput: async ({ output }: { readonly output: unknown }) => {
+                    await new Promise<void>((resolve) => setImmediate(resolve));
+                    return { type: 'text' as const, value: JSON.stringify(output) };
+                  },
+                },
+              },
+            });
+          }
+          return origGenerateText(req);
+        });
+
+        const onClear = vi.fn();
+        const publishedPaths: string[] = [];
+        const publishLibraryItem = vi.fn((input: { readonly sourcePath?: string | undefined }) => {
+          publishedPaths.push(input.sourcePath ?? '');
+          return {
+            libraryItemId: `lib_win_${publishedPaths.length}`,
+            storagePath: `library/${input.sourcePath ?? 'item.md'}`,
+          };
+        });
+
+        const adapter = new BuiltinGeneralWorkerAdapter();
+        let caught: unknown;
+        try {
+          await adapter.execute(makeWorkerSpec(run.id, 'Finish-step window protection'), {
+            db: env.db,
+            dataDir: env.dir,
+            gateway,
+            approvalGate: env.approvalGate,
+            abortSignal: new AbortController().signal,
+            drainSteers: () => [],
+            onClearLiveActivity: onClear,
+            transientRecoveryBackoffMs: [5, 5],
+            deskBridge: {
+              applyAvatarPack: () => ({ packId: 'p1', displayName: 'd1' }),
+              publishBoard: () => ({ boardId: 'b1', libraryItemId: 'l1', slug: 's1' }),
+              publishLibraryItem,
+              emitApprovalCard: () => undefined,
+              flushEvents: () => undefined,
+            },
+          });
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(usageWriteCalls).toBe(2);
+        expect(caught).toBeInstanceOf(AiloraError);
+        const err = caught as AiloraError;
+        expect(err.code).toBe('ERR_LLM_TIMEOUT');
+        expect(err.retryable).toBe(false);
+        expect(err.details?.['unrecoverable_step_activity']).toBe(true);
+        expect(err.details?.['partial_response_messages']).toBeUndefined();
+        expect(doStreamCalls).toBe(2);
+        expect(onClear).toHaveBeenCalledTimes(1);
+        // Step 2's tool executed strictly once — zero replay.
+        expect(publishLibraryItem).toHaveBeenCalledTimes(2);
+        expect(publishedPaths).toEqual([
+          `${workspaceSubdir}/win-step1.md`,
+          `${workspaceSubdir}/win-step2.md`,
+        ]);
+        const writeSteps = env.db
+          .prepare(
+            "SELECT COUNT(*) AS n FROM run_steps WHERE run_id = ? AND capability = 'worker.write'",
+          )
+          .get(run.id) as { n: number };
+        expect(writeSteps.n).toBe(2);
+      }
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('marks Step 1 open-step tool failure non-retryable with zero gateway retry and zero worker auto-resume', async () => {
+    const env = createTempEnv();
+    try {
+      // 1. Gateway-level: Step 1 executes a tool (`openStepExecutedTool === true`) and fails
+      // before `onStepFinish` commits -> `retryable === false`, zero retry.
+      {
+        let doStreamCalls = 0;
+        let step1ToolCalls = 0;
+        const gateway = new ModelGateway({
+          db: env.db,
+          vault: env.vault,
+          useStreamingInGenerateText: true,
+          maxAttemptsPerRoute: 3,
+          baseBackoffMs: 0,
+          catalog: { deep: [makeRoute()] },
+          resolveLanguageModel: () =>
+            new MockLanguageModelV4({
+              doStream: async () => {
+                doStreamCalls += 1;
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      {
+                        type: 'tool-call',
+                        toolCallId: 'tc_step1_fail',
+                        toolName: 'step1_tool',
+                        input: '{"value":"once"}',
+                      },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                        usage: {
+                          inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+                          outputTokens: { total: 15, text: 15, reasoning: 0 },
+                        },
+                      },
+                      {
+                        type: 'error',
+                        error: makeStageTimeoutError('stream_idle', 25),
+                      },
+                    ],
+                  }),
+                };
+              },
+            }),
+        });
+
+        let caught: unknown;
+        try {
+          await gateway.generateText({
+            tier: 'deep',
+            scenario: 'creation',
+            plane: 'capabilities',
+            layer: 'worker',
+            traceId: 'tr_step1_open_tool',
+            prompt: 'Execute step 1 tool',
+            maxSteps: 4,
+            tools: {
+              step1_tool: tool({
+                description: 'Step 1 tool',
+                inputSchema: jsonSchema({
+                  type: 'object',
+                  properties: { value: { type: 'string' } },
+                  required: ['value'],
+                }),
+                execute: async ({ value }) => {
+                  step1ToolCalls += 1;
+                  return { recorded: value };
+                },
+              }),
+            },
+          });
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(step1ToolCalls).toBe(1);
+        expect(doStreamCalls).toBe(1);
+        expect(caught).toBeInstanceOf(AiloraError);
+        const err = caught as AiloraError;
+        expect(err.code).toBe('ERR_LLM_TIMEOUT');
+        expect(err.retryable).toBe(false);
+        expect(err.details?.['unrecoverable_step_activity']).toBe(true);
+        expect(err.details?.['partial_response_messages']).toBeUndefined();
+      }
+
+      // 2. Worker-level e2e: Step 1 write executes and fails before `onStepFinish` commits ->
+      // zero retry, zero auto-resume, single write execution.
+      {
+        const { run } = env.runStore.spawnRun(
+          {
+            schema_version: '1.0',
+            idempotency_key: 'idem_step1_open_tool_e2e',
+            trace_id: 'tr_step1_open_tool_e2e',
+            thread_id: 'thread_main',
+            session_key: 'ailora:web:thread_main',
+            title: 'Step 1 open tool fail',
+            intent: 'Write step1-only.md.',
+            acceptance_criteria: [],
+            mode: 'react',
+            agent_role: 'worker',
+            credential_scope: [],
+            constraints: {
+              max_rounds: 4,
+              max_cost_usd: 2.0,
+              timeout_ms: 60_000,
+              durability: 'async',
+            },
+            input_refs: [],
+          },
+          NOW,
+        );
+        const workspaceSubdir = `tasks/${run.id}`;
+        mkdirSync(join(env.dir, workspaceSubdir), { recursive: true });
+
+        let doStreamCalls = 0;
+        const gateway = new ModelGateway({
+          db: env.db,
+          vault: env.vault,
+          useStreamingInGenerateText: true,
+          maxAttemptsPerRoute: 3,
+          baseBackoffMs: 0,
+          catalog: { deep: [makeRoute()] },
+          resolveLanguageModel: () =>
+            new MockLanguageModelV4({
+              doStream: async () => {
+                doStreamCalls += 1;
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      {
+                        type: 'tool-call',
+                        toolCallId: 'tc_step1_only_write',
+                        toolName: 'write',
+                        input: JSON.stringify({
+                          path: 'step1-only.md',
+                          content: '# Step 1 only\n',
+                          publish_to_collection: true,
+                        }),
+                      },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                        usage: {
+                          inputTokens: { total: 350, noCache: 350, cacheRead: 0, cacheWrite: 0 },
+                          outputTokens: { total: 30, text: 30, reasoning: 0 },
+                        },
+                      },
+                      {
+                        type: 'error',
+                        error: makeStageTimeoutError('stream_idle', 20),
+                      },
+                    ],
+                  }),
+                };
+              },
+            }),
+        });
+
+        const onClear = vi.fn();
+        const publishLibraryItem = vi.fn(() => ({
+          libraryItemId: 'lib_step1_only',
+          storagePath: 'library/step1-only.md',
+        }));
+        const adapter = new BuiltinGeneralWorkerAdapter();
+        let caught: unknown;
+        try {
+          await adapter.execute(makeWorkerSpec(run.id, 'Step 1 open tool fail'), {
+            db: env.db,
+            dataDir: env.dir,
+            gateway,
+            approvalGate: env.approvalGate,
+            abortSignal: new AbortController().signal,
+            drainSteers: () => [],
+            onClearLiveActivity: onClear,
+            transientRecoveryBackoffMs: [5, 5],
+            deskBridge: {
+              applyAvatarPack: () => ({ packId: 'p1', displayName: 'd1' }),
+              publishBoard: () => ({ boardId: 'b1', libraryItemId: 'l1', slug: 's1' }),
+              publishLibraryItem,
+              emitApprovalCard: () => undefined,
+              flushEvents: () => undefined,
+            },
+          });
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(caught).toBeInstanceOf(AiloraError);
+        const err = caught as AiloraError;
+        expect(err.code).toBe('ERR_LLM_TIMEOUT');
+        expect(err.retryable).toBe(false);
+        expect(err.details?.['unrecoverable_step_activity']).toBe(true);
+        expect(err.details?.['partial_response_messages']).toBeUndefined();
+        expect(doStreamCalls).toBe(1);
+        expect(onClear).toHaveBeenCalledTimes(1);
+        expect(publishLibraryItem).toHaveBeenCalledTimes(1);
+        const writeSteps = env.db
+          .prepare(
+            "SELECT COUNT(*) AS n FROM run_steps WHERE run_id = ? AND capability = 'worker.write'",
+          )
+          .get(run.id) as { n: number };
+        expect(writeSteps.n).toBe(1);
+      }
+    } finally {
+      env.cleanup();
+    }
+  });
 });
 
 describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded outer auto-resume', () => {
@@ -1161,6 +1695,709 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
         expect(calls).toBe(1);
         expect(onClear).toHaveBeenCalledTimes(1);
       }
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('preserves cumulative Step 1 and Step 2 tool results across a Step 3 mid-stream disconnect and invokes each completed tool strictly once', async () => {
+    const env = createTempEnv();
+    try {
+      const { run } = env.runStore.spawnRun(
+        {
+          schema_version: '1.0',
+          idempotency_key: 'idem_3step_cumulative',
+          trace_id: 'tr_3step_cumulative',
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title: 'Three-step cumulative preservation',
+          intent: 'Write part1.md, write part2.md, then call finish.',
+          acceptance_criteria: [],
+          mode: 'react',
+          agent_role: 'worker',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 4,
+            max_cost_usd: 2.0,
+            timeout_ms: 60_000,
+            durability: 'async',
+          },
+          input_refs: [],
+        },
+        NOW,
+      );
+      const workspaceSubdir = `tasks/${run.id}`;
+      mkdirSync(join(env.dir, workspaceSubdir), { recursive: true });
+
+      const capturedPrompts: unknown[] = [];
+      let streamCalls = 0;
+      const gateway = new ModelGateway({
+        db: env.db,
+        vault: env.vault,
+        useStreamingInGenerateText: true,
+        maxAttemptsPerRoute: 3,
+        baseBackoffMs: 0,
+        catalog: { deep: [makeRoute()] },
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doStream: async (options) => {
+              streamCalls += 1;
+              capturedPrompts.push(options.prompt);
+              if (streamCalls === 1) {
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      {
+                        type: 'tool-call',
+                        toolCallId: 'tc_cumul_step1',
+                        toolName: 'write',
+                        input: JSON.stringify({
+                          path: 'part1.md',
+                          content: '# Part 1\nStep 1 output.\n',
+                          publish_to_collection: true,
+                        }),
+                      },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                        usage: {
+                          inputTokens: { total: 400, noCache: 400, cacheRead: 0, cacheWrite: 0 },
+                          outputTokens: { total: 40, text: 40, reasoning: 0 },
+                        },
+                      },
+                    ],
+                  }),
+                };
+              }
+              if (streamCalls === 2) {
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      {
+                        type: 'tool-call',
+                        toolCallId: 'tc_cumul_step2',
+                        toolName: 'write',
+                        input: JSON.stringify({
+                          path: 'part2.md',
+                          content: '# Part 2\nStep 2 output.\n',
+                          publish_to_collection: true,
+                        }),
+                      },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                        usage: {
+                          inputTokens: { total: 550, noCache: 150, cacheRead: 400, cacheWrite: 0 },
+                          outputTokens: { total: 45, text: 45, reasoning: 0 },
+                        },
+                      },
+                    ],
+                  }),
+                };
+              }
+              if (streamCalls === 3) {
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      { type: 'text-start', id: 's3' },
+                      { type: 'text-delta', id: 's3', delta: 'STEP3_UNCOMMITTED_RESIDUE' },
+                      { type: 'error', error: makeStageTimeoutError('stream_idle', 30) },
+                    ],
+                  }),
+                };
+              }
+              return {
+                stream: simulateReadableStream({
+                  chunks: [
+                    {
+                      type: 'tool-call',
+                      toolCallId: 'tc_cumul_finish',
+                      toolName: 'finish',
+                      input: JSON.stringify({
+                        summary: 'Created part1.md and part2.md.',
+                        deliverable_paths: ['part1.md', 'part2.md'],
+                      }),
+                    },
+                    {
+                      type: 'finish',
+                      finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                      usage: {
+                        inputTokens: { total: 700, noCache: 150, cacheRead: 550, cacheWrite: 0 },
+                        outputTokens: { total: 35, text: 35, reasoning: 0 },
+                      },
+                    },
+                  ],
+                }),
+              };
+            },
+          }),
+      });
+
+      const onClearLiveActivity = vi.fn();
+      const publishedPaths: string[] = [];
+      const publishLibraryItem = vi.fn((input: { readonly sourcePath?: string | undefined }) => {
+        publishedPaths.push(input.sourcePath ?? '');
+        return {
+          libraryItemId: `lib_cumul_${publishedPaths.length}`,
+          storagePath: `library/${input.sourcePath ?? 'item.md'}`,
+        };
+      });
+
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const result = await adapter.execute(makeWorkerSpec(run.id, 'Three-step cumulative'), {
+        db: env.db,
+        dataDir: env.dir,
+        gateway,
+        approvalGate: env.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        onClearLiveActivity,
+        transientRecoveryBackoffMs: [5, 10],
+        deskBridge: {
+          applyAvatarPack: () => ({ packId: 'p1', displayName: 'd1' }),
+          publishBoard: () => ({ boardId: 'b1', libraryItemId: 'l1', slug: 's1' }),
+          publishLibraryItem,
+          emitApprovalCard: () => undefined,
+          flushEvents: () => undefined,
+        },
+      });
+
+      expect(result.status).toBe('completed');
+      expect(streamCalls).toBe(4);
+      expect(onClearLiveActivity).toHaveBeenCalledTimes(1);
+      // Both Step 1 and Step 2 write tools invoked strictly 1x each.
+      expect(publishLibraryItem).toHaveBeenCalledTimes(2);
+      expect(publishedPaths).toEqual([
+        `${workspaceSubdir}/part1.md`,
+        `${workspaceSubdir}/part2.md`,
+      ]);
+      const writeSteps = env.db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM run_steps WHERE run_id = ? AND capability = 'worker.write'",
+        )
+        .get(run.id) as { n: number };
+      expect(writeSteps.n).toBe(2);
+      expect(readFileSync(join(env.dir, workspaceSubdir, 'part1.md'), 'utf8')).toContain(
+        'Step 1 output.',
+      );
+      expect(readFileSync(join(env.dir, workspaceSubdir, 'part2.md'), 'utf8')).toContain(
+        'Step 2 output.',
+      );
+
+      // Resumed Call 4 carries BOTH Step 1 and Step 2 tool results and drops Step 3 residue.
+      const resumedPromptJson = JSON.stringify(capturedPrompts[3]);
+      expect(resumedPromptJson).toContain('tc_cumul_step1');
+      expect(resumedPromptJson).toContain('tc_cumul_step2');
+      expect(resumedPromptJson).not.toContain('STEP3_UNCOMMITTED_RESIDUE');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('auto-resumes and completes when Step 2 hits HTTP 429 or 503 (ERR_LLM_RATE_LIMIT) carrying Step 1 partial_response_messages', async () => {
+    const env = createTempEnv();
+    try {
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      for (const statusCode of [429, 503] as const) {
+        const { run } = env.runStore.spawnRun(
+          {
+            schema_version: '1.0',
+            idempotency_key: `idem_rate_limit_${statusCode}`,
+            trace_id: `tr_rate_limit_${statusCode}`,
+            thread_id: 'thread_main',
+            session_key: 'ailora:web:thread_main',
+            title: `Recover HTTP ${statusCode}`,
+            intent: `Write rate-${statusCode}.md and finish.`,
+            acceptance_criteria: [],
+            mode: 'react',
+            agent_role: 'worker',
+            credential_scope: [],
+            constraints: {
+              max_rounds: 4,
+              max_cost_usd: 2.0,
+              timeout_ms: 60_000,
+              durability: 'async',
+            },
+            input_refs: [],
+          },
+          NOW,
+        );
+        const workspaceSubdir = `tasks/${run.id}`;
+        mkdirSync(join(env.dir, workspaceSubdir), { recursive: true });
+
+        const fileName = `rate-${statusCode}.md`;
+        const step1CallId = `tc_rate_${statusCode}_step1`;
+        const capturedPrompts: unknown[] = [];
+        let streamCalls = 0;
+        const gateway = new ModelGateway({
+          db: env.db,
+          vault: env.vault,
+          useStreamingInGenerateText: true,
+          maxAttemptsPerRoute: 3,
+          baseBackoffMs: 0,
+          catalog: { deep: [makeRoute()] },
+          resolveLanguageModel: () =>
+            new MockLanguageModelV4({
+              doStream: async (options) => {
+                streamCalls += 1;
+                capturedPrompts.push(options.prompt);
+                if (streamCalls === 1) {
+                  return {
+                    stream: simulateReadableStream({
+                      chunks: [
+                        {
+                          type: 'tool-call',
+                          toolCallId: step1CallId,
+                          toolName: 'write',
+                          input: JSON.stringify({
+                            path: fileName,
+                            content: `# Recovered ${statusCode}\n`,
+                            publish_to_collection: true,
+                          }),
+                        },
+                        {
+                          type: 'finish',
+                          finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                          usage: {
+                            inputTokens: { total: 420, noCache: 420, cacheRead: 0, cacheWrite: 0 },
+                            outputTokens: { total: 35, text: 35, reasoning: 0 },
+                          },
+                        },
+                      ],
+                    }),
+                  };
+                }
+                if (streamCalls === 2) {
+                  const apiErr = new APICallError({
+                    message:
+                      statusCode === 429
+                        ? 'Too Many Requests - rate limit exceeded'
+                        : 'Service Unavailable - upstream overloaded',
+                    url: 'https://127.0.0.1:19999/v1/chat/completions',
+                    requestBodyValues: {},
+                    statusCode,
+                    responseHeaders: {},
+                    responseBody:
+                      statusCode === 429
+                        ? '{"error":{"type":"rate_limit_error","message":"Too many requests"}}'
+                        : '{"error":{"type":"overloaded_error","message":"Upstream overloaded"}}',
+                    isRetryable: true,
+                  });
+                  return {
+                    stream: simulateReadableStream({
+                      chunks: [{ type: 'error', error: apiErr }],
+                    }),
+                  };
+                }
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      {
+                        type: 'tool-call',
+                        toolCallId: `tc_rate_${statusCode}_finish`,
+                        toolName: 'finish',
+                        input: JSON.stringify({
+                          summary: `Created ${fileName} after HTTP ${statusCode} recovery.`,
+                          deliverable_paths: [fileName],
+                        }),
+                      },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                        usage: {
+                          inputTokens: { total: 560, noCache: 140, cacheRead: 420, cacheWrite: 0 },
+                          outputTokens: { total: 30, text: 30, reasoning: 0 },
+                        },
+                      },
+                    ],
+                  }),
+                };
+              },
+            }),
+        });
+
+        // Observe the exact gateway error thrown on the failed round to prove ERR_LLM_RATE_LIMIT
+        // carried Step 1's partial_response_messages.
+        const origGenerateText = gateway.generateText.bind(gateway);
+        const observedErrors: unknown[] = [];
+        vi.spyOn(gateway, 'generateText').mockImplementation(async (req) => {
+          try {
+            return await origGenerateText(req);
+          } catch (err) {
+            observedErrors.push(err);
+            throw err;
+          }
+        });
+
+        const onClearLiveActivity = vi.fn();
+        const publishLibraryItem = vi.fn(() => ({
+          libraryItemId: `lib_rate_${statusCode}`,
+          storagePath: `library/${fileName}`,
+        }));
+
+        const result = await adapter.execute(makeWorkerSpec(run.id, `Recover HTTP ${statusCode}`), {
+          db: env.db,
+          dataDir: env.dir,
+          gateway,
+          approvalGate: env.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          onClearLiveActivity,
+          transientRecoveryBackoffMs: [5, 10],
+          deskBridge: {
+            applyAvatarPack: () => ({ packId: 'p1', displayName: 'd1' }),
+            publishBoard: () => ({ boardId: 'b1', libraryItemId: 'l1', slug: 's1' }),
+            publishLibraryItem,
+            emitApprovalCard: () => undefined,
+            flushEvents: () => undefined,
+          },
+        });
+
+        expect(result.status).toBe('completed');
+        expect(streamCalls).toBe(3);
+        expect(onClearLiveActivity).toHaveBeenCalledTimes(1);
+        expect(publishLibraryItem).toHaveBeenCalledTimes(1);
+        expect(observedErrors).toHaveLength(1);
+        expect(observedErrors[0]).toBeInstanceOf(AiloraError);
+        const rateErr = observedErrors[0] as AiloraError;
+        expect(rateErr.code).toBe('ERR_LLM_RATE_LIMIT');
+        expect(rateErr.retryable).toBe(true);
+        const partial = rateErr.details?.['partial_response_messages'] as
+          ModelMessage[] | undefined;
+        expect(Array.isArray(partial)).toBe(true);
+        expect(JSON.stringify(partial)).toContain(step1CallId);
+
+        const resumedPromptJson = JSON.stringify(capturedPrompts[2]);
+        expect(resumedPromptJson).toContain(step1CallId);
+        expect(readFileSync(join(env.dir, workspaceSubdir, fileName), 'utf8')).toContain(
+          `Recovered ${statusCode}`,
+        );
+      }
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('aborts immediately without waiting full backoff when abortSignal fires during recovery sleep', async () => {
+    const env = createTempEnv();
+    try {
+      const { run } = env.runStore.spawnRun(
+        {
+          schema_version: '1.0',
+          idempotency_key: 'idem_abort_backoff',
+          trace_id: 'tr_abort_backoff',
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title: 'Abort during recovery backoff',
+          intent: 'Abort cleanly while sleeping between retries.',
+          acceptance_criteria: [],
+          mode: 'react',
+          agent_role: 'worker',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 4,
+            max_cost_usd: 2.0,
+            timeout_ms: 60_000,
+            durability: 'async',
+          },
+          input_refs: [],
+        },
+        NOW,
+      );
+
+      const abortController = new AbortController();
+      let generateCalls = 0;
+      const fakeGateway = {
+        isTierReady: () => true,
+        resolveContextWindow: () => 128_000,
+        generateText: async () => {
+          generateCalls += 1;
+          throw new AiloraError('ERR_LLM_TIMEOUT', 'transient stream idle timeout', {
+            retryable: true,
+            details: { timeout_phase: 'stream_idle' },
+          });
+        },
+      } as unknown as ModelGateway;
+
+      let abortTimer: ReturnType<typeof setTimeout> | undefined;
+      const onClearLiveActivity = vi.fn(() => {
+        // Schedule abort shortly after the catch block enters the 5_000ms recovery backoff.
+        abortTimer = setTimeout(() => {
+          abortController.abort('cancelled_during_backoff');
+        }, 25);
+        abortTimer.unref();
+      });
+
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const startedAt = performance.now();
+      let caught: unknown;
+      try {
+        await adapter.execute(makeWorkerSpec(run.id, 'Abort during recovery backoff'), {
+          db: env.db,
+          dataDir: env.dir,
+          gateway: fakeGateway,
+          approvalGate: env.approvalGate,
+          abortSignal: abortController.signal,
+          drainSteers: () => [],
+          onClearLiveActivity,
+          transientRecoveryBackoffMs: [5_000, 5_000],
+        });
+      } catch (err) {
+        caught = err;
+      } finally {
+        if (abortTimer) clearTimeout(abortTimer);
+      }
+      const elapsedMs = performance.now() - startedAt;
+
+      expect(abortController.signal.aborted).toBe(true);
+      expect(caught).toBeInstanceOf(AiloraError);
+      const err = caught as AiloraError;
+      expect(err.code).toBe('ERR_CANCELLED');
+      expect(err.message).toContain('Aborted during transient recovery backoff');
+      // Aborted immediately without waiting anywhere near the 5_000ms backoff.
+      expect(elapsedMs).toBeLessThan(1_000);
+      expect(generateCalls).toBe(1);
+      expect(onClearLiveActivity).toHaveBeenCalledTimes(1);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('preserves SQLite model_usage rows and keeps run_steps.step_index strictly contiguous with zero duplicates across mid-stream timeout and auto-resume', async () => {
+    const env = createTempEnv();
+    try {
+      const { run } = env.runStore.spawnRun(
+        {
+          schema_version: '1.0',
+          idempotency_key: 'idem_sqlite_usage_steps',
+          trace_id: 'tr_sqlite_usage_steps',
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title: 'SQLite usage and run_steps integrity',
+          intent: 'Write usage1.md, write usage2.md, recover mid-stream timeout, and finish.',
+          acceptance_criteria: [],
+          mode: 'react',
+          agent_role: 'worker',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 4,
+            max_cost_usd: 2.0,
+            timeout_ms: 60_000,
+            durability: 'async',
+          },
+          input_refs: [],
+        },
+        NOW,
+      );
+      const workspaceSubdir = `tasks/${run.id}`;
+      mkdirSync(join(env.dir, workspaceSubdir), { recursive: true });
+
+      let streamCalls = 0;
+      const gateway = new ModelGateway({
+        db: env.db,
+        vault: env.vault,
+        useStreamingInGenerateText: true,
+        maxAttemptsPerRoute: 3,
+        baseBackoffMs: 0,
+        catalog: { deep: [makeRoute()] },
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doStream: async () => {
+              streamCalls += 1;
+              if (streamCalls === 1) {
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      {
+                        type: 'tool-call',
+                        toolCallId: 'tc_sql_step1',
+                        toolName: 'write',
+                        input: JSON.stringify({
+                          path: 'usage1.md',
+                          content: '# Usage 1\n',
+                          publish_to_collection: true,
+                        }),
+                      },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                        usage: {
+                          inputTokens: { total: 410, noCache: 410, cacheRead: 0, cacheWrite: 0 },
+                          outputTokens: { total: 41, text: 41, reasoning: 0 },
+                        },
+                      },
+                    ],
+                  }),
+                };
+              }
+              if (streamCalls === 2) {
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      {
+                        type: 'tool-call',
+                        toolCallId: 'tc_sql_step2',
+                        toolName: 'write',
+                        input: JSON.stringify({
+                          path: 'usage2.md',
+                          content: '# Usage 2\n',
+                          publish_to_collection: true,
+                        }),
+                      },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                        usage: {
+                          inputTokens: { total: 520, noCache: 220, cacheRead: 300, cacheWrite: 0 },
+                          outputTokens: { total: 52, text: 52, reasoning: 0 },
+                        },
+                      },
+                    ],
+                  }),
+                };
+              }
+              if (streamCalls === 3) {
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      { type: 'text-start', id: 'sql_timeout' },
+                      { type: 'text-delta', id: 'sql_timeout', delta: 'uncommitted_stream_chunk' },
+                      { type: 'error', error: makeStageTimeoutError('stream_idle', 25) },
+                    ],
+                  }),
+                };
+              }
+              return {
+                stream: simulateReadableStream({
+                  chunks: [
+                    {
+                      type: 'tool-call',
+                      toolCallId: 'tc_sql_finish',
+                      toolName: 'finish',
+                      input: JSON.stringify({
+                        summary: 'Completed usage1.md and usage2.md cleanly.',
+                        deliverable_paths: ['usage1.md', 'usage2.md'],
+                      }),
+                    },
+                    {
+                      type: 'finish',
+                      finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                      usage: {
+                        inputTokens: { total: 630, noCache: 130, cacheRead: 500, cacheWrite: 0 },
+                        outputTokens: { total: 33, text: 33, reasoning: 0 },
+                      },
+                    },
+                  ],
+                }),
+              };
+            },
+          }),
+      });
+
+      let pubCount = 0;
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const result = await adapter.execute(makeWorkerSpec(run.id, 'SQLite usage and run_steps'), {
+        db: env.db,
+        dataDir: env.dir,
+        gateway,
+        approvalGate: env.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        transientRecoveryBackoffMs: [5, 10],
+        deskBridge: {
+          applyAvatarPack: () => ({ packId: 'p1', displayName: 'd1' }),
+          publishBoard: () => ({ boardId: 'b1', libraryItemId: 'l1', slug: 's1' }),
+          publishLibraryItem: (input) => {
+            pubCount += 1;
+            return {
+              libraryItemId: `lib_sql_${pubCount}`,
+              storagePath: `library/${input.sourcePath ?? 'item.md'}`,
+            };
+          },
+          emitApprovalCard: () => undefined,
+          flushEvents: () => undefined,
+        },
+      });
+
+      expect(result.status).toBe('completed');
+      expect(streamCalls).toBe(4);
+
+      const usageRows = env.db
+        .prepare(
+          `SELECT run_id, layer, usage_scope, input_tokens, output_tokens, cache_read_tokens
+             FROM model_usage
+            WHERE run_id = ?
+            ORDER BY rowid ASC`,
+        )
+        .all(run.id) as Array<{
+        readonly run_id: string;
+        readonly layer: string;
+        readonly usage_scope: string;
+        readonly input_tokens: number;
+        readonly output_tokens: number;
+        readonly cache_read_tokens: number;
+      }>;
+      expect(usageRows).toEqual([
+        {
+          run_id: run.id,
+          layer: 'worker',
+          usage_scope: 'worker',
+          input_tokens: 410,
+          output_tokens: 41,
+          cache_read_tokens: 0,
+        },
+        {
+          run_id: run.id,
+          layer: 'worker',
+          usage_scope: 'worker',
+          input_tokens: 520,
+          output_tokens: 52,
+          cache_read_tokens: 300,
+        },
+        {
+          run_id: run.id,
+          layer: 'worker',
+          usage_scope: 'worker',
+          input_tokens: 630,
+          output_tokens: 33,
+          cache_read_tokens: 500,
+        },
+      ]);
+
+      const stepRows = env.db
+        .prepare(
+          `SELECT step_index, capability, status
+             FROM run_steps
+            WHERE run_id = ?
+            ORDER BY step_index ASC, rowid ASC`,
+        )
+        .all(run.id) as Array<{
+        readonly step_index: number;
+        readonly capability: string;
+        readonly status: string;
+      }>;
+      expect(stepRows.length).toBeGreaterThanOrEqual(4);
+      const stepIndices = stepRows.map((row) => row.step_index);
+      expect(new Set(stepIndices).size).toBe(stepIndices.length);
+      for (let i = 0; i < stepIndices.length; i += 1) {
+        expect(stepIndices[i]).toBe(i);
+        if (i > 0) {
+          expect(stepIndices[i]!).toBeGreaterThan(stepIndices[i - 1]!);
+        }
+      }
+      const duplicateStepIndexRow = env.db
+        .prepare(
+          `SELECT COUNT(*) AS n
+             FROM (
+               SELECT step_index
+                 FROM run_steps
+                WHERE run_id = ?
+                GROUP BY step_index
+               HAVING COUNT(*) > 1
+             )`,
+        )
+        .get(run.id) as { n: number };
+      expect(duplicateStepIndexRow.n).toBe(0);
     } finally {
       env.cleanup();
     }

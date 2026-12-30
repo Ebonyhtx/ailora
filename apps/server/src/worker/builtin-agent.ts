@@ -2872,9 +2872,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           rawGenErr instanceof AiloraError ? rawGenErr.details?.['timeout_phase'] : undefined;
         const isTransientCode =
           rawGenErr instanceof AiloraError &&
-          (rawGenErr.code === 'ERR_LLM_TIMEOUT' ||
-            rawGenErr.code === 'ERR_LLM_RATE_LIMIT' ||
-            (rawGenErr.code as string) === 'ERR_LLM_OVERLOADED');
+          (rawGenErr.code === 'ERR_LLM_TIMEOUT' || rawGenErr.code === 'ERR_LLM_RATE_LIMIT');
         const isNonRecoverablePhase =
           timeoutPhase === 'stream_max_duration' ||
           timeoutPhase === 'stream_max_bytes' ||
@@ -2893,7 +2891,6 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           rawGenErr instanceof AiloraError &&
           rawGenErr.retryable &&
           isTransientCode &&
-          rawGenErr.code !== 'ERR_LLM_DEGENERATE_STREAM' &&
           !isNonRecoverablePhase &&
           !hasPendingHumanInterruption &&
           !hasUncapturedRoundSteps &&
