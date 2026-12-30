@@ -125,6 +125,10 @@
     pointer-events: none;
     transform: translateX(-28px);
   }
+  .companion-panel[data-open='false'] *,
+  .companion-panel[aria-hidden='true'] * {
+    pointer-events: none !important;
+  }
   .companion-panel[data-open='true'] {
     opacity: 1;
     transform: translateX(0);
@@ -699,9 +703,13 @@
   }
   .desk-stage[data-immersive-chrome-hidden='true'] .top-companion-anchor,
   .desk-stage[data-immersive-chrome-hidden='true'] .top-companion-anchor > *,
+  .desk-stage[data-immersive-chrome-hidden='true'] .top-companion-anchor *,
   .desk-stage[data-immersive-chrome-hidden='true'] .top-right-corner,
+  .desk-stage[data-immersive-chrome-hidden='true'] .top-right-corner *,
   .desk-stage[data-immersive-chrome-hidden='true'] .mobile-mini-portrait-corner,
-  .desk-stage[data-immersive-chrome-hidden='true'] .mobile-bottom-nav {
+  .desk-stage[data-immersive-chrome-hidden='true'] .mobile-mini-portrait-corner *,
+  .desk-stage[data-immersive-chrome-hidden='true'] .mobile-bottom-nav,
+  .desk-stage[data-immersive-chrome-hidden='true'] .mobile-bottom-nav * {
     display: none !important;
     pointer-events: none !important;
   }
@@ -732,25 +740,6 @@
     box-shadow: var(--ailora-shadow-lifted);
   }
 
-  .collection-filter-bar {
-    scrollbar-width: none;
-    padding-right: var(--ailora-space-20);
-    -webkit-mask-image: linear-gradient(
-      to right,
-      var(--ailora-mask-ink) 0%,
-      var(--ailora-mask-ink) calc(100% - 18px),
-      transparent 100%
-    );
-    mask-image: linear-gradient(
-      to right,
-      var(--ailora-mask-ink) 0%,
-      var(--ailora-mask-ink) calc(100% - 18px),
-      transparent 100%
-    );
-  }
-  .collection-filter-bar::-webkit-scrollbar {
-    display: none;
-  }
   .source-filter-menu {
     position: absolute;
     top: calc(100% + 6px);
@@ -910,84 +899,6 @@
       width: calc(100vw - 24px);
       max-height: min(76dvh, 480px);
     }
-  }
-  .receipt-drawer-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--ailora-space-12);
-    flex-shrink: 0;
-    padding: var(--ailora-space-16) var(--ailora-space-20) var(--ailora-space-16)
-      var(--ailora-space-20);
-    border-bottom: 1px solid var(--ailora-border-subtle);
-  }
-  .receipt-drawer-mark {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    border-radius: var(--ailora-radius-pill);
-    background: var(--ailora-surface-subtle);
-    color: var(--ailora-accent-seal);
-    flex-shrink: 0;
-  }
-  .receipt-drawer-body {
-    flex: 1 1 auto;
-    min-height: 0;
-    display: flex;
-  }
-  .receipt-drawer-body > .soft-scroll {
-    flex: 1 1 auto;
-    min-height: 0;
-    width: 100%;
-  }
-  .receipt-drawer-scroll {
-    padding: var(--ailora-space-20) var(--ailora-space-20) var(--ailora-space-24);
-  }
-  .receipt-reply-quote {
-    margin: 0;
-    padding: var(--ailora-space-4) 0 var(--ailora-space-4) var(--ailora-space-16);
-    border-left: 2px solid var(--ailora-border-strong);
-    color: var(--ailora-text-secondary);
-    font-size: var(--ailora-text-sm);
-    line-height: 1.75;
-  }
-  .receipt-section-heading {
-    margin: 0 0 var(--ailora-space-8);
-    font-size: var(--ailora-text-xs);
-    font-weight: 600;
-    letter-spacing: 0.015em;
-    color: var(--ailora-text-muted);
-  }
-  .receipt-empty-note {
-    font-size: var(--ailora-text-xs);
-    line-height: 1.65;
-    color: var(--ailora-text-muted);
-  }
-  .receipt-claim-card {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ailora-space-8);
-    padding: var(--ailora-space-12) var(--ailora-space-16);
-    border-radius: var(--ailora-radius-medium);
-    background: var(--ailora-surface-elevated);
-    border: 1px solid var(--ailora-border-subtle);
-  }
-  .receipt-claim-source {
-    padding: var(--ailora-space-8) var(--ailora-space-10);
-    border-radius: var(--ailora-radius-small);
-    background: var(--ailora-surface-subtle);
-    color: var(--ailora-text-secondary);
-  }
-  .receipt-provenance-card {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ailora-space-10);
-    padding: var(--ailora-space-16) var(--ailora-space-16);
-    border-radius: var(--ailora-radius-medium);
-    background: var(--ailora-surface-elevated);
-    border: 1px solid var(--ailora-border-subtle);
   }
   .receipt-privacy-note {
     font-size: var(--ailora-text-xs);
@@ -1453,22 +1364,6 @@
   .ailora-switch[data-checked]::before {
     background: var(--ailora-accent-indigo);
     border-color: var(--ailora-accent-indigo);
-  }
-  .ailora-switch-thumb {
-    position: relative;
-    z-index: 1;
-    width: 18px;
-    height: 18px;
-    margin-left: var(--ailora-space-6);
-    border-radius: var(--ailora-radius-pill);
-    background: var(--ailora-surface-paper);
-    box-shadow: var(--ailora-shadow-soft);
-    transform: translateX(0);
-    transition: transform var(--ailora-motion-fast, 160ms) ease-out;
-  }
-  .ailora-switch[aria-checked='true'] .ailora-switch-thumb,
-  .ailora-switch[data-checked] .ailora-switch-thumb {
-    transform: translateX(14px);
   }
 
   /* Native <dialog> styling with @starting-style animation */

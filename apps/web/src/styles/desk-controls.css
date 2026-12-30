@@ -39,21 +39,6 @@
   .icon-btn.icon-btn-seal:focus-visible::before {
     animation: sig-send-ring var(--ailora-motion-gentle, 360ms) var(--ailora-ease-out, ease-out) 1;
   }
-  .icon-btn.icon-btn-seal:focus-visible .sig-send {
-    transform: translateY(-2px) scale(1.08);
-  }
-  button:focus-visible .ailora-sig.sig-search,
-  .settings-search:focus-within .ailora-sig.sig-search {
-    animation: sig-search-wiggle var(--ailora-motion-gentle, 360ms)
-      var(--ailora-easing-spring-fallback, ease-out) 1;
-  }
-  button:focus-visible .ailora-sig.sig-gear {
-    transform: rotate(90deg);
-  }
-  button:focus-visible .ailora-sig.sig-bookmark {
-    animation: sig-bookmark-stamp var(--ailora-motion-gentle, 360ms)
-      var(--ailora-easing-spring-fallback, ease-out) 1;
-  }
   button:focus-visible .ailora-sig.sig-plus,
   button:focus-visible .ailora-sig.sig-close {
     transform: rotate(90deg) scale(1.06);
@@ -64,40 +49,14 @@
   button:focus-visible .ailora-sig.sig-refresh {
     transform: rotate(-180deg);
   }
-  button:focus-visible .ailora-sig.sig-lock {
-    animation: sig-lock-shake var(--ailora-motion-gentle, 360ms) var(--ailora-ease-out, ease-out) 1;
-  }
-  button:focus-visible .ailora-sig.sig-eye {
-    animation: sig-eye-blink var(--ailora-motion-gentle, 360ms) var(--ailora-ease-out, ease-out) 1;
-  }
-  button:focus-visible .ailora-sig.sig-mic {
-    animation: sig-mic-bounce var(--ailora-motion-gentle, 360ms)
-      var(--ailora-easing-spring-fallback, ease-out) 1;
-  }
   button:focus-visible .ailora-sig.sig-copy,
   button:focus-visible .ailora-sig.sig-reply {
     transform: scale(1.07);
-  }
-  button:focus-visible .ailora-sig.sig-lift {
-    transform: translateY(-3px) scale(1.08);
   }
   button:focus-visible .ailora-sig.sig-sparkle {
     transform: rotate(12deg) scale(1.08);
   }
   @media (hover: hover) and (pointer: fine) {
-    button:hover .ailora-sig.sig-search {
-      animation: sig-search-wiggle var(--ailora-motion-gentle, 360ms)
-        var(--ailora-easing-spring-fallback, ease-out) 1;
-    }
-    button:hover .ailora-sig.sig-gear {
-      animation: sig-gear-turn var(--ailora-motion-wing, 480ms)
-        var(--ailora-easing-spring-fallback, ease-out) 1;
-      transform: rotate(90deg);
-    }
-    button:hover .ailora-sig.sig-bookmark {
-      animation: sig-bookmark-stamp var(--ailora-motion-gentle, 360ms)
-        var(--ailora-easing-spring-fallback, ease-out) 1;
-    }
     button:hover .ailora-sig.sig-plus,
     button:hover .ailora-sig.sig-close {
       transform: rotate(90deg) scale(1.06);
@@ -109,25 +68,11 @@
     button:hover .ailora-sig.sig-refresh {
       transform: rotate(-180deg);
     }
-    button:hover .ailora-sig.sig-lock {
-      animation: sig-lock-shake var(--ailora-motion-gentle, 360ms) var(--ailora-ease-out, ease-out)
-        1;
-    }
-    button:hover .ailora-sig.sig-eye {
-      animation: sig-eye-blink var(--ailora-motion-gentle, 360ms) var(--ailora-ease-out, ease-out) 1;
-    }
-    button:hover .ailora-sig.sig-mic {
-      animation: sig-mic-bounce var(--ailora-motion-gentle, 360ms)
-        var(--ailora-easing-spring-fallback, ease-out) 1;
-    }
     button:hover .ailora-sig.sig-copy {
       transform: translateY(-2px) rotate(-6deg) scale(1.07);
     }
     button:hover .ailora-sig.sig-reply {
       transform: translateX(-2px) scale(1.06);
-    }
-    button:hover .ailora-sig.sig-lift {
-      transform: translateY(-3px) scale(1.08);
     }
     button:hover .ailora-sig.sig-sparkle {
       transform: rotate(12deg) scale(1.08);
@@ -147,12 +92,6 @@
     .icon-btn.icon-btn-seal:hover:not(:disabled)::before {
       animation: sig-send-ring var(--ailora-motion-gentle, 360ms) var(--ailora-ease-out, ease-out) 1;
     }
-    .icon-btn.icon-btn-seal:hover:not(:disabled) .sig-send {
-      transform: translateY(-2px) scale(1.08);
-    }
-  }
-  .icon-btn.is-active .ailora-sig.sig-mic {
-    transform: scale(1.1);
   }
   .ailora-sig.sig-sparkle > path {
     transform-box: fill-box;
@@ -167,10 +106,6 @@
     animation: none;
     transform: scale(0.86);
   }
-  .icon-btn.icon-btn-seal:active:not(:disabled) .sig-send {
-    animation: none;
-    transform: translateY(1px) scale(0.86);
-  }
   @keyframes sig-send-ring {
     0% {
       opacity: 0.55;
@@ -179,51 +114,6 @@
     100% {
       opacity: 0;
       transform: scale(1.38);
-    }
-  }
-  @keyframes sig-search-wiggle {
-    0% {
-      transform: rotate(0deg) scale(1);
-    }
-    30% {
-      transform: rotate(-16deg) scale(1.12) translateX(-1.5px);
-    }
-    60% {
-      transform: rotate(10deg) scale(1.06) translateX(1px);
-    }
-    82% {
-      transform: rotate(-4deg) scale(1.01);
-    }
-    100% {
-      transform: rotate(0deg) scale(1);
-    }
-  }
-  @keyframes sig-gear-turn {
-    0% {
-      transform: rotate(0deg) scale(1);
-    }
-    55% {
-      transform: rotate(120deg) scale(1.15);
-    }
-    78% {
-      transform: rotate(82deg) scale(1.04);
-    }
-    100% {
-      transform: rotate(90deg) scale(1);
-    }
-  }
-  @keyframes sig-bookmark-stamp {
-    0% {
-      transform: translateY(0) scale(1) rotate(0deg);
-    }
-    35% {
-      transform: translateY(-4px) scale(1.09) rotate(-5deg);
-    }
-    68% {
-      transform: translateY(1px) scale(0.96) rotate(1deg);
-    }
-    100% {
-      transform: translateY(0) scale(1) rotate(0deg);
     }
   }
   @keyframes sig-trash-shake {
@@ -241,50 +131,6 @@
     }
     100% {
       transform: rotate(0deg) translateY(0) scale(1);
-    }
-  }
-  @keyframes sig-lock-shake {
-    0%,
-    100% {
-      transform: rotate(0deg) scale(1);
-    }
-    20% {
-      transform: rotate(-9deg) scale(1.06);
-    }
-    40% {
-      transform: rotate(8deg) scale(1.06);
-    }
-    60% {
-      transform: rotate(-5deg) scale(1.03);
-    }
-    80% {
-      transform: rotate(3deg) scale(1.01);
-    }
-  }
-  @keyframes sig-eye-blink {
-    0%,
-    100% {
-      transform: scaleY(1);
-    }
-    45% {
-      transform: scaleY(0.15);
-    }
-    68% {
-      transform: scaleY(1.12);
-    }
-  }
-  @keyframes sig-mic-bounce {
-    0% {
-      transform: translateY(0) scale(1);
-    }
-    45% {
-      transform: translateY(-2.5px) scale(1.1);
-    }
-    75% {
-      transform: translateY(1px) scale(0.98);
-    }
-    100% {
-      transform: translateY(0) scale(1);
     }
   }
   @keyframes sig-star-twinkle {
@@ -900,9 +746,6 @@
     opacity: 0.35;
     cursor: default;
   }
-  .ailora-time-field {
-    display: inline-flex;
-  }
   .ailora-time-trigger {
     display: inline-flex;
     align-items: center;
@@ -1003,65 +846,6 @@
     letter-spacing: 0.03em;
     color: var(--ailora-accent-seal);
   }
-  .ailora-time-columns {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 12px minmax(0, 1fr);
-    align-items: stretch;
-    gap: var(--ailora-space-2);
-    padding: var(--ailora-space-8) 0;
-  }
-  .ailora-time-column {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ailora-space-2);
-    height: 228px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-width: thin;
-    scrollbar-color: var(--ailora-border-strong) transparent;
-    outline: none;
-    padding: 0 var(--ailora-space-2);
-  }
-  .ailora-time-column::-webkit-scrollbar {
-    width: 5px;
-  }
-  .ailora-time-column::-webkit-scrollbar-thumb {
-    background: var(--ailora-border-strong);
-    border-radius: var(--ailora-radius-pill);
-  }
-  .ailora-time-colon {
-    align-self: start;
-    padding-top: var(--ailora-space-10);
-    text-align: center;
-    color: var(--ailora-text-muted);
-    font-weight: 600;
-  }
-  .ailora-time-option {
-    flex-shrink: 0;
-    min-height: 44px;
-    border: 0;
-    border-radius: var(--ailora-radius-xs);
-    background: transparent;
-    color: var(--ailora-text-secondary);
-    font-family: inherit;
-    font-size: var(--ailora-text-sm);
-    font-variant-numeric: tabular-nums;
-    cursor: pointer;
-    transition: transform var(--ailora-motion-micro, 100ms) ease-out;
-  }
-  .ailora-time-option:hover {
-    background: var(--ailora-surface-subtle);
-    color: var(--ailora-text-primary);
-  }
-  .ailora-time-option:active {
-    transform: scale(0.97);
-  }
-  .ailora-time-option[aria-selected='true'] {
-    background: var(--ailora-selection-bg);
-    color: var(--ailora-accent-seal);
-    font-weight: 600;
-    box-shadow: inset 0 0 0 1px var(--ailora-selection-line);
-  }
   .ailora-time-popup-foot {
     padding-top: var(--ailora-space-8);
     border-top: 1px solid var(--ailora-border-subtle);
@@ -1128,74 +912,5 @@
   .ailora-model-suggestion-option:hover {
     background: var(--ailora-selection-bg);
     color: var(--ailora-accent-seal);
-  }
-  .ailora-price-card {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ailora-space-8);
-    padding: var(--ailora-space-12);
-    border-radius: var(--ailora-radius-medium);
-    border: 1px solid var(--ailora-border-subtle);
-    background: var(--ailora-surface-elevated);
-  }
-  .ailora-price-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--ailora-space-8);
-  }
-  .ailora-price-title {
-    font-size: var(--ailora-text-sm);
-    font-weight: 600;
-    color: var(--ailora-text-primary);
-  }
-  .ailora-price-unit {
-    font-size: var(--ailora-text-xs);
-    color: var(--ailora-text-muted);
-  }
-  .ailora-price-official {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ailora-space-4);
-  }
-  .ailora-price-pair {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--ailora-space-16);
-    font-size: var(--ailora-text-xs);
-    color: var(--ailora-text-secondary);
-  }
-  .ailora-price-pair strong {
-    color: var(--ailora-text-primary);
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-  .ailora-price-meta {
-    font-size: var(--ailora-text-xs);
-    line-height: 1.5;
-    color: var(--ailora-text-muted);
-  }
-  .ailora-price-note {
-    margin: 0;
-    font-size: var(--ailora-text-xs);
-    line-height: 1.55;
-    color: var(--ailora-text-secondary);
-  }
-  .ailora-price-overrides {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--ailora-space-8);
-  }
-  .ailora-price-overrides label {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ailora-space-6);
-    font-size: var(--ailora-text-xs);
-    color: var(--ailora-text-secondary);
-  }
-  @media (max-width: 639px) {
-    .ailora-price-overrides {
-      grid-template-columns: 1fr;
-    }
   }
 }

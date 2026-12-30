@@ -269,136 +269,6 @@
   .composer-voice-label[data-paused='true'] {
     color: var(--ailora-accent-amber);
   }
-  .sound-flow-shell {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: min(100%, 340px);
-    height: 22px;
-    gap: 0;
-  }
-  .sound-flow-track {
-    position: relative;
-    flex: 1 1 0;
-    height: 16px;
-    overflow: hidden;
-    -webkit-mask-image: linear-gradient(
-      to right,
-      transparent 0%,
-      var(--ailora-mask-ink) 22%,
-      var(--ailora-mask-ink) 100%
-    );
-    mask-image: linear-gradient(
-      to right,
-      transparent 0%,
-      var(--ailora-mask-ink) 22%,
-      var(--ailora-mask-ink) 100%
-    );
-  }
-  .sound-flow-out {
-    -webkit-mask-image: linear-gradient(
-      to right,
-      var(--ailora-mask-ink) 0%,
-      var(--ailora-mask-ink) 78%,
-      transparent 100%
-    );
-    mask-image: linear-gradient(
-      to right,
-      var(--ailora-mask-ink) 0%,
-      var(--ailora-mask-ink) 78%,
-      transparent 100%
-    );
-  }
-  .sound-flow-pill {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0 var(--ailora-space-10);
-    height: 20px;
-    border-radius: var(--ailora-radius-pill);
-    border: 1px solid color-mix(in srgb, var(--ailora-text-primary) 16%, transparent);
-    background: var(--ailora-surface-paper);
-    flex-shrink: 0;
-    box-shadow: var(--ailora-shadow-soft);
-  }
-  .sound-flow-dot {
-    position: absolute;
-    top: 50%;
-    left: 0;
-    width: 12px;
-    height: 2px;
-    margin-top: var(--ailora-space-neg-2);
-    border-radius: var(--ailora-radius-pill);
-    background: color-mix(in srgb, var(--ailora-text-muted) 68%, transparent);
-    transform: translate3d(-18px, 0, 0);
-    animation: sound-stream-in 1.4s linear infinite;
-  }
-  .sound-flow-dot-2 {
-    width: 7px;
-    animation-delay: 460ms;
-  }
-  .sound-flow-dot-3 {
-    width: 16px;
-    animation-delay: 920ms;
-  }
-  .sound-flow-streak {
-    position: absolute;
-    top: 50%;
-    left: 0;
-    width: 28px;
-    height: 2px;
-    margin-top: var(--ailora-space-neg-2);
-    border-radius: var(--ailora-radius-pill);
-    background: var(--ailora-text-primary);
-    opacity: 0.78;
-    transform: translate3d(-32px, 0, 0);
-    animation: sound-stream-out 1.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-  }
-  .sound-flow-streak-2 {
-    width: 18px;
-    opacity: 0.55;
-    animation-delay: 700ms;
-  }
-  .sound-flow-shell[data-state='listening'] .sound-flow-streak {
-    background: var(--ailora-accent-seal);
-  }
-  .sound-flow-shell[data-reduced='true'] .sound-flow-dot,
-  .sound-flow-shell[data-reduced='true'] .sound-flow-streak {
-    animation: none;
-    opacity: 0;
-  }
-  @keyframes sound-stream-in {
-    0% {
-      transform: translate3d(-20px, 0, 0);
-      opacity: 0;
-    }
-    18% {
-      opacity: 0.85;
-    }
-    92% {
-      opacity: 0.85;
-    }
-    100% {
-      transform: translate3d(132px, 0, 0);
-      opacity: 0;
-    }
-  }
-  @keyframes sound-stream-out {
-    0% {
-      transform: translate3d(-30px, 0, 0);
-      opacity: 0;
-    }
-    12% {
-      opacity: 0.88;
-    }
-    85% {
-      opacity: 0.72;
-    }
-    100% {
-      transform: translate3d(136px, 0, 0);
-      opacity: 0;
-    }
-  }
   .sound-ribbon {
     display: block;
     width: 72px;
@@ -765,38 +635,6 @@
     line-height: 1.5;
     color: var(--ailora-text-secondary);
   }
-  .collection-app-cover-lines {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ailora-space-6);
-    padding-top: var(--ailora-space-4);
-  }
-  .collection-app-cover-lines > span {
-    display: block;
-    height: 4px;
-    border-radius: var(--ailora-radius-pill);
-    background: color-mix(in srgb, var(--ailora-text-muted) 18%, transparent);
-  }
-  .collection-app-cover-lines > span:first-child {
-    width: 74%;
-  }
-  .collection-app-cover-lines > span:last-child {
-    width: 48%;
-  }
-  .collection-app-cover-icon {
-    position: absolute;
-    top: 9px;
-    right: 9px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    border-radius: var(--ailora-radius-xs);
-    background: var(--ailora-surface-paper);
-    color: var(--cover-accent, var(--ailora-accent-seal));
-    box-shadow: var(--ailora-shadow-soft);
-  }
   .collection-pin-badge {
     display: inline-flex;
     align-items: center;
@@ -928,13 +766,6 @@
     }
     .collection-app-cover-excerpt {
       display: none;
-    }
-    .collection-app-cover-icon {
-      top: 5px;
-      right: 5px;
-      width: 20px;
-      height: 20px;
-      border-radius: var(--ailora-radius-xs);
     }
     .collection-card-grid .collection-card-actions {
       width: 100%;

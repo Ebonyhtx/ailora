@@ -22,15 +22,13 @@
     font-weight: 500;
     letter-spacing: -0.005em;
   }
-  .ailora-btn-pine,
-  .ailora-btn-primary {
+  .ailora-btn-pine {
     background: var(--ailora-accent-seal);
     border: 1px solid var(--ailora-accent-seal);
     color: var(--ailora-accent-seal-ink);
     box-shadow: var(--ailora-shadow-soft);
   }
-  .ailora-btn-pine:hover:not(:disabled):not([aria-disabled='true']),
-  .ailora-btn-primary:hover:not(:disabled):not([aria-disabled='true']) {
+  .ailora-btn-pine:hover:not(:disabled):not([aria-disabled='true']) {
     background: color-mix(in srgb, var(--ailora-accent-seal) 88%, var(--ailora-text-primary));
     border-color: color-mix(in srgb, var(--ailora-accent-seal) 88%, var(--ailora-text-primary));
     color: var(--ailora-accent-seal-ink);
@@ -80,30 +78,11 @@
     background: var(--ailora-accent-seal);
     border-color: var(--ailora-accent-seal);
   }
-  .ailora-switch-thumb {
-    position: absolute;
-    left: 6px;
-    top: 50%;
-    width: 16px;
-    height: 16px;
-    margin-left: 0;
-    margin-top: var(--ailora-space-neg-4);
-    background: var(--ailora-surface-elevated);
-    box-shadow: var(--ailora-shadow-soft);
-    transform: translate3d(0, 0, 0);
-    transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
-  }
-  .ailora-switch-thumb,
   .ailora-squish-switch-thumb:not([data-checked]) {
     background: var(--ailora-surface-elevated);
   }
   .ailora-squish-switch-thumb[data-checked] {
     background: var(--ailora-accent-seal-ink);
-  }
-  .ailora-switch[aria-checked='true'] .ailora-switch-thumb,
-  .ailora-switch[data-checked] .ailora-switch-thumb {
-    background: var(--ailora-accent-seal-ink);
-    transform: translate3d(16px, 0, 0);
   }
   :root[data-theme='midnight-study']
     .ailora-switch:not([aria-checked='true']):not([data-checked])::before,
@@ -119,16 +98,10 @@
     background: var(--ailora-accent-seal);
     border-color: var(--ailora-accent-seal);
   }
-  :root[data-theme='midnight-study'] .ailora-switch-thumb,
-  :root[data-theme='ink-slate'] .ailora-switch-thumb,
   :root[data-theme='midnight-study'] .ailora-squish-switch-thumb:not([data-checked]),
   :root[data-theme='ink-slate'] .ailora-squish-switch-thumb:not([data-checked]) {
     background: var(--ailora-text-secondary);
   }
-  :root[data-theme='midnight-study'] .ailora-switch[aria-checked='true'] .ailora-switch-thumb,
-  :root[data-theme='ink-slate'] .ailora-switch[aria-checked='true'] .ailora-switch-thumb,
-  :root[data-theme='midnight-study'] .ailora-switch[data-checked] .ailora-switch-thumb,
-  :root[data-theme='ink-slate'] .ailora-switch[data-checked] .ailora-switch-thumb,
   :root[data-theme='midnight-study'] .ailora-squish-switch-thumb[data-checked],
   :root[data-theme='ink-slate'] .ailora-squish-switch-thumb[data-checked] {
     background: var(--ailora-accent-seal-ink);
@@ -291,8 +264,7 @@
     background: var(--ailora-surface-paper);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--ailora-text-primary) 8%, transparent);
   }
-  .ailora-select-trigger,
-  .ailora-time-field {
+  .ailora-select-trigger {
     min-height: 44px;
     border-radius: var(--ailora-radius-small) !important;
     border-color: var(--ailora-border-subtle) !important;
@@ -301,12 +273,10 @@
     color: var(--ailora-text-primary) !important;
     box-shadow: var(--ailora-shadow-soft);
   }
-  .ailora-select-trigger:hover,
-  .ailora-time-field:hover {
+  .ailora-select-trigger:hover {
     border-color: var(--ailora-border-strong) !important;
   }
-  .ailora-select-trigger:focus-visible,
-  .ailora-time-field:focus-visible {
+  .ailora-select-trigger:focus-visible {
     outline: none;
     border-color: color-mix(in srgb, var(--ailora-text-primary) 38%, transparent) !important;
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--ailora-text-primary) 8%, transparent);
@@ -530,65 +500,6 @@
   }
 
   /* ---------------------------------------------------------------- Sub-dialog harmonious rows */
-  .dialog-search-input-wrap {
-    position: relative;
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-  }
-  .dialog-search-lead {
-    position: absolute;
-    left: 12px;
-    top: 50%;
-    transform: translateY(-50%);
-    color: var(--ailora-text-muted);
-    pointer-events: none;
-    display: inline-flex;
-  }
-  .dialog-search-input {
-    width: 100%;
-    height: 38px;
-    padding: 0 var(--ailora-space-40) 0 var(--ailora-space-32);
-    border-radius: var(--ailora-radius-small);
-    border: 1px solid var(--ailora-border-subtle);
-    background: var(--ailora-surface-paper);
-    color: var(--ailora-text-primary);
-    font-size: var(--ailora-text-sm);
-    outline: none;
-    box-shadow: var(--ailora-shadow-soft);
-  }
-  .dialog-search-input:focus {
-    border-color: color-mix(in srgb, var(--ailora-text-primary) 36%, transparent);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ailora-text-primary) 8%, transparent);
-  }
-  .ailora-keycap {
-    display: inline-flex;
-    align-items: center;
-    padding: var(--ailora-space-2) var(--ailora-space-6);
-    border-radius: var(--ailora-radius-xs);
-    border: 1px solid var(--ailora-border-subtle);
-    background: var(--ailora-surface-subtle);
-    font-family: var(--ailora-font-mono);
-    font-size: var(--ailora-text-xs);
-    color: var(--ailora-text-muted);
-    line-height: 1.3;
-  }
-
-  /* ---------------------------------------------------------------- Stepper rings (Footprint) */
-  .stepper-ring-done {
-    background: var(--ailora-surface-paper);
-    border: 1.5px solid color-mix(in srgb, var(--ailora-text-primary) 42%, transparent);
-    color: var(--ailora-text-primary);
-  }
-
-  /* ---------------------------------------------------------------- Calm monochrome Settings tab badge */
-  .settings-dialog-controls-card {
-    border-radius: var(--ailora-radius-medium);
-    border: 1px solid var(--ailora-border-subtle);
-    background: var(--ailora-surface-elevated);
-    overflow: hidden;
-  }
   .settings-dialog-row {
     display: flex;
     align-items: center;
@@ -626,29 +537,6 @@
     }
     100% {
       background-position: -60% 50%;
-    }
-  }
-  .rb-spotlight-card {
-    --rb-mx: 50%;
-    --rb-my: 50%;
-    --rb-size: 220px;
-  }
-  .rb-spotlight-layer {
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-    opacity: 0;
-    transition: opacity 220ms ease-out;
-    background: radial-gradient(
-      var(--rb-size) circle at var(--rb-mx) var(--rb-my),
-      color-mix(in srgb, var(--ailora-text-primary) 6%, transparent),
-      transparent 70%
-    );
-  }
-  @media (hover: hover) and (pointer: fine) {
-    .rb-spotlight-card:hover .rb-spotlight-layer {
-      opacity: 1;
     }
   }
 
@@ -962,10 +850,18 @@
   }
 
   /* ---------------------------------------------------------------- Animated Theme Toggler View Transition (clean radial wipe, no crossfade smear) */
-  /* Also disable Chromium's 250ms UA ::view-transition-group(root) animation so non-animated
-     runCalmViewTransition navigations do not hold an invisible pointer-blocking top layer. */
-  ::view-transition-group(root) {
+  /* Scope ::view-transition-group(root) suppression strictly to fullscreen immersive stage
+     transitions so AnimatedThemeToggler keeps its full 520ms circular reveal while fullscreen
+     app transitions never hold an invisible pointer-blocking top layer. */
+  :root[data-immersive-stage='true']::view-transition-group(root) {
     animation: none;
+  }
+  :root[data-immersive-stage='true']::view-transition,
+  :root[data-immersive-stage='true']::view-transition-group(root),
+  :root[data-immersive-stage='true']::view-transition-image-pair(root),
+  :root[data-immersive-stage='true']::view-transition-old(root),
+  :root[data-immersive-stage='true']::view-transition-new(root) {
+    pointer-events: none;
   }
   ::view-transition-old(root),
   ::view-transition-new(root) {
@@ -981,7 +877,6 @@
 
   /* ---------------------------------------------------------------- Harmonized accent-tinted buttons & spring send */
   .ailora-btn-pine,
-  .ailora-btn-primary,
   .settings-btn-primary {
     background: color-mix(in srgb, var(--ailora-accent-seal) 12%, var(--ailora-surface-elevated));
     border: 1px solid color-mix(in srgb, var(--ailora-accent-seal) 26%, transparent);
@@ -989,7 +884,6 @@
     box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--ailora-accent-seal) 18%, transparent);
   }
   .ailora-btn-pine:hover:not(:disabled):not([aria-disabled='true']),
-  .ailora-btn-primary:hover:not(:disabled):not([aria-disabled='true']),
   .settings-btn-primary:hover:not(:disabled) {
     background: color-mix(in srgb, var(--ailora-accent-seal) 18%, var(--ailora-surface-elevated));
     border-color: color-mix(in srgb, var(--ailora-accent-seal) 38%, transparent);

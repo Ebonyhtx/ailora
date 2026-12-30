@@ -1582,4 +1582,75 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
       window.removeEventListener('keydown', onOuterKeyDown);
     }
   });
+
+  it('scopes ::view-transition-group(root) suppression to fullscreen immersive stage and isolates hidden container pointer-events', () => {
+    const systemCss = readFileSync(resolve(WEB_ROOT, 'src/styles/desk-system.css'), 'utf8');
+    const shellCss = readFileSync(resolve(WEB_ROOT, 'src/styles/desk-shell.css'), 'utf8');
+    const panelsCss = readFileSync(resolve(WEB_ROOT, 'src/styles/desk-panels.css'), 'utf8');
+
+    // View-transition suppression is scoped to :root[data-immersive-stage='true'] (not global root),
+    // keeping AnimatedThemeToggler's 520ms reveal intact while ensuring 0 fullscreen pointer interception.
+    expect(systemCss).toMatch(
+      /:root\[data-immersive-stage='true'\]::view-transition-group\(root\)\s*\{\s*animation:\s*none;\s*\}/,
+    );
+    expect(systemCss).not.toMatch(/^\s*::view-transition-group\(root\)\s*\{/m);
+    expect(systemCss).toContain(":root[data-immersive-stage='true']::view-transition,");
+    expect(systemCss).toContain('pointer-events: none;');
+
+    // Hidden containers explicitly neutralize descendant pointer-events so no child can pierce through.
+    expect(shellCss).toContain('.top-companion-anchor > :not(.bookmark-ribbon-shell)');
+    expect(shellCss).toContain(".bookmark-ribbon[data-open='false'] *");
+    expect(shellCss).toContain(".bookmark-ribbon[aria-hidden='true'] *");
+    expect(shellCss).toContain(".chat-scroll[data-selection-active='true'] .bubble-actions *");
+    expect(panelsCss).toContain(".companion-panel[data-open='false'] *");
+    expect(panelsCss).toContain(".companion-panel[aria-hidden='true'] *");
+    expect(panelsCss).toContain(
+      ".desk-stage[data-immersive-chrome-hidden='true'] .top-companion-anchor *",
+    );
+
+    // Runtime toggling: fullscreen immersive board sets data-immersive-stage="true",
+    // split/docked clears it, gallery clears it, and unmount cleans up cleanly.
+    const copy = getCopy('zh-CN');
+    const board = makeBoard();
+    const commonProps = {
+      copy,
+      locale: 'zh-CN' as const,
+      timezone: 'Asia/Shanghai',
+      resolvedTheme: 'cotton-paper' as const,
+      allowDockSplit: true,
+      boards: [board],
+      libraryItems: [],
+      onSelectBoard: vi.fn(),
+      onSelectItem: vi.fn(),
+      onToggleDock: vi.fn(),
+      onCiteToChat: vi.fn(),
+      onUploadFile: vi.fn(async () => undefined),
+      onUpdateLibraryItem: vi.fn(async () => undefined),
+      onDeleteLibraryItem: vi.fn(async () => undefined),
+      onPatchBoard: vi.fn(async () => undefined),
+      onReorderBoards: vi.fn(async () => undefined),
+      onDeleteBoard: vi.fn(async () => undefined),
+    };
+
+    const view = render(
+      <CollectionWorkspace {...commonProps} docked={false} selectedBoardId={null} />,
+    );
+    expect(document.documentElement.dataset.immersiveStage).toBeUndefined();
+
+    view.rerender(
+      <CollectionWorkspace {...commonProps} docked={false} selectedBoardId={board.id} />,
+    );
+    expect(document.documentElement.dataset.immersiveStage).toBe('true');
+
+    view.rerender(<CollectionWorkspace {...commonProps} docked selectedBoardId={board.id} />);
+    expect(document.documentElement.dataset.immersiveStage).toBeUndefined();
+
+    view.rerender(
+      <CollectionWorkspace {...commonProps} docked={false} selectedBoardId={board.id} />,
+    );
+    expect(document.documentElement.dataset.immersiveStage).toBe('true');
+
+    view.unmount();
+    expect(document.documentElement.dataset.immersiveStage).toBeUndefined();
+  });
 });

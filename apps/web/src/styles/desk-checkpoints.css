@@ -437,37 +437,6 @@ button.cp-evidence-card {
   transform: translateY(-1px);
 }
 
-.active-run-dot {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-}
-
-.active-run-dot[data-kind='waiting'] {
-  color: var(--ailora-accent-amber);
-}
-
-.active-run-dot[data-kind='stuck'] {
-  color: var(--ailora-accent-danger);
-}
-
-.active-run-dot[data-kind='running'] .active-run-pip {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--ailora-radius-pill);
-  background: var(--ailora-accent-indigo);
-  animation: active-run-breathe 2.4s ease-in-out infinite;
-}
-
-.active-run-dot[data-kind='queued'] .active-run-pip {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--ailora-radius-pill);
-  border: 1.5px solid var(--ailora-border-strong);
-}
-
 .active-run-badge {
   flex-shrink: 0;
   border-radius: var(--ailora-radius-pill);
@@ -478,22 +447,7 @@ button.cp-evidence-card {
   background: color-mix(in srgb, var(--ailora-accent-amber) 14%, transparent);
 }
 
-@keyframes active-run-breathe {
-  0%,
-  100% {
-    opacity: 0.55;
-    transform: scale(0.92);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.06);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .active-run-dot[data-kind='running'] .active-run-pip {
-    animation: none;
-  }
   .active-run-card {
     transition: none;
   }

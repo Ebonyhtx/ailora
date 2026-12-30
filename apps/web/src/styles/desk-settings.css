@@ -473,11 +473,6 @@
     flex-direction: column;
     gap: var(--ailora-space-2);
   }
-  .settings-main-eyebrow {
-    font-size: var(--ailora-text-xs);
-    letter-spacing: 0.01em;
-    color: var(--ailora-text-muted);
-  }
   .settings-pane-title {
     margin: 0;
     font-size: var(--ailora-text-xl);
@@ -650,18 +645,6 @@
     align-items: center;
     gap: var(--ailora-space-8);
     flex-shrink: 0;
-  }
-  .settings-name-row {
-    display: flex;
-    align-items: center;
-    gap: var(--ailora-space-10);
-  }
-  .settings-name-input {
-    flex: 1;
-    min-width: 0;
-    padding: var(--ailora-space-12) var(--ailora-space-16);
-    font-size: var(--ailora-text-base);
-    border-radius: var(--ailora-radius-medium);
   }
   .settings-btn {
     display: inline-flex;
@@ -952,60 +935,11 @@
     padding: 0 var(--ailora-space-12);
     font-size: var(--ailora-text-xs);
   }
-  .settings-subrow {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--ailora-space-10);
-    margin: 0 0 var(--ailora-space-16);
-    padding: var(--ailora-space-12) var(--ailora-space-12);
-    border-radius: var(--ailora-radius-medium);
-    background: var(--ailora-surface-paper);
-    border: 1px solid var(--ailora-border-subtle);
-  }
-  .settings-time-field,
-  .settings-limit-field {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--ailora-space-10);
-    font-size: var(--ailora-text-xs);
-    color: var(--ailora-text-secondary);
-  }
-  .settings-time-input {
-    padding: var(--ailora-space-6) var(--ailora-space-10);
-    font-size: var(--ailora-text-xs);
-    border-radius: var(--ailora-radius-small);
-  }
-  .settings-limit-input {
-    width: 68px;
-    padding: var(--ailora-space-6) var(--ailora-space-10);
-    font-size: var(--ailora-text-xs);
-    border-radius: var(--ailora-radius-small);
-    text-align: center;
-    font-variant-numeric: tabular-nums;
-  }
-  .settings-range-dash {
-    color: var(--ailora-text-muted);
-  }
   .settings-footnote {
     margin: var(--ailora-space-16) 0 0;
     font-size: var(--ailora-text-xs);
     line-height: 1.6;
     color: var(--ailora-text-secondary);
-  }
-  .settings-status-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: var(--ailora-space-2) var(--ailora-space-8);
-    border-radius: var(--ailora-radius-pill);
-    background: var(--ailora-surface-subtle);
-    color: var(--ailora-text-muted);
-    font-size: var(--ailora-text-xs);
-    font-weight: 500;
-  }
-  .settings-status-badge[data-ready='true'] {
-    background: color-mix(in srgb, var(--ailora-accent-sage) 14%, transparent);
-    color: var(--ailora-accent-sage);
   }
   .settings-list {
     list-style: none;
@@ -1076,52 +1010,6 @@
     margin-top: var(--ailora-space-16);
     padding-top: var(--ailora-space-12);
     border-top: 1px solid var(--ailora-border-subtle);
-  }
-  .settings-capability-recent {
-    margin-top: var(--ailora-space-12);
-    padding-top: var(--ailora-space-8);
-    border-top: 1px solid var(--ailora-border-subtle);
-  }
-  .settings-capability-recent .request-fold-trigger {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--ailora-space-8);
-    width: 100%;
-    min-height: var(--ailora-touch-target-min);
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--ailora-text-secondary);
-    font-family: inherit;
-    font-size: var(--ailora-text-xs);
-    text-align: left;
-    cursor: pointer;
-  }
-  .settings-capability-recent .request-fold-trigger:hover {
-    color: var(--ailora-text-primary);
-  }
-  .settings-capability-recent .request-fold-trigger:focus-visible {
-    outline: var(--ailora-focus-width) solid var(--ailora-focus-color);
-    outline-offset: var(--ailora-focus-offset);
-    border-radius: var(--ailora-radius-small);
-  }
-  .settings-capability-activity-list {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ailora-space-6);
-    margin: var(--ailora-space-8) 0 0;
-    padding: 0;
-    list-style: none;
-  }
-  .settings-capability-activity-item {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--ailora-space-10);
-    font-size: var(--ailora-text-xs);
-    line-height: 1.6;
-    color: var(--ailora-text-secondary);
   }
   .settings-empty {
     display: flex;
@@ -1616,34 +1504,12 @@
     background: var(--ailora-surface-subtle);
     color: var(--ailora-accent-seal);
   }
-  .settings-email-inbound-list {
-    list-style: none;
-    margin: var(--ailora-space-8) 0 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--ailora-space-8);
-  }
-  .settings-email-inbound-item {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ailora-space-4);
-    padding: var(--ailora-space-10) var(--ailora-space-12);
-    border-radius: var(--ailora-radius-small);
-    border: 1px solid var(--ailora-border-subtle);
-    background: var(--ailora-surface-elevated);
-  }
   .settings-email-inbound-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--ailora-space-8);
     flex-wrap: wrap;
-  }
-  .settings-email-inbound-toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
   }
   @media (max-width: 639px) {
     .settings-email-provider-grid {
@@ -1762,19 +1628,6 @@
     border: 0;
     background: transparent;
   }
-  .settings-tool-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--ailora-space-6);
-    padding-top: var(--ailora-space-2);
-  }
-  .settings-tool-chip {
-    border-radius: var(--ailora-radius-xs);
-    padding: var(--ailora-space-2) var(--ailora-space-8);
-    font-size: var(--ailora-text-xs);
-    background: var(--ailora-surface-subtle);
-    color: var(--ailora-text-secondary);
-  }
   .settings-confirm-body {
     padding: var(--ailora-space-24) var(--ailora-space-24);
   }
@@ -1851,9 +1704,6 @@
     font-variant-numeric: tabular-nums;
     color: var(--ailora-text-primary);
     overflow-wrap: anywhere;
-  }
-  .usage-metric-value-sage {
-    color: var(--ailora-accent-sage);
   }
   .usage-metric-value-cost {
     font-size: var(--ailora-text-lg);
@@ -2125,13 +1975,6 @@
     .settings-row,
     .settings-row-inline {
       gap: var(--ailora-space-12);
-    }
-    .settings-subrow {
-      padding: var(--ailora-space-10);
-    }
-    .settings-time-field,
-    .settings-limit-field {
-      flex-wrap: wrap;
     }
     .settings-font-sample {
       white-space: normal;
@@ -2544,21 +2387,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--ailora-space-8);
-}
-.settings-voice-bundle-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ailora-space-8);
-}
-.settings-voice-bundle-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ailora-space-10);
-  padding: var(--ailora-space-8) var(--ailora-space-12);
-  border-radius: var(--ailora-radius-medium);
-  border: 1px solid var(--ailora-border-subtle);
-  background: var(--ailora-surface-paper);
 }
 .settings-voice-download-row {
   display: flex;
