@@ -172,14 +172,9 @@
     overflow: hidden;
   }
 
-  /* Tactile Cotton Paper fiber texture overlay */
+  /* Neo Editorial (ADR-0117): full-screen paper grain overlay retired for crisp ink legibility */
   .ailora-grain {
-    position: fixed;
-    inset: 0;
-    pointer-events: none;
-    z-index: var(--ailora-z-grain);
-    opacity: var(--ailora-grain-opacity);
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)'/%3E%3C/svg%3E");
+    display: none;
   }
 
   .ailora-serif {

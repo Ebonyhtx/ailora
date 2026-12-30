@@ -25,8 +25,120 @@ export interface VoicePcmCaptureHandle {
   stop(): Promise<void>;
 }
 
+/**
+ * Lightweight PCM audio envelope frame driving the Fluid Silk Wave canvas without
+ * extra microphone permissions or React state churn (ADR-0117).
+ */
+export interface VoiceAudioLevelFrame {
+  readonly level: number;
+  readonly bands: readonly [number, number, number];
+}
+
+export const EMPTY_VOICE_AUDIO_LEVEL: VoiceAudioLevelFrame = {
+  level: 0,
+  bands: [0, 0, 0],
+};
+
 const TARGET_SAMPLE_RATE = 16_000;
 const FALLBACK_CHUNK_SAMPLES = 1_600;
+// 1-pole IIR low-pass coefficients at 16 kHz for ~450 Hz (low/mid split) and ~2000 Hz (mid/high split).
+const BAND_LP1_ALPHA = 1 - Math.exp((-2 * Math.PI * 450) / TARGET_SAMPLE_RATE);
+const BAND_LP2_ALPHA = 1 - Math.exp((-2 * Math.PI * 2000) / TARGET_SAMPLE_RATE);
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  if (value >= 1) return 1;
+  return value;
+}
+
+function perceptualEnvelope(rms: number, floor: number, ceiling: number): number {
+  if (rms <= floor) return 0;
+  return clamp01(Math.pow((rms - floor) / ceiling, 0.72));
+}
+
+function smoothEnvelope(prev: number, target: number): number {
+  const factor = target >= prev ? 0.65 : 0.35;
+  const next = prev + (target - prev) * factor;
+  return next < 0.002 ? 0 : clamp01(next);
+}
+
+/**
+ * Stateful time-domain RMS + 3-band envelope analyzer for 16 kHz mono Int16LE PCM frames.
+ * Zero per-sample allocations; safe for both AudioWorklet and ScriptProcessor paths.
+ */
+export function createVoiceAudioLevelAnalyzer(): {
+  pushPcm16(pcmBuffer: ArrayBuffer): VoiceAudioLevelFrame;
+  reset(): void;
+} {
+  let lp1 = 0;
+  let lp2 = 0;
+  let smoothLevel = 0;
+  let smoothLow = 0;
+  let smoothMid = 0;
+  let smoothHigh = 0;
+
+  return {
+    pushPcm16(pcmBuffer: ArrayBuffer): VoiceAudioLevelFrame {
+      const sampleCount = Math.floor(pcmBuffer.byteLength / 2);
+      if (sampleCount <= 0) {
+        return {
+          level: smoothLevel,
+          bands: [smoothLow, smoothMid, smoothHigh],
+        };
+      }
+      const view = new Int16Array(pcmBuffer, 0, sampleCount);
+      let totalSq = 0;
+      let lowSq = 0;
+      let midSq = 0;
+      let highSq = 0;
+
+      for (let i = 0; i < sampleCount; i += 1) {
+        const s = (view[i] ?? 0) / 32768;
+        totalSq += s * s;
+        lp1 += BAND_LP1_ALPHA * (s - lp1);
+        lp2 += BAND_LP2_ALPHA * (s - lp2);
+        const low = lp1;
+        const mid = lp2 - lp1;
+        const high = s - lp2;
+        lowSq += low * low;
+        midSq += mid * mid;
+        highSq += high * high;
+      }
+
+      const rawLevel = perceptualEnvelope(Math.sqrt(totalSq / sampleCount), 0.0025, 0.22);
+      const rawLow = perceptualEnvelope(Math.sqrt(lowSq / sampleCount), 0.002, 0.2);
+      const rawMid = perceptualEnvelope(Math.sqrt(midSq / sampleCount), 0.002, 0.18);
+      const rawHigh = perceptualEnvelope(Math.sqrt(highSq / sampleCount), 0.0018, 0.12);
+
+      smoothLevel = smoothEnvelope(smoothLevel, rawLevel);
+      smoothLow = smoothEnvelope(smoothLow, rawLow);
+      smoothMid = smoothEnvelope(smoothMid, rawMid);
+      smoothHigh = smoothEnvelope(smoothHigh, rawHigh);
+
+      return {
+        level: smoothLevel,
+        bands: [smoothLow, smoothMid, smoothHigh],
+      };
+    },
+    reset(): void {
+      lp1 = 0;
+      lp2 = 0;
+      smoothLevel = 0;
+      smoothLow = 0;
+      smoothMid = 0;
+      smoothHigh = 0;
+    },
+  };
+}
+
+/**
+ * Computes a single-frame RMS + 3-band envelope from a 16 kHz Int16LE PCM buffer.
+ * Exported for deterministic unit testing.
+ */
+export function computePcm16AudioLevel(pcmBuffer: ArrayBuffer): VoiceAudioLevelFrame {
+  const analyzer = createVoiceAudioLevelAnalyzer();
+  return analyzer.pushPcm16(pcmBuffer);
+}
 
 function getAudioContextCtor(): (new (options?: AudioContextOptions) => AudioContext) | null {
   if (typeof window === 'undefined') return null;
@@ -107,6 +219,7 @@ export function downsampleFloat32ToPcm16(input: Float32Array, sourceRate: number
  */
 export async function startVoicePcmCapture(options: {
   readonly onPcmFrame: (pcmBuffer: ArrayBuffer) => void;
+  readonly onAudioLevel?: ((frame: VoiceAudioLevelFrame) => void) | undefined;
   readonly workletUrl?: string | undefined;
   readonly signal?: AbortSignal | undefined;
 }): Promise<VoicePcmCaptureHandle> {
@@ -138,6 +251,14 @@ export async function startVoicePcmCapture(options: {
   let scriptNode: ScriptProcessorNode | null = null;
   let silentGain: GainNode | null = null;
   let stopped = false;
+  const levelAnalyzer = options.onAudioLevel ? createVoiceAudioLevelAnalyzer() : null;
+
+  const emitPcmChunk = (pcmBuffer: ArrayBuffer) => {
+    options.onPcmFrame(pcmBuffer);
+    if (options.onAudioLevel && levelAnalyzer) {
+      options.onAudioLevel(levelAnalyzer.pushPcm16(pcmBuffer));
+    }
+  };
 
   const releaseResources = async () => {
     stopped = true;
@@ -237,7 +358,7 @@ export async function startVoicePcmCapture(options: {
       workletNode.port.onmessage = (evt: MessageEvent) => {
         if (isAborted()) return;
         if (evt.data instanceof ArrayBuffer && evt.data.byteLength > 0) {
-          options.onPcmFrame(evt.data);
+          emitPcmChunk(evt.data);
         }
       };
       sourceNode.connect(workletNode);
@@ -255,7 +376,7 @@ export async function startVoicePcmCapture(options: {
           pending[pendingIdx] = pcm[i]!;
           pendingIdx += 1;
           if (pendingIdx >= FALLBACK_CHUNK_SAMPLES) {
-            options.onPcmFrame(pending.buffer);
+            emitPcmChunk(pending.buffer);
             pending = new Int16Array(FALLBACK_CHUNK_SAMPLES);
             pendingIdx = 0;
           }

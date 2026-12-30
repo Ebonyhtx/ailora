@@ -2487,6 +2487,64 @@
   border-color: color-mix(in srgb, var(--ailora-accent-seal) 45%, var(--ailora-border-subtle));
   color: var(--ailora-accent-seal);
 }
+.settings-voice-callout[data-tone='warn'] {
+  border-color: color-mix(in srgb, var(--ailora-accent-amber) 38%, var(--ailora-border-subtle));
+  color: var(--ailora-text-primary);
+}
+.settings-voice-callout-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ailora-space-10);
+}
+.settings-voice-provider-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ailora-space-12);
+}
+.settings-voice-field-label {
+  font-size: var(--ailora-text-xs);
+  font-weight: 500;
+  color: var(--ailora-text-secondary);
+  white-space: nowrap;
+}
+.settings-voice-provider-select,
+.settings-voice-mode-select {
+  flex: 1 1 220px;
+  max-width: 340px;
+  min-width: 0;
+}
+.settings-voice-privacy-note {
+  margin: 0;
+  font-size: var(--ailora-text-xs);
+  line-height: 1.5;
+  color: var(--ailora-text-muted);
+}
+.settings-voice-cloud-panel {
+  padding: var(--ailora-space-12);
+  border-radius: var(--ailora-radius-medium);
+  border: 1px solid var(--ailora-border-subtle);
+  background: var(--ailora-surface-paper);
+}
+.settings-voice-cloud-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ailora-space-10);
+}
+.settings-voice-input {
+  width: 100%;
+  min-height: 44px;
+  padding: var(--ailora-space-8) var(--ailora-space-12);
+  font-size: var(--ailora-text-xs);
+}
+.settings-voice-cloud-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ailora-space-8);
+}
 .settings-voice-bundle-list {
   display: flex;
   flex-direction: column;
@@ -2562,10 +2620,20 @@
   border-top: 1px solid var(--ailora-border-subtle);
 }
 @media (max-width: 767px) {
+  .settings-voice-provider-row,
   .settings-voice-control-row-stack {
     flex-direction: column;
     align-items: stretch;
     gap: var(--ailora-space-8);
+  }
+  .settings-voice-provider-select,
+  .settings-voice-mode-select {
+    flex: 0 0 auto;
+    max-width: none;
+    width: 100%;
+  }
+  .settings-voice-cloud-grid {
+    grid-template-columns: 1fr;
   }
   .settings-voice-download-row {
     flex-direction: column;

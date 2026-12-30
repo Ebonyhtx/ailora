@@ -65,8 +65,9 @@ describe('theme-init bootstrap', () => {
 
     expect(document.documentElement.dataset.theme).toBe('cotton-paper');
     expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
-      '#faf6ee',
+      '#f7f7f5',
     );
+    expect(document.documentElement.style.backgroundColor).toBe('rgb(247, 247, 245)');
   });
 
   it('applies saved motion intensity before paint and defaults invalid values to full', () => {

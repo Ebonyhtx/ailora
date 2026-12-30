@@ -11,11 +11,8 @@ export interface SoundBarSpec {
 }
 
 /**
- * Wispr Flow-inspired streaming waveform capsule:
- *   - Unformed dotted audio pulses glide IN from the left edge into the rounded capsule
- *   - 9 integer-snapped vertical equalizer bars breathe smoothly inside the capsule
- *   - A clean continuous polished ribbon glides OUT to the right edge
- * Zero fake gibberish text; 100% GPU `transform` + `opacity` choreography.
+ * Compact companion caption equalizer bars driven by presence and progress states.
+ * 100% GPU `transform` + `opacity` choreography; composer voice wave uses `FluidSilkWave`.
  */
 export const SOUND_BAR_SPECS: Readonly<Record<SoundRibbonState, readonly SoundBarSpec[]>> = {
   idle: [
@@ -145,11 +142,10 @@ export function SoundRibbon({
   const allBars = SOUND_BAR_SPECS[state];
   const bars = variant === 'caption' ? allBars.slice(1, 8) : allBars;
   const viewBox = variant === 'caption' ? '8 0 56 20' : '0 0 72 20';
-  const showFlow = variant === 'dock' && state !== 'idle' && state !== 'done';
 
-  const waveSvg = (
+  return (
     <svg
-      className={`sound-ribbon sound-ribbon-${variant} ${showFlow ? '' : className}`.trim()}
+      className={`sound-ribbon sound-ribbon-${variant} ${className}`.trim()}
       data-state={state}
       data-variant={variant}
       data-reduced={reduced ? 'true' : 'false'}
@@ -179,43 +175,5 @@ export function SoundRibbon({
         />
       ))}
     </svg>
-  );
-
-  if (variant !== 'dock') {
-    return waveSvg;
-  }
-
-  const streamBars = Array.from({ length: 24 }, (_, idx) => idx);
-  const active = state !== 'idle' && state !== 'done';
-
-  return (
-    <span
-      className={`wispr-stream-shell ${className}`.trim()}
-      data-state={state}
-      data-active={active ? 'true' : 'false'}
-      data-reduced={reduced ? 'true' : 'false'}
-      data-soft={soft ? 'true' : 'false'}
-      aria-hidden="true"
-    >
-      <span className="wispr-stream-crest" />
-      <span className="wispr-stream-viewport">
-        {streamBars.map((idx) => {
-          const amp = 0.42 + (Math.sin(idx * 1.45) + 1) * 0.29 + (Math.cos(idx * 2.3) + 1) * 0.14;
-          return (
-            <span
-              key={idx}
-              className="wispr-stream-bar"
-              style={
-                {
-                  '--wispr-i': idx,
-                  '--wispr-amp': amp.toFixed(2),
-                  animationDelay: `${-(idx * (soft ? 160 : 120))}ms`,
-                } as React.CSSProperties
-              }
-            />
-          );
-        })}
-      </span>
-    </span>
   );
 }

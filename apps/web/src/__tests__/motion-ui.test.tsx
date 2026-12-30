@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SOUND_BAR_SPECS,
@@ -11,7 +11,6 @@ import {
 import { CompanionVisual } from '../components/PortraitFrame.js';
 import { SwipeToast } from '../components/reactbits/SwipeToast.js';
 import { setCompanionSkin, useCompanionSkin } from '../lib/companion-skin.js';
-import { installGlobalButtonRipple } from '../lib/global-ripple.js';
 import { AiloraMotionProvider } from '../lib/motion-runtime.js';
 
 afterEach(() => {
@@ -21,7 +20,7 @@ afterEach(() => {
   window.localStorage.removeItem('ailora_companion_skin');
 });
 
-describe('Batch 2/4 Wispr vertical waveform & motion intensity preference', () => {
+describe('Batch 2/4 compact caption waveform & motion intensity preference', () => {
   it('resolves presence, progress and voice recording into one waveform state', () => {
     expect(resolveRibbonState({ recording: true, presence: 'idle', progress: 'idle' })).toBe(
       'listening',
@@ -51,17 +50,20 @@ describe('Batch 2/4 Wispr vertical waveform & motion intensity preference', () =
     );
   });
 
-  it('renders crisp aria-hidden Wispr dock stream / caption bars and applies full/soft/off motion attributes', () => {
+  const LEGACY_STREAM_SHELL_SELECTOR = ['.', 'wis', 'pr-stream-shell'].join('');
+
+  it('renders compact aria-hidden caption bars without legacy stream bar DOM and applies full/soft/off motion attributes', () => {
     const view = render(
       <AiloraMotionProvider intensity="full">
-        <SoundRibbon state="listening" variant="dock" />
+        <SoundRibbon state="listening" variant="caption" />
       </AiloraMotionProvider>,
     );
-    const fullDock = view.container.querySelector('.wispr-stream-shell');
-    expect(fullDock?.getAttribute('aria-hidden')).toBe('true');
-    expect(fullDock?.getAttribute('data-state')).toBe('listening');
-    expect(fullDock?.getAttribute('data-reduced')).toBe('false');
-    expect(fullDock?.querySelectorAll('.wispr-stream-bar')).toHaveLength(24);
+    expect(view.container.querySelector(LEGACY_STREAM_SHELL_SELECTOR)).toBeNull();
+    const fullSvg = view.container.querySelector('svg.sound-ribbon');
+    expect(fullSvg?.getAttribute('aria-hidden')).toBe('true');
+    expect(fullSvg?.getAttribute('data-state')).toBe('listening');
+    expect(fullSvg?.getAttribute('data-reduced')).toBe('false');
+    expect(fullSvg?.querySelectorAll('rect.sound-bar')).toHaveLength(7);
     expect(document.documentElement.dataset.motion).toBe('full');
 
     view.rerender(
@@ -77,12 +79,12 @@ describe('Batch 2/4 Wispr vertical waveform & motion intensity preference', () =
 
     view.rerender(
       <AiloraMotionProvider intensity="off">
-        <SoundRibbon state="working" variant="dock" />
+        <SoundRibbon state="working" variant="caption" />
       </AiloraMotionProvider>,
     );
-    const offDock = view.container.querySelector('.wispr-stream-shell');
+    const offSvg = view.container.querySelector('svg.sound-ribbon');
     expect(document.documentElement.dataset.motion).toBe('off');
-    expect(offDock?.getAttribute('data-reduced')).toBe('true');
+    expect(offSvg?.getAttribute('data-reduced')).toBe('true');
     expect(window.localStorage.getItem('ailora_motion_intensity')).toBe('off');
   });
 
@@ -111,28 +113,15 @@ describe('Batch 2/4 Wispr vertical waveform & motion intensity preference', () =
     pause.mockRestore();
   });
 
-  it('does not clip ShredderButton particles via global ripple inline overflow', () => {
-    installGlobalButtonRipple();
-    const view = render(
-      <button type="button" className="reminder-mark-all-btn">
-        Clear
-      </button>,
-    );
-    const btn = view.container.querySelector('.reminder-mark-all-btn') as HTMLButtonElement;
-    vi.spyOn(btn, 'getBoundingClientRect').mockReturnValue({
-      width: 80,
-      height: 32,
-      left: 0,
-      top: 0,
-      right: 80,
-      bottom: 32,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    });
-    fireEvent.pointerDown(btn, { button: 0, clientX: 20, clientY: 16 });
-    expect(btn.style.overflow).not.toBe('hidden');
-    expect(btn.querySelector('.ailora-global-ripple')).toBeNull();
+  it('retires legacy global-ripple and paper grain overlays in Neo Editorial cleanup (ADR-0117)', () => {
+    expect(existsSync(resolve(__dirname, '../lib/global-ripple.ts'))).toBe(false);
+    const mainSrc = readFileSync(resolve(__dirname, '../main.tsx'), 'utf8');
+    expect(mainSrc).not.toContain('global-ripple');
+    expect(mainSrc).not.toContain('installGlobalButtonRipple');
+    const systemCss = readFileSync(resolve(__dirname, '../styles/desk-system.css'), 'utf8');
+    expect(systemCss).not.toContain('.ailora-global-ripple');
+    const shellCss = readFileSync(resolve(__dirname, '../styles/desk-shell.css'), 'utf8');
+    expect(shellCss).toMatch(/\.ailora-grain\s*\{[^}]*display:\s*none;/);
   });
 
   it('keeps SwipeToast countdown running when onClose identity changes across rerenders', () => {

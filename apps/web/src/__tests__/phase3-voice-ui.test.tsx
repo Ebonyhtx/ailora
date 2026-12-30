@@ -297,6 +297,7 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
       detail: null,
       config: {
         enabled: true,
+        provider: 'local',
         mirror: 'modelscope',
         idle_unload_minutes: 10,
         post_correction_enabled: true,
@@ -335,6 +336,18 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
         bytes_downloaded: 0,
         bytes_total: null,
         error: null,
+      },
+      cloud: {
+        volcengine_asr: {
+          configured: false,
+          app_id: null,
+          resource_id: 'volc.seedasr.sauc.duration',
+        },
+        dashscope_asr: {
+          configured: false,
+          model: 'qwen3-asr-flash-realtime',
+          workspace_id: null,
+        },
       },
     };
 
@@ -567,6 +580,7 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
       detail: null,
       config: {
         enabled: true,
+        provider: 'local',
         mirror: 'huggingface',
         idle_unload_minutes: 20,
         post_correction_enabled: true,
@@ -605,6 +619,18 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
         bytes_downloaded: 0,
         bytes_total: null,
         error: null,
+      },
+      cloud: {
+        volcengine_asr: {
+          configured: false,
+          app_id: null,
+          resource_id: 'volc.seedasr.sauc.duration',
+        },
+        dashscope_asr: {
+          configured: false,
+          model: 'qwen3-asr-flash-realtime',
+          workspace_id: null,
+        },
       },
     };
     vi.spyOn(ailoraApi, 'getVoiceStatus').mockResolvedValue(readyStatus);

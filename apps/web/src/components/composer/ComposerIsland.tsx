@@ -218,6 +218,15 @@ export const ComposerIsland = memo(
           ? { label: copy.voiceOpenSettings, onAction: onOpenVoiceSettings }
           : undefined;
         switch (kind) {
+          case 'VOICE_CLOUD_NOT_CONFIGURED':
+            onNotifyError(copy.common.voiceCloudNotConfigured, settingsAction);
+            return;
+          case 'VOICE_CLOUD_AUTH_FAILED':
+            onNotifyError(copy.common.voiceCloudAuthFailed, settingsAction);
+            return;
+          case 'VOICE_CLOUD_UNAVAILABLE':
+            onNotifyError(copy.common.voiceCloudUnavailable, settingsAction);
+            return;
           case 'VOICE_MODELS_MISSING':
             onNotifyError(copy.voiceModelsMissing, settingsAction);
             return;
@@ -694,6 +703,9 @@ export const ComposerIsland = memo(
         connectionNotice={connectionNotice}
         recording={voice.recording}
         voiceState={voice.state}
+        audioLevelRef={voice.audioLevelRef}
+        voiceInputMode={voice.inputMode}
+        voicePausedByManualEdit={voice.pausedByManualEdit}
         presence={presence}
         progress={progress}
         onChangeText={handleChangeText}
@@ -709,6 +721,8 @@ export const ComposerIsland = memo(
         onStageFiles={stageFiles}
         onRemoveAttachment={handleRemoveAttachment}
         onToggleVoice={voice.toggle}
+        onVoicePressStart={voice.pressStart}
+        onVoicePressEnd={voice.pressEnd}
         onCancelVoice={voice.cancel}
         streaming={streaming}
         onStop={onStop}

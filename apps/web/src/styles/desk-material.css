@@ -196,120 +196,67 @@
     background: var(--ailora-accent-seal);
   }
 
-  /* ---------------------------------------------------------------- Wispr left-in / right-out streaming capsule */
-  /* ---------------------------------------------------------------- True Wispr Flow left-to-right streaming ribbon */
-  .wispr-stream-shell {
-    position: relative;
-    display: inline-flex;
+  /* ---------------------------------------------------------------- Compact Fluid Silk Voice Wave (ADR-0117) */
+  .composer-voice-strip {
+    display: flex;
     align-items: center;
-    justify-content: center;
-    width: min(100%, 400px);
-    height: 30px;
-    padding: 0 var(--ailora-space-8);
-    border-radius: var(--ailora-radius-pill);
-    overflow: hidden;
-    isolation: isolate;
-    background: color-mix(in srgb, var(--ailora-surface-subtle) 65%, transparent);
-    border: 1px solid color-mix(in srgb, var(--ailora-border-subtle) 85%, transparent);
-  }
-  .wispr-stream-crest {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: 112px;
-    height: 28px;
-    transform: translate(-50%, -50%);
-    pointer-events: none;
-    background: radial-gradient(
-      ellipse at center,
-      color-mix(in srgb, var(--ailora-accent-seal) 22%, transparent) 0%,
-      transparent 72%
-    );
-    opacity: 0;
-    transition: opacity 220ms ease-out;
-  }
-  .wispr-stream-shell[data-active='true'] .wispr-stream-crest {
-    opacity: 1;
-  }
-  .wispr-stream-viewport {
-    position: relative;
+    gap: var(--ailora-space-8);
     width: 100%;
-    height: 24px;
-    overflow: hidden;
-    -webkit-mask-image: linear-gradient(
-      to right,
-      transparent 0%,
-      var(--ailora-mask-ink) 18%,
-      var(--ailora-mask-ink) 82%,
-      transparent 100%
-    );
-    mask-image: linear-gradient(
-      to right,
-      transparent 0%,
-      var(--ailora-mask-ink) 18%,
-      var(--ailora-mask-ink) 82%,
-      transparent 100%
-    );
+    min-height: 26px;
+    padding: 0;
+    border: 0;
+    background: transparent;
   }
-  .wispr-stream-bar {
+  .fluid-silk-wave {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 96px;
+    height: 26px;
+    overflow: hidden;
+    border: 0;
+    background: transparent;
+  }
+  .fluid-silk-wave-canvas {
+    display: block;
+    width: 100%;
+    height: 26px;
+    background: transparent;
+  }
+  .fluid-silk-wave-hairline {
     position: absolute;
     left: 0;
+    right: 0;
     top: 50%;
-    width: 4px;
-    height: 20px;
-    margin-top: -10px;
-    border-radius: var(--ailora-radius-pill);
+    height: 1px;
+    opacity: 0.65;
     background: linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--ailora-accent-seal) 88%, #ffffff) 0%,
-      var(--ailora-accent-seal) 52%,
-      color-mix(in srgb, var(--ailora-text-primary) 72%, var(--ailora-accent-seal)) 100%
+      90deg,
+      transparent 0%,
+      var(--ailora-accent-seal) 50%,
+      transparent 100%
     );
-    opacity: 0;
-    transform: translate3d(-12px, 0, 0) scaleY(0.24);
-    will-change: transform, opacity;
   }
-  .wispr-stream-shell[data-active='true'] .wispr-stream-bar {
-    animation: wispr-bar-flow 2.88s linear infinite;
+  .fluid-silk-wave[data-state='polishing'] .fluid-silk-wave-hairline {
+    background: linear-gradient(90deg, transparent 0%, var(--ailora-accent) 50%, transparent 100%);
   }
-  .wispr-stream-shell[data-soft='true'][data-active='true'] .wispr-stream-bar {
-    animation-duration: 3.84s;
+  .fluid-silk-wave[data-state='paused'] .fluid-silk-wave-hairline {
+    opacity: 0.4;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      var(--ailora-text-muted) 50%,
+      transparent 100%
+    );
   }
-  .wispr-stream-shell[data-reduced='true'] .wispr-stream-bar {
-    animation: none !important;
-    opacity: 0.45;
-    transform: translate3d(calc(var(--wispr-i, 0) * 16px), 0, 0)
-      scaleY(calc(0.24 + var(--wispr-amp, 0.5) * 0.4));
+  .composer-voice-label {
+    flex-shrink: 0;
+    font-size: var(--ailora-text-xs);
+    line-height: 1.3;
+    color: var(--ailora-text-muted);
+    white-space: nowrap;
   }
-  @keyframes wispr-bar-flow {
-    0% {
-      transform: translate3d(-10px, 0, 0) scaleY(0.18);
-      opacity: 0;
-    }
-    14% {
-      transform: translate3d(44px, 0, 0) scaleY(calc(0.32 * var(--wispr-amp, 0.7)));
-      opacity: 0.48;
-    }
-    38% {
-      transform: translate3d(134px, 0, 0) scaleY(calc(0.76 * var(--wispr-amp, 0.85)));
-      opacity: 0.88;
-    }
-    50% {
-      transform: translate3d(182px, 0, 0) scaleY(calc(1.06 * var(--wispr-amp, 0.9)));
-      opacity: 1;
-    }
-    62% {
-      transform: translate3d(230px, 0, 0) scaleY(calc(0.72 * var(--wispr-amp, 0.85)));
-      opacity: 0.86;
-    }
-    86% {
-      transform: translate3d(324px, 0, 0) scaleY(calc(0.28 * var(--wispr-amp, 0.7)));
-      opacity: 0.42;
-    }
-    100% {
-      transform: translate3d(392px, 0, 0) scaleY(0.16);
-      opacity: 0;
-    }
+  .composer-voice-label[data-paused='true'] {
+    color: var(--ailora-accent-amber);
   }
   .sound-flow-shell {
     display: inline-flex;
@@ -544,17 +491,17 @@
       transform var(--ailora-motion-base, 240ms) var(--ailora-easing-calm, ease-out);
   }
   .composer-ribbon-slot[data-active='true'] {
-    min-height: 36px;
+    min-height: 28px;
     height: auto;
-    margin-top: var(--ailora-space-4);
-    padding-bottom: var(--ailora-space-4);
+    margin-top: var(--ailora-space-2);
+    padding: 0 var(--ailora-space-6);
+    pointer-events: auto;
     opacity: 1;
   }
   .composer-pill {
     border-radius: var(--ailora-radius-card);
-    border-color: color-mix(in srgb, var(--ailora-border-strong) 72%, transparent);
-    background: color-mix(in srgb, var(--ailora-surface-elevated) 91%, transparent);
-    backdrop-filter: blur(18px) saturate(1.04);
+    border-color: var(--ailora-border-subtle);
+    background: var(--ailora-surface-elevated);
     box-shadow: var(--ailora-shadow-card), var(--ailora-highlight-top);
     transition:
       transform var(--ailora-motion-base, 240ms) var(--ailora-easing-calm, ease-out),
@@ -1106,10 +1053,9 @@
   }
   .settings-card {
     border-radius: var(--ailora-radius-card);
-    border-color: color-mix(in srgb, var(--ailora-border-subtle) 82%, transparent);
-    background: color-mix(in srgb, var(--ailora-surface-elevated) 90%, transparent);
-    box-shadow: var(--ailora-shadow-soft), var(--ailora-highlight-top);
-    backdrop-filter: blur(10px);
+    border-color: var(--ailora-border-subtle);
+    background: var(--ailora-surface-elevated);
+    box-shadow: var(--ailora-shadow-soft);
   }
   .settings-tab {
     position: relative;

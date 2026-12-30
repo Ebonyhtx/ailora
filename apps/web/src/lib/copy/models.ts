@@ -279,6 +279,35 @@ export interface ModelsCopy {
   readonly voiceStatusRuntimeMissing: string;
   readonly voiceStatusDisabled: string;
   readonly voiceStatusError: string;
+  readonly voiceStatusCloudUnconfigured: string;
+  readonly voiceProviderLabel: string;
+  readonly voiceProviderLocal: string;
+  readonly voiceProviderVolcengine: string;
+  readonly voiceProviderDashscope: string;
+  readonly voiceCloudMissingKeyNotice: string;
+  readonly voiceCloudOpenConfigBtn: string;
+  readonly voiceCloudPrivacyNote: string;
+  readonly voiceCloudSectionTitle: string;
+  readonly voiceVolcAppIdLabel: string;
+  readonly voiceVolcAppIdPlaceholder: string;
+  readonly voiceVolcResourceIdLabel: string;
+  readonly voiceVolcResourceIdPlaceholder: string;
+  readonly voiceVolcTokenLabel: string;
+  readonly voiceVolcTokenPlaceholder: string;
+  readonly voiceDashModelLabel: string;
+  readonly voiceDashModelQwen3: string;
+  readonly voiceDashModelFunAsr: string;
+  readonly voiceDashWorkspaceLabel: string;
+  readonly voiceDashWorkspacePlaceholder: string;
+  readonly voiceDashApiKeyLabel: string;
+  readonly voiceDashApiKeyPlaceholder: string;
+  readonly voiceSecretConfiguredPlaceholder: string;
+  readonly voiceSecretConfiguredBadge: string;
+  readonly voiceSaveCloudBtn: string;
+  readonly voiceClearCloudSecretBtn: string;
+  readonly voiceInputModeLabel: string;
+  readonly voiceInputModeToggle: string;
+  readonly voiceInputModeHold: string;
   readonly voiceEnableLabel: string;
   readonly voiceEnableDesc: string;
   readonly voiceMirrorLabel: string;
@@ -590,9 +619,9 @@ export const MODELS_ZH: ModelsCopy = {
   usagePriceNotListed: '未收录价格',
   usageFootnote: '部分调用使用了未收录官方价格的模型，这部分未计入估算金额。',
 
-  // Local voice input card (inside Models tab)
-  voiceTitle: '本地语音输入',
-  voiceDesc: '纯本地语音转文字，音频不离开本机；默认开启智能标点与常用词纠错。',
+  // Voice input card (inside Models tab)
+  voiceTitle: '语音输入',
+  voiceDesc: '默认本机语音转文字，音频不离开本机；也可按需切换云端实时识别。',
   voiceStatusReady: '已就绪',
   voiceStatusRunning: '运行中',
   voiceStatusDownloading: '下载中',
@@ -600,7 +629,38 @@ export const MODELS_ZH: ModelsCopy = {
   voiceStatusRuntimeMissing: '缺少本地运行环境',
   voiceStatusDisabled: '已关闭',
   voiceStatusError: '需要处理',
-  voiceEnableLabel: '启用本地语音听写',
+  voiceStatusCloudUnconfigured: '待配置密钥',
+  voiceProviderLabel: '识别引擎',
+  voiceProviderLocal: '本地语音（默认 · 音频不离机）',
+  voiceProviderVolcengine: '火山引擎 Seed-ASR 2.0（云端实时）',
+  voiceProviderDashscope: '阿里云百炼实时语音（云端实时）',
+  voiceCloudMissingKeyNotice:
+    '当前已选云端实时识别，但尚未填写密钥。请展开下方设置区域填入并保存后再开始听写。',
+  voiceCloudOpenConfigBtn: '展开填写密钥',
+  voiceCloudPrivacyNote:
+    '音频仅在内存中实时流式传输至所选云端语音服务，不写入磁盘；密钥已加密保存。',
+  voiceCloudSectionTitle: '云端语音凭据',
+  voiceVolcAppIdLabel: 'App ID',
+  voiceVolcAppIdPlaceholder: '填写火山引擎语音应用的 App ID',
+  voiceVolcResourceIdLabel: 'Resource ID',
+  voiceVolcResourceIdPlaceholder: '默认 volc.seedasr.sauc.duration',
+  voiceVolcTokenLabel: 'Access Token',
+  voiceVolcTokenPlaceholder: '粘贴 Access Token（保存后加密，不再显示明文）',
+  voiceDashModelLabel: '实时识别模型',
+  voiceDashModelQwen3: 'Qwen3-ASR-Flash-Realtime（推荐）',
+  voiceDashModelFunAsr: 'Fun-ASR-Realtime',
+  voiceDashWorkspaceLabel: '业务空间 ID（可选）',
+  voiceDashWorkspacePlaceholder: '留空使用默认空间',
+  voiceDashApiKeyLabel: 'API Key',
+  voiceDashApiKeyPlaceholder: '粘贴百炼 API Key（保存后加密，不再显示明文）',
+  voiceSecretConfiguredPlaceholder: '已加密保存 · 输入新密钥可更新',
+  voiceSecretConfiguredBadge: '密钥已加密保存',
+  voiceSaveCloudBtn: '保存云端配置',
+  voiceClearCloudSecretBtn: '清除已存密钥',
+  voiceInputModeLabel: '麦克风触发方式',
+  voiceInputModeToggle: '点击开始 / 再次点击结束',
+  voiceInputModeHold: '按住说话 / 松开结束',
+  voiceEnableLabel: '启用语音听写',
   voiceEnableDesc: '在输入框右侧点击麦克风，边说边出字，说完自动补标点。',
   voiceMirrorLabel: '模型下载源',
   voiceMirrorModelscope: '国内加速镜像',
@@ -633,13 +693,13 @@ export const MODELS_ZH: ModelsCopy = {
   voiceBuiltinHotwordsDescTemplate:
     '默认包含 {count} 个高频中英混读词（如 GitHub、Docker、TypeScript、Cloudflare、MCP 等）。',
   voiceHotwordsRequiresPolishNote: '热词校正仅在开启上方「大模型轻度润色」时生效。',
-  voiceSavedToast: '本地语音设置已保存。',
+  voiceSavedToast: '语音输入设置已保存。',
   voiceDownloadStartedToast: '已开始下载本地语音模型。',
   voiceDownloadCancelledToast: '已取消下载。',
   voiceUnloadedToast: '已释放本地语音模型占用的内存。',
   voiceRuntimeHelp:
     '请在本机安装 Python 3 与 sherpa-onnx（pip install sherpa-onnx），完成后刷新即可启用。',
-  voiceAdvancedLabel: '自定义热词与模型维护',
+  voiceAdvancedLabel: '识别偏好、密钥与热词',
   voiceModelsReadySummary: (count: number) => `${count} 个本地语音模型已就绪`,
 };
 
@@ -923,10 +983,10 @@ export const MODELS_EN: ModelsCopy = {
   usageFootnote:
     'Some calls use models outside the built-in official price list; those calls are excluded from the estimate.',
 
-  // Local voice input card (inside Models tab)
-  voiceTitle: 'Local Voice Input',
+  // Voice input card (inside Models tab)
+  voiceTitle: 'Voice Input',
   voiceDesc:
-    'Runs fully locally on this host with no third-party voice APIs; smart punctuation and common glossary correction are enabled automatically.',
+    'Local speech-to-text by default with audio staying on this host; optional cloud realtime recognition is available.',
   voiceStatusReady: 'Ready',
   voiceStatusRunning: 'Active',
   voiceStatusDownloading: 'Downloading',
@@ -934,7 +994,38 @@ export const MODELS_EN: ModelsCopy = {
   voiceStatusRuntimeMissing: 'Runtime missing',
   voiceStatusDisabled: 'Disabled',
   voiceStatusError: 'Attention needed',
-  voiceEnableLabel: 'Enable local voice dictation',
+  voiceStatusCloudUnconfigured: 'Credentials needed',
+  voiceProviderLabel: 'Recognition engine',
+  voiceProviderLocal: 'Local voice (Default - stays on device)',
+  voiceProviderVolcengine: 'Volcengine Seed-ASR 2.0 (Cloud realtime)',
+  voiceProviderDashscope: 'Alibaba Cloud Bailian Realtime ASR (Cloud)',
+  voiceCloudMissingKeyNotice:
+    'Cloud realtime recognition is selected, but credentials are missing. Open the section below to enter and save them before dictating.',
+  voiceCloudOpenConfigBtn: 'Open credential settings',
+  voiceCloudPrivacyNote:
+    'Audio streams in memory only to the selected cloud speech service and is never saved to disk; credentials are stored encrypted.',
+  voiceCloudSectionTitle: 'Cloud speech credentials',
+  voiceVolcAppIdLabel: 'App ID',
+  voiceVolcAppIdPlaceholder: 'Enter your Volcengine speech App ID',
+  voiceVolcResourceIdLabel: 'Resource ID',
+  voiceVolcResourceIdPlaceholder: 'Default: volc.seedasr.sauc.duration',
+  voiceVolcTokenLabel: 'Access Token',
+  voiceVolcTokenPlaceholder: 'Paste Access Token (encrypted on save, never shown again)',
+  voiceDashModelLabel: 'Realtime model',
+  voiceDashModelQwen3: 'Qwen3-ASR-Flash-Realtime (Recommended)',
+  voiceDashModelFunAsr: 'Fun-ASR-Realtime',
+  voiceDashWorkspaceLabel: 'Workspace ID (optional)',
+  voiceDashWorkspacePlaceholder: 'Leave blank for default workspace',
+  voiceDashApiKeyLabel: 'API Key',
+  voiceDashApiKeyPlaceholder: 'Paste Bailian API Key (encrypted on save, never shown again)',
+  voiceSecretConfiguredPlaceholder: 'Encrypted & saved - enter a new key to update',
+  voiceSecretConfiguredBadge: 'Encrypted key saved',
+  voiceSaveCloudBtn: 'Save cloud config',
+  voiceClearCloudSecretBtn: 'Clear saved key',
+  voiceInputModeLabel: 'Microphone trigger',
+  voiceInputModeToggle: 'Click to start / click to stop',
+  voiceInputModeHold: 'Hold to speak / release to stop',
+  voiceEnableLabel: 'Enable voice dictation',
   voiceEnableDesc:
     'Click the microphone in the composer for live streaming drafts and punctuated final text.',
   voiceMirrorLabel: 'Model download source',
@@ -971,12 +1062,12 @@ export const MODELS_EN: ModelsCopy = {
     'Includes {count} common bilingual terms (such as GitHub, Docker, TypeScript, Cloudflare, and MCP).',
   voiceHotwordsRequiresPolishNote:
     'Glossary correction applies only while Light model proofreading above is enabled.',
-  voiceSavedToast: 'Local voice settings saved.',
+  voiceSavedToast: 'Voice input settings saved.',
   voiceDownloadStartedToast: 'Started downloading local voice models.',
   voiceDownloadCancelledToast: 'Download cancelled.',
   voiceUnloadedToast: 'Released local voice model memory.',
   voiceRuntimeHelp:
     'Install Python 3 and sherpa-onnx (pip install sherpa-onnx) on this host to enable local recognition.',
-  voiceAdvancedLabel: 'Custom glossary & model maintenance',
+  voiceAdvancedLabel: 'Preferences, credentials & glossary',
   voiceModelsReadySummary: (count: number) => `${count} local voice models ready`,
 };

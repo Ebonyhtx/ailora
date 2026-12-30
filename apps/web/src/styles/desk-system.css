@@ -946,18 +946,9 @@
     }
   }
 
-  /* ---------------------------------------------------------------- Magic UI RippleButton + Global Delegated Ripple */
+  /* ---------------------------------------------------------------- Magic UI RippleButton */
   .animate-rippling {
     animation: ailora-rippling var(--duration, 560ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  }
-  .ailora-global-ripple {
-    position: absolute;
-    border-radius: var(--ailora-radius-pill);
-    pointer-events: none;
-    background: color-mix(in srgb, var(--ailora-text-primary) 26%, transparent);
-    transform: scale(0);
-    opacity: 0.42;
-    animation: ailora-rippling 540ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
   @keyframes ailora-rippling {
     0% {

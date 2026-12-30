@@ -1,12 +1,31 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { VoiceWsServerFrameSchema, type VoiceErrorCode } from '@ailora/protocol';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import {
+  VoiceStatusPayloadSchema,
+  VoiceWsServerFrameSchema,
+  type VoiceErrorCode,
+  type VoiceInputMode,
+} from '@ailora/protocol';
+import { ailoraApi } from '../lib/api.js';
+import {
+  EMPTY_VOICE_AUDIO_LEVEL,
   VoiceCaptureError,
   startVoicePcmCapture,
+  type VoiceAudioLevelFrame,
   type VoiceCaptureErrorCode,
   type VoicePcmCaptureHandle,
 } from '../lib/voice-capture.js';
 import type { LocaleCode } from '../lib/types.js';
+
+export const VOICE_CONFIG_UPDATED_EVENT = 'ailora:voice-config-updated';
+
+export function notifyVoiceConfigUpdated(inputMode: VoiceInputMode): void {
+  if (typeof window === 'undefined' || typeof CustomEvent === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent<{ readonly inputMode: VoiceInputMode }>(VOICE_CONFIG_UPDATED_EVENT, {
+      detail: { inputMode },
+    }),
+  );
+}
 
 export type VoiceDictationState = 'idle' | 'listening' | 'polishing';
 
@@ -62,6 +81,8 @@ export interface UseVoiceDictationOptions {
   /** Optional injection for deterministic unit tests (defaults to browser WebSocket + AudioWorklet). */
   readonly createWebSocket?: ((url: string) => WebSocket) | undefined;
   readonly startCapture?: typeof startVoicePcmCapture | undefined;
+  readonly initialInputMode?: VoiceInputMode | undefined;
+  readonly fetchVoiceStatus?: (() => Promise<unknown>) | undefined;
 }
 
 export interface UseVoiceDictationReturn {
@@ -69,7 +90,12 @@ export interface UseVoiceDictationReturn {
   readonly recording: boolean;
   readonly polishing: boolean;
   readonly frozenByManualEdit: boolean;
+  readonly pausedByManualEdit: boolean;
+  readonly inputMode: VoiceInputMode;
+  readonly audioLevelRef: MutableRefObject<VoiceAudioLevelFrame>;
   readonly toggle: () => void;
+  readonly pressStart: () => void;
+  readonly pressEnd: () => void;
   readonly stop: () => void;
   readonly cancel: () => void;
   /** Stops and discards in-flight dictation without rolling back the current draft (used on send/replace). */
@@ -79,7 +105,7 @@ export interface UseVoiceDictationReturn {
   readonly applyDictationSegment: (segment: string, isFinal: boolean) => void;
 }
 
-const POLISHING_FAILSAFE_TIMEOUT_MS = 5_000;
+const POLISHING_FAILSAFE_TIMEOUT_MS = 6_000;
 
 function buildVoiceWsUrl(ticket?: string): string {
   if (typeof window === 'undefined') return 'ws://localhost/ws/voice';
@@ -111,13 +137,19 @@ export function useVoiceDictation({
   setComposerText,
   createWebSocket,
   startCapture = startVoicePcmCapture,
+  initialInputMode = 'toggle',
+  fetchVoiceStatus,
 }: UseVoiceDictationOptions): UseVoiceDictationReturn {
   const [state, setState] = useState<VoiceDictationState>('idle');
   const [frozenByManualEdit, setFrozenByManualEdit] = useState(false);
+  const [inputMode, setInputMode] = useState<VoiceInputMode>(initialInputMode);
 
+  const audioLevelRef = useRef<VoiceAudioLevelFrame>(EMPTY_VOICE_AUDIO_LEVEL);
   const stateRef = useRef<VoiceDictationState>('idle');
   const threadIdRef = useRef<string | undefined>(threadId);
   threadIdRef.current = threadId;
+  const fetchVoiceStatusRef = useRef(fetchVoiceStatus);
+  fetchVoiceStatusRef.current = fetchVoiceStatus;
   const wsRef = useRef<WebSocket | null>(null);
   const captureRef = useRef<VoicePcmCaptureHandle | null>(null);
   const captureAbortRef = useRef<AbortController | null>(null);
@@ -248,6 +280,7 @@ export function useVoiceDictation({
   );
 
   const stopCaptureOnly = useCallback(() => {
+    audioLevelRef.current = EMPTY_VOICE_AUDIO_LEVEL;
     const abort = captureAbortRef.current;
     captureAbortRef.current = null;
     abort?.abort();
@@ -288,6 +321,17 @@ export function useVoiceDictation({
     [clearPolishingTimer, stopCaptureOnly],
   );
 
+  const armPolishingFailsafe = useCallback(() => {
+    clearPolishingTimer();
+    polishingTimerRef.current = setTimeout(() => {
+      polishingTimerRef.current = null;
+      teardownTransport('none');
+      updateState('idle');
+      resetAnchor();
+      preSessionTextRef.current = null;
+    }, POLISHING_FAILSAFE_TIMEOUT_MS);
+  }, [clearPolishingTimer, resetAnchor, teardownTransport, updateState]);
+
   const stop = useCallback(() => {
     // When idle (no WS/capture), still clean anchor state cheaply so draft replacements stay crisp.
     if (!wsRef.current && !captureRef.current && !captureAbortRef.current) {
@@ -304,14 +348,7 @@ export function useVoiceDictation({
       try {
         ws.send(JSON.stringify({ type: 'stop', session_id: sid }));
         updateState('polishing');
-        clearPolishingTimer();
-        polishingTimerRef.current = setTimeout(() => {
-          polishingTimerRef.current = null;
-          teardownTransport('none');
-          updateState('idle');
-          resetAnchor();
-          preSessionTextRef.current = null;
-        }, POLISHING_FAILSAFE_TIMEOUT_MS);
+        armPolishingFailsafe();
         return;
       } catch {
         // fall through to full teardown
@@ -321,7 +358,7 @@ export function useVoiceDictation({
     updateState('idle');
     resetAnchor();
     preSessionTextRef.current = null;
-  }, [clearPolishingTimer, resetAnchor, stopCaptureOnly, teardownTransport, updateState]);
+  }, [armPolishingFailsafe, resetAnchor, stopCaptureOnly, teardownTransport, updateState]);
 
   const discard = useCallback(() => {
     teardownTransport('cancel');
@@ -430,6 +467,9 @@ export function useVoiceDictation({
           return;
         }
         if (frame.kind === 'voice.partial') {
+          if (!stoppingRef.current && stateRef.current === 'polishing') {
+            updateState('listening');
+          }
           applyUtteranceText(frame.utterance_id, frame.text, true);
           return;
         }
@@ -437,8 +477,9 @@ export function useVoiceDictation({
           if (frame.polishing) {
             pendingPolishCountRef.current += 1;
             applyUtteranceText(frame.utterance_id, frame.text, true);
+            updateState('polishing');
             if (stoppingRef.current) {
-              updateState('polishing');
+              armPolishingFailsafe();
             }
           } else {
             applyUtteranceText(frame.utterance_id, frame.text, false);
@@ -455,6 +496,13 @@ export function useVoiceDictation({
               activeUtteranceIdRef.current = null;
               anchorRangeRef.current = null;
             }
+          }
+          if (
+            pendingPolishCountRef.current === 0 &&
+            !stoppingRef.current &&
+            stateRef.current === 'polishing'
+          ) {
+            updateState('listening');
           }
           return;
         }
@@ -495,8 +543,13 @@ export function useVoiceDictation({
     // Start microphone capture synchronously inside the click gesture so iOS Safari unlocks AudioContext!
     const captureAbort = new AbortController();
     captureAbortRef.current = captureAbort;
+    audioLevelRef.current = EMPTY_VOICE_AUDIO_LEVEL;
     void startCapture({
       signal: captureAbort.signal,
+      onAudioLevel: (frame) => {
+        if (sessionSeqRef.current !== mySeq || stoppingRef.current) return;
+        audioLevelRef.current = frame;
+      },
       onPcmFrame: (pcmBuffer) => {
         if (sessionSeqRef.current !== mySeq || stoppingRef.current) return;
         const activeWs = wsRef.current;
@@ -567,6 +620,7 @@ export function useVoiceDictation({
     }
   }, [
     applyUtteranceText,
+    armPolishingFailsafe,
     createWebSocket,
     getCurrentText,
     getSelectionAnchor,
@@ -579,12 +633,64 @@ export function useVoiceDictation({
   ]);
 
   const toggle = useCallback(() => {
+    if (stateRef.current === 'polishing' && stoppingRef.current) {
+      return;
+    }
     if (stateRef.current !== 'idle' || wsRef.current) {
       stop();
       return;
     }
     start();
   }, [start, stop]);
+
+  const pressStart = useCallback(() => {
+    if (stateRef.current !== 'idle' || wsRef.current) return;
+    start();
+  }, [start]);
+
+  const pressEnd = useCallback(() => {
+    if (stateRef.current === 'idle' && !wsRef.current && !captureRef.current) return;
+    if (stoppingRef.current) return;
+    stop();
+  }, [stop]);
+
+  useEffect(() => {
+    let active = true;
+    const loadVoiceMode = async () => {
+      try {
+        const loader = fetchVoiceStatusRef.current ?? (() => ailoraApi.getVoiceStatus());
+        const raw = await loader();
+        if (!active) return;
+        const parsed = VoiceStatusPayloadSchema.safeParse(raw);
+        if (parsed.success) {
+          const nextMode = parsed.data.config.input_mode;
+          setInputMode((prev) => (prev === nextMode ? prev : nextMode));
+        }
+      } catch {
+        // Keep default 'toggle' mode when voice status endpoint is unavailable.
+      }
+    };
+    void loadVoiceMode();
+
+    const onVoiceConfigUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ readonly inputMode?: VoiceInputMode }>).detail;
+      const nextMode = detail?.inputMode;
+      if (nextMode === 'toggle' || nextMode === 'hold') {
+        setInputMode((prev) => (prev === nextMode ? prev : nextMode));
+      } else {
+        void loadVoiceMode();
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener(VOICE_CONFIG_UPDATED_EVENT, onVoiceConfigUpdated);
+    }
+    return () => {
+      active = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(VOICE_CONFIG_UPDATED_EVENT, onVoiceConfigUpdated);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -597,7 +703,12 @@ export function useVoiceDictation({
     recording: state === 'listening',
     polishing: state === 'polishing',
     frozenByManualEdit,
+    pausedByManualEdit: frozenByManualEdit,
+    inputMode,
+    audioLevelRef,
     toggle,
+    pressStart,
+    pressEnd,
     stop,
     cancel,
     discard,

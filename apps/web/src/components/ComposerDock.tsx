@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent, RefObject } from 'react';
-import type { PresenceState, ProgressState } from '@ailora/protocol';
-import { Film, Square as Stop, Target } from 'lucide-react';
+import type { KeyboardEvent, PointerEvent, RefObject } from 'react';
+import type { PresenceState, ProgressState, VoiceInputMode } from '@ailora/protocol';
+import { Film, Loader2, Square as Stop, Target } from 'lucide-react';
 import { Tooltip } from './ui/Tooltip.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
-import { SoundRibbon } from './motion/SoundRibbon.js';
+import { FluidSilkWave } from './motion/FluidSilkWave.js';
 import { BorderBeam } from './magicui/border-beam.js';
+import type { VoiceAudioLevelFrame } from '../lib/voice-capture.js';
 import {
   AnimatedArrowUp,
   AnimatedMicrophone,
@@ -59,6 +60,9 @@ export interface ComposerDockProps {
     | undefined;
   readonly recording: boolean;
   readonly voiceState?: 'idle' | 'listening' | 'polishing' | undefined;
+  readonly audioLevelRef?: RefObject<VoiceAudioLevelFrame> | undefined;
+  readonly voiceInputMode?: VoiceInputMode | undefined;
+  readonly voicePausedByManualEdit?: boolean | undefined;
   readonly streaming?: boolean | undefined;
   readonly presence?: PresenceState | undefined;
   readonly progress?: ProgressState | undefined;
@@ -74,6 +78,8 @@ export interface ComposerDockProps {
   readonly onStageFiles: (files: FileList | readonly File[]) => void;
   readonly onRemoveAttachment: (libraryItemId: string) => void;
   readonly onToggleVoice: () => void;
+  readonly onVoicePressStart?: (() => void) | undefined;
+  readonly onVoicePressEnd?: (() => void) | undefined;
   readonly onCancelVoice?: (() => void) | undefined;
   readonly onSend: () => void;
   readonly onStop?: (() => void) | undefined;
@@ -119,6 +125,9 @@ export function ComposerDock({
   connectionNotice,
   recording,
   voiceState = recording ? 'listening' : 'idle',
+  audioLevelRef,
+  voiceInputMode = 'toggle',
+  voicePausedByManualEdit = false,
   presence,
   onChangeText,
   onTypingChange,
@@ -133,6 +142,8 @@ export function ComposerDock({
   onStageFiles,
   onRemoveAttachment,
   onToggleVoice,
+  onVoicePressStart,
+  onVoicePressEnd,
   onCancelVoice,
   onSend,
   onStop,
@@ -156,6 +167,44 @@ export function ComposerDock({
     setRefPreview(null);
   });
   const dockRef = useRef<HTMLDivElement | null>(null);
+  const holdActiveRef = useRef(false);
+  const suppressNextVoiceClickRef = useRef(false);
+
+  const isHoldMode = voiceInputMode === 'hold' && Boolean(onVoicePressStart && onVoicePressEnd);
+  const isVoicePolishing = voiceState === 'polishing';
+  const isVoiceListening = voiceState === 'listening';
+
+  const handleVoicePointerDown = (e: PointerEvent<HTMLButtonElement>) => {
+    if (!isHoldMode) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    holdActiveRef.current = true;
+    suppressNextVoiceClickRef.current = true;
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore synthetic pointer capture errors
+    }
+    onVoicePressStart?.();
+  };
+
+  const handleVoicePointerRelease = () => {
+    if (!holdActiveRef.current) return;
+    holdActiveRef.current = false;
+    onVoicePressEnd?.();
+  };
+
+  const handleVoiceClick = () => {
+    if (isHoldMode) {
+      if (suppressNextVoiceClickRef.current) {
+        suppressNextVoiceClickRef.current = false;
+        return;
+      }
+      // Keyboard Enter/Space fallback stays accessible in hold mode.
+      onToggleVoice();
+      return;
+    }
+    onToggleVoice();
+  };
 
   const lineBreaks = useMemo(() => (value.match(/\n/g) ?? []).length, [value]);
   const showExpandToggle = expanded || value.length >= 90 || lineBreaks >= 2;
@@ -586,11 +635,13 @@ export function ComposerDock({
             data-voice-state={voiceState}
             className="sr-only"
           >
-            {voiceState === 'polishing'
-              ? copy.voicePolishing
-              : voiceState === 'listening'
-                ? copy.voiceListening
-                : ''}
+            {voiceState !== 'idle' && voicePausedByManualEdit
+              ? copy.common.voicePausedByManualEdit
+              : voiceState === 'polishing'
+                ? copy.voicePolishing
+                : voiceState === 'listening'
+                  ? copy.voiceListening
+                  : ''}
           </span>
 
           {replyQuote ? (
@@ -833,19 +884,38 @@ export function ComposerDock({
 
             <Tooltip
               label={
-                recording || voiceState === 'polishing' ? copy.voiceStopBtn : copy.composerVoice
+                isVoicePolishing
+                  ? copy.voicePolishing
+                  : isVoiceListening || recording
+                    ? copy.voiceStopBtn
+                    : voiceInputMode === 'hold'
+                      ? copy.common.voiceHoldTooltip
+                      : copy.composerVoice
               }
             >
               <button
                 type="button"
-                className={`icon-btn shrink-0 ${recording || voiceState === 'polishing' ? 'is-active' : ''}`}
+                className={`icon-btn shrink-0 ${recording || isVoiceListening || isVoicePolishing ? 'is-active' : ''}`}
                 data-recording={recording ? 'true' : 'false'}
                 data-voice-state={voiceState}
+                data-voice-mode={voiceInputMode}
                 aria-label={copy.composerVoice}
-                aria-pressed={recording || voiceState === 'polishing'}
-                onClick={onToggleVoice}
+                aria-pressed={recording || isVoiceListening || isVoicePolishing}
+                onPointerDown={handleVoicePointerDown}
+                onPointerUp={handleVoicePointerRelease}
+                onPointerCancel={handleVoicePointerRelease}
+                onLostPointerCapture={handleVoicePointerRelease}
+                onClick={handleVoiceClick}
               >
-                {recording ? (
+                {isVoicePolishing ? (
+                  <Loader2
+                    size={18}
+                    className="animate-spin"
+                    aria-hidden="true"
+                    data-testid="composer-voice-polishing-icon"
+                    style={{ color: 'var(--ailora-accent)' }}
+                  />
+                ) : isVoiceListening || recording ? (
                   <Stop
                     size={16}
                     aria-hidden="true"
@@ -855,7 +925,7 @@ export function ComposerDock({
                   <AnimatedMicrophone
                     size={22}
                     weight="regular"
-                    recording={presence === 'listening' || voiceState === 'polishing'}
+                    recording={presence === 'listening'}
                   />
                 )}
               </button>
@@ -898,18 +968,38 @@ export function ComposerDock({
           <div
             className="composer-ribbon-slot"
             data-active={voiceState !== 'idle' ? 'true' : 'false'}
-            aria-hidden="true"
+            aria-hidden={voiceState === 'idle' ? 'true' : undefined}
           >
-            <SoundRibbon
-              state={
-                voiceState === 'listening'
-                  ? 'listening'
-                  : voiceState === 'polishing'
-                    ? 'thinking'
-                    : 'idle'
-              }
-              variant="dock"
-            />
+            {voiceState !== 'idle' ? (
+              <div
+                className="composer-voice-strip"
+                data-testid="composer-voice-strip"
+                data-voice-state={voiceState}
+                data-paused={voicePausedByManualEdit ? 'true' : 'false'}
+              >
+                <FluidSilkWave
+                  audioLevelRef={audioLevelRef}
+                  state={
+                    voicePausedByManualEdit
+                      ? 'paused'
+                      : isVoicePolishing
+                        ? 'polishing'
+                        : 'listening'
+                  }
+                />
+                <span
+                  className="composer-voice-label"
+                  data-testid="composer-voice-label"
+                  data-paused={voicePausedByManualEdit ? 'true' : 'false'}
+                >
+                  {voicePausedByManualEdit
+                    ? copy.common.voicePausedByManualEdit
+                    : isVoicePolishing
+                      ? copy.common.voicePolishingShort
+                      : copy.common.voiceListeningShort}
+                </span>
+              </div>
+            ) : null}
           </div>
         </div>
       </div>

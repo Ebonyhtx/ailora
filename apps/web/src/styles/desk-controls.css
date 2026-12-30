@@ -728,10 +728,10 @@
     overflow-y: auto;
     padding: var(--ailora-space-4);
     border-radius: var(--ailora-radius-medium);
-    border: 1px solid var(--ailora-border-strong);
+    border: 1px solid var(--ailora-border-subtle);
     background: var(--ailora-surface-elevated);
     color: var(--ailora-text-primary);
-    box-shadow: 0 18px 48px color-mix(in srgb, var(--ailora-text-primary) 18%, transparent);
+    box-shadow: var(--ailora-shadow-lifted);
     transform-origin: var(--transform-origin, top);
     outline: none;
   }

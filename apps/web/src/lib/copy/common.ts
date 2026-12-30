@@ -100,6 +100,13 @@ export interface CommonCopy {
   readonly errorBoundaryTitle: string;
   readonly errorBoundaryBody: string;
   readonly errorBoundaryReload: string;
+  readonly voiceListeningShort: string;
+  readonly voicePolishingShort: string;
+  readonly voicePausedByManualEdit: string;
+  readonly voiceHoldTooltip: string;
+  readonly voiceCloudNotConfigured: string;
+  readonly voiceCloudAuthFailed: string;
+  readonly voiceCloudUnavailable: string;
 }
 
 export const COMMON_ZH: CommonCopy = {
@@ -275,6 +282,13 @@ export const COMMON_ZH: CommonCopy = {
   errorBoundaryTitle: '页面暂时遇到一点状况',
   errorBoundaryBody: '你的对话和记录都安全保留在本机，刷新一下即可恢复。',
   errorBoundaryReload: '重新加载',
+  voiceListeningShort: '听写中',
+  voicePolishingShort: '润色中…',
+  voicePausedByManualEdit: '已手动编辑，语音暂挂',
+  voiceHoldTooltip: '按住说话',
+  voiceCloudNotConfigured: '云端语音密钥尚未配置，请先到「设置 → 模型」填写并保存。',
+  voiceCloudAuthFailed: '云端语音鉴权未通过，请到「设置 → 模型」核对密钥与应用信息。',
+  voiceCloudUnavailable: '云端语音服务暂时不可用，请稍后重试或在「设置 → 模型」切回本地语音。',
 };
 
 export const COMMON_EN: CommonCopy = {
@@ -450,4 +464,14 @@ export const COMMON_EN: CommonCopy = {
   errorBoundaryTitle: 'Something went wrong on this page',
   errorBoundaryBody: 'Your conversation and records are safely saved. Reload to continue.',
   errorBoundaryReload: 'Reload',
+  voiceListeningShort: 'Listening',
+  voicePolishingShort: 'Polishing...',
+  voicePausedByManualEdit: 'Manual edit active, dictation paused',
+  voiceHoldTooltip: 'Hold to speak',
+  voiceCloudNotConfigured:
+    'Cloud speech credentials are not configured yet. Add them in Settings -> Models.',
+  voiceCloudAuthFailed:
+    'Cloud speech authentication failed. Check your credentials in Settings -> Models.',
+  voiceCloudUnavailable:
+    'The cloud speech service is temporarily unavailable. Retry shortly or switch back to local voice in Settings -> Models.',
 };
