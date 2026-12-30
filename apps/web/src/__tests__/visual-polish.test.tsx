@@ -92,8 +92,8 @@ describe('Batch 2.1 visual polish contracts', () => {
     );
     expect(material).not.toContain('.top-companion-media-wrap .portrait-layer-stack');
     expect(material).not.toContain('.top-companion-media-wrap > img');
-    expect(material).toMatch(/\.composer-ribbon-slot\s*\{[^}]*opacity: 0;/);
-    expect(material).toMatch(/\.composer-ribbon-slot\[data-active='true'\]\s*\{[^}]*opacity: 1;/);
+    expect(material).toMatch(/\.composer-voice-inline\s*\{[^}]*display: flex;/);
+    expect(material).not.toContain('.composer-ribbon-slot');
     expect(material).toContain('resize: none !important;');
     expect(material).toContain('.collection-code-reader > .ailora-md-pre');
     expect(material).toContain(".collection-code-reader[data-overflow='true']");
@@ -109,6 +109,7 @@ describe('Batch 2.1 visual polish contracts', () => {
     expect(settings).not.toMatch(/\.settings-search-input:focus\s*\{/);
     const composerSource = readWebFile('src/components/ComposerDock.tsx');
     expect(composerSource).not.toContain('MicrophoneSlash');
+    expect(composerSource).not.toContain('composer-voice-cancel');
     expect(composerSource).toContain('data-recording=');
     const chatSource = readWebFile('src/components/ChatStream.tsx');
     expect(chatSource).toContain('const contentResized');

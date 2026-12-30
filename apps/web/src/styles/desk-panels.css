@@ -401,7 +401,7 @@
   @media (max-width: 639px) {
     .workspace-surface:not([data-stage='immersive-app']) {
       padding: var(--ailora-space-80) max(var(--ailora-space-16), env(safe-area-inset-right))
-        calc(var(--ailora-space-80) + env(safe-area-inset-bottom, 0px))
+        calc(var(--ailora-space-64) + env(safe-area-inset-bottom, 0px))
         max(var(--ailora-space-16), env(safe-area-inset-left));
     }
   }

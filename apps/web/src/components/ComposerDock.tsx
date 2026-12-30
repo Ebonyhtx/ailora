@@ -251,7 +251,8 @@ export function ComposerDock({
   };
 
   const lineBreaks = useMemo(() => (value.match(/\n/g) ?? []).length, [value]);
-  const showExpandToggle = expanded || value.length >= 90 || lineBreaks >= 2;
+  const hasVoiceText = value.length > 0;
+  const showExpandToggle = expanded || (!isVoiceActive && (value.length >= 90 || lineBreaks >= 2));
   const canSend = Boolean(value.trim() || stagedAttachments.length > 0 || stagedRefs.length > 0);
   const sendMagnet = useMagnetic<HTMLButtonElement>();
 
@@ -422,6 +423,10 @@ export function ComposerDock({
     const el = composerRef.current;
     if (!el) return;
     const syncHeight = () => {
+      if (isVoiceActive && value.length === 0) {
+        el.style.height = '0px';
+        return;
+      }
       if (expanded) {
         el.style.height = 'auto';
         el.style.height = `${Math.min(440, Math.max(200, el.scrollHeight))}px`;
@@ -447,7 +452,7 @@ export function ComposerDock({
       observer?.disconnect();
       window.removeEventListener('resize', syncHeight);
     };
-  }, [composerRef, expanded, value]);
+  }, [composerRef, expanded, isVoiceActive, value]);
 
   useEffect(() => {
     const el = dockRef.current;
@@ -519,6 +524,15 @@ export function ComposerDock({
         }
         return;
       }
+    }
+    if (
+      e.key === 'Escape' &&
+      (voiceState === 'listening' || voiceState === 'polishing') &&
+      onCancelVoice
+    ) {
+      e.preventDefault();
+      onCancelVoice();
+      return;
     }
     if (
       e.key === 'Backspace' &&
@@ -685,6 +699,17 @@ export function ComposerDock({
         <div
           className="composer-pill"
           data-voice-active={isVoiceActive ? 'true' : 'false'}
+          onKeyDown={(e) => {
+            if (
+              e.key === 'Escape' &&
+              !e.defaultPrevented &&
+              (voiceState === 'listening' || voiceState === 'polishing') &&
+              onCancelVoice
+            ) {
+              e.preventDefault();
+              onCancelVoice();
+            }
+          }}
           onFocusCapture={() => setComposerFocused(true)}
           onBlurCapture={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
@@ -858,7 +883,11 @@ export function ComposerDock({
             </div>
           ) : null}
 
-          <div className="composer-main-row" data-voice-active={isVoiceActive ? 'true' : 'false'}>
+          <div
+            className="composer-main-row"
+            data-voice-active={isVoiceActive ? 'true' : 'false'}
+            data-voice-has-text={hasVoiceText ? 'true' : 'false'}
+          >
             <input
               ref={uploadInputRef}
               type="file"
@@ -917,7 +946,6 @@ export function ComposerDock({
                 <button
                   type="button"
                   className="icon-btn shrink-0"
-
                   aria-label={expanded ? copy.composerCollapse : copy.composerExpand}
                   aria-pressed={expanded}
                   onClick={() => setExpanded((v) => !v)}
@@ -931,18 +959,33 @@ export function ComposerDock({
               </Tooltip>
             ) : null}
 
-            {(voiceState === 'listening' || voiceState === 'polishing') && onCancelVoice ? (
-              <Tooltip label={copy.cancelAction}>
-                <button
-                  type="button"
-                  className="icon-btn shrink-0 composer-voice-cancel-btn"
-                  data-testid="composer-voice-cancel"
-                  aria-label={copy.cancelAction}
-                  onClick={onCancelVoice}
-                >
-                  <AnimatedX size={18} weight="regular" />
-                </button>
-              </Tooltip>
+            {isVoiceActive ? (
+              <div
+                className="composer-voice-inline"
+                data-testid="composer-voice-inline"
+                data-voice-state={voiceState}
+                data-paused={voicePausedByManualEdit ? 'true' : 'false'}
+              >
+                <FluidSilkWave
+                  audioLevelRef={audioLevelRef}
+                  state={
+                    voicePausedByManualEdit
+                      ? 'paused'
+                      : isVoicePolishing
+                        ? 'polishing'
+                        : 'listening'
+                  }
+                />
+                {voicePausedByManualEdit ? (
+                  <span
+                    className="composer-voice-label"
+                    data-testid="composer-voice-label"
+                    data-paused="true"
+                  >
+                    {copy.common.voicePausedByManualEdit}
+                  </span>
+                ) : null}
+              </div>
             ) : null}
 
             <Tooltip
@@ -1018,13 +1061,12 @@ export function ComposerDock({
                   </span>
                 </button>
               </Tooltip>
-            ) : (
+            ) : canSend ? (
               <Tooltip label={copy.composerSend}>
                 <button
                   type="button"
                   className="icon-btn icon-btn-seal composer-send-btn shrink-0"
                   aria-label={copy.composerSend}
-                  disabled={!canSend}
                   onClick={onSend}
                   onPointerMove={sendMagnet.onPointerMove}
                   onPointerLeave={sendMagnet.onPointerLeave}
@@ -1034,42 +1076,6 @@ export function ComposerDock({
                   </span>
                 </button>
               </Tooltip>
-            )}
-          </div>
-          <div
-            className="composer-ribbon-slot"
-            data-active={voiceState !== 'idle' ? 'true' : 'false'}
-            aria-hidden={voiceState === 'idle' ? 'true' : undefined}
-          >
-            {voiceState !== 'idle' ? (
-              <div
-                className="composer-voice-strip"
-                data-testid="composer-voice-strip"
-                data-voice-state={voiceState}
-                data-paused={voicePausedByManualEdit ? 'true' : 'false'}
-              >
-                <FluidSilkWave
-                  audioLevelRef={audioLevelRef}
-                  state={
-                    voicePausedByManualEdit
-                      ? 'paused'
-                      : isVoicePolishing
-                        ? 'polishing'
-                        : 'listening'
-                  }
-                />
-                <span
-                  className="composer-voice-label"
-                  data-testid="composer-voice-label"
-                  data-paused={voicePausedByManualEdit ? 'true' : 'false'}
-                >
-                  {voicePausedByManualEdit
-                    ? copy.common.voicePausedByManualEdit
-                    : isVoicePolishing
-                      ? copy.common.voicePolishingShort
-                      : copy.common.voiceListeningShort}
-                </span>
-              </div>
             ) : null}
           </div>
         </div>

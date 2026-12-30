@@ -582,6 +582,9 @@ export const ComposerIsland = memo(
 
     const triggerSend = useCallback(() => {
       const snapshot = draftRef.current;
+      if (voice.state !== 'idle') {
+        voice.discard();
+      }
       void onSubmitDraft(snapshot, {
         isComposerEmpty: isEmpty,
         clearDraft,
@@ -592,7 +595,16 @@ export const ComposerIsland = memo(
           window.requestAnimationFrame(() => composerRef.current?.focus());
         },
       });
-    }, [clearDraft, clearTextOnly, isEmpty, onSubmitDraft, restoreTextOnly, setDraft]);
+    }, [
+      clearDraft,
+      clearTextOnly,
+      isEmpty,
+      onSubmitDraft,
+      restoreTextOnly,
+      setDraft,
+      voice.discard,
+      voice.state,
+    ]);
 
     const handleKeyDown = useCallback(
       (e: KeyboardEvent<HTMLTextAreaElement>) => {

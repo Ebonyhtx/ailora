@@ -21,6 +21,7 @@ import {
   startVoicePcmCapture,
   type VoiceAudioLevelFrame,
 } from '../lib/voice-capture.js';
+import type { MessageAttachmentRef } from '../lib/types.js';
 
 interface FakeWs {
   readonly url: string;
@@ -343,6 +344,30 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
       );
       expect(stroke).toHaveBeenCalledTimes(3);
       expect(ctxMock.globalAlpha).toBeLessThan(listeningAlpha);
+      cleanup();
+
+      // Narrow mobile host widths clamp at 36px (never stretched to 96px).
+      rectSpy.mockReturnValue({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 48,
+        bottom: 26,
+        width: 48,
+        height: 26,
+        toJSON: () => ({}),
+      } as DOMRect);
+      const narrowView = render(
+        <AiloraMotionProvider intensity="off">
+          <FluidSilkWave audioLevelRef={levelRef} state="paused" />
+        </AiloraMotionProvider>,
+      );
+      const narrowCanvas = narrowView.container.querySelector(
+        'canvas.fluid-silk-wave-canvas',
+      ) as HTMLCanvasElement;
+      expect(narrowCanvas.width).toBe(96);
+      expect(narrowCanvas.height).toBe(52);
     } finally {
       rectSpy.mockRestore();
       if (prevDpr) Object.defineProperty(window, 'devicePixelRatio', prevDpr);
@@ -435,12 +460,14 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
     const view = render(<HoldAndPolishHarness />);
     const voiceBtn = screen.getByRole('button', { name: copy.composerVoice });
 
-    // Input mode loads from voice status -> 'hold'.
+    // Input mode loads from voice status -> 'hold'; idle state hides inline wave strip.
     await waitFor(() => {
       expect(voiceBtn.getAttribute('data-voice-mode')).toBe('hold');
     });
+    expect(screen.queryByTestId('composer-voice-inline')).toBeNull();
 
-    // PointerDown starts listening -> renders borderless FluidSilkWave canvas + '听写中' label (zero legacy stream shell).
+    // PointerDown starts listening -> renders inline borderless FluidSilkWave canvas with no visible '听写中' label
+    // while keeping the sr-only live region and omitting legacy stream shell / cancel button.
     fireEvent.pointerDown(voiceBtn, { button: 0, pointerType: 'mouse' });
     expect(voiceBtn.getAttribute('data-voice-state')).toBe('listening');
     expect(view.container.querySelector('.composer-pill')?.getAttribute('data-voice-active')).toBe(
@@ -448,11 +475,15 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
     );
     const mainRow = view.container.querySelector('.composer-main-row') as HTMLElement | null;
     expect(mainRow?.getAttribute('data-voice-active')).toBe('true');
+    expect(mainRow?.getAttribute('data-voice-has-text')).toBe('false');
     // Keep flex layout in @layer components CSS instead of Tailwind utilities that override mobile rules.
     expect(mainRow?.classList.contains('items-end')).toBe(false);
     expect(mainRow?.classList.contains('gap-1')).toBe(false);
+    expect(screen.getByTestId('composer-voice-inline')).toBeTruthy();
     expect(screen.getByTestId('fluid-silk-wave').querySelector('canvas')).not.toBeNull();
-    expect(screen.getByTestId('composer-voice-label').textContent).toBe('听写中');
+    expect(screen.queryByTestId('composer-voice-label')).toBeNull();
+    expect(screen.getByTestId('composer-voice-status').textContent).toBe(copy.voiceListening);
+    expect(screen.queryByTestId('composer-voice-cancel')).toBeNull();
     expect(view.container.querySelector(LEGACY_STREAM_SHELL_SELECTOR)).toBeNull();
 
     const ws1 = wsFactory.sockets[0]!;
@@ -501,7 +532,7 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
       });
     });
     expect(voiceBtn.getAttribute('data-voice-state')).toBe('idle');
-    expect(screen.queryByTestId('composer-voice-strip')).toBeNull();
+    expect(screen.queryByTestId('composer-voice-inline')).toBeNull();
 
     // Session 2: Manual edit freezes dictation and stop() cancels immediately without entering polishing.
     fireEvent.pointerDown(voiceBtn, { button: 0, pointerType: 'mouse' });
@@ -899,7 +930,323 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
     );
   });
 
-  it('keeps Neo Editorial stylesheets free of legacy grain, global-ripple, and stream-bar rules, and preserves mobile voice layout guards', () => {
+  it('morphs fixed composer slots across idle, typing/attachment, inline voice empty/with-text, Escape cancel, and streaming stop', () => {
+    const copy = getCopy('zh-CN');
+    const onSend = vi.fn();
+    const onStop = vi.fn();
+    const onToggleVoice = vi.fn();
+    const onCancelVoice = vi.fn();
+    const onChangeText = vi.fn();
+
+    interface SlotHarnessProps {
+      readonly value?: string;
+      readonly stagedAttachments?: readonly MessageAttachmentRef[];
+      readonly voiceState?: 'idle' | 'listening' | 'polishing';
+      readonly voicePausedByManualEdit?: boolean;
+      readonly streaming?: boolean;
+    }
+
+    function SlotHarness({
+      value = '',
+      stagedAttachments = [],
+      voiceState = 'idle',
+      voicePausedByManualEdit = false,
+      streaming = false,
+    }: SlotHarnessProps) {
+      const composerRef = useRef<HTMLTextAreaElement | null>(null);
+      const uploadRef = useRef<HTMLInputElement | null>(null);
+      return (
+        <AiloraMotionProvider intensity="off">
+          <ComposerDock
+            composerRef={composerRef}
+            uploadInputRef={uploadRef}
+            copy={copy}
+            value={value}
+            stagedRefs={[]}
+            stagedAttachments={stagedAttachments}
+            transientNote={null}
+            recording={voiceState === 'listening'}
+            voiceState={voiceState}
+            voicePausedByManualEdit={voicePausedByManualEdit}
+            streaming={streaming}
+            onChangeText={onChangeText}
+            onTypingChange={vi.fn()}
+            onRemoveRef={vi.fn()}
+            onUpdateSnippetRef={vi.fn()}
+            onAddSnippetRef={vi.fn()}
+            onClearReplyQuote={vi.fn()}
+            onStageFiles={vi.fn()}
+            onRemoveAttachment={vi.fn()}
+            onToggleVoice={onToggleVoice}
+            onCancelVoice={onCancelVoice}
+            onSend={onSend}
+            onStop={onStop}
+            onKeyDown={vi.fn()}
+          />
+        </AiloraMotionProvider>
+      );
+    }
+
+    // 1. Empty idle: only [+] and [mic]; no send button, no voice cancel button, no inline wave.
+    const view = render(<SlotHarness />);
+    const mainRow = () => view.container.querySelector('.composer-main-row') as HTMLElement;
+    expect(screen.getByRole('button', { name: copy.composerAttachChat })).toBeTruthy();
+    expect(screen.getByRole('button', { name: copy.composerVoice })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: copy.composerSend })).toBeNull();
+    expect(screen.queryByRole('button', { name: copy.composerStop })).toBeNull();
+    expect(screen.queryByTestId('composer-voice-cancel')).toBeNull();
+    expect(screen.queryByTestId('composer-voice-inline')).toBeNull();
+    expect(mainRow().getAttribute('data-voice-active')).toBe('false');
+    expect(mainRow().getAttribute('data-voice-has-text')).toBe('false');
+
+    // 2. Typing text: [send] appears while [+] and [mic] both remain visible & clickable.
+    view.rerender(<SlotHarness value="你好 Ailora" />);
+    const sendBtn = screen.getByRole('button', { name: copy.composerSend });
+    expect(sendBtn).toBeTruthy();
+    fireEvent.click(sendBtn);
+    expect(onSend).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: copy.composerVoice }));
+    expect(onToggleVoice).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: copy.composerAttachChat })).toBeTruthy();
+
+    // 3. Staged attachment with empty text: [send] appears while [+] and [mic] stay visible.
+    const sampleAttachment: MessageAttachmentRef = {
+      library_item_id: 'lib_att_1',
+      title: 'notes.md',
+      mime_type: 'text/markdown',
+      artifact_kind: 'markdown',
+      bytes: 128,
+    };
+    view.rerender(<SlotHarness value="" stagedAttachments={[sampleAttachment]} />);
+    expect(screen.getByRole('button', { name: copy.composerSend })).toBeTruthy();
+    expect(screen.getByRole('button', { name: copy.composerAttachChat })).toBeTruthy();
+    expect(screen.getByRole('button', { name: copy.composerVoice })).toBeTruthy();
+
+    // 4. Voice active with empty text: 1-line layout with inline FluidSilkWave, [stop], no [send],
+    //    no [x] cancel button, no visible '听写中' label, collapsed textarea height.
+    view.rerender(<SlotHarness value="" voiceState="listening" />);
+    expect(mainRow().getAttribute('data-voice-active')).toBe('true');
+    expect(mainRow().getAttribute('data-voice-has-text')).toBe('false');
+    const inlineWave = screen.getByTestId('composer-voice-inline');
+    expect(mainRow().contains(inlineWave)).toBe(true);
+    expect(inlineWave.querySelector('[data-testid="fluid-silk-wave"] canvas')).not.toBeNull();
+    expect(
+      screen.getByRole('button', { name: copy.composerVoice }).getAttribute('data-voice-state'),
+    ).toBe('listening');
+    expect(screen.getByRole('button', { name: copy.composerAttachChat })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: copy.composerSend })).toBeNull();
+    expect(screen.queryByTestId('composer-voice-cancel')).toBeNull();
+    expect(screen.queryByTestId('composer-voice-label')).toBeNull();
+    expect(screen.getByTestId('composer-voice-status').textContent).toBe(copy.voiceListening);
+    const textarea = view.container.querySelector('#ailoraComposer') as HTMLTextAreaElement;
+    expect(textarea).toBeTruthy();
+    expect(textarea.style.height).toBe('0px');
+
+    // Escape cancels voice from either the voice button (via .composer-pill) or textarea without double-firing.
+    fireEvent.keyDown(screen.getByRole('button', { name: copy.composerVoice }), { key: 'Escape' });
+    expect(onCancelVoice).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(onCancelVoice).toHaveBeenCalledTimes(2);
+
+    // 5. Voice active with recognized text (>= 90 chars): 2-line layout, [+] clickable, [stop] + [send] visible,
+    //    expand toggle suppressed during active dictation, textarea height restored.
+    const longRecognized =
+      '这是一段语音识别出来的工作安排摘要，用来验证两行展开与右侧双槽位收敛。'.repeat(4);
+    view.rerender(<SlotHarness value={longRecognized} voiceState="listening" />);
+    expect(mainRow().getAttribute('data-voice-active')).toBe('true');
+    expect(mainRow().getAttribute('data-voice-has-text')).toBe('true');
+    expect(screen.getByTestId('composer-voice-inline')).toBeTruthy();
+    expect(screen.getByRole('button', { name: copy.composerAttachChat })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: copy.composerVoice }).getAttribute('data-voice-state'),
+    ).toBe('listening');
+    expect(screen.getByRole('button', { name: copy.composerSend })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: copy.composerExpand })).toBeNull();
+    expect(screen.queryByTestId('composer-voice-cancel')).toBeNull();
+    expect(textarea.style.height).not.toBe('0px');
+
+    // Escape closes an open slash palette first before cancelling active voice dictation.
+    onCancelVoice.mockClear();
+    view.rerender(<SlotHarness value="/" voiceState="listening" />);
+    expect(screen.getByRole('listbox')).toBeTruthy();
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(onCancelVoice).toHaveBeenCalledTimes(0);
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(onCancelVoice).toHaveBeenCalledTimes(1);
+
+    // 6. Streaming with onStop: right slot 2 morphs to Stop generation button even when draft is empty.
+    view.rerender(<SlotHarness value="" voiceState="idle" streaming={true} />);
+    const stopBtn = screen.getByRole('button', { name: copy.composerStop });
+    expect(stopBtn.getAttribute('data-streaming-stop')).toBe('true');
+    expect(screen.queryByRole('button', { name: copy.composerSend })).toBeNull();
+    expect(screen.getByRole('button', { name: copy.composerAttachChat })).toBeTruthy();
+    expect(screen.getByRole('button', { name: copy.composerVoice })).toBeTruthy();
+    fireEvent.click(stopBtn);
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops active voice dictation and submits recognized text when clicking Send mid-dictation, and rolls back text on Escape in ComposerIsland', async () => {
+    const copy = getCopy('zh-CN');
+    const onSubmitDraft = vi.fn(async (_draft, actions) => {
+      actions.clearDraft();
+    });
+    const sockets: FakeWs[] = [];
+
+    class MockWebSocket {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+      readonly url: string;
+      binaryType = 'blob';
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((evt: { data: unknown }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      sent: unknown[] = [];
+      send = (d: unknown) => this.sent.push(d);
+      close = () => {
+        this.readyState = 3;
+      };
+      constructor(url: string) {
+        this.url = url;
+        sockets.push(this);
+      }
+    }
+
+    const prevWs = globalThis.WebSocket;
+    const prevFetch = globalThis.fetch;
+    const prevSecure = Object.getOwnPropertyDescriptor(window, 'isSecureContext');
+    const prevAudioCtx = (window as unknown as { AudioContext?: unknown }).AudioContext;
+    const prevMedia = navigator.mediaDevices;
+
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = MockWebSocket;
+    (globalThis as unknown as { fetch: unknown }).fetch = vi.fn(async (input: unknown) => {
+      if (String(input).includes('/api/ws-ticket')) {
+        return {
+          ok: true,
+          json: async () => ({ ticket: 'tkt_send_mid_voice' }),
+          text: async () => '{"ticket":"tkt_send_mid_voice"}',
+        };
+      }
+      return { ok: false, json: async () => ({}), text: async () => '{}' };
+    });
+    Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true });
+    class MockAudioContext {
+      state = 'running';
+      sampleRate = 16_000;
+      destination = {};
+      resume = vi.fn(async () => undefined);
+      close = vi.fn(async () => {
+        this.state = 'closed';
+      });
+      createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }));
+      createGain = vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() }));
+      createScriptProcessor = vi.fn(() => ({
+        onaudioprocess: null,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+    }
+    (window as unknown as { AudioContext: unknown }).AudioContext = MockAudioContext;
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: vi.fn() }] })) },
+    });
+
+    try {
+      const view = render(
+        <AiloraMotionProvider intensity="off">
+          <ComposerIsland
+            copy={copy}
+            locale="zh-CN"
+            transientNote={null}
+            onNotifyError={vi.fn()}
+            onSubmitDraft={onSubmitDraft}
+          />
+        </AiloraMotionProvider>,
+      );
+
+      const voiceBtn = screen.getByRole('button', { name: copy.composerVoice });
+      const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+      const mainRow = view.container.querySelector('.composer-main-row') as HTMLElement;
+
+      // Start dictation -> listening with empty draft (1-line, no Send button).
+      fireEvent.click(voiceBtn);
+      await waitFor(() => expect(sockets).toHaveLength(1));
+      const ws1 = sockets[0]!;
+      await act(async () => {
+        ws1.onopen?.();
+        await Promise.resolve();
+      });
+      const sid1 = (JSON.parse(String(ws1.sent[0])) as { session_id: string }).session_id;
+      expect(voiceBtn.getAttribute('data-voice-state')).toBe('listening');
+      expect(mainRow.getAttribute('data-voice-has-text')).toBe('false');
+      expect(screen.queryByRole('button', { name: copy.composerSend })).toBeNull();
+
+      // Receive recognized dictation text -> switches to 2-line and reveals Send button.
+      act(() => {
+        ws1.onmessage?.({
+          data: JSON.stringify({
+            kind: 'voice.partial',
+            session_id: sid1,
+            utterance_id: 'u_mid_send',
+            text: '明天上午十点提醒我开会',
+          }),
+        });
+      });
+      expect(textarea.value).toBe('明天上午十点提醒我开会');
+      expect(mainRow.getAttribute('data-voice-has-text')).toBe('true');
+
+      // Click Send mid-dictation -> immediately stops voice capture (idle, closes WS) and submits recognized text.
+      fireEvent.click(screen.getByRole('button', { name: copy.composerSend }));
+      expect(voiceBtn.getAttribute('data-voice-state')).toBe('idle');
+      expect(screen.queryByTestId('composer-voice-inline')).toBeNull();
+      expect(ws1.readyState).toBe(3);
+      expect(onSubmitDraft).toHaveBeenCalledTimes(1);
+      expect(onSubmitDraft.mock.calls[0]?.[0]).toMatchObject({ text: '明天上午十点提醒我开会' });
+
+      // Session 2: Escape during active dictation cancels capture and rolls back recognized text.
+      fireEvent.change(textarea, { target: { value: '保留前缀 ' } });
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      fireEvent.click(voiceBtn);
+      await waitFor(() => expect(sockets).toHaveLength(2));
+      const ws2 = sockets[1]!;
+      await act(async () => {
+        ws2.onopen?.();
+        await Promise.resolve();
+      });
+      const sid2 = (JSON.parse(String(ws2.sent[0])) as { session_id: string }).session_id;
+      act(() => {
+        ws2.onmessage?.({
+          data: JSON.stringify({
+            kind: 'voice.partial',
+            session_id: sid2,
+            utterance_id: 'u_escape',
+            text: '这段话应该被撤回',
+          }),
+        });
+      });
+      expect(textarea.value).toBe('保留前缀 这段话应该被撤回');
+
+      fireEvent.keyDown(voiceBtn, { key: 'Escape' });
+      expect(voiceBtn.getAttribute('data-voice-state')).toBe('idle');
+      expect(screen.queryByTestId('composer-voice-inline')).toBeNull();
+      expect(ws2.readyState).toBe(3);
+      expect(textarea.value).toBe('保留前缀 ');
+    } finally {
+      (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWs;
+      (globalThis as unknown as { fetch: unknown }).fetch = prevFetch;
+      if (prevSecure) Object.defineProperty(window, 'isSecureContext', prevSecure);
+      else delete (window as unknown as { isSecureContext?: unknown }).isSecureContext;
+      (window as unknown as { AudioContext?: unknown }).AudioContext = prevAudioCtx;
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: prevMedia });
+    }
+  });
+
+  it('keeps Neo Editorial stylesheets free of legacy grain, global-ripple, and stream-bar rules, and preserves unified inline voice layout guards', () => {
     const shellCss = readFileSync(resolve(__dirname, '../styles/desk-shell.css'), 'utf8');
     const materialCss = readFileSync(resolve(__dirname, '../styles/desk-material.css'), 'utf8');
     const batch22Css = readFileSync(resolve(__dirname, '../styles/desk-batch22.css'), 'utf8');
@@ -907,13 +1254,21 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
     expect(shellCss).toMatch(/\.ailora-grain\s*\{[^}]*display:\s*none;/);
     expect(shellCss).toContain('--chat-scroll-top: 172px;');
     expect(materialCss).not.toContain(LEGACY_STREAM_PREFIX);
+    expect(materialCss).not.toContain('.composer-ribbon-slot');
+    expect(materialCss).not.toContain('.composer-voice-strip');
+    expect(materialCss).toContain('.composer-voice-inline');
     expect(materialCss).toContain('.fluid-silk-wave-canvas');
     expect(materialCss).toContain("[data-voice-mode='hold']");
     expect(materialCss).toMatch(
-      /\.composer-main-row\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*flex-end;[^}]*gap:\s*var\(--ailora-space-4\);/,
+      /\.composer-main-row\s*\{[^}]*position:\s*relative;[^}]*display:\s*flex;[^}]*align-items:\s*flex-end;[^}]*gap:\s*var\(--ailora-space-4\);/,
     );
-    expect(materialCss).toContain(".composer-main-row[data-voice-active='true']");
-    expect(materialCss).toContain('margin-top: var(--ailora-space-6);');
+    expect(materialCss).toContain(
+      ".composer-main-row[data-voice-active='true'][data-voice-has-text='false']",
+    );
+    expect(materialCss).toContain(
+      ".composer-main-row[data-voice-active='true'][data-voice-has-text='true']",
+    );
+    expect(materialCss).toContain('.composer-send-btn');
     expect(batch22Css).toContain('font-weight: 500;');
     expect(systemCss).not.toContain('.ailora-global-ripple');
     expect(existsSync(resolve(__dirname, '../lib/global-ripple.ts'))).toBe(false);

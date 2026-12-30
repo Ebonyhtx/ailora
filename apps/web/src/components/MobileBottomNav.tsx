@@ -17,9 +17,9 @@ export interface MobileBottomNavProps {
 
 /**
  * Compact-viewport (`<= 639px`) Cotton Paper thumb navigation bar (ADR-0114).
- * Surfaces the 5 core workspaces in the bottom thumb zone with >= 44x44px hit targets,
- * >= 12px labels, and safe-area-inset-bottom padding; hides cleanly when a soft keyboard
- * or modal dialog is active.
+ * Surfaces the 5 core workspaces in the bottom thumb zone as pure-icon >= 44x44px pill
+ * buttons with `aria-label`/`title` and safe-area-inset-bottom padding; hides cleanly when
+ * a soft keyboard or modal dialog is active.
  */
 export function MobileBottomNav({
   activeWorkspace,
@@ -86,6 +86,8 @@ export function MobileBottomNav({
             className="mobile-bottom-nav-item"
             data-nav={item.id}
             data-active={active ? 'true' : 'false'}
+            aria-label={item.label}
+            title={item.label}
             aria-current={active ? 'page' : undefined}
             onClick={() => onSelectWorkspace(item.id)}
           >
@@ -95,7 +97,6 @@ export function MobileBottomNav({
                 <span className="mobile-bottom-nav-dot" aria-hidden="true" />
               ) : null}
             </span>
-            <span className="mobile-bottom-nav-label">{item.label}</span>
           </button>
         );
       })}

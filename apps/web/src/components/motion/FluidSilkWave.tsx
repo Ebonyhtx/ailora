@@ -113,7 +113,7 @@ export function FluidSilkWave({ audioLevelRef, state, className = '' }: FluidSil
     setFallbackHairline(false);
 
     let palette = readThemeRibbonPalette();
-    let cssWidth = Math.max(96, Math.round(host.getBoundingClientRect().width) || 180);
+    let cssWidth = Math.max(36, Math.round(host.getBoundingClientRect().width) || 180);
     let cssHeight = Math.max(
       24,
       Math.min(28, Math.round(host.getBoundingClientRect().height) || 26),
@@ -122,7 +122,7 @@ export function FluidSilkWave({ audioLevelRef, state, className = '' }: FluidSil
 
     const syncCanvasSize = () => {
       const rect = host.getBoundingClientRect();
-      const nextW = Math.max(96, Math.round(rect.width) || 180);
+      const nextW = Math.max(36, Math.round(rect.width) || 180);
       const nextH = Math.max(24, Math.min(28, Math.round(rect.height) || 26));
       const nextDpr = Math.min(2, window.devicePixelRatio || 1);
       const targetW = Math.round(nextW * nextDpr);

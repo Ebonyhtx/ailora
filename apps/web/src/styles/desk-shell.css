@@ -918,8 +918,8 @@
     .chat-scroll {
       --chat-scroll-top: 172px;
       padding-top: var(--chat-scroll-top);
-      padding-bottom: var(--ailora-space-64);
-      scroll-padding-bottom: calc(var(--ailora-space-64) + env(safe-area-inset-bottom, 0px));
+      padding-bottom: var(--ailora-space-32);
+      scroll-padding-bottom: calc(var(--ailora-space-32) + env(safe-area-inset-bottom, 0px));
       -webkit-mask-image: linear-gradient(
         to bottom,
         transparent 0px,
@@ -958,9 +958,10 @@
       display: grid;
       grid-template-columns: repeat(5, minmax(0, 1fr));
       align-items: center;
+      justify-items: center;
       gap: var(--ailora-space-2);
-      padding: var(--ailora-space-4) max(var(--ailora-space-8), env(safe-area-inset-left))
-        max(var(--ailora-space-6), env(safe-area-inset-bottom))
+      padding: var(--ailora-space-2) max(var(--ailora-space-8), env(safe-area-inset-left))
+        max(var(--ailora-space-4), env(safe-area-inset-bottom))
         max(var(--ailora-space-8), env(safe-area-inset-right));
       background: color-mix(in srgb, var(--ailora-surface-elevated) 96%, transparent);
       border-top: 1px solid var(--ailora-border-subtle);
@@ -973,15 +974,15 @@
     }
     .mobile-bottom-nav-item {
       display: flex;
-      flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: var(--ailora-space-2);
-      min-width: 44px;
-      min-height: 44px;
-      padding: var(--ailora-space-4) var(--ailora-space-2);
+      width: var(--ailora-touch-target-min, 44px);
+      height: var(--ailora-touch-target-min, 44px);
+      min-width: var(--ailora-touch-target-min, 44px);
+      min-height: var(--ailora-touch-target-min, 44px);
+      padding: 0;
       border: 0;
-      border-radius: var(--ailora-radius-medium);
+      border-radius: var(--ailora-radius-pill);
       background: transparent;
       color: var(--ailora-text-muted);
       cursor: pointer;
@@ -1009,12 +1010,6 @@
       height: 6px;
       border-radius: var(--ailora-radius-pill);
       background: var(--ailora-accent-seal);
-    }
-    .mobile-bottom-nav-label {
-      font-size: var(--ailora-text-xs);
-      line-height: 1.1;
-      font-weight: 500;
-      white-space: nowrap;
     }
     .mobile-thread-sep {
       color: currentColor;
@@ -2503,8 +2498,8 @@
   }
   @media (max-width: 639px) {
     .composer-dock {
-      padding: var(--ailora-space-8) max(0px, env(safe-area-inset-right))
-        calc(var(--ailora-space-80) + env(safe-area-inset-bottom, 0px))
+      padding: var(--ailora-space-6) max(0px, env(safe-area-inset-right))
+        calc(var(--ailora-space-48) + var(--ailora-space-12) + env(safe-area-inset-bottom, 0px))
         max(0px, env(safe-area-inset-left));
     }
     /* When keyboard is open, `.desk-stage` shrinks to `--ailora-vvh` (works on both iOS

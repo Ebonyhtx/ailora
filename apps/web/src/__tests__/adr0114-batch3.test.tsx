@@ -76,53 +76,113 @@ describe('ADR-0114 Batch 3: Mobile-First PWA, Stream De-Storm & Safe Markdown', 
     expect(screen.getByText(/字1 .*字20/)).toBeTruthy();
   });
 
-  it('renders MobileBottomNav only on Compact viewports (<= 639px) with all 5 workspaces', () => {
+  it('renders pure-icon MobileBottomNav only on Compact viewports (<= 639px) with all 5 workspaces', () => {
     const onSelect = vi.fn();
     const originalMatchMedia = window.matchMedia;
 
-    // Desktop viewport -> renders null.
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-    }));
-    const { container } = render(
-      <AiloraMotionProvider intensity="off">
-        <MobileBottomNav activeWorkspace="chat" copy={copy} onSelectWorkspace={onSelect} />
-      </AiloraMotionProvider>,
-    );
-    expect(container.querySelector('.mobile-bottom-nav')).toBeNull();
+    try {
+      // Desktop viewport -> renders null.
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+      }));
+      const { container } = render(
+        <AiloraMotionProvider intensity="off">
+          <MobileBottomNav activeWorkspace="chat" copy={copy} onSelectWorkspace={onSelect} />
+        </AiloraMotionProvider>,
+      );
+      expect(container.querySelector('.mobile-bottom-nav')).toBeNull();
 
-    // Compact viewport -> renders 5 workspace buttons and dispatches selection.
-    cleanup();
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: query.replace(/\s+/g, '') === '(max-width:639px)',
-      media: query,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-    }));
-    const view = render(
-      <AiloraMotionProvider intensity="off">
-        <MobileBottomNav activeWorkspace="chat" copy={copy} onSelectWorkspace={onSelect} />
-      </AiloraMotionProvider>,
-    );
-    expect(view.container.querySelectorAll('.mobile-bottom-nav-item')).toHaveLength(5);
-    fireEvent.click(screen.getByRole('button', { name: copy.ribbonCollection }));
-    expect(onSelect).toHaveBeenCalledWith('collection');
+      // Compact viewport -> renders 5 pure-icon workspace buttons with aria-label/title,
+      // active aria-current, badge dots, and selection dispatch.
+      cleanup();
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: query.replace(/\s+/g, '') === '(max-width:639px)',
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+      }));
+      const view = render(
+        <AiloraMotionProvider intensity="off">
+          <MobileBottomNav
+            activeWorkspace="chat"
+            copy={copy}
+            unreadMailCount={2}
+            watchBadgeCount={1}
+            activeCloudBrowserCount={1}
+            onSelectWorkspace={onSelect}
+          />
+        </AiloraMotionProvider>,
+      );
+      expect(view.container.querySelector('.mobile-bottom-nav-label')).toBeNull();
+      const buttons = Array.from(
+        view.container.querySelectorAll<HTMLButtonElement>('.mobile-bottom-nav-item'),
+      );
+      expect(buttons).toHaveLength(5);
 
-    // Hidden prop suppresses bar cleanly (e.g. when dialog or ribbon is open).
-    view.rerender(
-      <AiloraMotionProvider intensity="off">
-        <MobileBottomNav activeWorkspace="chat" copy={copy} hidden onSelectWorkspace={onSelect} />
-      </AiloraMotionProvider>,
-    );
-    expect(view.container.querySelector('.mobile-bottom-nav')).toBeNull();
-    window.matchMedia = originalMatchMedia;
+      const expectedItems: ReadonlyArray<{
+        id: string;
+        label: string;
+        hasBadge: boolean;
+      }> = [
+        { id: 'chat', label: copy.ribbonDialogue, hasBadge: false },
+        { id: 'watch', label: copy.ribbonWatch, hasBadge: true },
+        { id: 'collection', label: copy.ribbonCollection, hasBadge: false },
+        { id: 'mailbox', label: copy.ribbonMailbox, hasBadge: true },
+        { id: 'browser', label: copy.ribbonBrowser, hasBadge: true },
+      ];
+      for (const [index, expected] of expectedItems.entries()) {
+        const btn = buttons[index]!;
+        expect(btn.getAttribute('data-nav')).toBe(expected.id);
+        expect(btn.textContent).toBe('');
+        expect(btn.getAttribute('aria-label')).toBe(expected.label);
+        expect(btn.getAttribute('title')).toBe(expected.label);
+        expect(btn.getAttribute('aria-current')).toBe(expected.id === 'chat' ? 'page' : null);
+        expect(btn.getAttribute('data-active')).toBe(expected.id === 'chat' ? 'true' : 'false');
+        expect(btn.querySelector('.mobile-bottom-nav-dot') !== null).toBe(expected.hasBadge);
+      }
+
+      fireEvent.click(screen.getByRole('button', { name: copy.ribbonCollection }));
+      expect(onSelect).toHaveBeenCalledWith('collection');
+      fireEvent.click(screen.getByRole('button', { name: copy.ribbonMailbox }));
+      expect(onSelect).toHaveBeenCalledWith('mailbox');
+
+      // Zero badge counts omit dots and active workspace updates aria-current cleanly.
+      view.rerender(
+        <AiloraMotionProvider intensity="off">
+          <MobileBottomNav
+            activeWorkspace="collection"
+            copy={copy}
+            unreadMailCount={0}
+            watchBadgeCount={0}
+            activeCloudBrowserCount={0}
+            onSelectWorkspace={onSelect}
+          />
+        </AiloraMotionProvider>,
+      );
+      expect(view.container.querySelector('.mobile-bottom-nav-dot')).toBeNull();
+      expect(
+        view.container
+          .querySelector('.mobile-bottom-nav-item[data-nav="collection"]')
+          ?.getAttribute('aria-current'),
+      ).toBe('page');
+
+      // Hidden prop suppresses bar cleanly (e.g. when dialog or ribbon is open).
+      view.rerender(
+        <AiloraMotionProvider intensity="off">
+          <MobileBottomNav activeWorkspace="chat" copy={copy} hidden onSelectWorkspace={onSelect} />
+        </AiloraMotionProvider>,
+      );
+      expect(view.container.querySelector('.mobile-bottom-nav')).toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 
   it('catches uncaught render exceptions in ErrorBoundary without leaking raw stack traces', () => {
@@ -251,7 +311,7 @@ describe('ADR-0114 Batch 3: Mobile-First PWA, Stream De-Storm & Safe Markdown', 
     }
   });
 
-  it('respects IME keyCode 229 and coarse-pointer Enter newline, and exposes touch voice cancel button', () => {
+  it('respects IME keyCode 229 and coarse-pointer Enter newline, omits composer-voice-cancel button, and cancels voice via Escape', () => {
     const onSubmitDraft = vi.fn(async () => undefined);
     const originalMatchMedia = window.matchMedia;
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
@@ -263,59 +323,65 @@ describe('ADR-0114 Batch 3: Mobile-First PWA, Stream De-Storm & Safe Markdown', 
       removeListener: vi.fn(),
     }));
 
-    render(
-      <AiloraMotionProvider intensity="off">
-        <ComposerIsland
-          copy={copy}
-          locale="zh-CN"
-          transientNote={null}
-          onNotifyError={vi.fn()}
-          onSubmitDraft={onSubmitDraft}
-        />
-      </AiloraMotionProvider>,
-    );
-    const textarea = document.querySelector('#ailoraComposer') as HTMLTextAreaElement;
-    fireEvent.change(textarea, { target: { value: '第一行' } });
-    // Coarse pointer Enter must NOT submit (inserts newline instead).
-    fireEvent.keyDown(textarea, { key: 'Enter' });
-    // IME Safari keyCode 229 must NOT submit either.
-    fireEvent.keyDown(textarea, { key: 'Enter', keyCode: 229 });
-    expect(onSubmitDraft).not.toHaveBeenCalled();
+    try {
+      render(
+        <AiloraMotionProvider intensity="off">
+          <ComposerIsland
+            copy={copy}
+            locale="zh-CN"
+            transientNote={null}
+            onNotifyError={vi.fn()}
+            onSubmitDraft={onSubmitDraft}
+          />
+        </AiloraMotionProvider>,
+      );
+      const textarea = document.querySelector('#ailoraComposer') as HTMLTextAreaElement;
+      fireEvent.change(textarea, { target: { value: '第一行' } });
+      // Coarse pointer Enter must NOT submit (inserts newline instead).
+      fireEvent.keyDown(textarea, { key: 'Enter' });
+      // IME Safari keyCode 229 must NOT submit either.
+      fireEvent.keyDown(textarea, { key: 'Enter', keyCode: 229 });
+      expect(onSubmitDraft).not.toHaveBeenCalled();
 
-    // Touch voice cancel button renders during listening state.
-    const onCancelVoice = vi.fn();
-    render(
-      <AiloraMotionProvider intensity="off">
-        <ComposerDock
-          composerRef={{ current: null }}
-          uploadInputRef={{ current: null }}
-          value="正在说话"
-          stagedRefs={[]}
-          stagedAttachments={[]}
-          transientNote={null}
-          recording
-          copy={copy}
-          voiceState="listening"
-          onChangeText={vi.fn()}
-          onTypingChange={vi.fn()}
-          onRemoveRef={vi.fn()}
-          onUpdateSnippetRef={vi.fn()}
-          onAddSnippetRef={vi.fn()}
-          onClearReplyQuote={vi.fn()}
-          onStageFiles={vi.fn()}
-          onRemoveAttachment={vi.fn()}
-          onToggleVoice={vi.fn()}
-          onSend={vi.fn()}
-          onKeyDown={vi.fn()}
-          onCancelVoice={onCancelVoice}
-        />
-      </AiloraMotionProvider>,
-    );
-    const cancelBtn = screen.getByTestId('composer-voice-cancel');
-    fireEvent.click(cancelBtn);
-    expect(onCancelVoice).toHaveBeenCalledTimes(1);
-
-    window.matchMedia = originalMatchMedia;
+      // Listening state omits the standalone cancel button and cancels via Escape on the textarea.
+      cleanup();
+      const onCancelVoice = vi.fn();
+      const voiceView = render(
+        <AiloraMotionProvider intensity="off">
+          <ComposerDock
+            composerRef={{ current: null }}
+            uploadInputRef={{ current: null }}
+            value="正在说话"
+            stagedRefs={[]}
+            stagedAttachments={[]}
+            transientNote={null}
+            recording
+            copy={copy}
+            voiceState="listening"
+            onChangeText={vi.fn()}
+            onTypingChange={vi.fn()}
+            onRemoveRef={vi.fn()}
+            onUpdateSnippetRef={vi.fn()}
+            onAddSnippetRef={vi.fn()}
+            onClearReplyQuote={vi.fn()}
+            onStageFiles={vi.fn()}
+            onRemoveAttachment={vi.fn()}
+            onToggleVoice={vi.fn()}
+            onSend={vi.fn()}
+            onKeyDown={vi.fn()}
+            onCancelVoice={onCancelVoice}
+          />
+        </AiloraMotionProvider>,
+      );
+      expect(screen.queryByTestId('composer-voice-cancel')).toBeNull();
+      const voiceTextarea = voiceView.container.querySelector(
+        '#ailoraComposer',
+      ) as HTMLTextAreaElement;
+      fireEvent.keyDown(voiceTextarea, { key: 'Escape' });
+      expect(onCancelVoice).toHaveBeenCalledTimes(1);
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 
   it('allows selecting EditorialDocView prose without hijacking click into edit mode', () => {
