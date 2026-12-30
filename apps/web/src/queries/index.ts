@@ -16,6 +16,7 @@ export {
   browserSessionsQueryOptions,
   browserSiteStatesQueryOptions,
   devicesListQueryOptions,
+  emailAccountsQueryOptions,
   goalsListQueryOptions,
   identityDocsQueryOptions,
   libraryListQueryOptions,

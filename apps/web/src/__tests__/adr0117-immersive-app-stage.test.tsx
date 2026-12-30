@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from '../App.js';
 import { AiloraWsMultiplexer } from '../lib/ws-multiplexer.js';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import { runCalmViewTransition } from '../lib/motion.js';
 import { CollectionWorkspace } from '../components/CollectionWorkspace.js';
+import { useImmersiveStageTransition } from '../components/collection/useImmersiveStageTransition.js';
 import { CompanionPanel } from '../components/CompanionPanel.js';
 import { getCopy } from '../lib/i18n.js';
 import { ailoraApi } from '../lib/api.js';
@@ -1652,5 +1653,239 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
 
     view.unmount();
     expect(document.documentElement.dataset.immersiveStage).toBeUndefined();
+  });
+
+  it('never leaks data-immersive-stage on throwing update/onToggleDock, overlapping transitions, or dock toggle no-op', async () => {
+    const origStartViewTransition = (
+      document as Document & {
+        startViewTransition?: (cb: () => void) => {
+          ready?: Promise<void>;
+          updateCallbackDone?: Promise<void>;
+          finished?: Promise<void>;
+        };
+      }
+    ).startViewTransition;
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    const origMotion = document.documentElement.dataset.motion;
+    document.documentElement.dataset.motion = 'full';
+
+    try {
+      // 1. runCalmViewTransition fallback branch calls afterFinish once even when update() throws
+      (document as unknown as Record<string, unknown>).startViewTransition = undefined;
+      const fallbackFinish = vi.fn();
+      expect(() =>
+        runCalmViewTransition(() => {
+          throw new Error('sync fallback boom');
+        }, fallbackFinish),
+      ).toThrow('sync fallback boom');
+      expect(fallbackFinish).toHaveBeenCalledTimes(1);
+
+      // 2. startViewTransition throwing before invoking callback falls back once and calls afterFinish once
+      const catchFinish = vi.fn();
+      const catchUpdate = vi.fn(() => {
+        throw new Error('catch fallback boom');
+      });
+      (document as unknown as Record<string, unknown>).startViewTransition = () => {
+        throw new Error('unsupported view transition');
+      };
+      expect(() => runCalmViewTransition(catchUpdate, catchFinish)).toThrow('catch fallback boom');
+      expect(catchUpdate).toHaveBeenCalledTimes(1);
+      expect(catchFinish).toHaveBeenCalledTimes(1);
+
+      // 3. startViewTransition invoking callback synchronously which throws does NOT double-invoke update()
+      const syncCallbackFinish = vi.fn();
+      const syncCallbackUpdate = vi.fn(() => {
+        throw new Error('callback sync boom');
+      });
+      (document as unknown as Record<string, unknown>).startViewTransition = (cb: () => void) => {
+        cb();
+        return { finished: Promise.resolve() };
+      };
+      expect(() => runCalmViewTransition(syncCallbackUpdate, syncCallbackFinish)).toThrow(
+        'callback sync boom',
+      );
+      expect(syncCallbackUpdate).toHaveBeenCalledTimes(1);
+      expect(syncCallbackFinish).toHaveBeenCalledTimes(1);
+
+      // 4. Overlapping runScopedImmersiveTransition calls: #1 abort settling must NOT strip #2's attribute
+      type DeferredTransition = { resolve: () => void; reject: (err: unknown) => void };
+      const transitions: DeferredTransition[] = [];
+      (document as unknown as Record<string, unknown>).startViewTransition = (cb: () => void) => {
+        cb();
+        let resolve!: () => void;
+        let reject!: (err: unknown) => void;
+        const finished = new Promise<void>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        transitions.push({ resolve, reject });
+        return { ready: Promise.resolve(), updateCallbackDone: Promise.resolve(), finished };
+      };
+
+      const rafQueue = new Map<number, FrameRequestCallback>();
+      let rafSeq = 0;
+      const cancelSpy = vi.fn((id: number) => {
+        rafQueue.delete(id);
+      });
+      window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+        const id = ++rafSeq;
+        rafQueue.set(id, cb);
+        return id;
+      }) as typeof window.requestAnimationFrame;
+      window.cancelAnimationFrame = cancelSpy as typeof window.cancelAnimationFrame;
+
+      let hookApi!: ReturnType<typeof useImmersiveStageTransition>;
+      function TransitionHarness(props: {
+        isImmersiveAppStage: boolean;
+        docked: boolean;
+        onToggleDock: () => void;
+      }) {
+        hookApi = useImmersiveStageTransition(props);
+        return null;
+      }
+
+      const toggleNoop = vi.fn();
+      const view = render(
+        <TransitionHarness isImmersiveAppStage={false} docked={false} onToggleDock={toggleNoop} />,
+      );
+      expect(document.documentElement.dataset.immersiveStage).toBeUndefined();
+
+      // Throwing update inside runScopedImmersiveTransition must release lock & attribute immediately
+      (document as unknown as Record<string, unknown>).startViewTransition = undefined;
+      expect(() =>
+        act(() => {
+          hookApi.runScopedImmersiveTransition(() => {
+            throw new Error('scoped boom');
+          });
+        }),
+      ).toThrow('scoped boom');
+      expect(document.documentElement.dataset.immersiveStage).toBeUndefined();
+
+      // Overlapping view transitions
+      (document as unknown as Record<string, unknown>).startViewTransition = (cb: () => void) => {
+        cb();
+        let resolve!: () => void;
+        let reject!: (err: unknown) => void;
+        const finished = new Promise<void>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        transitions.push({ resolve, reject });
+        return { ready: Promise.resolve(), updateCallbackDone: Promise.resolve(), finished };
+      };
+      act(() => {
+        hookApi.runScopedImmersiveTransition(() => undefined);
+      });
+      expect(document.documentElement.dataset.immersiveStage).toBe('true');
+
+      act(() => {
+        hookApi.runScopedImmersiveTransition(() => undefined);
+      });
+      expect(transitions.length).toBe(2);
+      expect(document.documentElement.dataset.immersiveStage).toBe('true');
+
+      // Transition #1 aborts while #2 is still active -> attribute must remain 'true'
+      await act(async () => {
+        transitions[0]!.reject(new DOMException('Aborted', 'AbortError'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(document.documentElement.dataset.immersiveStage).toBe('true');
+
+      // Transition #2 settles -> attribute cleans up cleanly
+      await act(async () => {
+        transitions[1]!.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(document.documentElement.dataset.immersiveStage).toBeUndefined();
+
+      // 5. handleImmersiveToggleDock with docked=true: throwing onToggleDock cleans up immediately
+      const throwingToggle = vi.fn(() => {
+        throw new Error('dock toggle failed');
+      });
+      view.rerender(<TransitionHarness isImmersiveAppStage docked onToggleDock={throwingToggle} />);
+      expect(document.documentElement.dataset.immersiveStage).toBeUndefined();
+      expect(() =>
+        act(() => {
+          hookApi.handleImmersiveToggleDock();
+        }),
+      ).toThrow('dock toggle failed');
+      expect(document.documentElement.dataset.immersiveStage).toBeUndefined();
+
+      // 6. handleImmersiveToggleDock with docked=true: no-op toggle cleans up on next animation frame
+      view.rerender(<TransitionHarness isImmersiveAppStage docked onToggleDock={toggleNoop} />);
+      act(() => {
+        hookApi.handleImmersiveToggleDock();
+      });
+      expect(document.documentElement.dataset.immersiveStage).toBe('true');
+      act(() => {
+        for (const [id, cb] of [...rafQueue.entries()]) {
+          rafQueue.delete(id);
+          cb(16);
+        }
+      });
+      expect(document.documentElement.dataset.immersiveStage).toBeUndefined();
+
+      // 7. handleImmersiveToggleDock with docked=false: throwing releases lock; rapid double click cancels prior RAF;
+      // normal docked=false -> docked=true keeps attribute until RAF then cleans up cleanly.
+      view.rerender(
+        <TransitionHarness isImmersiveAppStage docked={false} onToggleDock={throwingToggle} />,
+      );
+      expect(document.documentElement.dataset.immersiveStage).toBe('true');
+      expect(() =>
+        act(() => {
+          hookApi.handleImmersiveToggleDock();
+        }),
+      ).toThrow('dock toggle failed');
+      // Still fullscreen, so attribute stays 'true', and lock is released so docking clears immediately:
+      expect(document.documentElement.dataset.immersiveStage).toBe('true');
+      view.rerender(<TransitionHarness isImmersiveAppStage docked onToggleDock={toggleNoop} />);
+      expect(document.documentElement.dataset.immersiveStage).toBeUndefined();
+
+      // Fullscreen -> split transition: rapid double-click cancels prior RAF and cleans up once RAF runs
+      const toggleToSplit = vi.fn(() => {
+        view.rerender(<TransitionHarness isImmersiveAppStage docked onToggleDock={toggleNoop} />);
+      });
+      view.rerender(
+        <TransitionHarness isImmersiveAppStage docked={false} onToggleDock={toggleNoop} />,
+      );
+      act(() => {
+        hookApi.handleImmersiveToggleDock();
+        hookApi.handleImmersiveToggleDock();
+      });
+      expect(cancelSpy).toHaveBeenCalled();
+
+      view.rerender(
+        <TransitionHarness isImmersiveAppStage docked={false} onToggleDock={toggleToSplit} />,
+      );
+      act(() => {
+        hookApi.handleImmersiveToggleDock();
+      });
+      // Transition frame preserves attribute until RAF runs, then deletes it cleanly
+      expect(document.documentElement.dataset.immersiveStage).toBe('true');
+      expect(rafQueue.size).toBe(1);
+      act(() => {
+        for (const [id, cb] of [...rafQueue.entries()]) {
+          rafQueue.delete(id);
+          cb(32);
+        }
+      });
+      expect(document.documentElement.dataset.immersiveStage).toBeUndefined();
+
+      view.unmount();
+    } finally {
+      (document as unknown as Record<string, unknown>).startViewTransition =
+        origStartViewTransition;
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+      if (origMotion === undefined) {
+        delete document.documentElement.dataset.motion;
+      } else {
+        document.documentElement.dataset.motion = origMotion;
+      }
+      delete document.documentElement.dataset.immersiveStage;
+    }
   });
 });

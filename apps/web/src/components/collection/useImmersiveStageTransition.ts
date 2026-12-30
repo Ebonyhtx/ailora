@@ -31,72 +31,97 @@ export function useImmersiveStageTransition({
   const isImmersiveFullscreen = isImmersiveAppStage && !docked;
   const immersiveFullscreenRef = useRef(isImmersiveFullscreen);
   immersiveFullscreenRef.current = isImmersiveFullscreen;
-  const immersiveTransitionLockRef = useRef(false);
+  const activeTransitionTokenRef = useRef(0);
+  const nextTransitionTokenRef = useRef(0);
   const immersiveClearRafRef = useRef<number | null>(null);
+
+  const cancelPendingClearRaf = useCallback(() => {
+    if (immersiveClearRafRef.current !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(immersiveClearRafRef.current);
+      immersiveClearRafRef.current = null;
+    }
+  }, []);
+
+  const syncRootImmersiveStage = useCallback(() => {
+    if (typeof document === 'undefined') return;
+    if (immersiveFullscreenRef.current) {
+      document.documentElement.dataset.immersiveStage = 'true';
+    } else if (activeTransitionTokenRef.current === 0) {
+      delete document.documentElement.dataset.immersiveStage;
+    }
+  }, []);
+
+  const releaseTransitionToken = useCallback(
+    (token: number) => {
+      if (activeTransitionTokenRef.current !== token) return;
+      activeTransitionTokenRef.current = 0;
+      syncRootImmersiveStage();
+    },
+    [syncRootImmersiveStage],
+  );
 
   useLayoutEffect(() => {
     const root = typeof document !== 'undefined' ? document.documentElement : null;
     if (!root) return;
-    if (immersiveClearRafRef.current !== null) {
-      window.cancelAnimationFrame(immersiveClearRafRef.current);
-      immersiveClearRafRef.current = null;
-    }
     if (isImmersiveFullscreen) {
+      if (immersiveClearRafRef.current !== null) {
+        cancelPendingClearRaf();
+        activeTransitionTokenRef.current = 0;
+      }
       root.dataset.immersiveStage = 'true';
-    } else if (!immersiveTransitionLockRef.current) {
+    } else if (activeTransitionTokenRef.current === 0) {
       delete root.dataset.immersiveStage;
     }
-  }, [isImmersiveFullscreen]);
+  }, [cancelPendingClearRaf, isImmersiveFullscreen]);
 
   useLayoutEffect(() => {
     return () => {
-      if (immersiveClearRafRef.current !== null) {
-        window.cancelAnimationFrame(immersiveClearRafRef.current);
-        immersiveClearRafRef.current = null;
-      }
-      immersiveTransitionLockRef.current = false;
+      cancelPendingClearRaf();
+      activeTransitionTokenRef.current = 0;
+      nextTransitionTokenRef.current += 1;
       if (typeof document !== 'undefined') {
         delete document.documentElement.dataset.immersiveStage;
       }
     };
-  }, []);
+  }, [cancelPendingClearRaf]);
 
-  const runScopedImmersiveTransition = useCallback((update: () => void) => {
-    const root = typeof document !== 'undefined' ? document.documentElement : null;
-    if (root) root.dataset.immersiveStage = 'true';
-    immersiveTransitionLockRef.current = true;
-    runCalmViewTransition(update, () => {
-      immersiveTransitionLockRef.current = false;
-      if (!immersiveFullscreenRef.current && typeof document !== 'undefined') {
-        delete document.documentElement.dataset.immersiveStage;
+  const runScopedImmersiveTransition = useCallback(
+    (update: () => void) => {
+      cancelPendingClearRaf();
+      const token = ++nextTransitionTokenRef.current;
+      activeTransitionTokenRef.current = token;
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.immersiveStage = 'true';
       }
-    });
-  }, []);
+      runCalmViewTransition(update, () => {
+        releaseTransitionToken(token);
+      });
+    },
+    [cancelPendingClearRaf, releaseTransitionToken],
+  );
 
   const handleImmersiveToggleDock = useCallback(() => {
-    const root = typeof document !== 'undefined' ? document.documentElement : null;
-    if (root) root.dataset.immersiveStage = 'true';
-    if (docked) {
-      onToggleDock();
-      return;
+    cancelPendingClearRaf();
+    const token = ++nextTransitionTokenRef.current;
+    activeTransitionTokenRef.current = token;
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.immersiveStage = 'true';
     }
-    immersiveTransitionLockRef.current = true;
-    onToggleDock();
+    try {
+      onToggleDock();
+    } catch (err) {
+      releaseTransitionToken(token);
+      throw err;
+    }
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
       immersiveClearRafRef.current = window.requestAnimationFrame(() => {
         immersiveClearRafRef.current = null;
-        immersiveTransitionLockRef.current = false;
-        if (!immersiveFullscreenRef.current && typeof document !== 'undefined') {
-          delete document.documentElement.dataset.immersiveStage;
-        }
+        releaseTransitionToken(token);
       });
     } else {
-      immersiveTransitionLockRef.current = false;
-      if (!immersiveFullscreenRef.current && root) {
-        delete root.dataset.immersiveStage;
-      }
+      releaseTransitionToken(token);
     }
-  }, [docked, onToggleDock]);
+  }, [cancelPendingClearRaf, onToggleDock, releaseTransitionToken]);
 
   return {
     runScopedImmersiveTransition,

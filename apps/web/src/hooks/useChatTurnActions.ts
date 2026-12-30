@@ -47,6 +47,7 @@ import {
 } from '../components/composer/ComposerIsland.js';
 import {
   authorizationsQueryOptions,
+  emailAccountsQueryOptions,
   mcpServersListQueryOptions,
   pluginsListQueryOptions,
   queryKeys,
@@ -381,7 +382,9 @@ export function useThreadMessages(
   }, [loadMessagesForThread, queryClient]);
 
   const resetMessagesOnDay0 = useCallback(() => {
+    messagesFetchSeqRef.current += 1;
     setMessages([]);
+    setTurnErrorByThread({});
     useStreamStore.getState().resetAllStreams();
     setActiveThreadId('thread_main');
   }, []);
@@ -1221,8 +1224,9 @@ export function useChatTurnActions({
   const handleSetupStateChanged = useCallback(
     async (kind: 'email' | 'external_agent') => {
       if (kind === 'email') {
-        const emailRes = await ailoraApi.listEmailAccounts().catch(() => null);
-        if (emailRes) queryClient.setQueryData(queryKeys.security.emailAccounts(), emailRes);
+        await queryClient
+          .fetchQuery({ ...emailAccountsQueryOptions(), staleTime: 0 })
+          .catch(() => null);
         await refreshMailbox().catch(() => undefined);
       } else {
         await queryClient.invalidateQueries({

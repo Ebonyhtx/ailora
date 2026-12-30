@@ -453,18 +453,26 @@ export function useWsSyncBridge({
               if (c.character.avatar?.preset_id) setPresetId(c.character.avatar.preset_id);
             })
             .catch(() => undefined);
-          if (
-            evt.entity_type === 'mcp_server' ||
-            evt.entity_type === 'plugin' ||
-            evt.entity_type === 'plugin_component' ||
-            evt.entity_type === 'autonomy_grant' ||
-            evt.entity_type === 'user_state'
-          ) {
-            void queryClient.fetchQuery(mcpServersListQueryOptions()).catch(() => undefined);
-            void queryClient.fetchQuery(pluginsListQueryOptions()).catch(() => undefined);
-            void queryClient.fetchQuery(authorizationsQueryOptions()).catch(() => undefined);
-          }
         });
+        if (
+          evt.entity_type === 'mcp_server' ||
+          evt.entity_type === 'plugin' ||
+          evt.entity_type === 'plugin_component' ||
+          evt.entity_type === 'autonomy_grant' ||
+          evt.entity_type === 'user_state'
+        ) {
+          invalidator.schedule('settings:plugins_auth', () => {
+            void queryClient
+              .fetchQuery({ ...mcpServersListQueryOptions(), staleTime: 0 })
+              .catch(() => undefined);
+            void queryClient
+              .fetchQuery({ ...pluginsListQueryOptions(), staleTime: 0 })
+              .catch(() => undefined);
+            void queryClient
+              .fetchQuery({ ...authorizationsQueryOptions(), staleTime: 0 })
+              .catch(() => undefined);
+          });
+        }
       } else if (t === 'device.revoked') {
         void queryClient.invalidateQueries({
           queryKey: queryKeys.devices.list(),
@@ -475,6 +483,7 @@ export function useWsSyncBridge({
           .getSessionStatus()
           .then((s) => {
             if (!s.paired) {
+              invalidator.cancelAll();
               onAuthRevoked(s.can_bootstrap);
             }
           })
@@ -582,6 +591,7 @@ export function useWsSyncBridge({
           .getSessionStatus()
           .then((s) => {
             if (!s.paired) {
+              invalidator.cancelAll();
               onAuthRevoked(s.can_bootstrap);
             }
           })

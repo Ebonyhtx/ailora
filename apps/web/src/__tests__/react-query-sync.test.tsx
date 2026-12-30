@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
 import type { EventLogEntry, RunLiveActivity } from '@ailora/protocol';
 import { App } from '../App.js';
+import { useInspectDialogs, type UseInspectDialogsResult } from '../hooks/useInspectDialogs.js';
+import { getCopy } from '../lib/i18n.js';
 import { AILORA_DEFAULT_STALE_TIME_MS, createAiloraQueryClient } from '../lib/query-client.js';
 import { AiloraWsMultiplexer, type WsConnectionStatus } from '../lib/ws-multiplexer.js';
+import { createCoalescedInvalidator, queryKeys } from '../queries/index.js';
 import type {
   RequestDetailPayload,
   RequestEntry,
@@ -645,5 +649,355 @@ describe('ADR-0118 React Query detail sync, AbortSignal cancellation & condition
       expect(detailSignal?.aborted).toBe(true);
       expect(container.querySelector('dialog[open]')).toBeNull();
     });
+  });
+
+  it('force-refetches staleTime:Infinity plugin/mcp/auth caches on settings.updated bursts and runner devices on openInspectRoutine', async () => {
+    const routine = makeRoutine('rt_refresh_1', '每日设备同步');
+    let pluginCalls = 0;
+    let mcpCalls = 0;
+    let authCalls = 0;
+    let runnerDeviceCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/plugins') {
+          pluginCalls += 1;
+          return jsonResponse({ items: [] });
+        }
+        if (url === '/api/mcp-servers') {
+          mcpCalls += 1;
+          return jsonResponse({ items: [] });
+        }
+        if (url === '/api/authorizations') {
+          authCalls += 1;
+          return jsonResponse({ items: [] });
+        }
+        if (url === '/api/runner/devices' || url === '/api/runners/devices') {
+          runnerDeviceCalls += 1;
+          return jsonResponse({
+            runner_enabled: false,
+            protocol_version: '1',
+            items: [],
+            local_host: null,
+            external_profiles: [],
+          });
+        }
+        if (url === '/api/routines/rt_refresh_1/detail') {
+          return jsonResponse(makeRoutineDetail(routine));
+        }
+        return baseDeskFetch(url, { routines: [routine] }) ?? jsonResponse({});
+      }),
+    );
+
+    const { container } = render(<App />);
+    const panel = await openCompanionPanel(container);
+
+    // 1. Hydrate plugins/mcp/authorizations caches once via settings.updated (entity_type='plugin')
+    act(() => {
+      capturedWsCallbacks?.onEvent({
+        seq: 201,
+        event_type: 'settings.updated',
+        entity_type: 'plugin',
+        entity_id: 'pl_1',
+        payload: {},
+        is_tombstone: false,
+        created_at: NOW_ISO,
+      });
+    });
+    await waitFor(() => {
+      expect(pluginCalls).toBe(1);
+      expect(mcpCalls).toBe(1);
+      expect(authCalls).toBe(1);
+    });
+
+    // 2. Emit a burst: mcp_server update immediately followed by a generic settings.updated.
+    // Separate 'settings:plugins_auth' coalescing key + staleTime:0 must force a 2nd fetch for all 3.
+    act(() => {
+      capturedWsCallbacks?.onEvent({
+        seq: 202,
+        event_type: 'settings.updated',
+        entity_type: 'mcp_server',
+        entity_id: 'mcp_1',
+        payload: {},
+        is_tombstone: false,
+        created_at: NOW_ISO,
+      });
+      capturedWsCallbacks?.onEvent({
+        seq: 203,
+        event_type: 'settings.updated',
+        entity_type: 'ui_prefs',
+        entity_id: 'ui_1',
+        payload: {},
+        is_tombstone: false,
+        created_at: NOW_ISO,
+      });
+    });
+    await waitFor(() => {
+      expect(pluginCalls).toBe(2);
+      expect(mcpCalls).toBe(2);
+      expect(authCalls).toBe(2);
+    });
+
+    // 3. Opening a routine detail must force-refresh runner devices even after bootstrap cached them.
+    const beforeOpenRunnerCalls = runnerDeviceCalls;
+    expect(beforeOpenRunnerCalls).toBeGreaterThanOrEqual(1);
+    fireEvent.click(within(panel).getByText('每日设备同步'));
+    await waitFor(() => {
+      expect(container.querySelector('dialog[aria-label="每日设备同步"]')).toBeTruthy();
+      expect(runnerDeviceCalls).toBeGreaterThan(beforeOpenRunnerCalls);
+    });
+  });
+
+  it('cancels pending coalesced timers, aborts in-flight mailbox fetches, and clears prior messages on device.revoked', async () => {
+    const deferredMailbox = createDeferred<Response>();
+    let mailboxSignal: AbortSignal | undefined;
+    let mailboxCalls = 0;
+    let pluginCalls = 0;
+    let mcpCalls = 0;
+    let authCalls = 0;
+    let paired = true;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith('/api/mailbox')) {
+          mailboxCalls += 1;
+          mailboxSignal = init?.signal ?? undefined;
+          return deferredMailbox.promise;
+        }
+        if (url === '/api/plugins') {
+          pluginCalls += 1;
+          return jsonResponse({ items: [] });
+        }
+        if (url === '/api/mcp-servers') {
+          mcpCalls += 1;
+          return jsonResponse({ items: [] });
+        }
+        if (url === '/api/authorizations') {
+          authCalls += 1;
+          return jsonResponse({ items: [] });
+        }
+        if (url.includes('/messages')) {
+          return jsonResponse({
+            items: [
+              {
+                id: 'msg_prior_1',
+                thread_id: 'thread_main',
+                role: 'user',
+                content_json: JSON.stringify({ text: '上一会话敏感消息' }),
+                created_at: NOW_ISO,
+              },
+            ],
+            next_cursor: null,
+          });
+        }
+        return baseDeskFetch(url, { paired }) ?? jsonResponse({});
+      }),
+    );
+
+    const { container } = render(<App />);
+    await waitFor(() => {
+      expect(container.textContent).toContain('上一会话敏感消息');
+    });
+
+    // Kick off an in-flight mailbox fetch via WS email_account event and let its 80ms coalescer fire
+    act(() => {
+      capturedWsCallbacks?.onEvent({
+        seq: 301,
+        event_type: 'settings.updated',
+        entity_type: 'email_account',
+        entity_id: 'acc_1',
+        payload: {},
+        is_tombstone: false,
+        created_at: NOW_ISO,
+      });
+    });
+    await waitFor(() => {
+      expect(mailboxCalls).toBe(1);
+      expect(mailboxSignal).toBeInstanceOf(AbortSignal);
+    });
+    expect(mailboxSignal?.aborted).toBe(false);
+
+    // Queue a fresh coalesced settings:plugins_auth timer right before revocation
+    act(() => {
+      capturedWsCallbacks?.onEvent({
+        seq: 302,
+        event_type: 'settings.updated',
+        entity_type: 'plugin',
+        entity_id: 'pl_stale',
+        payload: {},
+        is_tombstone: false,
+        created_at: NOW_ISO,
+      });
+    });
+
+    // Revoke session before the 80ms timer fires and while mailbox fetch is still in flight
+    paired = false;
+    act(() => {
+      capturedWsCallbacks?.onEvent({
+        seq: 303,
+        event_type: 'device.revoked',
+        entity_type: 'device',
+        entity_id: 'dev_1',
+        payload: {},
+        is_tombstone: false,
+        created_at: NOW_ISO,
+      });
+    });
+
+    await waitFor(() => {
+      expect(mailboxSignal?.aborted).toBe(true);
+      expect(container.textContent).not.toContain('上一会话敏感消息');
+    });
+
+    // Even if the aborted prior-session mailbox fetch settles late and >150ms elapse,
+    // neither the coalesced timers nor stale responses can fire or repopulate the UI.
+    deferredMailbox.resolve(
+      jsonResponse({
+        configured: true,
+        vault_unlocked: true,
+        accounts: [{ id: 'acc_stale', email: 'stale@example.com' }],
+        inbox: [],
+        sent: [],
+        summary: { unhandled_count: 1, inbox_count: 1, sent_count: 0 },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 180));
+
+    expect(pluginCalls).toBe(0);
+    expect(mcpCalls).toBe(0);
+    expect(authCalls).toBe(0);
+    expect(mailboxCalls).toBe(1);
+    expect(container.textContent).not.toContain('上一会话敏感消息');
+  });
+
+  it('re-opening an already-open inspect dialog ID invalidates and refetches the active query instead of detaching cache', async () => {
+    const queryClient = createAiloraQueryClient();
+    const invalidator = createCoalescedInvalidator(queryClient);
+    const runV1 = makeRun('run_reopen', '重开任务 v1', 'completed');
+    const runV2 = makeRun('run_reopen', '重开任务 v2', 'completed');
+    const routineV1 = makeRoutine('rt_reopen', '重开约定 v1');
+    const routineV2 = makeRoutine('rt_reopen', '重开约定 v2');
+    const reqV1 = makeProposalDetail('req_reopen', '重开请求 v1');
+    const reqV2 = makeProposalDetail('req_reopen', '重开请求 v2');
+    let runCalls = 0;
+    let routineCalls = 0;
+    let reqCalls = 0;
+    let sessionCalls = 0;
+    let runnerCalls = 0;
+
+    // Pre-hydrate runner devices cache to verify openInspectRoutine bypasses staleTime: Infinity
+    queryClient.setQueryData(queryKeys.devices.runners(), {
+      runner_enabled: false,
+      protocol_version: '1',
+      items: [],
+      local_host: null,
+      external_profiles: [],
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/runs/run_reopen') {
+          runCalls += 1;
+          return jsonResponse(makeRunDetail(runCalls === 1 ? runV1 : runV2));
+        }
+        if (url === '/api/routines/rt_reopen/detail') {
+          routineCalls += 1;
+          return jsonResponse(makeRoutineDetail(routineCalls === 1 ? routineV1 : routineV2));
+        }
+        if (url === '/api/requests/req_reopen') {
+          reqCalls += 1;
+          return jsonResponse(reqCalls === 1 ? reqV1 : reqV2);
+        }
+        if (url === '/api/browser/sessions/bs_reopen') {
+          sessionCalls += 1;
+          return jsonResponse({
+            session: {
+              id: 'bs_reopen',
+              site_origin: 'https://example.com',
+              title: sessionCalls === 1 ? '浏览器会话 v1' : '浏览器会话 v2',
+              status: 'active',
+              updated_at: NOW_ISO,
+              created_at: NOW_ISO,
+            },
+            events: [],
+          });
+        }
+        if (url === '/api/runner/devices' || url === '/api/runners/devices') {
+          runnerCalls += 1;
+          return jsonResponse({
+            runner_enabled: true,
+            protocol_version: '1',
+            items: [],
+            local_host: null,
+            external_profiles: [],
+          });
+        }
+        if (url === '/api/browser/sites') {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    let apiRef: UseInspectDialogsResult | null = null;
+    function Harness() {
+      apiRef = useInspectDialogs({
+        isPaired: true,
+        copy: getCopy('zh-CN'),
+        locale: 'zh-CN',
+        invalidator,
+        showTransientNote: vi.fn(),
+        loadActiveThreadMessages: vi.fn(async () => undefined),
+      });
+      return null;
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Harness />
+      </QueryClientProvider>,
+    );
+
+    // Run detail re-open
+    act(() => apiRef!.openInspectRun('run_reopen'));
+    await waitFor(() => expect(apiRef!.inspectRunDetail?.run.title).toBe('重开任务 v1'));
+    expect(runCalls).toBe(1);
+    act(() => apiRef!.openInspectRun('run_reopen'));
+    await waitFor(() => expect(apiRef!.inspectRunDetail?.run.title).toBe('重开任务 v2'));
+    expect(runCalls).toBe(2);
+
+    // Routine detail re-open + staleTime:0 runner devices refresh
+    act(() => apiRef!.openInspectRoutine('rt_reopen'));
+    await waitFor(() => expect(apiRef!.inspectRoutineDetail?.routine.title).toBe('重开约定 v1'));
+    expect(routineCalls).toBe(1);
+    expect(runnerCalls).toBe(1);
+    act(() => apiRef!.openInspectRoutine('rt_reopen'));
+    await waitFor(() => expect(apiRef!.inspectRoutineDetail?.routine.title).toBe('重开约定 v2'));
+    expect(routineCalls).toBe(2);
+    expect(runnerCalls).toBe(2);
+
+    // Request detail re-open
+    act(() => apiRef!.openInspectRequest('req_reopen'));
+    await waitFor(() => expect(apiRef!.inspectRequestDetail?.title).toBe('重开请求 v1'));
+    expect(reqCalls).toBe(1);
+    act(() => apiRef!.openInspectRequest('req_reopen'));
+    await waitFor(() => expect(apiRef!.inspectRequestDetail?.title).toBe('重开请求 v2'));
+    expect(reqCalls).toBe(2);
+
+    // Browser session detail re-open
+    act(() => apiRef!.openInspectBrowserSession('bs_reopen'));
+    await waitFor(() => expect(apiRef!.inspectBrowserSession?.title).toBe('浏览器会话 v1'));
+    expect(sessionCalls).toBe(1);
+    act(() => apiRef!.openInspectBrowserSession('bs_reopen'));
+    await waitFor(() => expect(apiRef!.inspectBrowserSession?.title).toBe('浏览器会话 v2'));
+    expect(sessionCalls).toBe(2);
+
+    invalidator.cancelAll();
   });
 });

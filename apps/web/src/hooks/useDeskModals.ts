@@ -46,6 +46,7 @@ import type {
 import {
   authorizationsQueryOptions,
   browserSiteStatesQueryOptions,
+  emailAccountsQueryOptions,
   mcpServersListQueryOptions,
   pluginsListQueryOptions,
   queryKeys,
@@ -270,9 +271,8 @@ export function useDeskModals({
         .listPersonalVault()
         .then((pv) => setPersonalVault(pv))
         .catch(() => undefined);
-      void ailoraApi
-        .listEmailAccounts()
-        .then((ea) => queryClient.setQueryData(queryKeys.security.emailAccounts(), ea))
+      void queryClient
+        .fetchQuery({ ...emailAccountsQueryOptions(), staleTime: 0 })
         .catch(() => undefined);
       void queryClient
         .fetchQuery({ ...pluginsListQueryOptions(), staleTime: 0 })
@@ -516,8 +516,9 @@ export function useDeskModals({
   const handleCreateEmailAccount = useCallback(
     async (input: EmailAccountCreatePayload) => {
       const res = await ailoraApi.createEmailAccount(input);
-      const next = await ailoraApi.listEmailAccounts().catch(() => null);
-      if (next) queryClient.setQueryData(queryKeys.security.emailAccounts(), next);
+      await queryClient
+        .fetchQuery({ ...emailAccountsQueryOptions(), staleTime: 0 })
+        .catch(() => null);
       return res.item;
     },
     [queryClient],
@@ -526,8 +527,9 @@ export function useDeskModals({
   const handleUpdateEmailAccount = useCallback(
     async (id: string, input: EmailAccountUpdatePayload) => {
       const res = await ailoraApi.updateEmailAccount(id, input);
-      const next = await ailoraApi.listEmailAccounts().catch(() => null);
-      if (next) queryClient.setQueryData(queryKeys.security.emailAccounts(), next);
+      await queryClient
+        .fetchQuery({ ...emailAccountsQueryOptions(), staleTime: 0 })
+        .catch(() => null);
       return res.item;
     },
     [queryClient],
@@ -536,11 +538,10 @@ export function useDeskModals({
   const handleDeleteEmailAccount = useCallback(
     async (id: string) => {
       await ailoraApi.deleteEmailAccount(id);
-      const [next] = await Promise.all([
-        ailoraApi.listEmailAccounts().catch(() => null),
+      await Promise.all([
+        queryClient.fetchQuery({ ...emailAccountsQueryOptions(), staleTime: 0 }).catch(() => null),
         queryClient.fetchQuery({ ...authorizationsQueryOptions(), staleTime: 0 }).catch(() => null),
       ]);
-      if (next) queryClient.setQueryData(queryKeys.security.emailAccounts(), next);
     },
     [queryClient],
   );

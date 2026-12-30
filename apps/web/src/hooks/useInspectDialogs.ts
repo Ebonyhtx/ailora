@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ailoraApi } from '../lib/api.js';
 import { formatLocalizedError } from '../lib/errors.js';
@@ -150,18 +150,28 @@ export function useInspectDialogs({
   const queryClient = useQueryClient();
 
   const [inspectRunId, setInspectRunId] = useState<string | null>(null);
+  const inspectRunIdRef = useRef<string | null>(null);
+  inspectRunIdRef.current = inspectRunId;
   const [pendingBudgetResumeInstruction, setPendingBudgetResumeInstruction] = useState<
     string | undefined
   >(undefined);
   const [inspectRoutineId, setInspectRoutineId] = useState<string | null>(null);
+  const inspectRoutineIdRef = useRef<string | null>(null);
+  inspectRoutineIdRef.current = inspectRoutineId;
   const [inspectRequestId, setInspectRequestId] = useState<string | null>(null);
+  const inspectRequestIdRef = useRef<string | null>(null);
+  inspectRequestIdRef.current = inspectRequestId;
   const [inspectBrowserSessionId, setInspectBrowserSessionId] = useState<string | null>(null);
+  const inspectBrowserSessionIdRef = useRef<string | null>(null);
+  inspectBrowserSessionIdRef.current = inspectBrowserSessionId;
 
   const runDetailQuery = useQuery({
     ...runDetailQueryOptions(inspectRunId ?? ''),
     enabled: isPaired && inspectRunId !== null,
     refetchInterval: (query) =>
-      isRunDetailActive(query.state.data) ? ACTIVE_RUN_POLL_INTERVAL_MS : false,
+      isPaired && inspectRunId !== null && isRunDetailActive(query.state.data)
+        ? ACTIVE_RUN_POLL_INTERVAL_MS
+        : false,
   });
 
   const routineDetailQuery = useQuery({
@@ -209,6 +219,14 @@ export function useInspectDialogs({
   const openInspectRun = useCallback(
     (runId: string) => {
       invalidator.cancelPrefix('runDetail:');
+      if (inspectRunIdRef.current === runId) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.runs.detail(runId),
+          exact: true,
+          refetchType: 'active',
+        });
+        return;
+      }
       void queryClient.cancelQueries({ queryKey: queryKeys.runs.details() });
       queryClient.removeQueries({ queryKey: queryKeys.runs.details() });
       setInspectRunId(runId);
@@ -233,10 +251,20 @@ export function useInspectDialogs({
   const openInspectRoutine = useCallback(
     (routineId: string) => {
       invalidator.cancelPrefix('routineDetail:');
+      void queryClient
+        .fetchQuery({ ...runnerDevicesQueryOptions(), staleTime: 0 })
+        .catch(() => undefined);
+      if (inspectRoutineIdRef.current === routineId) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.routines.detail(routineId),
+          exact: true,
+          refetchType: 'active',
+        });
+        return;
+      }
       void queryClient.cancelQueries({ queryKey: queryKeys.routines.details() });
       queryClient.removeQueries({ queryKey: queryKeys.routines.details() });
       setInspectRoutineId(routineId);
-      void queryClient.fetchQuery(runnerDevicesQueryOptions()).catch(() => undefined);
     },
     [invalidator, queryClient],
   );
@@ -257,6 +285,14 @@ export function useInspectDialogs({
   const openInspectRequest = useCallback(
     (requestId: string) => {
       invalidator.cancelPrefix('requestDetail:');
+      if (inspectRequestIdRef.current === requestId) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.requests.detail(requestId),
+          exact: true,
+          refetchType: 'active',
+        });
+        return;
+      }
       void queryClient.cancelQueries({ queryKey: queryKeys.requests.details() });
       queryClient.removeQueries({ queryKey: queryKeys.requests.details() });
       setInspectRequestId(requestId);
@@ -276,6 +312,14 @@ export function useInspectDialogs({
       void queryClient
         .fetchQuery({ ...browserSiteStatesQueryOptions(), staleTime: 0 })
         .catch(() => undefined);
+      if (inspectBrowserSessionIdRef.current === sessionId) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.browser.session(sessionId),
+          exact: true,
+          refetchType: 'active',
+        });
+        return;
+      }
       void queryClient.cancelQueries({ queryKey: queryKeys.browser.sessionDetails() });
       queryClient.removeQueries({ queryKey: queryKeys.browser.sessionDetails() });
       setInspectBrowserSessionId(sessionId);

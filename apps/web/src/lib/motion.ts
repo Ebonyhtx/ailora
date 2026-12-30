@@ -45,31 +45,48 @@ export const MOTION_SECONDS = {
 export function runCalmViewTransition(update: () => void, afterFinish?: () => void): void {
   const doc = typeof document !== 'undefined' ? document : null;
   if (!doc || prefersReducedMotion() || typeof doc.startViewTransition !== 'function') {
-    update();
-    afterFinish?.();
+    try {
+      update();
+    } finally {
+      afterFinish?.();
+    }
     return;
   }
 
+  let updateInvoked = false;
+  let finishedCalled = false;
+  const finishOnce = () => {
+    if (finishedCalled) return;
+    finishedCalled = true;
+    afterFinish?.();
+  };
+
   try {
     const transition = doc.startViewTransition(() => {
+      updateInvoked = true;
       update();
     });
     // Suppress AbortError rejections when a rapid user action supersedes an active transition.
     void transition.ready?.catch(() => undefined);
     void transition.updateCallbackDone?.catch(() => undefined);
     const finishedPromise = transition.finished?.catch(() => undefined);
-    if (afterFinish) {
-      if (finishedPromise) {
-        void finishedPromise.finally(() => {
-          afterFinish();
-        });
-      } else {
-        afterFinish();
-      }
+    if (finishedPromise) {
+      void finishedPromise.finally(() => {
+        finishOnce();
+      });
+    } else {
+      finishOnce();
     }
-  } catch {
-    update();
-    afterFinish?.();
+  } catch (err) {
+    if (updateInvoked) {
+      finishOnce();
+      throw err;
+    }
+    try {
+      update();
+    } finally {
+      finishOnce();
+    }
   }
 }
 

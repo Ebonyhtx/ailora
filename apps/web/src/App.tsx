@@ -109,6 +109,8 @@ function AppShell() {
     setActiveThreadId: threadMsgs.setActiveThreadId,
     sinceSeqRef,
     wsMuxRef,
+    invalidator,
+    onResetSessionMessages: threadMsgs.resetMessagesOnDay0,
     setThemePref: prefs.setThemePref,
     setUiPrefs: prefs.setUiPrefs,
     showTransientNote: note.showTransientNote,

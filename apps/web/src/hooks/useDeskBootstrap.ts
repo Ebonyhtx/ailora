@@ -64,6 +64,7 @@ import {
   browserSessionsQueryOptions,
   browserSiteStatesQueryOptions,
   devicesListQueryOptions,
+  emailAccountsQueryOptions,
   goalsListQueryOptions,
   identityDocsQueryOptions,
   libraryListQueryOptions,
@@ -77,6 +78,7 @@ import {
   runnerDevicesQueryOptions,
   runsListQueryOptions,
   threadsListQueryOptions,
+  type CoalescedInvalidator,
 } from '../queries/index.js';
 import { useStreamStore } from '../stores/stream-store.js';
 
@@ -105,6 +107,8 @@ export interface UseDeskBootstrapOptions {
   readonly setActiveThreadId: Dispatch<SetStateAction<string>>;
   readonly sinceSeqRef: MutableRefObject<number>;
   readonly wsMuxRef: MutableRefObject<AiloraWsMultiplexer | null>;
+  readonly invalidator: CoalescedInvalidator;
+  readonly onResetSessionMessages: () => void;
   readonly setThemePref: Dispatch<SetStateAction<ThemePreference>>;
   readonly setUiPrefs: Dispatch<SetStateAction<UiPrefs>>;
   readonly showTransientNote: (text: string) => void;
@@ -246,6 +250,8 @@ export function useDeskBootstrap({
   setActiveThreadId,
   sinceSeqRef,
   wsMuxRef,
+  invalidator,
+  onResetSessionMessages,
   setThemePref,
   setUiPrefs,
   showTransientNote,
@@ -368,11 +374,9 @@ export function useDeskBootstrap({
     ...mailboxQueryOptions(40),
     enabled: false,
   });
-  const emailAccountsQuery = useQuery<EmailAccountPayload>({
-    queryKey: queryKeys.security.emailAccounts(),
-    queryFn: ({ signal }) => ailoraApi.listEmailAccounts({ signal }),
+  const emailAccountsQuery = useQuery({
+    ...emailAccountsQueryOptions(),
     enabled: false,
-    staleTime: Infinity,
   });
   const pluginsQuery = useQuery({
     ...pluginsListQueryOptions(),
@@ -482,7 +486,10 @@ export function useDeskBootstrap({
       setMailboxError(false);
     }
     try {
-      const payload = await ailoraApi.getMailbox({ limit: 40 });
+      const payload = await queryClient.fetchQuery({
+        ...mailboxQueryOptions(40),
+        staleTime: 0,
+      });
       if (!isMountedRef.current || seq !== mailboxReqSeqRef.current) return;
       applyMailboxPayload(payload);
     } catch {
@@ -493,7 +500,7 @@ export function useDeskBootstrap({
         setMailboxLoading(false);
       }
     }
-  }, [applyMailboxPayload]);
+  }, [applyMailboxPayload, queryClient]);
 
   // Clear transient hot streams whenever auth leaves paired state.
   useEffect(() => {
@@ -790,7 +797,7 @@ export function useDeskBootstrap({
         queryClient.fetchQuery({ ...identityDocsQueryOptions(), staleTime: 0 }),
         queryClient.fetchQuery({ ...devicesListQueryOptions(), staleTime: 0 }),
         queryClient.fetchQuery({ ...runnerDevicesQueryOptions(), staleTime: 0 }),
-        ailoraApi.getMailbox({ limit: 40 }),
+        queryClient.fetchQuery({ ...mailboxQueryOptions(40), staleTime: 0 }),
       ]);
       const mailboxRes = results[8];
       if (!isMountedRef.current) return;
@@ -1316,23 +1323,35 @@ export function useDeskBootstrap({
 
   const handleAuthRevoked = useCallback(
     (nextCanBootstrap: boolean) => {
+      invalidator.cancelAll();
+      mailboxReqSeqRef.current += 1;
+      hasMailboxDataRef.current = false;
+      setMailboxError(false);
+      setMailboxLoading(false);
+      setCurrentDeviceId(null);
+      setModelConfig(null);
+      setModelConfigError(null);
+      setLiveActivityByRunId({});
+      onResetSessionMessages();
       setCanBootstrap(nextCanBootstrap);
       setDeskHydrated(false);
       setAuthStatus('unpaired');
       void queryClient.cancelQueries({ queryKey: queryKeys.all });
       queryClient.removeQueries({ queryKey: queryKeys.all });
     },
-    [queryClient],
+    [invalidator, onResetSessionMessages, queryClient],
   );
 
   const resetBootstrapOnDay0 = useCallback(() => {
+    invalidator.cancelAll();
+    mailboxReqSeqRef.current += 1;
     hasMailboxDataRef.current = false;
     setMailboxError(false);
     setMailboxLoading(false);
     setLiveActivityByRunId({});
     void queryClient.cancelQueries({ queryKey: queryKeys.all });
     queryClient.removeQueries({ queryKey: queryKeys.all });
-  }, [queryClient]);
+  }, [invalidator, queryClient]);
 
   return {
     authStatus,

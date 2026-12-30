@@ -139,7 +139,28 @@ export function browserBridgeStatusQueryOptions() {
 export function mailboxQueryOptions(limit = 40) {
   return queryOptions({
     queryKey: queryKeys.mailbox.summary(limit),
-    queryFn: ({ signal }) => ailoraApi.getMailbox({ limit, signal }),
+    queryFn: async ({ signal }) => {
+      const payload = await ailoraApi.getMailbox({ limit, signal });
+      if (signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      return payload;
+    },
+    staleTime: Infinity,
+    refetchOnMount: false,
+  });
+}
+
+export function emailAccountsQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.security.emailAccounts(),
+    queryFn: async ({ signal }) => {
+      const payload = await ailoraApi.listEmailAccounts({ signal });
+      if (signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      return payload;
+    },
     staleTime: Infinity,
     refetchOnMount: false,
   });
