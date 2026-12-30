@@ -221,56 +221,77 @@ export function CompanionVisual({
 
   const [slots, setSlots] = useState<[VideoSlot, VideoSlot]>(() => [
     desiredClip,
-    { src: null, poster: desiredClip.poster, loop: true },
+    { src: null, poster: '', loop: true },
   ]);
   const [activeSlot, setActiveSlot] = useState<0 | 1>(0);
+  const [pendingSlot, setPendingSlot] = useState<0 | 1 | null>(null);
+  const [slotReady, setSlotReady] = useState<[boolean, boolean]>([false, false]);
 
   const activeSlotRef = useRef<0 | 1>(activeSlot);
   activeSlotRef.current = activeSlot;
   const slotsRef = useRef(slots);
   slotsRef.current = slots;
-  const pendingSlotRef = useRef<0 | 1 | null>(null);
+  const pendingSlotRef = useRef<0 | 1 | null>(pendingSlot);
+  pendingSlotRef.current = pendingSlot;
   const swapTimerRef = useRef<number | null>(null);
   const pauseTimerRef = useRef<number | null>(null);
   const playVideoRef = useRef(playVideo);
   playVideoRef.current = playVideo;
 
-  const commitSlotSwap = useCallback((slotIdx: 0 | 1) => {
-    if (swapTimerRef.current !== null) {
-      window.clearTimeout(swapTimerRef.current);
-      swapTimerRef.current = null;
-    }
-    if (pendingSlotRef.current !== slotIdx) return;
-    pendingSlotRef.current = null;
-
-    const prevSlotIdx: 0 | 1 = slotIdx === 0 ? 1 : 0;
-    const nextEl = videoRefs.current[slotIdx];
-    const targetClip = slotsRef.current[slotIdx];
-    if (nextEl && playVideoRef.current) {
-      nextEl.defaultMuted = true;
-      nextEl.muted = true;
-      nextEl.loop = targetClip.loop;
-      try {
-        nextEl.currentTime = 0;
-      } catch {
-        // Ignore seek failures before metadata readiness
-      }
-      void nextEl.play().catch(() => undefined);
-    }
-
-    setActiveSlot(slotIdx);
-
-    if (pauseTimerRef.current !== null) {
-      window.clearTimeout(pauseTimerRef.current);
-    }
-    pauseTimerRef.current = window.setTimeout(() => {
-      pauseTimerRef.current = null;
-      const oldEl = videoRefs.current[prevSlotIdx];
-      if (oldEl && activeSlotRef.current !== prevSlotIdx) {
-        oldEl.pause();
-      }
-    }, 350);
+  const setPendingSlotState = useCallback((next: 0 | 1 | null) => {
+    pendingSlotRef.current = next;
+    setPendingSlot(next);
   }, []);
+
+  const markSlotReady = useCallback((slotIdx: 0 | 1, ready: boolean) => {
+    setSlotReady((prev) => {
+      if (prev[slotIdx] === ready) return prev;
+      return slotIdx === 0 ? [ready, prev[1]] : [prev[0], ready];
+    });
+  }, []);
+
+  const commitSlotSwap = useCallback(
+    (slotIdx: 0 | 1) => {
+      if (swapTimerRef.current !== null) {
+        window.clearTimeout(swapTimerRef.current);
+        swapTimerRef.current = null;
+      }
+      if (pendingSlotRef.current !== slotIdx) return;
+      setPendingSlotState(null);
+
+      const prevSlotIdx: 0 | 1 = slotIdx === 0 ? 1 : 0;
+      const nextEl = videoRefs.current[slotIdx];
+      const targetClip = slotsRef.current[slotIdx];
+      if (nextEl && playVideoRef.current) {
+        if (targetClip.src && nextEl.readyState >= 2) {
+          markSlotReady(slotIdx, true);
+        }
+        nextEl.defaultMuted = true;
+        nextEl.muted = true;
+        nextEl.loop = targetClip.loop;
+        try {
+          nextEl.currentTime = 0;
+        } catch {
+          // Ignore seek failures before metadata readiness
+        }
+        void nextEl.play().catch(() => undefined);
+      }
+
+      setActiveSlot(slotIdx);
+
+      if (pauseTimerRef.current !== null) {
+        window.clearTimeout(pauseTimerRef.current);
+      }
+      pauseTimerRef.current = window.setTimeout(() => {
+        pauseTimerRef.current = null;
+        const oldEl = videoRefs.current[prevSlotIdx];
+        if (oldEl && activeSlotRef.current !== prevSlotIdx) {
+          oldEl.pause();
+        }
+      }, 350);
+    },
+    [markSlotReady, setPendingSlotState],
+  );
 
   useEffect(() => {
     const onVisibility = () => setPageHidden(document.visibilityState === 'hidden');
@@ -294,6 +315,22 @@ export function CompanionVisual({
   useEffect(() => {
     if (!playVideo || !desiredClip.src) {
       videoRefs.current.forEach((el) => el?.pause());
+      if (swapTimerRef.current !== null) {
+        window.clearTimeout(swapTimerRef.current);
+        swapTimerRef.current = null;
+      }
+      setPendingSlotState(null);
+      setSlotReady((prev) => (prev[0] || prev[1] ? [false, false] : prev));
+      setActiveSlot((prev) => (prev === 0 ? prev : 0));
+      setSlots((prev) =>
+        prev[0].src === desiredClip.src &&
+        prev[0].poster === desiredClip.poster &&
+        prev[0].loop === desiredClip.loop &&
+        prev[1].src === null &&
+        prev[1].poster === ''
+          ? prev
+          : [desiredClip, { src: null, poster: '', loop: true }],
+      );
       return;
     }
 
@@ -302,6 +339,9 @@ export function CompanionVisual({
     if (curSlot.src === desiredClip.src && curSlot.loop === desiredClip.loop) {
       const curEl = videoRefs.current[curIdx];
       if (curEl) {
+        if (curEl.readyState >= 2) {
+          markSlotReady(curIdx, true);
+        }
         curEl.defaultMuted = true;
         curEl.muted = true;
         curEl.loop = desiredClip.loop;
@@ -309,7 +349,7 @@ export function CompanionVisual({
           void curEl.play().catch(() => undefined);
         }
       }
-      pendingSlotRef.current = null;
+      setPendingSlotState(null);
       return;
     }
 
@@ -325,7 +365,16 @@ export function CompanionVisual({
       return;
     }
 
-    pendingSlotRef.current = nextIdx;
+    const reuseReady = Boolean(
+      nextEl && queuedSlot.src === desiredClip.src && nextEl.readyState >= 2,
+    );
+    if (reuseReady) {
+      markSlotReady(nextIdx, true);
+    } else if (queuedSlot.src !== desiredClip.src) {
+      markSlotReady(nextIdx, false);
+    }
+
+    setPendingSlotState(nextIdx);
     setSlots((prev) => (nextIdx === 0 ? [desiredClip, prev[1]] : [prev[0], desiredClip]));
 
     if (swapTimerRef.current !== null) {
@@ -333,7 +382,7 @@ export function CompanionVisual({
       swapTimerRef.current = null;
     }
 
-    if (nextEl && queuedSlot.src === desiredClip.src && nextEl.readyState >= 2) {
+    if (reuseReady) {
       commitSlotSwap(nextIdx);
       return;
     }
@@ -341,7 +390,7 @@ export function CompanionVisual({
     swapTimerRef.current = window.setTimeout(() => {
       commitSlotSwap(nextIdx);
     }, 160);
-  }, [commitSlotSwap, desiredClip, playVideo]);
+  }, [commitSlotSwap, desiredClip, markSlotReady, playVideo, setPendingSlotState]);
 
   const advancePhaseFromSlot = useCallback((slotIdx: 0 | 1) => {
     if (slotIdx !== activeSlotRef.current) return;
@@ -360,17 +409,44 @@ export function CompanionVisual({
         width={sizePx}
         height={sizePx}
         decoding="async"
+        fetchPriority="high"
         data-default-companion={isDefaultCompanion ? 'true' : 'false'}
         className={`companion-portrait-media h-full w-full ${className}`}
       />
     );
   }
 
+  const activeSlotClip = slots[activeSlot];
+  const activePoster =
+    activeSlotClip.src === desiredClip.src
+      ? desiredClip.poster
+      : activeSlotClip.poster || desiredClip.poster;
+  const activeVideoReady = slotReady[activeSlot];
+
   return (
     <div className="portrait-layer-stack" data-phase={phase}>
+      <img
+        src={activePoster}
+        alt={alt}
+        width={sizePx}
+        height={sizePx}
+        decoding="async"
+        fetchPriority="high"
+        aria-hidden={activeVideoReady}
+        data-portrait-poster="true"
+        data-active={activeVideoReady ? 'false' : 'true'}
+        data-default-companion={isDefaultCompanion ? 'true' : 'false'}
+        className={`portrait-layer companion-portrait-media ${className}`}
+      />
       {([0, 1] as const).map((slotIdx) => {
         const slot = slots[slotIdx];
         const isActive = activeSlot === slotIdx;
+        const isPending = pendingSlot === slotIdx;
+        const isSlotDecoded = slotReady[slotIdx];
+        const isVideoVisible = isActive && isSlotDecoded;
+        const hasSrc = Boolean(slot.src);
+        const preloadMode =
+          !hasSrc || (!isActive && !isPending) ? 'none' : isActive ? 'metadata' : 'auto';
         return (
           <video
             key={slotIdx}
@@ -379,14 +455,22 @@ export function CompanionVisual({
             }}
             data-slot={slotIdx}
             data-active={isActive ? 'true' : 'false'}
-            aria-hidden={!isActive}
+            data-ready={isSlotDecoded ? 'true' : 'false'}
+            aria-hidden={!isVideoVisible}
             src={slot.src ?? undefined}
-            poster={slot.poster}
+            poster={hasSrc ? slot.poster : undefined}
             muted
             loop={slot.loop}
             playsInline
-            preload="auto"
-            onLoadedData={() => {
+            preload={preloadMode}
+            style={isActive && !isSlotDecoded ? { opacity: 0 } : undefined}
+            onEmptied={() => {
+              markSlotReady(slotIdx, false);
+            }}
+            onLoadedData={(e) => {
+              if (slot.src && e.currentTarget.readyState >= 2) {
+                markSlotReady(slotIdx, true);
+              }
               if (pendingSlotRef.current === slotIdx) {
                 commitSlotSwap(slotIdx);
               }
@@ -395,10 +479,18 @@ export function CompanionVisual({
               const el = e.currentTarget;
               el.defaultMuted = true;
               el.muted = true;
+              if (slot.src && el.readyState >= 2) {
+                markSlotReady(slotIdx, true);
+              }
               if (pendingSlotRef.current === slotIdx) {
                 commitSlotSwap(slotIdx);
               } else if (isActive && el.paused && playVideo) {
                 void el.play().catch(() => undefined);
+              }
+            }}
+            onPlaying={(e) => {
+              if (slot.src && e.currentTarget.readyState >= 2) {
+                markSlotReady(slotIdx, true);
               }
             }}
             onTimeUpdate={(e) => {
@@ -412,6 +504,7 @@ export function CompanionVisual({
               advancePhaseFromSlot(slotIdx);
             }}
             onError={() => {
+              markSlotReady(slotIdx, false);
               if (!slot.src) return;
               if (slot.src.includes('ailora-working-loop.mp4')) {
                 setFailedLoopClip(true);

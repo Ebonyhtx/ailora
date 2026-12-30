@@ -312,6 +312,40 @@ function AppShell() {
     onRefreshBrowserWorkspace: workspace.refreshBrowserWorkspace,
   });
 
+  // Immediately hydrate deferred Wave-2 slices on demand if the user enters a tab/panel/modal
+  // before the background idle wave runs.
+  useEffect(() => {
+    if (!bootstrap.deskHydrated) return;
+    if (nav.workspaceView === 'watch') {
+      void bootstrap.ensureSecondarySlices(['goals', 'routines', 'runnerDevices']);
+    } else if (nav.workspaceView === 'collection') {
+      void bootstrap.ensureSecondarySlices(['library', 'libraryTrash']);
+    }
+  }, [bootstrap.deskHydrated, bootstrap.ensureSecondarySlices, nav.workspaceView]);
+
+  useEffect(() => {
+    if (!bootstrap.deskHydrated) return;
+    if (nav.companionPanelOpen && nav.companionTab === 'tracks') {
+      void bootstrap.ensureSecondarySlices(['routines']);
+    } else if (
+      (nav.companionPanelOpen && nav.companionTab === 'personality') ||
+      modals.openDocKey !== null
+    ) {
+      void bootstrap.ensureSecondarySlices(['identityDocs']);
+    }
+  }, [
+    bootstrap.deskHydrated,
+    bootstrap.ensureSecondarySlices,
+    modals.openDocKey,
+    nav.companionPanelOpen,
+    nav.companionTab,
+  ]);
+
+  useEffect(() => {
+    if (!bootstrap.deskHydrated || !modals.settingsOpen) return;
+    void bootstrap.ensureSecondarySlices(['devices', 'runnerDevices']);
+  }, [bootstrap.deskHydrated, bootstrap.ensureSecondarySlices, modals.settingsOpen]);
+
   // Derived view models
   const turnError = threadMsgs.turnErrorByThread[threadMsgs.activeThreadId] ?? null;
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FileSpreadsheet, Film, Presentation } from 'lucide-react';
 import { AnimatedFileText as FileText, AnimatedVolume as Volume2 } from '../motion/icons/index.js';
 import { ailoraApi } from '../../lib/api.js';
@@ -31,15 +31,47 @@ export function InlineStreamFileCard({
   onOpenImageLightbox,
 }: InlineStreamFileCardProps) {
   const copy = getCopy(locale);
-  const [preview, setPreview] = useState<OfficePreviewPayload | null>(null);
+  const [previewEntry, setPreviewEntry] = useState<{
+    readonly itemId: string;
+    readonly payload: OfficePreviewPayload;
+  } | null>(null);
   const kind = classifyAttachmentVisualKind(mimeType, title);
   const rawSrc = libraryItemId
     ? `/api/library/${encodeURIComponent(libraryItemId)}/raw`
     : isSafeHttpOrRelativeUrl(url);
   const isDocCard = Boolean(libraryItemId && kind === 'doc');
+  const docCardRef = useRef<HTMLButtonElement | null>(null);
+  const [inView, setInView] = useState<boolean>(() => typeof IntersectionObserver !== 'function');
 
   useEffect(() => {
-    if (!isDocCard || !libraryItemId || summary || (bytes !== undefined && bytes > 512_000)) {
+    if (!isDocCard || inView) return;
+    if (typeof IntersectionObserver !== 'function') {
+      setInView(true);
+      return;
+    }
+    const el = docCardRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setInView(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '240px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [inView, isDocCard]);
+
+  useEffect(() => {
+    if (
+      !inView ||
+      !isDocCard ||
+      !libraryItemId ||
+      summary ||
+      (bytes !== undefined && bytes > 512_000)
+    ) {
       return;
     }
     if (typeof ailoraApi?.getLibraryPreview !== 'function') return;
@@ -47,13 +79,16 @@ export function InlineStreamFileCard({
     void ailoraApi
       .getLibraryPreview(libraryItemId)
       .then((res) => {
-        if (active && res) setPreview(res);
+        if (active && res) setPreviewEntry({ itemId: libraryItemId, payload: res });
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, [bytes, isDocCard, libraryItemId, summary]);
+  }, [bytes, inView, isDocCard, libraryItemId, summary]);
+
+  const preview =
+    previewEntry && previewEntry.itemId === libraryItemId ? previewEntry.payload : null;
 
   const docExcerpt = useMemo(() => {
     if (!preview) return { heading: undefined, body: undefined };
@@ -94,6 +129,13 @@ export function InlineStreamFileCard({
   }, [preview]);
 
   const docTilt = useTiltSpotlight<HTMLButtonElement>();
+  const assignDocCardRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      docCardRef.current = node;
+      docTilt.ref.current = node;
+    },
+    [docTilt.ref],
+  );
 
   if (kind === 'image' && rawSrc) {
     return (
@@ -185,7 +227,7 @@ export function InlineStreamFileCard({
       <button
         type="button"
         onClick={openItemFull}
-        ref={docTilt.ref}
+        ref={assignDocCardRef}
         onPointerMove={docTilt.onPointerMove}
         onPointerLeave={docTilt.onPointerLeave}
         className="deliverable-doc-card tilt-spotlight"

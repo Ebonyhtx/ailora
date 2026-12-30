@@ -1,4 +1,5 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { QueryClientContext, useQuery, type QueryClient } from '@tanstack/react-query';
 import type { ThemeId } from '@ailora/design-tokens';
 import { MICRO_CARD_SANDBOX } from '@ailora/protocol';
 import { CardBody, CardContainer, CardItem } from '../aceternity/3d-card.js';
@@ -10,31 +11,27 @@ import { SandboxedHtmlFrame } from '../SandboxedHtmlFrame.js';
 import { ailoraApi } from '../../lib/api.js';
 import { buildSandboxedBoardDocument } from '../../lib/board-bridge.js';
 import { getCopy } from '../../lib/i18n.js';
+import { createAiloraQueryClient } from '../../lib/query-client.js';
 import type { ContentBlock, LocaleCode } from '../../lib/types.js';
+import { boardsListQueryOptions } from '../../queries/index.js';
 
 const BundlePreviewFrame = lazy(() =>
   import('../BundlePreviewFrame.js').then((module) => ({ default: module.BundlePreviewFrame })),
 );
 
-type BoardListResult = Awaited<ReturnType<typeof ailoraApi.listBoards>>;
-let previewBoardsCache: { readonly at: number; readonly promise: Promise<BoardListResult> } | null =
-  null;
+let fallbackPreviewQueryClient: QueryClient | null = null;
 
-/** Test/account-switch reset for the short-lived shared board-identity lookup. */
-export function resetBoardPreviewCache(): void {
-  previewBoardsCache = null;
+function getFallbackPreviewQueryClient(): QueryClient {
+  if (!fallbackPreviewQueryClient) {
+    fallbackPreviewQueryClient = createAiloraQueryClient();
+  }
+  return fallbackPreviewQueryClient;
 }
 
-function loadBoardsForPreview(): Promise<BoardListResult> {
-  const now = Date.now();
-  if (!previewBoardsCache || now - previewBoardsCache.at > 2000) {
-    const promise = ailoraApi.listBoards();
-    previewBoardsCache = { at: now, promise };
-    promise.catch(() => {
-      if (previewBoardsCache?.promise === promise) previewBoardsCache = null;
-    });
-  }
-  return previewBoardsCache.promise;
+/** Test/account-switch reset for standalone fallback board-preview cache. */
+export function resetBoardPreviewCache(): void {
+  fallbackPreviewQueryClient?.clear();
+  fallbackPreviewQueryClient = null;
 }
 
 export interface BoardPreviewCardProps {
@@ -46,66 +43,105 @@ export interface BoardPreviewCardProps {
 export function BoardPreviewCard({ block, locale, onOpenBoard }: BoardPreviewCardProps) {
   const copy = getCopy(locale);
   const isBundle = block.presentation_surface === 'app_bundle';
-  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
-  const [resolvedLibId, setResolvedLibId] = useState<string | null>(block.library_item_id ?? null);
+  const contextQueryClient = useContext(QueryClientContext);
+  const queryClient = contextQueryClient ?? getFallbackPreviewQueryClient();
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [inView, setInView] = useState<boolean>(() => typeof IntersectionObserver !== 'function');
+  const [fetchedPreview, setFetchedPreview] = useState<{
+    readonly libId: string;
+    readonly html: string;
+  } | null>(null);
 
   useEffect(() => {
-    let active = true;
-    const loadPreview = async () => {
-      let libId = block.library_item_id;
-      let inlineConfigHtml = '';
-      try {
-        const boards = await loadBoardsForPreview();
-        const board = boards.items.find((item) => item.id === block.board_id);
-        if (board) {
-          libId = libId ?? board.entry_library_item_id ?? undefined;
-          try {
-            const parsed = JSON.parse(board.config_json) as { html?: unknown };
-            if (typeof parsed.html === 'string' && parsed.html.trim()) {
-              inlineConfigHtml = parsed.html;
-            }
-          } catch {
-            // ignore invalid config_json
-          }
+    if (inView) return;
+    if (typeof IntersectionObserver !== 'function') {
+      setInView(true);
+      return;
+    }
+    const el = cardRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setInView(true);
+          observer.disconnect();
         }
-      } catch {
-        libId = libId ?? undefined;
-      }
-      if (!isBundle && inlineConfigHtml) {
-        if (active) setPreviewHtml(inlineConfigHtml);
-        if (libId && active) setResolvedLibId(libId);
-        return;
-      }
-      if (!libId) return;
-      if (active) setResolvedLibId(libId);
-      if (isBundle) return;
-      const raw = await ailoraApi.getLibraryRawText(libId);
-      if (active && raw.trim()) setPreviewHtml(raw);
-    };
-    void loadPreview().catch(() => undefined);
+      },
+      { rootMargin: '240px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [inView]);
+
+  const needsBoardsLookup = !isBundle || !block.library_item_id;
+  const boardsQuery = useQuery(
+    {
+      ...boardsListQueryOptions(),
+      enabled: inView && needsBoardsLookup,
+    },
+    queryClient,
+  );
+
+  const matchedBoard = useMemo(
+    () => boardsQuery.data?.items.find((item) => item.id === block.board_id),
+    [boardsQuery.data, block.board_id],
+  );
+
+  const inlineConfigHtml = useMemo(() => {
+    if (isBundle || !matchedBoard?.config_json) return '';
+    try {
+      const parsed = JSON.parse(matchedBoard.config_json) as { html?: unknown };
+      return typeof parsed.html === 'string' && parsed.html.trim() ? parsed.html : '';
+    } catch {
+      return '';
+    }
+  }, [isBundle, matchedBoard]);
+
+  const resolvedLibId = block.library_item_id ?? matchedBoard?.entry_library_item_id ?? null;
+  const boardsLookupSettled = !needsBoardsLookup || boardsQuery.isSuccess || boardsQuery.isError;
+
+  useEffect(() => {
+    if (!inView || isBundle || inlineConfigHtml || !boardsLookupSettled || !resolvedLibId) {
+      return;
+    }
+    let active = true;
+    void ailoraApi
+      .getLibraryRawText(resolvedLibId)
+      .then((raw) => {
+        if (active && raw.trim()) {
+          setFetchedPreview({ libId: resolvedLibId, html: raw });
+        }
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, [block.board_id, block.library_item_id, isBundle]);
+  }, [boardsLookupSettled, inView, inlineConfigHtml, isBundle, resolvedLibId]);
+
+  const fetchedPreviewHtml =
+    fetchedPreview && fetchedPreview.libId === resolvedLibId ? fetchedPreview.html : null;
+  const previewHtml = !isBundle ? inlineConfigHtml || fetchedPreviewHtml : null;
 
   const pendingCheck = block.acceptance_status === 'env_unavailable';
-  const previewSrcDoc = previewHtml
-    ? buildSandboxedBoardDocument(
-        block.board_id,
-        block.title,
-        previewHtml,
-        ((typeof document !== 'undefined' && document.documentElement.dataset['theme']) as
-          ThemeId | undefined) ?? 'cotton-paper',
-        {},
-        [],
-        { preview: true },
-      )
-    : '';
+  const previewSrcDoc =
+    inView && previewHtml
+      ? buildSandboxedBoardDocument(
+          block.board_id,
+          block.title,
+          previewHtml,
+          ((typeof document !== 'undefined' && document.documentElement.dataset['theme']) as
+            ThemeId | undefined) ?? 'cotton-paper',
+          {},
+          [],
+          { preview: true },
+        )
+      : '';
 
   return (
     <CardContainer containerClassName="board-preview-3d-shell">
       <CardBody className="relative">
         <div
+          ref={cardRef}
           className="deliverable-doc-card board-preview-card"
           role="button"
           tabIndex={0}
@@ -119,7 +155,7 @@ export function BoardPreviewCard({ block, locale, onOpenBoard }: BoardPreviewCar
           }}
         >
           <span className="board-preview-thumb" aria-hidden="true">
-            {isBundle && resolvedLibId ? (
+            {inView && isBundle && resolvedLibId ? (
               <Suspense
                 fallback={<span className="board-preview-placeholder" aria-hidden="true" />}
               >
@@ -132,7 +168,7 @@ export function BoardPreviewCard({ block, locale, onOpenBoard }: BoardPreviewCar
                   showNotice={false}
                 />
               </Suspense>
-            ) : previewHtml ? (
+            ) : inView && previewHtml ? (
               <SandboxedHtmlFrame
                 title=""
                 html={previewSrcDoc}

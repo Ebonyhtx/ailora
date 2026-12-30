@@ -50,14 +50,16 @@ function swPrecachePlugin(): Plugin {
         '/manifest.webmanifest',
         '/assets/brand/ailora-icon-64.png',
         '/assets/brand/ailora-icon-256.png',
-        '/assets/brand/ailora-icon-512.png',
+        '/assets/companion/ailora-idle-poster.jpg',
       ]);
       for (const match of html.matchAll(/<script[^>]+src="([^"]+\.js)"/g)) {
         const ref = match[1];
         if (ref) urls.add(ref);
       }
-      for (const match of html.matchAll(/<link[^>]+href="([^"]+\.(?:js|css))"/g)) {
-        const ref = match[1];
+      for (const match of html.matchAll(
+        /<link[^>]+rel="(?:modulepreload|stylesheet)"[^>]+href="([^"]+\.(?:js|css))"|<link[^>]+href="([^"]+\.(?:js|css))"[^>]+rel="(?:modulepreload|stylesheet)"/g,
+      )) {
+        const ref = match[1] ?? match[2];
         if (ref) urls.add(ref);
       }
       const assetsDir = join(outDir, 'assets');
@@ -98,6 +100,50 @@ function swPrecachePlugin(): Plugin {
   };
 }
 
+type ModuleInfoLookup = (id: string) => {
+  readonly isEntry: boolean;
+  readonly importers: readonly string[];
+} | null;
+
+const entryReachabilityByBuild = new WeakMap<ModuleInfoLookup, Map<string, boolean>>();
+
+function isStaticallyReachableFromEntry(id: string, getModuleInfo: ModuleInfoLookup): boolean {
+  let cache = entryReachabilityByBuild.get(getModuleInfo);
+  if (!cache) {
+    cache = new Map<string, boolean>();
+    entryReachabilityByBuild.set(getModuleInfo, cache);
+  }
+  const cached = cache.get(id);
+  if (cached !== undefined) return cached;
+
+  const visited = new Set<string>([id]);
+  const queue: string[] = [id];
+  while (queue.length > 0) {
+    const current = queue.pop();
+    if (current === undefined) break;
+    const currentCached = cache.get(current);
+    if (currentCached === true) {
+      cache.set(id, true);
+      return true;
+    }
+    if (currentCached === false) continue;
+    const info = getModuleInfo(current);
+    if (!info) continue;
+    if (info.isEntry) {
+      cache.set(id, true);
+      return true;
+    }
+    for (const importer of info.importers) {
+      if (!visited.has(importer)) {
+        visited.add(importer);
+        queue.push(importer);
+      }
+    }
+  }
+  cache.set(id, false);
+  return false;
+}
+
 const apiTarget = `http://127.0.0.1:${process.env['AILORA_PORT'] ?? '8080'}`;
 
 export default defineConfig({
@@ -127,7 +173,7 @@ export default defineConfig({
     target: 'es2022',
     rollupOptions: {
       output: {
-        manualChunks(id) {
+        manualChunks(id, meta) {
           const normalized = id.replace(/\\/g, '/');
           if (
             normalized.includes('/node_modules/react-markdown/') ||
@@ -142,15 +188,53 @@ export default defineConfig({
           if (
             normalized.includes('/node_modules/react/') ||
             normalized.includes('/node_modules/react-dom/') ||
-            normalized.includes('/node_modules/scheduler/')
+            normalized.includes('/node_modules/scheduler/') ||
+            normalized.includes('/node_modules/use-sync-external-store/')
           ) {
             return 'vendor-react';
           }
           if (
             normalized.includes('/node_modules/motion/') ||
-            normalized.includes('/node_modules/framer-motion/')
+            normalized.includes('/node_modules/framer-motion/') ||
+            normalized.includes('/node_modules/motion-dom/') ||
+            normalized.includes('/node_modules/motion-utils/')
           ) {
             return 'vendor-motion';
+          }
+          // Only pull additional vendor families into eager vendor chunks when they are
+          // statically reachable from the entry bundle; lazy-only subcomponents stay lazy.
+          if (!isStaticallyReachableFromEntry(id, meta.getModuleInfo)) {
+            return undefined;
+          }
+          if (
+            normalized.includes('/node_modules/@base-ui/') ||
+            normalized.includes('/node_modules/@floating-ui/') ||
+            normalized.includes('/node_modules/tailwind-merge/') ||
+            normalized.includes('/node_modules/class-variance-authority/') ||
+            normalized.includes('/node_modules/clsx/')
+          ) {
+            return 'vendor-ui';
+          }
+          if (
+            normalized.includes('/node_modules/@tanstack/') ||
+            normalized.includes('/node_modules/zustand/') ||
+            normalized.includes('/node_modules/wouter/') ||
+            normalized.includes('/node_modules/regexparam/') ||
+            normalized.includes('/node_modules/zod/')
+          ) {
+            return 'vendor-data';
+          }
+          if (
+            normalized.includes('/packages/protocol/') ||
+            normalized.includes('/packages/design-tokens/')
+          ) {
+            return 'vendor-protocol';
+          }
+          if (
+            normalized.includes('/node_modules/lucide-react/') ||
+            normalized.includes('/src/components/icons/lucide-animated/')
+          ) {
+            return 'vendor-icons';
           }
           return undefined;
         },

@@ -84,6 +84,52 @@ import { useStreamStore } from '../stores/stream-store.js';
 
 export type AuthStatus = 'checking' | 'unpaired' | 'onboarding_model' | 'paired';
 
+export type SecondaryDeskSlice =
+  'routines' | 'goals' | 'library' | 'libraryTrash' | 'identityDocs' | 'devices' | 'runnerDevices';
+
+interface SecondarySlicesState {
+  readonly routines: boolean;
+  readonly goals: boolean;
+  readonly library: boolean;
+  readonly libraryTrash: boolean;
+  readonly identityDocs: boolean;
+  readonly devices: boolean;
+  readonly runnerDevices: boolean;
+}
+
+const INITIAL_SECONDARY_SLICES: SecondarySlicesState = {
+  routines: false,
+  goals: false,
+  library: false,
+  libraryTrash: false,
+  identityDocs: false,
+  devices: false,
+  runnerDevices: false,
+};
+
+const ALL_SECONDARY_SLICES: SecondarySlicesState = {
+  routines: true,
+  goals: true,
+  library: true,
+  libraryTrash: true,
+  identityDocs: true,
+  devices: true,
+  runnerDevices: true,
+};
+
+const ALL_SECONDARY_SLICE_KEYS: readonly SecondaryDeskSlice[] = [
+  'routines',
+  'goals',
+  'library',
+  'libraryTrash',
+  'identityDocs',
+  'devices',
+  'runnerDevices',
+];
+
+const WAVE2_FALLBACK_DELAY_MS = 350;
+const WAVE2_IDLE_TIMEOUT_MS = 1500;
+
 const EMPTY_THREADS: ThreadRecord[] = [];
 const EMPTY_RUNS: RunRecord[] = [];
 const EMPTY_ROUTINES: RoutineRecord[] = [];
@@ -190,6 +236,7 @@ export interface UseDeskBootstrapResult {
   readonly authorizations: AutonomyGrantView[];
 
   readonly hydrateDeskData: (explicitThreadId?: string) => Promise<void>;
+  readonly ensureSecondarySlices: (slices: readonly SecondaryDeskSlice[]) => Promise<void>;
   readonly refreshMailbox: () => Promise<void>;
   readonly applyRunnerDevicesPayload: (payload: RunnerDevicesPayload) => void;
   readonly setLocalHostRunnerStatus: (status: LocalHostRunnerStatusRecord | null) => void;
@@ -295,19 +342,122 @@ export function useDeskBootstrap({
   const [mailboxError, setMailboxError] = useState(false);
   const mailboxReqSeqRef = useRef(0);
   const hasMailboxDataRef = useRef(false);
+  const [secondarySlicesEnabled, setSecondarySlicesEnabled] =
+    useState<SecondarySlicesState>(INITIAL_SECONDARY_SLICES);
+  const secondaryWaveGenRef = useRef(0);
+  const cancelWave2ScheduleRef = useRef<(() => void) | null>(null);
+  const fetchedWave2SlicesRef = useRef<Set<SecondaryDeskSlice>>(new Set());
+  const wave2ForceRef = useRef(false);
+  const hadSecondaryHydrationRef = useRef(false);
+  const authStatusRef = useRef<AuthStatus>(authStatus);
+  authStatusRef.current = authStatus;
 
   const isMountedRef = useRef(true);
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      secondaryWaveGenRef.current += 1;
+      cancelWave2ScheduleRef.current?.();
+      cancelWave2ScheduleRef.current = null;
+      fetchedWave2SlicesRef.current.clear();
     };
   }, []);
+
+  const cancelPendingSecondaryWave = useCallback((resetSlices = false) => {
+    secondaryWaveGenRef.current += 1;
+    cancelWave2ScheduleRef.current?.();
+    cancelWave2ScheduleRef.current = null;
+    fetchedWave2SlicesRef.current.clear();
+    wave2ForceRef.current = false;
+    if (resetSlices) {
+      setSecondarySlicesEnabled(INITIAL_SECONDARY_SLICES);
+    }
+  }, []);
+
+  const fetchSecondarySlice = useCallback(
+    (slice: SecondaryDeskSlice, force: boolean): Promise<unknown> => {
+      switch (slice) {
+        case 'routines':
+          return queryClient.fetchQuery(
+            force ? { ...routinesListQueryOptions(), staleTime: 0 } : routinesListQueryOptions(),
+          );
+        case 'goals':
+          return queryClient.fetchQuery(
+            force ? { ...goalsListQueryOptions(), staleTime: 0 } : goalsListQueryOptions(),
+          );
+        case 'library':
+          return queryClient.fetchQuery(
+            force ? { ...libraryListQueryOptions(), staleTime: 0 } : libraryListQueryOptions(),
+          );
+        case 'libraryTrash':
+          return queryClient.fetchQuery(
+            force ? { ...libraryTrashQueryOptions(), staleTime: 0 } : libraryTrashQueryOptions(),
+          );
+        case 'identityDocs':
+          return queryClient.fetchQuery(
+            force ? { ...identityDocsQueryOptions(), staleTime: 0 } : identityDocsQueryOptions(),
+          );
+        case 'devices':
+          return queryClient.fetchQuery(
+            force ? { ...devicesListQueryOptions(), staleTime: 0 } : devicesListQueryOptions(),
+          );
+        case 'runnerDevices':
+          return queryClient.fetchQuery(
+            force ? { ...runnerDevicesQueryOptions(), staleTime: 0 } : runnerDevicesQueryOptions(),
+          );
+      }
+    },
+    [queryClient],
+  );
+
+  const ensureSecondarySlices = useCallback(
+    async (slices: readonly SecondaryDeskSlice[]) => {
+      if (!isMountedRef.current || slices.length === 0) return;
+      if (authStatusRef.current === 'unpaired' || authStatusRef.current === 'checking') return;
+      const waveGen = secondaryWaveGenRef.current;
+      const toFetch: SecondaryDeskSlice[] = [];
+
+      for (const slice of slices) {
+        if (!fetchedWave2SlicesRef.current.has(slice)) {
+          fetchedWave2SlicesRef.current.add(slice);
+          toFetch.push(slice);
+        }
+      }
+
+      setSecondarySlicesEnabled((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const slice of slices) {
+          if (!next[slice]) {
+            next[slice] = true;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+
+      if (toFetch.length === 0) return;
+
+      const shouldForce = wave2ForceRef.current;
+      await Promise.allSettled(
+        toFetch.map((slice) => {
+          if (!isMountedRef.current || waveGen !== secondaryWaveGenRef.current) {
+            return Promise.resolve();
+          }
+          return fetchSecondarySlice(slice, shouldForce);
+        }),
+      );
+    },
+    [fetchSecondarySlice],
+  );
 
   const isActivePaired =
     (authStatus === 'paired' || authStatus === 'onboarding_model') && deskHydrated;
 
   // Core desk collections unified in TanStack Query cache (ADR-0118).
+  // Wave-2 background slices stay inactive until their deferred idle wave fires or the user opens
+  // the corresponding tab/panel on demand.
   const threadsQuery = useQuery({
     ...threadsListQueryOptions(true),
     enabled: isActivePaired,
@@ -318,7 +468,7 @@ export function useDeskBootstrap({
   });
   const routinesQuery = useQuery({
     ...routinesListQueryOptions(),
-    enabled: isActivePaired,
+    enabled: isActivePaired && secondarySlicesEnabled.routines,
   });
   const requestsQuery = useQuery({
     ...requestsListQueryOptions(),
@@ -330,7 +480,7 @@ export function useDeskBootstrap({
   });
   const goalsQuery = useQuery({
     ...goalsListQueryOptions(),
-    enabled: isActivePaired,
+    enabled: isActivePaired && secondarySlicesEnabled.goals,
   });
   const boardsQuery = useQuery({
     ...boardsListQueryOptions(),
@@ -338,15 +488,15 @@ export function useDeskBootstrap({
   });
   const libraryQuery = useQuery({
     ...libraryListQueryOptions(),
-    enabled: isActivePaired,
+    enabled: isActivePaired && secondarySlicesEnabled.library,
   });
   const libraryTrashQuery = useQuery({
     ...libraryTrashQueryOptions(),
-    enabled: isActivePaired,
+    enabled: isActivePaired && secondarySlicesEnabled.libraryTrash,
   });
   const identityDocsQuery = useQuery({
     ...identityDocsQueryOptions(),
-    enabled: isActivePaired,
+    enabled: isActivePaired && secondarySlicesEnabled.identityDocs,
   });
   const browserSessionsQuery = useQuery({
     ...browserSessionsQueryOptions(),
@@ -354,11 +504,11 @@ export function useDeskBootstrap({
   });
   const devicesQuery = useQuery({
     ...devicesListQueryOptions(),
-    enabled: isActivePaired,
+    enabled: isActivePaired && secondarySlicesEnabled.devices,
   });
   const runnerDevicesQuery = useQuery({
     ...runnerDevicesQueryOptions(),
-    enabled: isActivePaired,
+    enabled: isActivePaired && secondarySlicesEnabled.runnerDevices,
   });
 
   // On-demand desk slices populated via explicit `fetchQuery` / `setQueryData` when their workspace/tab opens.
@@ -785,40 +935,91 @@ export function useDeskBootstrap({
     updateCapsuleCache,
   ]);
 
-  const hydrateSecondaryDeskData = useCallback(async () => {
-    const mailboxSeq = ++mailboxReqSeqRef.current;
-    try {
-      const results = await Promise.allSettled([
-        queryClient.fetchQuery({ ...routinesListQueryOptions(), staleTime: 0 }),
-        queryClient.fetchQuery({ ...goalsListQueryOptions(), staleTime: 0 }),
-        queryClient.fetchQuery({ ...boardsListQueryOptions(), staleTime: 0 }),
-        queryClient.fetchQuery({ ...libraryListQueryOptions(), staleTime: 0 }),
-        queryClient.fetchQuery({ ...libraryTrashQueryOptions(), staleTime: 0 }),
-        queryClient.fetchQuery({ ...identityDocsQueryOptions(), staleTime: 0 }),
-        queryClient.fetchQuery({ ...devicesListQueryOptions(), staleTime: 0 }),
-        queryClient.fetchQuery({ ...runnerDevicesQueryOptions(), staleTime: 0 }),
-        queryClient.fetchQuery({ ...mailboxQueryOptions(40), staleTime: 0 }),
-      ]);
-      const mailboxRes = results[8];
-      if (!isMountedRef.current) return;
-      if (mailboxSeq === mailboxReqSeqRef.current) {
-        if (mailboxRes.status === 'fulfilled' && mailboxRes.value?.summary) {
-          applyMailboxPayload(mailboxRes.value);
-          setMailboxError(false);
-        } else if (mailboxRes.status === 'rejected' && !hasMailboxDataRef.current) {
-          setMailboxError(true);
+  const hydrateSecondaryDeskData = useCallback(
+    async (options?: { readonly force?: boolean | undefined }) => {
+      const force = options?.force ?? false;
+      cancelPendingSecondaryWave(false);
+      const waveGen = secondaryWaveGenRef.current;
+      wave2ForceRef.current = force;
+      hadSecondaryHydrationRef.current = true;
+
+      // Wave 1 (first-screen critical): fetch boards & mailbox immediately so pinned ribbon apps,
+      // BoardPreviewCard, and the unread mailbox badge hydrate without waiting.
+      const mailboxSeq = ++mailboxReqSeqRef.current;
+      const boardsPromise = queryClient.fetchQuery(
+        force ? { ...boardsListQueryOptions(), staleTime: 0 } : boardsListQueryOptions(),
+      );
+      const mailboxPromise = queryClient.fetchQuery({
+        ...mailboxQueryOptions(40),
+        staleTime: 0,
+      });
+
+      // Wave 2 (non-first-screen background data): defer after first-screen render via
+      // requestIdleCallback, falling back to setTimeout(..., 350) where unavailable.
+      const runWave2 = () => {
+        cancelWave2ScheduleRef.current = null;
+        if (!isMountedRef.current || waveGen !== secondaryWaveGenRef.current) return;
+
+        const pendingSlices = ALL_SECONDARY_SLICE_KEYS.filter(
+          (slice) => !fetchedWave2SlicesRef.current.has(slice),
+        );
+        for (const slice of pendingSlices) {
+          fetchedWave2SlicesRef.current.add(slice);
         }
-        setMailboxLoading(false);
-      }
-    } catch {
-      if (isMountedRef.current && mailboxSeq === mailboxReqSeqRef.current) {
-        if (!hasMailboxDataRef.current) {
-          setMailboxError(true);
+        const shouldForce = wave2ForceRef.current;
+        wave2ForceRef.current = false;
+
+        setSecondarySlicesEnabled(ALL_SECONDARY_SLICES);
+        if (pendingSlices.length > 0) {
+          void Promise.allSettled(
+            pendingSlices.map((slice) => fetchSecondarySlice(slice, shouldForce)),
+          );
         }
-        setMailboxLoading(false);
+      };
+
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        const idleHandle = window.requestIdleCallback(() => runWave2(), {
+          timeout: WAVE2_IDLE_TIMEOUT_MS,
+        });
+        cancelWave2ScheduleRef.current = () => {
+          if (typeof window.cancelIdleCallback === 'function') {
+            window.cancelIdleCallback(idleHandle);
+          }
+        };
+      } else {
+        const timerId = window.setTimeout(runWave2, WAVE2_FALLBACK_DELAY_MS);
+        cancelWave2ScheduleRef.current = () => {
+          window.clearTimeout(timerId);
+        };
       }
-    }
-  }, [applyMailboxPayload, queryClient]);
+
+      try {
+        const [, mailboxRes] = await Promise.allSettled([boardsPromise, mailboxPromise]);
+        if (!isMountedRef.current || waveGen !== secondaryWaveGenRef.current) return;
+        if (mailboxSeq === mailboxReqSeqRef.current) {
+          if (mailboxRes.status === 'fulfilled' && mailboxRes.value?.summary) {
+            applyMailboxPayload(mailboxRes.value);
+            setMailboxError(false);
+          } else if (mailboxRes.status === 'rejected' && !hasMailboxDataRef.current) {
+            setMailboxError(true);
+          }
+          setMailboxLoading(false);
+        }
+      } catch {
+        if (
+          isMountedRef.current &&
+          waveGen === secondaryWaveGenRef.current &&
+          mailboxSeq === mailboxReqSeqRef.current
+        ) {
+          if (!hasMailboxDataRef.current) {
+            setMailboxError(true);
+          }
+          setMailboxLoading(false);
+        }
+      }
+    },
+    [applyMailboxPayload, cancelPendingSecondaryWave, fetchSecondarySlice, queryClient],
+  );
 
   const applyCriticalDeskSnapshot = useCallback(
     async (
@@ -1073,7 +1274,13 @@ export function useDeskBootstrap({
           await loadMessagesForThread(resolvedThreadId);
         }
       } finally {
-        if (isMountedRef.current) setDeskHydrated(true);
+        if (isMountedRef.current) {
+          for (const slice of ALL_SECONDARY_SLICE_KEYS) {
+            fetchedWave2SlicesRef.current.add(slice);
+          }
+          setSecondarySlicesEnabled(ALL_SECONDARY_SLICES);
+          setDeskHydrated(true);
+        }
       }
     },
     [
@@ -1091,6 +1298,9 @@ export function useDeskBootstrap({
   const handleAuthRevoked = useCallback(
     (nextCanBootstrap: boolean) => {
       invalidator.cancelAll();
+      cancelPendingSecondaryWave(true);
+      hadSecondaryHydrationRef.current = false;
+      authStatusRef.current = 'unpaired';
       mailboxReqSeqRef.current += 1;
       hasMailboxDataRef.current = false;
       setMailboxError(false);
@@ -1106,7 +1316,7 @@ export function useDeskBootstrap({
       void queryClient.cancelQueries({ queryKey: queryKeys.all });
       queryClient.removeQueries({ queryKey: queryKeys.all });
     },
-    [invalidator, onResetSessionMessages, queryClient],
+    [cancelPendingSecondaryWave, invalidator, onResetSessionMessages, queryClient],
   );
 
   const hydrateDeskData = useCallback(
@@ -1125,7 +1335,7 @@ export function useDeskBootstrap({
         }
         await applyCriticalDeskSnapshot(boot, explicitThreadId);
         if (!isMountedRef.current) return;
-        void hydrateSecondaryDeskData();
+        void hydrateSecondaryDeskData({ force: hadSecondaryHydrationRef.current });
         setDeskHydrated(true);
       } catch (err) {
         if (!isMountedRef.current) return;
@@ -1224,12 +1434,17 @@ export function useDeskBootstrap({
               : null;
           const pendingOnboardingModel =
             Boolean(pendingId) && (!boot.device_id || pendingId === boot.device_id);
-          setAuthStatus(pendingOnboardingModel ? 'onboarding_model' : 'paired');
+          const nextAuthStatus: AuthStatus = pendingOnboardingModel ? 'onboarding_model' : 'paired';
+          authStatusRef.current = nextAuthStatus;
+          setAuthStatus(nextAuthStatus);
           await applyCriticalDeskSnapshot(boot);
           if (!active) return;
-          void hydrateSecondaryDeskData();
+          void hydrateSecondaryDeskData({ force: false });
           setDeskHydrated(true);
         } else {
+          cancelPendingSecondaryWave(true);
+          hadSecondaryHydrationRef.current = false;
+          authStatusRef.current = 'unpaired';
           setCurrentDeviceId(null);
           setDeskHydrated(false);
           setAuthStatus('unpaired');
@@ -1250,7 +1465,12 @@ export function useDeskBootstrap({
       active = false;
       window.removeEventListener('hashchange', consumePairingFromLocation);
     };
-  }, [applyCriticalDeskSnapshot, hydrateDeskDataLegacy, hydrateSecondaryDeskData]);
+  }, [
+    applyCriticalDeskSnapshot,
+    cancelPendingSecondaryWave,
+    hydrateDeskDataLegacy,
+    hydrateSecondaryDeskData,
+  ]);
 
   // Onboarding handlers
   const handleBootstrapComplete = useCallback(
@@ -1270,6 +1490,7 @@ export function useDeskBootstrap({
         if (typeof sessionStorage !== 'undefined') {
           sessionStorage.setItem('ailora_onboarding_model_pending', redeemed.device_id || '1');
         }
+        authStatusRef.current = 'onboarding_model';
         setAuthStatus('onboarding_model');
         void hydrateDeskData();
         return true;
@@ -1295,6 +1516,7 @@ export function useDeskBootstrap({
           window.history.replaceState({}, '', window.location.pathname);
         }
         setPairPrefill({ inviteId: '', secret: '' });
+        authStatusRef.current = 'paired';
         runCalmViewTransition(() => setAuthStatus('paired'));
         await hydrateDeskData();
         return true;
@@ -1342,11 +1564,14 @@ export function useDeskBootstrap({
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem('ailora_onboarding_model_pending');
     }
+    authStatusRef.current = 'paired';
     runCalmViewTransition(() => setAuthStatus('paired'));
   }, []);
 
   const resetBootstrapOnDay0 = useCallback(() => {
     invalidator.cancelAll();
+    cancelPendingSecondaryWave(true);
+    hadSecondaryHydrationRef.current = false;
     mailboxReqSeqRef.current += 1;
     hasMailboxDataRef.current = false;
     setMailboxError(false);
@@ -1354,7 +1579,7 @@ export function useDeskBootstrap({
     setLiveActivityByRunId({});
     void queryClient.cancelQueries({ queryKey: queryKeys.all });
     queryClient.removeQueries({ queryKey: queryKeys.all });
-  }, [invalidator, queryClient]);
+  }, [cancelPendingSecondaryWave, invalidator, queryClient]);
 
   return {
     authStatus,
@@ -1418,6 +1643,7 @@ export function useDeskBootstrap({
     authorizations,
 
     hydrateDeskData,
+    ensureSecondarySlices,
     refreshMailbox,
     applyRunnerDevicesPayload,
     setLocalHostRunnerStatus,

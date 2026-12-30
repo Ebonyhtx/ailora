@@ -5,15 +5,20 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import type { EventLogEntry, PresenceState, RunLiveActivity } from '@ailora/protocol';
 import type { ThemePreference } from '@ailora/design-tokens';
 import { App } from '../App.js';
+import { BoardPreviewCard, resetBoardPreviewCache } from '../components/chat/BoardPreviewCard.js';
+import { InlineStreamFileCard } from '../components/chat/InlineStreamFileCard.js';
 import { useThreadMessages } from '../hooks/useChatTurnActions.js';
 import { useDeskBootstrap, type UseDeskBootstrapResult } from '../hooks/useDeskBootstrap.js';
 import { useInspectDialogs, type UseInspectDialogsResult } from '../hooks/useInspectDialogs.js';
 import { useWsSyncBridge } from '../hooks/useWsSyncBridge.js';
+import { ailoraApi, type DeskBootstrapPayload } from '../lib/api.js';
 import { getCopy } from '../lib/i18n.js';
 import { AILORA_DEFAULT_STALE_TIME_MS, createAiloraQueryClient } from '../lib/query-client.js';
 import { AiloraWsMultiplexer, type WsConnectionStatus } from '../lib/ws-multiplexer.js';
 import { createCoalescedInvalidator, queryKeys } from '../queries/index.js';
 import type {
+  BoardRecord,
+  MessageRecord,
   RequestDetailPayload,
   RequestEntry,
   RoutineDetailPayload,
@@ -1354,5 +1359,821 @@ describe('ADR-0118 React Query detail sync, AbortSignal cancellation & condition
       invalidator.cancelAll();
       vi.useRealTimers();
     }
+  });
+});
+
+function makePairedDeskBootstrap(options?: {
+  readonly messages?: readonly MessageRecord[];
+}): Extract<DeskBootstrapPayload, { paired: true }> {
+  return {
+    paired: true,
+    can_bootstrap: false,
+    device_id: 'dev_1',
+    platform: 'web',
+    settings: {
+      user_state: { timezone: 'Asia/Shanghai', locale: 'zh-CN', memory_paused: 0 },
+      theme_id: 'cotton-paper',
+      runtime: { sandbox_ready: false },
+      ui_prefs: {
+        font_scale: 'comfortable',
+        motion_intensity: 'off',
+        quiet_hours_enabled: true,
+        quiet_hours_start: '00:00',
+        quiet_hours_end: '00:00',
+        proactive_reminders_enabled: true,
+        max_proactive_per_day: 3,
+        heartbeat_enabled: true,
+        heartbeat_checks_per_day: 3,
+        auto_approve_personality_edits: true,
+        show_receipt_entry: false,
+      },
+    },
+    character: {
+      character: {
+        display_name: '清和',
+        avatar: { kind: 'preset', preset_id: 'companion', video_companion_enabled: false },
+      },
+      style_note: '',
+    },
+    threads: {
+      items: [
+        {
+          id: 'thread_main',
+          kind: 'main',
+          title: '主线',
+          parent_thread_id: null,
+          parent_message_id: null,
+          pinned: 1,
+          archived_at: null,
+          created_at: NOW_ISO,
+          updated_at: NOW_ISO,
+        },
+      ],
+    },
+    active_thread_id: 'thread_main',
+    messages: {
+      items: options?.messages ? [...options.messages] : [],
+      next_cursor: null,
+    },
+    runs: { items: [] },
+    requests: { items: [] },
+    attention_capsule: {
+      user_state: { timezone: 'Asia/Shanghai', locale: 'zh-CN', memory_paused: 0 },
+      capsule_items: [],
+      digest_items: [],
+      pending_approvals: [],
+    },
+    model_config: {
+      vault_unlocked: true,
+      configured_handles: ['cred://openai'],
+      providers_v2: {
+        version: 2,
+        providers: [
+          {
+            id: 'p1',
+            name: 'OpenAI',
+            providerKind: 'openai',
+            apiProtocol: 'openai_responses',
+            credentialHandle: 'cred://openai',
+            enabled: true,
+            models: [],
+          },
+        ],
+        assignments: { primaryModelRef: null },
+      },
+    },
+    model_config_error: null,
+    browser_sessions: { items: [] },
+    sync_next_seq: 1,
+  };
+}
+
+function makeBoard(id: string, title: string, html: string): BoardRecord {
+  return {
+    id,
+    slug: id.replace(/_/g, '-'),
+    title,
+    icon: 'check',
+    kind: 'html_app',
+    pinned_to_rail: 0,
+    sort_order: 0,
+    entry_library_item_id: `lib_${id}`,
+    archived_to_home_at: null,
+    config_json: JSON.stringify({ html }),
+    updated_at: NOW_ISO,
+  };
+}
+
+const WAVE2_ENDPOINTS = [
+  '/api/routines',
+  '/api/goals',
+  '/api/library',
+  '/api/library/trash',
+  '/api/identity/files',
+  '/api/devices',
+  '/api/runner/devices',
+] as const;
+
+type Wave2Endpoint = (typeof WAVE2_ENDPOINTS)[number];
+
+interface ControlledObserverRecord {
+  readonly rootMargin: string;
+  readonly targets: Set<Element>;
+  disconnected: boolean;
+  trigger: (target: Element, isIntersecting: boolean) => void;
+}
+
+function installControlledIntersectionObserver(): ControlledObserverRecord[] {
+  const records: ControlledObserverRecord[] = [];
+  class FakeIntersectionObserver implements IntersectionObserver {
+    readonly root: Element | Document | null = null;
+    readonly rootMargin: string;
+    readonly thresholds: ReadonlyArray<number> = [0];
+    private readonly record: ControlledObserverRecord;
+
+    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      this.rootMargin = options?.rootMargin ?? '0px';
+      const targets = new Set<Element>();
+      this.record = {
+        rootMargin: this.rootMargin,
+        targets,
+        disconnected: false,
+        trigger: (target: Element, isIntersecting: boolean) => {
+          if (this.record.disconnected || !targets.has(target)) return;
+          callback(
+            [
+              {
+                boundingClientRect: target.getBoundingClientRect(),
+                intersectionRatio: isIntersecting ? 1 : 0,
+                intersectionRect: target.getBoundingClientRect(),
+                isIntersecting,
+                rootBounds: null,
+                target,
+                time: Date.now(),
+              },
+            ],
+            this,
+          );
+        },
+      };
+      records.push(this.record);
+    }
+
+    observe(target: Element): void {
+      this.record.targets.add(target);
+    }
+
+    unobserve(target: Element): void {
+      this.record.targets.delete(target);
+    }
+
+    disconnect(): void {
+      this.record.disconnected = true;
+      this.record.targets.clear();
+    }
+
+    takeRecords(): IntersectionObserverEntry[] {
+      return [];
+    }
+  }
+  vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver);
+  return records;
+}
+
+describe('First-screen data waterfall optimization (BoardPreviewCard dedupe, Wave-1/2 stagger, viewport lazy-load)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    resetBoardPreviewCache();
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(function (
+      this: AiloraWsMultiplexer,
+    ) {
+      const cbs = (
+        this as unknown as {
+          callbacks: {
+            onStatus: (st: WsConnectionStatus) => void;
+          };
+        }
+      ).callbacks;
+      cbs.onStatus('connected');
+    });
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetBoardPreviewCache();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('deduplicates /api/boards into strictly 1 request when multiple BoardPreviewCard instances mount alongside hydrateSecondaryDeskData', async () => {
+    let boardsCalls = 0;
+    const boardsPayload = {
+      items: [
+        makeBoard('brd_dedupe_1', '清单甲', '<main>App One</main>'),
+        makeBoard('brd_dedupe_2', '清单乙', '<main>App Two</main>'),
+        makeBoard('brd_dedupe_3', '清单丙', '<main>App Three</main>'),
+      ],
+    };
+
+    const previewMessage: MessageRecord = {
+      id: 'msg_board_previews',
+      thread_id: 'thread_main',
+      role: 'ailora',
+      content_json: JSON.stringify({
+        text: '三份应用已准备好。',
+        blocks: [
+          {
+            type: 'board_preview',
+            board_id: 'brd_dedupe_1',
+            slug: 'dedupe-1',
+            title: '清单甲',
+            library_item_id: 'lib_brd_dedupe_1',
+          },
+          {
+            type: 'board_preview',
+            board_id: 'brd_dedupe_2',
+            slug: 'dedupe-2',
+            title: '清单乙',
+            library_item_id: 'lib_brd_dedupe_2',
+          },
+          {
+            type: 'board_preview',
+            board_id: 'brd_dedupe_3',
+            slug: 'dedupe-3',
+            title: '清单丙',
+            library_item_id: 'lib_brd_dedupe_3',
+          },
+        ],
+      }),
+      client_mutation_id: null,
+      run_id: 'run_dedupe',
+      unread: 0,
+      created_at: NOW_ISO,
+    };
+
+    const idleQueue: Array<() => void> = [];
+    vi.stubGlobal(
+      'requestIdleCallback',
+      vi.fn((cb: IdleRequestCallback) => {
+        idleQueue.push(() => cb({ didTimeout: false, timeRemaining: () => 50 }));
+        return idleQueue.length;
+      }),
+    );
+    vi.stubGlobal('cancelIdleCallback', vi.fn());
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith('/api/desk/bootstrap')) {
+          return jsonResponse(makePairedDeskBootstrap({ messages: [previewMessage] }));
+        }
+        if (url === '/api/boards') {
+          boardsCalls += 1;
+          return jsonResponse(boardsPayload);
+        }
+        if (url.startsWith('/api/mailbox')) {
+          return jsonResponse({
+            configured: false,
+            vault_unlocked: true,
+            accounts: [],
+            inbox: [],
+            sent: [],
+            summary: { unhandled_count: 0, inbox_count: 0, sent_count: 0 },
+          });
+        }
+        if (url === '/api/library/trash') {
+          return jsonResponse({ boards: [], library_items: [] });
+        }
+        return baseDeskFetch(url) ?? jsonResponse({ items: [] });
+      }),
+    );
+
+    const { container } = render(<App />);
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('.board-preview-card')).toHaveLength(3);
+      expect(container.querySelectorAll('iframe.board-preview-frame')).toHaveLength(3);
+    });
+    expect(boardsCalls).toBe(1);
+
+    // Even after Wave 2 runs, /api/boards stays at strictly 1 call
+    act(() => {
+      for (const run of idleQueue.splice(0, idleQueue.length)) run();
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(boardsCalls).toBe(1);
+  });
+
+  it('staggers Wave-2 fetches after Wave-1 critical render and cancels cleanly on unmount, unpair, and Day-0 reset', async () => {
+    const counts = new Map<string, number>();
+    const bump = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+    const getCount = (key: string) => counts.get(key) ?? 0;
+    const wave2Total = () => WAVE2_ENDPOINTS.reduce((sum, ep) => sum + getCount(ep), 0);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith('/api/desk/bootstrap')) {
+          return jsonResponse(makePairedDeskBootstrap());
+        }
+        if (url === '/api/boards') {
+          bump('/api/boards');
+          return jsonResponse({ items: [] });
+        }
+        if (url.startsWith('/api/mailbox')) {
+          bump('/api/mailbox');
+          return jsonResponse({
+            configured: false,
+            vault_unlocked: true,
+            accounts: [],
+            inbox: [],
+            sent: [],
+            summary: { unhandled_count: 0, inbox_count: 0, sent_count: 0 },
+          });
+        }
+        if (url === '/api/library/trash') {
+          bump('/api/library/trash');
+          return jsonResponse({ boards: [], library_items: [] });
+        }
+        if (url === '/api/devices') {
+          bump('/api/devices');
+          return jsonResponse({ items: [] });
+        }
+        if (WAVE2_ENDPOINTS.includes(url as Wave2Endpoint)) {
+          bump(url);
+        }
+        return baseDeskFetch(url) ?? jsonResponse({ items: [] });
+      }),
+    );
+
+    const mountHarness = () => {
+      const queryClient = createAiloraQueryClient();
+      const invalidator = createCoalescedInvalidator(queryClient);
+      let bootstrapRef: UseDeskBootstrapResult | null = null;
+
+      function Harness() {
+        const [, setPresence] = useState<PresenceState>('idle');
+        const [, setThemePref] = useState<ThemePreference>('cotton-paper');
+        const [, setUiPrefs] = useState<UiPrefs>({
+          font_scale: 'comfortable',
+          motion_intensity: 'off',
+          quiet_hours_enabled: true,
+          quiet_hours_start: '00:00',
+          quiet_hours_end: '00:00',
+          proactive_reminders_enabled: true,
+          max_proactive_per_day: 3,
+          heartbeat_enabled: true,
+          heartbeat_checks_per_day: 3,
+          auto_approve_personality_edits: true,
+          show_receipt_entry: false,
+        });
+        const sinceSeqRef = useRef(0);
+        const wsMuxRef = useRef<AiloraWsMultiplexer | null>(null);
+        const threadMsgs = useThreadMessages(setPresence);
+        const bootstrap = useDeskBootstrap({
+          activeThreadIdRef: threadMsgs.activeThreadIdRef,
+          setActiveThreadId: threadMsgs.setActiveThreadId,
+          sinceSeqRef,
+          wsMuxRef,
+          invalidator,
+          onResetSessionMessages: threadMsgs.resetMessagesOnDay0,
+          setThemePref,
+          setUiPrefs,
+          showTransientNote: vi.fn(),
+          loadMessagesForThread: threadMsgs.loadMessagesForThread,
+        });
+        bootstrapRef = bootstrap;
+        return null;
+      }
+
+      const rendered = render(
+        <QueryClientProvider client={queryClient}>
+          <Harness />
+        </QueryClientProvider>,
+      );
+      return {
+        rendered,
+        invalidator,
+        getBootstrap: () => bootstrapRef,
+      };
+    };
+
+    // 1. Fallback setTimeout(..., 350) when requestIdleCallback is unavailable:
+    //    Wave 1 runs immediately; Wave 2 fires strictly after the 350ms stagger.
+    vi.stubGlobal('requestIdleCallback', undefined);
+    vi.stubGlobal('cancelIdleCallback', undefined);
+
+    const run1 = mountHarness();
+    try {
+      await waitFor(() => {
+        expect(run1.getBootstrap()?.deskHydrated).toBe(true);
+        expect(getCount('/api/boards')).toBe(1);
+        expect(getCount('/api/mailbox')).toBe(1);
+      });
+      expect(wave2Total()).toBe(0);
+
+      await waitFor(
+        () => {
+          for (const ep of WAVE2_ENDPOINTS) {
+            expect(getCount(ep)).toBe(1);
+          }
+        },
+        { timeout: 1500 },
+      );
+    } finally {
+      run1.rendered.unmount();
+      run1.invalidator.cancelAll();
+    }
+
+    // 2. Cancellation on unmount (requestIdleCallback path):
+    //    cancelIdleCallback is called and even a stale late invocation leaks 0 requests.
+    counts.clear();
+    let capturedIdleCb: (() => void) | null = null;
+    const cancelIdleSpy = vi.fn();
+    vi.stubGlobal(
+      'requestIdleCallback',
+      vi.fn((cb: IdleRequestCallback) => {
+        capturedIdleCb = () => cb({ didTimeout: false, timeRemaining: () => 50 });
+        return 77;
+      }),
+    );
+    vi.stubGlobal('cancelIdleCallback', cancelIdleSpy);
+
+    const run2 = mountHarness();
+    try {
+      await waitFor(() => {
+        expect(run2.getBootstrap()?.deskHydrated).toBe(true);
+        expect(capturedIdleCb).not.toBeNull();
+      });
+      expect(wave2Total()).toBe(0);
+
+      run2.rendered.unmount();
+      expect(cancelIdleSpy).toHaveBeenCalledWith(77);
+
+      // Even if a stale host invoked the callback anyway, generation/mount guard blocks all fetches
+      act(() => {
+        capturedIdleCb?.();
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(wave2Total()).toBe(0);
+    } finally {
+      run2.invalidator.cancelAll();
+    }
+
+    // 3. Cancellation on unpair (handleAuthRevoked):
+    counts.clear();
+    capturedIdleCb = null;
+    cancelIdleSpy.mockClear();
+    const run3 = mountHarness();
+    try {
+      await waitFor(() => {
+        expect(run3.getBootstrap()?.deskHydrated).toBe(true);
+        expect(capturedIdleCb).not.toBeNull();
+      });
+      expect(wave2Total()).toBe(0);
+
+      act(() => {
+        run3.getBootstrap()!.handleAuthRevoked(true);
+      });
+      expect(cancelIdleSpy).toHaveBeenCalledWith(77);
+
+      act(() => {
+        capturedIdleCb?.();
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(wave2Total()).toBe(0);
+    } finally {
+      run3.rendered.unmount();
+      run3.invalidator.cancelAll();
+    }
+
+    // 4. Cancellation on Day-0 reset (resetBootstrapOnDay0):
+    counts.clear();
+    capturedIdleCb = null;
+    cancelIdleSpy.mockClear();
+    const run4 = mountHarness();
+    try {
+      await waitFor(() => {
+        expect(run4.getBootstrap()?.deskHydrated).toBe(true);
+        expect(capturedIdleCb).not.toBeNull();
+      });
+      expect(wave2Total()).toBe(0);
+
+      act(() => {
+        run4.getBootstrap()!.resetBootstrapOnDay0();
+      });
+      expect(cancelIdleSpy).toHaveBeenCalledWith(77);
+
+      act(() => {
+        capturedIdleCb?.();
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(wave2Total()).toBe(0);
+    } finally {
+      run4.rendered.unmount();
+      run4.invalidator.cancelAll();
+    }
+  });
+
+  it('triggers Wave-2 slices immediately on demand when user clicks Watch, Collection, Tracks/Personality, or Settings before Wave 2 fires', async () => {
+    const counts = new Map<string, number>();
+    const bump = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+    const getCount = (key: string) => counts.get(key) ?? 0;
+
+    const idleQueue: Array<() => void> = [];
+    vi.stubGlobal(
+      'requestIdleCallback',
+      vi.fn((cb: IdleRequestCallback) => {
+        idleQueue.push(() => cb({ didTimeout: false, timeRemaining: () => 50 }));
+        return idleQueue.length;
+      }),
+    );
+    vi.stubGlobal('cancelIdleCallback', vi.fn());
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith('/api/desk/bootstrap')) {
+          return jsonResponse(makePairedDeskBootstrap());
+        }
+        if (url === '/api/boards') {
+          bump('/api/boards');
+          return jsonResponse({ items: [] });
+        }
+        if (url.startsWith('/api/mailbox')) {
+          bump('/api/mailbox');
+          return jsonResponse({
+            configured: false,
+            vault_unlocked: true,
+            accounts: [],
+            inbox: [],
+            sent: [],
+            summary: { unhandled_count: 0, inbox_count: 0, sent_count: 0 },
+          });
+        }
+        if (url === '/api/library/trash') {
+          bump('/api/library/trash');
+          return jsonResponse({ boards: [], library_items: [] });
+        }
+        if (url === '/api/devices') {
+          bump('/api/devices');
+          return jsonResponse({ items: [] });
+        }
+        if (WAVE2_ENDPOINTS.includes(url as Wave2Endpoint)) {
+          bump(url);
+        }
+        if (url === '/api/vault/credentials') return jsonResponse({ items: [] });
+        if (url === '/api/approval-policy') return jsonResponse({ mode: 'balanced' });
+        if (url.startsWith('/api/usage')) return jsonResponse({ totals: {}, days: [] });
+        if (url === '/api/settings/catalog') return jsonResponse({ providers: [] });
+        if (url === '/api/personal-vault') return jsonResponse({ items: [] });
+        if (url === '/api/backup/preview') return jsonResponse({ counts: {} });
+        return baseDeskFetch(url) ?? jsonResponse({ items: [] });
+      }),
+    );
+
+    // Part A: CompanionPanel 足迹 (tracks) & 性格 (personality) trigger routines & identity/files immediately
+    const viewA = render(<App />);
+    await waitFor(() => {
+      expect(document.getElementById('topCompanionTrigger')).toBeTruthy();
+      expect(getCount('/api/boards')).toBe(1);
+    });
+    for (const ep of WAVE2_ENDPOINTS) {
+      expect(getCount(ep)).toBe(0);
+    }
+
+    const panel = await openCompanionPanel(viewA.container);
+    await waitFor(() => {
+      expect(getCount('/api/routines')).toBe(1);
+    });
+    expect(getCount('/api/goals')).toBe(0);
+    expect(getCount('/api/library')).toBe(0);
+    expect(getCount('/api/identity/files')).toBe(0);
+    expect(getCount('/api/devices')).toBe(0);
+
+    fireEvent.click(within(panel).getByRole('tab', { name: '性格' }));
+    await waitFor(() => {
+      expect(getCount('/api/identity/files')).toBe(1);
+    });
+    expect(getCount('/api/goals')).toBe(0);
+    expect(getCount('/api/library')).toBe(0);
+    expect(getCount('/api/devices')).toBe(0);
+
+    // Open Watch (关注) before Wave 2 fires -> immediately fetches goals & runner/devices (routines already fetched!)
+    fireEvent.click(viewA.getByRole('button', { name: '关注' }));
+    await waitFor(() => {
+      expect(getCount('/api/goals')).toBe(1);
+      expect(getCount('/api/runner/devices')).toBe(1);
+    });
+    expect(getCount('/api/routines')).toBe(1);
+    expect(getCount('/api/library')).toBe(0);
+    expect(getCount('/api/library/trash')).toBe(0);
+    expect(getCount('/api/devices')).toBe(0);
+
+    // Open Collection (收藏) before Wave 2 fires -> immediately fetches library & library/trash
+    fireEvent.click(viewA.getByRole('button', { name: '收藏' }));
+    await waitFor(() => {
+      expect(getCount('/api/library')).toBe(1);
+      expect(getCount('/api/library/trash')).toBe(1);
+    });
+    expect(getCount('/api/devices')).toBe(0);
+
+    // Open Settings (设置) before Wave 2 fires -> immediately fetches devices
+    fireEvent.click(viewA.getByRole('button', { name: '设置' }));
+    await waitFor(() => {
+      expect(getCount('/api/devices')).toBe(1);
+    });
+
+    // Now fire the deferred Wave-2 idle callback: already-fetched slices must NOT be refetched!
+    const snapshotBeforeWave2 = Object.fromEntries(WAVE2_ENDPOINTS.map((ep) => [ep, getCount(ep)]));
+    act(() => {
+      for (const run of idleQueue.splice(0, idleQueue.length)) run();
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    for (const ep of WAVE2_ENDPOINTS) {
+      expect(getCount(ep)).toBe(snapshotBeforeWave2[ep]);
+    }
+  });
+
+  it('defers off-screen BoardPreviewCard and InlineStreamFileCard preview loading with IntersectionObserver(rootMargin: 240px) and falls back immediately when unavailable', async () => {
+    const observers = installControlledIntersectionObserver();
+    const queryClient = createAiloraQueryClient();
+
+    const listBoardsSpy = vi.spyOn(ailoraApi, 'listBoards').mockResolvedValue({
+      items: [makeBoard('brd_lazy_single', '延迟卡片', '')],
+    });
+    const getRawSpy = vi
+      .spyOn(ailoraApi, 'getLibraryRawText')
+      .mockResolvedValue('<html><body><main>Lazy Single App</main></body></html>');
+    const getPreviewSpy = vi.spyOn(ailoraApi, 'getLibraryPreview').mockResolvedValue({
+      kind: 'text',
+      text: '# 深夜纪要\n这是视口可见后才加载的文档摘要。',
+      truncated: false,
+    });
+
+    let bundleDescriptorCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.endsWith('/bundle-preview')) {
+          bundleDescriptorCalls += 1;
+          return jsonResponse({
+            library_item_id: 'lib_lazy_bundle',
+            presentation_surface: 'app_bundle',
+            bundle_id: 'bnd-0123456789abcdef01234567',
+            entry_path: 'index.html',
+            mode: 'per_bundle',
+            primary: {
+              entry_url: 'http://bnd-0123456789abcdef01234567.bundle.localhost:8080/index.html',
+              sandbox: 'allow-scripts allow-same-origin',
+            },
+          });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      }),
+    );
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <div>
+          <BoardPreviewCard
+            locale="zh-CN"
+            block={{
+              type: 'board_preview',
+              board_id: 'brd_lazy_single',
+              slug: 'lazy-single',
+              title: '延迟卡片',
+              library_item_id: 'lib_lazy_single',
+            }}
+          />
+          <BoardPreviewCard
+            locale="zh-CN"
+            block={{
+              type: 'board_preview',
+              board_id: 'brd_lazy_bundle',
+              slug: 'lazy-bundle',
+              title: '延迟多文件应用',
+              library_item_id: 'lib_lazy_bundle',
+              presentation_surface: 'app_bundle',
+            }}
+          />
+          <InlineStreamFileCard
+            title="notes.md"
+            mimeType="text/markdown"
+            libraryItemId="lib_lazy_doc"
+            locale="zh-CN"
+            onOpenImageLightbox={vi.fn()}
+          />
+        </div>
+      </QueryClientProvider>,
+    );
+
+    // Every preview card registers an IntersectionObserver with rootMargin: '240px'
+    expect(observers).toHaveLength(3);
+    for (const obs of observers) {
+      expect(obs.rootMargin).toBe('240px');
+    }
+
+    // While off-screen (isIntersecting: false), zero preview fetches or iframes happen
+    const [singleObs, bundleObs, docObs] = observers;
+    const singleTarget = [...singleObs!.targets][0]!;
+    const bundleTarget = [...bundleObs!.targets][0]!;
+    const docTarget = [...docObs!.targets][0]!;
+    act(() => {
+      singleObs!.trigger(singleTarget, false);
+      bundleObs!.trigger(bundleTarget, false);
+      docObs!.trigger(docTarget, false);
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(listBoardsSpy).not.toHaveBeenCalled();
+    expect(getRawSpy).not.toHaveBeenCalled();
+    expect(getPreviewSpy).not.toHaveBeenCalled();
+    expect(bundleDescriptorCalls).toBe(0);
+    expect(view.container.querySelectorAll('iframe')).toHaveLength(0);
+    expect(view.container.querySelectorAll('.board-preview-placeholder')).toHaveLength(2);
+    expect(view.container.querySelector('.deliverable-doc-placeholder')).toBeTruthy();
+
+    // Scroll doc card into view -> only getLibraryPreview fires; board iframes stay deferred
+    act(() => {
+      docObs!.trigger(docTarget, true);
+    });
+    await waitFor(() => {
+      expect(getPreviewSpy).toHaveBeenCalledTimes(1);
+      expect(getPreviewSpy).toHaveBeenCalledWith('lib_lazy_doc');
+      expect(view.container.textContent).toContain('这是视口可见后才加载的文档摘要。');
+    });
+    expect(docObs!.disconnected).toBe(true);
+    expect(listBoardsSpy).not.toHaveBeenCalled();
+    expect(getRawSpy).not.toHaveBeenCalled();
+    expect(bundleDescriptorCalls).toBe(0);
+    expect(view.container.querySelectorAll('iframe')).toHaveLength(0);
+
+    // Scroll single-file board card into view -> fetches boards + raw HTML and mounts iframe
+    act(() => {
+      singleObs!.trigger(singleTarget, true);
+    });
+    await waitFor(() => {
+      expect(listBoardsSpy).toHaveBeenCalledTimes(1);
+      expect(getRawSpy).toHaveBeenCalledWith('lib_lazy_single');
+      expect(view.container.querySelectorAll('iframe.board-preview-frame')).toHaveLength(1);
+    });
+    expect(singleObs!.disconnected).toBe(true);
+    expect(bundleDescriptorCalls).toBe(0);
+
+    // Scroll app_bundle board card into view -> fetches bundle-preview descriptor and mounts iframe
+    act(() => {
+      bundleObs!.trigger(bundleTarget, true);
+    });
+    await waitFor(() => {
+      expect(bundleDescriptorCalls).toBe(1);
+      expect(view.container.querySelectorAll('iframe.board-preview-frame')).toHaveLength(2);
+    });
+    expect(bundleObs!.disconnected).toBe(true);
+
+    // Degrades cleanly to immediate loading when IntersectionObserver is unavailable
+    view.unmount();
+    vi.stubGlobal('IntersectionObserver', undefined);
+    listBoardsSpy.mockClear();
+    getRawSpy.mockClear();
+    getPreviewSpy.mockClear();
+
+    const fallbackClient = createAiloraQueryClient();
+    const fallbackView = render(
+      <QueryClientProvider client={fallbackClient}>
+        <div>
+          <BoardPreviewCard
+            locale="zh-CN"
+            block={{
+              type: 'board_preview',
+              board_id: 'brd_lazy_single',
+              slug: 'lazy-single',
+              title: '延迟卡片',
+              library_item_id: 'lib_lazy_single',
+            }}
+          />
+          <InlineStreamFileCard
+            title="notes.md"
+            mimeType="text/markdown"
+            libraryItemId="lib_lazy_doc"
+            locale="zh-CN"
+            onOpenImageLightbox={vi.fn()}
+          />
+        </div>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(listBoardsSpy).toHaveBeenCalledTimes(1);
+      expect(getRawSpy).toHaveBeenCalledWith('lib_lazy_single');
+      expect(getPreviewSpy).toHaveBeenCalledWith('lib_lazy_doc');
+      expect(fallbackView.container.querySelectorAll('iframe.board-preview-frame')).toHaveLength(1);
+      expect(fallbackView.container.textContent).toContain('这是视口可见后才加载的文档摘要。');
+    });
   });
 });

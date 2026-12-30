@@ -402,6 +402,236 @@ async function ensureDialogueView(page) {
   await composer.waitFor({ state: 'visible', timeout: 10_000 });
 }
 
+// Vite-emitted content-hashed top-level JS/CSS assets (aligned with IMMUTABLE_ASSET_RE in sw.js).
+const HASHED_STATIC_ASSET_RE = /^\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.(?:js|css)$/i;
+
+async function waitForServiceWorkerActivated(page, timeoutMs = 10_000) {
+  return await page.evaluate(async (maxWaitMs) => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+      return { supported: false, state: 'unsupported', scriptURL: null };
+    }
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg?.active && reg.active.state === 'activated') {
+        return {
+          supported: true,
+          state: reg.active.state,
+          scriptURL: reg.active.scriptURL,
+        };
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const reg = await navigator.serviceWorker.getRegistration();
+    return {
+      supported: true,
+      state: reg?.active?.state ?? reg?.waiting?.state ?? reg?.installing?.state ?? 'unregistered',
+      scriptURL:
+        reg?.active?.scriptURL ?? reg?.waiting?.scriptURL ?? reg?.installing?.scriptURL ?? null,
+    };
+  }, timeoutMs);
+}
+
+/**
+ * Verifies cold first-screen network hygiene from server-observed wire HTTP requests.
+ * Counting wire requests received by the Ailora server captures both page fetches and
+ * Service Worker `install` `{ cache: 'reload' }` fetches while naturally excluding
+ * browser HTTP cache hits and `fromServiceWorker` cache hits.
+ */
+function assertFirstScreenNetworkHygiene(
+  wireRequests,
+  { label, requireHashedAssets = true, requireBoardsRequest = false },
+) {
+  const hashedAssetCounts = new Map();
+  let hashedJsCount = 0;
+  let hashedCssCount = 0;
+  let boardsFetchCount = 0;
+
+  for (const entry of wireRequests) {
+    if (!entry || entry.method !== 'GET') continue;
+    const pathname = entry.path;
+    if (HASHED_STATIC_ASSET_RE.test(pathname)) {
+      const nextCount = (hashedAssetCounts.get(pathname) ?? 0) + 1;
+      hashedAssetCounts.set(pathname, nextCount);
+      if (nextCount === 1) {
+        if (pathname.toLowerCase().endsWith('.js')) hashedJsCount += 1;
+        else if (pathname.toLowerCase().endsWith('.css')) hashedCssCount += 1;
+      }
+    } else if (pathname === '/api/boards') {
+      boardsFetchCount += 1;
+    }
+  }
+
+  const failures = [];
+  if (requireHashedAssets && (hashedJsCount < 1 || hashedCssCount < 1)) {
+    failures.push(
+      `expected >= 1 hashed JS and >= 1 hashed CSS wire download during cold load, observed js=${hashedJsCount} css=${hashedCssCount} (totalWireRequests=${wireRequests.length})`,
+    );
+  }
+
+  const duplicateHashedAssets = [...hashedAssetCounts.entries()]
+    .filter(([, count]) => count > 1)
+    .sort(([a], [b]) => a.localeCompare(b));
+  if (duplicateHashedAssets.length > 0) {
+    const formatted = duplicateHashedAssets.map(([url, count]) => `${url} (${count}x)`).join(', ');
+    failures.push(
+      `duplicate hashed static asset downloads over wire (expected <= 1 each; check Service Worker install precache cache mode): ${formatted}`,
+    );
+  }
+
+  if (boardsFetchCount > 1) {
+    failures.push(
+      `duplicate GET /api/boards requests during cold first-screen load (count=${boardsFetchCount}, expected <= 1)`,
+    );
+  } else if (requireBoardsRequest && boardsFetchCount === 0) {
+    failures.push(
+      'expected initial Wave 1 GET /api/boards request during cold first-screen hydration, observed count=0',
+    );
+  }
+
+  if (failures.length > 0) {
+    throw new Error(`First-screen hygiene gate failed [${label}]: ${failures.join(' | ')}`);
+  }
+
+  return {
+    hashedAssetCount: hashedAssetCounts.size,
+    hashedJsCount,
+    hashedCssCount,
+    boardsFetchCount,
+    hashedAssets: Object.fromEntries(
+      [...hashedAssetCounts.entries()].sort(([a], [b]) => a.localeCompare(b)),
+    ),
+  };
+}
+
+/**
+ * Verifies the top companion portrait inside `#topCompanionTrigger` is rendered visibly
+ * with real non-zero dimensions and zero white-box state (loaded `<img>` and/or decoded `<video>`).
+ */
+async function assertTopCompanionPortraitRendered(page, label, timeoutMs = 5_000) {
+  const trigger = page.locator('#topCompanionTrigger').first();
+  await trigger.waitFor({ state: 'visible', timeout: timeoutMs });
+
+  const deadline = Date.now() + timeoutMs;
+  let lastSnapshot = null;
+  let sawUnbackedUndecodedVideoFlash = false;
+
+  while (Date.now() < deadline) {
+    const triggerBox = await trigger.boundingBox();
+    const mediaState = await trigger.evaluate((btn) => {
+      const readBox = (el) => {
+        const rect = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        return {
+          width: Math.round(rect.width * 10) / 10,
+          height: Math.round(rect.height * 10) / 10,
+          display: style.display,
+          visibility: style.visibility,
+          opacity: Number.parseFloat(style.opacity || '1'),
+        };
+      };
+      const imgs = Array.from(btn.querySelectorAll('img')).map((img) => ({
+        src: img.currentSrc || img.getAttribute('src') || '',
+        complete: img.complete,
+        naturalWidth: img.naturalWidth,
+        naturalHeight: img.naturalHeight,
+        isPoster: img.dataset.portraitPoster === 'true',
+        dataActive: img.dataset.active ?? null,
+        ...readBox(img),
+      }));
+      const videos = Array.from(btn.querySelectorAll('video')).map((video) => ({
+        src: video.currentSrc || video.getAttribute('src') || '',
+        poster: video.getAttribute('poster') || '',
+        readyState: video.readyState,
+        videoWidth: video.videoWidth,
+        videoHeight: video.videoHeight,
+        dataActive: video.dataset.active ?? null,
+        dataReady: video.dataset.ready ?? null,
+        ...readBox(video),
+      }));
+      return { imgs, videos };
+    });
+
+    const isVisibleMedia = (m) =>
+      m.display !== 'none' &&
+      m.visibility !== 'hidden' &&
+      m.opacity > 0 &&
+      m.width > 0 &&
+      m.height > 0;
+    const loadedVisibleImgs = mediaState.imgs.filter(
+      (img) => isVisibleMedia(img) && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0,
+    );
+    const decodedVisibleVideos = mediaState.videos.filter(
+      (vid) =>
+        isVisibleMedia(vid) && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0,
+    );
+    const brokenImgs = mediaState.imgs.filter(
+      (img) =>
+        Boolean(img.src) && (!img.complete || img.naturalWidth === 0 || img.naturalHeight === 0),
+    );
+    const unbackedRawVideos = mediaState.videos.filter(
+      (vid) => isVisibleMedia(vid) && vid.readyState === 0,
+    );
+    const unbackedUndecodedVideos = mediaState.videos.filter(
+      (vid) =>
+        isVisibleMedia(vid) &&
+        (vid.readyState < 2 || vid.videoWidth === 0 || vid.videoHeight === 0),
+    );
+    if (unbackedRawVideos.length > 0 && loadedVisibleImgs.length === 0) {
+      sawUnbackedUndecodedVideoFlash = true;
+    }
+
+    lastSnapshot = {
+      triggerBox,
+      imgs: mediaState.imgs,
+      videos: mediaState.videos,
+      loadedVisibleImgCount: loadedVisibleImgs.length,
+      decodedVisibleVideoCount: decodedVisibleVideos.length,
+      brokenImgCount: brokenImgs.length,
+      unbackedUndecodedVideoCount: unbackedUndecodedVideos.length,
+      sawUnbackedUndecodedVideoFlash,
+    };
+
+    const hasTriggerDimensions = Boolean(
+      triggerBox && triggerBox.width > 0 && triggerBox.height > 0,
+    );
+    const hasVisualElements = mediaState.imgs.length + mediaState.videos.length > 0;
+    const hasRenderedVisual = loadedVisibleImgs.length > 0 || decodedVisibleVideos.length > 0;
+    const hasUnbackedUndecoded =
+      unbackedUndecodedVideos.length > 0 && loadedVisibleImgs.length === 0;
+
+    if (
+      hasTriggerDimensions &&
+      hasVisualElements &&
+      brokenImgs.length === 0 &&
+      hasRenderedVisual &&
+      !hasUnbackedUndecoded
+    ) {
+      if (sawUnbackedUndecodedVideoFlash) {
+        throw new Error(
+          `First-screen hygiene gate failed [${label}]: top companion portrait exposed undecoded <video> (readyState=0) without a visible loaded poster <img> (white-box flash): ${JSON.stringify(lastSnapshot)}`,
+        );
+      }
+      return {
+        triggerBox: {
+          width: Math.round(triggerBox.width * 10) / 10,
+          height: Math.round(triggerBox.height * 10) / 10,
+        },
+        loadedVisibleImgCount: loadedVisibleImgs.length,
+        decodedVisibleVideoCount: decodedVisibleVideos.length,
+        imgCount: mediaState.imgs.length,
+        videoCount: mediaState.videos.length,
+      };
+    }
+
+    await page.waitForTimeout(60);
+  }
+
+  throw new Error(
+    `First-screen hygiene gate failed [${label}]: top companion portrait inside #topCompanionTrigger failed non-white-box check: ${JSON.stringify(lastSnapshot)}`,
+  );
+}
+
 async function main() {
   const opts = parseCliArgs(process.argv.slice(2));
   mkdirSync(opts.outDir, { recursive: true });
@@ -444,8 +674,43 @@ async function main() {
   const serverErrPath = join(opts.outDir, 'server.err.log');
   const serverLogChunks = [];
   const serverErrChunks = [];
+  const serverHttpRequests = [];
+  let serverStdoutRemainder = '';
+
+  const parseServerStdoutChunk = (text) => {
+    serverStdoutRemainder += text;
+    let newlineIdx = serverStdoutRemainder.indexOf('\n');
+    while (newlineIdx !== -1) {
+      const line = serverStdoutRemainder.slice(0, newlineIdx).trim();
+      serverStdoutRemainder = serverStdoutRemainder.slice(newlineIdx + 1);
+      if (line.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(line);
+          if (
+            parsed &&
+            typeof parsed === 'object' &&
+            typeof parsed.method === 'string' &&
+            typeof parsed.path === 'string' &&
+            typeof parsed.status === 'number'
+          ) {
+            serverHttpRequests.push({
+              traceId: typeof parsed.trace_id === 'string' ? parsed.trace_id : '',
+              method: parsed.method.toUpperCase(),
+              path: parsed.path,
+              status: parsed.status,
+              durationMs: typeof parsed.duration_ms === 'number' ? parsed.duration_ms : null,
+            });
+          }
+        } catch {
+          // Ignore non-JSON log lines
+        }
+      }
+      newlineIdx = serverStdoutRemainder.indexOf('\n');
+    }
+  };
 
   const spawnAiloraServer = () => {
+    serverStdoutRemainder = '';
     const proc = spawn(process.execPath, [serverMain], {
       cwd: ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -463,7 +728,11 @@ async function main() {
         AILORA_LOG_LEVEL: 'info',
       },
     });
-    proc.stdout.on('data', (chunk) => serverLogChunks.push(chunk.toString('utf8')));
+    proc.stdout.on('data', (chunk) => {
+      const text = chunk.toString('utf8');
+      serverLogChunks.push(text);
+      parseServerStdoutChunk(text);
+    });
     proc.stderr.on('data', (chunk) => serverErrChunks.push(chunk.toString('utf8')));
     return proc;
   };
@@ -471,6 +740,27 @@ async function main() {
   let child = spawnAiloraServer();
 
   const baseHttpUrl = `http://127.0.0.1:${opts.port}`;
+  const flushServerHttpLogBarrier = async (label = 'barrier', timeoutMs = 4_000) => {
+    const sentinelTraceId = `e2e-log-barrier-${label}-${Date.now()}-${randomBytes(4).toString('hex')}`;
+    const startIdx = serverHttpRequests.length;
+    try {
+      await fetch(`${baseHttpUrl}/healthz`, {
+        headers: { 'x-trace-id': sentinelTraceId },
+      });
+    } catch {
+      return false;
+    }
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      for (let i = startIdx; i < serverHttpRequests.length; i += 1) {
+        if (serverHttpRequests[i].traceId === sentinelTraceId) {
+          return true;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    return false;
+  };
   const restartServer = async () => {
     const prev = child;
     const waitForExit = (proc, timeoutMs) =>
@@ -564,6 +854,7 @@ async function main() {
 
     // S01: Day-0 Bootstrap & Model Setup
     await recordScenario('S01', 'Day-0 Bootstrap & Desk Onboarding', async () => {
+      const coldLoadStartSeq = serverHttpRequests.length;
       await page.goto(baseHttpUrl, { waitUntil: 'domcontentloaded' });
       const startBtn = page.getByRole('button', { name: /开始同桌|Sit down together/ });
       await startBtn.waitFor({ state: 'visible', timeout: 10_000 });
@@ -599,6 +890,56 @@ async function main() {
       await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
       await page.waitForTimeout(380);
 
+      // Permanent first-screen hygiene gate (cold load -> SW install settle -> Wave 1 hydration -> desk ready).
+      const swState = await waitForServiceWorkerActivated(page, 10_000);
+      const wave1Deadline = Date.now() + 5_000;
+      while (Date.now() < wave1Deadline) {
+        const hasBoards = serverHttpRequests
+          .slice(coldLoadStartSeq)
+          .some((entry) => entry.method === 'GET' && entry.path === '/api/boards');
+        if (hasBoards) break;
+        await page.waitForTimeout(50);
+      }
+      await page.waitForTimeout(200);
+
+      let firstScreenHygiene;
+      try {
+        if (!swState.supported || swState.state !== 'activated') {
+          throw new Error(
+            `First-screen hygiene gate failed [S01 cold first-screen load]: Service Worker did not finish installing/activating within timeout: ${JSON.stringify(swState)}`,
+          );
+        }
+        const portraitCheck = await assertTopCompanionPortraitRendered(
+          page,
+          'S01 cold first-screen desk ready',
+        );
+        const barrierFlushed = await flushServerHttpLogBarrier('s01-cold-load');
+        if (!barrierFlushed) {
+          throw new Error(
+            'First-screen hygiene gate failed [S01 cold first-screen load]: server stdout HTTP log barrier timed out',
+          );
+        }
+        const coldLoadEndSeq = serverHttpRequests.length;
+        const networkCheck = assertFirstScreenNetworkHygiene(
+          serverHttpRequests.slice(coldLoadStartSeq, coldLoadEndSeq),
+          {
+            label: 'S01 cold first-screen load',
+            requireHashedAssets: true,
+            requireBoardsRequest: true,
+          },
+        );
+        firstScreenHygiene = {
+          sw: swState,
+          network: networkCheck,
+          portrait: portraitCheck,
+        };
+      } catch (err) {
+        await page
+          .screenshot({ path: join(screenshotsDir, 'S01-02-desk-ready.png') })
+          .catch(() => undefined);
+        throw err;
+      }
+
       if (opts.mode === 'live' && seedMeta?.studio && !opts.apiKey) {
         const applied = await page.evaluate(async (studioPayload) => {
           const putRes = await fetch('/api/models/config', {
@@ -633,7 +974,7 @@ async function main() {
         throw new Error(`Expected five-state progress idle on desk ready, got ${initialProgress}`);
       }
       await page.screenshot({ path: join(screenshotsDir, 'S01-02-desk-ready.png') });
-      return { composerVisible: true, progress: initialProgress };
+      return { composerVisible: true, progress: initialProgress, firstScreenHygiene };
     });
 
     // S02: Multi-turn Chat + Rapid Send + Page Reload Persistence + DOM Overlap Check
@@ -1853,6 +2194,7 @@ async function main() {
           return fixturePage;
         };
 
+        const appPreviewBoardsRequests = [];
         const appPreviewPage = await openFixturePage(
           fixtureMessages([
             { text: '应用已经做好了，点开就能用。' },
@@ -1871,6 +2213,18 @@ async function main() {
             },
           ]),
           { width: 1360, height: 860 },
+          async (fixturePage) => {
+            fixturePage.on('request', (req) => {
+              if (req.method().toUpperCase() !== 'GET') return;
+              try {
+                if (new URL(req.url()).pathname === '/api/boards') {
+                  appPreviewBoardsRequests.push(req.url());
+                }
+              } catch {
+                // ignore malformed URL
+              }
+            });
+          },
         );
         try {
           await appPreviewPage.locator('.board-preview-card').waitFor({
@@ -1882,6 +2236,20 @@ async function main() {
             timeout: 8_000,
           });
           await appPreviewPage.waitForTimeout(650);
+          if (appPreviewBoardsRequests.length === 0) {
+            throw new Error(
+              'First-screen hygiene gate failed [S10 BoardPreviewCard cold load]: expected 1 GET /api/boards request, observed 0',
+            );
+          }
+          if (appPreviewBoardsRequests.length > 1) {
+            throw new Error(
+              `First-screen hygiene gate failed [S10 BoardPreviewCard cold load]: duplicate GET /api/boards requests (count=${appPreviewBoardsRequests.length}, expected <= 1): ${appPreviewBoardsRequests.join(', ')}`,
+            );
+          }
+          await assertTopCompanionPortraitRendered(
+            appPreviewPage,
+            'S10 paired first-screen desk with BoardPreviewCard',
+          );
           const previewLabel =
             (await appPreviewPage.locator('.board-preview-card').getAttribute('aria-label')) ?? '';
           if (!previewLabel.includes('应用') || previewLabel.includes('画板')) {
