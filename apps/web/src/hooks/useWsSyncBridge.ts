@@ -302,18 +302,8 @@ export function useWsSyncBridge({
           }
         }
       } else if (t === 'card.updated' || t === 'capsule.updated') {
-        invalidator.schedule('requests', () => {
-          void queryClient.invalidateQueries({
-            queryKey: queryKeys.requests.list(),
-            exact: true,
-            refetchType: 'active',
-          });
-          void queryClient.invalidateQueries({
-            queryKey: queryKeys.attention.capsule(),
-            exact: true,
-            refetchType: 'active',
-          });
-        });
+        invalidator.scheduleInvalidate('requests', queryKeys.requests.list());
+        invalidator.scheduleInvalidate('capsule', queryKeys.attention.capsule());
         if (evt.entity_type === 'thread') {
           invalidator.cancel('messages:active');
           invalidator.scheduleInvalidate('threads', queryKeys.threads.list(true));
@@ -644,7 +634,9 @@ export function useWsSyncBridge({
       void ailoraApi
         .getSyncEvents(sinceSeqRef.current)
         .then((res) => {
-          sinceSeqRef.current = res.next_seq;
+          if (typeof res.next_seq === 'number' && Number.isFinite(res.next_seq)) {
+            sinceSeqRef.current = Math.max(sinceSeqRef.current, res.next_seq);
+          }
           for (const evt of res.items) {
             handleSyncEvent(evt);
           }

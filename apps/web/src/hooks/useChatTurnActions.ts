@@ -386,6 +386,7 @@ export function useThreadMessages(
     setMessages([]);
     setTurnErrorByThread({});
     useStreamStore.getState().resetAllStreams();
+    activeThreadIdRef.current = 'thread_main';
     setActiveThreadId('thread_main');
   }, []);
 

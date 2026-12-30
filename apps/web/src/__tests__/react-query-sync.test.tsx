@@ -1,9 +1,14 @@
+import { useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
-import type { EventLogEntry, RunLiveActivity } from '@ailora/protocol';
+import type { EventLogEntry, PresenceState, RunLiveActivity } from '@ailora/protocol';
+import type { ThemePreference } from '@ailora/design-tokens';
 import { App } from '../App.js';
+import { useThreadMessages } from '../hooks/useChatTurnActions.js';
+import { useDeskBootstrap, type UseDeskBootstrapResult } from '../hooks/useDeskBootstrap.js';
 import { useInspectDialogs, type UseInspectDialogsResult } from '../hooks/useInspectDialogs.js';
+import { useWsSyncBridge } from '../hooks/useWsSyncBridge.js';
 import { getCopy } from '../lib/i18n.js';
 import { AILORA_DEFAULT_STALE_TIME_MS, createAiloraQueryClient } from '../lib/query-client.js';
 import { AiloraWsMultiplexer, type WsConnectionStatus } from '../lib/ws-multiplexer.js';
@@ -15,6 +20,7 @@ import type {
   RoutineRecord,
   RunDetailPayload,
   RunRecord,
+  UiPrefs,
 } from '../lib/types.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -999,5 +1005,354 @@ describe('ADR-0118 React Query detail sync, AbortSignal cancellation & condition
     expect(sessionCalls).toBe(2);
 
     invalidator.cancelAll();
+  });
+
+  it('cancels coalesced timers, aborts in-flight getMailbox, resets session state, and clears React Query cache when hydrateDeskData receives { paired: false }', async () => {
+    const queryClient = createAiloraQueryClient();
+    const invalidator = createCoalescedInvalidator(queryClient);
+    const deferredMailbox = createDeferred<Response>();
+    const queuedTimerSpy = vi.fn();
+    let mailboxSignal: AbortSignal | undefined;
+    let mailboxCalls = 0;
+    let bootstrapReturnsUnpaired = false;
+
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          if (url.startsWith('/api/desk/bootstrap')) {
+            if (bootstrapReturnsUnpaired) {
+              return jsonResponse({ paired: false, can_bootstrap: true });
+            }
+            return jsonResponse({ error: 'Not found' }, 404);
+          }
+          if (url.startsWith('/api/mailbox')) {
+            mailboxCalls += 1;
+            mailboxSignal = init?.signal ?? undefined;
+            return deferredMailbox.promise;
+          }
+          if (url === '/api/model-config') {
+            return jsonResponse({
+              active_profile: 'default',
+              configured_handles: ['cred://openai'],
+              providers_v2: {
+                providers: [{ id: 'p1', credentialHandle: 'cred://openai', enabled: true }],
+              },
+            });
+          }
+          return baseDeskFetch(url, { paired: true }) ?? jsonResponse({});
+        }),
+      );
+
+      let bootstrapRef: UseDeskBootstrapResult | null = null;
+      let threadMsgsRef: ReturnType<typeof useThreadMessages> | null = null;
+
+      function Harness() {
+        const [, setPresence] = useState<PresenceState>('idle');
+        const [, setThemePref] = useState<ThemePreference>('cotton-paper');
+        const [, setUiPrefs] = useState<UiPrefs>({
+          font_scale: 'comfortable',
+          motion_intensity: 'off',
+          quiet_hours_enabled: true,
+          quiet_hours_start: '00:00',
+          quiet_hours_end: '00:00',
+          proactive_reminders_enabled: true,
+          max_proactive_per_day: 3,
+          heartbeat_enabled: true,
+          heartbeat_checks_per_day: 3,
+          auto_approve_personality_edits: true,
+          show_receipt_entry: false,
+        });
+        const sinceSeqRef = useRef(0);
+        const wsMuxRef = useRef<AiloraWsMultiplexer | null>(null);
+        const threadMsgs = useThreadMessages(setPresence);
+        const bootstrap = useDeskBootstrap({
+          activeThreadIdRef: threadMsgs.activeThreadIdRef,
+          setActiveThreadId: threadMsgs.setActiveThreadId,
+          sinceSeqRef,
+          wsMuxRef,
+          invalidator,
+          onResetSessionMessages: threadMsgs.resetMessagesOnDay0,
+          setThemePref,
+          setUiPrefs,
+          showTransientNote: vi.fn(),
+          loadMessagesForThread: threadMsgs.loadMessagesForThread,
+        });
+        threadMsgsRef = threadMsgs;
+        bootstrapRef = bootstrap;
+        return null;
+      }
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <Harness />
+        </QueryClientProvider>,
+      );
+
+      const getPopulatedQueries = () =>
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey: queryKeys.all })
+          .filter((q) => q.state.data !== undefined || q.state.dataUpdatedAt > 0);
+
+      await waitFor(() => {
+        expect(bootstrapRef?.authStatus).toBe('paired');
+        expect(bootstrapRef?.deskHydrated).toBe(true);
+        expect(bootstrapRef?.currentDeviceId).toBe('dev_1');
+        expect(bootstrapRef?.modelConfig).not.toBeNull();
+        expect(getPopulatedQueries().length).toBeGreaterThan(0);
+      });
+
+      // Simulate non-main active thread + live activity before unpair
+      act(() => {
+        threadMsgsRef!.activeThreadIdRef.current = 'thread_branch_1';
+        threadMsgsRef!.setActiveThreadId('thread_branch_1');
+        bootstrapRef!.setLiveActivityByRunId({
+          run_live_1: {
+            thread_id: 'thread_main',
+            run_id: 'run_live_1',
+            phase: 'executing_tool',
+            tool_name: 'search',
+            streamed_bytes: 0,
+            elapsed_ms: 100,
+            updated_at: NOW_ISO,
+          },
+        });
+      });
+      expect(threadMsgsRef!.activeThreadIdRef.current).toBe('thread_branch_1');
+      expect(Object.keys(bootstrapRef!.liveActivityByRunId)).toEqual(['run_live_1']);
+
+      // Start an in-flight getMailbox fetch and queue a coalesced timer right before hydrateDeskData returns { paired: false }
+      let refreshPromise: Promise<void> | null = null;
+      act(() => {
+        refreshPromise = bootstrapRef!.refreshMailbox();
+      });
+      await waitFor(() => {
+        expect(mailboxCalls).toBe(1);
+        expect(mailboxSignal).toBeInstanceOf(AbortSignal);
+      });
+      expect(mailboxSignal?.aborted).toBe(false);
+
+      invalidator.schedule('settings:plugins_auth', queuedTimerSpy);
+      bootstrapReturnsUnpaired = true;
+
+      // Capture activeThreadIdRef synchronously inside act before React flushes useEffect
+      let syncThreadIdAfterRevoke = '';
+      await act(async () => {
+        await bootstrapRef!.hydrateDeskData();
+        syncThreadIdAfterRevoke = threadMsgsRef!.activeThreadIdRef.current;
+      });
+
+      // Synchronous + immediate post-revocation invariants
+      expect(syncThreadIdAfterRevoke).toBe('thread_main');
+      expect(threadMsgsRef!.activeThreadIdRef.current).toBe('thread_main');
+      expect(bootstrapRef!.authStatus).toBe('unpaired');
+      expect(bootstrapRef!.deskHydrated).toBe(false);
+      expect(bootstrapRef!.canBootstrap).toBe(true);
+      expect(bootstrapRef!.currentDeviceId).toBeNull();
+      expect(bootstrapRef!.modelConfig).toBeNull();
+      expect(bootstrapRef!.liveActivityByRunId).toEqual({});
+      expect(mailboxSignal?.aborted).toBe(true);
+      expect(getPopulatedQueries()).toHaveLength(0);
+
+      // Late resolution of the aborted mailbox fetch + elapsed >80ms coalescer window must not fire or repopulate cache
+      deferredMailbox.resolve(
+        jsonResponse({
+          configured: true,
+          vault_unlocked: true,
+          accounts: [{ id: 'acc_stale', email: 'stale@example.com' }],
+          inbox: [],
+          sent: [],
+          summary: { unhandled_count: 2, inbox_count: 2, sent_count: 0 },
+        }),
+      );
+      await refreshPromise;
+      await new Promise((r) => setTimeout(r, 180));
+
+      expect(queuedTimerSpy).not.toHaveBeenCalled();
+      expect(bootstrapRef!.mailboxLoading).toBe(false);
+      expect(bootstrapRef!.mailboxError).toBe(false);
+      expect(queryClient.getQueryData(queryKeys.mailbox.summary(40))).toBeUndefined();
+      expect(queryClient.getQueryData(queryKeys.security.emailAccounts())).toBeUndefined();
+      expect(getPopulatedQueries()).toHaveLength(0);
+    } finally {
+      invalidator.cancelAll();
+    }
+  });
+
+  it('isolates capsule.updated invalidation from message.created requests bursts and keeps fallback-poller sinceSeqRef monotonic', async () => {
+    // Part 1: capsule.updated followed within 80ms by message.created must still invalidate attention.capsule()
+    let requestsCalls = 0;
+    let capsuleCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/requests') {
+          requestsCalls += 1;
+          return jsonResponse({ items: [] });
+        }
+        if (url === '/api/attention/capsule') {
+          capsuleCalls += 1;
+          return jsonResponse({
+            user_state: { timezone: 'Asia/Shanghai', locale: 'zh-CN', memory_paused: 0 },
+            capsule_items: [],
+            digest_items: [],
+            pending_approvals: [],
+          });
+        }
+        return baseDeskFetch(url) ?? jsonResponse({});
+      }),
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(requestsCalls).toBe(1);
+      expect(capsuleCalls).toBe(1);
+      expect(capturedWsCallbacks).not.toBeNull();
+    });
+
+    act(() => {
+      capturedWsCallbacks!.onEvent({
+        seq: 401,
+        event_type: 'capsule.updated',
+        entity_type: 'capsule',
+        entity_id: 'cap_1',
+        payload: {},
+        is_tombstone: false,
+        created_at: NOW_ISO,
+      });
+      capturedWsCallbacks!.onEvent({
+        seq: 402,
+        event_type: 'message.created',
+        entity_type: 'message',
+        entity_id: 'msg_burst',
+        payload: { thread_id: 'thread_main', role: 'user', content: { text: 'hi' } },
+        is_tombstone: false,
+        created_at: NOW_ISO,
+      });
+    });
+
+    await waitFor(() => {
+      expect(requestsCalls).toBe(2);
+      expect(capsuleCalls).toBe(2);
+    });
+
+    cleanup();
+
+    // Part 2: 2s fallback poller never regresses sinceSeqRef when a concurrent WS frame already advanced it
+    const queryClient = createAiloraQueryClient();
+    const invalidator = createCoalescedInvalidator(queryClient);
+    vi.useFakeTimers();
+    try {
+      const sinceSeqRef = { current: 10 };
+      const deferredPoll = createDeferred<Response>();
+      const syncUrls: string[] = [];
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          if (url.startsWith('/api/sync/events')) {
+            syncUrls.push(url);
+            if (syncUrls.length === 1) {
+              return deferredPoll.promise;
+            }
+            return jsonResponse({ items: [], next_seq: 55 });
+          }
+          return jsonResponse({});
+        }),
+      );
+
+      const stableCopy = getCopy('zh-CN');
+      const stableNoop = vi.fn();
+      const stableNoopAsync = vi.fn(async () => undefined);
+
+      function WsHarness() {
+        const wsMuxRef = useRef<AiloraWsMultiplexer | null>(null);
+        const activeThreadIdRef = useRef('thread_main');
+        const showDialoguePaneRef = useRef(true);
+        useWsSyncBridge({
+          authStatus: 'paired',
+          deskHydrated: true,
+          copy: stableCopy,
+          invalidator,
+          sinceSeqRef,
+          wsMuxRef,
+          activeThreadIdRef,
+          showDialoguePaneRef,
+          hasActiveRun: false,
+          isStreamingActiveThread: false,
+          inspectingActiveRun: false,
+          setActiveThreadId: stableNoop,
+          setTurnErrorByThread: stableNoop,
+          setLiveActivityByRunId: stableNoop,
+          setPresence: stableNoop,
+          setProgress: stableNoop,
+          setUserState: stableNoop,
+          setUiPrefs: stableNoop,
+          setDisplayName: stableNoop,
+          setAvatarConfig: stableNoop,
+          setLiveVideoEnabled: stableNoop,
+          setPresetId: stableNoop,
+          onAuthRevoked: stableNoop,
+          loadMessagesForThread: stableNoopAsync,
+          flushOutbox: stableNoopAsync,
+          hydrateDeskData: stableNoopAsync,
+          refreshMailbox: stableNoopAsync,
+          refreshBrowserBridgeStatus: stableNoopAsync,
+          showTransientNote: stableNoop,
+        });
+        return null;
+      }
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <WsHarness />
+        </QueryClientProvider>,
+      );
+
+      act(() => {
+        capturedWsCallbacks!.onStatus('disconnected');
+      });
+
+      // Trigger first 2s fallback poll with since_seq=10
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(syncUrls).toEqual(['/api/sync/events?since_seq=10']);
+
+      // Concurrent WS event advances cursor to 50 before the in-flight poll resolves with stale next_seq=12
+      act(() => {
+        capturedWsCallbacks!.onEvent({
+          seq: 50,
+          event_type: 'goal.updated',
+          entity_type: 'goal',
+          entity_id: 'g_1',
+          payload: {},
+          is_tombstone: false,
+          created_at: NOW_ISO,
+        });
+      });
+      expect(sinceSeqRef.current).toBe(50);
+
+      await act(async () => {
+        deferredPoll.resolve(jsonResponse({ items: [], next_seq: 12 }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(sinceSeqRef.current).toBe(50);
+
+      // Next 2s poll must start from since_seq=50, not regressed 12
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(syncUrls[1]).toBe('/api/sync/events?since_seq=50');
+      expect(sinceSeqRef.current).toBe(55);
+    } finally {
+      invalidator.cancelAll();
+      vi.useRealTimers();
+    }
   });
 });

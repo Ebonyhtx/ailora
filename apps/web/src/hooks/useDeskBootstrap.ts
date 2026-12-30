@@ -1088,6 +1088,27 @@ export function useDeskBootstrap({
     ],
   );
 
+  const handleAuthRevoked = useCallback(
+    (nextCanBootstrap: boolean) => {
+      invalidator.cancelAll();
+      mailboxReqSeqRef.current += 1;
+      hasMailboxDataRef.current = false;
+      setMailboxError(false);
+      setMailboxLoading(false);
+      setCurrentDeviceId(null);
+      setModelConfig(null);
+      setModelConfigError(null);
+      setLiveActivityByRunId({});
+      onResetSessionMessages();
+      setCanBootstrap(nextCanBootstrap);
+      setDeskHydrated(false);
+      setAuthStatus('unpaired');
+      void queryClient.cancelQueries({ queryKey: queryKeys.all });
+      queryClient.removeQueries({ queryKey: queryKeys.all });
+    },
+    [invalidator, onResetSessionMessages, queryClient],
+  );
+
   const hydrateDeskData = useCallback(
     async (explicitThreadId?: string) => {
       try {
@@ -1099,10 +1120,7 @@ export function useDeskBootstrap({
           return;
         }
         if (!boot.paired) {
-          setCanBootstrap(boot.can_bootstrap);
-          setCurrentDeviceId(null);
-          setDeskHydrated(false);
-          setAuthStatus('unpaired');
+          handleAuthRevoked(boot.can_bootstrap);
           return;
         }
         await applyCriticalDeskSnapshot(boot, explicitThreadId);
@@ -1118,7 +1136,13 @@ export function useDeskBootstrap({
         setDeskHydrated(true);
       }
     },
-    [activeThreadIdRef, applyCriticalDeskSnapshot, hydrateDeskDataLegacy, hydrateSecondaryDeskData],
+    [
+      activeThreadIdRef,
+      applyCriticalDeskSnapshot,
+      handleAuthRevoked,
+      hydrateDeskDataLegacy,
+      hydrateSecondaryDeskData,
+    ],
   );
 
   // Day-0 session probe + QR URL auto-prefill
@@ -1320,27 +1344,6 @@ export function useDeskBootstrap({
     }
     runCalmViewTransition(() => setAuthStatus('paired'));
   }, []);
-
-  const handleAuthRevoked = useCallback(
-    (nextCanBootstrap: boolean) => {
-      invalidator.cancelAll();
-      mailboxReqSeqRef.current += 1;
-      hasMailboxDataRef.current = false;
-      setMailboxError(false);
-      setMailboxLoading(false);
-      setCurrentDeviceId(null);
-      setModelConfig(null);
-      setModelConfigError(null);
-      setLiveActivityByRunId({});
-      onResetSessionMessages();
-      setCanBootstrap(nextCanBootstrap);
-      setDeskHydrated(false);
-      setAuthStatus('unpaired');
-      void queryClient.cancelQueries({ queryKey: queryKeys.all });
-      queryClient.removeQueries({ queryKey: queryKeys.all });
-    },
-    [invalidator, onResetSessionMessages, queryClient],
-  );
 
   const resetBootstrapOnDay0 = useCallback(() => {
     invalidator.cancelAll();
