@@ -962,6 +962,11 @@
   }
 
   /* ---------------------------------------------------------------- Animated Theme Toggler View Transition (clean radial wipe, no crossfade smear) */
+  /* Also disable Chromium's 250ms UA ::view-transition-group(root) animation so non-animated
+     runCalmViewTransition navigations do not hold an invisible pointer-blocking top layer. */
+  ::view-transition-group(root) {
+    animation: none;
+  }
   ::view-transition-old(root),
   ::view-transition-new(root) {
     animation: none;

@@ -273,6 +273,8 @@ export function buildWorkspaceRepoMap(params: {
   return { text, fingerprint, fileCount: files.length, refreshed: true };
 }
 
+export const EMPTY_WORKSPACE_FACT = 'Workspace directory is currently empty.';
+
 export function formatRepoMapPrompt(map: RepoMapResult): string {
   if (map.fileCount <= 0 || !map.text.trim()) return '';
   return [

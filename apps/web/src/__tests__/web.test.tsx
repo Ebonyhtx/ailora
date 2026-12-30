@@ -1029,6 +1029,12 @@ describe('Ailora v9.0 Web App', () => {
     });
     expect(boardIframe.getAttribute('srcdoc')).toContain('Tea Journal Board');
 
+    // Exit full-screen immersive app stage via pure circular Back button so top chrome returns
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '设置' })).toBeTruthy();
+    });
+
     // Open Settings -> Appearance, Models (multi-profile + scenario assignment), Memory & Rhythm, Devices
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
     const settingsDlg = await waitFor(
@@ -1448,12 +1454,14 @@ describe('Ailora v9.0 Web App', () => {
     expect(patchBodies[1]).toEqual({ delete_keys: ['count'] });
     expect(boardIframe.getAttribute('srcdoc')).toBe(initialSrcDoc);
 
-    // Close board -> reopen -> new srcDoc rehydrates latest persisted KV state
-    fireEvent.click(screen.getByRole('button', { name: '收藏' }));
+    // Close board via Back button -> reopen -> new srcDoc rehydrates latest persisted KV state
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
     await waitFor(() => {
       expect(document.querySelector('iframe[sandbox="allow-scripts"]')).toBeNull();
+      expect(document.querySelector('.bookmark-ribbon')).toBeTruthy();
     });
-    fireEvent.click(within(ribbon).getByRole('button', { name: '茶单小看板' }));
+    const reopenedRibbon = document.querySelector('.bookmark-ribbon') as HTMLElement;
+    fireEvent.click(within(reopenedRibbon).getByRole('button', { name: '茶单小看板' }));
     const reopenedIframe = await waitFor(() => {
       const el = document.querySelector('iframe[sandbox="allow-scripts"]');
       expect(el).toBeTruthy();
@@ -5927,9 +5935,10 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
       );
     }
     const fb = render(<FallbackHarness />);
-    expect(within(fb.container).getByRole('heading', { name: '案头便笺' })).toBeTruthy();
+    const fbBackBtn = within(fb.container).getByRole('button', { name: '返回' });
+    expect(fbBackBtn.getAttribute('title')).toBe('案头便笺');
     expect(onSelectItemSpy).not.toHaveBeenCalledWith(null);
-    fireEvent.click(within(fb.container).getByRole('button', { name: '返回' }));
+    fireEvent.click(fbBackBtn);
     expect(onSelectBoardSpy).toHaveBeenCalledWith(null);
     expect(onSelectItemSpy).toHaveBeenCalledWith(null);
     cleanup();

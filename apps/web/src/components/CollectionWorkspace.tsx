@@ -718,6 +718,7 @@ export function CollectionWorkspace({
   const sourceMenuRef = useRef<HTMLDivElement | null>(null);
   const manageMenuRef = useRef<HTMLDivElement | null>(null);
   const immersiveMenuRef = useRef<HTMLDivElement | null>(null);
+  const immersiveRenameRef = useRef<HTMLDivElement | null>(null);
   const [pendingBoardActionId, setPendingBoardActionId] = useState<string | null>(null);
   const [busyBoardActionId, setBusyBoardActionId] = useState<string | null>(null);
   const pendingActionAckRef = useRef<((ok: boolean) => void) | null>(null);
@@ -1545,7 +1546,38 @@ export function CollectionWorkspace({
 
   useEffect(() => {
     setImmersiveMenuOpen(false);
+    setRenamingDetail(false);
   }, [activeBoardId, activeItem?.id, isImmersiveAppStage]);
+
+  useEffect(() => {
+    if (!isImmersiveAppStage || !renamingDetail) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        immersiveRenameRef.current &&
+        event.target instanceof Node &&
+        !immersiveRenameRef.current.contains(event.target)
+      ) {
+        setRenamingDetail(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setRenamingDetail(false);
+      }
+    };
+    const onWindowBlur = () => {
+      setRenamingDetail(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, [isImmersiveAppStage, renamingDetail]);
 
   useEffect(() => {
     if (!immersiveMenuOpen) return;
@@ -1801,7 +1833,7 @@ export function CollectionWorkspace({
           {dragOverOverlay}
 
           <div className="immersive-app-stage-bar">
-            {/* Top-Left Floating Micro-Capsule: Back + Inline-Renamable App Title */}
+            {/* Top-Left Floating Micro-Capsule: Pure Circular Back Button */}
             <div className="immersive-app-capsule immersive-app-capsule-left">
               <button
                 type="button"
@@ -1823,64 +1855,17 @@ export function CollectionWorkspace({
                   runCalmViewTransition(exitImmersive);
                 }}
                 aria-label={copy.backLabel}
+                title={activeHeaderTitle}
                 className="immersive-capsule-icon-btn"
               >
                 <ArrowLeft size={18} aria-hidden="true" />
               </button>
-
-              {renamingDetail && (activeBoard || activeItem) ? (
-                <form
-                  onSubmit={(e) => void handleSaveDetailTitle(e)}
-                  className="immersive-capsule-rename-form"
-                >
-                  <input
-                    type="text"
-                    value={detailTitleDraft}
-                    aria-label={copy.fieldTitleLabel}
-                    onChange={(e) => setDetailTitleDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setRenamingDetail(false);
-                      }
-                    }}
-                    autoFocus
-                    className="immersive-capsule-rename-input ailora-serif"
-                  />
-                  <button
-                    type="submit"
-                    aria-label={copy.docSaveBtn}
-                    className="immersive-capsule-icon-btn"
-                  >
-                    <AnimatedCheck size={16} weight="fill" />
-                  </button>
-                </form>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDetailTitleDraft(activeBoard?.title ?? activeItem?.title ?? '');
-                    setRenamingDetail(true);
-                  }}
-                  title={activeBoard?.title ?? activeItem?.title}
-                  className="immersive-capsule-title-btn"
-                >
-                  <h1 className="immersive-capsule-title ailora-serif">{activeHeaderTitle}</h1>
-                  <Pencil
-                    size={14}
-                    weight="regular"
-                    aria-hidden="true"
-                    className="immersive-capsule-title-edit"
-                  />
-                </button>
-              )}
             </div>
 
             {/* Top-Right Floating Micro-Capsule: Split Toggle (onToggleDock) + Overflow Actions */}
             <div
               className="immersive-app-capsule immersive-app-capsule-right"
-              data-menu-open={immersiveMenuOpen ? 'true' : undefined}
+              data-menu-open={immersiveMenuOpen || renamingDetail ? 'true' : undefined}
             >
               {allowDockSplit ? (
                 <Tooltip label={docked ? copy.navExpandFull : copy.navDockSplit}>
@@ -1907,7 +1892,10 @@ export function CollectionWorkspace({
                   aria-label={copy.collection.manageCollectionAria}
                   aria-haspopup="menu"
                   aria-expanded={immersiveMenuOpen}
-                  onClick={() => setImmersiveMenuOpen((open) => !open)}
+                  onClick={() => {
+                    setRenamingDetail(false);
+                    setImmersiveMenuOpen((open) => !open);
+                  }}
                 >
                   <Ellipsis size={18} aria-hidden="true" />
                 </button>
@@ -1936,6 +1924,21 @@ export function CollectionWorkspace({
                             </span>
                           </button>
                         ) : null}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setImmersiveMenuOpen(false);
+                            setDetailTitleDraft(activeBoard.title);
+                            setRenamingDetail(true);
+                          }}
+                          className="source-filter-item"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Pencil size={15} weight="regular" aria-hidden="true" />
+                            <span>{copy.branchRename}</span>
+                          </span>
+                        </button>
                         <button
                           type="button"
                           role="menuitem"
@@ -2018,6 +2021,21 @@ export function CollectionWorkspace({
                             </span>
                           </button>
                         ) : null}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setImmersiveMenuOpen(false);
+                            setDetailTitleDraft(activeItem.title);
+                            setRenamingDetail(true);
+                          }}
+                          className="source-filter-item"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Pencil size={15} weight="regular" aria-hidden="true" />
+                            <span>{copy.branchRename}</span>
+                          </span>
+                        </button>
                         <button
                           type="button"
                           role="menuitem"
@@ -2131,6 +2149,55 @@ export function CollectionWorkspace({
               </div>
             </div>
           </div>
+
+          {renamingDetail && (activeBoard || activeItem) ? (
+            <div
+              ref={immersiveRenameRef}
+              data-testid="immersive-rename-popover"
+              role="region"
+              aria-label={copy.branchRename}
+              className="immersive-rename-popover"
+            >
+              <form
+                onSubmit={(e) => void handleSaveDetailTitle(e)}
+                className="immersive-rename-form"
+              >
+                <input
+                  type="text"
+                  value={detailTitleDraft}
+                  aria-label={copy.fieldTitleLabel}
+                  placeholder={copy.fieldTitleLabel}
+                  onChange={(e) => setDetailTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setRenamingDetail(false);
+                    }
+                  }}
+                  autoFocus
+                  className="immersive-rename-input ailora-serif"
+                />
+                <div className="immersive-rename-actions">
+                  <button
+                    type="button"
+                    onClick={() => setRenamingDetail(false)}
+                    aria-label={copy.cancelAction}
+                    className="immersive-rename-btn immersive-rename-btn-cancel"
+                  >
+                    {copy.cancelAction}
+                  </button>
+                  <button
+                    type="submit"
+                    aria-label={copy.docSaveBtn}
+                    className="immersive-rename-btn immersive-rename-btn-save"
+                  >
+                    {copy.docSaveBtn}
+                  </button>
+                </div>
+              </form>
+            </div>
+          ) : null}
 
           {actionError ? (
             <div role="alert" className="immersive-app-error-banner">

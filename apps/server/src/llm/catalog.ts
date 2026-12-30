@@ -142,6 +142,7 @@ export interface ModelRouteCandidate {
   readonly cacheWriteCostPer1M?: number | undefined;
   readonly responseHeaderTimeoutMs?: number | undefined;
   readonly streamIdleTimeoutMs?: number | undefined;
+  readonly streamChunkIdleTimeoutMs?: number | undefined;
 }
 
 export interface InferredModelMeta {
@@ -800,6 +801,7 @@ export interface LlmFetchStageTelemetry {
 
 export interface ResponseHeaderTimeoutFetchOptions {
   readonly streamIdleTimeoutMs?: number | undefined;
+  readonly streamChunkIdleTimeoutMs?: number | undefined;
   readonly streamMaxDurationMs?: number | undefined;
   readonly streamMaxBytes?: number | undefined;
   readonly onTelemetry?: ((telemetry: LlmFetchStageTelemetry) => void) | undefined;
@@ -810,6 +812,7 @@ export interface CreateLanguageModelRuntimeOptions {
   readonly stripBodyFields?: ReadonlySet<string> | undefined;
   readonly responseHeaderTimeoutMs?: number | undefined;
   readonly streamIdleTimeoutMs?: number | undefined;
+  readonly streamChunkIdleTimeoutMs?: number | undefined;
   readonly streamMaxDurationMs?: number | undefined;
   readonly streamMaxBytes?: number | undefined;
   readonly onFetchTelemetry?: ((telemetry: LlmFetchStageTelemetry) => void) | undefined;
@@ -818,6 +821,7 @@ export interface CreateLanguageModelRuntimeOptions {
 export const DEFAULT_LLM_RESPONSE_HEADER_TIMEOUT_MS = 300_000;
 export const DEFAULT_EMBEDDING_RESPONSE_HEADER_TIMEOUT_MS = 60_000;
 export const DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS = 300_000;
+export const DEFAULT_LLM_STREAM_CHUNK_IDLE_TIMEOUT_MS = 120_000;
 export const DEFAULT_LLM_STREAM_MAX_DURATION_MS = 1_200_000;
 export const MAX_LLM_STREAM_MAX_DURATION_MS = 3_600_000;
 export const DEFAULT_LLM_STREAM_MAX_BYTES = 64 * 1024 * 1024;
@@ -886,6 +890,37 @@ export function resolveStreamIdleTimeoutMs(
   return options?.defaultMs ?? DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS;
 }
 
+export function resolveStreamChunkIdleTimeoutMs(
+  override?: number,
+  options?: ResolveLlmTimeoutOptions,
+): number {
+  if (override !== undefined && Number.isFinite(override) && override > 0) {
+    return Math.min(Math.floor(override), MAX_LLM_RESPONSE_HEADER_TIMEOUT_MS);
+  }
+  if (
+    options?.routeTimeoutMs !== undefined &&
+    Number.isFinite(options.routeTimeoutMs) &&
+    options.routeTimeoutMs > 0
+  ) {
+    return clampConfiguredLlmTimeoutMs(options.routeTimeoutMs);
+  }
+  const rawChunk = process.env['AILORA_LLM_STREAM_CHUNK_IDLE_TIMEOUT_MS'];
+  if (rawChunk !== undefined && rawChunk.trim() !== '') {
+    const parsed = Number(rawChunk);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return clampConfiguredLlmTimeoutMs(parsed);
+    }
+  }
+  const rawLegacy = process.env['AILORA_LLM_STREAM_IDLE_TIMEOUT_MS'];
+  if (rawLegacy !== undefined && rawLegacy.trim() !== '') {
+    const parsed = Number(rawLegacy);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return clampConfiguredLlmTimeoutMs(parsed);
+    }
+  }
+  return options?.defaultMs ?? DEFAULT_LLM_STREAM_CHUNK_IDLE_TIMEOUT_MS;
+}
+
 export function resolveStreamMaxDurationMs(
   override?: number,
   options?: { readonly minDefaultMs?: number | undefined },
@@ -950,11 +985,13 @@ function createLlmStageTimeoutError(
 const NULL_BODY_HTTP_STATUSES = new Set([101, 204, 205, 304]);
 
 /**
- * Two-phase provider fetch wrapper (ADR-0085 §2 amended by ADR-0087):
+ * Two-phase provider fetch wrapper (ADR-0085 §2 amended by ADR-0087/0116):
  * 1. Bounds initial wait for HTTP response headers (`timeoutMs`, default 300s for chat/reasoning).
- * 2. Clears the header timer on header arrival and applies a per-chunk idle read timeout
- *    (`streamIdleTimeoutMs`, default 300s) that resets on every received chunk so active long
- *    streams are never truncated while half-open silent post-header hangs terminate cleanly.
+ * 2. Clears the header timer on header arrival and applies a pre-first-chunk idle timeout
+ *    (`streamIdleTimeoutMs`, default 300s for long thinking before the first body chunk) followed
+ *    by a post-first-chunk per-chunk idle timeout (`streamChunkIdleTimeoutMs`, default 120s) that
+ *    resets on every received chunk so active long streams complete while mid-stream stalls fail
+ *    fast and cleanly.
  * 3. Emits secret-free phase telemetry (`headersMs`, `firstChunkMs`, `streamMs`, `timeoutPhase`).
  */
 export function createResponseHeaderTimeoutFetch(
@@ -966,10 +1003,18 @@ export function createResponseHeaderTimeoutFetch(
     options.streamIdleTimeoutMs !== undefined
       ? options.streamIdleTimeoutMs
       : resolveStreamIdleTimeoutMs();
+  const streamChunkIdleTimeoutMs =
+    options.streamChunkIdleTimeoutMs !== undefined
+      ? options.streamChunkIdleTimeoutMs
+      : options.streamIdleTimeoutMs !== undefined
+        ? options.streamIdleTimeoutMs
+        : resolveStreamChunkIdleTimeoutMs();
   const streamMaxDurationMs =
     options.streamMaxDurationMs !== undefined
       ? options.streamMaxDurationMs
-      : resolveStreamMaxDurationMs(undefined, { minDefaultMs: streamIdleTimeoutMs });
+      : resolveStreamMaxDurationMs(undefined, {
+          minDefaultMs: Math.max(streamIdleTimeoutMs, streamChunkIdleTimeoutMs),
+        });
   const streamMaxBytes =
     options.streamMaxBytes !== undefined ? options.streamMaxBytes : resolveStreamMaxBytes();
   const onTelemetry = options.onTelemetry;
@@ -1153,7 +1198,9 @@ export function createResponseHeaderTimeoutFetch(
 
     const armIdleTimer = (): void => {
       clearIdleTimer();
-      if (!(streamIdleTimeoutMs > 0) || streamAbort.reason !== null || externalSignal?.aborted) {
+      const activeIdleTimeoutMs =
+        firstChunkMs === null ? streamIdleTimeoutMs : streamChunkIdleTimeoutMs;
+      if (!(activeIdleTimeoutMs > 0) || streamAbort.reason !== null || externalSignal?.aborted) {
         return;
       }
       idleTimer = setTimeout(() => {
@@ -1163,9 +1210,9 @@ export function createResponseHeaderTimeoutFetch(
         }
         tripStreamBreaker(
           'stream_idle',
-          `Model provider response stream idle timed out after ${streamIdleTimeoutMs}ms`,
+          `Model provider response stream idle timed out after ${activeIdleTimeoutMs}ms`,
         );
-      }, streamIdleTimeoutMs);
+      }, activeIdleTimeoutMs);
       idleTimer.unref?.();
     };
 
@@ -1835,6 +1882,12 @@ export async function createLanguageModelWithSecret(
   const resolvedIdleTimeoutMs = resolveStreamIdleTimeoutMs(runtimeOptions.streamIdleTimeoutMs, {
     routeTimeoutMs: route.streamIdleTimeoutMs,
   });
+  const resolvedChunkIdleTimeoutMs = resolveStreamChunkIdleTimeoutMs(
+    runtimeOptions.streamChunkIdleTimeoutMs ?? runtimeOptions.streamIdleTimeoutMs,
+    {
+      routeTimeoutMs: route.streamChunkIdleTimeoutMs ?? route.streamIdleTimeoutMs,
+    },
+  );
   const providerFetch = createResponseHeaderTimeoutFetch(
     resolveResponseHeaderTimeoutMs(runtimeOptions.responseHeaderTimeoutMs, {
       routeTimeoutMs: route.responseHeaderTimeoutMs,
@@ -1842,8 +1895,9 @@ export async function createLanguageModelWithSecret(
     baseFetch,
     {
       streamIdleTimeoutMs: resolvedIdleTimeoutMs,
+      streamChunkIdleTimeoutMs: resolvedChunkIdleTimeoutMs,
       streamMaxDurationMs: resolveStreamMaxDurationMs(runtimeOptions.streamMaxDurationMs, {
-        minDefaultMs: resolvedIdleTimeoutMs,
+        minDefaultMs: Math.max(resolvedIdleTimeoutMs, resolvedChunkIdleTimeoutMs),
       }),
       streamMaxBytes: resolveStreamMaxBytes(runtimeOptions.streamMaxBytes),
       ...(runtimeOptions.onFetchTelemetry ? { onTelemetry: runtimeOptions.onFetchTelemetry } : {}),
@@ -1948,6 +2002,10 @@ export async function createEmbeddingModelForRoute(
     {
       streamIdleTimeoutMs: resolveStreamIdleTimeoutMs(undefined, {
         routeTimeoutMs: route.streamIdleTimeoutMs,
+        defaultMs: DEFAULT_EMBEDDING_RESPONSE_HEADER_TIMEOUT_MS,
+      }),
+      streamChunkIdleTimeoutMs: resolveStreamChunkIdleTimeoutMs(undefined, {
+        routeTimeoutMs: route.streamChunkIdleTimeoutMs ?? route.streamIdleTimeoutMs,
         defaultMs: DEFAULT_EMBEDDING_RESPONSE_HEADER_TIMEOUT_MS,
       }),
     },

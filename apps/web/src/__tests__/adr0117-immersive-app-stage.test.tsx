@@ -179,6 +179,7 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     const onToggleDock = vi.fn();
     const onEditAppInChat = vi.fn();
     const onCiteToChat = vi.fn();
+    const onUpdateLibraryItem = vi.fn(async () => undefined);
     const onPatchBoard = vi.fn(async () => undefined);
     const onDeleteBoard = vi.fn(async () => undefined);
     const onPromoteLibraryToBoard = vi.fn(async () => undefined);
@@ -199,7 +200,7 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
       onEditAppInChat,
       onCiteToChat,
       onUploadFile: vi.fn(async () => undefined),
-      onUpdateLibraryItem: vi.fn(async () => undefined),
+      onUpdateLibraryItem,
       onDeleteLibraryItem: vi.fn(async () => undefined),
       onPatchBoard,
       onReorderBoards: vi.fn(async () => undefined),
@@ -216,30 +217,63 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     expect(view.container.querySelector('.collection-detail-header')).toBeNull();
     expect(onImmersiveStageChange).toHaveBeenCalledWith(true);
 
-    // Top-left capsule has Back button and inline-renamable heading title.
-    expect(within(view.container).getByRole('button', { name: copy.backLabel })).toBeTruthy();
-    expect(within(view.container).getByRole('heading', { name: board.title })).toBeTruthy();
-
-    // Clicking title opens inline rename input and saves via onPatchBoard.
-    fireEvent.click(within(view.container).getByRole('heading', { name: board.title }));
-    const renameInput = within(view.container).getByRole('textbox', {
-      name: copy.fieldTitleLabel,
-    });
-    fireEvent.change(renameInput, { target: { value: '星夜终端' } });
-    fireEvent.submit(renameInput.closest('form')!);
-    await waitFor(() => {
-      expect(onPatchBoard).toHaveBeenCalledWith(board.id, { title: '星夜终端' });
-    });
+    // Top-left capsule is a pure circular Back button with title={board.title} and NO title text bar.
+    const leftCapsule = view.container.querySelector('.immersive-app-capsule-left') as HTMLElement;
+    expect(leftCapsule).toBeTruthy();
+    expect(within(leftCapsule).queryByRole('heading')).toBeNull();
+    expect(view.container.querySelector('.immersive-capsule-title-btn')).toBeNull();
+    const backBtn = within(leftCapsule).getByRole('button', { name: copy.backLabel });
+    expect(backBtn.getAttribute('title')).toBe(board.title);
+    expect(backBtn.className).toContain('immersive-capsule-icon-btn');
 
     // Top-right capsule reuses existing onToggleDock directly.
     fireEvent.click(within(view.container).getByRole('button', { name: copy.navDockSplit }));
     expect(onToggleDock).toHaveBeenCalledTimes(1);
 
-    // Top-right overflow menu houses refine, cite, pin, and delete actions cleanly.
+    // Top-right overflow menu houses rename, refine, cite, pin, and delete actions cleanly.
     const openOverflow = () =>
       fireEvent.click(
         within(view.container).getByRole('button', { name: copy.collection.manageCollectionAria }),
       );
+
+    // Board rename via `···` -> `重命名`: Escape cancels cleanly without saving.
+    openOverflow();
+    fireEvent.click(
+      within(within(view.container).getByRole('menu')).getByRole('menuitem', {
+        name: copy.branchRename,
+      }),
+    );
+    const boardRenamePopover = within(view.container).getByTestId('immersive-rename-popover');
+    const boardSaveBtn = within(boardRenamePopover).getByRole('button', { name: copy.docSaveBtn });
+    expect(boardSaveBtn.querySelector('[data-motion-icon]')).toBeNull();
+    expect(boardSaveBtn.textContent?.trim()).toBe(copy.docSaveBtn);
+    const boardRenameInput = within(boardRenamePopover).getByRole('textbox', {
+      name: copy.fieldTitleLabel,
+    }) as HTMLInputElement;
+    expect(boardRenameInput.value).toBe(board.title);
+    fireEvent.change(boardRenameInput, { target: { value: '取消不保存' } });
+    fireEvent.keyDown(boardRenameInput, { key: 'Escape' });
+    expect(within(view.container).queryByTestId('immersive-rename-popover')).toBeNull();
+    expect(onPatchBoard).not.toHaveBeenCalled();
+
+    // Board rename via `···` -> `重命名`: Enter/submit saves via onPatchBoard.
+    openOverflow();
+    fireEvent.click(
+      within(within(view.container).getByRole('menu')).getByRole('menuitem', {
+        name: copy.branchRename,
+      }),
+    );
+    const boardRenamePopover2 = within(view.container).getByTestId('immersive-rename-popover');
+    const boardRenameInput2 = within(boardRenamePopover2).getByRole('textbox', {
+      name: copy.fieldTitleLabel,
+    });
+    fireEvent.change(boardRenameInput2, { target: { value: '星夜终端' } });
+    fireEvent.submit(boardRenameInput2.closest('form')!);
+    await waitFor(() => {
+      expect(onPatchBoard).toHaveBeenCalledWith(board.id, { title: '星夜终端' });
+      expect(within(view.container).queryByTestId('immersive-rename-popover')).toBeNull();
+    });
+
     openOverflow();
     const boardMenu = within(view.container).getByRole('menu');
     fireEvent.click(within(boardMenu).getByRole('menuitem', { name: copy.editAppBtn }));
@@ -279,7 +313,7 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
 
     // 2. Single-file HTML item opens in immersive preview, has NO duplicate standalone source
     // button in the top-right capsule, reflects open state on `···`, closes on iframe window blur,
-    // and keeps revision history & source switch inside the overflow menu.
+    // and keeps rename, revision history & source switch inside the overflow menu.
     view.rerender(
       <CollectionWorkspace {...commonProps} selectedBoardId={null} selectedItemId={htmlItem.id} />,
     );
@@ -305,6 +339,39 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     await waitFor(() => {
       expect(within(view.container).queryByRole('menu')).toBeNull();
       expect(overflowTrigger().getAttribute('data-open')).toBeNull();
+    });
+
+    // HTML item rename via `···` -> `重命名`: Escape cancels cleanly, then Enter/submit saves.
+    openOverflow();
+    fireEvent.click(
+      within(within(view.container).getByRole('menu')).getByRole('menuitem', {
+        name: copy.branchRename,
+      }),
+    );
+    const htmlRenamePopover = within(view.container).getByTestId('immersive-rename-popover');
+    const htmlRenameInput = within(htmlRenamePopover).getByRole('textbox', {
+      name: copy.fieldTitleLabel,
+    }) as HTMLInputElement;
+    expect(htmlRenameInput.value).toBe(htmlItem.title);
+    fireEvent.keyDown(htmlRenameInput, { key: 'Escape' });
+    expect(within(view.container).queryByTestId('immersive-rename-popover')).toBeNull();
+    expect(onUpdateLibraryItem).not.toHaveBeenCalled();
+
+    openOverflow();
+    fireEvent.click(
+      within(within(view.container).getByRole('menu')).getByRole('menuitem', {
+        name: copy.branchRename,
+      }),
+    );
+    const htmlRenamePopover2 = within(view.container).getByTestId('immersive-rename-popover');
+    const htmlRenameInput2 = within(htmlRenamePopover2).getByRole('textbox', {
+      name: copy.fieldTitleLabel,
+    });
+    fireEvent.change(htmlRenameInput2, { target: { value: '星幕画布.html' } });
+    fireEvent.submit(htmlRenameInput2.closest('form')!);
+    await waitFor(() => {
+      expect(onUpdateLibraryItem).toHaveBeenCalledWith(htmlItem.id, { title: '星幕画布.html' });
+      expect(within(view.container).queryByTestId('immersive-rename-popover')).toBeNull();
     });
 
     openOverflow();
@@ -341,14 +408,33 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     expect(onImmersiveStageChange).toHaveBeenLastCalledWith(false);
   });
 
-  it('keeps full-bleed floating overlay bar, adaptive dark capsules, danger menu specificity, and split chrome rules in CSS', () => {
+  it('keeps full-bleed floating overlay bar, strict chrome hiding without focus-within reveal, circular back hit target, and split chrome rules in CSS', () => {
     const panelsCss = readFileSync(resolve(WEB_ROOT, 'src/styles/desk-panels.css'), 'utf8');
     const shellCss = readFileSync(resolve(WEB_ROOT, 'src/styles/desk-shell.css'), 'utf8');
+    const systemCss = readFileSync(resolve(WEB_ROOT, 'src/styles/desk-system.css'), 'utf8');
+    expect(systemCss).toMatch(/::view-transition-group\(root\)\s*\{\s*animation:\s*none;\s*\}/);
     expect(panelsCss).toContain(".workspace-surface[data-stage='immersive-app']");
     expect(panelsCss).toContain('height: 100dvh;');
     expect(panelsCss).toContain(
-      ".desk-stage[data-immersive-chrome-hidden='true'] .mobile-mini-portrait-corner",
+      ".desk-stage[data-immersive-chrome-hidden='true'] .top-companion-anchor,",
     );
+    expect(panelsCss).toContain(
+      ".desk-stage[data-immersive-chrome-hidden='true'] .top-companion-anchor > *,",
+    );
+    expect(panelsCss).toContain(
+      ".desk-stage[data-immersive-chrome-hidden='true'] .top-right-corner,",
+    );
+    expect(panelsCss).toContain(
+      ".desk-stage[data-immersive-chrome-hidden='true'] .mobile-mini-portrait-corner,",
+    );
+    expect(panelsCss).toContain(
+      ".desk-stage[data-immersive-chrome-hidden='true'] .mobile-bottom-nav",
+    );
+    expect(panelsCss).toContain('display: none !important;');
+    expect(panelsCss).toContain('pointer-events: none !important;');
+    // Zero :focus-within auto-pop-back rules or dead Escape-reveal padding overrides.
+    expect(panelsCss).not.toMatch(/\[data-immersive-chrome-hidden='true'\][^{]*:focus-within/);
+    expect(panelsCss).not.toContain("[data-immersive-chrome-hidden='false']");
     const barRuleMatch = panelsCss.match(/\.immersive-app-stage-bar\s*\{[^}]*\}/);
     expect(barRuleMatch).toBeTruthy();
     expect(barRuleMatch![0]).toContain('position: absolute;');
@@ -356,20 +442,17 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     expect(barRuleMatch![0]).toContain('pointer-events: none;');
     expect(panelsCss).not.toContain("[data-docked='true'] .immersive-app-stage-bar");
     expect(panelsCss).toContain('.source-filter-item.immersive-overflow-item-danger');
-    // Escape-reveal top-chrome clearance for capsules and error banner must apply on desktop/tablet
-    // (>= 640px) as well as mobile, NOT trapped inside @media (max-width: 639px).
-    const revealBarSelector =
-      ".desk-stage[data-immersive-chrome-hidden='false']\n    .workspace-surface[data-stage='immersive-app']:not([data-docked='true'])\n    .immersive-app-stage-bar";
-    const revealBannerSelector =
-      ".desk-stage[data-immersive-chrome-hidden='false']\n    .workspace-surface[data-stage='immersive-app']:not([data-docked='true'])\n    .immersive-app-error-banner";
-    const mobileImmersiveMediaIdx = panelsCss.indexOf(
-      "@media (max-width: 639px) {\n    .desk-stage[data-immersive-chrome-hidden='true']",
+    // Top-left capsule is pure circular (no right title padding) and keeps >= 44x44px hit apron.
+    const leftCapsuleMatch = panelsCss.match(/\.immersive-app-capsule-left\s*\{[^}]*\}/);
+    expect(leftCapsuleMatch).toBeTruthy();
+    expect(leftCapsuleMatch![0]).not.toContain('padding-right');
+    expect(panelsCss).toMatch(/\.immersive-capsule-icon-btn::before\s*\{[^}]*inset:\s*-6px;/);
+    expect(panelsCss).not.toContain('.immersive-capsule-title-btn');
+    // Floating rename popover uses >= 44x44px touch targets.
+    expect(panelsCss).toContain('.immersive-rename-popover');
+    expect(panelsCss).toMatch(
+      /\.immersive-rename-btn\s*\{[^}]*min-height:\s*var\(--ailora-touch-target-min,\s*44px\);/,
     );
-    expect(mobileImmersiveMediaIdx).toBeGreaterThan(-1);
-    expect(panelsCss.indexOf(revealBarSelector)).toBeGreaterThan(-1);
-    expect(panelsCss.indexOf(revealBarSelector)).toBeLessThan(mobileImmersiveMediaIdx);
-    expect(panelsCss.indexOf(revealBannerSelector)).toBeGreaterThan(-1);
-    expect(panelsCss.indexOf(revealBannerSelector)).toBeLessThan(mobileImmersiveMediaIdx);
     // Right capsule icon buttons keep non-overlapping touch aprons.
     expect(panelsCss).toMatch(
       /\.immersive-app-capsule-right\s*\{[^}]*gap:\s*var\(--ailora-space-4\);/,
@@ -493,7 +576,7 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     ).toBeTruthy();
   });
 
-  it('retreats top chrome in App immersive app stage, restores on Escape or Split, and prevents stale-closure overwrite on concurrent reminder dismissals', async () => {
+  it('unmounts top and bottom chrome in App immersive app stage on desktop and mobile, ignores Escape chrome reveal, restores on Split/Back, and prevents stale-closure overwrite on concurrent reminder dismissals', async () => {
     vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
     vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
     const nowIso = '2026-12-30T00:00:00.000Z';
@@ -630,23 +713,19 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
       expect(stage.getAttribute('data-immersive-app')).toBe('true');
       expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('true');
       expect(stage.getAttribute('data-split')).toBe('false');
+      expect(container.querySelector('.top-companion-anchor')).toBeNull();
+      expect(container.querySelector('.top-right-corner')).toBeNull();
+      expect(container.querySelector('nav.mobile-bottom-nav')).toBeNull();
     });
 
-    // Pressing Escape toggles retreated top chrome bidirectionally (hidden -> revealed -> hidden).
+    // Pressing Escape in full-screen app mode NEVER pops top chrome back.
     fireEvent.keyDown(window, { key: 'Escape' });
-    await waitFor(() => {
-      expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('false');
-    });
-    fireEvent.keyDown(window, { key: 'Escape' });
-    await waitFor(() => {
-      expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('true');
-    });
-    fireEvent.keyDown(window, { key: 'Escape' });
-    await waitFor(() => {
-      expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('false');
-    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('true');
+    expect(container.querySelector('.top-companion-anchor')).toBeNull();
+    expect(container.querySelector('.top-right-corner')).toBeNull();
 
-    // Clicking Split (onToggleDock) keeps top chrome visible, sets docked="true", and marks
+    // Clicking Split (onToggleDock) restores top chrome, sets docked="true", and marks
     // data-split="true" + --ailora-split-left directly on .desk-stage so fixed top chrome aligns.
     fireEvent.click(screen.getByRole('button', { name: '并排对照' }));
     await waitFor(() => {
@@ -655,14 +734,16 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
       ).toBe('true');
       expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('false');
       expect(stage.getAttribute('data-split')).toBe('true');
+      expect(container.querySelector('.top-companion-anchor')).toBeTruthy();
       expect(stage.style.getPropertyValue('--ailora-split-left')).toMatch(/%$/);
       expect(stage.style.getPropertyValue('--ailora-split-left-vw')).toMatch(/vw$/);
     });
 
-    // Clicking Back exits immersive stage cleanly.
+    // Clicking Back exits immersive stage cleanly and keeps top chrome visible.
     fireEvent.click(screen.getByRole('button', { name: '返回' }));
     await waitFor(() => {
       expect(stage.getAttribute('data-immersive-app')).toBeNull();
+      expect(document.getElementById('topCompanionTrigger')).toBeTruthy();
     });
 
     // Open CompanionPanel -> Requests tab and fire two concurrent reminder dismissals.
@@ -697,6 +778,176 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     await waitFor(() => {
       expect(within(panel).queryByTestId('companion-reminders')).toBeNull();
     });
+  });
+
+  it('unmounts TopCompanionBar and MobileBottomNav on compact mobile (<= 639px) in immersive app stage and ignores Escape reveal', async () => {
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
+    const prevInnerWidth = window.innerWidth;
+    const prevMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches: query.replace(/\s+/g, '').includes('max-width:639px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(() => false),
+      })),
+    });
+
+    const nowIso = '2026-12-30T00:00:00.000Z';
+    const board = makeBoard({ pinned_to_rail: 0 });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/auth/session') {
+          return jsonResponse({
+            paired: true,
+            can_bootstrap: false,
+            device_id: 'dev_1',
+            platform: 'web',
+          });
+        }
+        if (url === '/api/settings') {
+          return jsonResponse({
+            user_state: { timezone: 'Asia/Shanghai', locale: 'zh-CN', memory_paused: 0 },
+            theme_id: 'cotton-paper',
+            runtime: { sandbox_ready: false },
+            ui_prefs: {
+              font_scale: 'comfortable',
+              motion_intensity: 'off',
+              quiet_hours_enabled: true,
+              quiet_hours_start: '00:00',
+              quiet_hours_end: '00:00',
+              proactive_reminders_enabled: true,
+              max_proactive_per_day: 3,
+              heartbeat_enabled: true,
+              heartbeat_checks_per_day: 3,
+              auto_approve_personality_edits: true,
+              show_receipt_entry: false,
+            },
+          });
+        }
+        if (url === '/api/character') {
+          return jsonResponse({
+            character: {
+              display_name: '清和',
+              avatar: { kind: 'preset', preset_id: 'companion', video_companion_enabled: false },
+            },
+            style_note: '',
+          });
+        }
+        if (url.startsWith('/api/threads?')) {
+          return jsonResponse({
+            items: [
+              {
+                id: 'thread_main',
+                kind: 'main',
+                title: '主线',
+                parent_thread_id: null,
+                parent_message_id: null,
+                pinned: 1,
+                archived_at: null,
+                created_at: nowIso,
+                updated_at: nowIso,
+              },
+            ],
+          });
+        }
+        if (url.includes('/messages')) return jsonResponse({ items: [], next_cursor: null });
+        if (url === '/api/boards') return jsonResponse({ items: [board] });
+        if (url === '/api/attention/capsule') {
+          return jsonResponse({
+            user_state: { timezone: 'Asia/Shanghai', locale: 'zh-CN', memory_paused: 0 },
+            capsule_items: [],
+            digest_items: [],
+            pending_approvals: [],
+          });
+        }
+        if (url === '/api/routines') return jsonResponse({ built_in_sops: [], routines: [] });
+        if (url === '/api/identity') return jsonResponse({ items: [] });
+        if (
+          url === '/api/runs' ||
+          url === '/api/requests' ||
+          url === '/api/goals' ||
+          url === '/api/library' ||
+          url === '/api/browser/sessions'
+        ) {
+          return jsonResponse({ items: [] });
+        }
+        if (url === '/api/mailbox') {
+          return jsonResponse({
+            configured: false,
+            inbox: [],
+            sent: [],
+            summary: { unhandled_count: 0, inbox_count: 0, sent_count: 0 },
+          });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    try {
+      const { container } = render(<App />);
+      await waitFor(() => {
+        expect(container.querySelector('nav.mobile-bottom-nav')).toBeTruthy();
+      });
+      const bottomNav = container.querySelector('nav.mobile-bottom-nav') as HTMLElement;
+      fireEvent.click(within(bottomNav).getByRole('button', { name: '收藏' }));
+
+      await waitFor(() => {
+        const ws = container.querySelector('section.workspace-surface') as HTMLElement | null;
+        expect(ws).toBeTruthy();
+        expect(within(ws!).getAllByRole('button', { name: board.title }).length).toBeGreaterThan(0);
+      });
+      const collectionSurface = container.querySelector('section.workspace-surface') as HTMLElement;
+      fireEvent.click(within(collectionSurface).getAllByRole('button', { name: board.title })[0]!);
+
+      const stage = container.querySelector('.desk-stage') as HTMLElement;
+      await waitFor(() => {
+        expect(stage.getAttribute('data-immersive-app')).toBe('true');
+        expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('true');
+        expect(container.querySelector('nav.mobile-bottom-nav')).toBeNull();
+        expect(container.querySelector('.top-companion-anchor')).toBeNull();
+        expect(container.querySelector('.top-right-corner')).toBeNull();
+        expect(container.querySelector('.mobile-mini-portrait-corner')).toBeNull();
+      });
+
+      // Escape never resurrects mobile chrome.
+      fireEvent.keyDown(window, { key: 'Escape' });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('true');
+      expect(container.querySelector('nav.mobile-bottom-nav')).toBeNull();
+      expect(container.querySelector('.top-right-corner')).toBeNull();
+
+      // Back button is a pure circular icon button with title={board.title}.
+      const backBtn = within(
+        container.querySelector('.immersive-app-capsule-left') as HTMLElement,
+      ).getByRole('button', { name: '返回' });
+      expect(backBtn.getAttribute('title')).toBe(board.title);
+
+      // Clicking Back restores Collection and remounts MobileBottomNav + top chrome.
+      fireEvent.click(backBtn);
+      await waitFor(() => {
+        expect(stage.getAttribute('data-immersive-app')).toBeNull();
+        expect(container.querySelector('nav.mobile-bottom-nav')).toBeTruthy();
+        expect(container.querySelector('.top-right-corner')).toBeTruthy();
+      });
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevInnerWidth });
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: prevMatchMedia,
+      });
+    }
   });
 
   it('restores protected reminders on partial dismiss-all and never emits unhandled rejections or nested ViewTransitions on docked Back', async () => {

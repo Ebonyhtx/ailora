@@ -519,9 +519,7 @@
       inset 0 1px 0 rgba(255, 255, 255, 0.18);
   }
   .immersive-app-capsule-left {
-    flex: 0 1 auto;
-    min-width: 0;
-    padding-right: var(--ailora-space-10);
+    flex: 0 0 auto;
   }
   .immersive-app-capsule-right {
     flex: 0 0 auto;
@@ -561,69 +559,79 @@
     background: rgba(255, 255, 255, 0.24);
     color: #ffffff;
   }
-  .immersive-capsule-title-btn {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--ailora-space-6);
-    min-height: 32px;
-    max-width: min(240px, 42vw);
-    padding: 0 var(--ailora-space-6);
-    border: 0;
-    border-radius: var(--ailora-radius-pill);
-    background: transparent;
-    color: #f8fafc;
-    text-align: left;
-    cursor: pointer;
-    min-width: 0;
-  }
-  .immersive-capsule-title-btn::before {
-    content: '';
+  .immersive-rename-popover {
     position: absolute;
-    inset: -6px 0;
+    top: calc(var(--ailora-space-48) + var(--ailora-space-8) + env(safe-area-inset-top, 0px));
+    right: calc(var(--ailora-space-12) + env(safe-area-inset-right, 0px));
+    z-index: var(--ailora-z-popover);
+    width: min(320px, calc(100% - var(--ailora-space-24)));
+    padding: var(--ailora-space-10);
+    border-radius: var(--ailora-radius-medium);
+    background: var(--ailora-surface-paper);
+    border: 1px solid var(--ailora-border-strong);
+    box-shadow: var(--ailora-shadow-lifted);
+    pointer-events: auto;
   }
-  .immersive-capsule-title-btn:hover,
-  .immersive-capsule-title-btn:focus-visible {
-    background: rgba(255, 255, 255, 0.14);
+  .immersive-rename-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ailora-space-8);
   }
-  .immersive-capsule-title {
-    margin: 0;
+  .immersive-rename-input {
+    width: 100%;
+    min-height: var(--ailora-touch-target-min, 44px);
+    padding: 0 var(--ailora-space-12);
+    border: 1px solid var(--ailora-border-strong);
+    border-radius: var(--ailora-radius-small);
+    background: var(--ailora-surface-subtle);
+    color: var(--ailora-text-primary);
     font-size: var(--ailora-text-sm);
     font-weight: 500;
-    line-height: 1.3;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
-  .immersive-capsule-title-edit {
-    flex-shrink: 0;
-    color: rgba(248, 250, 252, 0.78);
-    opacity: 0;
-    transition: opacity var(--ailora-motion-fast, 160ms) ease-out;
+  .immersive-rename-input::placeholder {
+    color: var(--ailora-text-muted);
   }
-  .immersive-capsule-title-btn:hover .immersive-capsule-title-edit,
-  .immersive-capsule-title-btn:focus-visible .immersive-capsule-title-edit {
-    opacity: 0.9;
+  .immersive-rename-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--ailora-space-6);
   }
-  .immersive-capsule-rename-form {
+  .immersive-rename-btn {
     display: inline-flex;
     align-items: center;
-    gap: var(--ailora-space-4);
-    min-width: 0;
-  }
-  .immersive-capsule-rename-input {
-    min-height: 32px;
-    width: min(220px, 44vw);
-    padding: 0 var(--ailora-space-10);
-    border: 1px solid rgba(255, 255, 255, 0.3);
-    border-radius: var(--ailora-radius-pill);
-    background: rgba(255, 255, 255, 0.14);
-    color: #f8fafc;
-    font-size: var(--ailora-text-sm);
+    justify-content: center;
+    gap: var(--ailora-space-6);
+    min-width: var(--ailora-touch-target-min, 44px);
+    min-height: var(--ailora-touch-target-min, 44px);
+    padding: 0 var(--ailora-space-12);
+    border-radius: var(--ailora-radius-small);
+    font-size: var(--ailora-text-xs);
     font-weight: 500;
+    cursor: pointer;
+    transition:
+      background-color var(--ailora-motion-fast, 160ms) var(--ailora-easing-calm),
+      border-color var(--ailora-motion-fast, 160ms) var(--ailora-easing-calm),
+      color var(--ailora-motion-fast, 160ms) var(--ailora-easing-calm);
   }
-  .immersive-capsule-rename-input::placeholder {
-    color: rgba(248, 250, 252, 0.68);
+  .immersive-rename-btn-cancel {
+    border: 1px solid var(--ailora-border-subtle);
+    background: transparent;
+    color: var(--ailora-text-secondary);
+  }
+  .immersive-rename-btn-cancel:hover,
+  .immersive-rename-btn-cancel:focus-visible {
+    background: var(--ailora-surface-subtle);
+    color: var(--ailora-text-primary);
+  }
+  .immersive-rename-btn-save {
+    border: 1px solid var(--ailora-text-primary);
+    background: var(--ailora-text-primary);
+    color: var(--ailora-surface-paper);
+  }
+  .immersive-rename-btn-save:hover,
+  .immersive-rename-btn-save:focus-visible {
+    opacity: 0.92;
   }
   .immersive-overflow-menu {
     min-width: 176px;
@@ -675,61 +683,13 @@
   .immersive-app-action-bar[data-active='true'] {
     opacity: 1;
   }
-  .desk-stage[data-immersive-app='true'] .top-companion-anchor,
-  .desk-stage[data-immersive-app='true'] .top-right-corner,
-  .desk-stage[data-immersive-app='true'] .mobile-mini-portrait-corner {
-    transition:
-      opacity var(--ailora-motion-base, 240ms) var(--ailora-easing-calm),
-      transform var(--ailora-motion-base, 240ms) var(--ailora-easing-calm);
-  }
-  .desk-stage[data-immersive-chrome-hidden='true'] .top-companion-anchor {
-    opacity: 0;
-    transform: translateX(-50%) translateY(-16px);
-    pointer-events: none;
-  }
+  .desk-stage[data-immersive-chrome-hidden='true'] .top-companion-anchor,
+  .desk-stage[data-immersive-chrome-hidden='true'] .top-companion-anchor > *,
   .desk-stage[data-immersive-chrome-hidden='true'] .top-right-corner,
-  .desk-stage[data-immersive-chrome-hidden='true'] .mobile-mini-portrait-corner {
-    opacity: 0;
-    transform: translateY(-16px);
-    pointer-events: none;
-  }
-  .desk-stage[data-immersive-chrome-hidden='true'] .top-companion-anchor:focus-within {
-    opacity: 1;
-    transform: translateX(-50%) translateY(0);
-    pointer-events: auto;
-  }
-  .desk-stage[data-immersive-chrome-hidden='true'] .top-right-corner:focus-within,
-  .desk-stage[data-immersive-chrome-hidden='true'] .mobile-mini-portrait-corner:focus-within {
-    opacity: 1;
-    transform: translateY(0);
-    pointer-events: auto;
-  }
-  .desk-stage[data-immersive-chrome-hidden='false']
-    .workspace-surface[data-stage='immersive-app']:not([data-docked='true'])
-    .immersive-app-stage-bar {
-    padding-top: calc(
-      var(--ailora-space-64) + var(--ailora-space-12) + env(safe-area-inset-top, 0px)
-    );
-  }
-  .desk-stage[data-immersive-chrome-hidden='false']
-    .workspace-surface[data-stage='immersive-app']:not([data-docked='true'])
-    .immersive-app-error-banner {
-    top: calc(
-      var(--ailora-space-64) + var(--ailora-space-48) + var(--ailora-space-12) +
-        env(safe-area-inset-top, 0px)
-    );
-  }
-  @media (max-width: 639px) {
-    .desk-stage[data-immersive-chrome-hidden='true'] .top-companion-anchor[data-compact='true'] {
-      transform: translateY(-16px);
-    }
-    .desk-stage[data-immersive-chrome-hidden='true']
-      .top-companion-anchor[data-compact='true']:focus-within {
-      transform: translateY(0);
-    }
-    .immersive-capsule-title-btn {
-      max-width: min(168px, 44vw);
-    }
+  .desk-stage[data-immersive-chrome-hidden='true'] .mobile-mini-portrait-corner,
+  .desk-stage[data-immersive-chrome-hidden='true'] .mobile-bottom-nav {
+    display: none !important;
+    pointer-events: none !important;
   }
 
   .collection-editor-textarea {

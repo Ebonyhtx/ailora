@@ -2385,7 +2385,7 @@ async function main() {
         const previewPage = await page.context().newPage();
         const previewErrors = [];
         previewPage.on('pageerror', (err) => previewErrors.push(err.message));
-        await previewPage.setViewportSize({ width: 1360, height: 860 });
+        await previewPage.setViewportSize({ width: 1360, height: 900 });
         await previewPage.goto(baseHttpUrl, { waitUntil: 'domcontentloaded' });
         await previewPage.locator('#chatScroll').waitFor({ state: 'visible', timeout: 10_000 });
         const createdPreviewBoard = await previewPage.evaluate(async (html) => {
@@ -2501,6 +2501,147 @@ async function main() {
           );
           return initial;
         };
+        const assertImmersiveChromeAndHitTest = async (targetPage, expectedBackTitle, label) => {
+          const settleViewTransitions = async () => {
+            await targetPage.evaluate(async () => {
+              const vtAnims = document
+                .getAnimations({ subtree: true })
+                .filter((a) => a.effect?.pseudoElement?.startsWith('::view-transition'));
+              if (vtAnims.length > 0) {
+                await Promise.allSettled(vtAnims.map((a) => a.finished));
+              }
+              await new Promise((resolve) =>
+                window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)),
+              );
+            });
+          };
+          const checkHiddenChrome = async (phase) => {
+            await settleViewTransitions();
+            const state = await targetPage.evaluate(() => {
+              const stage = document.querySelector('.desk-stage');
+              const bannedSelectors = [
+                '.top-companion-anchor',
+                '.top-right-corner',
+                '.mobile-mini-portrait-corner',
+                '#topCompanionTrigger',
+                'nav.bookmark-ribbon',
+                'nav.mobile-bottom-nav',
+              ];
+              const visibleBanned = [];
+              for (const sel of bannedSelectors) {
+                for (const el of document.querySelectorAll(sel)) {
+                  const style = window.getComputedStyle(el);
+                  const rect = el.getBoundingClientRect();
+                  if (style.display !== 'none' && (rect.width > 0 || rect.height > 0)) {
+                    visibleBanned.push(sel);
+                  }
+                }
+              }
+              const describeHit = (x, y) => {
+                const hit = document.elementFromPoint(x, y);
+                if (!hit) {
+                  return { tag: null, cls: '', banned: false, isStageOrIframe: false, stack: [] };
+                }
+                const isStageOrIframe = Boolean(
+                  hit.matches(
+                    'iframe.collection-preview-frame, .workspace-surface[data-stage="immersive-app"]',
+                  ),
+                );
+                const banned = Boolean(
+                  hit.closest(
+                    '.top-companion-anchor, .bookmark-ribbon, #topCompanionTrigger, .top-right-corner, .mobile-mini-portrait-corner, .mobile-bottom-nav',
+                  ),
+                );
+                return {
+                  tag: hit.tagName,
+                  cls: typeof hit.className === 'string' ? hit.className : '',
+                  banned,
+                  isStageOrIframe,
+                  stack: document
+                    .elementsFromPoint(x, y)
+                    .slice(0, 5)
+                    .map(
+                      (el) =>
+                        `${el.tagName}${el.className ? `.${String(el.className).trim().replace(/\s+/g, '.')}` : ''}`,
+                    ),
+                };
+              };
+              const midX = Math.round(window.innerWidth / 2);
+              const topHit = describeHit(midX, 24);
+              const bottomHit = describeHit(midX, window.innerHeight - 24);
+              const leftCapsule = document.querySelector('.immersive-app-capsule-left');
+              const leftRect = leftCapsule ? leftCapsule.getBoundingClientRect() : null;
+              const backBtn = leftCapsule?.querySelector('button[aria-label="返回"]') ?? null;
+              return {
+                immersiveApp: stage?.getAttribute('data-immersive-app') ?? null,
+                chromeHidden: stage?.getAttribute('data-immersive-chrome-hidden') ?? null,
+                visibleBanned,
+                topHit,
+                bottomHit,
+                leftHasHeading: Boolean(
+                  leftCapsule?.querySelector('h1, .immersive-capsule-title-btn'),
+                ),
+                leftText: leftCapsule?.textContent?.trim() ?? '',
+                leftRect: leftRect
+                  ? {
+                      top: leftRect.top,
+                      left: leftRect.left,
+                      right: leftRect.right,
+                      bottom: leftRect.bottom,
+                      width: leftRect.width,
+                      height: leftRect.height,
+                    }
+                  : null,
+                backTitle: backBtn?.getAttribute('title') ?? null,
+              };
+            });
+            if (state.immersiveApp !== 'true' || state.chromeHidden !== 'true') {
+              throw new Error(
+                `${label} (${phase}): immersive chrome state invalid: ${JSON.stringify(state)}`,
+              );
+            }
+            if (state.visibleBanned.length > 0) {
+              throw new Error(
+                `${label} (${phase}): top/bottom chrome leaked into immersive stage: ${JSON.stringify(state.visibleBanned)}`,
+              );
+            }
+            if (!state.topHit.isStageOrIframe || state.topHit.banned) {
+              throw new Error(
+                `${label} (${phase}): top-center hit-test blocked by non-stage element: ${JSON.stringify(state.topHit)}`,
+              );
+            }
+            if (!state.bottomHit.isStageOrIframe || state.bottomHit.banned) {
+              throw new Error(
+                `${label} (${phase}): bottom-center hit-test blocked by non-stage element: ${JSON.stringify(state.bottomHit)}`,
+              );
+            }
+            if (state.leftHasHeading || state.leftText.length > 0) {
+              throw new Error(
+                `${label} (${phase}): top-left capsule must be pure circular back icon without title bar: ${JSON.stringify(state)}`,
+              );
+            }
+            if (state.backTitle !== expectedBackTitle) {
+              throw new Error(
+                `${label} (${phase}): back button title mismatch (expected "${expectedBackTitle}", got "${state.backTitle}")`,
+              );
+            }
+            if (
+              !state.leftRect ||
+              Math.abs(state.leftRect.width - state.leftRect.height) > 2 ||
+              state.leftRect.width > 44 ||
+              state.leftRect.bottom > 56
+            ) {
+              throw new Error(
+                `${label} (${phase}): top-left back capsule is not compact/circular or overlaps sticky header: ${JSON.stringify(state.leftRect)}`,
+              );
+            }
+          };
+
+          await checkHiddenChrome('initial');
+          await targetPage.keyboard.press('Escape');
+          await targetPage.waitForTimeout(150);
+          await checkHiddenChrome('after-Escape');
+        };
         try {
           await ensureRibbonOpen(previewPage);
           await previewPage.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
@@ -2543,6 +2684,34 @@ async function main() {
           if (/report_height|--ailora-vh|height:\s*auto\s*!important/.test(iframeSrcdoc)) {
             throw new Error('Collection preview srcdoc still contains auto-height/vh plumbing');
           }
+          await assertImmersiveChromeAndHitTest(previewPage, createdPreviewBoard.title, 'desktop');
+
+          // Rename via top-right `···` -> `重命名` popover, capture screenshot, save via Enter,
+          // and verify pure circular Back button `title` updates.
+          const renamedTitle = '长卷预览已重命名';
+          await previewPage
+            .locator('.immersive-app-capsule-right button[aria-haspopup="menu"]')
+            .click();
+          await previewPage.getByRole('menuitem', { name: '重命名' }).click();
+          const renamePopover = previewPage.locator('[data-testid="immersive-rename-popover"]');
+          await renamePopover.waitFor({ state: 'visible', timeout: 4_000 });
+          await previewPage.screenshot({
+            path: join(screenshotsDir, 'S10-13a-immersive-rename.png'),
+          });
+          const renameInput = renamePopover.locator('input[type="text"]');
+          await renameInput.fill(renamedTitle);
+          await renameInput.press('Enter');
+          await renamePopover.waitFor({ state: 'hidden', timeout: 6_000 });
+          await previewPage.waitForFunction(
+            (expected) =>
+              document
+                .querySelector('.immersive-app-capsule-left button[aria-label="返回"]')
+                ?.getAttribute('title') === expected,
+            renamedTitle,
+            { timeout: 6_000 },
+          );
+          await assertImmersiveChromeAndHitTest(previewPage, renamedTitle, 'desktop-post-rename');
+
           const embeddedInitial = await assertFrameSemantics(frame, 'embedded');
           if (Math.abs(embeddedInitial.innerHeight - iframeMeta.height) > 4) {
             throw new Error(
@@ -2574,7 +2743,7 @@ async function main() {
           const standalone = await page.context().newPage();
           try {
             await standalone.bringToFront();
-            await standalone.setViewportSize({ width: 1360, height: 860 });
+            await standalone.setViewportSize({ width: 1360, height: 900 });
             await standalone.setContent(longPreviewHtml, { waitUntil: 'load' });
             await standalone.evaluate(
               () =>
@@ -2635,6 +2804,7 @@ async function main() {
 
           await previewPage.setViewportSize({ width: 390, height: 844 });
           await previewPage.waitForTimeout(350);
+          await assertImmersiveChromeAndHitTest(previewPage, renamedTitle, 'mobile');
           const mobileFrameMeta = await previewIframe.evaluate((el) => ({
             top: el.getBoundingClientRect().top,
             height: el.getBoundingClientRect().height,
@@ -2715,13 +2885,18 @@ async function main() {
               .waitFor({ state: 'visible', timeout: 8_000 });
             await mobileStartupPage
               .locator('.workspace-surface')
-              .getByRole('button', { name: createdPreviewBoard.title })
+              .getByRole('button', { name: renamedTitle })
               .first()
               .click();
             const mobilePreviewIframe = mobileStartupPage.locator(
               'iframe.collection-preview-frame',
             );
             await mobilePreviewIframe.waitFor({ state: 'visible', timeout: 8_000 });
+            await assertImmersiveChromeAndHitTest(
+              mobileStartupPage,
+              renamedTitle,
+              'mobile-fresh-open',
+            );
             const mobileIframeHandle = await mobilePreviewIframe.elementHandle();
             if (!mobileIframeHandle) {
               throw new Error('Mobile collection preview iframe element missing');

@@ -259,7 +259,6 @@ function AppShell() {
   const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
   const [selectedLibraryItemId, setSelectedLibraryItemId] = useState<string | null>(null);
   const [immersiveAppStage, setImmersiveAppStage] = useState(false);
-  const [immersiveChromeRevealed, setImmersiveChromeRevealed] = useState(false);
   const [filesTreeRequest, setFilesTreeRequest] = useState<{
     readonly path?: string | undefined;
     readonly nonce: number;
@@ -559,9 +558,10 @@ function AppShell() {
   const highlightTimerRef = useRef<number | null>(null);
   const refreshTimersRef = useRef<Map<string, number>>(new Map());
   const inspectRunIdRef = useRef<string | null>(null);
-  const inspectRequestDetailRef = useRef<RequestDetailPayload | null>(null);
+  const inspectRequestIdRef = useRef<string | null>(null);
   const inspectRoutineIdRef = useRef<string | null>(null);
   const inspectRunSeqRef = useRef(0);
+  const inspectRequestSeqRef = useRef(0);
   const inspectRoutineSeqRef = useRef(0);
   const activeThreadIdRef = useRef(activeThreadId);
   const activeSendsRef = useRef(activeSends);
@@ -587,18 +587,6 @@ function AppShell() {
   useEffect(() => {
     activeSendsRef.current = activeSends;
   }, [activeSends]);
-
-  useEffect(() => {
-    if (inspectRunDetail) inspectRunIdRef.current = inspectRunDetail.run.id;
-  }, [inspectRunDetail]);
-
-  useEffect(() => {
-    inspectRequestDetailRef.current = inspectRequestDetail;
-  }, [inspectRequestDetail]);
-
-  useEffect(() => {
-    if (inspectRoutineDetail) inspectRoutineIdRef.current = inspectRoutineDetail.routine.id;
-  }, [inspectRoutineDetail]);
 
   const clearTransientNote = useCallback(() => {
     if (noteTimerRef.current !== null) {
@@ -861,8 +849,42 @@ function AppShell() {
     [boards],
   );
 
+  const scheduleCoalescedRefresh = useCallback((key: string, fn: () => void, delayMs = 80) => {
+    const existing = refreshTimersRef.current.get(key);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+    }
+    const timer = window.setTimeout(() => {
+      refreshTimersRef.current.delete(key);
+      fn();
+    }, delayMs);
+    refreshTimersRef.current.set(key, timer);
+  }, []);
+
+  const cancelCoalescedRefresh = useCallback((key: string) => {
+    const existing = refreshTimersRef.current.get(key);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+      refreshTimersRef.current.delete(key);
+    }
+  }, []);
+
+  useEffect(() => {
+    const timers = refreshTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
+
   const handleInspectRun = useCallback(
     (runId: string) => {
+      const prevId = inspectRunIdRef.current;
+      if (prevId) {
+        cancelCoalescedRefresh(`runDetail:${prevId}`);
+      }
       const seq = ++inspectRunSeqRef.current;
       inspectRunIdRef.current = runId;
       setInspectRunDetail(null);
@@ -871,26 +893,36 @@ function AppShell() {
       void ailoraApi
         .getRunDetails(runId)
         .then((detail) => {
-          if (seq === inspectRunSeqRef.current) setInspectRunDetail(detail);
+          if (inspectRunIdRef.current === runId && inspectRunSeqRef.current === seq) {
+            setInspectRunDetail(detail);
+          }
         })
         .catch(() => {
-          if (seq === inspectRunSeqRef.current) setInspectRunError(copy.detailLoadError);
+          if (inspectRunIdRef.current === runId && inspectRunSeqRef.current === seq) {
+            setInspectRunError(copy.detailLoadError);
+          }
         })
         .finally(() => {
-          if (seq === inspectRunSeqRef.current) setInspectRunLoading(false);
+          if (inspectRunIdRef.current === runId && inspectRunSeqRef.current === seq) {
+            setInspectRunLoading(false);
+          }
         });
     },
-    [copy.detailLoadError],
+    [cancelCoalescedRefresh, copy.detailLoadError],
   );
 
   const closeInspectRun = useCallback(() => {
+    const prevId = inspectRunIdRef.current;
+    if (prevId) {
+      cancelCoalescedRefresh(`runDetail:${prevId}`);
+    }
     inspectRunSeqRef.current += 1;
     inspectRunIdRef.current = null;
     setInspectRunDetail(null);
     setInspectRunError(null);
     setInspectRunLoading(false);
     setPendingBudgetResumeInstruction(undefined);
-  }, []);
+  }, [cancelCoalescedRefresh]);
 
   const retryInspectRun = useCallback(() => {
     const runId = inspectRunIdRef.current;
@@ -899,6 +931,10 @@ function AppShell() {
 
   const handleInspectRoutine = useCallback(
     (routineId: string) => {
+      const prevId = inspectRoutineIdRef.current;
+      if (prevId) {
+        cancelCoalescedRefresh(`routineDetail:${prevId}`);
+      }
       const seq = ++inspectRoutineSeqRef.current;
       inspectRoutineIdRef.current = routineId;
       setInspectRoutineDetail(null);
@@ -911,27 +947,35 @@ function AppShell() {
       void ailoraApi
         .getRoutineDetail(routineId)
         .then((detail) => {
-          if (seq === inspectRoutineSeqRef.current) setInspectRoutineDetail(detail);
+          if (inspectRoutineIdRef.current === routineId && inspectRoutineSeqRef.current === seq) {
+            setInspectRoutineDetail(detail);
+          }
         })
         .catch(() => {
-          if (seq === inspectRoutineSeqRef.current) {
+          if (inspectRoutineIdRef.current === routineId && inspectRoutineSeqRef.current === seq) {
             setInspectRoutineError(copy.detailLoadError);
           }
         })
         .finally(() => {
-          if (seq === inspectRoutineSeqRef.current) setInspectRoutineLoading(false);
+          if (inspectRoutineIdRef.current === routineId && inspectRoutineSeqRef.current === seq) {
+            setInspectRoutineLoading(false);
+          }
         });
     },
-    [copy.detailLoadError],
+    [applyRunnerDevicesPayload, cancelCoalescedRefresh, copy.detailLoadError],
   );
 
   const closeInspectRoutine = useCallback(() => {
+    const prevId = inspectRoutineIdRef.current;
+    if (prevId) {
+      cancelCoalescedRefresh(`routineDetail:${prevId}`);
+    }
     inspectRoutineSeqRef.current += 1;
     inspectRoutineIdRef.current = null;
     setInspectRoutineDetail(null);
     setInspectRoutineError(null);
     setInspectRoutineLoading(false);
-  }, []);
+  }, [cancelCoalescedRefresh]);
 
   const retryInspectRoutine = useCallback(() => {
     const routineId = inspectRoutineIdRef.current;
@@ -1046,36 +1090,6 @@ function AppShell() {
     handleOpenSettingsTab('models');
   }, [clearTransientNote, handleOpenSettingsTab]);
 
-  const scheduleCoalescedRefresh = useCallback((key: string, fn: () => void, delayMs = 80) => {
-    const existing = refreshTimersRef.current.get(key);
-    if (existing !== undefined) {
-      window.clearTimeout(existing);
-    }
-    const timer = window.setTimeout(() => {
-      refreshTimersRef.current.delete(key);
-      fn();
-    }, delayMs);
-    refreshTimersRef.current.set(key, timer);
-  }, []);
-
-  const cancelCoalescedRefresh = useCallback((key: string) => {
-    const existing = refreshTimersRef.current.get(key);
-    if (existing !== undefined) {
-      window.clearTimeout(existing);
-      refreshTimersRef.current.delete(key);
-    }
-  }, []);
-
-  useEffect(() => {
-    const timers = refreshTimersRef.current;
-    return () => {
-      for (const timer of timers.values()) {
-        window.clearTimeout(timer);
-      }
-      timers.clear();
-    };
-  }, []);
-
   // Track desktop viewport width cleanly so narrow/portrait devices NEVER split vertically
   useEffect(() => {
     const updateViewport = () => {
@@ -1128,21 +1142,18 @@ function AppShell() {
     }
   }, [workspaceView]);
 
+  const isUnSplitImmersiveApp =
+    workspaceView === 'collection' && immersiveAppStage && (!splitDocked || !isDesktopViewport);
+  const immersiveChromeHidden = isUnSplitImmersiveApp;
+
   useEffect(() => {
-    setImmersiveChromeRevealed(false);
-  }, [activeBoardId, immersiveAppStage, selectedLibraryItemId, splitDocked, workspaceView]);
-
-  const canToggleImmersiveChrome =
-    workspaceView === 'collection' &&
-    immersiveAppStage &&
-    (!splitDocked || !isDesktopViewport) &&
-    !companionPanelOpen;
-
-  const immersiveChromeHidden = canToggleImmersiveChrome && !immersiveChromeRevealed;
+    if (!isUnSplitImmersiveApp) return;
+    setCompanionPanelOpen(false);
+    setMobileBranchSheetOpen(false);
+  }, [isUnSplitImmersiveApp]);
 
   // Global Escape key: dismiss hover tooltips cleanly (WCAG 1.4.13), close non-modal
-  // companion drawer, toggle retreated immersive app chrome, or stop the active assistant stream
-  // when no dialog is open.
+  // companion drawer, or stop the active assistant stream when no dialog is open.
   useEffect(() => {
     const onKeyDown = (evt: KeyboardEvent) => {
       if (evt.key !== 'Escape') return;
@@ -1169,24 +1180,6 @@ function AppShell() {
       }
       if (companionPanelOpen) {
         runCalmViewTransition(() => setCompanionPanelOpen(false));
-        return;
-      }
-      const target = evt.target as HTMLElement | null;
-      const isEditableTarget = Boolean(
-        target &&
-        (target.isContentEditable ||
-          target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT'),
-      );
-      if (
-        canToggleImmersiveChrome &&
-        !isEditableTarget &&
-        !document.querySelector('dialog[open]') &&
-        !document.querySelector('[data-immersive-menu="open"]')
-      ) {
-        evt.preventDefault();
-        setImmersiveChromeRevealed((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1194,7 +1187,6 @@ function AppShell() {
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [
-    canToggleImmersiveChrome,
     companionPanelOpen,
     handleStopActiveStream,
     inspectBrowserSession,
@@ -2082,21 +2074,47 @@ function AppShell() {
             .catch(() => undefined);
         });
         const inspectingId = inspectRunIdRef.current;
-        if (inspectingId && (evt.entity_id === inspectingId || t === 'run.step.updated')) {
-          scheduleCoalescedRefresh(`runDetail:${inspectingId}`, () => {
+        if (
+          inspectingId &&
+          (evt.entity_id === inspectingId || evt.payload?.['run_id'] === inspectingId)
+        ) {
+          const targetRunId = inspectingId;
+          const runSeq = inspectRunSeqRef.current;
+          scheduleCoalescedRefresh(`runDetail:${targetRunId}`, () => {
+            if (inspectRunIdRef.current !== targetRunId || inspectRunSeqRef.current !== runSeq) {
+              return;
+            }
             void ailoraApi
-              .getRunDetails(inspectingId)
-              .then((d) => setInspectRunDetail(d))
+              .getRunDetails(targetRunId)
+              .then((d) => {
+                if (
+                  inspectRunIdRef.current === targetRunId &&
+                  inspectRunSeqRef.current === runSeq
+                ) {
+                  setInspectRunDetail(d);
+                }
+              })
               .catch(() => undefined);
           });
         }
         const openRoutineId = inspectRoutineIdRef.current;
         if (openRoutineId) {
-          scheduleCoalescedRefresh(`routineDetail:${openRoutineId}`, () => {
+          const targetRoutineId = openRoutineId;
+          const routineSeq = inspectRoutineSeqRef.current;
+          scheduleCoalescedRefresh(`routineDetail:${targetRoutineId}`, () => {
+            if (
+              inspectRoutineIdRef.current !== targetRoutineId ||
+              inspectRoutineSeqRef.current !== routineSeq
+            ) {
+              return;
+            }
             void ailoraApi
-              .getRoutineDetail(openRoutineId)
+              .getRoutineDetail(targetRoutineId)
               .then((detail) => {
-                if (inspectRoutineIdRef.current === openRoutineId) {
+                if (
+                  inspectRoutineIdRef.current === targetRoutineId &&
+                  inspectRoutineSeqRef.current === routineSeq
+                ) {
                   setInspectRoutineDetail(detail);
                 }
               })
@@ -2172,12 +2190,26 @@ function AppShell() {
             .catch(() => undefined);
         });
         const openRoutineId = inspectRoutineIdRef.current;
-        if (openRoutineId) {
-          scheduleCoalescedRefresh(`routineDetail:${openRoutineId}`, () => {
+        if (
+          openRoutineId &&
+          (evt.entity_id === openRoutineId || evt.payload?.['routine_id'] === openRoutineId)
+        ) {
+          const targetRoutineId = openRoutineId;
+          const routineSeq = inspectRoutineSeqRef.current;
+          scheduleCoalescedRefresh(`routineDetail:${targetRoutineId}`, () => {
+            if (
+              inspectRoutineIdRef.current !== targetRoutineId ||
+              inspectRoutineSeqRef.current !== routineSeq
+            ) {
+              return;
+            }
             void ailoraApi
-              .getRoutineDetail(openRoutineId)
+              .getRoutineDetail(targetRoutineId)
               .then((detail) => {
-                if (inspectRoutineIdRef.current === openRoutineId) {
+                if (
+                  inspectRoutineIdRef.current === targetRoutineId &&
+                  inspectRoutineSeqRef.current === routineSeq
+                ) {
                   setInspectRoutineDetail(detail);
                 }
               })
@@ -2547,10 +2579,16 @@ function AppShell() {
           .catch(() => undefined);
       }
 
-      if (inspectRunIdRef.current && (inspectingActiveRun || hasActiveRun)) {
+      const targetRunId = inspectRunIdRef.current;
+      if (targetRunId && (inspectingActiveRun || hasActiveRun)) {
+        const runSeq = inspectRunSeqRef.current;
         void ailoraApi
-          .getRunDetails(inspectRunIdRef.current)
-          .then((detail) => setInspectRunDetail(detail))
+          .getRunDetails(targetRunId)
+          .then((detail) => {
+            if (inspectRunIdRef.current === targetRunId && inspectRunSeqRef.current === runSeq) {
+              setInspectRunDetail(detail);
+            }
+          })
           .catch(() => undefined);
       }
     }, 2000);
@@ -2750,12 +2788,19 @@ function AppShell() {
 
   const handlePauseRun = useCallback(
     async (runId: string) => {
+      const runSeq = inspectRunSeqRef.current;
       await ailoraApi.pauseRun(runId);
+      const shouldRefreshDetail =
+        inspectRunIdRef.current === runId && inspectRunSeqRef.current === runSeq;
       const [detail, list] = await Promise.all([
-        ailoraApi.getRunDetails(runId).catch(() => null),
+        shouldRefreshDetail
+          ? ailoraApi.getRunDetails(runId).catch(() => null)
+          : Promise.resolve(null),
         ailoraApi.listRuns().catch(() => null),
       ]);
-      if (detail && inspectRunIdRef.current === runId) setInspectRunDetail(detail);
+      if (detail && inspectRunIdRef.current === runId && inspectRunSeqRef.current === runSeq) {
+        setInspectRunDetail(detail);
+      }
       if (list) setRuns(list.items);
       showTransientNote(copy.footprint.runControlPausedToast);
     },
@@ -2771,13 +2816,26 @@ function AppShell() {
         readonly additional_budget_usd?: number | undefined;
       },
     ) => {
+      const runSeq = inspectRunSeqRef.current;
       const res = await ailoraApi.resumeRun(runId, input);
       const nextRunId = res.run?.id || runId;
+      const shouldRefreshDetail =
+        inspectRunSeqRef.current === runSeq &&
+        (inspectRunIdRef.current === runId || inspectRunIdRef.current === nextRunId);
       const [detail, list] = await Promise.all([
-        ailoraApi.getRunDetails(nextRunId).catch(() => null),
+        shouldRefreshDetail
+          ? ailoraApi.getRunDetails(nextRunId).catch(() => null)
+          : Promise.resolve(null),
         ailoraApi.listRuns().catch(() => null),
       ]);
-      if (detail && (inspectRunIdRef.current === runId || inspectRunIdRef.current === nextRunId)) {
+      if (
+        detail &&
+        inspectRunSeqRef.current === runSeq &&
+        (inspectRunIdRef.current === runId || inspectRunIdRef.current === nextRunId)
+      ) {
+        if (inspectRunIdRef.current && inspectRunIdRef.current !== nextRunId) {
+          cancelCoalescedRefresh(`runDetail:${inspectRunIdRef.current}`);
+        }
         inspectRunIdRef.current = nextRunId;
         setInspectRunDetail(detail);
       }
@@ -2790,6 +2848,7 @@ function AppShell() {
       );
     },
     [
+      cancelCoalescedRefresh,
       copy.footprint.runControlRedoneToast,
       copy.footprint.runControlResumedToast,
       showTransientNote,
@@ -2798,12 +2857,19 @@ function AppShell() {
 
   const handleSteerRun = useCallback(
     async (runId: string, instruction: string) => {
+      const runSeq = inspectRunSeqRef.current;
       await ailoraApi.steerRun(runId, instruction);
+      const shouldRefreshDetail =
+        inspectRunIdRef.current === runId && inspectRunSeqRef.current === runSeq;
       const [detail, list] = await Promise.all([
-        ailoraApi.getRunDetails(runId).catch(() => null),
+        shouldRefreshDetail
+          ? ailoraApi.getRunDetails(runId).catch(() => null)
+          : Promise.resolve(null),
         ailoraApi.listRuns().catch(() => null),
       ]);
-      if (detail && inspectRunIdRef.current === runId) setInspectRunDetail(detail);
+      if (detail && inspectRunIdRef.current === runId && inspectRunSeqRef.current === runSeq) {
+        setInspectRunDetail(detail);
+      }
       if (list) setRuns(list.items);
       showTransientNote(copy.footprint.steerSentToast);
     },
@@ -3609,15 +3675,25 @@ function AppShell() {
   }, []);
 
   const refreshOpenDetailSurfaces = useCallback(async () => {
-    const requestDetail = inspectRequestDetailRef.current;
-    if (requestDetail) {
-      const detail = await ailoraApi.getRequestDetail(requestDetail.id).catch(() => null);
-      if (detail) setInspectRequestDetail(detail);
+    const requestId = inspectRequestIdRef.current;
+    const requestSeq = inspectRequestSeqRef.current;
+    if (requestId) {
+      const detail = await ailoraApi.getRequestDetail(requestId).catch(() => null);
+      if (
+        detail &&
+        inspectRequestIdRef.current === requestId &&
+        inspectRequestSeqRef.current === requestSeq
+      ) {
+        setInspectRequestDetail(detail);
+      }
     }
     const runId = inspectRunIdRef.current;
+    const runSeq = inspectRunSeqRef.current;
     if (runId) {
       const detail = await ailoraApi.getRunDetails(runId).catch(() => null);
-      if (detail) setInspectRunDetail(detail);
+      if (detail && inspectRunIdRef.current === runId && inspectRunSeqRef.current === runSeq) {
+        setInspectRunDetail(detail);
+      }
     }
   }, []);
 
@@ -3664,20 +3740,43 @@ function AppShell() {
 
   const handleReissueApproval = useCallback(
     async (approvalId: string) => {
+      const openRequestId = inspectRequestIdRef.current;
+      const openRequestSeq = inspectRequestSeqRef.current;
+      const openRunId = inspectRunIdRef.current;
+      const openRunSeq = inspectRunSeqRef.current;
       try {
         const result = await ailoraApi.reissueApproval(approvalId);
         await refreshRequestAndRunSurfaces();
-        const requestDetail = inspectRequestDetailRef.current;
-        if (requestDetail) {
+        if (
+          openRequestId &&
+          inspectRequestIdRef.current === openRequestId &&
+          inspectRequestSeqRef.current === openRequestSeq
+        ) {
           const detail =
             (await ailoraApi.getRequestDetail(result.approval.id).catch(() => null)) ??
-            (await ailoraApi.getRequestDetail(requestDetail.id).catch(() => null));
-          if (detail) setInspectRequestDetail(detail);
+            (await ailoraApi.getRequestDetail(openRequestId).catch(() => null));
+          if (
+            detail &&
+            inspectRequestIdRef.current === openRequestId &&
+            inspectRequestSeqRef.current === openRequestSeq
+          ) {
+            inspectRequestIdRef.current = detail.id;
+            setInspectRequestDetail(detail);
+          }
         }
-        const runId = inspectRunIdRef.current;
-        if (runId) {
-          const detail = await ailoraApi.getRunDetails(runId).catch(() => null);
-          if (detail) setInspectRunDetail(detail);
+        if (
+          openRunId &&
+          inspectRunIdRef.current === openRunId &&
+          inspectRunSeqRef.current === openRunSeq
+        ) {
+          const detail = await ailoraApi.getRunDetails(openRunId).catch(() => null);
+          if (
+            detail &&
+            inspectRunIdRef.current === openRunId &&
+            inspectRunSeqRef.current === openRunSeq
+          ) {
+            setInspectRunDetail(detail);
+          }
         }
         await loadMessagesForThread(activeThreadIdRef.current);
       } catch (err) {
@@ -3755,23 +3854,46 @@ function AppShell() {
     [loadMessagesForThread, locale, showTransientNote],
   );
 
+  const closeInspectRequest = useCallback(() => {
+    const prevId = inspectRequestIdRef.current;
+    if (prevId) {
+      cancelCoalescedRefresh(`requestDetail:${prevId}`);
+    }
+    inspectRequestSeqRef.current += 1;
+    inspectRequestIdRef.current = null;
+    setInspectRequestDetail(null);
+    setInspectRequestLoading(false);
+  }, [cancelCoalescedRefresh]);
+
   const handleInspectRequest = useCallback(
     (requestId: string) => {
+      const prevId = inspectRequestIdRef.current;
+      if (prevId) {
+        cancelCoalescedRefresh(`requestDetail:${prevId}`);
+      }
+      const seq = ++inspectRequestSeqRef.current;
+      inspectRequestIdRef.current = requestId;
       setInspectRequestLoading(true);
       setInspectRequestDetail(null);
       void ailoraApi
         .getRequestDetail(requestId)
         .then((detail) => {
-          setInspectRequestDetail(detail);
+          if (inspectRequestIdRef.current === requestId && inspectRequestSeqRef.current === seq) {
+            setInspectRequestDetail(detail);
+          }
         })
         .catch(() => {
-          showTransientNote(copy.common.requestOpenFailed);
+          if (inspectRequestIdRef.current === requestId && inspectRequestSeqRef.current === seq) {
+            showTransientNote(copy.common.requestOpenFailed);
+          }
         })
         .finally(() => {
-          setInspectRequestLoading(false);
+          if (inspectRequestIdRef.current === requestId && inspectRequestSeqRef.current === seq) {
+            setInspectRequestLoading(false);
+          }
         });
     },
-    [copy, showTransientNote],
+    [cancelCoalescedRefresh, copy, showTransientNote],
   );
 
   const refreshBrowserSessions = useCallback(async () => {
@@ -4425,95 +4547,112 @@ function AppShell() {
         </a>
 
         {/* Floating Top-Center Living Companion + Pure-Icon Bookmark Ribbon + Top-Right Controls */}
-        <TopCompanionBar
-          copy={copy}
-          displayName={displayName}
-          presence={chromePresence}
-          progress={effectiveProgress}
-          liveVideoEnabled={liveVideoEnabled}
-          presetId={presetId}
-          avatarConfig={avatarConfig}
-          ribbonOpen={ribbonOpen}
-          mobileBranchSheetOpen={mobileBranchSheetOpen}
-          onMobileBranchSheetOpenChange={setMobileBranchSheetOpen}
-          companionPanelOpen={companionPanelOpen}
-          workspaceView={workspaceView}
-          activeBoardId={activeBoardId}
-          threads={threads}
-          activeThreadId={activeThreadId}
-          pinnedBoards={pinnedBoards}
-          onClickCompanion={handleClickCompanion}
-          onFoldRibbon={() => setRibbonOpen(false)}
-          onClickDialogueIcon={() => {
-            setSplitDocked(false);
-            setActiveBoardId(null);
-            setSelectedLibraryItemId(null);
-            if (typeof window !== 'undefined' && window.matchMedia?.('(max-width:639px)').matches) {
-              setRibbonOpen(false);
+        {!immersiveChromeHidden ? (
+          <TopCompanionBar
+            copy={copy}
+            displayName={displayName}
+            presence={chromePresence}
+            progress={effectiveProgress}
+            liveVideoEnabled={liveVideoEnabled}
+            presetId={presetId}
+            avatarConfig={avatarConfig}
+            ribbonOpen={ribbonOpen}
+            mobileBranchSheetOpen={mobileBranchSheetOpen}
+            onMobileBranchSheetOpenChange={setMobileBranchSheetOpen}
+            companionPanelOpen={companionPanelOpen}
+            workspaceView={workspaceView}
+            activeBoardId={activeBoardId}
+            threads={threads}
+            activeThreadId={activeThreadId}
+            pinnedBoards={pinnedBoards}
+            onClickCompanion={handleClickCompanion}
+            onFoldRibbon={() => setRibbonOpen(false)}
+            onClickDialogueIcon={() => {
+              setSplitDocked(false);
+              setActiveBoardId(null);
+              setSelectedLibraryItemId(null);
+              if (
+                typeof window !== 'undefined' &&
+                window.matchMedia?.('(max-width:639px)').matches
+              ) {
+                setRibbonOpen(false);
+              }
+              runCalmViewTransition(() => setWorkspaceView('dialogue'));
+            }}
+            onOpenWatch={() => {
+              setActiveBoardId(null);
+              setSelectedLibraryItemId(null);
+              if (
+                typeof window !== 'undefined' &&
+                window.matchMedia?.('(max-width:639px)').matches
+              ) {
+                setRibbonOpen(false);
+              }
+              runCalmViewTransition(() => setWorkspaceView('watch'));
+            }}
+            onOpenCollection={() => {
+              setActiveBoardId(null);
+              setSelectedLibraryItemId(null);
+              if (
+                typeof window !== 'undefined' &&
+                window.matchMedia?.('(max-width:639px)').matches
+              ) {
+                setRibbonOpen(false);
+              }
+              runCalmViewTransition(() => setWorkspaceView('collection'));
+            }}
+            onOpenMailbox={() => {
+              setSplitDocked(false);
+              setActiveBoardId(null);
+              setSelectedLibraryItemId(null);
+              if (
+                typeof window !== 'undefined' &&
+                window.matchMedia?.('(max-width:639px)').matches
+              ) {
+                setRibbonOpen(false);
+              }
+              runCalmViewTransition(() => setWorkspaceView('mailbox'));
+              void refreshMailbox();
+            }}
+            mailboxUnreadCount={mailboxData?.summary.unhandled_count ?? 0}
+            onOpenBrowser={() => {
+              setSplitDocked(false);
+              setActiveBoardId(null);
+              setSelectedLibraryItemId(null);
+              if (
+                typeof window !== 'undefined' &&
+                window.matchMedia?.('(max-width:639px)').matches
+              ) {
+                setRibbonOpen(false);
+              }
+              runCalmViewTransition(() => setWorkspaceView('browser'));
+              void refreshBrowserWorkspace();
+            }}
+            browserActiveCount={
+              browserSessions.filter((s) => s.state !== 'closed' && s.provider !== 'extension-tab')
+                .length
             }
-            runCalmViewTransition(() => setWorkspaceView('dialogue'));
-          }}
-          onOpenWatch={() => {
-            setActiveBoardId(null);
-            setSelectedLibraryItemId(null);
-            if (typeof window !== 'undefined' && window.matchMedia?.('(max-width:639px)').matches) {
-              setRibbonOpen(false);
-            }
-            runCalmViewTransition(() => setWorkspaceView('watch'));
-          }}
-          onOpenCollection={() => {
-            setActiveBoardId(null);
-            setSelectedLibraryItemId(null);
-            if (typeof window !== 'undefined' && window.matchMedia?.('(max-width:639px)').matches) {
-              setRibbonOpen(false);
-            }
-            runCalmViewTransition(() => setWorkspaceView('collection'));
-          }}
-          onOpenMailbox={() => {
-            setSplitDocked(false);
-            setActiveBoardId(null);
-            setSelectedLibraryItemId(null);
-            if (typeof window !== 'undefined' && window.matchMedia?.('(max-width:639px)').matches) {
-              setRibbonOpen(false);
-            }
-            runCalmViewTransition(() => setWorkspaceView('mailbox'));
-            void refreshMailbox();
-          }}
-          mailboxUnreadCount={mailboxData?.summary.unhandled_count ?? 0}
-          onOpenBrowser={() => {
-            setSplitDocked(false);
-            setActiveBoardId(null);
-            setSelectedLibraryItemId(null);
-            if (typeof window !== 'undefined' && window.matchMedia?.('(max-width:639px)').matches) {
-              setRibbonOpen(false);
-            }
-            runCalmViewTransition(() => setWorkspaceView('browser'));
-            void refreshBrowserWorkspace();
-          }}
-          browserActiveCount={
-            browserSessions.filter((s) => s.state !== 'closed' && s.provider !== 'extension-tab')
-              .length
-          }
-          browserNeedsTakeover={browserSessions.some(
-            (s) =>
-              s.provider !== 'extension-tab' &&
-              (s.state === 'paused' || s.state === 'user_takeover'),
-          )}
-          onOpenBoard={(boardId) => {
-            setSelectedLibraryItemId(null);
-            setActiveBoardId(boardId);
-            runCalmViewTransition(() => setWorkspaceView('collection'));
-          }}
-          onWhisperCreateApp={() => seedComposerIdempotent(copy.whisperCreateApp)}
-          onOpenSearch={() => setSearchOpen(true)}
-          onOpenSettings={handleOpenSettings}
-          onSelectThread={handleSelectThread}
-          onCreateBranch={handleCreateBranch}
-          onRenameBranch={handleRenameBranch}
-          onTogglePinBranch={handleTogglePinBranch}
-          onToggleArchiveBranch={handleToggleArchiveBranch}
-          onDeleteBranch={handleDeleteBranch}
-        />
+            browserNeedsTakeover={browserSessions.some(
+              (s) =>
+                s.provider !== 'extension-tab' &&
+                (s.state === 'paused' || s.state === 'user_takeover'),
+            )}
+            onOpenBoard={(boardId) => {
+              setSelectedLibraryItemId(null);
+              setActiveBoardId(boardId);
+              runCalmViewTransition(() => setWorkspaceView('collection'));
+            }}
+            onWhisperCreateApp={() => seedComposerIdempotent(copy.whisperCreateApp)}
+            onOpenSearch={() => setSearchOpen(true)}
+            onOpenSettings={handleOpenSettings}
+            onSelectThread={handleSelectThread}
+            onCreateBranch={handleCreateBranch}
+            onRenameBranch={handleRenameBranch}
+            onTogglePinBranch={handleTogglePinBranch}
+            onToggleArchiveBranch={handleToggleArchiveBranch}
+            onDeleteBranch={handleDeleteBranch}
+          />
+        ) : null}
 
         {/* Non-Pushing Floating Left Companion Panel */}
         <CompanionPanel
@@ -5766,8 +5905,7 @@ function AppShell() {
                 setUsageLoading(false);
                 closeInspectRun();
                 closeInspectRoutine();
-                setInspectRequestDetail(null);
-                setInspectRequestLoading(false);
+                closeInspectRequest();
                 closeInspectBrowserSession();
                 setBrowserSessions([]);
                 setBrowserSiteStates([]);
@@ -5832,14 +5970,23 @@ function AppShell() {
               timezone={userState.timezone}
               onClose={closeInspectRun}
               onStopRun={(runId) => {
+                const runSeq = inspectRunSeqRef.current;
                 void ailoraApi
                   .stopRun(runId)
                   .then(async () => {
+                    const shouldRefreshDetail =
+                      inspectRunIdRef.current === runId && inspectRunSeqRef.current === runSeq;
                     const [detail, list] = await Promise.all([
-                      ailoraApi.getRunDetails(runId),
+                      shouldRefreshDetail ? ailoraApi.getRunDetails(runId) : Promise.resolve(null),
                       ailoraApi.listRuns(),
                     ]);
-                    setInspectRunDetail(detail);
+                    if (
+                      detail &&
+                      inspectRunIdRef.current === runId &&
+                      inspectRunSeqRef.current === runSeq
+                    ) {
+                      setInspectRunDetail(detail);
+                    }
                     setRuns(list.items);
                   })
                   .catch(() => showTransientNote(copy.collectionActionFailed));
@@ -5882,24 +6029,35 @@ function AppShell() {
               locale={locale}
               timezone={userState.timezone}
               copy={copy}
-              onClose={() => {
-                setInspectRequestDetail(null);
-                setInspectRequestLoading(false);
-              }}
+              onClose={closeInspectRequest}
               onJumpToThread={handleJumpToRequestMessage}
               onOpenRun={(runId) => {
-                setInspectRequestDetail(null);
-                setInspectRequestLoading(false);
+                closeInspectRequest();
                 handleInspectRun(runId);
               }}
               onDecideProposal={async (proposalId, decision) => {
+                const targetRequestId = inspectRequestIdRef.current;
+                const reqSeq = inspectRequestSeqRef.current;
                 await ailoraApi.decidePersonalityProposal(proposalId, decision);
+                const shouldRefreshDetail =
+                  Boolean(targetRequestId) &&
+                  inspectRequestIdRef.current === targetRequestId &&
+                  inspectRequestSeqRef.current === reqSeq;
                 const [detailRes, reqRes, docsRes] = await Promise.all([
-                  ailoraApi.getRequestDetail(proposalId).catch(() => null),
+                  shouldRefreshDetail
+                    ? ailoraApi.getRequestDetail(proposalId).catch(() => null)
+                    : Promise.resolve(null),
                   ailoraApi.listRequests().catch(() => null),
                   ailoraApi.listIdentityDocs().catch(() => null),
                 ]);
-                if (detailRes) setInspectRequestDetail(detailRes);
+                if (
+                  detailRes &&
+                  targetRequestId &&
+                  inspectRequestIdRef.current === targetRequestId &&
+                  inspectRequestSeqRef.current === reqSeq
+                ) {
+                  setInspectRequestDetail(detailRes);
+                }
                 if (reqRes) setRequests(reqRes.items);
                 if (docsRes) setIdentityDocs(docsRes.items);
                 await loadMessagesForThread(activeThreadIdRef.current, {
@@ -5912,11 +6070,28 @@ function AppShell() {
               onReissueApproval={(approvalId) => handleReissueApproval(approvalId)}
               onDismissApproval={(approvalId) => handleDismissApproval(approvalId)}
               onDecidePluginCard={async (messageId, cardId, decision) => {
+                const targetRequestId = inspectRequestIdRef.current;
+                const reqSeq = inspectRequestSeqRef.current;
                 await handleDecidePluginCard(messageId, cardId, decision);
+                if (
+                  !targetRequestId ||
+                  inspectRequestIdRef.current !== targetRequestId ||
+                  inspectRequestSeqRef.current !== reqSeq
+                ) {
+                  return;
+                }
                 const detailRes = await ailoraApi.getRequestDetail(messageId).catch(() => null);
-                if (detailRes) setInspectRequestDetail(detailRes);
+                if (
+                  detailRes &&
+                  inspectRequestIdRef.current === targetRequestId &&
+                  inspectRequestSeqRef.current === reqSeq
+                ) {
+                  setInspectRequestDetail(detailRes);
+                }
               }}
               onDecideApproval={async (approvalId, decision, options) => {
+                const targetRequestId = inspectRequestIdRef.current;
+                const reqSeq = inspectRequestSeqRef.current;
                 await ailoraApi.decideApproval(approvalId, {
                   decision,
                   scope: 'once',
@@ -5924,12 +6099,25 @@ function AppShell() {
                     ? { elicitation_content: { ...options.elicitationContent } }
                     : {}),
                 });
+                const shouldRefreshDetail =
+                  Boolean(targetRequestId) &&
+                  inspectRequestIdRef.current === targetRequestId &&
+                  inspectRequestSeqRef.current === reqSeq;
                 const [detailRes, reqRes, runRes] = await Promise.all([
-                  ailoraApi.getRequestDetail(approvalId).catch(() => null),
+                  shouldRefreshDetail
+                    ? ailoraApi.getRequestDetail(approvalId).catch(() => null)
+                    : Promise.resolve(null),
                   ailoraApi.listRequests().catch(() => null),
                   ailoraApi.listRuns().catch(() => null),
                 ]);
-                if (detailRes) setInspectRequestDetail(detailRes);
+                if (
+                  detailRes &&
+                  targetRequestId &&
+                  inspectRequestIdRef.current === targetRequestId &&
+                  inspectRequestSeqRef.current === reqSeq
+                ) {
+                  setInspectRequestDetail(detailRes);
+                }
                 if (reqRes) setRequests(reqRes.items);
                 if (runRes) setRuns(runRes.items);
                 await loadMessagesForThread(activeThreadIdRef.current, {
@@ -5937,7 +6125,7 @@ function AppShell() {
                 }).catch(() => undefined);
               }}
               onOpenAttachment={(libraryItemId) => {
-                setInspectRequestDetail(null);
+                closeInspectRequest();
                 openLibraryItemOrBoard(libraryItemId);
               }}
             />
@@ -5997,31 +6185,65 @@ function AppShell() {
               externalProfiles={externalProfiles}
               onClose={closeInspectRoutine}
               onToggleEnabled={async (routineId, enabled) => {
+                const routineSeq = inspectRoutineSeqRef.current;
                 await ailoraApi.updateRoutine(routineId, { enabled });
+                const shouldRefreshDetail =
+                  inspectRoutineIdRef.current === routineId &&
+                  inspectRoutineSeqRef.current === routineSeq;
                 const [detail, list] = await Promise.all([
-                  ailoraApi.getRoutineDetail(routineId),
+                  shouldRefreshDetail
+                    ? ailoraApi.getRoutineDetail(routineId)
+                    : Promise.resolve(null),
                   ailoraApi.listRoutines(),
                 ]);
-                setInspectRoutineDetail(detail);
+                if (
+                  detail &&
+                  inspectRoutineIdRef.current === routineId &&
+                  inspectRoutineSeqRef.current === routineSeq
+                ) {
+                  setInspectRoutineDetail(detail);
+                }
                 setRoutines(list.routines);
               }}
               onChangePermission={async (routineId, permissionMode) => {
+                const routineSeq = inspectRoutineSeqRef.current;
                 await ailoraApi.updateRoutine(routineId, { permission_mode: permissionMode });
+                const shouldRefreshDetail =
+                  inspectRoutineIdRef.current === routineId &&
+                  inspectRoutineSeqRef.current === routineSeq;
                 const [detail, list] = await Promise.all([
-                  ailoraApi.getRoutineDetail(routineId),
+                  shouldRefreshDetail
+                    ? ailoraApi.getRoutineDetail(routineId)
+                    : Promise.resolve(null),
                   ailoraApi.listRoutines(),
                 ]);
-                setInspectRoutineDetail(detail);
+                if (
+                  detail &&
+                  inspectRoutineIdRef.current === routineId &&
+                  inspectRoutineSeqRef.current === routineSeq
+                ) {
+                  setInspectRoutineDetail(detail);
+                }
                 setRoutines(list.routines);
               }}
               onChangeExecutionBackend={async (routineId, patch) => {
+                const routineSeq = inspectRoutineSeqRef.current;
                 try {
                   await ailoraApi.updateRoutine(routineId, patch);
+                  const shouldRefreshDetail =
+                    inspectRoutineIdRef.current === routineId &&
+                    inspectRoutineSeqRef.current === routineSeq;
                   const [detail, list] = await Promise.all([
-                    ailoraApi.getRoutineDetail(routineId),
+                    shouldRefreshDetail
+                      ? ailoraApi.getRoutineDetail(routineId)
+                      : Promise.resolve(null),
                     ailoraApi.listRoutines(),
                   ]);
-                  if (inspectRoutineIdRef.current === routineId) {
+                  if (
+                    detail &&
+                    inspectRoutineIdRef.current === routineId &&
+                    inspectRoutineSeqRef.current === routineSeq
+                  ) {
                     setInspectRoutineDetail(detail);
                   }
                   setRoutines(list.routines);
@@ -6034,13 +6256,25 @@ function AppShell() {
                 seedComposerIdempotent(seed);
               }}
               onTriggerNow={async (routineId) => {
+                const routineSeq = inspectRoutineSeqRef.current;
                 await ailoraApi.triggerRoutine(routineId);
+                const shouldRefreshDetail =
+                  inspectRoutineIdRef.current === routineId &&
+                  inspectRoutineSeqRef.current === routineSeq;
                 const [detail, routineRes, runsRes] = await Promise.all([
-                  ailoraApi.getRoutineDetail(routineId),
+                  shouldRefreshDetail
+                    ? ailoraApi.getRoutineDetail(routineId)
+                    : Promise.resolve(null),
                   ailoraApi.listRoutines(),
                   ailoraApi.listRuns(),
                 ]);
-                setInspectRoutineDetail(detail);
+                if (
+                  detail &&
+                  inspectRoutineIdRef.current === routineId &&
+                  inspectRoutineSeqRef.current === routineSeq
+                ) {
+                  setInspectRoutineDetail(detail);
+                }
                 setRoutines(routineRes.routines);
                 setRuns(runsRes.items);
               }}
@@ -6059,55 +6293,56 @@ function AppShell() {
           </SurfaceBoundary>
         ) : null}
 
-        <MobileBottomNav
-          activeWorkspace={workspaceView === 'dialogue' ? 'chat' : workspaceView}
-          copy={copy}
-          hidden={
-            mobileBranchSheetOpen ||
-            settingsOpen ||
-            searchOpen ||
-            openDocKey !== null ||
-            inspectRunDetail !== null ||
-            inspectRoutineDetail !== null ||
-            inspectRequestDetail !== null ||
-            inspectBrowserSession !== null ||
-            companionPanelOpen ||
-            immersiveChromeHidden
-          }
-          unreadMailCount={mailboxData?.summary.unhandled_count ?? 0}
-          watchBadgeCount={goals.filter((g) => g.status === 'active').length}
-          activeCloudBrowserCount={
-            browserSessions.filter((s) => s.state !== 'closed' && s.provider !== 'extension-tab')
-              .length
-          }
-          onSelectWorkspace={(tab) => {
-            setSplitDocked(false);
-            setActiveBoardId(null);
-            setSelectedLibraryItemId(null);
-            if (tab === 'chat') {
-              if (workspaceView === 'dialogue') {
-                setMobileBranchSheetOpen((open) => !open);
-                return;
-              }
-              setMobileBranchSheetOpen(false);
-              runCalmViewTransition(() => setWorkspaceView('dialogue'));
-            } else if (tab === 'watch') {
-              setMobileBranchSheetOpen(false);
-              runCalmViewTransition(() => setWorkspaceView('watch'));
-            } else if (tab === 'collection') {
-              setMobileBranchSheetOpen(false);
-              runCalmViewTransition(() => setWorkspaceView('collection'));
-            } else if (tab === 'mailbox') {
-              setMobileBranchSheetOpen(false);
-              runCalmViewTransition(() => setWorkspaceView('mailbox'));
-              void refreshMailbox();
-            } else if (tab === 'browser') {
-              setMobileBranchSheetOpen(false);
-              runCalmViewTransition(() => setWorkspaceView('browser'));
-              void refreshBrowserWorkspace();
+        {!immersiveChromeHidden ? (
+          <MobileBottomNav
+            activeWorkspace={workspaceView === 'dialogue' ? 'chat' : workspaceView}
+            copy={copy}
+            hidden={
+              mobileBranchSheetOpen ||
+              settingsOpen ||
+              searchOpen ||
+              openDocKey !== null ||
+              inspectRunDetail !== null ||
+              inspectRoutineDetail !== null ||
+              inspectRequestDetail !== null ||
+              inspectBrowserSession !== null ||
+              companionPanelOpen
             }
-          }}
-        />
+            unreadMailCount={mailboxData?.summary.unhandled_count ?? 0}
+            watchBadgeCount={goals.filter((g) => g.status === 'active').length}
+            activeCloudBrowserCount={
+              browserSessions.filter((s) => s.state !== 'closed' && s.provider !== 'extension-tab')
+                .length
+            }
+            onSelectWorkspace={(tab) => {
+              setSplitDocked(false);
+              setActiveBoardId(null);
+              setSelectedLibraryItemId(null);
+              if (tab === 'chat') {
+                if (workspaceView === 'dialogue') {
+                  setMobileBranchSheetOpen((open) => !open);
+                  return;
+                }
+                setMobileBranchSheetOpen(false);
+                runCalmViewTransition(() => setWorkspaceView('dialogue'));
+              } else if (tab === 'watch') {
+                setMobileBranchSheetOpen(false);
+                runCalmViewTransition(() => setWorkspaceView('watch'));
+              } else if (tab === 'collection') {
+                setMobileBranchSheetOpen(false);
+                runCalmViewTransition(() => setWorkspaceView('collection'));
+              } else if (tab === 'mailbox') {
+                setMobileBranchSheetOpen(false);
+                runCalmViewTransition(() => setWorkspaceView('mailbox'));
+                void refreshMailbox();
+              } else if (tab === 'browser') {
+                setMobileBranchSheetOpen(false);
+                runCalmViewTransition(() => setWorkspaceView('browser'));
+                void refreshBrowserWorkspace();
+              }
+            }}
+          />
+        ) : null}
       </div>
     </AiloraMotionProvider>
   );

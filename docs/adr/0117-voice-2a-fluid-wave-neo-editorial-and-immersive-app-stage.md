@@ -62,7 +62,8 @@ Production usage across voice dictation, the default light reading surface, inte
 ### 2.4 Pillar 4 — Full-Bleed Immersive App Stage & Theme Independence
 
 - Introduce `data-stage="immersive-app"` for standalone app viewing: remove fixed `max-w-[960px]` caps, thick detail headers, and hardcoded `calc(100dvh - ...)` height subtractions in favor of an edge-to-edge `100dvh` Flex stage.
-- Render floating translucent top-left and top-right micro-capsules that reuse existing `splitDocked` / `onToggleDock` state and navigation controls without introducing duplicate toolbars.
+- In un-split full-screen app mode (desktop and compact mobile), fully unmount host top chrome (`TopCompanionBar`) and `MobileBottomNav` (enforced in CSS with `display: none !important; pointer-events: none !important;` and zero `:focus-within` or `Escape` chrome auto-reveal) so zero invisible overlay layers intercept embedded app headers or controls; split-screen desktop mode continues to show host chrome cleanly over the chat column.
+- Render a compact translucent dark frosted circular top-left `←` back button (with `title` exposing the app name and `>= 44×44px` hit target via `::before`, with no obstructing top-left title bar) alongside the top-right micro-capsule reusing existing `splitDocked` / `onToggleDock` and the `···` overflow menu, which houses `重命名` (`Rename`) opening a lightweight floating rename popover (`Enter` to save, `Escape`/Cancel/outside-click to dismiss) for both boards and HTML items.
 - Update `board-bridge.ts` so complete HTML documents (`hasFullDoc === true`) no longer receive forced host `body` background or serif heading overrides; expose opt-in `--ailora-host-*` CSS custom properties while retaining safe host typography/surface defaults for partial HTML fragments.
 
 ### 2.5 Pillar 5 — Permanent Attention Dismissal & Multi-Step Prose Separation

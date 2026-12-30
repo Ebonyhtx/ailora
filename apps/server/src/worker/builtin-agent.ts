@@ -82,7 +82,7 @@ import {
   resolveWorkerCompactionThresholds,
   retrieveRelevantContext,
 } from './context-compaction.js';
-import { buildWorkspaceRepoMap, formatRepoMapPrompt } from './repo-map.js';
+import { EMPTY_WORKSPACE_FACT, buildWorkspaceRepoMap, formatRepoMapPrompt } from './repo-map.js';
 import {
   buildToolTranscript,
   buildUnpersistedStepTranscript,
@@ -108,6 +108,35 @@ import { projectModelText } from '../llm/projection.js';
 
 export interface WorkerStreamProgressOptions {
   readonly onStreamProgress?: ((event: LlmStreamActivityEvent) => void) | undefined;
+  readonly onClearLiveActivity?: (() => void) | undefined;
+  readonly transientRecoveryBackoffMs?: readonly number[] | undefined;
+}
+
+function sleepForTransientRecovery(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error
+        ? signal.reason
+        : new AiloraError('ERR_CANCELLED', 'Aborted before transient recovery backoff'),
+    );
+  }
+  if (delayMs <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new AiloraError('ERR_CANCELLED', 'Aborted during transient recovery backoff'),
+      );
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 const INBOUND_EMAIL_HIDDEN_WORKER_TOOLS = new Set(['save_skill', 'git', 'mcp_list_tools']);
@@ -2264,7 +2293,12 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         : []),
       ...(initialRepoMapSection.trim()
         ? ['', wrapVerifierUntrusted(initialRepoMapSection, 'repo-map')]
-        : []),
+        : role === 'worker' &&
+            initialRepoMap.fileCount === 0 &&
+            !workspaceSeedInfo &&
+            !preloadedExistingHtml
+          ? ['', EMPTY_WORKSPACE_FACT]
+          : []),
       ...(initialLibraryReads.length > 0
         ? [
             '',
@@ -2491,6 +2525,9 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       if (drained.length > 0) bufferedSteers.push(...drained);
       return bufferedSteers.length > 0;
     };
+    const MAX_TRANSIENT_ROUND_RECOVERIES = 2;
+    const DEFAULT_TRANSIENT_RECOVERY_BACKOFF_MS = [2_000, 5_000] as const;
+    let transientRoundRecoveries = 0;
     for (let round = 0; round < maxLoops; round += 1) {
       activeRound = round;
       if (Date.now() - loopStartedAt > spec.timeoutMs) {
@@ -2771,33 +2808,108 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             : 'build'
           : 'offline';
       const sharedWorkerCacheKey = `ailora:worker:${role}:${workerSandboxKey}:${options.appMode ? 'app' : 'gen'}${inboundEmailTainted ? ':email' : ''}${goalWorkspaceSection ? ':goal' : ''}:v1`;
-      const gen = await ctx.gateway.generateText({
-        tier: workerModelTier,
-        scenario: 'creation',
-        plane: 'capabilities',
-        layer: role === 'verifier' ? 'verifier' : 'worker',
-        usageScope: role === 'verifier' ? 'verifier' : 'worker',
-        traceId: spec.traceId,
-        runId: spec.runId,
-        cacheKey: sharedWorkerCacheKey,
-        prefixSha256: workerSystemPrefixSha256,
-        system: effectiveSystemPrompt,
-        messages,
-        tools,
-        maxSteps: 12,
-        // `finish` is terminal; human-interruption states (browser takeover, approval, checkpoint)
-        // also halt the step loop immediately so the worker yields without wasting an extra turn.
-        stopWhenToolNames: ['finish'],
-        stopWhen: () =>
-          Boolean(
-            state.pendingBrowserTakeover ||
-            state.pendingApproval ||
-            state.pendingCheckpoint ||
-            state.pendingPaymentReconfirm,
-          ),
-        abortSignal: ctx.abortSignal,
-        ...(ctx.onStreamProgress ? { onStreamProgress: ctx.onStreamProgress } : {}),
-      });
+      let gen: Awaited<ReturnType<typeof ctx.gateway.generateText>>;
+      try {
+        gen = await ctx.gateway.generateText({
+          tier: workerModelTier,
+          scenario: 'creation',
+          plane: 'capabilities',
+          layer: role === 'verifier' ? 'verifier' : 'worker',
+          usageScope: role === 'verifier' ? 'verifier' : 'worker',
+          traceId: spec.traceId,
+          runId: spec.runId,
+          cacheKey: sharedWorkerCacheKey,
+          prefixSha256: workerSystemPrefixSha256,
+          system: effectiveSystemPrompt,
+          messages,
+          tools,
+          maxSteps: 12,
+          // `finish` is terminal; human-interruption states (browser takeover, approval, checkpoint)
+          // also halt the step loop immediately so the worker yields without wasting an extra turn.
+          stopWhenToolNames: ['finish'],
+          stopWhen: () =>
+            Boolean(
+              state.pendingBrowserTakeover ||
+              state.pendingApproval ||
+              state.pendingCheckpoint ||
+              state.pendingPaymentReconfirm,
+            ),
+          abortSignal: ctx.abortSignal,
+          ...(ctx.onStreamProgress ? { onStreamProgress: ctx.onStreamProgress } : {}),
+        });
+      } catch (rawGenErr) {
+        ctx.onClearLiveActivity?.();
+        let mergedPartialMessages = false;
+        if (
+          rawGenErr instanceof AiloraError &&
+          Array.isArray(rawGenErr.details?.['partial_response_messages']) &&
+          rawGenErr.details['partial_response_messages'].length > 0
+        ) {
+          const normalizedPartial = completeMissingToolResults(
+            rawGenErr.details['partial_response_messages'] as readonly ModelMessage[],
+          );
+          if (normalizedPartial.length > 0) {
+            mergedPartialMessages = true;
+            carryToolMessages = true;
+            for (const message of normalizedPartial) {
+              messages.push(message);
+            }
+            if (
+              workerSystemTokens + estimateMessagesTokens(messages) >
+              workerCompactionThresholds.triggerTokens
+            ) {
+              compactPersistentMessages(messages, buildResumeContextSection(ctx.db, spec.runId), {
+                triggerTokens: workerCompactionThresholds.triggerTokens,
+                targetTokens: workerCompactionThresholds.targetTokens,
+                systemTokens: workerSystemTokens,
+              });
+            }
+            sentMessageCount = messages.length;
+            persistConversation();
+          }
+        }
+        const timeoutPhase =
+          rawGenErr instanceof AiloraError ? rawGenErr.details?.['timeout_phase'] : undefined;
+        const isTransientCode =
+          rawGenErr instanceof AiloraError &&
+          (rawGenErr.code === 'ERR_LLM_TIMEOUT' ||
+            rawGenErr.code === 'ERR_LLM_RATE_LIMIT' ||
+            (rawGenErr.code as string) === 'ERR_LLM_OVERLOADED');
+        const isNonRecoverablePhase =
+          timeoutPhase === 'stream_max_duration' ||
+          timeoutPhase === 'stream_max_bytes' ||
+          timeoutPhase === 'degenerate_stream' ||
+          timeoutPhase === 'caller_abort';
+        const hasPendingHumanInterruption = Boolean(
+          state.pendingApproval ||
+          state.pendingCheckpoint ||
+          state.pendingBrowserTakeover ||
+          state.pendingPaymentReconfirm,
+        );
+        const hasUncapturedRoundSteps =
+          !mergedPartialMessages && getMaxStepIndex(ctx.db, spec.runId) > roundStartStepIndex;
+        const canAutoResume =
+          !ctx.abortSignal?.aborted &&
+          rawGenErr instanceof AiloraError &&
+          rawGenErr.retryable &&
+          isTransientCode &&
+          rawGenErr.code !== 'ERR_LLM_DEGENERATE_STREAM' &&
+          !isNonRecoverablePhase &&
+          !hasPendingHumanInterruption &&
+          !hasUncapturedRoundSteps &&
+          !state.finishAccepted &&
+          transientRoundRecoveries < MAX_TRANSIENT_ROUND_RECOVERIES;
+        if (!canAutoResume) {
+          throw rawGenErr;
+        }
+        const backoffSchedule =
+          ctx.transientRecoveryBackoffMs ?? DEFAULT_TRANSIENT_RECOVERY_BACKOFF_MS;
+        const delayMs = backoffSchedule[transientRoundRecoveries] ?? 5_000;
+        transientRoundRecoveries += 1;
+        await sleepForTransientRecovery(delayMs, ctx.abortSignal);
+        round -= 1;
+        continue;
+      }
 
       if (hasCheckpointDecision && !checkpointInjectionMarked) {
         ctx.markCheckpointInjected?.(checkpointDecisionIds);

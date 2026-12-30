@@ -104,6 +104,7 @@ export const ModelRouteCandidateSchema = z
     cacheWriteCostPer1M: z.number().nonnegative().optional(),
     responseHeaderTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
     streamIdleTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
+    streamChunkIdleTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
   })
   .strict()
   .superRefine((val, ctx) => {
@@ -149,6 +150,7 @@ export const ModelProfileSchema = z
     cacheWriteCostPer1M: z.number().nonnegative().optional(),
     responseHeaderTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
     streamIdleTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
+    streamChunkIdleTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
   })
   .strict()
   .superRefine((val, ctx) => {
@@ -229,6 +231,7 @@ export const ModelEntryV2Schema = z
     cacheWriteCostPer1M: z.number().nonnegative().optional(),
     responseHeaderTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
     streamIdleTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
+    streamChunkIdleTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
     enabled: z.boolean().default(true),
   })
   .strict();
@@ -247,6 +250,7 @@ export const ProviderEntryV2Schema = z
     allowPrivateHost: z.boolean().optional(),
     responseHeaderTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
     streamIdleTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
+    streamChunkIdleTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
     enabled: z.boolean().default(true),
     models: z.array(ModelEntryV2Schema).max(64),
   })
@@ -357,6 +361,9 @@ function normalizeCandidate(r: z.input<typeof ModelRouteCandidateSchema>): Model
       ? { responseHeaderTimeoutMs: r.responseHeaderTimeoutMs }
       : {}),
     ...(r.streamIdleTimeoutMs !== undefined ? { streamIdleTimeoutMs: r.streamIdleTimeoutMs } : {}),
+    ...(r.streamChunkIdleTimeoutMs !== undefined
+      ? { streamChunkIdleTimeoutMs: r.streamChunkIdleTimeoutMs }
+      : {}),
   };
 }
 
@@ -405,6 +412,9 @@ function profileFromCandidate(
       ? { responseHeaderTimeoutMs: c.responseHeaderTimeoutMs }
       : {}),
     ...(c.streamIdleTimeoutMs !== undefined ? { streamIdleTimeoutMs: c.streamIdleTimeoutMs } : {}),
+    ...(c.streamChunkIdleTimeoutMs !== undefined
+      ? { streamChunkIdleTimeoutMs: c.streamChunkIdleTimeoutMs }
+      : {}),
   };
 }
 
@@ -640,6 +650,9 @@ export function synthesizeProvidersV2FromStudio(studio: ModelStudioConfig): Prov
       ...(prof.streamIdleTimeoutMs !== undefined
         ? { streamIdleTimeoutMs: prof.streamIdleTimeoutMs }
         : {}),
+      ...(prof.streamChunkIdleTimeoutMs !== undefined
+        ? { streamChunkIdleTimeoutMs: prof.streamChunkIdleTimeoutMs }
+        : {}),
       enabled: true,
     };
     prv.models.push(modelEntry);
@@ -759,6 +772,12 @@ export function compileProvidersV2ToStudio(v2: ProvidersConfigV2): ModelStudioCo
           : {}),
         ...((mdl.streamIdleTimeoutMs ?? prv.streamIdleTimeoutMs) !== undefined
           ? { streamIdleTimeoutMs: mdl.streamIdleTimeoutMs ?? prv.streamIdleTimeoutMs }
+          : {}),
+        ...((mdl.streamChunkIdleTimeoutMs ?? prv.streamChunkIdleTimeoutMs) !== undefined
+          ? {
+              streamChunkIdleTimeoutMs:
+                mdl.streamChunkIdleTimeoutMs ?? prv.streamChunkIdleTimeoutMs,
+            }
           : {}),
       });
     }

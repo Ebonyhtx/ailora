@@ -1958,6 +1958,8 @@ export class ModelGateway {
       for (let attempt = 1; attempt <= this.maxAttemptsPerRoute; attempt++) {
         const startedAt = performance.now();
         let executeSawStepActivity = false;
+        let completedResponseMessages: ModelMessage[] = [];
+        let openStepExecutedTool = false;
         try {
           const stripFields = this.getStripFieldsForRoute(candidate);
           const computeHinted = (activeStrip: ReadonlySet<string>) =>
@@ -1976,6 +1978,11 @@ export class ModelGateway {
 
           const executeWithOptions = async (overrideStrip?: ReadonlySet<string>) => {
             executeSawStepActivity = false;
+            completedResponseMessages = [];
+            openStepExecutedTool = false;
+            let executeSawStreamError = false;
+            const completedStepBuckets = new Map<number, ModelMessage[]>();
+            let nextFallbackStepIdx = 0;
             const activeStrip = overrideStrip ?? stripFields;
             const runtimeOpts: CreateLanguageModelRuntimeOptions = {
               ...(req.cacheKey && !activeStrip.has('prompt_cache_key')
@@ -2023,6 +2030,7 @@ export class ModelGateway {
                     ...(prepareStep ? { prepareStep } : {}),
                     onToolExecutionStart: (event: unknown) => {
                       executeSawStepActivity = true;
+                      openStepExecutedTool = true;
                       const toolCall = (
                         event as {
                           readonly toolCall?: {
@@ -2045,23 +2053,51 @@ export class ModelGateway {
                   }
                 : {}),
               onStepFinish: (step: {
+                readonly stepNumber?: number | undefined;
+                readonly finishReason?: string | undefined;
                 readonly text: string;
                 readonly reasoningText?: string | undefined;
                 readonly toolCalls: readonly { readonly toolName: string }[];
                 readonly toolResults: readonly unknown[];
                 readonly files: readonly unknown[];
                 readonly sources: readonly unknown[];
+                readonly response?:
+                  { readonly messages?: readonly unknown[] | undefined } | undefined;
               }) => {
+                const stepFailed = step.finishReason === 'error' || executeSawStreamError;
                 const toolNames = extractStepToolNames(step);
+                const rawStepMessages = step.response?.messages;
+                const hasStepMessages =
+                  Array.isArray(rawStepMessages) && rawStepMessages.length > 0;
                 if (
                   step.text.length > 0 ||
                   (step.reasoningText?.length ?? 0) > 0 ||
                   toolNames.length > 0 ||
                   step.toolResults.length > 0 ||
                   step.files.length > 0 ||
-                  step.sources.length > 0
+                  step.sources.length > 0 ||
+                  hasStepMessages
                 ) {
                   executeSawStepActivity = true;
+                }
+                if (!stepFailed) {
+                  openStepExecutedTool = false;
+                  if (hasStepMessages) {
+                    const bucketKey =
+                      typeof step.stepNumber === 'number' && Number.isFinite(step.stepNumber)
+                        ? step.stepNumber
+                        : nextFallbackStepIdx++;
+                    completedStepBuckets.set(bucketKey, [
+                      ...(rawStepMessages as readonly ModelMessage[]),
+                    ]);
+                    const orderedKeys = [...completedStepBuckets.keys()].sort((a, b) => a - b);
+                    const flattened: ModelMessage[] = [];
+                    for (const key of orderedKeys) {
+                      const bucket = completedStepBuckets.get(key);
+                      if (bucket) flattened.push(...bucket);
+                    }
+                    completedResponseMessages = completeMissingToolResults(flattened);
+                  }
                 }
                 req.onStepFinish?.({ toolNames });
               },
@@ -2086,6 +2122,7 @@ export class ModelGateway {
                 ...commonCallOptions,
                 abortSignal: combinedSignal,
                 onError: (event) => {
+                  executeSawStreamError = true;
                   if (streamError === undefined) streamError = event.error;
                 },
               });
@@ -2254,6 +2291,9 @@ export class ModelGateway {
                     break;
                   }
                   case 'finish-step': {
+                    if (part.finishReason !== 'error' && !executeSawStreamError) {
+                      openStepExecutedTool = false;
+                    }
                     const stepLatencyMs = Math.max(
                       1,
                       Math.round(performance.now() - stepStartedAtMs),
@@ -2312,8 +2352,10 @@ export class ModelGateway {
                     break;
                   }
                   case 'error': {
+                    executeSawStreamError = true;
                     if (streamError === undefined) streamError = part.error;
-                    break;
+                    degenerateAbortController.abort(streamError);
+                    throw streamError;
                   }
                   default:
                     break;
@@ -2461,10 +2503,26 @@ export class ModelGateway {
             throw rawErr;
           }
           const details = classifyErrorDetails(rawErr, req.traceId);
+          const isNonRetryableBreakerOrQuota =
+            isRunawayStreamBreaker(details) || details.errorClass === 'quota';
+          const effectiveError =
+            isNonRetryableBreakerOrQuota && details.error.retryable
+              ? new AiloraError(details.error.code, details.error.message, {
+                  httpStatus: details.error.httpStatus,
+                  retryable: false,
+                  ...(details.error.traceId !== undefined
+                    ? { traceId: details.error.traceId }
+                    : {}),
+                  ...(details.error.details !== undefined
+                    ? { details: details.error.details }
+                    : {}),
+                  cause: details.error.cause ?? rawErr,
+                })
+              : details.error;
           if (req.abortSignal?.aborted) {
-            throw details.error;
+            throw effectiveError;
           }
-          lastError = details.error;
+          lastError = effectiveError;
           if (details.cooldownMs > 0) {
             const signature = this.cooldownSignatureForError(candidate, details.errorClass);
             failedSignatures.add(signature);
@@ -2473,9 +2531,45 @@ export class ModelGateway {
 
           // Never blindly retry from messages[0] or fail over to another candidate after a tool
           // or earlier step already executed: re-running from the start would duplicate side
-          // effects and throw away completed work.
+          // effects and throw away completed work. When earlier steps completed cleanly and the
+          // current open step has not executed any tool, attach the completed-step snapshot so
+          // the outer worker loop can persist and resume without re-running completed tools.
           if (executeSawStepActivity) {
-            throw details.error;
+            if (
+              effectiveError.retryable &&
+              !isRunawayStreamBreaker(details) &&
+              details.errorClass !== 'auth' &&
+              details.errorClass !== 'billing' &&
+              details.errorClass !== 'quota' &&
+              !openStepExecutedTool &&
+              completedResponseMessages.length > 0
+            ) {
+              throw new AiloraError(details.error.code, details.error.message, {
+                httpStatus: details.error.httpStatus,
+                retryable: true,
+                ...(details.error.traceId !== undefined ? { traceId: details.error.traceId } : {}),
+                cause: details.error.cause ?? rawErr,
+                details: {
+                  ...(details.error.details ?? {}),
+                  partial_response_messages: completedResponseMessages,
+                },
+              });
+            }
+            if (effectiveError.retryable) {
+              throw new AiloraError(effectiveError.code, effectiveError.message, {
+                httpStatus: effectiveError.httpStatus,
+                retryable: false,
+                ...(effectiveError.traceId !== undefined
+                  ? { traceId: effectiveError.traceId }
+                  : {}),
+                cause: effectiveError.cause ?? rawErr,
+                details: {
+                  ...(effectiveError.details ?? {}),
+                  unrecoverable_step_activity: true,
+                },
+              });
+            }
+            throw effectiveError;
           }
 
           // Route-level failures (auth, billing, quota, invalid request, network, etc.) fall

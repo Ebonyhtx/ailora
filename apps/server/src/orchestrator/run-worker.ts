@@ -895,7 +895,14 @@ export class RunWorker {
         briefVersion: getRunBriefVersion(this.db, run.id),
         ...(this.options?.onSkillOutcome ? { onSkillOutcome: this.options.onSkillOutcome } : {}),
         abortSignal,
-        ...(trackLiveActivity ? { onStreamProgress: workerOnStreamProgress } : {}),
+        ...(trackLiveActivity
+          ? {
+              onStreamProgress: workerOnStreamProgress,
+              onClearLiveActivity: () => {
+                this.liveActivityRegistry?.clear(run.id);
+              },
+            }
+          : {}),
         onProgress: (state: ProgressState, reason: string) => {
           this.emitRunProgress(run, state, reason);
         },
