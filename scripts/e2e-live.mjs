@@ -2354,17 +2354,18 @@ async function main() {
           await avatarPage.close();
         }
 
-        // Real Collection embedded preview (Phase 0 / ADR-0082): a long HTML app must keep
-        // the iframe's real viewport, scroll internally, and preserve normal Web semantics
+        // Real Collection embedded preview (Phase 0 / ADR-0082 + ADR-0117): a long HTML app
+        // fills the full-bleed y=0..100dvh immersive stage, scrolls internally, leaves 56px
+        // top clearance for floating host micro-capsules, and preserves normal Web semantics
         // (TOC jump, back-to-top, sticky, fixed, 100vh, scroll events) instead of auto-height.
         const longPreviewHtml = [
           '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" /><style>',
           'html, body { margin: 0; padding: 0; }',
           'body { font-family: system-ui, sans-serif; background: #f6f1e7; color: #2b2319; }',
-          '#bar { position: sticky; top: 0; z-index: 20; display: flex; gap: 8px; align-items: center; height: 56px; padding: 0 12px; background: #fffaf0; border-bottom: 1px solid #ddcfb8; }',
+          '#bar { position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 56px 12px 8px; background: #fffaf0; border-bottom: 1px solid #ddcfb8; }',
           '#bar button { min-height: 44px; padding: 0 12px; }',
           '#hero { height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; background: #efe4d0; }',
-          'section.block { min-height: 120vh; padding: 84px 20px 28px; border-top: 1px solid #d8c9b2; font-size: 28px; font-weight: 600; }',
+          'section.block { min-height: 120vh; padding: 124px 20px 28px; border-top: 1px solid #d8c9b2; font-size: 28px; font-weight: 600; }',
           '#fixed-badge { position: fixed; right: 12px; bottom: 12px; z-index: 30; background: #2b2319; color: #fffaf0; padding: 8px 12px; border-radius: 999px; }',
           '</style></head><body>',
           '<header id="bar"><strong>长卷预览</strong><button id="toc-6" type="button">跳到第六节</button><button id="top" type="button">回到顶部</button></header>',
@@ -2522,11 +2523,17 @@ async function main() {
           );
           await frame.waitForSelector('#toc-6', { timeout: 8_000 });
           const iframeMeta = await previewIframe.evaluate((el) => ({
+            top: el.getBoundingClientRect().top,
             width: el.getBoundingClientRect().width,
             height: el.getBoundingClientRect().height,
             inlineHeight: el.style.height,
             autoHeightAttr: el.getAttribute('data-auto-height'),
           }));
+          if (iframeMeta.top > 1) {
+            throw new Error(
+              `Collection preview iframe did not start at full-bleed y=0: ${JSON.stringify(iframeMeta)}`,
+            );
+          }
           if (iframeMeta.inlineHeight || iframeMeta.autoHeightAttr !== null) {
             throw new Error(
               `Collection preview kept dynamic height plumbing: ${JSON.stringify(iframeMeta)}`,
@@ -2629,8 +2636,14 @@ async function main() {
           await previewPage.setViewportSize({ width: 390, height: 844 });
           await previewPage.waitForTimeout(350);
           const mobileFrameMeta = await previewIframe.evaluate((el) => ({
+            top: el.getBoundingClientRect().top,
             height: el.getBoundingClientRect().height,
           }));
+          if (mobileFrameMeta.top > 1) {
+            throw new Error(
+              `Mobile preview iframe did not start at full-bleed y=0: ${JSON.stringify(mobileFrameMeta)}`,
+            );
+          }
           const mobileEmbeddedInitial = await assertFrameSemantics(frame, 'embedded-mobile');
           if (Math.abs(mobileEmbeddedInitial.innerHeight - mobileFrameMeta.height) > 4) {
             throw new Error(
