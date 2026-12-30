@@ -320,10 +320,17 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     expect(onImmersiveStageChange).toHaveBeenLastCalledWith(false);
   });
 
-  it('removes legacy hardcoded calc(100dvh - 176/156/210px) preview heights in desk-panels.css', () => {
+  it('removes legacy hardcoded calc(100dvh - 176/156/210px) preview heights and keeps capsules non-occluding in desk-panels.css', () => {
     const panelsCss = readFileSync(resolve(WEB_ROOT, 'src/styles/desk-panels.css'), 'utf8');
     expect(panelsCss).toContain(".workspace-surface[data-stage='immersive-app']");
     expect(panelsCss).toContain('height: 100dvh;');
+    expect(panelsCss).toContain('.immersive-app-stage-bar {');
+    expect(panelsCss).toContain(
+      ".desk-stage[data-immersive-chrome-hidden='true'] .mobile-mini-portrait-corner",
+    );
+    const capsuleRuleMatch = panelsCss.match(/\.immersive-app-capsule\s*\{[^}]*\}/);
+    expect(capsuleRuleMatch).toBeTruthy();
+    expect(capsuleRuleMatch![0]).not.toContain('position: absolute');
     expect(panelsCss).not.toContain('calc(100dvh - 176px)');
     expect(panelsCss).not.toContain('calc(100dvh - 156px)');
     expect(panelsCss).not.toContain('calc(100dvh - 210px)');

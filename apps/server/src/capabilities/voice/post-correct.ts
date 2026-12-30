@@ -102,14 +102,13 @@ export async function runGuardedVoicePostCorrection(input: {
         once: true,
       });
     });
-    const correctorPromise = Promise.resolve()
-      .then(() =>
-        input.corrector({
-          systemPrompt: buildVoicePostCorrectionPrompt(safeHotwords),
-          userText: original,
-          signal: controller.signal,
-        }),
-      )
+    const correctorPromise = Promise.resolve(
+      input.corrector({
+        systemPrompt: buildVoicePostCorrectionPrompt(safeHotwords),
+        userText: original,
+        signal: controller.signal,
+      }),
+    )
       .then((value) => ({ kind: 'value' as const, value }))
       .catch((err: unknown) => ({
         kind: 'error' as const,

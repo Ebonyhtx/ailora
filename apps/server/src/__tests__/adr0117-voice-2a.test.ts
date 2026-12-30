@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { serve } from '@hono/node-server';
 import WebSocket from 'ws';
@@ -262,7 +263,7 @@ describe('ADR-0117: Voice 2A local anti-duplication, hotword post-correction, Va
 
   it('voice-sidecar.py prevents duplicate finals on stop_session, normalizes lang, caches SenseVoice recognizers, and falls back when create_stream lacks hotwords kwarg', () => {
     const py = findPythonBinary();
-    const scriptPath = resolve(process.cwd(), 'apps/server/scripts/voice-sidecar.py');
+    const scriptPath = fileURLToPath(new URL('../../scripts/voice-sidecar.py', import.meta.url));
     const pythonCheck = `
 import base64, importlib.util, json, struct
 from pathlib import Path
@@ -399,7 +400,7 @@ assert len(engine.offline_recognizers) <= 3
 
 print(json.dumps({"ok": True, "finals": finals, "langs": created_languages}))
 `;
-    const out = execFileSync(py.bin, [...py.prefixArgs, '-c', pythonCheck], {
+    const out = execFileSync(py.bin, [...py.prefixArgs, '-B', '-c', pythonCheck], {
       encoding: 'utf8',
       timeout: 10_000,
       windowsHide: true,

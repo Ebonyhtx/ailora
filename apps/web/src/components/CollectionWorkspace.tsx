@@ -1762,340 +1762,346 @@ export function CollectionWorkspace({
         >
           {dragOverOverlay}
 
-          {/* Top-Left Floating Micro-Capsule: Back + Inline-Renamable App Title */}
-          <div className="immersive-app-capsule immersive-app-capsule-left">
-            <button
-              type="button"
-              onClick={() => {
-                runCalmViewTransition(() => {
-                  onSelectBoard(null);
-                  setSelectedItemId(null);
-                  setViewingFilesTree(false);
-                  setViewingTrash(false);
-                  setConfirmEmptyTrash(false);
-                  if (docked) onToggleDock();
-                });
-              }}
-              aria-label={copy.backLabel}
-              className="immersive-capsule-icon-btn"
-            >
-              <ArrowLeft size={18} aria-hidden="true" />
-            </button>
-
-            {renamingDetail && (activeBoard || activeItem) ? (
-              <form
-                onSubmit={(e) => void handleSaveDetailTitle(e)}
-                className="immersive-capsule-rename-form"
-              >
-                <input
-                  type="text"
-                  value={detailTitleDraft}
-                  aria-label={copy.fieldTitleLabel}
-                  onChange={(e) => setDetailTitleDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setRenamingDetail(false);
-                    }
-                  }}
-                  autoFocus
-                  className="immersive-capsule-rename-input ailora-serif"
-                />
-                <button
-                  type="submit"
-                  aria-label={copy.docSaveBtn}
-                  className="immersive-capsule-icon-btn"
-                >
-                  <AnimatedCheck size={16} weight="fill" />
-                </button>
-              </form>
-            ) : (
+          <div className="immersive-app-stage-bar">
+            {/* Top-Left Floating Micro-Capsule: Back + Inline-Renamable App Title */}
+            <div className="immersive-app-capsule immersive-app-capsule-left">
               <button
                 type="button"
                 onClick={() => {
-                  setDetailTitleDraft(activeBoard?.title ?? activeItem?.title ?? '');
-                  setRenamingDetail(true);
+                  runCalmViewTransition(() => {
+                    onSelectBoard(null);
+                    setSelectedItemId(null);
+                    setViewingFilesTree(false);
+                    setViewingTrash(false);
+                    setConfirmEmptyTrash(false);
+                    if (docked) onToggleDock();
+                  });
                 }}
-                title={activeBoard?.title ?? activeItem?.title}
-                className="immersive-capsule-title-btn"
-              >
-                <h1 className="immersive-capsule-title ailora-serif">{activeHeaderTitle}</h1>
-                <Pencil
-                  size={14}
-                  weight="regular"
-                  aria-hidden="true"
-                  className="immersive-capsule-title-edit"
-                />
-              </button>
-            )}
-          </div>
-
-          {/* Top-Right Floating Micro-Capsule: Split Toggle (onToggleDock) + Overflow Actions */}
-          <div
-            className="immersive-app-capsule immersive-app-capsule-right"
-            data-menu-open={immersiveMenuOpen ? 'true' : undefined}
-          >
-            {!activeBoard &&
-            activeItem &&
-            activeItemKind === 'html' &&
-            activeItem.presentation_surface !== 'app_bundle' ? (
-              <Tooltip label={copy.collection.sourceTab}>
-                <button
-                  type="button"
-                  className="immersive-capsule-icon-btn"
-                  aria-label={copy.collection.sourceTab}
-                  onClick={() => {
-                    setImmersiveMenuOpen(false);
-                    setHtmlViewMode('source');
-                  }}
-                >
-                  <Code2 size={17} aria-hidden="true" />
-                </button>
-              </Tooltip>
-            ) : null}
-
-            {allowDockSplit ? (
-              <Tooltip label={docked ? copy.navExpandFull : copy.navDockSplit}>
-                <button
-                  type="button"
-                  className="immersive-capsule-icon-btn"
-                  aria-label={docked ? copy.navExpandFull : copy.navDockSplit}
-                  onClick={onToggleDock}
-                >
-                  {docked ? (
-                    <Maximize2 size={17} aria-hidden="true" />
-                  ) : (
-                    <PanelRight size={17} aria-hidden="true" />
-                  )}
-                </button>
-              </Tooltip>
-            ) : null}
-
-            <div ref={immersiveMenuRef} className="relative">
-              <button
-                type="button"
+                aria-label={copy.backLabel}
                 className="immersive-capsule-icon-btn"
-                aria-label={copy.collection.manageCollectionAria}
-                aria-haspopup="menu"
-                aria-expanded={immersiveMenuOpen}
-                onClick={() => setImmersiveMenuOpen((open) => !open)}
               >
-                <Ellipsis size={18} aria-hidden="true" />
+                <ArrowLeft size={18} aria-hidden="true" />
               </button>
-              {immersiveMenuOpen ? (
-                <div
-                  role="menu"
-                  data-immersive-menu="open"
-                  aria-label={copy.collection.manageCollectionAria}
-                  className="source-filter-menu immersive-overflow-menu"
+
+              {renamingDetail && (activeBoard || activeItem) ? (
+                <form
+                  onSubmit={(e) => void handleSaveDetailTitle(e)}
+                  className="immersive-capsule-rename-form"
                 >
-                  {activeBoard && activeBoardCfg ? (
-                    <>
-                      {onEditAppInChat ? (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setImmersiveMenuOpen(false);
-                            onEditAppInChat(activeBoard.title);
-                          }}
-                          className="source-filter-item"
-                        >
-                          <span className="inline-flex items-center gap-2">
-                            <AnimatedSparkle size={15} weight="regular" />
-                            <span>{copy.editAppBtn}</span>
-                          </span>
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setImmersiveMenuOpen(false);
-                          onCiteToChat({
-                            id: `board:${activeBoard.id}`,
-                            kind: 'board',
-                            title: activeBoard.title,
-                            subtitle: copy.collection.appBadge,
-                            board_id: activeBoard.id,
-                            ...(activeBoard.entry_library_item_id
-                              ? { library_item_id: activeBoard.entry_library_item_id }
-                              : {}),
-                          });
-                        }}
-                        className="source-filter-item"
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          <CornerUpRight size={15} aria-hidden="true" />
-                          <span>{copy.citeToChat}</span>
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setImmersiveMenuOpen(false);
-                          void onPatchBoard(activeBoard.id, {
-                            pinned_to_rail: activeBoard.pinned_to_rail !== 1,
-                            archived_to_home_at:
-                              activeBoard.pinned_to_rail === 1 ? new Date().toISOString() : null,
-                          }).catch(() => setActionError(copy.collectionActionFailed));
-                        }}
-                        className="source-filter-item"
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          {activeBoard.pinned_to_rail === 1 ? (
-                            <PinOff size={15} aria-hidden="true" />
-                          ) : (
-                            <Pin size={15} aria-hidden="true" />
-                          )}
-                          <span>
-                            {activeBoard.pinned_to_rail === 1
-                              ? copy.moveToCollection
-                              : copy.pinToRibbon}
-                          </span>
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setImmersiveMenuOpen(false);
-                          setDeleteTarget({ kind: 'board', id: activeBoard.id, mode: 'trash' });
-                        }}
-                        className="source-filter-item immersive-overflow-item-danger"
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          <AnimatedTrash size={15} weight="regular" />
-                          <span>{copy.branchDelete}</span>
-                        </span>
-                      </button>
-                    </>
-                  ) : activeItem ? (
-                    <>
-                      {onEditAppInChat ? (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setImmersiveMenuOpen(false);
-                            onEditAppInChat(activeItem.title);
-                          }}
-                          className="source-filter-item"
-                        >
-                          <span className="inline-flex items-center gap-2">
-                            <AnimatedSparkle size={15} weight="regular" />
-                            <span>{copy.editAppBtn}</span>
-                          </span>
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setImmersiveMenuOpen(false);
-                          onCiteToChat({
-                            id: `lib:${activeItem.id}`,
-                            kind: 'library',
-                            title: formatDisplayTitle(activeItem.title, copy, activeItem.mime_type),
-                            library_item_id: activeItem.id,
-                            ...(rawText ? { content: rawText.slice(0, 8000) } : {}),
-                          });
-                        }}
-                        className="source-filter-item"
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          <CornerUpRight size={15} aria-hidden="true" />
-                          <span>{copy.citeToChat}</span>
-                        </span>
-                      </button>
-                      {onPromoteLibraryToBoard &&
-                      activeItem.presentation_surface !== 'app_bundle' ? (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          disabled={promotingBoard}
-                          onClick={() => {
-                            setImmersiveMenuOpen(false);
-                            setActionError(null);
-                            setPromotingBoard(true);
-                            void onPromoteLibraryToBoard(activeItem.id)
-                              .catch(() => setActionError(copy.collectionActionFailed))
-                              .finally(() => setPromotingBoard(false));
-                          }}
-                          className="source-filter-item"
-                        >
-                          <span className="inline-flex items-center gap-2">
-                            <Pin size={15} aria-hidden="true" />
-                            <span>{copy.pinToRibbon}</span>
-                          </span>
-                        </button>
-                      ) : null}
-                      {isRevisionHistoryEligibleItem(activeItem) ? (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setImmersiveMenuOpen(false);
-                            setHistoryOpen(true);
-                          }}
-                          className="source-filter-item"
-                        >
-                          <span className="inline-flex items-center gap-2">
-                            <History size={15} aria-hidden="true" />
-                            <span>{copy.collection.revisionHistoryBtn}</span>
-                          </span>
-                        </button>
-                      ) : null}
-                      {activeItem.presentation_surface !== 'app_bundle' ? (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setImmersiveMenuOpen(false);
-                            setHtmlViewMode('source');
-                          }}
-                          className="source-filter-item"
-                        >
-                          <span className="inline-flex items-center gap-2">
-                            <Code2 size={15} aria-hidden="true" />
-                            <span>{copy.collection.sourceTab}</span>
-                          </span>
-                        </button>
-                      ) : null}
-                      {activeItem.presentation_surface !== 'app_bundle' ? (
-                        <a
-                          role="menuitem"
-                          href={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
-                          download={activeItem.title}
-                          onClick={() => setImmersiveMenuOpen(false)}
-                          className="source-filter-item no-underline"
-                        >
-                          <span className="inline-flex items-center gap-2">
-                            <Download size={15} weight="regular" aria-hidden="true" />
-                            <span>{copy.collection.downloadLabel}</span>
-                          </span>
-                        </a>
-                      ) : null}
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setImmersiveMenuOpen(false);
-                          setDeleteTarget({ kind: 'item', id: activeItem.id, mode: 'trash' });
-                        }}
-                        className="source-filter-item immersive-overflow-item-danger"
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          <AnimatedTrash size={15} weight="regular" />
-                          <span>{copy.branchDelete}</span>
-                        </span>
-                      </button>
-                    </>
-                  ) : null}
-                </div>
+                  <input
+                    type="text"
+                    value={detailTitleDraft}
+                    aria-label={copy.fieldTitleLabel}
+                    onChange={(e) => setDetailTitleDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setRenamingDetail(false);
+                      }
+                    }}
+                    autoFocus
+                    className="immersive-capsule-rename-input ailora-serif"
+                  />
+                  <button
+                    type="submit"
+                    aria-label={copy.docSaveBtn}
+                    className="immersive-capsule-icon-btn"
+                  >
+                    <AnimatedCheck size={16} weight="fill" />
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDetailTitleDraft(activeBoard?.title ?? activeItem?.title ?? '');
+                    setRenamingDetail(true);
+                  }}
+                  title={activeBoard?.title ?? activeItem?.title}
+                  className="immersive-capsule-title-btn"
+                >
+                  <h1 className="immersive-capsule-title ailora-serif">{activeHeaderTitle}</h1>
+                  <Pencil
+                    size={14}
+                    weight="regular"
+                    aria-hidden="true"
+                    className="immersive-capsule-title-edit"
+                  />
+                </button>
+              )}
+            </div>
+
+            {/* Top-Right Floating Micro-Capsule: Split Toggle (onToggleDock) + Overflow Actions */}
+            <div
+              className="immersive-app-capsule immersive-app-capsule-right"
+              data-menu-open={immersiveMenuOpen ? 'true' : undefined}
+            >
+              {!activeBoard &&
+              activeItem &&
+              activeItemKind === 'html' &&
+              activeItem.presentation_surface !== 'app_bundle' ? (
+                <Tooltip label={copy.collection.sourceTab}>
+                  <button
+                    type="button"
+                    className="immersive-capsule-icon-btn"
+                    aria-label={copy.collection.sourceTab}
+                    onClick={() => {
+                      setImmersiveMenuOpen(false);
+                      setHtmlViewMode('source');
+                    }}
+                  >
+                    <Code2 size={17} aria-hidden="true" />
+                  </button>
+                </Tooltip>
               ) : null}
+
+              {allowDockSplit ? (
+                <Tooltip label={docked ? copy.navExpandFull : copy.navDockSplit}>
+                  <button
+                    type="button"
+                    className="immersive-capsule-icon-btn"
+                    aria-label={docked ? copy.navExpandFull : copy.navDockSplit}
+                    onClick={onToggleDock}
+                  >
+                    {docked ? (
+                      <Maximize2 size={17} aria-hidden="true" />
+                    ) : (
+                      <PanelRight size={17} aria-hidden="true" />
+                    )}
+                  </button>
+                </Tooltip>
+              ) : null}
+
+              <div ref={immersiveMenuRef} className="relative">
+                <button
+                  type="button"
+                  className="immersive-capsule-icon-btn"
+                  aria-label={copy.collection.manageCollectionAria}
+                  aria-haspopup="menu"
+                  aria-expanded={immersiveMenuOpen}
+                  onClick={() => setImmersiveMenuOpen((open) => !open)}
+                >
+                  <Ellipsis size={18} aria-hidden="true" />
+                </button>
+                {immersiveMenuOpen ? (
+                  <div
+                    role="menu"
+                    data-immersive-menu="open"
+                    aria-label={copy.collection.manageCollectionAria}
+                    className="source-filter-menu immersive-overflow-menu"
+                  >
+                    {activeBoard && activeBoardCfg ? (
+                      <>
+                        {onEditAppInChat ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setImmersiveMenuOpen(false);
+                              onEditAppInChat(activeBoard.title);
+                            }}
+                            className="source-filter-item"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <AnimatedSparkle size={15} weight="regular" />
+                              <span>{copy.editAppBtn}</span>
+                            </span>
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setImmersiveMenuOpen(false);
+                            onCiteToChat({
+                              id: `board:${activeBoard.id}`,
+                              kind: 'board',
+                              title: activeBoard.title,
+                              subtitle: copy.collection.appBadge,
+                              board_id: activeBoard.id,
+                              ...(activeBoard.entry_library_item_id
+                                ? { library_item_id: activeBoard.entry_library_item_id }
+                                : {}),
+                            });
+                          }}
+                          className="source-filter-item"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <CornerUpRight size={15} aria-hidden="true" />
+                            <span>{copy.citeToChat}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setImmersiveMenuOpen(false);
+                            void onPatchBoard(activeBoard.id, {
+                              pinned_to_rail: activeBoard.pinned_to_rail !== 1,
+                              archived_to_home_at:
+                                activeBoard.pinned_to_rail === 1 ? new Date().toISOString() : null,
+                            }).catch(() => setActionError(copy.collectionActionFailed));
+                          }}
+                          className="source-filter-item"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            {activeBoard.pinned_to_rail === 1 ? (
+                              <PinOff size={15} aria-hidden="true" />
+                            ) : (
+                              <Pin size={15} aria-hidden="true" />
+                            )}
+                            <span>
+                              {activeBoard.pinned_to_rail === 1
+                                ? copy.moveToCollection
+                                : copy.pinToRibbon}
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setImmersiveMenuOpen(false);
+                            setDeleteTarget({ kind: 'board', id: activeBoard.id, mode: 'trash' });
+                          }}
+                          className="source-filter-item immersive-overflow-item-danger"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <AnimatedTrash size={15} weight="regular" />
+                            <span>{copy.branchDelete}</span>
+                          </span>
+                        </button>
+                      </>
+                    ) : activeItem ? (
+                      <>
+                        {onEditAppInChat ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setImmersiveMenuOpen(false);
+                              onEditAppInChat(activeItem.title);
+                            }}
+                            className="source-filter-item"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <AnimatedSparkle size={15} weight="regular" />
+                              <span>{copy.editAppBtn}</span>
+                            </span>
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setImmersiveMenuOpen(false);
+                            onCiteToChat({
+                              id: `lib:${activeItem.id}`,
+                              kind: 'library',
+                              title: formatDisplayTitle(
+                                activeItem.title,
+                                copy,
+                                activeItem.mime_type,
+                              ),
+                              library_item_id: activeItem.id,
+                              ...(rawText ? { content: rawText.slice(0, 8000) } : {}),
+                            });
+                          }}
+                          className="source-filter-item"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <CornerUpRight size={15} aria-hidden="true" />
+                            <span>{copy.citeToChat}</span>
+                          </span>
+                        </button>
+                        {onPromoteLibraryToBoard &&
+                        activeItem.presentation_surface !== 'app_bundle' ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={promotingBoard}
+                            onClick={() => {
+                              setImmersiveMenuOpen(false);
+                              setActionError(null);
+                              setPromotingBoard(true);
+                              void onPromoteLibraryToBoard(activeItem.id)
+                                .catch(() => setActionError(copy.collectionActionFailed))
+                                .finally(() => setPromotingBoard(false));
+                            }}
+                            className="source-filter-item"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <Pin size={15} aria-hidden="true" />
+                              <span>{copy.pinToRibbon}</span>
+                            </span>
+                          </button>
+                        ) : null}
+                        {isRevisionHistoryEligibleItem(activeItem) ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setImmersiveMenuOpen(false);
+                              setHistoryOpen(true);
+                            }}
+                            className="source-filter-item"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <History size={15} aria-hidden="true" />
+                              <span>{copy.collection.revisionHistoryBtn}</span>
+                            </span>
+                          </button>
+                        ) : null}
+                        {activeItem.presentation_surface !== 'app_bundle' ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setImmersiveMenuOpen(false);
+                              setHtmlViewMode('source');
+                            }}
+                            className="source-filter-item"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <Code2 size={15} aria-hidden="true" />
+                              <span>{copy.collection.sourceTab}</span>
+                            </span>
+                          </button>
+                        ) : null}
+                        {activeItem.presentation_surface !== 'app_bundle' ? (
+                          <a
+                            role="menuitem"
+                            href={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
+                            download={activeItem.title}
+                            onClick={() => setImmersiveMenuOpen(false)}
+                            className="source-filter-item no-underline"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <Download size={15} weight="regular" aria-hidden="true" />
+                              <span>{copy.collection.downloadLabel}</span>
+                            </span>
+                          </a>
+                        ) : null}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setImmersiveMenuOpen(false);
+                            setDeleteTarget({ kind: 'item', id: activeItem.id, mode: 'trash' });
+                          }}
+                          className="source-filter-item immersive-overflow-item-danger"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <AnimatedTrash size={15} weight="regular" />
+                            <span>{copy.branchDelete}</span>
+                          </span>
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
             </div>
           </div>
 
