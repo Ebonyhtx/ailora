@@ -120,6 +120,14 @@ export class ApiRequestError extends Error {
   }
 }
 
+export interface ApiRequestOptions {
+  readonly signal?: AbortSignal | undefined;
+}
+
+function withSignal(options?: ApiRequestOptions): RequestInit {
+  return options?.signal ? { signal: options.signal } : {};
+}
+
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body !== undefined && !headers.has('content-type')) {
@@ -193,22 +201,24 @@ function sanitizeLiveActivity(raw: unknown): RunLiveActivity | null {
 }
 
 export const ailoraApi = {
-  healthz(): Promise<{ ok: boolean; brain: string; active_runs: number }> {
-    return requestJson('/healthz');
+  healthz(
+    options?: ApiRequestOptions,
+  ): Promise<{ ok: boolean; brain: string; active_runs: number }> {
+    return requestJson('/healthz', withSignal(options));
   },
 
-  getSessionStatus(): Promise<{
+  getSessionStatus(options?: ApiRequestOptions): Promise<{
     paired: boolean;
     can_bootstrap: boolean;
     device_id?: string | undefined;
     platform?: string | undefined;
   }> {
-    return requestJson('/api/auth/session');
+    return requestJson('/api/auth/session', withSignal(options));
   },
 
-  getDeskBootstrap(threadId?: string): Promise<DeskBootstrapPayload> {
+  getDeskBootstrap(threadId?: string, options?: ApiRequestOptions): Promise<DeskBootstrapPayload> {
     const qs = threadId ? `?thread_id=${encodeURIComponent(threadId)}` : '';
-    return requestJson(`/api/desk/bootstrap${qs}`);
+    return requestJson(`/api/desk/bootstrap${qs}`, withSignal(options));
   },
 
   createPairingInvite(ttlSeconds = 180): Promise<PairingInvitePayload> {
@@ -235,20 +245,26 @@ export const ailoraApi = {
     });
   },
 
-  listDevices(): Promise<{ items: DeviceRecord[] }> {
-    return requestJson('/api/devices');
+  listDevices(options?: ApiRequestOptions): Promise<{ items: DeviceRecord[] }> {
+    return requestJson('/api/devices', withSignal(options));
   },
 
   revokeDevice(id: string): Promise<{ ok: boolean }> {
     return requestJson(`/api/devices/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
-  listRunnerDevices(): Promise<RunnerDevicesPayload> {
-    return requestJson('/api/runner/devices');
+  listRunnerDevices(options?: ApiRequestOptions): Promise<RunnerDevicesPayload> {
+    return requestJson('/api/runner/devices', withSignal(options));
   },
 
-  detectHostExternalAgents(refresh = false): Promise<HostExternalAgentsPayload> {
-    return requestJson(`/api/runner/host-agents${refresh ? '?refresh=1' : ''}`);
+  detectHostExternalAgents(
+    refresh = false,
+    options?: ApiRequestOptions,
+  ): Promise<HostExternalAgentsPayload> {
+    return requestJson(
+      `/api/runner/host-agents${refresh ? '?refresh=1' : ''}`,
+      withSignal(options),
+    );
   },
 
   installHostAgent(
@@ -355,15 +371,15 @@ export const ailoraApi = {
     return requestJson(`/api/runner/devices/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
-  getAttentionCapsule(): Promise<AttentionCapsulePayload> {
-    return requestJson('/api/attention/capsule');
+  getAttentionCapsule(options?: ApiRequestOptions): Promise<AttentionCapsulePayload> {
+    return requestJson('/api/attention/capsule', withSignal(options));
   },
 
-  getAttentionDigest(): Promise<{
+  getAttentionDigest(options?: ApiRequestOptions): Promise<{
     readonly items: readonly import('./types.js').CapsuleItemRecord[];
     readonly generated_at: string;
   }> {
-    return requestJson('/api/attention/digest');
+    return requestJson('/api/attention/digest', withSignal(options));
   },
 
   dismissAttention(input: { readonly id: string } | { readonly all: true }): Promise<{
@@ -392,8 +408,14 @@ export const ailoraApi = {
     });
   },
 
-  listThreads(includeArchived = false): Promise<{ items: ThreadRecord[] }> {
-    return requestJson(includeArchived ? '/api/threads?include_archived=1' : '/api/threads');
+  listThreads(
+    includeArchived = false,
+    options?: ApiRequestOptions,
+  ): Promise<{ items: ThreadRecord[] }> {
+    return requestJson(
+      includeArchived ? '/api/threads?include_archived=1' : '/api/threads',
+      withSignal(options),
+    );
   },
 
   createBranchThread(input: {
@@ -429,6 +451,7 @@ export const ailoraApi = {
     threadId: string,
     cursor?: string,
     limit = 60,
+    options?: ApiRequestOptions,
   ): Promise<{
     items: MessageRecord[];
     next_cursor: string | null;
@@ -436,15 +459,27 @@ export const ailoraApi = {
   }> {
     const qs = new URLSearchParams({ limit: String(limit) });
     if (cursor) qs.set('cursor', cursor);
-    return requestJson(`/api/threads/${encodeURIComponent(threadId)}/messages?${qs.toString()}`);
+    return requestJson(
+      `/api/threads/${encodeURIComponent(threadId)}/messages?${qs.toString()}`,
+      withSignal(options),
+    );
   },
 
-  getMessageReceipt(messageId: string): Promise<MessageReceipt> {
-    return requestJson(`/api/messages/${encodeURIComponent(messageId)}/receipt`);
+  getMessageReceipt(messageId: string, options?: ApiRequestOptions): Promise<MessageReceipt> {
+    return requestJson(
+      `/api/messages/${encodeURIComponent(messageId)}/receipt`,
+      withSignal(options),
+    );
   },
 
-  getThreadContextStatus(threadId: string): Promise<ThreadContextStatus> {
-    return requestJson(`/api/threads/${encodeURIComponent(threadId)}/context-status`);
+  getThreadContextStatus(
+    threadId: string,
+    options?: ApiRequestOptions,
+  ): Promise<ThreadContextStatus> {
+    return requestJson(
+      `/api/threads/${encodeURIComponent(threadId)}/context-status`,
+      withSignal(options),
+    );
   },
 
   postMessage(
@@ -482,8 +517,8 @@ export const ailoraApi = {
     });
   },
 
-  listGoals(): Promise<{ items: GoalRecord[] }> {
-    return requestJson('/api/goals');
+  listGoals(options?: ApiRequestOptions): Promise<{ items: GoalRecord[] }> {
+    return requestJson('/api/goals', withSignal(options));
   },
 
   createGoal(input: {
@@ -524,16 +559,16 @@ export const ailoraApi = {
     return requestJson(`/api/goals/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
-  getGoalDetail(id: string): Promise<GoalDetailPayload> {
-    return requestJson(`/api/goals/${encodeURIComponent(id)}/detail`);
+  getGoalDetail(id: string, options?: ApiRequestOptions): Promise<GoalDetailPayload> {
+    return requestJson(`/api/goals/${encodeURIComponent(id)}/detail`, withSignal(options));
   },
 
-  getGoalDeleteImpact(id: string): Promise<GoalDeleteImpact> {
-    return requestJson(`/api/goals/${encodeURIComponent(id)}/delete-impact`);
+  getGoalDeleteImpact(id: string, options?: ApiRequestOptions): Promise<GoalDeleteImpact> {
+    return requestJson(`/api/goals/${encodeURIComponent(id)}/delete-impact`, withSignal(options));
   },
 
-  getGoalWorkspace(id: string): Promise<GoalWorkspaceSnapshot> {
-    return requestJson(`/api/goals/${encodeURIComponent(id)}/workspace`);
+  getGoalWorkspace(id: string, options?: ApiRequestOptions): Promise<GoalWorkspaceSnapshot> {
+    return requestJson(`/api/goals/${encodeURIComponent(id)}/workspace`, withSignal(options));
   },
 
   rollbackGoalWorkspace(
@@ -605,16 +640,22 @@ export const ailoraApi = {
     });
   },
 
-  listApprovals(): Promise<{ items: ApprovalItem[] }> {
-    return requestJson('/api/approvals');
+  listApprovals(options?: ApiRequestOptions): Promise<{ items: ApprovalItem[] }> {
+    return requestJson('/api/approvals', withSignal(options));
   },
 
-  listRequests(): Promise<{ items: RequestEntry[] }> {
-    return requestJson('/api/requests');
+  listRequests(options?: ApiRequestOptions): Promise<{ items: RequestEntry[] }> {
+    return requestJson('/api/requests', withSignal(options));
   },
 
-  listBrowserSessions(activeOnly = false): Promise<{ items: BrowserSessionRecord[] }> {
-    return requestJson(`/api/browser/sessions${activeOnly ? '?active=1' : ''}`);
+  listBrowserSessions(
+    activeOnly = false,
+    options?: ApiRequestOptions,
+  ): Promise<{ items: BrowserSessionRecord[] }> {
+    return requestJson(
+      `/api/browser/sessions${activeOnly ? '?active=1' : ''}`,
+      withSignal(options),
+    );
   },
 
   openBrowserSession(input: {
@@ -628,11 +669,14 @@ export const ailoraApi = {
     });
   },
 
-  getBrowserSession(id: string): Promise<{
+  getBrowserSession(
+    id: string,
+    options?: ApiRequestOptions,
+  ): Promise<{
     session: BrowserSessionRecord;
     events: BrowserSessionEventRecord[];
   }> {
-    return requestJson(`/api/browser/sessions/${encodeURIComponent(id)}`);
+    return requestJson(`/api/browser/sessions/${encodeURIComponent(id)}`, withSignal(options));
   },
 
   browserSessionControl(
@@ -663,8 +707,8 @@ export const ailoraApi = {
     });
   },
 
-  listBrowserSiteStates(): Promise<{ items: BrowserSiteStateRecord[] }> {
-    return requestJson('/api/browser/site-states');
+  listBrowserSiteStates(options?: ApiRequestOptions): Promise<{ items: BrowserSiteStateRecord[] }> {
+    return requestJson('/api/browser/site-states', withSignal(options));
   },
 
   deleteBrowserSiteState(id: string): Promise<{ ok: boolean }> {
@@ -673,8 +717,8 @@ export const ailoraApi = {
     });
   },
 
-  getBrowserBridgeStatus(): Promise<BrowserBridgeStatusPayload> {
-    return requestJson('/api/browser/bridge/status');
+  getBrowserBridgeStatus(options?: ApiRequestOptions): Promise<BrowserBridgeStatusPayload> {
+    return requestJson('/api/browser/bridge/status', withSignal(options));
   },
 
   createBrowserBridgePair(label?: string): Promise<BrowserBridgePairResponse> {
@@ -711,8 +755,8 @@ export const ailoraApi = {
     return { blob, filename };
   },
 
-  getRequestDetail(id: string): Promise<RequestDetailPayload> {
-    return requestJson(`/api/requests/${encodeURIComponent(id)}`);
+  getRequestDetail(id: string, options?: ApiRequestOptions): Promise<RequestDetailPayload> {
+    return requestJson(`/api/requests/${encodeURIComponent(id)}`, withSignal(options));
   },
 
   resolveCard(
@@ -800,8 +844,10 @@ export const ailoraApi = {
     });
   },
 
-  listAuthorizations(): Promise<import('./types.js').AuthorizationListResponse> {
-    return requestJson('/api/authorizations');
+  listAuthorizations(
+    options?: ApiRequestOptions,
+  ): Promise<import('./types.js').AuthorizationListResponse> {
+    return requestJson('/api/authorizations', withSignal(options));
   },
 
   revokeAuthorization(id: string): Promise<{
@@ -851,8 +897,8 @@ export const ailoraApi = {
     });
   },
 
-  getApprovalPolicy(): Promise<ApprovalPolicyState> {
-    return requestJson('/api/approval-policy');
+  getApprovalPolicy(options?: ApiRequestOptions): Promise<ApprovalPolicyState> {
+    return requestJson('/api/approval-policy', withSignal(options));
   },
 
   patchApprovalPolicy(patch: {
@@ -864,8 +910,8 @@ export const ailoraApi = {
     });
   },
 
-  async listRuns(): Promise<{ items: RunRecord[] }> {
-    const payload = await requestJson<{ items: RunRecord[] }>('/api/runs');
+  async listRuns(options?: ApiRequestOptions): Promise<{ items: RunRecord[] }> {
+    const payload = await requestJson<{ items: RunRecord[] }>('/api/runs', withSignal(options));
     return {
       items: (payload.items ?? []).map((item) =>
         item.live_activity === undefined
@@ -879,8 +925,11 @@ export const ailoraApi = {
     };
   },
 
-  async getRunDetails(id: string): Promise<RunDetailPayload> {
-    const payload = await requestJson<RunDetailPayload>(`/api/runs/${encodeURIComponent(id)}`);
+  async getRunDetails(id: string, options?: ApiRequestOptions): Promise<RunDetailPayload> {
+    const payload = await requestJson<RunDetailPayload>(
+      `/api/runs/${encodeURIComponent(id)}`,
+      withSignal(options),
+    );
     if (payload.live_activity === undefined) return payload;
     return {
       ...payload,
@@ -932,8 +981,8 @@ export const ailoraApi = {
     });
   },
 
-  listBoards(): Promise<{ items: BoardRecord[] }> {
-    return requestJson('/api/boards');
+  listBoards(options?: ApiRequestOptions): Promise<{ items: BoardRecord[] }> {
+    return requestJson('/api/boards', withSignal(options));
   },
 
   patchBoard(
@@ -1003,8 +1052,8 @@ export const ailoraApi = {
     });
   },
 
-  listLibrary(): Promise<{ items: LibraryItemRecord[] }> {
-    return requestJson('/api/library');
+  listLibrary(options?: ApiRequestOptions): Promise<{ items: LibraryItemRecord[] }> {
+    return requestJson('/api/library', withSignal(options));
   },
 
   async uploadLibraryFile(
@@ -1096,8 +1145,8 @@ export const ailoraApi = {
     return requestJson(`/api/library/${encodeURIComponent(id)}${qs}`, { method: 'DELETE' });
   },
 
-  listLibraryTrash(): Promise<import('./types.js').TrashListPayload> {
-    return requestJson('/api/library/trash');
+  listLibraryTrash(options?: ApiRequestOptions): Promise<import('./types.js').TrashListPayload> {
+    return requestJson('/api/library/trash', withSignal(options));
   },
 
   async restoreLibraryItem(id: string): Promise<LibraryItemRecord> {
@@ -1137,8 +1186,8 @@ export const ailoraApi = {
     return requestJson(`/api/fs/read?path=${encodeURIComponent(path)}`);
   },
 
-  listIdentityDocs(): Promise<{ items: IdentityDocRecord[] }> {
-    return requestJson('/api/identity/files');
+  listIdentityDocs(options?: ApiRequestOptions): Promise<{ items: IdentityDocRecord[] }> {
+    return requestJson('/api/identity/files', withSignal(options));
   },
 
   updateIdentityDoc(
@@ -1170,9 +1219,9 @@ export const ailoraApi = {
     });
   },
 
-  search(q: string): Promise<SearchResultPayload> {
+  search(q: string, options?: ApiRequestOptions): Promise<SearchResultPayload> {
     const qs = new URLSearchParams({ q });
-    return requestJson(`/api/search?${qs.toString()}`);
+    return requestJson(`/api/search?${qs.toString()}`, withSignal(options));
   },
 
   bulkLibrary(input: {
@@ -1193,13 +1242,13 @@ export const ailoraApi = {
     });
   },
 
-  getSettings(): Promise<{
+  getSettings(options?: ApiRequestOptions): Promise<{
     user_state: UserStateRecord;
     theme_id: string;
     ui_prefs?: UiPrefs;
     runtime?: SettingsRuntimeState;
   }> {
-    return requestJson('/api/settings');
+    return requestJson('/api/settings', withSignal(options));
   },
 
   patchSettings(input: {
@@ -1225,16 +1274,16 @@ export const ailoraApi = {
     });
   },
 
-  getVaultCredentials(): Promise<VaultCredentialsPayload> {
-    return requestJson('/api/vault/credentials');
+  getVaultCredentials(options?: ApiRequestOptions): Promise<VaultCredentialsPayload> {
+    return requestJson('/api/vault/credentials', withSignal(options));
   },
 
   runHousekeeping(): Promise<{ ok: boolean; report: HousekeepingReport }> {
     return requestJson('/api/steward/housekeeping', { method: 'POST' });
   },
 
-  getCharacter(): Promise<CharacterViewState> {
-    return requestJson('/api/character');
+  getCharacter(options?: ApiRequestOptions): Promise<CharacterViewState> {
+    return requestJson('/api/character', withSignal(options));
   },
 
   patchCharacter(input: {
@@ -1250,8 +1299,8 @@ export const ailoraApi = {
     });
   },
 
-  getModelConfig(): Promise<ModelConfigState> {
-    return requestJson('/api/models/config');
+  getModelConfig(options?: ApiRequestOptions): Promise<ModelConfigState> {
+    return requestJson('/api/models/config', withSignal(options));
   },
 
   getDecisionPortSettings(): Promise<{
@@ -1346,16 +1395,22 @@ export const ailoraApi = {
     });
   },
 
-  getUsageBreakdown(range: UsageRange = '30d'): Promise<UsageBreakdownPayload> {
-    return requestJson(`/api/usage/summary?range=${encodeURIComponent(range)}`);
+  getUsageBreakdown(
+    range: UsageRange = '30d',
+    options?: ApiRequestOptions,
+  ): Promise<UsageBreakdownPayload> {
+    return requestJson(
+      `/api/usage/summary?range=${encodeURIComponent(range)}`,
+      withSignal(options),
+    );
   },
 
-  getSettingsCatalog(): Promise<BundledCatalogPayload> {
-    return requestJson('/api/settings/catalog');
+  getSettingsCatalog(options?: ApiRequestOptions): Promise<BundledCatalogPayload> {
+    return requestJson('/api/settings/catalog', withSignal(options));
   },
 
-  listPersonalVault(): Promise<PersonalVaultPayload> {
-    return requestJson('/api/personal-vault');
+  listPersonalVault(options?: ApiRequestOptions): Promise<PersonalVaultPayload> {
+    return requestJson('/api/personal-vault', withSignal(options));
   },
 
   createPersonalVaultItem(input: {
@@ -1393,30 +1448,32 @@ export const ailoraApi = {
     });
   },
 
-  listEmailAccounts(): Promise<EmailAccountPayload> {
-    return requestJson('/api/email-accounts');
+  listEmailAccounts(options?: ApiRequestOptions): Promise<EmailAccountPayload> {
+    return requestJson('/api/email-accounts', withSignal(options));
   },
 
   listInboundEmails(options?: {
     readonly accountId?: string | undefined;
     readonly limit?: number | undefined;
+    readonly signal?: AbortSignal | undefined;
   }): Promise<InboundEmailListPayload> {
     const params = new URLSearchParams();
     if (options?.accountId) params.set('account_id', options.accountId);
     if (options?.limit) params.set('limit', String(options.limit));
     const qs = params.toString();
-    return requestJson(`/api/email-accounts/inbound${qs ? `?${qs}` : ''}`);
+    return requestJson(`/api/email-accounts/inbound${qs ? `?${qs}` : ''}`, withSignal(options));
   },
 
   getMailbox(options?: {
     readonly accountId?: string | undefined;
     readonly limit?: number | undefined;
+    readonly signal?: AbortSignal | undefined;
   }): Promise<import('./types.js').MailboxPayload> {
     const params = new URLSearchParams();
     if (options?.accountId) params.set('account_id', options.accountId);
     if (options?.limit) params.set('limit', String(options.limit));
     const qs = params.toString();
-    return requestJson(`/api/mailbox${qs ? `?${qs}` : ''}`);
+    return requestJson(`/api/mailbox${qs ? `?${qs}` : ''}`, withSignal(options));
   },
 
   openMailboxInboundBranch(
@@ -1499,12 +1556,14 @@ export const ailoraApi = {
     });
   },
 
-  listPlugins(): Promise<{ items: import('./types.js').PluginRecord[] }> {
-    return requestJson('/api/plugins');
+  listPlugins(
+    options?: ApiRequestOptions,
+  ): Promise<{ items: import('./types.js').PluginRecord[] }> {
+    return requestJson('/api/plugins', withSignal(options));
   },
 
-  getPlugin(name: string): Promise<import('./types.js').PluginRecord> {
-    return requestJson(`/api/plugins/${encodeURIComponent(name)}`);
+  getPlugin(name: string, options?: ApiRequestOptions): Promise<import('./types.js').PluginRecord> {
+    return requestJson(`/api/plugins/${encodeURIComponent(name)}`, withSignal(options));
   },
 
   importPlugin(input: {
@@ -1605,8 +1664,10 @@ export const ailoraApi = {
     });
   },
 
-  listMcpServers(): Promise<{ items: import('./types.js').McpServerRecord[] }> {
-    return requestJson('/api/mcp-servers');
+  listMcpServers(
+    options?: ApiRequestOptions,
+  ): Promise<{ items: import('./types.js').McpServerRecord[] }> {
+    return requestJson('/api/mcp-servers', withSignal(options));
   },
 
   createMcpServer(input: {
@@ -1701,12 +1762,14 @@ export const ailoraApi = {
     });
   },
 
-  listRoutines(): Promise<{ built_in_sops: BuiltInSopSummary[]; routines: RoutineRecord[] }> {
-    return requestJson('/api/routines');
+  listRoutines(
+    options?: ApiRequestOptions,
+  ): Promise<{ built_in_sops: BuiltInSopSummary[]; routines: RoutineRecord[] }> {
+    return requestJson('/api/routines', withSignal(options));
   },
 
-  getRoutineDetail(id: string): Promise<RoutineDetailPayload> {
-    return requestJson(`/api/routines/${encodeURIComponent(id)}/detail`);
+  getRoutineDetail(id: string, options?: ApiRequestOptions): Promise<RoutineDetailPayload> {
+    return requestJson(`/api/routines/${encodeURIComponent(id)}/detail`, withSignal(options));
   },
 
   createRoutine(input: {
@@ -1781,8 +1844,8 @@ export const ailoraApi = {
     return requestJson('/api/backup/export');
   },
 
-  previewBackup(): Promise<BackupPreviewPayload> {
-    return requestJson('/api/backup/preview');
+  previewBackup(options?: ApiRequestOptions): Promise<BackupPreviewPayload> {
+    return requestJson('/api/backup/preview', withSignal(options));
   },
 
   async exportBackupZip(scopes: readonly BackupScope[]): Promise<{
@@ -1928,8 +1991,14 @@ export const ailoraApi = {
     });
   },
 
-  getSyncEvents(sinceSeq: number): Promise<{ items: EventLogEntry[]; next_seq: number }> {
-    return requestJson(`/api/sync/events?since_seq=${encodeURIComponent(String(sinceSeq))}`);
+  getSyncEvents(
+    sinceSeq: number,
+    options?: ApiRequestOptions,
+  ): Promise<{ items: EventLogEntry[]; next_seq: number }> {
+    return requestJson(
+      `/api/sync/events?since_seq=${encodeURIComponent(String(sinceSeq))}`,
+      withSignal(options),
+    );
   },
 
   async getVoiceStatus(): Promise<VoiceStatusPayload> {
