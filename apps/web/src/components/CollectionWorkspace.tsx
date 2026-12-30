@@ -769,6 +769,8 @@ export function CollectionWorkspace({
   // Document & Code editor state
   const [rawText, setRawText] = useState('');
   const [savedRawText, setSavedRawText] = useState('');
+  const [rawTextLoadedItemId, setRawTextLoadedItemId] = useState<string | null>(null);
+  const [htmlFrameVersion, setHtmlFrameVersion] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [editingDoc, setEditingDoc] = useState(false);
   const [splitPreview, setSplitPreview] = useState(false);
@@ -869,8 +871,12 @@ export function CollectionWorkspace({
     ? classifyLibraryItem(activeItem)
     : null;
 
+  const htmlItemReady = Boolean(
+    activeItem && activeItemKind === 'html' && rawTextLoadedItemId === activeItem.id,
+  );
+
   const htmlItemSrcDoc = useMemo(() => {
-    if (!activeItem || activeItemKind !== 'html') return '';
+    if (!activeItem || activeItemKind !== 'html' || !htmlItemReady) return '';
     return buildSandboxedBoardDocument(
       activeItem.id,
       activeItem.title,
@@ -879,7 +885,7 @@ export function CollectionWorkspace({
       {},
       [],
     );
-  }, [activeItem?.id, activeItem?.title, activeItemKind, rawText, resolvedTheme]);
+  }, [activeItem?.id, activeItem?.title, activeItemKind, htmlItemReady, rawText, resolvedTheme]);
 
   const resolvePendingActionAck = useCallback((ok: boolean) => {
     const ack = pendingActionAckRef.current;
@@ -1093,7 +1099,11 @@ export function CollectionWorkspace({
 
   useEffect(() => {
     setHistoryOpen(false);
-    if (!activeItem) return;
+    if (!activeItem) {
+      setRawTextLoadedItemId(null);
+      return;
+    }
+    let cancelled = false;
     setRegionBox(null);
     setImageZoom(1);
     setEditingDoc(false);
@@ -1111,27 +1121,48 @@ export function CollectionWorkspace({
     if (activeItem.presentation_surface === 'app_bundle') {
       setRawText('');
       setSavedRawText('');
+      setRawTextLoadedItemId(null);
       return;
     }
     if (kind === 'markdown' || kind === 'code' || kind === 'html') {
+      const targetId = activeItem.id;
+      setRawText('');
+      setSavedRawText('');
+      setRawTextLoadedItemId(null);
       void ailoraApi
-        .getLibraryRawText(activeItem.id)
+        .getLibraryRawText(targetId)
         .then((txt) => {
+          if (cancelled) return;
           setRawText(txt);
           setSavedRawText(txt);
+          setRawTextLoadedItemId(targetId);
         })
         .catch(() => {
+          if (cancelled) return;
           setRawText('');
           setSavedRawText('');
+          setRawTextLoadedItemId(targetId);
         });
     } else if (kind === 'spreadsheet' || kind === 'slides' || kind === 'document') {
+      setRawTextLoadedItemId(null);
       setOfficePreviewLoading(true);
       void ailoraApi
         .getLibraryPreview(activeItem.id)
-        .then((data) => setOfficePreview(data))
-        .catch(() => setOfficePreview(null))
-        .finally(() => setOfficePreviewLoading(false));
+        .then((data) => {
+          if (!cancelled) setOfficePreview(data);
+        })
+        .catch(() => {
+          if (!cancelled) setOfficePreview(null);
+        })
+        .finally(() => {
+          if (!cancelled) setOfficePreviewLoading(false);
+        });
+    } else {
+      setRawTextLoadedItemId(null);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [activeItem?.id]);
 
   const handleMoveBoard = async (boardId: string, delta: -1 | 1) => {
@@ -1745,6 +1776,8 @@ export function CollectionWorkspace({
               .then((txt) => {
                 setRawText(txt);
                 setSavedRawText(txt);
+                setRawTextLoadedItemId(restored.id);
+                setHtmlFrameVersion((v) => v + 1);
               })
               .catch(() => undefined);
           }
@@ -2131,14 +2164,27 @@ export function CollectionWorkspace({
                 copy={copy}
                 frameClassName="collection-preview-frame"
               />
-            ) : (
+            ) : htmlItemReady ? (
               <SandboxedHtmlFrame
+                key={`${activeItem.id}:${htmlFrameVersion}`}
                 ref={iframeRef}
                 title={activeItem.title}
                 sandbox={MICRO_CARD_SANDBOX}
                 html={htmlItemSrcDoc}
                 className="collection-preview-frame"
               />
+            ) : (
+              <div
+                className="bundle-preview-loading text-xs p-4 rounded-2xl"
+                role="status"
+                aria-busy="true"
+                style={{
+                  background: 'var(--ailora-surface-subtle)',
+                  color: 'var(--ailora-text-muted)',
+                }}
+              >
+                {copy.surfaceLoadingLabel}
+              </div>
             )
           ) : null}
 

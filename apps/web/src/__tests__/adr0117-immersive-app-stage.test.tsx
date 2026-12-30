@@ -356,6 +356,27 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     expect(barRuleMatch![0]).toContain('pointer-events: none;');
     expect(panelsCss).not.toContain("[data-docked='true'] .immersive-app-stage-bar");
     expect(panelsCss).toContain('.source-filter-item.immersive-overflow-item-danger');
+    // Escape-reveal top-chrome clearance for capsules and error banner must apply on desktop/tablet
+    // (>= 640px) as well as mobile, NOT trapped inside @media (max-width: 639px).
+    const revealBarSelector =
+      ".desk-stage[data-immersive-chrome-hidden='false']\n    .workspace-surface[data-stage='immersive-app']:not([data-docked='true'])\n    .immersive-app-stage-bar";
+    const revealBannerSelector =
+      ".desk-stage[data-immersive-chrome-hidden='false']\n    .workspace-surface[data-stage='immersive-app']:not([data-docked='true'])\n    .immersive-app-error-banner";
+    const mobileImmersiveMediaIdx = panelsCss.indexOf(
+      "@media (max-width: 639px) {\n    .desk-stage[data-immersive-chrome-hidden='true']",
+    );
+    expect(mobileImmersiveMediaIdx).toBeGreaterThan(-1);
+    expect(panelsCss.indexOf(revealBarSelector)).toBeGreaterThan(-1);
+    expect(panelsCss.indexOf(revealBarSelector)).toBeLessThan(mobileImmersiveMediaIdx);
+    expect(panelsCss.indexOf(revealBannerSelector)).toBeGreaterThan(-1);
+    expect(panelsCss.indexOf(revealBannerSelector)).toBeLessThan(mobileImmersiveMediaIdx);
+    // Right capsule icon buttons keep non-overlapping touch aprons.
+    expect(panelsCss).toMatch(
+      /\.immersive-app-capsule-right\s*\{[^}]*gap:\s*var\(--ailora-space-4\);/,
+    );
+    expect(panelsCss).toMatch(
+      /\.immersive-app-capsule-right\s+\.immersive-capsule-icon-btn::before\s*\{[^}]*inset:\s*-6px -2px;/,
+    );
     const capsuleRuleMatch = panelsCss.match(/\.immersive-app-capsule\s*\{[^}]*\}/);
     expect(capsuleRuleMatch).toBeTruthy();
     expect(capsuleRuleMatch![0]).toContain('pointer-events: auto;');
@@ -363,6 +384,21 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     expect(panelsCss).not.toContain('calc(100dvh - 176px)');
     expect(panelsCss).not.toContain('calc(100dvh - 156px)');
     expect(panelsCss).not.toContain('calc(100dvh - 210px)');
+    // Split chrome uses vw-based --ailora-split-left-vw so bookmark-ribbon max-width never resolves
+    // against .top-companion-anchor, and .top-right-corner aligns cleanly without an extra + 10px shift.
+    expect(shellCss).toContain('var(--ailora-split-left-vw, 54vw)');
+    expect(shellCss).toContain(
+      'left: min(calc(var(--ailora-split-left-col) / 2), calc(var(--ailora-split-left-col) - 218px));',
+    );
+    expect(shellCss).toContain(
+      'max-width: max(180px, calc(var(--ailora-split-left-col) - 256px));',
+    );
+    expect(shellCss).toContain(
+      'right: calc(100vw - var(--ailora-split-left-col) + var(--ailora-space-12));',
+    );
+    expect(shellCss).not.toContain(
+      'right: calc(100vw - var(--ailora-split-left-col) + 10px + var(--ailora-space-12));',
+    );
     expect(shellCss).toContain(".desk-stage[data-split='true'] .top-companion-anchor");
     expect(shellCss).toContain(".desk-stage[data-split='true'] .top-right-corner");
   });
@@ -620,6 +656,7 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
       expect(stage.getAttribute('data-immersive-chrome-hidden')).toBe('false');
       expect(stage.getAttribute('data-split')).toBe('true');
       expect(stage.style.getPropertyValue('--ailora-split-left')).toMatch(/%$/);
+      expect(stage.style.getPropertyValue('--ailora-split-left-vw')).toMatch(/vw$/);
     });
 
     // Clicking Back exits immersive stage cleanly.
@@ -1055,6 +1092,84 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
       expect(within(panel).queryByText('重叠提醒甲')).toBeNull();
       expect(within(panel).queryByText('重叠提醒乙')).toBeNull();
       expect(within(panel).getByText('重叠受保护提醒')).toBeTruthy();
+    });
+  });
+
+  it('waits for cold uncached single-file HTML item raw text before mounting SandboxedHtmlFrame and ignores stale fetches', async () => {
+    const copy = getCopy('zh-CN');
+    const htmlItemA = makeLibraryItem({ id: 'lib_cold_a', title: '冷启动单页甲.html' });
+    const htmlItemB = makeLibraryItem({ id: 'lib_cold_b', title: '冷启动单页乙.html' });
+
+    const deferredById = new Map<string, (html: string) => void>();
+    vi.spyOn(ailoraApi, 'getLibraryRawText').mockImplementation(
+      (id) =>
+        new Promise<string>((resolve) => {
+          deferredById.set(id, resolve);
+        }),
+    );
+    vi.spyOn(HTMLIFrameElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      right: 1200,
+      bottom: 800,
+      width: 1200,
+      height: 800,
+      toJSON: () => ({}),
+    });
+
+    const commonProps = {
+      copy,
+      locale: 'zh-CN' as const,
+      timezone: 'Asia/Shanghai',
+      resolvedTheme: 'cotton-paper' as const,
+      docked: false,
+      allowDockSplit: true,
+      boards: [],
+      libraryItems: [htmlItemA, htmlItemB],
+      onSelectBoard: vi.fn(),
+      onSelectItem: vi.fn(),
+      onToggleDock: vi.fn(),
+      onCiteToChat: vi.fn(),
+      onUploadFile: vi.fn(async () => undefined),
+      onUpdateLibraryItem: vi.fn(async () => undefined),
+      onDeleteLibraryItem: vi.fn(async () => undefined),
+      onPatchBoard: vi.fn(async () => undefined),
+      onReorderBoards: vi.fn(async () => undefined),
+      onDeleteBoard: vi.fn(async () => undefined),
+    };
+
+    // 1. Cold open of htmlItemA: while raw text is still loading, NO iframe mounts with placeholder "…".
+    const view = render(
+      <CollectionWorkspace {...commonProps} selectedBoardId={null} selectedItemId={htmlItemA.id} />,
+    );
+    expect(view.container.querySelector('iframe.collection-preview-frame')).toBeNull();
+    const loadingBox = view.container.querySelector('.bundle-preview-loading');
+    expect(loadingBox?.getAttribute('aria-busy')).toBe('true');
+
+    // 2. Switch quickly to htmlItemB before htmlItemA resolves; stale htmlItemA response must be ignored.
+    view.rerender(
+      <CollectionWorkspace {...commonProps} selectedBoardId={null} selectedItemId={htmlItemB.id} />,
+    );
+    expect(view.container.querySelector('iframe.collection-preview-frame')).toBeNull();
+    deferredById.get(htmlItemA.id)?.('<!doctype html><html><body>STALE_A</body></html>');
+    await new Promise((r) => setTimeout(r, 15));
+    expect(view.container.querySelector('iframe.collection-preview-frame')).toBeNull();
+
+    // 3. Resolving htmlItemB mounts the iframe cleanly ONCE with the real HTML (zero placeholder "…").
+    deferredById.get(htmlItemB.id)?.(
+      '<!doctype html><html><body style="background:#0b1020"><main>READY_B</main></body></html>',
+    );
+    await waitFor(() => {
+      const iframe = view.container.querySelector(
+        'iframe.collection-preview-frame',
+      ) as HTMLIFrameElement | null;
+      expect(iframe).not.toBeNull();
+      const srcDoc = iframe!.getAttribute('srcdoc') ?? '';
+      expect(srcDoc).toContain('READY_B');
+      expect(srcDoc).not.toContain('STALE_A');
+      expect(srcDoc).not.toContain('<p style="opacity:0.6">…</p>');
     });
   });
 });

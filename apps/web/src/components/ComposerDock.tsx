@@ -858,10 +858,7 @@ export function ComposerDock({
             </div>
           ) : null}
 
-          <div
-            className="composer-main-row flex w-full items-end gap-1"
-            data-voice-active={isVoiceActive ? 'true' : 'false'}
-          >
+          <div className="composer-main-row" data-voice-active={isVoiceActive ? 'true' : 'false'}>
             <input
               ref={uploadInputRef}
               type="file"

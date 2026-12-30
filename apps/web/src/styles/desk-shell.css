@@ -792,18 +792,18 @@
     .desk-stage[data-split='true'] {
       --ailora-split-left-col: clamp(
         var(--ailora-layout-split-left-min),
-        var(--ailora-split-left, 54%),
+        var(--ailora-split-left-vw, 54vw),
         calc(100vw - 10px - var(--ailora-layout-split-right-min))
       );
     }
     .desk-stage[data-split='true'] .top-companion-anchor {
-      left: calc(var(--ailora-split-left-col) / 2);
+      left: min(calc(var(--ailora-split-left-col) / 2), calc(var(--ailora-split-left-col) - 218px));
     }
     .desk-stage[data-split='true'] .bookmark-ribbon {
-      max-width: max(176px, calc(var(--ailora-split-left-col) - 236px));
+      max-width: max(180px, calc(var(--ailora-split-left-col) - 256px));
     }
     .desk-stage[data-split='true'] .top-right-corner {
-      right: calc(100vw - var(--ailora-split-left-col) + 10px + var(--ailora-space-12));
+      right: calc(100vw - var(--ailora-split-left-col) + var(--ailora-space-12));
     }
     .desk-workspace[data-split='true'] {
       grid-template-columns:

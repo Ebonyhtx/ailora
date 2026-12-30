@@ -4413,7 +4413,10 @@ function AppShell() {
         }
         style={
           isSplit
-            ? ({ '--ailora-split-left': `${splitLeftPct}%` } as React.CSSProperties)
+            ? ({
+                '--ailora-split-left': `${splitLeftPct}%`,
+                '--ailora-split-left-vw': `${splitLeftPct}vw`,
+              } as React.CSSProperties)
             : undefined
         }
       >

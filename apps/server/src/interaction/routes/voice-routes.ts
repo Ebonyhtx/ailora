@@ -192,7 +192,8 @@ function isNonRecoverableVoiceStartupError(code: VoiceErrorCode): boolean {
     code === 'VOICE_DISABLED' ||
     code === 'VOICE_CLOUD_NOT_CONFIGURED' ||
     code === 'VOICE_CLOUD_AUTH_FAILED' ||
-    code === 'VOICE_RUNTIME_MISSING'
+    code === 'VOICE_RUNTIME_MISSING' ||
+    code === 'VOICE_MODELS_MISSING'
   );
 }
 

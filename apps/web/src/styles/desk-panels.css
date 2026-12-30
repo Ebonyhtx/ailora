@@ -525,6 +525,10 @@
   }
   .immersive-app-capsule-right {
     flex: 0 0 auto;
+    gap: var(--ailora-space-4);
+  }
+  .immersive-app-capsule-right .immersive-capsule-icon-btn::before {
+    inset: -6px -2px;
   }
   .immersive-capsule-icon-btn {
     position: relative;
@@ -700,14 +704,22 @@
     transform: translateY(0);
     pointer-events: auto;
   }
+  .desk-stage[data-immersive-chrome-hidden='false']
+    .workspace-surface[data-stage='immersive-app']:not([data-docked='true'])
+    .immersive-app-stage-bar {
+    padding-top: calc(
+      var(--ailora-space-64) + var(--ailora-space-12) + env(safe-area-inset-top, 0px)
+    );
+  }
+  .desk-stage[data-immersive-chrome-hidden='false']
+    .workspace-surface[data-stage='immersive-app']:not([data-docked='true'])
+    .immersive-app-error-banner {
+    top: calc(
+      var(--ailora-space-64) + var(--ailora-space-48) + var(--ailora-space-12) +
+        env(safe-area-inset-top, 0px)
+    );
+  }
   @media (max-width: 639px) {
-    .desk-stage[data-immersive-chrome-hidden='false']
-      .workspace-surface[data-stage='immersive-app']:not([data-docked='true'])
-      .immersive-app-stage-bar {
-      padding-top: calc(
-        var(--ailora-space-64) + var(--ailora-space-12) + env(safe-area-inset-top, 0px)
-      );
-    }
     .desk-stage[data-immersive-chrome-hidden='true'] .top-companion-anchor[data-compact='true'] {
       transform: translateY(-16px);
     }

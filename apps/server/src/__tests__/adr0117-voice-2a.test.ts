@@ -1875,6 +1875,7 @@ print(json.dumps({"ok": True, "sv_loads": sv_loads, "multi_finals": multi_finals
       { code: 'VOICE_CLOUD_NOT_CONFIGURED', recoverable: false },
       { code: 'VOICE_CLOUD_AUTH_FAILED', recoverable: false },
       { code: 'VOICE_RUNTIME_MISSING', recoverable: false },
+      { code: 'VOICE_MODELS_MISSING', recoverable: false },
       { code: 'VOICE_BUSY', recoverable: true },
       { code: 'VOICE_CLOUD_UNAVAILABLE', recoverable: true },
       { code: 'VOICE_SIDECAR_ERROR', recoverable: true },

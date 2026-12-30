@@ -446,9 +446,11 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
     expect(view.container.querySelector('.composer-pill')?.getAttribute('data-voice-active')).toBe(
       'true',
     );
-    expect(
-      view.container.querySelector('.composer-main-row')?.getAttribute('data-voice-active'),
-    ).toBe('true');
+    const mainRow = view.container.querySelector('.composer-main-row') as HTMLElement | null;
+    expect(mainRow?.getAttribute('data-voice-active')).toBe('true');
+    // Keep flex layout in @layer components CSS instead of Tailwind utilities that override mobile rules.
+    expect(mainRow?.classList.contains('items-end')).toBe(false);
+    expect(mainRow?.classList.contains('gap-1')).toBe(false);
     expect(screen.getByTestId('fluid-silk-wave').querySelector('canvas')).not.toBeNull();
     expect(screen.getByTestId('composer-voice-label').textContent).toBe('听写中');
     expect(view.container.querySelector(LEGACY_STREAM_SHELL_SELECTOR)).toBeNull();
@@ -907,6 +909,9 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
     expect(materialCss).not.toContain(LEGACY_STREAM_PREFIX);
     expect(materialCss).toContain('.fluid-silk-wave-canvas');
     expect(materialCss).toContain("[data-voice-mode='hold']");
+    expect(materialCss).toMatch(
+      /\.composer-main-row\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*flex-end;[^}]*gap:\s*var\(--ailora-space-4\);/,
+    );
     expect(materialCss).toContain(".composer-main-row[data-voice-active='true']");
     expect(materialCss).toContain('margin-top: var(--ailora-space-6);');
     expect(batch22Css).toContain('font-weight: 500;');

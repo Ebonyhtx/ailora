@@ -474,6 +474,12 @@
       opacity: 0.96;
     }
   }
+  .composer-main-row {
+    display: flex;
+    width: 100%;
+    align-items: flex-end;
+    gap: var(--ailora-space-4);
+  }
   @media (max-width: 639px) {
     .composer-main-row[data-voice-active='true'] {
       flex-wrap: wrap;
