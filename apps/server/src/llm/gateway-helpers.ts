@@ -1,8 +1,227 @@
 import { createHash } from 'node:crypto';
-import { asSchema, type LanguageModelUsage, type ModelMessage, type ToolSet } from 'ai';
-import { AiloraError } from '@ailora/protocol';
-import { resolveApiProtocol, type ModelRouteCandidate } from './catalog.js';
-import type { ModelLayer, ServerPlane } from './gateway.js';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  asSchema,
+  type EmbeddingModel,
+  type LanguageModel,
+  type LanguageModelUsage,
+  type ModelMessage,
+  type ToolSet,
+} from 'ai';
+import type { ZodTypeAny } from 'zod';
+import { AiloraError, type LlmStreamActivityEvent } from '@ailora/protocol';
+import type { ExplicitReasoningLevel } from '@ailora/model-option-map';
+import type { SealedVault } from '../vault/index.js';
+import {
+  classifyErrorDetails,
+  resolveApiProtocol,
+  type ApiProtocol,
+  type CreateLanguageModelRuntimeOptions,
+  type ModelRouteCandidate,
+  type ModelScenario,
+  type ModelTier,
+  type ProviderKind,
+  type ReasoningEffort,
+  type TierCatalog,
+} from './catalog.js';
+import type { ModelRequestAdmission } from './request-admission.js';
+
+export type ServerPlane = 'interaction' | 'orchestrator' | 'capabilities' | 'steward';
+export type ModelLayer = 'main' | 'worker' | 'verifier' | 'steward';
+export type LegacyModelLayer = 'chat' | 'router' | 'watch' | 'attention';
+export type CacheStatus = 'hit' | 'miss' | 'unknown';
+export type UsageScope = 'main_turn' | 'sidecar' | 'worker' | 'verifier' | 'steward' | 'unknown';
+
+export interface ModelGatewayOptions {
+  readonly db: DatabaseSync;
+  readonly vault: SealedVault;
+  readonly catalog: TierCatalog;
+  readonly allowPrivateEgressHosts?: readonly string[] | undefined;
+  readonly maxAttemptsPerRoute?: number | undefined;
+  readonly baseBackoffMs?: number | undefined;
+  /** Minimum wait before retrying a transient rate-limit response on the same route. */
+  readonly rateLimitBackoffMs?: number | undefined;
+  /** ADR-0076 initial per-bucket admission cap (default 3, matching max concurrent Runs). */
+  readonly maxConcurrentRuns?: number | undefined;
+  /** Optional shared admission controller for tests/custom wiring; defaults to a process-local one. */
+  readonly admission?: ModelRequestAdmission | undefined;
+  /**
+   * Controls whether `generateText()` uses SSE streaming transport (`streamText`) under the hood
+   * to prevent upstream/proxy `headersTimeout` failures during long thinking or code-generation
+   * turns. Defaults to `true` for real provider routes and `false` when `resolveLanguageModel`
+   * test doubles are injected.
+   */
+  readonly useStreamingInGenerateText?: boolean | undefined;
+  readonly resolveLanguageModel?:
+    | ((
+        route: ModelRouteCandidate,
+        runtimeOptions?: CreateLanguageModelRuntimeOptions,
+      ) => Promise<LanguageModel> | LanguageModel)
+    | undefined;
+  readonly resolveEmbeddingModel?:
+    ((route: ModelRouteCandidate) => Promise<EmbeddingModel> | EmbeddingModel) | undefined;
+}
+
+export interface GenerateChatRequest {
+  readonly tier: Exclude<ModelTier, 'embedding'>;
+  readonly scenario?: ModelScenario | undefined;
+  readonly plane: ServerPlane;
+  readonly layer?: ModelLayer | undefined;
+  /** Cache/usage attribution context (ADR-0075); derived from plane/layer when omitted. */
+  readonly usageScope?: UsageScope | undefined;
+  readonly prefixSha256?: string | undefined;
+  readonly traceId: string;
+  readonly runId?: string | undefined;
+  readonly system?: string | undefined;
+  /** Optional ordered system blocks for multi-breakpoint prompt caching (ADR-0113). */
+  readonly systemBlocks?:
+    readonly { readonly text: string; readonly cacheControl?: boolean | undefined }[] | undefined;
+  readonly prompt?: string | undefined;
+  readonly messages?: ModelMessage[] | undefined;
+  readonly tools?: ToolSet | undefined;
+  /** Optional structured final-output schema (ADR-0041 MainTurnResponse contract). */
+  readonly outputSchema?: ZodTypeAny | undefined;
+  readonly toolChoice?: 'auto' | 'none' | 'required' | undefined;
+  readonly maxSteps?: number | undefined;
+  /** Stop the multi-step tool loop right after any of these tools executes (e.g. `finish`). */
+  readonly stopWhenToolNames?: readonly string[] | undefined;
+  /** Optional custom predicate checked after each tool step to halt further model turns immediately. */
+  readonly stopWhen?: (() => boolean) | undefined;
+  readonly onStepFinish?: ((step: { readonly toolNames: readonly string[] }) => void) | undefined;
+  readonly onToolExecutionStart?:
+    | ((info: {
+        readonly toolName: string;
+        readonly toolCallId?: string | undefined;
+        readonly input?: unknown;
+      }) => void)
+    | undefined;
+  /** Throttled live streaming progress callback (ADR-0116 K3; never exposes subagent prose). */
+  readonly onStreamProgress?: ((event: LlmStreamActivityEvent) => void) | undefined;
+  readonly maxOutputTokens?: number | undefined;
+  /** Cumulative output-token cap across every model step in this single generateText call. */
+  readonly maxTotalOutputTokens?: number | undefined;
+  /**
+   * ADR-0069 Phase 3: restrict candidate routes to models whose resolved capabilities declare
+   * vision support. Used by the Clean-Room Evaluator inspect_image primitive so visual claims
+   * are only attempted with a model that can actually accept image content.
+   */
+  readonly requireVision?: boolean | undefined;
+  readonly temperature?: number | undefined;
+  readonly cacheKey?: string | undefined;
+  readonly abortSignal?: AbortSignal | undefined;
+  /**
+   * ADR-0076: user-visible observer calls (e.g. acceptance presentation) bypass provider
+   * admission queuing and never consume capacity, regardless of accounting `usageScope`.
+   */
+  readonly observer?: boolean | undefined;
+}
+
+export interface GenerateChatResponse {
+  readonly text: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens?: number | undefined;
+  readonly reasoningTokens?: number | undefined;
+  readonly costUsd: number;
+  readonly latencyMs: number;
+  /**
+   * Full assistant/tool message trail produced across every tool-loop step in this call.
+   * Multi-round workers carry these forward so the model never loses tool results between
+   * rounds and never has to re-read the same files or repeat the same lookups.
+   */
+  readonly responseMessages?: readonly ModelMessage[] | undefined;
+}
+
+export interface StreamChatHandle {
+  readonly provider: string;
+  readonly model: string;
+  readonly textStream: AsyncIterable<string>;
+  finalize(): Promise<GenerateChatResponse>;
+}
+
+export interface EmbedRequest {
+  readonly plane: ServerPlane;
+  readonly layer?: ModelLayer | undefined;
+  readonly traceId: string;
+  readonly runId?: string | undefined;
+  readonly value: string;
+  readonly dimensions?: number | undefined;
+  readonly abortSignal?: AbortSignal | undefined;
+}
+
+export interface EmbedResponse {
+  readonly embedding: readonly number[];
+  readonly provider: string;
+  readonly model: string;
+  readonly inputTokens: number;
+  readonly costUsd: number;
+  readonly latencyMs: number;
+}
+
+export interface TestProfileInput {
+  readonly profileId?: string | undefined;
+  readonly provider?: ProviderKind | undefined;
+  readonly apiProtocol?: ApiProtocol | undefined;
+  readonly modelId?: string | undefined;
+  readonly credentialHandle?: string | undefined;
+  readonly apiKey?: string | undefined;
+  readonly baseUrl?: string | undefined;
+  readonly allowPrivateHost?: boolean | undefined;
+  readonly reasoningEffort?: ReasoningEffort | undefined;
+  readonly reasoningLevels?: readonly ExplicitReasoningLevel[] | undefined;
+  readonly reasoningParamMap?: string | undefined;
+}
+
+export interface ModelConfigErrorState {
+  readonly code: 'ERR_MODEL_CONFIG_CORRUPT';
+  readonly message: string;
+}
+
+export interface UsageRowEntry {
+  readonly runId?: string | undefined;
+  readonly plane: ServerPlane;
+  readonly layer: ModelLayer;
+  readonly usageScope?: UsageScope | undefined;
+  readonly provider: string;
+  readonly model: string;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens?: number | undefined;
+  readonly thinkingTokens?: number | undefined;
+  readonly cacheStatus: CacheStatus;
+  readonly cacheBreakReason?: string | null | undefined;
+  readonly reasoningEffort?: string | null | undefined;
+  readonly latencyMs: number;
+  readonly costUsd: number;
+}
+
+export function isRunawayStreamBreaker(details: ReturnType<typeof classifyErrorDetails>): boolean {
+  if (details.error.code === 'ERR_LLM_DEGENERATE_STREAM') return true;
+  const phase = details.error.details?.['timeout_phase'];
+  return phase === 'stream_max_duration' || phase === 'stream_max_bytes';
+}
+
+export function deriveUsageScope(
+  req: { readonly plane: ServerPlane; readonly usageScope?: UsageScope | undefined },
+  layer: ModelLayer,
+): UsageScope {
+  if (req.usageScope) return req.usageScope;
+  switch (req.plane) {
+    case 'steward':
+      return 'steward';
+    case 'capabilities':
+      if (layer === 'verifier') return 'verifier';
+      return layer === 'worker' ? 'worker' : 'unknown';
+    case 'interaction':
+      return layer === 'main' ? 'main_turn' : 'sidecar';
+    case 'orchestrator':
+      return layer === 'worker' ? 'worker' : 'sidecar';
+  }
+}
 
 /**
  * Deterministic CJK/Latin-aware token estimator matching `steward/context-budget.ts` without

@@ -1150,6 +1150,186 @@ describe('Fix 3 ModelGateway: completed-step partial_response_messages snapshot'
       env.cleanup();
     }
   });
+
+  it('aborts the underlying stream abort controller when either HTTP 400 strip or reasoningReplayRejected internal retry throws', async () => {
+    const env = createTempEnv();
+    try {
+      // 1. HTTP 400 field-strip internal retry throws inside finish-step (`recordUsageRow`) ->
+      // the retry attempt's own stream AbortController must still be aborted.
+      {
+        const capturedSignals: Array<AbortSignal | undefined> = [];
+        let doStreamCalls = 0;
+        const gateway = new ModelGateway({
+          db: env.db,
+          vault: env.vault,
+          useStreamingInGenerateText: true,
+          maxAttemptsPerRoute: 1,
+          baseBackoffMs: 0,
+          catalog: { deep: [makeRoute()] },
+          resolveLanguageModel: () =>
+            new MockLanguageModelV4({
+              doStream: async (options) => {
+                doStreamCalls += 1;
+                capturedSignals.push(options.abortSignal);
+                expect(options.abortSignal?.aborted).toBe(false);
+                if (doStreamCalls === 1) {
+                  throw new APICallError({
+                    message: 'Unknown parameter: prompt_cache_key',
+                    url: 'https://127.0.0.1:19999/v1/chat/completions',
+                    requestBodyValues: {},
+                    statusCode: 400,
+                    responseHeaders: {},
+                    responseBody: '{"error":{"message":"Unknown parameter: prompt_cache_key"}}',
+                    isRetryable: false,
+                  });
+                }
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      { type: 'text-start', id: 't_retry_400' },
+                      { type: 'text-delta', id: 't_retry_400', delta: 'retry payload' },
+                      { type: 'text-end', id: 't_retry_400' },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'stop', raw: 'stop' },
+                        usage: {
+                          inputTokens: { total: 80, noCache: 80, cacheRead: 0, cacheWrite: 0 },
+                          outputTokens: { total: 12, text: 12, reasoning: 0 },
+                        },
+                      },
+                    ],
+                  }),
+                };
+              },
+            }),
+        });
+
+        const retryErr = new Error('SQLITE_BUSY: 400-strip retry finish-step failure');
+        const gatewayInternal = gateway as unknown as {
+          recordUsageRow: (entry: unknown) => void;
+        };
+        vi.spyOn(gatewayInternal, 'recordUsageRow').mockImplementation(() => {
+          throw retryErr;
+        });
+
+        let caught: unknown;
+        try {
+          await gateway.generateText({
+            tier: 'deep',
+            scenario: 'creation',
+            plane: 'capabilities',
+            layer: 'worker',
+            traceId: 'tr_retry_400_abort',
+            cacheKey: 'ck_retry_400_abort',
+            prompt: 'trigger 400 strip retry',
+          });
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(doStreamCalls).toBe(2);
+        expect(caught).toBeInstanceOf(AiloraError);
+        expect(capturedSignals).toHaveLength(2);
+        expect(capturedSignals[0]?.aborted).toBe(true);
+        expect(capturedSignals[1]?.aborted).toBe(true);
+        expect(capturedSignals[1]?.reason).toBe(retryErr);
+      }
+
+      // 2. reasoningReplayRejected internal retry throws inside finish-step (`recordUsageRow`) ->
+      // the repaired retry attempt's own stream AbortController must also be aborted.
+      {
+        const capturedSignals: Array<AbortSignal | undefined> = [];
+        let doStreamCalls = 0;
+        const gateway = new ModelGateway({
+          db: env.db,
+          vault: env.vault,
+          useStreamingInGenerateText: true,
+          maxAttemptsPerRoute: 1,
+          baseBackoffMs: 0,
+          catalog: { deep: [makeRoute()] },
+          resolveLanguageModel: () =>
+            new MockLanguageModelV4({
+              doStream: async (options) => {
+                doStreamCalls += 1;
+                capturedSignals.push(options.abortSignal);
+                expect(options.abortSignal?.aborted).toBe(false);
+                if (doStreamCalls === 1) {
+                  throw new APICallError({
+                    message: 'Invalid signature in thinking block',
+                    url: 'https://127.0.0.1:19999/v1/chat/completions',
+                    requestBodyValues: {},
+                    statusCode: 400,
+                    responseHeaders: {},
+                    responseBody: '{"error":{"message":"Invalid signature in thinking block"}}',
+                    isRetryable: false,
+                  });
+                }
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      { type: 'text-start', id: 't_retry_reasoning' },
+                      { type: 'text-delta', id: 't_retry_reasoning', delta: 'repaired retry' },
+                      { type: 'text-end', id: 't_retry_reasoning' },
+                      {
+                        type: 'finish',
+                        finishReason: { unified: 'stop', raw: 'stop' },
+                        usage: {
+                          inputTokens: { total: 90, noCache: 90, cacheRead: 0, cacheWrite: 0 },
+                          outputTokens: { total: 14, text: 14, reasoning: 0 },
+                        },
+                      },
+                    ],
+                  }),
+                };
+              },
+            }),
+        });
+
+        const retryErr = new Error('SQLITE_BUSY: reasoning-replay retry finish-step failure');
+        const gatewayInternal = gateway as unknown as {
+          recordUsageRow: (entry: unknown) => void;
+        };
+        vi.spyOn(gatewayInternal, 'recordUsageRow').mockImplementation(() => {
+          throw retryErr;
+        });
+
+        const messages: ModelMessage[] = [
+          { role: 'user', content: 'step 1' },
+          {
+            role: 'assistant',
+            content: [
+              { type: 'reasoning', text: 'stale reasoning block' },
+              { type: 'text', text: 'prior reply' },
+            ],
+          } as ModelMessage,
+          { role: 'user', content: 'continue' },
+        ];
+
+        let caught: unknown;
+        try {
+          await gateway.generateText({
+            tier: 'deep',
+            scenario: 'creation',
+            plane: 'capabilities',
+            layer: 'worker',
+            traceId: 'tr_retry_reasoning_abort',
+            messages,
+          });
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(doStreamCalls).toBe(2);
+        expect(caught).toBeInstanceOf(AiloraError);
+        expect(capturedSignals).toHaveLength(2);
+        expect(capturedSignals[0]?.aborted).toBe(true);
+        expect(capturedSignals[1]?.aborted).toBe(true);
+        expect(capturedSignals[1]?.reason).toBe(retryErr);
+      }
+    } finally {
+      env.cleanup();
+    }
+  });
 });
 
 describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded outer auto-resume', () => {

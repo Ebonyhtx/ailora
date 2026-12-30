@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { estimateCatalogCostUsd, PRICING_CATALOG_CHECKED_AT } from '@ailora/model-option-map';
-import type { CacheStatus, ModelLayer, ServerPlane } from './gateway.js';
+import type { CacheStatus, ModelLayer, ServerPlane } from './gateway-helpers.js';
 export interface UsageSummaryRow {
   readonly plane: ServerPlane;
   readonly provider: string;
