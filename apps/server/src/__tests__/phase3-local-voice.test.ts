@@ -959,14 +959,16 @@ describe('Phase 3 (ADR-0095): local voice sidecar, SHA-256 model downloads, guar
     expect(observedSystemPrompts[1]).not.toContain('FastAPI');
     expect(observedSystemPrompts[1]).not.toContain('GitHub');
 
-    // When post_correction_enabled is false, resolveContextHotwords is NOT called at all
+    // Under ADR-0117, hotwords still resolve for ASR sessions even when Pass-3 post-correction is off,
+    // while the Pass-3 postCorrector itself is not invoked.
     svc.updateConfig({
       post_correction_enabled: false,
       auto_context_hotwords: true,
       use_builtin_hotwords: true,
     });
     await runOnce('polish_off', 'thr_branch_8');
-    expect(observedThreadIds).toEqual(['thr_branch_7']);
+    expect(observedThreadIds).toEqual(['thr_branch_7', 'thr_branch_8']);
+    expect(observedSystemPrompts).toHaveLength(2);
 
     // Direct prompt builder wraps glossary in <glossary> delimiter and strips control/angle chars
     const safePrompt = buildVoicePostCorrectionPrompt([
@@ -1100,6 +1102,18 @@ describe('Phase 3 (ADR-0095): local voice sidecar, SHA-256 model downloads, guar
           bytes_downloaded: 0,
           bytes_total: null,
           error: null,
+        },
+        cloud: {
+          volcengine_asr: {
+            configured: false,
+            app_id: null,
+            resource_id: 'volc.seedasr.sauc.duration',
+          },
+          dashscope_asr: {
+            configured: false,
+            model: 'qwen3-asr-flash-realtime' as const,
+            workspace_id: null,
+          },
         },
       }),
       getStatusAsync: async () => fakeVoiceSvc.getStatus(),

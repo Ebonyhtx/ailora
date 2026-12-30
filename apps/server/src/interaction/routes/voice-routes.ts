@@ -85,6 +85,37 @@ function readPersistedVoiceConfig(deps: InteractionRouteDeps): VoiceConfig {
   }
 }
 
+function sanitizeUnattachedVoiceConfig(config: VoiceConfig): VoiceConfig {
+  const volc = config.cloud_volcengine;
+  const dash = config.cloud_dashscope;
+  const cleanVolc = volc
+    ? {
+        ...(volc.app_id !== undefined ? { app_id: volc.app_id } : {}),
+        ...(volc.resource_id !== undefined ? { resource_id: volc.resource_id } : {}),
+        ...(volc.cluster !== undefined ? { cluster: volc.cluster } : {}),
+      }
+    : undefined;
+  const cleanDash = dash
+    ? {
+        ...(dash.model !== undefined ? { model: dash.model } : {}),
+        ...(dash.workspace_id !== undefined ? { workspace_id: dash.workspace_id } : {}),
+      }
+    : undefined;
+  return {
+    enabled: config.enabled,
+    provider: config.provider,
+    mirror: config.mirror,
+    idle_unload_minutes: config.idle_unload_minutes,
+    post_correction_enabled: config.post_correction_enabled,
+    use_builtin_hotwords: config.use_builtin_hotwords,
+    auto_context_hotwords: config.auto_context_hotwords,
+    hotwords: [...config.hotwords],
+    input_mode: config.input_mode,
+    ...(cleanVolc && Object.keys(cleanVolc).length > 0 ? { cloud_volcengine: cleanVolc } : {}),
+    ...(cleanDash && Object.keys(cleanDash).length > 0 ? { cloud_dashscope: cleanDash } : {}),
+  };
+}
+
 function unattachedVoiceStatus(deps: InteractionRouteDeps): VoiceStatusPayload {
   const config = readPersistedVoiceConfig(deps);
   return {
@@ -97,7 +128,7 @@ function unattachedVoiceStatus(deps: InteractionRouteDeps): VoiceStatusPayload {
     sherpa_available: false,
     custom_sidecar_configured: false,
     detail: config.enabled ? 'Local voice service is not attached on this host.' : null,
-    config,
+    config: sanitizeUnattachedVoiceConfig(config),
     models: [],
     download: {
       active: false,
@@ -107,6 +138,18 @@ function unattachedVoiceStatus(deps: InteractionRouteDeps): VoiceStatusPayload {
       bytes_downloaded: 0,
       bytes_total: null,
       error: null,
+    },
+    cloud: {
+      volcengine_asr: {
+        configured: false,
+        app_id: config.cloud_volcengine?.app_id ?? null,
+        resource_id: config.cloud_volcengine?.resource_id ?? 'volc.seedasr.sauc.duration',
+      },
+      dashscope_asr: {
+        configured: false,
+        model: config.cloud_dashscope?.model ?? 'qwen3-asr-flash-realtime',
+        workspace_id: config.cloud_dashscope?.workspace_id ?? null,
+      },
     },
   };
 }
@@ -131,7 +174,10 @@ function extractVoiceErrorCode(err: unknown): VoiceErrorCode {
       code === 'VOICE_INVALID_FRAME' ||
       code === 'VOICE_FRAME_TOO_LARGE' ||
       code === 'VOICE_DURATION_LIMIT' ||
-      code === 'VOICE_SIDECAR_ERROR'
+      code === 'VOICE_SIDECAR_ERROR' ||
+      code === 'VOICE_CLOUD_NOT_CONFIGURED' ||
+      code === 'VOICE_CLOUD_AUTH_FAILED' ||
+      code === 'VOICE_CLOUD_UNAVAILABLE'
     ) {
       return code;
     }
@@ -162,16 +208,59 @@ export function registerVoiceRoutes(
     if (deps.voiceService) {
       config = deps.voiceService.updateConfig(patch);
     } else {
+      if (
+        patch.cloud_volcengine?.access_token?.trim() ||
+        patch.cloud_dashscope?.api_key?.trim() ||
+        patch.cloud_volcengine?.clear_secret ||
+        patch.cloud_dashscope?.clear_secret
+      ) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'Voice service with Vault is required to manage cloud ASR credentials',
+        );
+      }
       const prev = readPersistedVoiceConfig(deps);
-      config = VoiceConfigSchema.parse({
-        ...prev,
-        ...patch,
+      const nextVolc = patch.cloud_volcengine
+        ? {
+            ...(prev.cloud_volcengine ?? {}),
+            ...(patch.cloud_volcengine.app_id?.trim()
+              ? { app_id: patch.cloud_volcengine.app_id.trim() }
+              : {}),
+            ...(patch.cloud_volcengine.resource_id?.trim()
+              ? { resource_id: patch.cloud_volcengine.resource_id.trim() }
+              : {}),
+            ...(patch.cloud_volcengine.cluster?.trim()
+              ? { cluster: patch.cloud_volcengine.cluster.trim() }
+              : {}),
+          }
+        : prev.cloud_volcengine;
+      const nextDash = patch.cloud_dashscope
+        ? {
+            ...(prev.cloud_dashscope ?? {}),
+            ...(patch.cloud_dashscope.model ? { model: patch.cloud_dashscope.model } : {}),
+            ...(patch.cloud_dashscope.workspace_id?.trim()
+              ? { workspace_id: patch.cloud_dashscope.workspace_id.trim() }
+              : {}),
+          }
+        : prev.cloud_dashscope;
+      const persisted = VoiceConfigSchema.parse({
+        enabled: patch.enabled ?? prev.enabled,
+        provider: patch.provider ?? prev.provider,
+        mirror: patch.mirror ?? prev.mirror,
+        idle_unload_minutes: patch.idle_unload_minutes ?? prev.idle_unload_minutes,
+        post_correction_enabled: patch.post_correction_enabled ?? prev.post_correction_enabled,
+        use_builtin_hotwords: patch.use_builtin_hotwords ?? prev.use_builtin_hotwords,
+        auto_context_hotwords: patch.auto_context_hotwords ?? prev.auto_context_hotwords,
         hotwords:
           patch.hotwords !== undefined
             ? [...new Set(patch.hotwords.map((w) => w.trim()).filter(Boolean))]
             : prev.hotwords,
+        input_mode: patch.input_mode ?? prev.input_mode,
+        ...(nextVolc && Object.keys(nextVolc).length > 0 ? { cloud_volcengine: nextVolc } : {}),
+        ...(nextDash && Object.keys(nextDash).length > 0 ? { cloud_dashscope: nextDash } : {}),
       });
-      writeSystemMeta(deps.db, SYSTEM_META_KEYS.voiceConfig, JSON.stringify(config), nowIso);
+      writeSystemMeta(deps.db, SYSTEM_META_KEYS.voiceConfig, JSON.stringify(persisted), nowIso);
+      config = sanitizeUnattachedVoiceConfig(persisted);
     }
     withImmediateTx(deps.db, () => {
       appendAuditLog(deps.db, {
@@ -181,6 +270,7 @@ export function registerVoiceRoutes(
         targetRef: 'voice_config',
         metadata: {
           enabled: config.enabled,
+          provider: config.provider,
           mirror: config.mirror,
           idle_unload_minutes: config.idle_unload_minutes,
           post_correction_enabled: config.post_correction_enabled,

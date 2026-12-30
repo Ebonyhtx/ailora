@@ -31,17 +31,22 @@ function isEmailTaintedThread(db: DatabaseSync, threadId: string): boolean {
 }
 
 /**
- * Read-only privacy-filtered dynamic voice hotword resolver (ADR-0098).
+ * Read-only privacy-filtered dynamic voice hotword resolver (ADR-0098 / ADR-0117).
  * Reads only:
  * - companion `display_name`
  * - non-workspace, non-archived, non-email-tainted active thread title + recent `user`/`ailora` text
+ * - active/pinned user app titles from `boards` (`deleted_at IS NULL`)
+ * - installed host CLI display names passed by the host runtime (never from email-tainted threads)
  * - `status = 'active' AND sensitivity = 'normal' AND tier IN ('core', 'archival')` memory claims
  * Never reads hidden `workspace` threads, archived threads, email-tainted branches, `card` messages,
  * or sensitive/inactive claims.
  */
 export function resolveVoiceContextHotwords(
   db: DatabaseSync,
-  input: { readonly threadId?: string | undefined } = {},
+  input: {
+    readonly threadId?: string | undefined;
+    readonly installedCliNames?: readonly string[] | undefined;
+  } = {},
 ): string[] {
   const companionName = loadCharacterState(db).character.display_name;
   const explicitEmailThread = Boolean(input.threadId && isEmailTaintedThread(db, input.threadId));
@@ -90,6 +95,23 @@ export function resolveVoiceContextHotwords(
     }
   }
 
+  let appTitles: string[] = [];
+  try {
+    const boardRows = db
+      .prepare(
+        `SELECT title FROM boards
+         WHERE deleted_at IS NULL
+         ORDER BY pinned_to_rail DESC, updated_at DESC
+         LIMIT 12`,
+      )
+      .all() as Array<{ title: string }>;
+    appTitles = boardRows
+      .map((row) => (typeof row.title === 'string' ? row.title.trim() : ''))
+      .filter(Boolean);
+  } catch {
+    appTitles = [];
+  }
+
   const claimRows = db
     .prepare(
       `SELECT text FROM claims
@@ -104,6 +126,8 @@ export function resolveVoiceContextHotwords(
   return extractContextVoiceHotwords({
     companionName,
     threadTitle: resolvedThread?.title,
+    installedCliNames: input.installedCliNames,
+    appTitles,
     recentTexts,
     memoryTexts: claimRows.map((row) => row.text),
   });

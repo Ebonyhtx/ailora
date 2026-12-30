@@ -9,6 +9,7 @@ import {
   AiloraError,
   DEFAULT_VOICE_CONFIG,
   KNOWN_EXTERNAL_AGENT_CLIS,
+  VOICE_POST_CORRECTION_TIMEOUT_MS,
   VoiceConfigSchema,
 } from '@ailora/protocol';
 import { isLoopbackHost, loadServerConfig, type ServerConfig } from './config/env.js';
@@ -1203,9 +1204,22 @@ export function startAiloraServer(
   ].filter((p): p is string => Boolean(p));
   const resolvedStaticDir = staticCandidates.find((dir) => existsSync(join(dir, 'index.html')));
 
+  let cachedInstalledCliNames: string[] = [];
+  const refreshInstalledCliNames = () => {
+    void cachedHostAgents()
+      .then((detected) => {
+        cachedInstalledCliNames = detected.items
+          .filter((item) => item.status !== 'not_installed' || item.base_installed)
+          .map((item) => item.display_name);
+      })
+      .catch(() => undefined);
+  };
+  refreshInstalledCliNames();
+
   const voiceService = new VoiceService({
     dataDir: config.dataDir,
     maxSessions: config.voiceMaxSessions,
+    vault,
     pythonBin: config.voicePythonBin,
     customSidecarCmd: config.voiceSidecarCmd,
     customSidecarArgs: config.voiceSidecarArgs,
@@ -1222,8 +1236,19 @@ export function startAiloraServer(
     writeConfig: (next) => {
       writeSystemMeta(db, SYSTEM_META_KEYS.voiceConfig, JSON.stringify(next));
     },
-    resolveContextHotwords: ({ threadId }) => resolveVoiceContextHotwords(db, { threadId }),
+    resolveContextHotwords: ({ threadId }) => {
+      refreshInstalledCliNames();
+      return resolveVoiceContextHotwords(db, {
+        threadId,
+        installedCliNames: cachedInstalledCliNames,
+      });
+    },
+    postCorrectTimeoutMs: VOICE_POST_CORRECTION_TIMEOUT_MS,
+    onPostCorrectionFailed: (info) => {
+      logger.warn(info, 'voice.post_correction.skipped');
+    },
     postCorrector: async ({ systemPrompt, userText, signal }) => {
+      let lastError: unknown = null;
       const tryTier = async (tier: 'fast_cheap' | 'balanced'): Promise<string | null> => {
         try {
           const maxTokens = Math.min(1024, Math.max(256, Array.from(userText).length * 2));
@@ -1240,13 +1265,19 @@ export function startAiloraServer(
             abortSignal: signal,
           });
           return res.text?.trim() || null;
-        } catch {
+        } catch (err) {
+          lastError = err;
           return null;
         }
       };
       const light = await tryTier('fast_cheap');
       if (light !== null || signal.aborted) return light;
-      return tryTier('balanced');
+      const fallback = await tryTier('balanced');
+      if (fallback !== null || signal.aborted) return fallback;
+      if (lastError !== null) {
+        throw lastError;
+      }
+      return null;
     },
   });
 
