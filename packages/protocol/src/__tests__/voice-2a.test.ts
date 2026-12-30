@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_BUILTIN_VOICE_HOTWORDS,
   DEFAULT_VOICE_CONFIG,
+  VOICE_DASHSCOPE_CRED_HANDLE,
   VOICE_POST_CORRECTION_TIMEOUT_MS,
+  VOICE_VOLCENGINE_CRED_HANDLE,
   VoiceCloudProviderStatusSchema,
   VoiceConfigPatchSchema,
   VoiceConfigSchema,
@@ -64,11 +66,11 @@ describe('ADR-0117: Voice 2A dual-track protocol contracts, guard & dynamic hotw
     expect(legacyConfig.cloud_volcengine).toBeUndefined();
     expect(legacyConfig.cloud_dashscope).toBeUndefined();
 
-    // Cloud config requires opaque cred:// handles (never raw API keys)
+    // Cloud config requires exact canonical voice cred:// handles (never raw API keys or cross-provider handles)
     expect(
       VoiceVolcengineConfigSchema.safeParse({
         app_id: '123456',
-        access_token_cred: 'cred://model_voice_volcengine_token',
+        access_token_cred: VOICE_VOLCENGINE_CRED_HANDLE,
         resource_id: 'volc.seedasr.sauc.duration',
       }).success,
     ).toBe(true);
@@ -78,8 +80,13 @@ describe('ADR-0117: Voice 2A dual-track protocol contracts, guard & dynamic hotw
       }).success,
     ).toBe(false);
     expect(
+      VoiceVolcengineConfigSchema.safeParse({
+        access_token_cred: 'cred://openai',
+      }).success,
+    ).toBe(false);
+    expect(
       VoiceDashscopeConfigSchema.safeParse({
-        api_key_cred: 'cred://model_voice_dashscope_key',
+        api_key_cred: VOICE_DASHSCOPE_CRED_HANDLE,
         model: 'fun-asr-realtime',
         workspace_id: 'ws_demo',
       }).success,
@@ -87,6 +94,33 @@ describe('ADR-0117: Voice 2A dual-track protocol contracts, guard & dynamic hotw
     expect(
       VoiceDashscopeConfigSchema.safeParse({
         api_key_cred: 'sk-plain-not-a-handle',
+      }).success,
+    ).toBe(false);
+    expect(
+      VoiceDashscopeConfigSchema.safeParse({
+        api_key_cred: 'cred://anthropic',
+      }).success,
+    ).toBe(false);
+
+    // Patch schemas reject client-supplied *_cred handles (mutations go only via access_token/api_key or clear_secret)
+    expect(
+      VoiceVolcenginePatchSchema.safeParse({
+        access_token_cred: 'cred://openai',
+      }).success,
+    ).toBe(false);
+    expect(
+      VoiceVolcenginePatchSchema.safeParse({
+        access_token_cred: VOICE_VOLCENGINE_CRED_HANDLE,
+      }).success,
+    ).toBe(false);
+    expect(
+      VoiceDashscopePatchSchema.safeParse({
+        api_key_cred: 'cred://anthropic',
+      }).success,
+    ).toBe(false);
+    expect(
+      VoiceDashscopePatchSchema.safeParse({
+        api_key_cred: VOICE_DASHSCOPE_CRED_HANDLE,
       }).success,
     ).toBe(false);
 

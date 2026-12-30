@@ -1768,14 +1768,21 @@ export function CollectionWorkspace({
               <button
                 type="button"
                 onClick={() => {
-                  runCalmViewTransition(() => {
+                  const exitImmersive = () => {
                     onSelectBoard(null);
                     setSelectedItemId(null);
                     setViewingFilesTree(false);
                     setViewingTrash(false);
                     setConfirmEmptyTrash(false);
-                    if (docked) onToggleDock();
-                  });
+                  };
+                  if (docked) {
+                    // onToggleDock wraps setSplitDocked in runCalmViewTransition; avoid nesting
+                    // startViewTransition calls that abort the outer transition.
+                    exitImmersive();
+                    onToggleDock();
+                    return;
+                  }
+                  runCalmViewTransition(exitImmersive);
                 }}
                 aria-label={copy.backLabel}
                 className="immersive-capsule-icon-btn"
@@ -2293,14 +2300,19 @@ export function CollectionWorkspace({
                 <button
                   type="button"
                   onClick={() => {
-                    runCalmViewTransition(() => {
+                    const exitDetail = () => {
                       onSelectBoard(null);
                       setSelectedItemId(null);
                       setViewingFilesTree(false);
                       setViewingTrash(false);
                       setConfirmEmptyTrash(false);
-                      if (docked) onToggleDock();
-                    });
+                    };
+                    if (docked) {
+                      exitDetail();
+                      onToggleDock();
+                      return;
+                    }
+                    runCalmViewTransition(exitDetail);
                   }}
                   aria-label={copy.backLabel}
                   className="icon-btn shrink-0"

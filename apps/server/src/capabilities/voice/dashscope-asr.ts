@@ -337,12 +337,8 @@ async function openQwenRealtimeSession(
     if (closed || stopping) return;
     stopping = true;
     try {
-      ws.send(
-        JSON.stringify({
-          event_id: `evt_${randomUUID().slice(0, 12)}`,
-          type: 'input_audio_buffer.commit',
-        }),
-      );
+      // Under turn_detection.type = 'server_vad', DashScope treats input_audio_buffer.commit as
+      // manual-mode only and responds with an error; send session.finish alone to flush cleanly.
       ws.send(
         JSON.stringify({
           event_id: `evt_${randomUUID().slice(0, 12)}`,
@@ -552,6 +548,8 @@ async function openFunAsrRealtimeSession(
                 sample_rate: VOICE_SAMPLE_RATE,
                 language_hints: languageHints,
               },
+              // Fun-ASR Realtime requires pre-registered `vocabulary_id` rather than inline hotword
+              // strings; `options.hotwords` are applied during Pass-3 post-correction instead.
               input: {},
             },
           }),

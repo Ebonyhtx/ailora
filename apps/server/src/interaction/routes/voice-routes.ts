@@ -2,7 +2,9 @@ import type { Hono } from 'hono';
 import {
   AiloraError,
   DEFAULT_VOICE_CONFIG,
+  VOICE_DASHSCOPE_CRED_HANDLE,
   VOICE_MAX_PCM_FRAME_BYTES,
+  VOICE_VOLCENGINE_CRED_HANDLE,
   VoiceConfigPatchSchema,
   VoiceConfigSchema,
   VoiceDownloadRequestSchema,
@@ -220,29 +222,61 @@ export function registerVoiceRoutes(
         );
       }
       const prev = readPersistedVoiceConfig(deps);
-      const nextVolc = patch.cloud_volcengine
-        ? {
-            ...(prev.cloud_volcengine ?? {}),
-            ...(patch.cloud_volcengine.app_id?.trim()
-              ? { app_id: patch.cloud_volcengine.app_id.trim() }
-              : {}),
-            ...(patch.cloud_volcengine.resource_id?.trim()
-              ? { resource_id: patch.cloud_volcengine.resource_id.trim() }
-              : {}),
-            ...(patch.cloud_volcengine.cluster?.trim()
-              ? { cluster: patch.cloud_volcengine.cluster.trim() }
-              : {}),
-          }
-        : prev.cloud_volcengine;
-      const nextDash = patch.cloud_dashscope
-        ? {
-            ...(prev.cloud_dashscope ?? {}),
-            ...(patch.cloud_dashscope.model ? { model: patch.cloud_dashscope.model } : {}),
-            ...(patch.cloud_dashscope.workspace_id?.trim()
-              ? { workspace_id: patch.cloud_dashscope.workspace_id.trim() }
-              : {}),
-          }
-        : prev.cloud_dashscope;
+      let nextVolc = prev.cloud_volcengine ? { ...prev.cloud_volcengine } : undefined;
+      if (patch.cloud_volcengine) {
+        const vp = patch.cloud_volcengine;
+        const working: Record<string, string> = {};
+        if (prev.cloud_volcengine?.app_id) working['app_id'] = prev.cloud_volcengine.app_id;
+        if (prev.cloud_volcengine?.access_token_cred === VOICE_VOLCENGINE_CRED_HANDLE) {
+          working['access_token_cred'] = VOICE_VOLCENGINE_CRED_HANDLE;
+        }
+        if (prev.cloud_volcengine?.resource_id) {
+          working['resource_id'] = prev.cloud_volcengine.resource_id;
+        }
+        if (prev.cloud_volcengine?.cluster) working['cluster'] = prev.cloud_volcengine.cluster;
+
+        if (vp.app_id !== undefined) {
+          const trimmed = vp.app_id.trim();
+          if (trimmed) working['app_id'] = trimmed;
+          else delete working['app_id'];
+        }
+        if (vp.resource_id !== undefined) {
+          const trimmed = vp.resource_id.trim();
+          if (trimmed) working['resource_id'] = trimmed;
+          else delete working['resource_id'];
+        }
+        if (vp.cluster !== undefined) {
+          const trimmed = vp.cluster.trim();
+          if (trimmed) working['cluster'] = trimmed;
+          else delete working['cluster'];
+        }
+        nextVolc =
+          Object.keys(working).length > 0
+            ? (working as VoiceConfig['cloud_volcengine'])
+            : undefined;
+      }
+
+      let nextDash = prev.cloud_dashscope ? { ...prev.cloud_dashscope } : undefined;
+      if (patch.cloud_dashscope) {
+        const dp = patch.cloud_dashscope;
+        const working: Record<string, string> = {};
+        if (prev.cloud_dashscope?.api_key_cred === VOICE_DASHSCOPE_CRED_HANDLE) {
+          working['api_key_cred'] = VOICE_DASHSCOPE_CRED_HANDLE;
+        }
+        if (prev.cloud_dashscope?.model) working['model'] = prev.cloud_dashscope.model;
+        if (prev.cloud_dashscope?.workspace_id) {
+          working['workspace_id'] = prev.cloud_dashscope.workspace_id;
+        }
+
+        if (dp.model !== undefined) working['model'] = dp.model;
+        if (dp.workspace_id !== undefined) {
+          const trimmed = dp.workspace_id.trim();
+          if (trimmed) working['workspace_id'] = trimmed;
+          else delete working['workspace_id'];
+        }
+        nextDash =
+          Object.keys(working).length > 0 ? (working as VoiceConfig['cloud_dashscope']) : undefined;
+      }
       const persisted = VoiceConfigSchema.parse({
         enabled: patch.enabled ?? prev.enabled,
         provider: patch.provider ?? prev.provider,

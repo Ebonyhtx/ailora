@@ -778,7 +778,7 @@ function collectHeartbeatSnapshot(input: {
              AND json_extract(sh.freshness_json, '$.valid_until') > ?
            )
          )
-         AND r.status NOT IN ('cancelled', 'failed')
+         AND r.status NOT IN ('cancelled', 'failed', 'escalated')
        ORDER BY sh.created_at DESC
        LIMIT 8`,
     )

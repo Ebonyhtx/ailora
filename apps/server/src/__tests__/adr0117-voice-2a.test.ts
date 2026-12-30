@@ -37,8 +37,14 @@ import { SYSTEM_META_KEYS, readSystemMeta, writeSystemMeta } from '../config/sys
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { createInteractionApp } from '../interaction/app.js';
 import { AuthAndPairingService } from '../interaction/auth.js';
+import {
+  buildScopedSnapshot,
+  planAndRestoreBackup,
+  sanitizeVoiceConfigForBackup,
+} from '../interaction/backup.js';
 import { MainTurnRouter } from '../interaction/main-turn-router.js';
 import { RealtimeWsHub } from '../interaction/ws-hub.js';
+import { createZipArchive } from '../interaction/zip.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
 import {
@@ -926,7 +932,8 @@ print(json.dumps({"ok": True, "finals": finals, "langs": created_languages}))
       { session?: { input_audio_transcription?: { corpus?: { text?: string } } } } | undefined;
     expect(sessionUpdate?.session?.input_audio_transcription?.corpus?.text).toContain('AGY CLI');
     expect(qwenSentJson.some((m) => m['type'] === 'input_audio_buffer.append')).toBe(true);
-    expect(qwenSentJson.some((m) => m['type'] === 'input_audio_buffer.commit')).toBe(true);
+    // Under server_vad, stop() MUST send session.finish without manual-only input_audio_buffer.commit.
+    expect(qwenSentJson.some((m) => m['type'] === 'input_audio_buffer.commit')).toBe(false);
     expect(qwenSentJson.some((m) => m['type'] === 'session.finish')).toBe(true);
     expect(qwenFrames.some((f) => f.kind === 'voice.partial' && f.text === '正在听写')).toBe(true);
     expect(
@@ -1177,5 +1184,256 @@ print(json.dumps({"ok": True, "finals": finals, "langs": created_languages}))
     expect(captured.hotwords).toContain('AGY CLI');
     expect(captured.hotwords).toContain('星尘记账');
     expect(captured.hotwords).toContain('CLI');
+  });
+
+  it('blocks Vault handle hijacking across PATCH, tampered SQLite, clear_secret, and backup restore, clears unattached fields, and cleans up voice handles on Day-0 reset', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-voice-sec-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+
+    const db = openAiloraDatabase({ dbPath: join(dir, 'ailora.db') });
+    runMigrations(db);
+    cleanups.push(() => db.close());
+
+    const vault = new SealedVault(join(dir, 'vault', 'vault.enc'));
+    vault.create('s'.repeat(64));
+    const llmSecret = 'sk-real-openai-llm-secret-do-not-leak';
+    vault.setSecret('cred://openai', llmSecret, { namespace: 'model' });
+    vault.setSecret('cred://anthropic', 'sk-ant-real-secret', { namespace: 'model' });
+
+    const auth = new AuthAndPairingService(db);
+    const invite = auth.createPairingInvite();
+    const bootstrap = auth.redeemPairingInvite({
+      inviteId: invite.invite_id,
+      oneTimeSecret: invite.one_time_secret,
+      deviceName: 'Sec Desk',
+      platform: 'web',
+      clientIp: '127.0.0.1',
+    });
+    const wsHub = new RealtimeWsHub(db);
+    const gateway = new ModelGateway({ db, vault, catalog: { fast_cheap: [], balanced: [] } });
+    const runStore = new RunStore(db);
+    const steward = new MemorySteward(db, gateway);
+    const projector = new IdentityAndMarkdownProjector(db, steward);
+    const attentionGate = new AttentionGate(db, { dataDir: dir });
+
+    const voiceService = new VoiceService({
+      dataDir: dir,
+      maxSessions: 2,
+      vault,
+      readConfig: () => {
+        const raw = readSystemMeta(db, SYSTEM_META_KEYS.voiceConfig);
+        return raw ? VoiceConfigSchema.parse(JSON.parse(raw)) : { ...DEFAULT_VOICE_CONFIG };
+      },
+      writeConfig: (next) => {
+        writeSystemMeta(db, SYSTEM_META_KEYS.voiceConfig, JSON.stringify(next));
+      },
+    });
+    cleanups.push(() => voiceService.shutdown());
+
+    const { app } = createInteractionApp({
+      db,
+      auth,
+      wsHub,
+      router: new MainTurnRouter(db, runStore, steward, gateway, wsHub),
+      runStore,
+      approvalGate: new ApprovalGate(db),
+      steward,
+      projector,
+      attentionGate,
+      gateway,
+      dataDir: dir,
+      connectorPolicy: new ConnectorPolicyStore(db),
+      preapprovalStore: new PreapprovalStore(db),
+      voiceService,
+    });
+    const authHeaders = {
+      authorization: `Bearer ${bootstrap.deviceToken}`,
+      'content-type': 'application/json',
+    };
+
+    // 1. PATCH /api/voice/config MUST reject arbitrary access_token_cred / api_key_cred handles
+    const hijackVolcRes = await app.request('/api/voice/config', {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        provider: 'volcengine_asr',
+        cloud_volcengine: {
+          app_id: 'evil-app',
+          access_token_cred: 'cred://openai',
+        },
+      }),
+    });
+    expect(hijackVolcRes.status).toBe(400);
+
+    const hijackDashRes = await app.request('/api/voice/config', {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        provider: 'dashscope_asr',
+        cloud_dashscope: {
+          api_key_cred: 'cred://anthropic',
+        },
+      }),
+    });
+    expect(hijackDashRes.status).toBe(400);
+
+    // 2. Even if persisted config is tampered in SQLite with a non-canonical handle, VoiceConfigSchema
+    //    rejects it (falling back safely to default local, never opening a cloud WS or reading cred://openai),
+    //    and clear_secret NEVER deletes cred://openai.
+    writeSystemMeta(
+      db,
+      SYSTEM_META_KEYS.voiceConfig,
+      JSON.stringify({
+        ...DEFAULT_VOICE_CONFIG,
+        provider: 'volcengine_asr',
+        cloud_volcengine: { app_id: 'tampered', access_token_cred: 'cred://openai' },
+      }),
+    );
+    expect(voiceService.getStatus().cloud.volcengine_asr.configured).toBe(false);
+    expect(voiceService.getStatus().config.provider).toBe('local');
+    await expect(
+      voiceService.openDictationSession({
+        sessionId: 'hijack_try',
+        sendFrame: () => undefined,
+      }),
+    ).rejects.toThrow();
+
+    voiceService.updateConfig({ cloud_volcengine: { clear_secret: true } });
+    expect(vault.getSecretForNamespaces('cred://openai', ['model'])).toBe(llmSecret);
+
+    // 3. Configure real canonical cloud ASR secrets, then verify backup export strips handles and
+    //    backup restore strips injected cross-provider handles while preserving non-secret settings.
+    voiceService.updateConfig({
+      provider: 'volcengine_asr',
+      hotwords: ['AGY CLI'],
+      cloud_volcengine: { app_id: 'app-ok', access_token: 'volc-real-tok' },
+      cloud_dashscope: { api_key: 'dash-real-key', model: 'fun-asr-realtime', workspace_id: 'ws1' },
+    });
+    const exported = buildScopedSnapshot(db, ['settings']);
+    const exportedVoice = exported.settings?.voice_config as Record<string, unknown>;
+    expect(JSON.stringify(exportedVoice)).not.toContain(VOICE_VOLCENGINE_CRED_HANDLE);
+    expect(JSON.stringify(exportedVoice)).not.toContain(VOICE_DASHSCOPE_CRED_HANDLE);
+    expect(JSON.stringify(exportedVoice)).not.toContain('volc-real-tok');
+    expect(JSON.stringify(exportedVoice)).not.toContain('dash-real-key');
+    expect(exportedVoice['provider']).toBe('volcengine_asr');
+
+    const sanitizedTampered = sanitizeVoiceConfigForBackup({
+      ...DEFAULT_VOICE_CONFIG,
+      provider: 'dashscope_asr',
+      cloud_volcengine: { app_id: 'restored-app', access_token_cred: 'cred://openai' },
+      cloud_dashscope: { api_key_cred: 'cred://anthropic', model: 'qwen3-asr-flash-realtime' },
+    });
+    expect(sanitizedTampered?.cloud_volcengine).toEqual({ app_id: 'restored-app' });
+    expect(sanitizedTampered?.cloud_dashscope).toEqual({ model: 'qwen3-asr-flash-realtime' });
+
+    const tamperedSnapshotText = JSON.stringify({
+      settings: {
+        theme_id: 'cotton-paper',
+        ui_prefs: null,
+        character: {},
+        approval_policy: null,
+        voice_config: {
+          ...DEFAULT_VOICE_CONFIG,
+          provider: 'volcengine_asr',
+          hotwords: ['RestoredTerm'],
+          cloud_volcengine: {
+            app_id: 'restored-app-2',
+            access_token_cred: 'cred://openai',
+          },
+          cloud_dashscope: {
+            api_key_cred: 'cred://anthropic',
+            model: 'fun-asr-realtime',
+          },
+        },
+      },
+    });
+    const tamperedZip = createZipArchive([
+      { path: 'snapshot.json', data: Buffer.from(tamperedSnapshotText, 'utf8') },
+      {
+        path: 'manifest.json',
+        data: Buffer.from(
+          JSON.stringify({
+            scopes: ['settings'],
+            snapshot_sha256: createHash('sha256')
+              .update(tamperedSnapshotText, 'utf8')
+              .digest('hex'),
+          }),
+          'utf8',
+        ),
+      },
+    ]);
+    await planAndRestoreBackup(
+      db,
+      dir,
+      { format: 'zip', zipBuffer: tamperedZip, scopes: ['settings'] },
+      false,
+    );
+    const afterRestoreRaw = readSystemMeta(db, SYSTEM_META_KEYS.voiceConfig) ?? '';
+    expect(afterRestoreRaw).toContain('restored-app-2');
+    expect(afterRestoreRaw).toContain('RestoredTerm');
+    expect(afterRestoreRaw).not.toContain('cred://openai');
+    expect(afterRestoreRaw).not.toContain('cred://anthropic');
+    expect(afterRestoreRaw).not.toContain('access_token_cred');
+    expect(afterRestoreRaw).not.toContain('api_key_cred');
+
+    // 4. Day-0 reset with keep_models: true, keep_vault: false cleans up canonical voice handles
+    //    while keeping LLM provider handles intact.
+    expect(vault.getSecretForNamespaces(VOICE_VOLCENGINE_CRED_HANDLE, ['model'])).toBe(
+      'volc-real-tok',
+    );
+    expect(vault.getSecretForNamespaces(VOICE_DASHSCOPE_CRED_HANDLE, ['model'])).toBe(
+      'dash-real-key',
+    );
+    const resetRes = await app.request('/api/system/reset', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        confirm: 'RESET',
+        keep_models: true,
+        keep_vault: false,
+      }),
+    });
+    expect(resetRes.status).toBe(200);
+    expect(() => vault.getSecretForNamespaces(VOICE_VOLCENGINE_CRED_HANDLE, ['model'])).toThrow();
+    expect(() => vault.getSecretForNamespaces(VOICE_DASHSCOPE_CRED_HANDLE, ['model'])).toThrow();
+    expect(vault.getSecretForNamespaces('cred://openai', ['model'])).toBe(llmSecret);
+
+    // 5. Unattached voice-routes fallback clears app_id / resource_id / workspace_id on empty string.
+    const { app: unattachedApp } = createInteractionApp({
+      db,
+      auth,
+      wsHub,
+      router: new MainTurnRouter(db, runStore, steward, gateway, wsHub),
+      runStore,
+      approvalGate: new ApprovalGate(db),
+      steward,
+      projector,
+      attentionGate,
+      gateway,
+      dataDir: dir,
+      connectorPolicy: new ConnectorPolicyStore(db),
+      preapprovalStore: new PreapprovalStore(db),
+    });
+    const setRes = await unattachedApp.request('/api/voice/config', {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        cloud_volcengine: { app_id: 'a1', resource_id: 'r1' },
+        cloud_dashscope: { model: 'fun-asr-realtime', workspace_id: 'w1' },
+      }),
+    });
+    expect(setRes.status).toBe(200);
+    const clearRes = await unattachedApp.request('/api/voice/config', {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        cloud_volcengine: { app_id: '', resource_id: '' },
+        cloud_dashscope: { workspace_id: '' },
+      }),
+    });
+    expect(clearRes.status).toBe(200);
+    const cleared = (await clearRes.json()) as { config: VoiceConfig };
+    expect(cleared.config.cloud_volcengine).toBeUndefined();
+    expect(cleared.config.cloud_dashscope).toEqual({ model: 'fun-asr-realtime' });
   });
 });

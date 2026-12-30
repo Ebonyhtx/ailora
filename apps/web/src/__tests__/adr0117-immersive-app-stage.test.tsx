@@ -6,6 +6,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { App } from '../App.js';
 import { AiloraWsMultiplexer } from '../lib/ws-multiplexer.js';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
+import { runCalmViewTransition } from '../lib/motion.js';
 import { CollectionWorkspace } from '../components/CollectionWorkspace.js';
 import { CompanionPanel } from '../components/CompanionPanel.js';
 import { getCopy } from '../lib/i18n.js';
@@ -615,6 +616,237 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
     deferredDismiss[1]!.resolve(jsonResponse({ ok: true, dismissed: 1, dismissed_ids: ['att_b'] }));
     await waitFor(() => {
       expect(within(panel).queryByTestId('companion-reminders')).toBeNull();
+    });
+  });
+
+  it('restores protected reminders on partial dismiss-all and never emits unhandled rejections or nested ViewTransitions on docked Back', async () => {
+    // 1. runCalmViewTransition swallows AbortError rejections on ready/updateCallbackDone/finished.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    const origStartVT = (document as unknown as { startViewTransition?: unknown })
+      .startViewTransition;
+    const startVtSpy = vi.fn((cb: () => void) => {
+      cb();
+      return {
+        ready: Promise.reject(new DOMException('Transition was skipped.', 'AbortError')),
+        updateCallbackDone: Promise.resolve(),
+        finished: Promise.reject(new DOMException('Transition was skipped.', 'AbortError')),
+        skipTransition: () => undefined,
+      };
+    });
+    Object.defineProperty(document, 'startViewTransition', {
+      configurable: true,
+      writable: true,
+      value: startVtSpy,
+    });
+    const prevMotion = document.documentElement.dataset.motion;
+    document.documentElement.dataset.motion = 'full';
+    try {
+      let ran = false;
+      let finishedCalled = false;
+      runCalmViewTransition(
+        () => {
+          ran = true;
+        },
+        () => {
+          finishedCalled = true;
+        },
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      expect(ran).toBe(true);
+      expect(finishedCalled).toBe(true);
+      expect(unhandled).toHaveLength(0);
+
+      // 2. Clicking Back while docked in CollectionWorkspace invokes startViewTransition at most once (no nesting).
+      startVtSpy.mockClear();
+      const copy = getCopy('zh-CN');
+      const board = makeBoard();
+      const onSelectBoard = vi.fn();
+      const onToggleDock = vi.fn(() => {
+        runCalmViewTransition(() => undefined);
+      });
+      const dockedView = render(
+        <CollectionWorkspace
+          copy={copy}
+          locale="zh-CN"
+          timezone="Asia/Shanghai"
+          resolvedTheme="cotton-paper"
+          docked
+          allowDockSplit
+          boards={[board]}
+          libraryItems={[]}
+          selectedBoardId={board.id}
+          onSelectBoard={onSelectBoard}
+          onSelectItem={vi.fn()}
+          onToggleDock={onToggleDock}
+          onCiteToChat={vi.fn()}
+          onUploadFile={vi.fn(async () => undefined)}
+          onUpdateLibraryItem={vi.fn(async () => undefined)}
+          onDeleteLibraryItem={vi.fn(async () => undefined)}
+          onPatchBoard={vi.fn(async () => undefined)}
+          onReorderBoards={vi.fn(async () => undefined)}
+          onDeleteBoard={vi.fn(async () => undefined)}
+        />,
+      );
+      fireEvent.click(within(dockedView.container).getByRole('button', { name: copy.backLabel }));
+      expect(onSelectBoard).toHaveBeenCalledWith(null);
+      expect(onToggleDock).toHaveBeenCalledTimes(1);
+      expect(startVtSpy).toHaveBeenCalledTimes(1);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(unhandled).toHaveLength(0);
+      dockedView.unmount();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      if (origStartVT === undefined) {
+        delete (document as unknown as { startViewTransition?: unknown }).startViewTransition;
+      } else {
+        Object.defineProperty(document, 'startViewTransition', {
+          configurable: true,
+          writable: true,
+          value: origStartVT,
+        });
+      }
+      if (prevMotion === undefined) delete document.documentElement.dataset.motion;
+      else document.documentElement.dataset.motion = prevMotion;
+    }
+
+    // 3. Partial dismiss-all (all: true) restores protected reminders not in server dismissed_ids.
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
+    const nowIso = '2026-12-30T00:00:00.000Z';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url === '/api/auth/session') {
+          return jsonResponse({
+            paired: true,
+            can_bootstrap: false,
+            device_id: 'dev_1',
+            platform: 'web',
+          });
+        }
+        if (url === '/api/settings') {
+          return jsonResponse({
+            user_state: { timezone: 'Asia/Shanghai', locale: 'zh-CN', memory_paused: 0 },
+            theme_id: 'cotton-paper',
+            runtime: { sandbox_ready: false },
+            ui_prefs: {
+              font_scale: 'comfortable',
+              motion_intensity: 'off',
+              quiet_hours_enabled: true,
+              quiet_hours_start: '00:00',
+              quiet_hours_end: '00:00',
+              proactive_reminders_enabled: true,
+              max_proactive_per_day: 3,
+              heartbeat_enabled: true,
+              heartbeat_checks_per_day: 3,
+              auto_approve_personality_edits: true,
+              show_receipt_entry: false,
+            },
+          });
+        }
+        if (url === '/api/character') {
+          return jsonResponse({
+            character: {
+              display_name: '清和',
+              avatar: { kind: 'preset', preset_id: 'companion', video_companion_enabled: false },
+            },
+            style_note: '',
+          });
+        }
+        if (url.startsWith('/api/threads?')) {
+          return jsonResponse({
+            items: [
+              {
+                id: 'thread_main',
+                kind: 'main',
+                title: '主线',
+                parent_thread_id: null,
+                parent_message_id: null,
+                pinned: 1,
+                archived_at: null,
+                created_at: nowIso,
+                updated_at: nowIso,
+              },
+            ],
+          });
+        }
+        if (url.includes('/messages')) return jsonResponse({ items: [], next_cursor: null });
+        if (url === '/api/attention/capsule') {
+          return jsonResponse({
+            user_state: { timezone: 'Asia/Shanghai', locale: 'zh-CN', memory_paused: 0 },
+            capsule_items: [
+              makeCapsuleItem({
+                id: 'att_normal',
+                kind: 'run_alert',
+                ref_id: 'run_norm',
+                title: '普通可划掉提醒',
+              }),
+              makeCapsuleItem({
+                id: 'att_protected',
+                kind: 'digest',
+                ref_id: 'trash_reminder:1',
+                title: '受保护提醒不可丢失',
+              }),
+            ],
+            digest_items: [],
+            pending_approvals: [],
+          });
+        }
+        if (url === '/api/attention/dismiss' && method === 'POST') {
+          return jsonResponse({ ok: true, dismissed: 1, dismissed_ids: ['att_normal'] });
+        }
+        if (url === '/api/routines') return jsonResponse({ built_in_sops: [], routines: [] });
+        if (url === '/api/identity') return jsonResponse({ items: [] });
+        if (
+          url === '/api/boards' ||
+          url === '/api/runs' ||
+          url === '/api/requests' ||
+          url === '/api/goals' ||
+          url === '/api/library' ||
+          url === '/api/browser/sessions'
+        ) {
+          return jsonResponse({ items: [] });
+        }
+        if (url === '/api/mailbox') {
+          return jsonResponse({
+            configured: false,
+            inbox: [],
+            sent: [],
+            summary: { unhandled_count: 0, inbox_count: 0, sent_count: 0 },
+          });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    const { container } = render(<App />);
+    await waitFor(() => {
+      expect(document.getElementById('topCompanionTrigger')).toBeTruthy();
+    });
+    fireEvent.click(document.getElementById('topCompanionTrigger') as HTMLButtonElement);
+    fireEvent.click(document.getElementById('topCompanionTrigger') as HTMLButtonElement);
+    const panel = container.querySelector('aside.companion-panel') as HTMLElement;
+    await waitFor(() => {
+      expect(panel.getAttribute('data-open')).toBe('true');
+    });
+    fireEvent.click(within(panel).getByRole('tab', { name: '请示' }));
+
+    const reminders = () => within(panel).getByTestId('companion-reminders');
+    expect(within(reminders()).getByText('普通可划掉提醒')).toBeTruthy();
+    expect(within(reminders()).getByText('受保护提醒不可丢失')).toBeTruthy();
+
+    fireEvent.click(within(reminders()).getByRole('button', { name: '全部已读' }));
+
+    // att_normal is dismissed, while att_protected (absent from dismissed_ids) is restored immediately!
+    await waitFor(() => {
+      expect(within(panel).queryByText('普通可划掉提醒')).toBeNull();
+      expect(within(panel).getByText('受保护提醒不可丢失')).toBeTruthy();
     });
   });
 });

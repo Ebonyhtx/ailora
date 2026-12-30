@@ -54,10 +54,18 @@ export function runCalmViewTransition(update: () => void, afterFinish?: () => vo
     const transition = doc.startViewTransition(() => {
       update();
     });
+    // Suppress AbortError rejections when a rapid user action supersedes an active transition.
+    void transition.ready?.catch(() => undefined);
+    void transition.updateCallbackDone?.catch(() => undefined);
+    const finishedPromise = transition.finished?.catch(() => undefined);
     if (afterFinish) {
-      void transition.finished.finally(() => {
+      if (finishedPromise) {
+        void finishedPromise.finally(() => {
+          afterFinish();
+        });
+      } else {
         afterFinish();
-      });
+      }
     }
   } catch {
     update();

@@ -24,6 +24,7 @@ import {
   AppIconSpecSchema,
   PluginNameSchema,
   VoiceConfigSchema,
+  type VoiceConfig,
   safeJsonParse,
 } from '@ailora/protocol';
 import { z } from 'zod';
@@ -203,6 +204,33 @@ export interface ScopedSnapshotPayload {
         readonly components: Array<Record<string, unknown>>;
       }
     | undefined;
+}
+
+export function sanitizeVoiceConfigForBackup(raw: unknown): VoiceConfig | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const clone: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+  if (
+    clone['cloud_volcengine'] &&
+    typeof clone['cloud_volcengine'] === 'object' &&
+    !Array.isArray(clone['cloud_volcengine'])
+  ) {
+    const volc = { ...(clone['cloud_volcengine'] as Record<string, unknown>) };
+    delete volc['access_token_cred'];
+    if (Object.keys(volc).length > 0) clone['cloud_volcengine'] = volc;
+    else delete clone['cloud_volcengine'];
+  }
+  if (
+    clone['cloud_dashscope'] &&
+    typeof clone['cloud_dashscope'] === 'object' &&
+    !Array.isArray(clone['cloud_dashscope'])
+  ) {
+    const dash = { ...(clone['cloud_dashscope'] as Record<string, unknown>) };
+    delete dash['api_key_cred'];
+    if (Object.keys(dash).length > 0) clone['cloud_dashscope'] = dash;
+    else delete clone['cloud_dashscope'];
+  }
+  const parsed = VoiceConfigSchema.safeParse(clone);
+  return parsed.success ? parsed.data : null;
 }
 
 export function parseBackupScopeList(raw?: readonly string[] | string | null): BackupScope[] {
@@ -445,7 +473,7 @@ export function buildScopedSnapshot(
       character: loadCharacterState(db) as unknown as Record<string, unknown>,
       approval_policy: policyRow ? safeJsonParse<Record<string, unknown>>(policyRow.value) : null,
       voice_config: voiceConfigRow
-        ? safeJsonParse<Record<string, unknown>>(voiceConfigRow.value)
+        ? sanitizeVoiceConfigForBackup(safeJsonParse(voiceConfigRow.value))
         : null,
       model_config: modelConfig,
       autonomy_grants: db
@@ -2994,12 +3022,12 @@ export async function planAndRestoreBackup(
           ).run(JSON.stringify(st.approval_policy), nowIso);
         }
         if (st.voice_config && typeof st.voice_config === 'object') {
-          const parsedVoice = VoiceConfigSchema.safeParse(st.voice_config);
-          if (parsedVoice.success) {
+          const sanitizedVoice = sanitizeVoiceConfigForBackup(st.voice_config);
+          if (sanitizedVoice) {
             db.prepare(
               `INSERT INTO system_meta (key, value, updated_at) VALUES ('voice_config_v1', ?, ?)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-            ).run(JSON.stringify(parsedVoice.data), nowIso);
+            ).run(JSON.stringify(sanitizedVoice), nowIso);
           }
         }
         const deviceExists = (deviceId: string | null): string | null => {

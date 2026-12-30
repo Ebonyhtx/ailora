@@ -647,6 +647,23 @@ function AppShell() {
   capsuleItemsRef.current = capsuleItems;
   const digestItemsRef = useRef(digestItems);
   digestItemsRef.current = digestItems;
+  const inFlightDismissCountRef = useRef<Map<string, number>>(new Map());
+
+  const retainInFlightDismiss = useCallback((ids: readonly string[]) => {
+    const map = inFlightDismissCountRef.current;
+    for (const id of ids) {
+      map.set(id, (map.get(id) ?? 0) + 1);
+    }
+  }, []);
+
+  const releaseInFlightDismiss = useCallback((ids: readonly string[]) => {
+    const map = inFlightDismissCountRef.current;
+    for (const id of ids) {
+      const next = (map.get(id) ?? 1) - 1;
+      if (next <= 0) map.delete(id);
+      else map.set(id, next);
+    }
+  }, []);
 
   const restoreRemovedReminders = useCallback(
     (curr: CapsuleItemRecord[], removed: readonly CapsuleItemRecord[]): CapsuleItemRecord[] => {
@@ -663,52 +680,118 @@ function AppShell() {
       const matches = (candidate: CapsuleItemRecord) => reminderIdentityMatches(candidate, item);
       const removedCapsule = capsuleItemsRef.current.filter(matches);
       const removedDigest = digestItemsRef.current.filter(matches);
+      const trackedIds = [
+        ...new Set([...removedCapsule, ...removedDigest].map((entry) => entry.id)),
+      ];
+      retainInFlightDismiss(trackedIds);
       setCapsuleItems((curr) => curr.filter((candidate) => !matches(candidate)));
       setDigestItems((curr) => curr.filter((candidate) => !matches(candidate)));
       try {
         const result = await ailoraApi.dismissAttention({ id: item.id });
+        releaseInFlightDismiss(trackedIds);
         const dismissed = new Set(result.dismissed_ids);
-        // Functional state update: remove server-confirmed ids without overwriting concurrent
-        // dismissals or incoming WS updates; only restore when server reports protected/no-op.
-        setCapsuleItems((curr) => {
-          const pruned = curr.filter((candidate) => !dismissed.has(candidate.id));
-          return dismissed.size === 0 ? restoreRemovedReminders(pruned, removedCapsule) : pruned;
-        });
-        setDigestItems((curr) => {
-          const pruned = curr.filter((candidate) => !dismissed.has(candidate.id));
-          return dismissed.size === 0 ? restoreRemovedReminders(pruned, removedDigest) : pruned;
-        });
+        const activeIds = inFlightDismissCountRef.current;
+        const unconfirmedCapsule = removedCapsule.filter(
+          (entry) => !dismissed.has(entry.id) && !activeIds.has(entry.id),
+        );
+        const unconfirmedDigest = removedDigest.filter(
+          (entry) => !dismissed.has(entry.id) && !activeIds.has(entry.id),
+        );
+        // Functional state update: prune server-confirmed ids and restore any item the server
+        // protected (not in dismissed_ids) without overwriting concurrent in-flight dismissals.
+        setCapsuleItems((curr) =>
+          restoreRemovedReminders(
+            curr.filter((candidate) => !dismissed.has(candidate.id)),
+            unconfirmedCapsule,
+          ),
+        );
+        setDigestItems((curr) =>
+          restoreRemovedReminders(
+            curr.filter((candidate) => !dismissed.has(candidate.id)),
+            unconfirmedDigest,
+          ),
+        );
       } catch (err) {
-        setCapsuleItems((curr) => restoreRemovedReminders(curr, removedCapsule));
-        setDigestItems((curr) => restoreRemovedReminders(curr, removedDigest));
+        releaseInFlightDismiss(trackedIds);
+        const activeIds = inFlightDismissCountRef.current;
+        setCapsuleItems((curr) =>
+          restoreRemovedReminders(
+            curr,
+            removedCapsule.filter((entry) => !activeIds.has(entry.id)),
+          ),
+        );
+        setDigestItems((curr) =>
+          restoreRemovedReminders(
+            curr,
+            removedDigest.filter((entry) => !activeIds.has(entry.id)),
+          ),
+        );
         showTransientNote(formatLocalizedError(err, locale));
       }
     },
-    [locale, restoreRemovedReminders, showTransientNote],
+    [
+      locale,
+      releaseInFlightDismiss,
+      restoreRemovedReminders,
+      retainInFlightDismiss,
+      showTransientNote,
+    ],
   );
 
   const handleDismissAllReminders = useCallback(async () => {
     const removedCapsule = capsuleItemsRef.current;
     const removedDigest = digestItemsRef.current;
+    const trackedIds = [...new Set([...removedCapsule, ...removedDigest].map((entry) => entry.id))];
+    retainInFlightDismiss(trackedIds);
     setCapsuleItems([]);
     setDigestItems([]);
     try {
       const result = await ailoraApi.dismissAttention({ all: true });
+      releaseInFlightDismiss(trackedIds);
       const dismissed = new Set(result.dismissed_ids);
-      setCapsuleItems((curr) => {
-        const pruned = curr.filter((candidate) => !dismissed.has(candidate.id));
-        return dismissed.size === 0 ? restoreRemovedReminders(pruned, removedCapsule) : pruned;
-      });
-      setDigestItems((curr) => {
-        const pruned = curr.filter((candidate) => !dismissed.has(candidate.id));
-        return dismissed.size === 0 ? restoreRemovedReminders(pruned, removedDigest) : pruned;
-      });
+      const activeIds = inFlightDismissCountRef.current;
+      const unconfirmedCapsule = removedCapsule.filter(
+        (entry) => !dismissed.has(entry.id) && !activeIds.has(entry.id),
+      );
+      const unconfirmedDigest = removedDigest.filter(
+        (entry) => !dismissed.has(entry.id) && !activeIds.has(entry.id),
+      );
+      setCapsuleItems((curr) =>
+        restoreRemovedReminders(
+          curr.filter((candidate) => !dismissed.has(candidate.id)),
+          unconfirmedCapsule,
+        ),
+      );
+      setDigestItems((curr) =>
+        restoreRemovedReminders(
+          curr.filter((candidate) => !dismissed.has(candidate.id)),
+          unconfirmedDigest,
+        ),
+      );
     } catch (err) {
-      setCapsuleItems((curr) => restoreRemovedReminders(curr, removedCapsule));
-      setDigestItems((curr) => restoreRemovedReminders(curr, removedDigest));
+      releaseInFlightDismiss(trackedIds);
+      const activeIds = inFlightDismissCountRef.current;
+      setCapsuleItems((curr) =>
+        restoreRemovedReminders(
+          curr,
+          removedCapsule.filter((entry) => !activeIds.has(entry.id)),
+        ),
+      );
+      setDigestItems((curr) =>
+        restoreRemovedReminders(
+          curr,
+          removedDigest.filter((entry) => !activeIds.has(entry.id)),
+        ),
+      );
       showTransientNote(formatLocalizedError(err, locale));
     }
-  }, [locale, restoreRemovedReminders, showTransientNote]);
+  }, [
+    locale,
+    releaseInFlightDismiss,
+    restoreRemovedReminders,
+    retainInFlightDismiss,
+    showTransientNote,
+  ]);
 
   const openLibrarySeqRef = useRef(0);
   const workspaceViewRef = useRef(workspaceView);

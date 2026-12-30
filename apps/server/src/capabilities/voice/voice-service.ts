@@ -139,20 +139,30 @@ export class VoiceService implements VoiceServiceHandle {
     }
   }
 
-  private readCloudSecret(handle: string | undefined): string | null {
-    if (!handle || !this.options.vault || !this.options.vault.isUnlocked) {
+  private readCanonicalCloudSecret(
+    expectedHandle: typeof VOICE_VOLCENGINE_CRED_HANDLE | typeof VOICE_DASHSCOPE_CRED_HANDLE,
+    configuredHandle: string | undefined,
+  ): string | null {
+    if (
+      configuredHandle !== expectedHandle ||
+      !this.options.vault ||
+      !this.options.vault.isUnlocked
+    ) {
       return null;
     }
     try {
-      const secret = this.options.vault.getSecretForNamespaces(handle, ['model']).trim();
+      const secret = this.options.vault.getSecretForNamespaces(expectedHandle, ['model']).trim();
       return secret.length > 0 ? secret : null;
     } catch {
       return null;
     }
   }
 
-  private hasVaultSecret(handle: string | undefined): boolean {
-    return this.readCloudSecret(handle) !== null;
+  private hasCanonicalVaultSecret(
+    expectedHandle: typeof VOICE_VOLCENGINE_CRED_HANDLE | typeof VOICE_DASHSCOPE_CRED_HANDLE,
+    configuredHandle: string | undefined,
+  ): boolean {
+    return this.readCanonicalCloudSecret(expectedHandle, configuredHandle) !== null;
   }
 
   /**
@@ -198,12 +208,18 @@ export class VoiceService implements VoiceServiceHandle {
   private buildCloudStatus(config: VoiceConfig): VoiceCloudProviderStatus {
     return {
       volcengine_asr: {
-        configured: this.hasVaultSecret(config.cloud_volcengine?.access_token_cred),
+        configured: this.hasCanonicalVaultSecret(
+          VOICE_VOLCENGINE_CRED_HANDLE,
+          config.cloud_volcengine?.access_token_cred,
+        ),
         app_id: config.cloud_volcengine?.app_id ?? null,
         resource_id: config.cloud_volcengine?.resource_id ?? DEFAULT_VOLCENGINE_RESOURCE_ID,
       },
       dashscope_asr: {
-        configured: this.hasVaultSecret(config.cloud_dashscope?.api_key_cred),
+        configured: this.hasCanonicalVaultSecret(
+          VOICE_DASHSCOPE_CRED_HANDLE,
+          config.cloud_dashscope?.api_key_cred,
+        ),
         model: config.cloud_dashscope?.model ?? DEFAULT_DASHSCOPE_MODEL,
         workspace_id: config.cloud_dashscope?.workspace_id ?? null,
       },
@@ -325,8 +341,8 @@ export class VoiceService implements VoiceServiceHandle {
       const vp = patch.cloud_volcengine;
       const working: Record<string, string> = {};
       if (prev.cloud_volcengine?.app_id) working['app_id'] = prev.cloud_volcengine.app_id;
-      if (prev.cloud_volcengine?.access_token_cred) {
-        working['access_token_cred'] = prev.cloud_volcengine.access_token_cred;
+      if (prev.cloud_volcengine?.access_token_cred === VOICE_VOLCENGINE_CRED_HANDLE) {
+        working['access_token_cred'] = VOICE_VOLCENGINE_CRED_HANDLE;
       }
       if (prev.cloud_volcengine?.resource_id) {
         working['resource_id'] = prev.cloud_volcengine.resource_id;
@@ -351,9 +367,8 @@ export class VoiceService implements VoiceServiceHandle {
 
       if (vp.clear_secret) {
         const vault = this.requireUnlockedVault('clearing Volcengine ASR credentials');
-        const handleToDelete = working['access_token_cred'] ?? VOICE_VOLCENGINE_CRED_HANDLE;
         try {
-          vault.deleteSecretForNamespace(handleToDelete, 'model');
+          vault.deleteSecretForNamespace(VOICE_VOLCENGINE_CRED_HANDLE, 'model');
         } catch {
           // ignore unbound handle
         }
@@ -364,11 +379,6 @@ export class VoiceService implements VoiceServiceHandle {
           namespace: 'model',
         });
         working['access_token_cred'] = VOICE_VOLCENGINE_CRED_HANDLE;
-      } else if (vp.access_token_cred !== undefined) {
-        this.options.vault?.assertHandleUsableInNamespace(vp.access_token_cred, 'model', {
-          allowUnboundNew: true,
-        });
-        working['access_token_cred'] = vp.access_token_cred;
       }
 
       nextVolc = Object.keys(working).length > 0 ? (working as VoiceVolcengineConfig) : undefined;
@@ -380,8 +390,8 @@ export class VoiceService implements VoiceServiceHandle {
     if (patch.cloud_dashscope) {
       const dp = patch.cloud_dashscope;
       const working: Record<string, string> = {};
-      if (prev.cloud_dashscope?.api_key_cred) {
-        working['api_key_cred'] = prev.cloud_dashscope.api_key_cred;
+      if (prev.cloud_dashscope?.api_key_cred === VOICE_DASHSCOPE_CRED_HANDLE) {
+        working['api_key_cred'] = VOICE_DASHSCOPE_CRED_HANDLE;
       }
       if (prev.cloud_dashscope?.model) working['model'] = prev.cloud_dashscope.model;
       if (prev.cloud_dashscope?.workspace_id) {
@@ -399,9 +409,8 @@ export class VoiceService implements VoiceServiceHandle {
 
       if (dp.clear_secret) {
         const vault = this.requireUnlockedVault('clearing DashScope ASR credentials');
-        const handleToDelete = working['api_key_cred'] ?? VOICE_DASHSCOPE_CRED_HANDLE;
         try {
-          vault.deleteSecretForNamespace(handleToDelete, 'model');
+          vault.deleteSecretForNamespace(VOICE_DASHSCOPE_CRED_HANDLE, 'model');
         } catch {
           // ignore unbound handle
         }
@@ -412,11 +421,6 @@ export class VoiceService implements VoiceServiceHandle {
           namespace: 'model',
         });
         working['api_key_cred'] = VOICE_DASHSCOPE_CRED_HANDLE;
-      } else if (dp.api_key_cred !== undefined) {
-        this.options.vault?.assertHandleUsableInNamespace(dp.api_key_cred, 'model', {
-          allowUnboundNew: true,
-        });
-        working['api_key_cred'] = dp.api_key_cred;
       }
 
       nextDash = Object.keys(working).length > 0 ? (working as VoiceDashscopeConfig) : undefined;
@@ -663,7 +667,10 @@ export class VoiceService implements VoiceServiceHandle {
     let asrSession: VoiceAsrSession;
 
     if (config.provider === 'volcengine_asr') {
-      const accessToken = this.readCloudSecret(config.cloud_volcengine?.access_token_cred);
+      const accessToken = this.readCanonicalCloudSecret(
+        VOICE_VOLCENGINE_CRED_HANDLE,
+        config.cloud_volcengine?.access_token_cred,
+      );
       if (!accessToken) {
         throw new AiloraError(
           'ERR_VALIDATION',
@@ -704,7 +711,10 @@ export class VoiceService implements VoiceServiceHandle {
         this.options.onStatusChange?.(this.getStatus());
       }
     } else if (config.provider === 'dashscope_asr') {
-      const apiKey = this.readCloudSecret(config.cloud_dashscope?.api_key_cred);
+      const apiKey = this.readCanonicalCloudSecret(
+        VOICE_DASHSCOPE_CRED_HANDLE,
+        config.cloud_dashscope?.api_key_cred,
+      );
       if (!apiKey) {
         throw new AiloraError(
           'ERR_VALIDATION',

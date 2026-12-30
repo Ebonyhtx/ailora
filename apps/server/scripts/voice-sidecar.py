@@ -147,7 +147,7 @@ class VoiceEngine:
                 enable_endpoint_detection=True,
                 rule1_min_trailing_silence=2.4,
                 rule2_min_trailing_silence=1.2,
-                rule3_min_utterance_length=20.0,
+                rule3_min_utterance_length=30.0,
             )
 
         sv_dir = self.models_dir / "sensevoice-small"

@@ -377,13 +377,32 @@ export function ComposerDock({
   useEffect(() => {
     const el = composerRef.current;
     if (!el) return;
-    if (expanded) {
+    const syncHeight = () => {
+      if (expanded) {
+        el.style.height = 'auto';
+        el.style.height = `${Math.min(440, Math.max(200, el.scrollHeight))}px`;
+        return;
+      }
       el.style.height = 'auto';
-      el.style.height = `${Math.min(440, Math.max(200, el.scrollHeight))}px`;
-      return;
-    }
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(220, Math.max(40, el.scrollHeight))}px`;
+      el.style.height = `${Math.min(220, Math.max(40, el.scrollHeight))}px`;
+    };
+    syncHeight();
+    let lastWidth = el.clientWidth;
+    const observer =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver(() => {
+            if (el.clientWidth !== lastWidth) {
+              lastWidth = el.clientWidth;
+              syncHeight();
+            }
+          })
+        : null;
+    observer?.observe(el);
+    window.addEventListener('resize', syncHeight);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', syncHeight);
+    };
   }, [composerRef, expanded, value]);
 
   useEffect(() => {

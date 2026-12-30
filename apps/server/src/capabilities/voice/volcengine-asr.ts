@@ -38,7 +38,6 @@ const FLAG_NEG_SEQUENCE = 0x3;
 
 const SER_NONE = 0x0;
 const SER_JSON = 0x1;
-const COMP_NONE = 0x0;
 const COMP_GZIP = 0x1;
 
 const CONNECT_TIMEOUT_MS = 10_000;
@@ -194,7 +193,7 @@ export function decodeVolcengineServerFrame(frame: Buffer): DecodedVolcengineSer
       }
     }
     let payload: Record<string, unknown> = {};
-    if ((serialization === SER_JSON || serialization === COMP_NONE) && payloadBytes.length > 0) {
+    if ((serialization === SER_JSON || serialization === SER_NONE) && payloadBytes.length > 0) {
       try {
         const parsed: unknown = JSON.parse(payloadBytes.toString('utf8'));
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {

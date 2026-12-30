@@ -61,7 +61,7 @@ function seedRunWithPendingHandoff(
     readonly key: string;
     readonly handoffId: string;
     readonly title: string;
-    readonly runStatus: 'completed' | 'cancelled' | 'failed' | 'running';
+    readonly runStatus: 'completed' | 'cancelled' | 'failed' | 'escalated' | 'running';
     readonly envelopeStatus?: string;
     readonly validUntilIso?: string | null;
     readonly nowIso: string;
@@ -360,7 +360,19 @@ describe('ADR-0117 permanent attention dismissal & orphan handoff retirement', (
         '2026-12-20T00:00:00.000Z',
         failedOrphan.id,
       );
-      // 6. Valid pending handoff with future valid_until
+      // 6. Orphan handoff whose run is escalated (terminal state)
+      const escalatedOrphan = seedRunWithPendingHandoff(db, {
+        key: 'run-escalated-handoff',
+        handoffId: 'hnd_run_escalated',
+        title: '已升级运行的残留',
+        runStatus: 'escalated',
+        nowIso: createdRecentlyIso,
+      });
+      db.prepare('UPDATE runs SET updated_at = ? WHERE id = ?').run(
+        '2026-12-20T00:00:00.000Z',
+        escalatedOrphan.id,
+      );
+      // 7. Valid pending handoff with future valid_until
       const validRun = seedRunWithPendingHandoff(db, {
         key: 'valid-handoff',
         handoffId: 'hnd_valid',

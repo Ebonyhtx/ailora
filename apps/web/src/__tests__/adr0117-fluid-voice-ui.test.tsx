@@ -257,7 +257,7 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
     const save = vi.fn();
     const restore = vi.fn();
     const setTransform = vi.fn();
-    const ctxSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    const ctxMock = {
       stroke,
       beginPath,
       moveTo,
@@ -271,12 +271,28 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
       lineWidth: 1,
       lineCap: 'round',
       lineJoin: 'round',
-    } as unknown as CanvasRenderingContext2D);
+    };
+    const ctxSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue(ctxMock as unknown as CanvasRenderingContext2D);
     const rafCallbacks: FrameRequestCallback[] = [];
     const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
       rafCallbacks.push(cb);
       return rafCallbacks.length;
     });
+    const prevDpr = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 2 });
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 603,
+      bottom: 26,
+      width: 603,
+      height: 26,
+      toJSON: () => ({}),
+    } as DOMRect);
 
     try {
       const view = render(
@@ -290,21 +306,47 @@ describe('ADR-0117 Fluid Silk Voice Wave, Voice 2A UI & Neo Editorial polish', (
           ?.getAttribute('data-fallback'),
       ).toBe('canvas');
       expect(view.container.querySelector('svg')).toBeNull();
+      // Initial mount MUST sync canvas backing store from HTML default 300x150 to host rect * dpr.
+      const canvasEl = view.container.querySelector(
+        'canvas.fluid-silk-wave-canvas',
+      ) as HTMLCanvasElement;
+      expect(canvasEl.width).toBe(1206);
+      expect(canvasEl.height).toBe(52);
       expect(rafCallbacks.length).toBeGreaterThan(0);
       rafCallbacks.shift()?.(16);
       expect(stroke).toHaveBeenCalledTimes(3);
 
-      // Reduced motion ('off') skips continuous rAF loop and draws a single static hairline.
+      // Reduced motion ('off') skips continuous rAF loop, draws a static hairline, and redraws
+      // with updated styling whenever `state` changes (listening -> polishing -> paused).
       stroke.mockClear();
       rafCallbacks.length = 0;
+      view.rerender(
+        <AiloraMotionProvider intensity="off">
+          <FluidSilkWave audioLevelRef={levelRef} state="listening" />
+        </AiloraMotionProvider>,
+      );
+      expect(rafCallbacks).toHaveLength(0);
+      expect(stroke).toHaveBeenCalledTimes(1);
+      const listeningAlpha = ctxMock.globalAlpha;
+
       view.rerender(
         <AiloraMotionProvider intensity="off">
           <FluidSilkWave audioLevelRef={levelRef} state="polishing" />
         </AiloraMotionProvider>,
       );
-      expect(rafCallbacks).toHaveLength(0);
-      expect(stroke).toHaveBeenCalledTimes(1);
+      expect(stroke).toHaveBeenCalledTimes(2);
+
+      view.rerender(
+        <AiloraMotionProvider intensity="off">
+          <FluidSilkWave audioLevelRef={levelRef} state="paused" />
+        </AiloraMotionProvider>,
+      );
+      expect(stroke).toHaveBeenCalledTimes(3);
+      expect(ctxMock.globalAlpha).toBeLessThan(listeningAlpha);
     } finally {
+      rectSpy.mockRestore();
+      if (prevDpr) Object.defineProperty(window, 'devicePixelRatio', prevDpr);
+      else delete (window as unknown as { devicePixelRatio?: unknown }).devicePixelRatio;
       ctxSpy.mockRestore();
       rafSpy.mockRestore();
     }

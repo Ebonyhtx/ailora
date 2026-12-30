@@ -87,7 +87,12 @@ export function FluidSilkWave({ audioLevelRef, state, className = '' }: FluidSil
   stateRef.current = state;
   const softRef = useRef<boolean>(soft);
   softRef.current = soft;
+  const redrawStaticRef = useRef<(() => void) | null>(null);
   const [fallbackHairline, setFallbackHairline] = useState(false);
+
+  useEffect(() => {
+    redrawStaticRef.current?.();
+  }, [state]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -120,36 +125,25 @@ export function FluidSilkWave({ audioLevelRef, state, className = '' }: FluidSil
       const nextW = Math.max(96, Math.round(rect.width) || 180);
       const nextH = Math.max(24, Math.min(28, Math.round(rect.height) || 26));
       const nextDpr = Math.min(2, window.devicePixelRatio || 1);
-      if (nextW !== cssWidth || nextH !== cssHeight || nextDpr !== dpr || canvas.width === 0) {
+      const targetW = Math.round(nextW * nextDpr);
+      const targetH = Math.round(nextH * nextDpr);
+      if (
+        canvas.width !== targetW ||
+        canvas.height !== targetH ||
+        nextW !== cssWidth ||
+        nextH !== cssHeight ||
+        nextDpr !== dpr
+      ) {
         cssWidth = nextW;
         cssHeight = nextH;
         dpr = nextDpr;
-        canvas.width = Math.round(cssWidth * dpr);
-        canvas.height = Math.round(cssHeight * dpr);
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
     };
     syncCanvasSize();
 
-    const resizeObserver =
-      typeof ResizeObserver === 'function'
-        ? new ResizeObserver(() => {
-            syncCanvasSize();
-            if (reduced) drawStaticHairline();
-          })
-        : null;
-    resizeObserver?.observe(host);
-
-    const themeObserver =
-      typeof MutationObserver === 'function'
-        ? new MutationObserver(() => {
-            palette = readThemeRibbonPalette();
-            if (reduced) drawStaticHairline();
-          })
-        : null;
-    themeObserver?.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-theme', 'data-motion'],
-    });
+    const isMotionOff = () => reduced || document.documentElement.dataset.motion === 'off';
 
     const drawStaticHairline = () => {
       if (!ctx) return;
@@ -182,14 +176,37 @@ export function FluidSilkWave({ audioLevelRef, state, className = '' }: FluidSil
       ctx.restore();
     };
 
-    const motionOff = reduced || document.documentElement.dataset.motion === 'off';
-    if (motionOff) {
+    const resizeObserver =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver(() => {
+            syncCanvasSize();
+            if (isMotionOff()) drawStaticHairline();
+          })
+        : null;
+    resizeObserver?.observe(host);
+
+    const themeObserver =
+      typeof MutationObserver === 'function'
+        ? new MutationObserver(() => {
+            palette = readThemeRibbonPalette();
+            if (isMotionOff()) drawStaticHairline();
+          })
+        : null;
+    themeObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-motion'],
+    });
+
+    if (isMotionOff()) {
+      redrawStaticRef.current = drawStaticHairline;
       drawStaticHairline();
       return () => {
+        redrawStaticRef.current = null;
         resizeObserver?.disconnect();
         themeObserver?.disconnect();
       };
     }
+    redrawStaticRef.current = null;
 
     const smoothedAmps = [0.1, 0.08, 0.06];
     let phase = 0;

@@ -6,6 +6,8 @@ import {
   AiloraError,
   MessageReceiptSchema,
   OpsHealthResponseSchema,
+  VOICE_DASHSCOPE_CRED_HANDLE,
+  VOICE_VOLCENGINE_CRED_HANDLE,
   safeJsonParse,
 } from '@ailora/protocol';
 import {
@@ -382,6 +384,13 @@ export function registerSystemRoutes(
         deps.clearHostAgentCredentials?.();
       } catch {
         // best effort cleanup of external agent connector handles
+      }
+      for (const voiceHandle of [VOICE_VOLCENGINE_CRED_HANDLE, VOICE_DASHSCOPE_CRED_HANDLE]) {
+        try {
+          deps.gateway.deleteCredential(voiceHandle);
+        } catch {
+          // ignore unbound voice handle
+        }
       }
     }
     if (!body.keep_models && deps.gateway.getVaultStatus().vault_unlocked) {

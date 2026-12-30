@@ -1,9 +1,13 @@
 import WebSocket from 'ws';
-import type { VoiceDashscopeModel, VoiceErrorCode } from '@ailora/protocol';
+import {
+  VOICE_DASHSCOPE_CRED_HANDLE,
+  VOICE_VOLCENGINE_CRED_HANDLE,
+  type VoiceDashscopeModel,
+  type VoiceErrorCode,
+} from '@ailora/protocol';
 import type { VoiceSidecarSessionCallbacks } from './sidecar-manager.js';
 
-export const VOICE_VOLCENGINE_CRED_HANDLE = 'cred://model_voice_volcengine';
-export const VOICE_DASHSCOPE_CRED_HANDLE = 'cred://model_voice_dashscope';
+export { VOICE_DASHSCOPE_CRED_HANDLE, VOICE_VOLCENGINE_CRED_HANDLE };
 export const DEFAULT_VOLCENGINE_RESOURCE_ID = 'volc.seedasr.sauc.duration';
 export const DEFAULT_DASHSCOPE_MODEL: VoiceDashscopeModel = 'qwen3-asr-flash-realtime';
 
