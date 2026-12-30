@@ -77,6 +77,7 @@ import {
   runAcceptancePipeline,
   type AcceptancePresentationCallback,
 } from './acceptance/index.js';
+import { retirePendingHandoffsForRun } from './acceptance/handoff.js';
 import { enqueueSteer } from './signal-bus.js';
 import { normalizeRunAgentRole } from './agent-roles.js';
 import { ConcurrentRunPool } from './pool.js';
@@ -293,6 +294,20 @@ export class RunWorker {
   }): void {
     this.pool.cancelRun(input.run.id);
     this.clearLiveActivityAndLiveness(input.run.id, input.nowIso);
+    const nowMs = Date.parse(input.nowIso) || Date.now();
+    const createdMs = Date.parse(input.run.created_at);
+    const leaseMs = input.run.lease_expires_at
+      ? Date.parse(input.run.lease_expires_at)
+      : Number.NaN;
+    const isExpired =
+      (Number.isFinite(createdMs) && nowMs - createdMs > input.run.timeout_ms) ||
+      (Number.isFinite(leaseMs) && leaseMs <= nowMs);
+    retirePendingHandoffsForRun(
+      this.db,
+      input.run.id,
+      input.nowIso,
+      isExpired ? 'expired' : 'archive',
+    );
     // Suspended awaiting_approval runs have no active pool controller, so cancelRun is a no-op;
     // quiesce retained persistent jobs on every watchdog terminal transition as well.
     void this.quiesceRunSandboxJobs(input.run.id).catch(() => undefined);
@@ -374,6 +389,16 @@ export class RunWorker {
    */
   async quiesceRunSandboxJobs(runId: string): Promise<void> {
     this.clearLiveActivityAndLiveness(runId);
+    const runStatusRow = this.db.prepare('SELECT status FROM runs WHERE id = ?').get(runId) as
+      { status: string } | undefined;
+    if (
+      !runStatusRow ||
+      runStatusRow.status === 'cancelled' ||
+      runStatusRow.status === 'failed' ||
+      runStatusRow.status === 'escalated'
+    ) {
+      retirePendingHandoffsForRun(this.db, runId, new Date().toISOString(), 'archive');
+    }
     try {
       await terminateActiveSandboxJobsForRun({
         db: this.db,
@@ -995,6 +1020,14 @@ export class RunWorker {
         fallbackReason: string,
       ): void => {
         const current = this.store.getRunById(run.id);
+        if (
+          !current ||
+          current.status === 'cancelled' ||
+          current.status === 'failed' ||
+          current.status === 'escalated'
+        ) {
+          retirePendingHandoffsForRun(this.db, run.id, new Date().toISOString(), 'archive');
+        }
         const terminalFailed =
           current &&
           !current.parent_run_id &&
@@ -1677,6 +1710,7 @@ export class RunWorker {
             pipelineResult.acceptanceStatus === 'env_unavailable' ? 'env_unavailable' : 'failed',
         });
         this.db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run('', run.id);
+        retirePendingHandoffsForRun(this.db, run.id, nowIso, 'archive');
       } else if (
         pipelineResult.safeSummaryKey === 'budget_checkpoint' &&
         !latestRun.parent_run_id
@@ -1696,12 +1730,14 @@ export class RunWorker {
           reason: 'worker_cancelled',
           acceptanceStatus: 'not_applicable',
         });
+        retirePendingHandoffsForRun(this.db, run.id, nowIso, 'archive');
       } else {
         this.store.transitionRun(run.id, 'failed', {
           currentRound: Math.max(1, roundsSeen),
           reason: pipelineResult.res.errorMessage ?? 'worker_failed',
           acceptanceStatus: pipelineResult.acceptanceStatus,
         });
+        retirePendingHandoffsForRun(this.db, run.id, nowIso, 'archive');
       }
       const isChildRun = Boolean(latestRun.parent_run_id);
       const rootWorkerRun = !latestRun.parent_run_id && role === 'worker';
@@ -1856,6 +1892,13 @@ export class RunWorker {
           this.onLivenessClear?.(run.id);
         } catch {
           // Best-effort observer callback.
+        }
+      }
+      if (finalStatus === 'failed' || finalStatus === 'cancelled' || finalStatus === 'escalated') {
+        try {
+          retirePendingHandoffsForRun(this.db, run.id, new Date().toISOString(), 'archive');
+        } catch {
+          // Best-effort handoff cleanup; never mask run lifecycle transitions.
         }
       }
       if (

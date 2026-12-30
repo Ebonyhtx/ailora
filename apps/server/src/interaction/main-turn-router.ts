@@ -938,6 +938,18 @@ export class MainTurnRouter {
       threadId: input.threadId,
     });
 
+    let replyText = '';
+    let chunkSeq = 0;
+    let turnError: TurnErrorState | undefined;
+    let emittedVisibleTextBeforeTool = false;
+    let needsStepParagraphBreak = false;
+    const markToolStepBoundary = (): void => {
+      if (replyText.trim().length > 0) {
+        emittedVisibleTextBeforeTool = true;
+        needsStepParagraphBreak = true;
+      }
+    };
+
     const mainTools = toolsForProfile(
       createInteractionAgentTools({
         db: this.db,
@@ -970,6 +982,8 @@ export class MainTurnRouter {
           for (const b of blocks) emittedBlocks.push(b);
         },
         emittedDeclarativeBlockIds,
+        hasEmittedVisibleTextBeforeTool: () =>
+          emittedVisibleTextBeforeTool || replyText.trim().length > 0,
         onToolExecuted: (info) => {
           executedToolDetails.push(info);
         },
@@ -980,25 +994,21 @@ export class MainTurnRouter {
     const readToolOutcomes: Array<{ readonly toolName: string; readonly result: unknown }> = [];
     const tools = Object.fromEntries(
       Object.entries(receiptTools).map(([toolName, rawTool]) => {
-        const meta = toolMetadataFor(toolName);
-        if (
-          !meta?.read_only ||
-          !rawTool ||
-          typeof rawTool !== 'object' ||
-          !('execute' in rawTool)
-        ) {
+        if (!rawTool || typeof rawTool !== 'object' || !('execute' in rawTool)) {
           return [toolName, rawTool];
         }
         const origExecute = (rawTool as { execute?: (...args: unknown[]) => Promise<unknown> })
           .execute;
         if (typeof origExecute !== 'function') return [toolName, rawTool];
+        const meta = toolMetadataFor(toolName);
         return [
           toolName,
           {
             ...rawTool,
             execute: async (...args: unknown[]) => {
+              markToolStepBoundary();
               const res = await origExecute(...args);
-              if (readToolOutcomes.length < 4) {
+              if (meta?.read_only && readToolOutcomes.length < 4) {
                 readToolOutcomes.push({ toolName, result: res });
               }
               return res;
@@ -1035,9 +1045,6 @@ export class MainTurnRouter {
       effectiveCapabilities,
       resolvedRefs,
     );
-    let replyText = '';
-    let chunkSeq = 0;
-    let turnError: TurnErrorState | undefined;
 
     try {
       // ADR-0113 (MAJOR-4): read synchronous probes fresh on every turn (<1ms) so real-time
@@ -1230,8 +1237,12 @@ export class MainTurnRouter {
         messages: context.modelMessages,
         tools,
         maxSteps: 6,
+        onToolExecutionStart: () => {
+          markToolStepBoundary();
+        },
         onStepFinish: ({ toolNames }) => {
           if (toolNames.length > 0) {
+            markToolStepBoundary();
             for (const tn of toolNames) executedTools.push(tn);
             this.wsHub?.emitPresence('working', new Date().toISOString());
           }
@@ -1277,7 +1288,20 @@ export class MainTurnRouter {
           }
           if (!combined) return;
           combined = normalizeReplyWhitespace(combined);
-          if (!replyText) combined = combined.replace(/^\s+/, '');
+          if (!replyText) {
+            combined = combined.replace(/^\s+/, '');
+          } else if (needsStepParagraphBreak) {
+            combined = combined.replace(/^\s+/, '');
+            if (combined) {
+              const separator = replyText.endsWith('\n\n')
+                ? ''
+                : replyText.endsWith('\n')
+                  ? '\n'
+                  : '\n\n';
+              combined = `${separator}${combined}`;
+              needsStepParagraphBreak = false;
+            }
+          }
           if (combined) emitVisibleDelta(combined);
         };
         for await (const delta of textStream) {

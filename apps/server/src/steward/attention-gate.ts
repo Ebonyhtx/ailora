@@ -524,7 +524,7 @@ export class AttentionGate {
       const protectedIds = this.loadProtectedAttentionIds();
       const unresolved = this.db
         .prepare(
-          `SELECT id, kind, ref_id, title FROM attention_queue
+          `SELECT id, kind, ref_id, title, dedupe_key FROM attention_queue
            WHERE resolved_at IS NULL AND surface_target IN ('capsule', 'digest')
            ORDER BY created_at DESC, rowid DESC`,
         )
@@ -533,6 +533,7 @@ export class AttentionGate {
         kind: AttentionKind;
         ref_id: string;
         title: string;
+        dedupe_key: string | null;
       }>;
       let candidates: typeof unresolved;
       if (input.all === true) {
@@ -549,30 +550,44 @@ export class AttentionGate {
       } else {
         return { dismissed: 0, dismissed_ids: [] };
       }
-      const dismissableIds = candidates.map((row) => row.id).filter((id) => !protectedIds.has(id));
-      if (dismissableIds.length === 0) return { dismissed: 0, dismissed_ids: [] };
+      const dismissableRows = candidates.filter((row) => !protectedIds.has(row.id));
+      if (dismissableRows.length === 0) return { dismissed: 0, dismissed_ids: [] };
       const dismissedIds: string[] = [];
       const update = this.db.prepare(
         `UPDATE attention_queue
-         SET resolved_at = ?, suppressed_reason = COALESCE(suppressed_reason, ?)
+         SET resolved_at = ?, suppressed_reason = ?
          WHERE id = ? AND resolved_at IS NULL`,
       );
-      for (const id of dismissableIds) {
-        const res = update.run(nowIso, reason, id);
+      const retirePendingHandoff = this.db.prepare(
+        `UPDATE subagent_handoffs
+         SET decision = 'skip', delivery_status = 'archive',
+             decided_at = COALESCE(decided_at, ?), updated_at = ?
+         WHERE decision = 'pending' AND delivery_status = 'pending'
+           AND (handoff_id = ? OR run_id = ? OR ('heartbeat:handoff:' || handoff_id) = ?)`,
+      );
+      for (const row of dismissableRows) {
+        const res = update.run(nowIso, reason, row.id);
         if (Number(res.changes) === 0) continue;
-        dismissedIds.push(id);
+        dismissedIds.push(row.id);
+        if (
+          row.ref_id.startsWith('hnd_') ||
+          row.ref_id.startsWith('run_') ||
+          Boolean(row.dedupe_key?.startsWith('heartbeat:handoff:'))
+        ) {
+          retirePendingHandoff.run(nowIso, nowIso, row.ref_id, row.ref_id, row.dedupe_key ?? '');
+        }
         appendEventLog(this.db, {
           eventType: 'capsule.updated',
           entityType: 'attention',
-          entityId: id,
-          payload: { attention_id: id, dismissed: true, reason },
+          entityId: row.id,
+          payload: { attention_id: row.id, dismissed: true, reason },
           createdAt: nowIso,
         });
         appendAuditLog(this.db, {
           actor: 'user',
           plane: 'steward',
           action: 'attention.dismissed',
-          targetRef: id,
+          targetRef: row.id,
           metadata: { reason },
           timestamp: nowIso,
         });

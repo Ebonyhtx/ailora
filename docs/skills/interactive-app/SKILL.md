@@ -18,9 +18,10 @@ Use this playbook for interactive micro-apps, dashboards, calculators, trackers,
 3. **Persistence & integration**:
    - Inline single-file HTML micro-cards (`html_path`) persist state via `window.ailoraBoard.storage.get(key, fallback)`, `.set(key, value)`, `.remove(key)` or `window.ailoraBoard.updateState(obj)`. State persists across reloads in both the live micro-card bridge and the isolated verification browser. Offer `window.ailoraBoard.citeToChat(text)` where citing a result into conversation helps.
    - Multi-file app bundles (`bundle_dir`) do **not** have `window.ailoraBoard`; use guarded standard `localStorage`/`sessionStorage`.
-4. **Design & accessibility**:
-   - Use the injected Ailora DTCG CSS variables (`--surface-canvas`, `--surface-paper`, `--surface-elevated`, `--text-primary`, `--text-secondary`, `--text-muted`, `--accent-seal`, `--accent-indigo`, `--border-subtle`) rather than hard-coded black/white palettes.
-   - Preserve `:focus-visible` outlines and text contrast `>= 4.5:1`. Use inline SVG with `currentColor` for UI icons (no emoji icons). Keep real interactive controls with clear empty/loaded states.
+4. **Independent design, full-bleed layout & accessibility**:
+   - Choose an intentional visual palette, surface hierarchy, and typography tailored to the app's own domain (do not force warm parchment or Ailora's host styling onto standalone apps).
+   - Design a responsive, full-bleed `100dvh` layout that uses the full viewport cleanly on desktop and mobile; only reference optional `--ailora-host-*` CSS variables if the user explicitly asks to match Ailora's host appearance.
+   - Preserve `:focus-visible` outlines and WCAG text contrast `>= 4.5:1`. Use inline SVG with `currentColor` for UI icons (no emoji icons). Keep real interactive controls with clear empty/loaded states.
 5. **Publish payload & icon craft**: publish via `finish` using `publish_boards`:
 
 ```json

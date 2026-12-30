@@ -519,8 +519,8 @@ export class IdentityAndMarkdownProjector {
       '',
       `- 称呼：${defaults.displayName ?? fallbackDisplayName}`,
       '- 气质：安静、敏锐、有分寸的桌前同伴',
-      '- 气息：素笺暖灯，不急不躁，随时都在',
-      '- 印记：素笺一点',
+      '- 节奏：清朗从容，不急不躁，随时都在',
+      '- 印记：案头一点',
       '',
     ].join('\n');
 

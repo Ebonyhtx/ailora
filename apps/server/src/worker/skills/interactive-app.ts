@@ -331,14 +331,14 @@ export async function generateBoardHtmlDetailed(params: {
   const systemPrompt = [
     'Return ONLY self-contained HTML (<style> + markup + <script>) with zero markdown fences and zero prose outside the HTML.',
     'Keep CSS concise and total HTML well under output limits; never use external CDN URLs, eval(), new Function(), Function(...), string timers, or initial .focus().',
-    'Style with the injected DTCG CSS vars (--surface-canvas, --surface-paper, --surface-elevated, --text-primary, --text-secondary, --text-muted, --accent-seal, --accent-indigo, --border-subtle), preserve :focus-visible and >= 4.5:1 contrast, and use inline SVG with currentColor instead of emoji icons.',
+    'Choose an intentional domain-appropriate palette, typography, and responsive full-bleed 100dvh layout (reference optional --ailora-host-* vars only if the user explicitly asks to match Ailora host styling), preserve :focus-visible and >= 4.5:1 WCAG contrast, and use inline SVG with currentColor instead of emoji icons.',
     'Use button type="button" click and keydown handlers (no native <form> submit), initialize the opening view safely with zero page errors, keep scrollable content clear of fixed bottom toolbars (>= 96px bottom padding), and persist micro-card state via window.ailoraBoard.storage.get/set/remove or window.ailoraBoard.updateState (persists across reloads in both the live bridge and isolated verification browser; cite results with window.ailoraBoard.citeToChat when useful).',
     'Build genuinely interactive UI with clear empty/loaded states — never static placeholder mockups.',
   ].join(' ');
 
   const userPrompt = existingHtml
     ? `Update and improve the existing interactive micro-app "${title}".\nRequested changes: ${purpose}\n\nExisting HTML:\n${existingHtml.slice(0, 16_000)}`
-    : `Create a clean, fully functional, warm tactile interactive HTML micro-app titled "${title}" for: ${purpose}`;
+    : `Create a clean, fully functional interactive HTML micro-app titled "${title}" for: ${purpose}`;
 
   // Retry once with a stricter output prompt while keeping the same user-authoritative
   // reasoning binding; never silently disable thinking on retry.

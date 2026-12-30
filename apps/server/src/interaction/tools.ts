@@ -153,6 +153,8 @@ export interface InteractionToolsContext {
   /** ADR-0071 thin AgentProfileCards for deterministic external runtime selection. */
   readonly runtimeProfiles?:
     (() => Promise<readonly AgentProfileCard[]> | readonly AgentProfileCard[]) | undefined;
+  /** Read-only check for whether non-whitespace visible prose was emitted before a tool step in this turn. */
+  readonly hasEmittedVisibleTextBeforeTool?: (() => boolean) | undefined;
 }
 
 const BUNDLED_THEME_OPTIONS = [
@@ -2641,6 +2643,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           });
           ctx.flushEvents();
           ctx.onRunSpawned?.();
+          const alreadyAcknowledgedToUser = ctx.hasEmittedVisibleTextBeforeTool?.() === true;
           return {
             ok: true,
             project_apps: true,
@@ -2661,6 +2664,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             ...(runtimeSelection.target_agent
               ? { target_agent: runtimeSelection.target_agent }
               : {}),
+            ...(alreadyAcknowledgedToUser ? { already_acknowledged_to_user: true } : {}),
           };
         }
 
@@ -2759,6 +2763,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         ctx.flushEvents();
         ctx.onRunSpawned?.();
 
+        const alreadyAcknowledgedToUser = ctx.hasEmittedVisibleTextBeforeTool?.() === true;
         return {
           ok: true,
           run_id: spawnedSingle.runId,
@@ -2771,6 +2776,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           ...(retrySourceRun
             ? { retry_of_run_id: retrySourceRun.id, workspace_seeded: seededWorkspace }
             : {}),
+          ...(alreadyAcknowledgedToUser ? { already_acknowledged_to_user: true } : {}),
         };
       },
     }),

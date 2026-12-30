@@ -523,6 +523,60 @@ export function persistBrowserTakeoverBlockedHandoff(
   return handoff;
 }
 
+/**
+ * Retires still-pending `subagent_handoffs` rows for a run that was cancelled, terminally
+ * failed/aborted without delivery, or expired, and resolves any matching open
+ * `heartbeat:handoff:<handoff_id>` attention reminders inside the same immediate transaction.
+ */
+export function retirePendingHandoffsForRun(
+  db: DatabaseSync,
+  runId: string,
+  nowIso = new Date().toISOString(),
+  deliveryStatus: 'archive' | 'expired' = 'archive',
+): number {
+  return withImmediateTxIfNeeded(db, () => {
+    const handoffRows = db
+      .prepare('SELECT handoff_id FROM subagent_handoffs WHERE run_id = ?')
+      .all(runId) as Array<{ handoff_id: string }>;
+    const res = db
+      .prepare(
+        `UPDATE subagent_handoffs
+         SET decision = 'skip', delivery_status = ?,
+             decided_at = COALESCE(decided_at, ?), updated_at = ?
+         WHERE run_id = ? AND decision = 'pending' AND delivery_status = 'pending'`,
+      )
+      .run(deliveryStatus, nowIso, nowIso, runId);
+    const retired = Number(res.changes);
+    if (handoffRows.length > 0) {
+      const reason = deliveryStatus === 'expired' ? 'expired' : 'run_retired';
+      const resolveAttention = db.prepare(
+        `UPDATE attention_queue
+         SET resolved_at = ?,
+             suppressed_reason = CASE
+               WHEN suppressed_reason IN ('user_read', 'user_dismissed') THEN suppressed_reason
+               ELSE ?
+             END
+         WHERE resolved_at IS NULL AND dedupe_key = ?`,
+      );
+      let resolvedAttentionCount = 0;
+      for (const row of handoffRows) {
+        const attRes = resolveAttention.run(nowIso, reason, `heartbeat:handoff:${row.handoff_id}`);
+        resolvedAttentionCount += Number(attRes.changes);
+      }
+      if (resolvedAttentionCount > 0) {
+        appendEventLog(db, {
+          eventType: 'capsule.updated',
+          entityType: 'attention',
+          entityId: `heartbeat:handoff:${handoffRows[0]!.handoff_id}`,
+          payload: { resolved: resolvedAttentionCount, reason, run_id: runId },
+          createdAt: nowIso,
+        });
+      }
+    }
+    return retired;
+  });
+}
+
 function getRootRunIdSafe(db: DatabaseSync, runId: string): string {
   let cursor = runId;
   const seen = new Set<string>();

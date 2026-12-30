@@ -81,6 +81,14 @@ function isDedupeKeyHandled(
   state: HeartbeatState,
   nowMs: number,
 ): boolean {
+  const permanentlyDismissed = db
+    .prepare(
+      `SELECT 1 AS hit FROM attention_queue
+       WHERE dedupe_key = ? AND suppressed_reason IN ('user_read', 'user_dismissed')
+       LIMIT 1`,
+    )
+    .get(dedupeKey) as { hit?: number } | undefined;
+  if (permanentlyDismissed) return true;
   const until = state.candidate_cooldowns[dedupeKey];
   if (until && Date.parse(until) > nowMs) return true;
   const cutoff = new Date(nowMs - HEARTBEAT_CANDIDATE_COOLDOWN_MS).toISOString();
@@ -755,14 +763,26 @@ function collectHeartbeatSnapshot(input: {
   let handoffsCount = 0;
   const handoffs = db
     .prepare(
-      `SELECT handoff_id, run_id, presentation_title, created_at
-       FROM subagent_handoffs
-       WHERE decision = 'pending' AND delivery_status = 'pending'
-         AND parent_run_id IS NULL AND created_at >= ?
-       ORDER BY created_at DESC
+      `SELECT sh.handoff_id, sh.run_id, sh.presentation_title, sh.created_at
+       FROM subagent_handoffs sh
+       JOIN runs r ON r.id = sh.run_id
+       WHERE sh.decision = 'pending' AND sh.delivery_status = 'pending'
+         AND sh.parent_run_id IS NULL AND sh.created_at >= ?
+         AND sh.envelope_status NOT IN ('blocked_needs_user', 'cancelled')
+         AND (
+           CASE WHEN json_valid(sh.freshness_json) = 1
+             THEN json_extract(sh.freshness_json, '$.valid_until')
+           END IS NULL
+           OR (
+             json_valid(sh.freshness_json) = 1
+             AND json_extract(sh.freshness_json, '$.valid_until') > ?
+           )
+         )
+         AND r.status NOT IN ('cancelled', 'failed')
+       ORDER BY sh.created_at DESC
        LIMIT 8`,
     )
-    .all(recentCutoff) as Array<{
+    .all(recentCutoff, nowIso) as Array<{
     handoff_id: string;
     run_id: string;
     presentation_title: string;
@@ -773,7 +793,7 @@ function collectHeartbeatSnapshot(input: {
     candidates.push({
       key: `handoff:${row.handoff_id}`,
       kind: 'pending_handoff',
-      refId: row.handoff_id,
+      refId: row.run_id,
       title: localize(
         isEn,
         `有结果待呈现：${row.presentation_title.slice(0, 72)}`,
@@ -893,6 +913,7 @@ function attentionKindForCandidate(candidate: HeartbeatCandidate): AttentionKind
       return 'approval';
     case 'failed_run':
     case 'awaiting_run':
+    case 'pending_handoff':
     case 'routine_failure':
       return 'run_alert';
     default:
