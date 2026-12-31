@@ -193,9 +193,10 @@ export class ModelGateway {
   }
 
   private listVisibleVaultHandles(): readonly string[] {
-    return this.options.vault
-      .listHandles()
-      .filter((handle) => this.options.vault.getNamespace(handle) !== 'browser');
+    return this.options.vault.listHandles().filter((handle) => {
+      const ns = this.options.vault.getNamespace(handle);
+      return ns !== 'browser' && ns !== 'push';
+    });
   }
 
   getVaultStatus(): {
@@ -220,6 +221,24 @@ export class ModelGateway {
     for (const handle of handles) {
       try {
         if (this.options.vault.deleteSecretForNamespace(handle, 'browser')) {
+          removed += 1;
+        }
+      } catch {
+        // Best-effort cleanup during Day-0 reset.
+      }
+    }
+    return removed;
+  }
+
+  clearPushCredentials(): number {
+    if (!this.options.vault.isUnlocked) return 0;
+    const handles = this.options.vault
+      .listHandles()
+      .filter((handle) => this.options.vault.getNamespace(handle) === 'push');
+    let removed = 0;
+    for (const handle of handles) {
+      try {
+        if (this.options.vault.deleteSecretForNamespace(handle, 'push')) {
           removed += 1;
         }
       } catch {

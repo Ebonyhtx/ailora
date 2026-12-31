@@ -23,6 +23,7 @@ import {
   flushSearchIndex,
   openAiloraDatabase,
   PluginService,
+  PushSubscriptionStore,
   refreshAllGoalWorkspaceReadmes,
   runMigrations,
   withImmediateTx,
@@ -50,6 +51,7 @@ import {
   type SandboxClientLike,
   SandboxStatusProbe,
   VoiceService,
+  WebPushService,
   createOutboundHttpGuard,
 } from './capabilities/index.js';
 import { ModelGateway, type TierCatalog } from './llm/index.js';
@@ -352,7 +354,17 @@ export function startAiloraServer(
   const runStore = new RunStore(db);
   const steward = new MemorySteward(db, gateway);
   const projector = new IdentityAndMarkdownProjector(db, steward);
-  const attentionGate = new AttentionGate(db, { dataDir: config.dataDir });
+  const pushStore = new PushSubscriptionStore(db);
+  const webPushService = new WebPushService({
+    store: pushStore,
+    vault,
+    publicOrigin: config.publicOrigin,
+    logger,
+  });
+  const attentionGate = new AttentionGate(db, {
+    dataDir: config.dataDir,
+    onCapsuleEnqueued: (event) => webPushService.notifyCapsuleEnqueued(event),
+  });
   const handoffStore = new HandoffStore(db);
   const skillSteward = new SkillSteward(db, config.dataDir);
   // Claims/relationship writes trigger a debounced Markdown projection so files never lag
@@ -1420,6 +1432,7 @@ export function startAiloraServer(
     })(),
     ...(localExecClient ? { localExecCancelAll: () => localExecClient.cancelAllJobs() } : {}),
     voiceService,
+    webPush: webPushService,
   });
 
   const server = serve({

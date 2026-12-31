@@ -46,6 +46,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
     inspect_worker: runTools.inspect_worker,
     read_webpage: collectionEmailTools.read_webpage,
     recall_messages: memoryGoalTools.recall_messages,
+    recall_episodes: memoryGoalTools.recall_episodes,
     recall_run_logs: runTools.recall_run_logs,
     manage_collection_trash: collectionEmailTools.manage_collection_trash,
     ...(memoryGoalTools.manage_watch ? { manage_watch: memoryGoalTools.manage_watch } : {}),

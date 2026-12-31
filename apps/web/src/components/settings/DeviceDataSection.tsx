@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
+  Bell,
   Smartphone as DeviceMobile,
   Globe,
   Laptop,
@@ -15,8 +16,10 @@ import {
   AnimatedEyeOff as EyeOff,
 } from '../motion/icons/index.js';
 import { Checkbox } from '../ui/Checkbox.js';
+import { Switch } from '../ui/Switch.js';
 import { HoldButton } from '../reactbits/HoldButton.js';
 import { ExternalAgentsCard } from './ExternalAgentsCard.js';
+import { ailoraApi, type PushStatusPayload } from '../../lib/api.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
 import { formatSettingsCopy } from '../../lib/copy/settings.js';
@@ -124,6 +127,70 @@ const SCOPE_META: ReadonlyArray<{ readonly scope: BackupScope }> = [
   { scope: 'settings' },
 ];
 
+function isBrowserPushSupported(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return (
+    window.isSecureContext === true &&
+    'serviceWorker' in navigator &&
+    'PushManager' in window &&
+    'Notification' in window
+  );
+}
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = window.atob(base64);
+  const buffer = new ArrayBuffer(raw.length);
+  const output = new Uint8Array(buffer);
+  for (let i = 0; i < raw.length; i += 1) {
+    output[i] = raw.charCodeAt(i);
+  }
+  return output;
+}
+
+function applicationServerKeyMatches(
+  existingKey: ArrayBuffer | ArrayBufferView | null | undefined,
+  expectedKey: Uint8Array,
+): boolean {
+  if (!existingKey) return false;
+  const actual = ArrayBuffer.isView(existingKey)
+    ? new Uint8Array(existingKey.buffer, existingKey.byteOffset, existingKey.byteLength)
+    : existingKey instanceof ArrayBuffer
+      ? new Uint8Array(existingKey)
+      : null;
+  if (!actual || actual.byteLength !== expectedKey.byteLength) return false;
+  for (let i = 0; i < expectedKey.byteLength; i += 1) {
+    if (actual[i] !== expectedKey[i]) return false;
+  }
+  return true;
+}
+
+function arrayBufferToBase64Url(buf: ArrayBuffer | null): string | null {
+  if (!buf) return null;
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i] ?? 0);
+  }
+  return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function extractSubscriptionKeys(sub: PushSubscription): {
+  readonly p256dh: string;
+  readonly auth: string;
+} | null {
+  const jsonKeys = typeof sub.toJSON === 'function' ? sub.toJSON().keys : undefined;
+  const p256dh =
+    (typeof jsonKeys?.['p256dh'] === 'string' && jsonKeys['p256dh']) ||
+    (typeof sub.getKey === 'function' ? arrayBufferToBase64Url(sub.getKey('p256dh')) : null);
+  const auth =
+    (typeof jsonKeys?.['auth'] === 'string' && jsonKeys['auth']) ||
+    (typeof sub.getKey === 'function' ? arrayBufferToBase64Url(sub.getKey('auth')) : null);
+  if (!p256dh || !auth) return null;
+  return { p256dh, auth };
+}
+
 function isEncryptedBackupBuffer(buf: ArrayBuffer, isZip: boolean): boolean {
   if (isZip) return false;
   try {
@@ -209,6 +276,169 @@ export function DeviceDataSection({
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [refreshingDevices, setRefreshingDevices] = useState(false);
   const hostAgentsRequestedRef = useRef(false);
+
+  const browserPushSupported = isBrowserPushSupported();
+  const [pushPermission, setPushPermission] = useState<NotificationPermission>(() =>
+    browserPushSupported ? Notification.permission : 'default',
+  );
+  const [pushStatus, setPushStatus] = useState<PushStatusPayload | null>(null);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushEndpoint, setPushEndpoint] = useState<string | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushTestBusy, setPushTestBusy] = useState(false);
+  const [pushFeedback, setPushFeedback] = useState<{
+    readonly text: string;
+    readonly tone: 'info' | 'error';
+  } | null>(null);
+
+  useEffect(() => {
+    if (!active || !browserPushSupported) return;
+    let cancelled = false;
+    setPushPermission(Notification.permission);
+    void (async () => {
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const existingSub = await reg.pushManager.getSubscription();
+        const endpoint = existingSub?.endpoint ?? undefined;
+        const status = await ailoraApi.getPushStatus(endpoint);
+        if (cancelled) return;
+        setPushStatus(status);
+        setPushEndpoint(endpoint ?? null);
+        setPushSubscribed(Boolean(status.subscribed && endpoint));
+      } catch {
+        // Keep passive status load quiet if offline or endpoint not yet ready.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [active, browserPushSupported]);
+
+  const handleToggleLockScreenReminders = async (next: boolean) => {
+    if (!browserPushSupported || pushBusy) return;
+    setPushBusy(true);
+    setPushFeedback(null);
+    try {
+      if (next) {
+        let perm: NotificationPermission = Notification.permission;
+        if (perm === 'denied') {
+          setPushPermission('denied');
+          return;
+        }
+        if (perm !== 'granted') {
+          perm = await Notification.requestPermission();
+          setPushPermission(perm);
+          if (perm !== 'granted') return;
+        }
+        const status = pushStatus?.public_key ? pushStatus : await ailoraApi.getPushStatus();
+        setPushStatus(status);
+        if (!status.supported || !status.public_key) {
+          setPushFeedback({
+            text: copy.settings.devices.lockScreenServerUnavailable,
+            tone: 'error',
+          });
+          return;
+        }
+        const expectedKey = urlBase64ToUint8Array(status.public_key);
+        const reg = await navigator.serviceWorker.ready;
+        let existingSub = await reg.pushManager.getSubscription();
+        if (
+          existingSub &&
+          !applicationServerKeyMatches(existingSub.options?.applicationServerKey, expectedKey)
+        ) {
+          if (typeof existingSub.unsubscribe === 'function') {
+            await existingSub.unsubscribe();
+          }
+          existingSub = null;
+        }
+        const sub =
+          existingSub ??
+          (await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: expectedKey,
+          }));
+        const keys = extractSubscriptionKeys(sub);
+        if (!sub.endpoint || !keys) {
+          const msg = copy.settings.devices.lockScreenSubscribeFailed;
+          setPushFeedback({ text: msg, tone: 'error' });
+          onNotify(msg, 'error');
+          return;
+        }
+        const result = await ailoraApi.subscribePush({
+          endpoint: sub.endpoint,
+          keys,
+          ...(navigator.userAgent ? { user_agent: navigator.userAgent } : {}),
+        });
+        setPushEndpoint(sub.endpoint);
+        setPushSubscribed(result.subscribed);
+        setPushStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                subscribed: result.subscribed,
+                subscription_count: result.subscription_count,
+              }
+            : {
+                supported: true,
+                public_key: status.public_key,
+                subscribed: result.subscribed,
+                subscription_count: result.subscription_count,
+              },
+        );
+        onNotify(copy.settings.devices.lockScreenEnabledToast, 'info');
+      } else {
+        const reg = await navigator.serviceWorker.ready;
+        const existingSub = await reg.pushManager.getSubscription();
+        const targetEndpoint = pushEndpoint ?? existingSub?.endpoint;
+        const result = await ailoraApi.unsubscribePush(targetEndpoint);
+        if (existingSub && typeof existingSub.unsubscribe === 'function') {
+          await existingSub.unsubscribe().catch(() => false);
+        }
+        setPushEndpoint(null);
+        setPushSubscribed(false);
+        setPushStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                subscribed: false,
+                subscription_count: result.subscription_count,
+              }
+            : prev,
+        );
+        onNotify(copy.settings.devices.lockScreenDisabledToast, 'info');
+      }
+    } catch (err) {
+      const msg = formatLocalizedError(err, locale);
+      setPushFeedback({ text: msg, tone: 'error' });
+      onNotify(msg, 'error');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleSendTestPush = async () => {
+    if (pushTestBusy || !pushSubscribed) return;
+    setPushTestBusy(true);
+    setPushFeedback(null);
+    try {
+      const res = await ailoraApi.sendTestPush(pushEndpoint ?? undefined);
+      if (res.sent > 0) {
+        const msg = copy.settings.devices.lockScreenTestSentToast;
+        setPushFeedback({ text: msg, tone: 'info' });
+        onNotify(msg, 'info');
+      } else {
+        const msg = copy.settings.devices.lockScreenTestEmptyToast;
+        setPushFeedback({ text: msg, tone: 'error' });
+        onNotify(msg, 'error');
+      }
+    } catch (err) {
+      const msg = formatLocalizedError(err, locale);
+      setPushFeedback({ text: msg, tone: 'error' });
+      onNotify(msg, 'error');
+    } finally {
+      setPushTestBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!active || !runnerEnabled || !onRefreshHostAgents) return;
@@ -768,6 +998,117 @@ export function DeviceDataSection({
             )}
           </div>
         ) : null}
+
+        {/* Per-device lock-screen reminders (ADR-0120) */}
+        <div
+          className="pt-3 mt-1 space-y-2 border-t"
+          style={{ borderColor: 'var(--ailora-border-subtle)' }}
+          data-testid="lock-screen-reminders-control"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-0.5 flex-1">
+              <div className="flex items-center gap-1.5">
+                <Bell
+                  size={15}
+                  aria-hidden="true"
+                  style={{ color: 'var(--ailora-text-secondary)' }}
+                />
+                <span
+                  className="text-sm font-medium"
+                  style={{ color: 'var(--ailora-text-primary)' }}
+                >
+                  {copy.settings.devices.lockScreenTitle}
+                </span>
+              </div>
+              <p
+                className="text-xs m-0 leading-relaxed"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {copy.settings.devices.lockScreenDesc}
+              </p>
+            </div>
+            <Switch
+              checked={pushSubscribed}
+              disabled={
+                !browserPushSupported ||
+                pushBusy ||
+                pushPermission === 'denied' ||
+                pushStatus?.supported === false
+              }
+              ariaLabel={copy.settings.devices.lockScreenAria}
+              onCheckedChange={(next) => void handleToggleLockScreenReminders(next)}
+            />
+          </div>
+
+          {!browserPushSupported ? (
+            <p
+              className="text-xs m-0 leading-relaxed"
+              style={{ color: 'var(--ailora-text-muted)' }}
+              data-testid="lock-screen-unsupported-hint"
+            >
+              {copy.settings.devices.lockScreenUnsupported}
+            </p>
+          ) : pushPermission === 'denied' ? (
+            <p
+              role="alert"
+              className="text-xs m-0 leading-relaxed"
+              style={{ color: 'var(--ailora-accent-danger)' }}
+              data-testid="lock-screen-denied-hint"
+            >
+              {copy.settings.devices.lockScreenDenied}
+            </p>
+          ) : pushStatus?.supported === false ? (
+            <p
+              className="text-xs m-0 leading-relaxed"
+              style={{ color: 'var(--ailora-text-muted)' }}
+              data-testid="lock-screen-server-unavailable-hint"
+            >
+              {copy.settings.devices.lockScreenServerUnavailable}
+            </p>
+          ) : pushSubscribed ? (
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs" style={{ color: 'var(--ailora-accent-sage)' }}>
+                {copy.settings.devices.lockScreenEnabledStatus}
+              </span>
+              <button
+                type="button"
+                disabled={pushTestBusy}
+                onClick={() => void handleSendTestPush()}
+                className="settings-btn settings-btn-quiet settings-btn-small"
+                data-testid="lock-screen-test-btn"
+              >
+                {pushTestBusy ? (
+                  <Loader2
+                    size={14}
+                    className="animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                <span>
+                  {pushTestBusy
+                    ? copy.settings.devices.lockScreenTestingBtn
+                    : copy.settings.devices.lockScreenTestBtn}
+                </span>
+              </button>
+            </div>
+          ) : null}
+
+          {pushFeedback ? (
+            <div
+              role={pushFeedback.tone === 'error' ? 'alert' : 'status'}
+              className="text-xs"
+              style={{
+                color:
+                  pushFeedback.tone === 'error'
+                    ? 'var(--ailora-accent-danger)'
+                    : 'var(--ailora-accent-sage)',
+              }}
+              data-testid="lock-screen-feedback"
+            >
+              {pushFeedback.text}
+            </div>
+          ) : null}
+        </div>
       </section>
 
       {/* External worker runner devices (ADR-0071 / ADR-0099 / ADR-0102) */}
@@ -1351,6 +1692,10 @@ export function DeviceDataSection({
                       .then(() => {
                         setResetOpen(false);
                         setResetConfirm('');
+                        setPushStatus(null);
+                        setPushSubscribed(false);
+                        setPushEndpoint(null);
+                        setPushFeedback(null);
                       })
                       .catch((err) => {
                         onNotify(formatLocalizedError(err, locale), 'error');

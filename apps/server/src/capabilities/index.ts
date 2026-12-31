@@ -17,4 +17,5 @@ export * from './plugin-fetch.js';
 export * from './email-connector.js';
 export * from './email-inbound.js';
 export * from './outbound-guard.js';
+export * from './web-push.js';
 export * from './voice/index.js';

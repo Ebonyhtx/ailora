@@ -5,9 +5,14 @@ import type { AgentProfileCard } from '@ailora/protocol';
 import {
   MAX_USER_REQUEST_CHARS,
   PlainEmailAddressSchema,
+  RECALL_EPISODES_MAX_OUTPUT_BYTES,
+  RecallEpisodesInputSchema,
   TOOL_REGISTRY,
+  clipUntrustedText,
   normalizeEmailRecipientList,
   normalizeOrigin,
+  safeJsonParse,
+  wrapUntrustedToolResult,
 } from '@ailora/protocol';
 import { buildRoutineSetupAutonomyOffers } from '../../approval/index.js';
 import { appendEventLog, refreshGoalWorkspaceReadme, withImmediateTx } from '../../db/index.js';
@@ -17,16 +22,85 @@ import {
   linkRoutineToGoal,
   setGoalLifecycleStatus,
 } from '../../orchestrator/index.js';
+import {
+  queryThreadEpisodes,
+  type EpisodeEntitiesJson,
+  type ThreadEpisodeRow,
+} from '../../steward/index.js';
 import { cleanModelText, latestUserMessageText } from '../tool-helpers.js';
 import { MAX_RECALL_MESSAGE_CHARS, recallMessages } from '../message-recall.js';
+import { redactRunLogText } from '../run-log-recall.js';
 import { resolveDelegateRuntimeSelection } from './delegate-runtime.js';
 import { resolveUserTimezone, type InteractionToolsContext, type TurnCardState } from './shared.js';
+
+const MAX_RECALL_EPISODE_SUMMARY_CHARS = 2_000;
+const MAX_RECALL_EPISODE_ENTITIES = 24;
+const MAX_RECALL_EPISODE_ENTITY_CHARS = 80;
+
+interface RecalledEpisodeEntry {
+  readonly id: string;
+  readonly thread_id: string;
+  readonly seq: number;
+  readonly source: ThreadEpisodeRow['source'];
+  readonly source_uri: string;
+  readonly from_message_id: string | null;
+  readonly to_message_id: string;
+  readonly created_at: string;
+  readonly summary: string;
+  readonly entities: string | null;
+  readonly truncated: boolean;
+  readonly original_chars: number;
+}
+
+function buildRecalledEpisodeEntry(ep: ThreadEpisodeRow): RecalledEpisodeEntry {
+  const sourceUri = `ailora://threads/${encodeURIComponent(ep.thread_id)}/episodes/${ep.seq}`;
+  const redactedSummary = redactRunLogText(ep.summary_md);
+  const clippedSummary = clipUntrustedText(redactedSummary, MAX_RECALL_EPISODE_SUMMARY_CHARS);
+  const summaryTruncated = redactedSummary.length > clippedSummary.length;
+
+  let wrappedEntities: string | null = null;
+  let entitiesTruncated = false;
+  const parsedEntities = safeJsonParse<Partial<EpisodeEntitiesJson>>(ep.entities_json);
+  if (parsedEntities && Array.isArray(parsedEntities.entities)) {
+    const rawEntities = parsedEntities.entities.filter(
+      (item): item is string => typeof item === 'string' && item.trim().length > 0,
+    );
+    if (rawEntities.length > MAX_RECALL_EPISODE_ENTITIES) entitiesTruncated = true;
+    const sanitized = rawEntities.slice(0, MAX_RECALL_EPISODE_ENTITIES).map((item) => {
+      const redacted = redactRunLogText(item.trim());
+      if (redacted.length > MAX_RECALL_EPISODE_ENTITY_CHARS) {
+        entitiesTruncated = true;
+        return clipUntrustedText(redacted, MAX_RECALL_EPISODE_ENTITY_CHARS);
+      }
+      return redacted;
+    });
+    if (sanitized.length > 0) {
+      wrappedEntities = wrapUntrustedToolResult(`${sourceUri}#entities`, sanitized);
+    }
+  }
+
+  return {
+    id: ep.id,
+    thread_id: ep.thread_id,
+    seq: ep.seq,
+    source: ep.source,
+    source_uri: sourceUri,
+    from_message_id: ep.from_message_id,
+    to_message_id: ep.to_message_id,
+    created_at: ep.created_at,
+    summary: wrapUntrustedToolResult(sourceUri, clippedSummary),
+    entities: wrappedEntities,
+    truncated: summaryTruncated || entitiesTruncated,
+    original_chars: redactedSummary.length,
+  };
+}
 
 export function createMemoryGoalTools(
   ctx: InteractionToolsContext,
   turnCardState: TurnCardState,
 ): {
   readonly recall_messages: ToolSet[string];
+  readonly recall_episodes: ToolSet[string];
   readonly manage_watch?: ToolSet[string];
   readonly manage_commitment: ToolSet[string];
 } {
@@ -351,6 +425,99 @@ export function createMemoryGoalTools(
           ...(message_id ? { maxTextChars: MAX_RECALL_MESSAGE_CHARS } : {}),
         });
         return { ok: true, time_zone: timeZone, count: messages.length, messages };
+      },
+    }),
+
+    recall_episodes: tool({
+      description: TOOL_REGISTRY['recall_episodes']!.description,
+      inputSchema: RecallEpisodesInputSchema,
+      execute: async (rawInput) => {
+        const parsed = RecallEpisodesInputSchema.safeParse(rawInput);
+        if (!parsed.success) {
+          return {
+            ok: false,
+            error_code: 'ERR_VALIDATION',
+            error: 'Invalid recall_episodes parameters',
+            retryable: false,
+            count: 0,
+            has_more: false,
+            next_before_seq: null,
+            output_truncated: false,
+            episodes: [],
+          };
+        }
+        if (parsed.data.scope === 'all' && parsed.data.before_seq !== undefined) {
+          return {
+            ok: false,
+            error_code: 'ERR_VALIDATION',
+            error: 'before_seq is only supported with scope="thread"',
+            retryable: false,
+            count: 0,
+            has_more: false,
+            next_before_seq: null,
+            output_truncated: false,
+            episodes: [],
+          };
+        }
+        try {
+          const scope = parsed.data.scope;
+          const queryResult = queryThreadEpisodes({
+            db: ctx.db,
+            threadId: ctx.threadId,
+            ...(parsed.data.query ? { query: parsed.data.query } : {}),
+            ...(scope === 'thread' && parsed.data.before_seq !== undefined
+              ? { beforeSeq: parsed.data.before_seq }
+              : {}),
+            limit: parsed.data.limit,
+            scope,
+          });
+          let hasMore = queryResult.hasMore;
+          let outputTruncated = false;
+          const episodes: RecalledEpisodeEntry[] = [];
+          const computeNextBeforeSeq = (): number | null => {
+            if (scope !== 'thread' || !hasMore) return null;
+            const last = episodes[episodes.length - 1];
+            return last && last.seq > 0 ? last.seq : null;
+          };
+          const makeResult = () => ({
+            ok: true as const,
+            count: episodes.length,
+            has_more: hasMore,
+            next_before_seq: computeNextBeforeSeq(),
+            output_truncated: outputTruncated,
+            episodes: [...episodes],
+          });
+
+          for (const ep of queryResult.episodes) {
+            const entry = buildRecalledEpisodeEntry(ep);
+            const previousCount = episodes.length;
+            episodes.push(entry);
+            while (
+              episodes.length > 0 &&
+              Buffer.byteLength(JSON.stringify(makeResult()), 'utf8') >
+                RECALL_EPISODES_MAX_OUTPUT_BYTES
+            ) {
+              episodes.pop();
+              hasMore = true;
+              outputTruncated = true;
+            }
+            if (episodes.length === previousCount) break;
+          }
+
+          return makeResult();
+        } catch {
+          return {
+            ok: false,
+            error_code: 'ERR_RECALL_EPISODES',
+            error: 'Episode recall unavailable',
+            retryable: true,
+            count: 0,
+            has_more: false,
+            next_before_seq: null,
+            output_truncated: false,
+            episodes: [],
+          };
+        }
       },
     }),
 

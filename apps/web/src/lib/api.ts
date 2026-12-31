@@ -98,6 +98,35 @@ import type {
   VaultCredentialsPayload,
 } from './types.js';
 
+export interface PushStatusPayload {
+  readonly supported: boolean;
+  readonly public_key: string | null;
+  readonly subscribed: boolean;
+  readonly subscription_count: number;
+}
+
+export interface PushSubscribeInput {
+  readonly endpoint: string;
+  readonly keys: {
+    readonly p256dh: string;
+    readonly auth: string;
+  };
+  readonly user_agent?: string | undefined;
+}
+
+export interface PushSubscribeResult {
+  readonly ok: true;
+  readonly subscribed: boolean;
+  readonly subscription_count: number;
+}
+
+export interface PushTestResult {
+  readonly ok: true;
+  readonly sent: number;
+  readonly failed: number;
+  readonly removed: number;
+}
+
 export class ApiRequestError extends Error {
   readonly code: string;
   readonly status: number;
@@ -2042,6 +2071,32 @@ export const ailoraApi = {
     readonly status: VoiceStatusPayload;
   }> {
     return requestJson('/api/voice/unload', { method: 'POST' });
+  },
+
+  getPushStatus(endpoint?: string, options?: ApiRequestOptions): Promise<PushStatusPayload> {
+    const qs = endpoint ? `?endpoint=${encodeURIComponent(endpoint)}` : '';
+    return requestJson(`/api/push/status${qs}`, withSignal(options));
+  },
+
+  subscribePush(input: PushSubscribeInput): Promise<PushSubscribeResult> {
+    return requestJson('/api/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  unsubscribePush(endpoint?: string): Promise<PushSubscribeResult> {
+    return requestJson('/api/push/subscribe', {
+      method: 'DELETE',
+      ...(endpoint ? { body: JSON.stringify({ endpoint }) } : {}),
+    });
+  },
+
+  sendTestPush(endpoint?: string): Promise<PushTestResult> {
+    return requestJson('/api/push/test', {
+      method: 'POST',
+      body: JSON.stringify(endpoint ? { endpoint } : {}),
+    });
   },
 
   async dispatchOutboxMutation(mutation: OutboxMutation): Promise<OutboxDispatchResult> {

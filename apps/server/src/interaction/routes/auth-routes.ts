@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { setCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { AiloraError } from '@ailora/protocol';
+import { PushSubscriptionStore } from '../../db/index.js';
 import {
   parseJsonRequest,
   countActiveDevices,
@@ -137,9 +138,15 @@ export function registerProtectedAuthRoutes(app: Hono<HonoEnv>, deps: Interactio
   app.get('/api/devices', (c) => c.json({ items: deps.auth.listDevices() }));
 
   app.delete('/api/devices/:id', (c) => {
-    const revoked = deps.auth.revokeDevice(c.req.param('id'));
+    const deviceId = c.req.param('id');
+    const revoked = deps.auth.revokeDevice(deviceId);
     if (!revoked) {
-      throw new AiloraError('ERR_NOT_FOUND', `Device "${c.req.param('id')}" not found`);
+      throw new AiloraError('ERR_NOT_FOUND', `Device "${deviceId}" not found`);
+    }
+    if (deps.webPush) {
+      deps.webPush.removeDeviceSubscriptions(deviceId);
+    } else {
+      new PushSubscriptionStore(deps.db).deleteForDevice(deviceId);
     }
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true });

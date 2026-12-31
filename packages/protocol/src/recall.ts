@@ -39,3 +39,25 @@ export const RecallRunLogsInputSchema = z
   .strict();
 
 export type RecallRunLogsInput = z.infer<typeof RecallRunLogsInputSchema>;
+
+/** ADR-0120: bounded read-only `recall_episodes` input contract. */
+export const RECALL_EPISODES_DEFAULT_LIMIT = 4;
+export const RECALL_EPISODES_MAX_LIMIT = 6;
+export const RECALL_EPISODES_MAX_QUERY_CHARS = 200;
+export const RECALL_EPISODES_MAX_OUTPUT_BYTES = 16_000;
+
+export const RecallEpisodesInputSchema = z
+  .object({
+    query: z.string().min(1).max(RECALL_EPISODES_MAX_QUERY_CHARS).optional(),
+    before_seq: z.number().int().positive().optional(),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(RECALL_EPISODES_MAX_LIMIT)
+      .default(RECALL_EPISODES_DEFAULT_LIMIT),
+    scope: z.enum(['thread', 'all']).default('thread'),
+  })
+  .strict();
+
+export type RecallEpisodesInput = z.infer<typeof RecallEpisodesInputSchema>;

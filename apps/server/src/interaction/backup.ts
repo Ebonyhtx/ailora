@@ -830,8 +830,8 @@ export function exportBackupZip(
       const escaped = tmpSnap.replace(/'/g, "''");
       db.exec(`VACUUM INTO '${escaped}';`);
       if (existsSync(tmpSnap)) {
-        // ADR-0071: the optional binary SQLite snapshot must never carry outbound runner
-        // device token hashes or pairing codes; clear links first, then runner tables.
+        // ADR-0071 / ADR-0120: the optional binary SQLite snapshot must never carry outbound
+        // runner device token hashes/pairing codes or device-bound Web Push endpoints/VAPID metadata.
         const snapshotDb = new DatabaseSync(tmpSnap);
         try {
           snapshotDb.exec(
@@ -840,6 +840,8 @@ export function exportBackupZip(
              UPDATE runs SET runner_device_id = NULL WHERE runner_device_id IS NOT NULL;
              DELETE FROM runner_pairing_codes;
              DELETE FROM runner_devices;
+             DELETE FROM push_subscriptions;
+             DELETE FROM system_meta WHERE key = 'web_push_vapid_public_key';
              VACUUM;`,
           );
         } finally {

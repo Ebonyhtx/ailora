@@ -16,6 +16,7 @@ This file documents the third-party open-source dependencies, formats, and typog
 | React, Vite & Tailwind CSS v4 | MIT | Web PWA shell & styling system |
 | `eslint`, `typescript`, `prettier`, `turbo` | MIT / Apache-2.0 | Monorepo type safety, boundary checks & formatting |
 | Nodemailer (`nodemailer` 11.1.0) | MIT-0 | Server-only plain-text SMTP transport for configured sender accounts (ADR-0083 Phase 2); no raw credentials are logged or stored outside the vault |
+| Web Push (`web-push` 4.0.0, Marco Castelluccio) | MPL-2.0 | Server-side RFC 8291 (`aes128gcm`) & RFC 8292 VAPID Web Push delivery behind DNS-pinned SSRF endpoint validation and Vault `'push'` namespace isolation (ADR-0120) |
 
 ## Self-Hosted Typography (`@fontsource-variable/*`)
 

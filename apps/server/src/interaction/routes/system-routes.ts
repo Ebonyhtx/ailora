@@ -358,6 +358,8 @@ export function registerSystemRoutes(
         }
       }
       deps.gateway.clearBrowserSiteCredentials();
+      deps.webPush?.resetForDayZero?.();
+      deps.gateway.clearPushCredentials();
       try {
         for (const row of deps.db
           .prepare('SELECT vault_handle FROM browser_site_states')
@@ -444,6 +446,7 @@ export function registerSystemRoutes(
       DELETE FROM approval_elicitation_context;
       DELETE FROM connector_policies;
       DELETE FROM attention_queue;
+      DELETE FROM push_subscriptions;
       DELETE FROM app_kv;
       DELETE FROM goal_workspace_readme;
       DELETE FROM goal_workspaces;
@@ -496,7 +499,7 @@ export function registerSystemRoutes(
 
       deps.db
         .prepare(
-          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id', 'trash_reminder_muted', 'last_rem_dream_date', 'approval_policy_v1', 'decision_port_v1', 'voice_config_v1')",
+          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id', 'trash_reminder_muted', 'last_rem_dream_date', 'approval_policy_v1', 'decision_port_v1', 'voice_config_v1', 'web_push_vapid_public_key')",
         )
         .run();
       deps.db.prepare("DELETE FROM system_meta WHERE key IN ('plugins_legacy_migration_v1')").run();

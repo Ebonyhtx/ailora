@@ -21,6 +21,7 @@ export const SYSTEM_META_KEYS = {
   llmProvidersV2: 'llm_providers_v2',
   llmUnfitFields: 'llm_unfit_fields_v1',
   voiceConfig: 'voice_config_v1',
+  webPushVapidPublicKey: 'web_push_vapid_public_key',
 } as const;
 
 export type SystemMetaKey = (typeof SYSTEM_META_KEYS)[keyof typeof SYSTEM_META_KEYS];

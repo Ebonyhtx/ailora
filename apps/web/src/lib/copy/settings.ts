@@ -487,6 +487,20 @@ export interface SettingsCopy {
     readonly deviceRemovedToast: string;
     readonly removedDevicesHistoryOneTemplate: string;
     readonly removedDevicesHistoryManyTemplate: string;
+    readonly lockScreenTitle: string;
+    readonly lockScreenDesc: string;
+    readonly lockScreenAria: string;
+    readonly lockScreenUnsupported: string;
+    readonly lockScreenServerUnavailable: string;
+    readonly lockScreenDenied: string;
+    readonly lockScreenEnabledStatus: string;
+    readonly lockScreenTestBtn: string;
+    readonly lockScreenTestingBtn: string;
+    readonly lockScreenEnabledToast: string;
+    readonly lockScreenDisabledToast: string;
+    readonly lockScreenTestSentToast: string;
+    readonly lockScreenTestEmptyToast: string;
+    readonly lockScreenSubscribeFailed: string;
     readonly backupScopes: Readonly<Record<BackupScope, string>>;
     readonly backupItemCountTemplate: string;
     readonly backupDownloadedToast: string;
@@ -1167,6 +1181,22 @@ export const SETTINGS_ZH: SettingsCopy = {
     deviceRemovedToast: '已移除该设备。',
     removedDevicesHistoryOneTemplate: '历史中保留 {count} 台已移除设备。',
     removedDevicesHistoryManyTemplate: '历史中保留 {count} 台已移除设备。',
+    lockScreenTitle: '手机锁屏提醒',
+    lockScreenDesc:
+      '有待确认事项或后台任务完成时，在这台设备的锁屏上轻轻提醒你；锁屏只显示温和提示，不露出对话内容。',
+    lockScreenAria: '开启或关闭本机锁屏提醒',
+    lockScreenUnsupported: '当前浏览器暂不支持锁屏提醒，或当前页面不是安全连接（HTTPS）。',
+    lockScreenServerUnavailable: '当前服务端暂未启用锁屏提醒。',
+    lockScreenDenied:
+      '这台设备已禁止通知权限。如需开启，请在浏览器或系统设置里允许本站点发送通知。',
+    lockScreenEnabledStatus: '已在这台设备上开启，锁屏仅显示简短提示。',
+    lockScreenTestBtn: '发送测试提醒',
+    lockScreenTestingBtn: '正在发送…',
+    lockScreenEnabledToast: '已在这台设备上开启锁屏提醒。',
+    lockScreenDisabledToast: '已关闭这台设备的锁屏提醒。',
+    lockScreenTestSentToast: '测试提醒已发出，稍后请留意通知栏或锁屏。',
+    lockScreenTestEmptyToast: '没有找到可用的提醒订阅，请重新开启后再试。',
+    lockScreenSubscribeFailed: '暂时无法在这台设备上开启锁屏提醒，请稍后再试。',
     backupScopes: {
       conversations: '对话与分支记录',
       memories: '自述、心性与记忆',
@@ -1910,6 +1940,26 @@ export const SETTINGS_EN: SettingsCopy = {
     deviceRemovedToast: 'Device removed.',
     removedDevicesHistoryOneTemplate: '{count} removed device kept in history.',
     removedDevicesHistoryManyTemplate: '{count} removed devices kept in history.',
+    lockScreenTitle: 'Lock-screen reminders',
+    lockScreenDesc:
+      'Send a quiet notice to this device when an approval waits or a background task finishes. Lock-screen text stays brief and never shows chat content.',
+    lockScreenAria: 'Toggle lock-screen reminders on this device',
+    lockScreenUnsupported:
+      'This browser does not support lock-screen reminders, or this page is not on a secure HTTPS connection.',
+    lockScreenServerUnavailable:
+      'Lock-screen reminders are not available on this server right now.',
+    lockScreenDenied:
+      'Notifications are blocked on this device. Allow notifications for this site in your browser or system settings to turn them on.',
+    lockScreenEnabledStatus: 'Active on this device. Notices stay brief and private.',
+    lockScreenTestBtn: 'Send test reminder',
+    lockScreenTestingBtn: 'Sending…',
+    lockScreenEnabledToast: 'Lock-screen reminders turned on for this device.',
+    lockScreenDisabledToast: 'Lock-screen reminders turned off for this device.',
+    lockScreenTestSentToast: 'Test reminder sent. Check your notification shade or lock screen.',
+    lockScreenTestEmptyToast:
+      'No active reminder subscription found. Turn reminders off and on again.',
+    lockScreenSubscribeFailed:
+      'Could not turn on lock-screen reminders on this device. Please try again.',
     backupScopes: {
       conversations: 'Conversations & Branches',
       memories: 'Identity & Memories',

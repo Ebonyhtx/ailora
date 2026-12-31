@@ -619,6 +619,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         'inspect_worker',
         'read_webpage',
         'recall_messages',
+        'recall_episodes',
         'recall_run_logs',
         'manage_collection_trash',
         'manage_watch',

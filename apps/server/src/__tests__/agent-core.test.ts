@@ -1643,7 +1643,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
-  it('keeps fixed main-turn prompt + 17 tool definitions within the ADR-0089 <= 5,000 token budget', () => {
+  it('keeps fixed main-turn prompt + 18 tool definitions within the ADR-0089 <= 5,000 token budget', () => {
     const sysTok = estimateTextTokens(AILORA_SELF_KNOWLEDGE_CONTRACT);
     const toolsTok = estimateTextTokens(serializeMainToolDefinitionsForBudget());
     expect(sysTok + toolsTok).toBeLessThanOrEqual(5_000);

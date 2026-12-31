@@ -5,6 +5,7 @@ import { SYSTEM_META_KEYS, readSystemMeta } from '../config/system-meta.js';
 import {
   appendAuditLog,
   appendEventLog,
+  onImmediateTxCommit,
   withImmediateTx,
   withImmediateTxIfNeeded,
 } from '../db/index.js';
@@ -57,6 +58,23 @@ export interface AttentionCandidateInput {
   readonly nowIso?: string | undefined;
 }
 
+export interface AttentionCapsulePushEvent {
+  readonly kind: AttentionKind;
+  readonly requiresExplicitApproval: boolean;
+  readonly userRequested: boolean;
+  readonly proactiveRemindersEnabled: boolean;
+}
+
+export interface AttentionGateOptions {
+  readonly dataDir?: string | undefined;
+  /**
+   * Optional post-commit hook invoked outside SQLite write transactions whenever a new or
+   * coalesced `capsule` item is committed (ADR-0120). Receives strictly redacted kind/policy
+   * flags (never titles, message bodies, or internal IDs).
+   */
+  readonly onCapsuleEnqueued?: ((event: AttentionCapsulePushEvent) => void) | undefined;
+}
+
 /**
  * Standalone Attention Gate (ADR-0022, amended by ADR-0060): keeps only coarse user switches,
  * expiry, dedupe/cooldown and the approval/checkpoint explicit-delivery exemption. Delivery
@@ -66,177 +84,198 @@ export interface AttentionCandidateInput {
 export class AttentionGate {
   constructor(
     private readonly db: DatabaseSync,
-    private readonly options: { readonly dataDir?: string | undefined } = {},
+    private readonly options: AttentionGateOptions = {},
   ) {}
 
   evaluateAndEnqueue(input: AttentionCandidateInput): AttentionQueueRow {
+    return withImmediateTxIfNeeded(this.db, () => this.evaluateAndEnqueueInTx(input));
+  }
+
+  private emitCapsulePushEvent(event: AttentionCapsulePushEvent): void {
+    try {
+      this.options.onCapsuleEnqueued?.(event);
+    } catch {
+      // Post-commit push notification is best-effort and must never fail attention enqueue.
+    }
+  }
+
+  private evaluateAndEnqueueInTx(input: AttentionCandidateInput): AttentionQueueRow {
     const nowIso = input.nowIso ?? new Date().toISOString();
     const nowMs = Date.parse(nowIso) || Date.now();
-    return withImmediateTxIfNeeded(this.db, () => {
-      // Expire unresolved items whose shelf-life has passed before dedupe.
-      this.db
-        .prepare(
-          `UPDATE attention_queue
+    // Expire unresolved items whose shelf-life has passed before dedupe.
+    this.db
+      .prepare(
+        `UPDATE attention_queue
            SET resolved_at = ?, suppressed_reason = COALESCE(suppressed_reason, 'expired')
            WHERE resolved_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`,
-        )
-        .run(nowIso, nowIso);
+      )
+      .run(nowIso, nowIso);
 
-      let cooldownRecent: AttentionQueueRow | undefined;
-      if (input.dedupeKey) {
-        const existing = this.db
-          .prepare(
-            `SELECT * FROM attention_queue
+    let cooldownRecent: AttentionQueueRow | undefined;
+    if (input.dedupeKey) {
+      const existing = this.db
+        .prepare(
+          `SELECT * FROM attention_queue
              WHERE dedupe_key = ? AND resolved_at IS NULL
              ORDER BY created_at DESC LIMIT 1`,
-          )
-          .get(input.dedupeKey) as AttentionQueueRow | undefined;
-        if (existing) {
-          appendAuditLog(this.db, {
-            actor: 'system:attention-gate',
-            plane: 'steward',
-            action: 'attention.deduplicated',
-            targetRef: existing.id,
-            metadata: {
-              kind: input.kind,
-              ref_id: input.refId,
-              dedupe_key: input.dedupeKey,
-              reused_attention_id: existing.id,
-              surface_target: existing.surface_target,
-            },
-            timestamp: nowIso,
-          });
-          return existing;
-        }
+        )
+        .get(input.dedupeKey) as AttentionQueueRow | undefined;
+      if (existing) {
+        appendAuditLog(this.db, {
+          actor: 'system:attention-gate',
+          plane: 'steward',
+          action: 'attention.deduplicated',
+          targetRef: existing.id,
+          metadata: {
+            kind: input.kind,
+            ref_id: input.refId,
+            dedupe_key: input.dedupeKey,
+            reused_attention_id: existing.id,
+            surface_target: existing.surface_target,
+          },
+          timestamp: nowIso,
+        });
+        return existing;
+      }
 
-        if (input.cooldownHours && input.cooldownHours > 0) {
-          const cutoff = new Date(nowMs - input.cooldownHours * 60 * 60 * 1000).toISOString();
-          // Cooldown suppresses a fresh alert in the window; it never returns/reuses a
-          // resolved or expired row (which would resurface stale content).
-          cooldownRecent = this.db
-            .prepare(
-              `SELECT * FROM attention_queue
+      if (input.cooldownHours && input.cooldownHours > 0) {
+        const cutoff = new Date(nowMs - input.cooldownHours * 60 * 60 * 1000).toISOString();
+        // Cooldown suppresses a fresh alert in the window; it never returns/reuses a
+        // resolved or expired row (which would resurface stale content).
+        cooldownRecent = this.db
+          .prepare(
+            `SELECT * FROM attention_queue
                WHERE dedupe_key = ? AND created_at >= ?
                ORDER BY created_at DESC LIMIT 1`,
-            )
-            .get(input.dedupeKey, cutoff) as AttentionQueueRow | undefined;
-        }
+          )
+          .get(input.dedupeKey, cutoff) as AttentionQueueRow | undefined;
       }
+    }
 
-      const prefs = loadUiPrefs(this.db);
-      const proactiveAllowed = prefs.proactive_reminders_enabled;
-      const requiresApproval = input.requiresExplicitApproval === true;
-      const userRequested = input.userRequested === true;
+    const prefs = loadUiPrefs(this.db);
+    const proactiveAllowed = prefs.proactive_reminders_enabled;
+    const requiresApproval = input.requiresExplicitApproval === true;
+    const userRequested = input.userRequested === true;
 
-      let surfaceTarget: SurfaceTarget = 'archive';
-      let suppressedReason: string | null = null;
+    let surfaceTarget: SurfaceTarget = 'archive';
+    let suppressedReason: string | null = null;
 
-      if (input.expiresAt && Date.parse(input.expiresAt) <= nowMs) {
-        // Expiry is checked before every exemption: an expired candidate must never surface
-        // as a capsule (including explicit reminders and approval-required cards).
-        surfaceTarget = 'archive';
-        suppressedReason = 'expired';
-      } else if (cooldownRecent) {
-        surfaceTarget = 'archive';
-        suppressedReason = 'cooldown';
-      } else if (userRequested) {
-        // Explicit user-requested reminders are exempt from proactive switches.
-        surfaceTarget = 'capsule';
-      } else if (requiresApproval) {
-        // Approval/checkpoint candidates are never suppressed by proactive switches.
-        surfaceTarget = 'capsule';
-      } else if (input.isGoalTrackerUpdate) {
-        surfaceTarget = 'goals';
-      } else if (!proactiveAllowed) {
-        surfaceTarget = 'archive';
-        suppressedReason = 'proactive_preferences';
-      } else if (input.preferredSurface === 'digest') {
-        surfaceTarget = 'digest';
-        suppressedReason = 'model_digest';
-      } else {
-        surfaceTarget = 'capsule';
-      }
+    if (input.expiresAt && Date.parse(input.expiresAt) <= nowMs) {
+      // Expiry is checked before every exemption: an expired candidate must never surface
+      // as a capsule (including explicit reminders and approval-required cards).
+      surfaceTarget = 'archive';
+      suppressedReason = 'expired';
+    } else if (cooldownRecent) {
+      surfaceTarget = 'archive';
+      suppressedReason = 'cooldown';
+    } else if (userRequested) {
+      // Explicit user-requested reminders are exempt from proactive switches.
+      surfaceTarget = 'capsule';
+    } else if (requiresApproval) {
+      // Approval/checkpoint candidates are never suppressed by proactive switches.
+      surfaceTarget = 'capsule';
+    } else if (input.isGoalTrackerUpdate) {
+      surfaceTarget = 'goals';
+    } else if (!proactiveAllowed) {
+      surfaceTarget = 'archive';
+      suppressedReason = 'proactive_preferences';
+    } else if (input.preferredSurface === 'digest') {
+      surfaceTarget = 'digest';
+      suppressedReason = 'model_digest';
+    } else {
+      surfaceTarget = 'capsule';
+    }
 
-      const id = `att_${randomUUID()}`;
-      this.db
-        .prepare(
-          `INSERT INTO attention_queue (
+    const id = `att_${randomUUID()}`;
+    this.db
+      .prepare(
+        `INSERT INTO attention_queue (
              id, kind, ref_id, title, urgency, actionability,
              surface_target, expires_at, created_at,
              dedupe_key, suppressed_reason, resolved_at
            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          id,
-          input.kind,
-          input.refId,
-          input.title,
-          input.urgency,
-          input.actionability,
-          surfaceTarget,
-          input.expiresAt ?? null,
-          nowIso,
-          input.dedupeKey ?? null,
-          suppressedReason,
-          suppressedReason === 'cooldown' ? nowIso : null,
-        );
+      )
+      .run(
+        id,
+        input.kind,
+        input.refId,
+        input.title,
+        input.urgency,
+        input.actionability,
+        surfaceTarget,
+        input.expiresAt ?? null,
+        nowIso,
+        input.dedupeKey ?? null,
+        suppressedReason,
+        suppressedReason === 'cooldown' ? nowIso : null,
+      );
 
-      appendEventLog(this.db, {
-        eventType: 'capsule.updated',
-        entityType: 'attention',
-        entityId: id,
-        payload: {
-          attention_id: id,
-          kind: input.kind,
-          surface_target: surfaceTarget,
-          suppressed_reason: suppressedReason,
-          title: input.title,
-        },
-        createdAt: nowIso,
-      });
+    appendEventLog(this.db, {
+      eventType: 'capsule.updated',
+      entityType: 'attention',
+      entityId: id,
+      payload: {
+        attention_id: id,
+        kind: input.kind,
+        surface_target: surfaceTarget,
+        suppressed_reason: suppressedReason,
+        title: input.title,
+      },
+      createdAt: nowIso,
+    });
+    appendAuditLog(this.db, {
+      actor: 'system:attention-gate',
+      plane: 'steward',
+      action: 'attention.enqueued',
+      targetRef: id,
+      metadata: {
+        kind: input.kind,
+        ref_id: input.refId,
+        surface_target: surfaceTarget,
+        suppressed_reason: suppressedReason,
+        user_requested: userRequested,
+        requires_explicit_approval: requiresApproval,
+        preferred_surface: input.preferredSurface ?? null,
+      },
+      timestamp: nowIso,
+    });
+
+    if (cooldownRecent) {
       appendAuditLog(this.db, {
         actor: 'system:attention-gate',
         plane: 'steward',
-        action: 'attention.enqueued',
-        targetRef: id,
+        action: 'attention.cooldown_suppressed',
+        targetRef: cooldownRecent.id,
         metadata: {
           kind: input.kind,
           ref_id: input.refId,
+          dedupe_key: input.dedupeKey ?? null,
+          cooldown_hours: input.cooldownHours ?? null,
+          new_attention_id: id,
           surface_target: surfaceTarget,
           suppressed_reason: suppressedReason,
-          user_requested: userRequested,
-          requires_explicit_approval: requiresApproval,
-          preferred_surface: input.preferredSurface ?? null,
         },
         timestamp: nowIso,
       });
+    }
 
-      if (cooldownRecent) {
-        appendAuditLog(this.db, {
-          actor: 'system:attention-gate',
-          plane: 'steward',
-          action: 'attention.cooldown_suppressed',
-          targetRef: cooldownRecent.id,
-          metadata: {
-            kind: input.kind,
-            ref_id: input.refId,
-            dedupe_key: input.dedupeKey ?? null,
-            cooldown_hours: input.cooldownHours ?? null,
-            new_attention_id: id,
-            surface_target: surfaceTarget,
-            suppressed_reason: suppressedReason,
-          },
-          timestamp: nowIso,
-        });
-      }
-
-      const created = this.db.prepare('SELECT * FROM attention_queue WHERE id = ?').get(id) as
-        AttentionQueueRow | undefined;
-      if (!created) {
-        throw new AiloraError('ERR_TX_INVARIANT', 'Missing attention_queue row after insert');
-      }
-      return created;
-    });
+    const created = this.db.prepare('SELECT * FROM attention_queue WHERE id = ?').get(id) as
+      AttentionQueueRow | undefined;
+    if (!created) {
+      throw new AiloraError('ERR_TX_INVARIANT', 'Missing attention_queue row after insert');
+    }
+    if (surfaceTarget === 'capsule' && created.resolved_at === null) {
+      const pushEvent: AttentionCapsulePushEvent = {
+        kind: input.kind,
+        requiresExplicitApproval: requiresApproval,
+        userRequested,
+        proactiveRemindersEnabled: proactiveAllowed,
+      };
+      onImmediateTxCommit(this.db, () => {
+        this.emitCapsulePushEvent(pushEvent);
+      });
+    }
+    return created;
   }
 
   getCapsuleItems(limit = 20, nowIso = new Date().toISOString()): readonly AttentionQueueRow[] {
@@ -304,7 +343,7 @@ export class AttentionGate {
           )
           .get(input.dedupeKey) as { id: string } | undefined;
         if (sameKey) {
-          return { row: this.evaluateAndEnqueue(input), coalesced: false };
+          return { row: this.evaluateAndEnqueueInTx(input), coalesced: false };
         }
         if (input.cooldownHours && input.cooldownHours > 0) {
           const cooldownCutoff = new Date(
@@ -318,7 +357,7 @@ export class AttentionGate {
             )
             .get(input.dedupeKey, cooldownCutoff) as { id: string } | undefined;
           if (cooldownHit) {
-            return { row: this.evaluateAndEnqueue(input), coalesced: false };
+            return { row: this.evaluateAndEnqueueInTx(input), coalesced: false };
           }
         }
       }
@@ -338,7 +377,7 @@ export class AttentionGate {
 
       const existing = recentOpen.find((row) => !protectedIds.has(row.id));
       if (!existing) {
-        return { row: this.evaluateAndEnqueue(input), coalesced: false };
+        return { row: this.evaluateAndEnqueueInTx(input), coalesced: false };
       }
 
       const incomingNorm = normalizeAttentionTitle(input.title);
@@ -391,6 +430,7 @@ export class AttentionGate {
       if (!updated) {
         throw new AiloraError('ERR_TX_INVARIANT', 'Missing attention_queue row after coalesce');
       }
+      // Coalescing folds into an already-open capsule from the same window; do not re-push.
       return { row: updated, coalesced: true };
     });
   }

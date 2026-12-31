@@ -112,10 +112,12 @@ import {
 import { registerMcpRoutes } from './routes/mcp-routes.js';
 import { registerPluginRoutes } from './routes/plugin-routes.js';
 import { registerStewardRoutes } from './routes/steward-routes.js';
+import { registerPushRoutes, type WebPushServicePort } from './routes/push-routes.js';
 import { registerVoiceRoutes, type VoiceInteractionService } from './routes/voice-routes.js';
 export { SESSION_COOKIE_NAME } from './routes/shared.js';
 export type { HonoEnv } from './routes/shared.js';
 export type { GoalAttentionMarker, GoalCurrentState } from './routes/goals-routines-routes.js';
+export type { WebPushServicePort } from './routes/push-routes.js';
 
 export interface CreateInteractionAppDeps {
   readonly db: DatabaseSync;
@@ -342,6 +344,8 @@ export interface CreateInteractionAppDeps {
   readonly localExecCancelAll?: (() => Promise<void>) | undefined;
   /** ADR-0095: optional local voice input sidecar service. */
   readonly voiceService?: VoiceInteractionService | undefined;
+  /** ADR-0120: optional PWA Web Push / VAPID delivery service port. */
+  readonly webPush?: WebPushServicePort | undefined;
 }
 
 // ADR-0097: Safe read-only Brotli/Gzip compression for `/api/*` JSON responses.
@@ -382,6 +386,8 @@ export function isCompressionExcludedApiPath(rawPath: string): boolean {
     p.startsWith('/api/runner/local-host/') ||
     p === '/api/bundle-preview' ||
     p.startsWith('/api/bundle-preview/') ||
+    p === '/api/push' ||
+    p.startsWith('/api/push/') ||
     (p.startsWith('/api/library/') && p.endsWith('/bundle-preview'))
   );
 }
@@ -730,6 +736,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   registerProtectedAuthRoutes(app, routeDeps);
+  registerPushRoutes(app, routeDeps);
   registerRunnerRoutes(app, routeDeps);
   registerAttentionRoutes(app, routeDeps);
   registerBrowserRoutes(app, routeDeps);

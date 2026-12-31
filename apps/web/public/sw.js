@@ -168,3 +168,96 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith(networkFirst(request));
 });
+
+const PUSH_DEFAULT_TITLE = 'Ailora';
+const PUSH_DEFAULT_BODY = '桌前有一条新提醒等你查看';
+const PUSH_ICON_URL = '/assets/brand/ailora-icon-256.png';
+const PUSH_BADGE_URL = '/assets/brand/ailora-icon-64.png';
+
+function sanitizePushUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return '/';
+  const trimmed = rawUrl.trim();
+  if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//')) return '/';
+  try {
+    const resolved = new URL(trimmed, self.location.origin);
+    if (resolved.origin !== self.location.origin) return '/';
+    return `${resolved.pathname}${resolved.search}${resolved.hash}` || '/';
+  } catch {
+    return '/';
+  }
+}
+
+self.addEventListener('push', (event) => {
+  let payload = null;
+  try {
+    if (event.data && typeof event.data.json === 'function') {
+      payload = event.data.json();
+    }
+  } catch {
+    payload = null;
+  }
+
+  const title =
+    payload && typeof payload.title === 'string' && payload.title.trim()
+      ? payload.title.trim().slice(0, 120)
+      : PUSH_DEFAULT_TITLE;
+  const body =
+    payload && typeof payload.body === 'string' && payload.body.trim()
+      ? payload.body.trim().slice(0, 240)
+      : PUSH_DEFAULT_BODY;
+  const tag =
+    payload && typeof payload.tag === 'string' && payload.tag.trim()
+      ? payload.tag.trim().slice(0, 80)
+      : 'ailora-update';
+  const url = sanitizePushUrl(payload && payload.url);
+
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      icon: PUSH_ICON_URL,
+      badge: PUSH_BADGE_URL,
+      tag,
+      data: { url },
+    }),
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  if (event.notification && typeof event.notification.close === 'function') {
+    event.notification.close();
+  }
+  const targetPath = sanitizePushUrl(
+    event.notification && event.notification.data && event.notification.data.url,
+  );
+  const targetUrl = new URL(targetPath, self.location.origin).href;
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      const sameOriginClient = windowClients.find((client) => {
+        if (!client || typeof client.url !== 'string') return false;
+        try {
+          return new URL(client.url).origin === self.location.origin;
+        } catch {
+          return false;
+        }
+      });
+      if (sameOriginClient) {
+        const navPromise =
+          typeof sameOriginClient.navigate === 'function'
+            ? Promise.resolve(sameOriginClient.navigate(targetUrl)).catch(() => sameOriginClient)
+            : Promise.resolve(sameOriginClient);
+        return navPromise.then((client) => {
+          const target = client || sameOriginClient;
+          if (target && typeof target.focus === 'function') {
+            return target.focus();
+          }
+          return undefined;
+        });
+      }
+      if (typeof self.clients.openWindow === 'function') {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    }),
+  );
+});

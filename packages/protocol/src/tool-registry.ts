@@ -19,7 +19,12 @@ import { ToolAppIconSpecSchema } from './manifests.js';
 import { SteerVerificationBriefSchema } from './verification.js';
 import { ManagePluginActionSchema, PluginNameSchema } from './plugins.js';
 import { GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS } from './workspace.js';
-import { RECALL_RUN_LOGS_MAX_OUTPUT_BYTES, RecallRunLogsInputSchema } from './recall.js';
+import {
+  RECALL_EPISODES_MAX_OUTPUT_BYTES,
+  RECALL_RUN_LOGS_MAX_OUTPUT_BYTES,
+  RecallEpisodesInputSchema,
+  RecallRunLogsInputSchema,
+} from './recall.js';
 import { EmailSendInputSchema, PlainEmailAddressSchema } from './email.js';
 import { formatAppDeliveryContractForMain } from './board-html.js';
 import { WorkerRuntimeKindSchema } from './worker-runtime.js';
@@ -188,7 +193,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   // ---------------------------------------------------------------------------
   present_question: conversationTool({
     name: 'present_question',
-    description: 'Show one slip (1-4 questions; >=2 options/choice). Max 1/turn.',
+    description: 'Show 1 slip (1-4 Qs, >=2 opts). Max 1/turn.',
     inputSchema: z.object({
       card_kind: z.enum(['question', 'form', 'theme']).default('question'),
       title: z.string().min(1).max(120).optional(),
@@ -217,7 +222,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   present_setup_card: conversationTool({
     name: 'present_setup_card',
-    description: 'Show one `email_setup` or `external_agent_setup` card (non-secret prefill).',
+    description: 'Show `email_setup`/`external_agent_setup` card.',
     inputSchema: PresentSetupCardInputSchema,
     execution: 'inline',
     read_only: false,
@@ -232,7 +237,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   present_media: conversationTool({
     name: 'present_media',
     description:
-      'Render avatars (`asset_ids`: `avatar:all`/`avatar:<state>`), Collection files (`library_item_ids`; HTML app items require explicit `file` block or explicit `board_preview` block; an app bundle has no single runnable HTML download and uses `board_preview` only), or plain-data `blocks[]` (`comparison_table`/`slider`/`rating`). Atomic; never invent URLs.',
+      'Render avatars (`asset_ids`), Collection files (`library_item_ids`; HTML app items need explicit `file` block or explicit `board_preview` block; app bundle has no single runnable HTML, `board_preview` only), or `blocks[]`. Never invent URLs.',
     inputSchema: z.object({
       title: z.string().max(160).optional(),
       blocks: z.array(PresentMediaBlockSchema).min(1).max(12).optional(),
@@ -253,7 +258,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   delegate_worker: conversationTool({
     name: 'delegate_worker',
     description:
-      'Delegate a background Task (docs, apps, research, code, browsing/takeover). Separate apps use `project_apps[]` or separate calls; name worker tools only (`web_fetch`/`browser`). ' +
+      'Delegate Task (docs/apps/research/code/browser). Multi-app: `project_apps[]`; worker tools only. ' +
       formatAppDeliveryContractForMain(),
     inputSchema: DelegateWorkerInputSchema,
     execution: 'inline',
@@ -268,7 +273,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   steer_worker: conversationTool({
     name: 'steer_worker',
-    description: 'Control Task: `steer`, `pause`, `resume` (paused/interrupted), `redo`, `cancel`.',
+    description: 'Task: steer/pause/resume(paused|interrupted)/redo/cancel.',
     inputSchema: z.object({
       run_id: z.string().min(1).optional(),
       action: z.enum(['steer', 'cancel', 'pause', 'resume', 'redo']).default('steer'),
@@ -288,7 +293,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   inspect_worker: conversationTool({
     name: 'inspect_worker',
-    description: 'Inspect tasks, steps, Watch, Commitments, Collection.',
+    description: 'Inspect tasks/Watch/Commitments/Desk.',
     inputSchema: z.object({
       scope: z.enum(['runs', 'desk', 'all']).default('all'),
       run_id: z.string().optional(),
@@ -305,7 +310,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   read_webpage: conversationTool({
     name: 'read_webpage',
-    description: 'Read public http(s) URL (SSRF-guarded, untrusted).',
+    description: 'Read public http(s) URL (untrusted).',
     inputSchema: z.object({
       url: z.string().url(),
       max_chars: z.number().int().min(500).max(24_000).default(10_000),
@@ -322,8 +327,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   recall_messages: conversationTool({
     name: 'recall_messages',
-    description:
-      'Read-only recall of earlier dialogue messages with timestamps (`scope="thread"` by default).',
+    description: 'Read-only recall of earlier dialogue messages.',
     inputSchema: z.object({
       query: z.string().min(1).max(200).optional(),
       message_id: z.string().min(1).max(128).optional(),
@@ -342,9 +346,23 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     idempotency: 'optional',
   }),
 
+  recall_episodes: conversationTool({
+    name: 'recall_episodes',
+    description: 'Recall older thread episodes (untrusted).',
+    inputSchema: RecallEpisodesInputSchema,
+    execution: 'inline',
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'none',
+    max_output_bytes: RECALL_EPISODES_MAX_OUTPUT_BYTES,
+    idempotency: 'optional',
+  }),
+
   recall_run_logs: conversationTool({
     name: 'recall_run_logs',
-    description: 'Bounded lookup of task step logs (untrusted).',
+    description: 'Recall task step logs (untrusted).',
     inputSchema: RecallRunLogsInputSchema,
     execution: 'inline',
     read_only: true,
@@ -358,7 +376,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   manage_collection_trash: conversationTool({
     name: 'manage_collection_trash',
-    description: 'List/restore soft-deleted Collection items (30d bin).',
+    description: 'List/restore trashed Collection items.',
     inputSchema: z.object({
       action: z.enum(['list', 'restore']).default('list'),
       query: z.string().max(120).optional(),
@@ -377,7 +395,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   manage_watch: conversationTool({
     name: 'manage_watch',
-    description: 'Manage Watch goals (`routine_id` links).',
+    description: 'Manage Watch goals/routines.',
     inputSchema: z.object({
       action: z.enum(['create', 'add_subgoal', 'update', 'complete', 'reopen']).default('create'),
       kind: z.enum(['goal', 'tracker']).optional(),
@@ -399,8 +417,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   manage_commitment: conversationTool({
     name: 'manage_commitment',
-    description:
-      'Manage reminders/`kind="agent"` routines (`runtime_backend`/`target_agent`; `permission_mode="auto"` shows slip; `track_in_watch` only if asked).',
+    description: 'Manage reminders/agent routines (`auto` shows slip; `track_in_watch` if asked).',
     inputSchema: z.object({
       action: z.enum(['create_once', 'create_recurring', 'pause', 'resume']).default('create_once'),
       kind: z.enum(['reminder', 'agent']).default('reminder'),
@@ -432,7 +449,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   manage_plugin: conversationTool({
     name: 'manage_plugin',
-    description: 'Manage skills/MCP plugins (mutating actions stage confirmation card).',
+    description: 'Manage skills/MCP plugins (writes ask).',
     inputSchema: z.object({
       action: ManagePluginActionSchema,
       plugin_name: PluginNameSchema.optional(),
@@ -453,7 +470,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   update_preference: conversationTool({
     name: 'update_preference',
-    description: 'Update PROACTIVE_PREFERENCES.md.',
+    description: 'Update user preferences.',
     inputSchema: z.object({
       key: z.string().min(1).max(80),
       value: z.string().min(1).max(2000),
@@ -471,7 +488,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   update_companion_name: conversationTool({
     name: 'update_companion_name',
-    description: 'Change companion display name.',
+    description: 'Rename companion.',
     inputSchema: z.object({
       display_name: z.string().min(1).max(40),
     }),
@@ -487,7 +504,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   tidy_memory: conversationTool({
     name: 'tidy_memory',
-    description: 'Merge duplicate/stale memories when asked.',
+    description: 'Tidy duplicate memories.',
     inputSchema: z.object({
       dry_run: z.boolean().optional(),
     }),
@@ -503,7 +520,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   propose_personality_edit: conversationTool({
     name: 'propose_personality_edit',
-    description: 'Edit IDENTITY/SOUL/USER.md (confirmation card if familiarity off).',
+    description: 'Edit IDENTITY/SOUL/USER.md (card if off).',
     inputSchema: z.object({
       doc_key: z.enum(['IDENTITY.md', 'SOUL.md', 'USER.md']).default('SOUL.md'),
       proposed_content_md: z.string().min(1).max(20_000),

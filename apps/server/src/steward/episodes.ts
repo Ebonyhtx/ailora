@@ -262,6 +262,88 @@ export function listThreadEpisodes(
   return rows.map(episodeRow);
 }
 
+export interface QueryThreadEpisodesInput {
+  readonly db: DatabaseSync;
+  readonly threadId: string;
+  readonly query?: string | undefined;
+  readonly beforeSeq?: number | undefined;
+  readonly limit?: number | undefined;
+  readonly scope?: 'thread' | 'all' | undefined;
+}
+
+export interface QueryThreadEpisodesResult {
+  readonly episodes: readonly ThreadEpisodeRow[];
+  readonly hasMore: boolean;
+  readonly nextBeforeSeq: number | null;
+}
+
+function escapeEpisodeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
+/**
+ * Read-only bounded query over `thread_episodes` for main-agent `recall_episodes` (ADR-0120).
+ * Always joins `threads` and strictly excludes hidden `kind = 'workspace'` threads in both
+ * `scope: 'thread'` and `scope: 'all'` modes.
+ *
+ * `beforeSeq` / `nextBeforeSeq` are per-thread sequence cursors and apply strictly when
+ * `scope !== 'all'`. In `scope: 'all'`, `beforeSeq` is ignored and `nextBeforeSeq` is always
+ * `null` (while `hasMore` still accurately reflects whether more cross-thread rows exist).
+ */
+export function queryThreadEpisodes(input: QueryThreadEpisodesInput): QueryThreadEpisodesResult {
+  const scopeAll = input.scope === 'all';
+  const limit = Math.max(1, Math.min(6, Math.floor(input.limit ?? 4)));
+  const clauses: string[] = ["t.kind <> 'workspace'"];
+  const params: Array<string | number> = [];
+
+  if (!scopeAll) {
+    clauses.push('e.thread_id = ?');
+    params.push(input.threadId);
+  }
+
+  if (
+    !scopeAll &&
+    typeof input.beforeSeq === 'number' &&
+    Number.isInteger(input.beforeSeq) &&
+    input.beforeSeq > 0
+  ) {
+    clauses.push('e.seq < ?');
+    params.push(input.beforeSeq);
+  }
+
+  const trimmedQuery = input.query?.trim();
+  if (trimmedQuery) {
+    const terms = trimmedQuery.split(/\s+/).filter(Boolean).slice(0, 6);
+    for (const term of terms) {
+      const like = `%${escapeEpisodeLike(term)}%`;
+      clauses.push("(e.summary_md LIKE ? ESCAPE '\\' OR e.entities_json LIKE ? ESCAPE '\\')");
+      params.push(like, like);
+    }
+  }
+
+  const orderBy = scopeAll ? 'e.created_at DESC, e.seq DESC, e.id ASC' : 'e.seq DESC, e.id ASC';
+  const rows = input.db
+    .prepare(
+      `SELECT e.id, e.thread_id, e.seq, e.from_message_id, e.to_message_id,
+              e.from_rowid, e.to_rowid, e.summary_md, e.summary_json,
+              e.entities_json, e.source, e.episode_hash, e.created_at
+       FROM thread_episodes e
+       JOIN threads t ON t.id = e.thread_id
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY ${orderBy}
+       LIMIT ?`,
+    )
+    .all(...params, limit + 1) as Array<Record<string, unknown>>;
+
+  const hasMore = rows.length > limit;
+  const episodes = rows.slice(0, limit).map(episodeRow);
+  const lastEpisode = episodes[episodes.length - 1];
+  const nextBeforeSeq =
+    !scopeAll && hasMore && lastEpisode && lastEpisode.seq > 0 ? lastEpisode.seq : null;
+
+  return { episodes, hasMore, nextBeforeSeq };
+}
+
 export function insertEpisode(
   db: DatabaseSync,
   input: EpisodeWriteInput,

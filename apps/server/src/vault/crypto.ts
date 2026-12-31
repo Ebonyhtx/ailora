@@ -62,6 +62,7 @@ export const CredentialNamespaceSchema = z.enum([
   'mcp',
   'connector',
   'browser',
+  'push',
   'general',
 ]);
 export type CredentialNamespace = z.infer<typeof CredentialNamespaceSchema>;
@@ -74,6 +75,7 @@ export function inferDefaultCredentialNamespace(handle: string): CredentialNames
   if (lower.startsWith('cred://email_')) return 'email';
   if (lower.startsWith('cred://ext_agent_')) return 'connector';
   if (lower.startsWith('cred://browser_state_')) return 'browser';
+  if (lower.startsWith('cred://web_push_')) return 'push';
   if (lower.startsWith('cred://mcp-oauth-') || lower.startsWith('cred://mcp-elicitation-')) {
     return 'mcp';
   }
@@ -387,10 +389,10 @@ export class SealedVault {
       this.namespaces.set(validatedHandle, options.namespace);
     } else {
       const existingOrInferred = this.getNamespace(validatedHandle);
-      if (existingOrInferred === 'browser') {
+      if (existingOrInferred === 'browser' || existingOrInferred === 'push') {
         throw new AiloraError(
           'ERR_AUTH_FORBIDDEN',
-          `Secret handle "${validatedHandle}" belongs to the isolated "browser" namespace`,
+          `Secret handle "${validatedHandle}" belongs to the isolated "${existingOrInferred}" namespace`,
         );
       }
       if (!this.namespaces.has(validatedHandle)) {
@@ -421,10 +423,11 @@ export class SealedVault {
 
   getSecret(handle: string): string {
     const validatedHandle = CredentialHandleSchema.parse(handle);
-    if (this.getNamespace(validatedHandle) === 'browser') {
+    const ns = this.getNamespace(validatedHandle);
+    if (ns === 'browser' || ns === 'push') {
       throw new AiloraError(
         'ERR_AUTH_FORBIDDEN',
-        `Secret handle "${validatedHandle}" belongs to the isolated "browser" namespace`,
+        `Secret handle "${validatedHandle}" belongs to the isolated "${ns}" namespace`,
       );
     }
     return this.readSecretUnchecked(validatedHandle);
@@ -465,10 +468,11 @@ export class SealedVault {
 
   deleteSecret(handle: string): boolean {
     const validatedHandle = CredentialHandleSchema.parse(handle);
-    if (this.getNamespace(validatedHandle) === 'browser') {
+    const ns = this.getNamespace(validatedHandle);
+    if (ns === 'browser' || ns === 'push') {
       throw new AiloraError(
         'ERR_AUTH_FORBIDDEN',
-        `Secret handle "${validatedHandle}" belongs to the isolated "browser" namespace`,
+        `Secret handle "${validatedHandle}" belongs to the isolated "${ns}" namespace`,
       );
     }
     return this.deleteSecretUnchecked(validatedHandle);
