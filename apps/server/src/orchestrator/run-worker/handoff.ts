@@ -42,11 +42,16 @@ export function getRootRunId(db: DatabaseSync, runId: string): string {
   return cursor;
 }
 
-export function parseRunDeliveryMode(run: Pick<RunRow, 'verification_brief_json'>): DeliveryMode | undefined {
+export function parseRunDeliveryMode(
+  run: Pick<RunRow, 'verification_brief_json'>,
+): DeliveryMode | undefined {
   if (!run.verification_brief_json) return undefined;
   try {
     const parsed = JSON.parse(run.verification_brief_json) as Record<string, unknown>;
-    if (parsed?.['delivery_mode'] === 'conclusion_only' || parsed?.['delivery_mode'] === 'deliverables') {
+    if (
+      parsed?.['delivery_mode'] === 'conclusion_only' ||
+      parsed?.['delivery_mode'] === 'deliverables'
+    ) {
       return parsed['delivery_mode'];
     }
   } catch {
@@ -99,7 +104,15 @@ export function collectPublishedRunArtifacts(
     bytes: number;
     board_id: string | null;
   }>;
-  return libRows.map((row) => ({
+  // Deduplicate reopened copies of the same title, keeping the latest persisted copy (matching
+  // loadRunDeliveryLedger order/uniqueness semantics).
+  const latestByTitle = new Map<string, (typeof libRows)[number]>();
+  for (const row of libRows) {
+    const key = row.title.trim().toLowerCase() || row.id;
+    latestByTitle.delete(key);
+    latestByTitle.set(key, row);
+  }
+  return [...latestByTitle.values()].map((row) => ({
     artifactId: row.id,
     title: row.title,
     kind: row.artifact_kind,
@@ -223,6 +236,18 @@ function buildMinimalHandoff(params: {
           SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS,
         )
       : undefined;
+  const acceptanceCriteria: string[] = (() => {
+    try {
+      const parsed = JSON.parse(params.run.acceptance_criteria_json ?? '[]') as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim().slice(0, 400))
+        .slice(0, 24);
+    } catch {
+      return [];
+    }
+  })();
   const handoff: SubagentHandoff = {
     handoff_id: handoffId,
     run_id: params.run.id,
@@ -236,7 +261,7 @@ function buildMinimalHandoff(params: {
         .map((a) => safeText(a.title, 240, ''))
         .filter(Boolean)
         .slice(0, 24),
-      acceptance_criteria: [],
+      acceptance_criteria: acceptanceCriteria,
       workspace_ref: params.workspaceSubdir.slice(0, 500),
       verification_route: 'none',
       trigger_reasons: ['no_deliverable_no_external_commitment'],

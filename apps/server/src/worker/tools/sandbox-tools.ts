@@ -9,28 +9,29 @@ import {
   wrapUntrustedExternalContent,
 } from '@ailora/protocol';
 import { sandboxShellCommand } from '../../config/workspace-fs.js';
-import { withImmediateTx } from '../../db/index.js';
 import { detectWorkspaceToolchain } from '../lib/toolchain.js';
 import type { WorkerApprovalRequest } from '../adapter.js';
 import { resolveWorkerFile } from '../builtin-tool-utils.js';
 import { getWorkspaceVersion } from '../run-state.js';
-import { isSandboxJobNotFoundError, reconcileMissingSandboxJob } from '../sandbox-jobs.js';
-import { resolveEnabledSkillMountsForWorker } from '../skill-catalog.js';
 import { spillLargeToolOutput } from '../tool-contracts.js';
 import type { WorkerToolsContext } from './context.js';
+import { createShellJobTool } from './shell-job-tool.js';
 import {
   NON_RETRYABLE_SANDBOX_CAPABILITY_ERROR_CODES,
-  SANDBOX_PRE_START_REJECTION_CODES,
   WORKER_SANDBOX_OUTPUT_BUDGET,
   friendlySandboxError,
-  persistSandboxJobScope,
-  persistSandboxScopeCleanupLatch,
+  resolveCanonicalHostSkillsStore,
   sandboxCapabilityFeedback,
-  sandboxJobScopeDenial,
-  skillScopeFingerprint,
 } from './skill-scope.js';
 
-export function createSandboxTools(toolsCtx: WorkerToolsContext): ToolSet {
+export interface CreateSandboxToolsOptions {
+  readonly readOnly?: boolean | undefined;
+}
+
+export function createSandboxTools(
+  toolsCtx: WorkerToolsContext,
+  options: CreateSandboxToolsOptions = {},
+): ToolSet {
   const {
     spec,
     ctx,
@@ -48,7 +49,13 @@ export function createSandboxTools(toolsCtx: WorkerToolsContext): ToolSet {
     endStep,
   } = toolsCtx;
 
-  const resolveSkillMounts = () => resolveEnabledSkillMountsForWorker(ctx.dataDir, ctx.db);
+  const isReadOnlyMode =
+    options.readOnly === true ||
+    spec.metadata?.['read_only'] === true ||
+    spec.metadata?.['template'] === 'research';
+
+  const resolveSkillMounts = () =>
+    resolveCanonicalHostSkillsStore({ dataDir: ctx.dataDir, db: ctx.db }).mounts;
 
   const runSandboxToolCommand = async (input: {
     readonly toolName: string;
@@ -343,6 +350,11 @@ export function createSandboxTools(toolsCtx: WorkerToolsContext): ToolSet {
         idempotency_key: z.string().min(1).max(128).optional(),
       }),
       execute: async ({ command, timeout_sec, approval_id, idempotency_key }) => {
+        if (isReadOnlyMode) {
+          return localPolicyDenial('shell', 'read_only_workspace', {
+            metadata: { command: command.slice(0, 160) },
+          });
+        }
         const idemKey = toolIdemKey('shell', idempotency_key, {
           command,
           timeout_sec,
@@ -497,588 +509,7 @@ export function createSandboxTools(toolsCtx: WorkerToolsContext): ToolSet {
       },
     }),
 
-    shell_job_start: tool({
-      description:
-        'Start a persistent background shell job inside an isolated hardened sandbox container (survives multiple tool calls, supports stdin, log polling and port detection). Authorized with worker_shell_job.',
-      inputSchema: z.object({
-        command: z.string().max(4000).default(''),
-        ttl_sec: z.number().int().min(10).max(600).default(600),
-      }),
-      execute: async ({ command, ttl_sec }) => {
-        if (!ctx.sandboxClient) {
-          return {
-            ok: false,
-            unavailable: true,
-            error:
-              'No isolated sandbox is attached on this desk. shell and all shell_job_*/run_tests/run_build/package tools are unavailable; do not retry any sandbox tool. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats.',
-          };
-        }
-        const brokerJobId = `sj_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-        const sandbox = ctx.sandboxClient;
-        if (typeof sandbox.authorizeSandboxAction !== 'function') {
-          return {
-            ok: false,
-            unavailable: true,
-            error: 'Sandbox client does not support persistent jobs.',
-          };
-        }
-        let receipt: ReturnType<typeof sandbox.authorizeSandboxAction>;
-        try {
-          receipt = sandbox.authorizeSandboxAction({
-            run_id: spec.runId,
-            workspace_subdir: spec.workspaceSubdir,
-            use_case: 'worker_shell_job',
-            ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
-            ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
-            risk_tier: 'medium',
-            impact_summary: `启动持续运行的终端任务：${(command || '交互终端').slice(0, 140)}`,
-            script_preview: command.slice(0, 700),
-            actor: 'worker:builtin',
-          });
-        } catch (err) {
-          if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
-            const approvalRequest = err.details?.['approval_request'];
-            if (approvalRequest && typeof approvalRequest === 'object') {
-              return suspendForApproval(approvalRequest as WorkerApprovalRequest);
-            }
-          }
-          const denial = policyDenialFromCaught('shell_job_start', err, {
-            ...(command ? { command: command.slice(0, 400) } : {}),
-          });
-          if (denial) return denial;
-          return {
-            ok: false,
-            error: err instanceof Error ? err.message : 'Job authorization failed',
-          };
-        }
-        const sid = startStep(
-          '正在启动后台进程',
-          'worker.shell_job',
-          `持久沙箱作业 \`${brokerJobId}\`${command ? `：${command.slice(0, 200)}` : ''}`,
-          { command },
-        );
-        const coreId = `sbj_${randomUUID().slice(0, 12)}`;
-        const jobScopeFingerprint = skillScopeFingerprint(state.activeSkillScope);
-        const markJobTerminal = (status: string): void => {
-          try {
-            const nowIso = new Date().toISOString();
-            withImmediateTx(ctx.db, () => {
-              ctx.db
-                .prepare(
-                  `UPDATE sandbox_jobs
-                   SET status = ?, ended_at = COALESCE(ended_at, ?), last_polled_at = ?
-                   WHERE id = ? AND run_id = ?`,
-                )
-                .run(status, nowIso, nowIso, coreId, spec.runId);
-            });
-          } catch {
-            // The pre-start row may not exist if its transactional insert failed.
-          }
-        };
-        const stopStartedBrokerJob = async (): Promise<{ stopped: boolean; status?: string }> => {
-          try {
-            const res = await sandbox.killPersistentJob(
-              {
-                job_id: brokerJobId,
-                run_id: spec.runId,
-                use_case: receipt.use_case,
-                approval_id: receipt.approval_id,
-              },
-              AbortSignal.timeout(5_000),
-            );
-            markJobTerminal(res.status);
-            return { stopped: true, status: res.status };
-          } catch (error) {
-            if (isSandboxJobNotFoundError(error)) {
-              markJobTerminal('exited');
-              return { stopped: true, status: 'exited' };
-            }
-            state.sandboxScopeCleanupFailed = true;
-            persistSandboxScopeCleanupLatch(ctx.db, spec.runId, true);
-            return { stopped: false };
-          }
-        };
-        const scopeChangedDuringStart = (): boolean =>
-          skillScopeFingerprint(state.activeSkillScope) !== jobScopeFingerprint;
-        const lateScopeFailure = async (): Promise<Record<string, unknown>> => {
-          const cleanup = await stopStartedBrokerJob();
-          const message =
-            'The active skill/egress scope changed while the sandbox job was starting, so the job was stopped before it could be used.';
-          endStep(
-            sid,
-            '启动后台进程时范围发生变化',
-            'worker.shell_job',
-            false,
-            message,
-            { skill_scope_changed: true },
-            { command },
-          );
-          return {
-            ok: false,
-            skill_scope_changed: true,
-            error: cleanup.stopped
-              ? message
-              : `${message} The started job could not be stopped; all sandbox tools are blocked until cleanup succeeds.`,
-            ...(cleanup.stopped ? {} : { skill_scope_cleanup_failed: true, job_cleanup_failed: 1 }),
-          };
-        };
-        let startAttempted = false;
-        try {
-          const nowIso = new Date().toISOString();
-          // Persist the durable row before contacting the broker so a failed kill after a
-          // partial start (or an insert/scope-persist failure) can never leave an untracked
-          // live broker job outside cleanup and seeding guards.
-          withImmediateTx(ctx.db, () => {
-            ctx.db
-              .prepare(
-                `INSERT INTO sandbox_jobs (
-                   id, run_id, thread_id, broker_job_id, container_name, command_json, workspace_subdir,
-                   approval_id, status, exit_code, output, output_bytes, output_truncated, ports_json,
-                   started_at, last_polled_at, ended_at, expires_at
-                 ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'starting', NULL, '', 0, 0, '[]', ?, ?, NULL, NULL)`,
-              )
-              .run(
-                coreId,
-                spec.runId,
-                spec.threadId,
-                brokerJobId,
-                JSON.stringify([command]),
-                spec.workspaceSubdir,
-                receipt.approval_id,
-                nowIso,
-                nowIso,
-              );
-            persistSandboxJobScope(ctx.db, spec.runId, coreId, jobScopeFingerprint);
-          });
-          startAttempted = true;
-          const netOpts = resolveSandboxNetworkOptions();
-          const skillMounts = resolveSkillMounts();
-          const started = await sandbox.startJobWithReceipt(
-            {
-              job_id: brokerJobId,
-              run_id: spec.runId,
-              image: ctx.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
-              command: ['sh'],
-              env_safe: {},
-              memory_mb: 512,
-              cpus: 1,
-              pids_limit: 128,
-              workspace_subdir: spec.workspaceSubdir,
-              ttl_ms: ttl_sec * 1000,
-              network_profile: netOpts.network_profile,
-              ...(netOpts.egress_allowlist && netOpts.egress_allowlist.length > 0
-                ? { egress_allowlist: [...netOpts.egress_allowlist] }
-                : {}),
-              ...(skillMounts.length > 0 ? { skill_mounts: [...skillMounts] } : {}),
-            },
-            receipt,
-            ctx.abortSignal,
-          );
-          if (scopeChangedDuringStart()) return await lateScopeFailure();
-          if (command.trim()) {
-            await sandbox.writeJob({
-              job_id: brokerJobId,
-              run_id: spec.runId,
-              use_case: receipt.use_case,
-              approval_id: receipt.approval_id,
-              input_text: `${command}\n`,
-            });
-          }
-          if (scopeChangedDuringStart()) return await lateScopeFailure();
-          const runningNow = new Date().toISOString();
-          withImmediateTx(ctx.db, () => {
-            ctx.db
-              .prepare(
-                `UPDATE sandbox_jobs
-                 SET status = 'running', started_at = ?, last_polled_at = ?, expires_at = ?
-                 WHERE id = ? AND run_id = ?`,
-              )
-              .run(started.started_at, runningNow, started.expires_at, coreId, spec.runId);
-          });
-          endStep(
-            sid,
-            '已启动后台进程',
-            'worker.shell_job',
-            true,
-            `后台作业 \`${coreId}\` 已启动（${brokerJobId}）。`,
-            { job_id: coreId, broker_job_id: brokerJobId },
-            { job_id: coreId },
-          );
-          return {
-            ok: true,
-            job_id: coreId,
-            broker_job_id: brokerJobId,
-            status: started.status,
-            started_at: started.started_at,
-            expires_at: started.expires_at,
-          };
-        } catch (err) {
-          let cleanupFailed = false;
-          if (startAttempted) {
-            const preStartRejected =
-              err instanceof AiloraError && SANDBOX_PRE_START_REJECTION_CODES.has(err.code);
-            if (preStartRejected) {
-              markJobTerminal('failed');
-            } else {
-              const cleanup = await stopStartedBrokerJob();
-              cleanupFailed = !cleanup.stopped;
-            }
-          }
-          const denial = policyDenialFromCaught('shell_job_start', err, {
-            ...(command ? { command: command.slice(0, 400) } : {}),
-          });
-          if (denial) {
-            endStep(
-              sid,
-              '启动后台进程被权限边界拦下',
-              'worker.shell_job',
-              false,
-              String(denial['agent_feedback'] ?? denial['error'] ?? ''),
-              { policy_denied: true, reason_code: denial['reason_code'] },
-              { command },
-            );
-            return cleanupFailed
-              ? { ...denial, skill_scope_cleanup_failed: true, job_cleanup_failed: 1 }
-              : denial;
-          }
-          const baseMsg = err instanceof Error ? err.message : 'Failed to start sandbox job';
-          const msg = cleanupFailed
-            ? `${baseMsg} The started job could not be stopped; all sandbox tools are blocked until cleanup succeeds.`
-            : baseMsg;
-          endStep(sid, '启动后台进程失败', 'worker.shell_job', false, msg, {}, {});
-          return {
-            ok: false,
-            error: msg,
-            ...(cleanupFailed ? { skill_scope_cleanup_failed: true, job_cleanup_failed: 1 } : {}),
-          };
-        }
-      },
-    }),
-
-    shell_job_poll: tool({
-      description:
-        'Poll a persistent sandbox job: status, exit_code, bounded log tail, total output bytes, detected ports and expiry.',
-      inputSchema: z.object({
-        job_id: z.string().min(1),
-        tail_chars: z.number().int().min(200).max(16_000).default(4000),
-      }),
-      execute: async ({ job_id, tail_chars }) => {
-        type JobRow = {
-          id: string;
-          broker_job_id: string;
-          approval_id: string;
-          status: string;
-          exit_code: number | null;
-          output: string;
-          output_bytes: number;
-          output_truncated: number;
-          ports_json: string;
-          started_at: string;
-          ended_at: string | null;
-          expires_at: string | null;
-        };
-        const row = ctx.db
-          .prepare(
-            `SELECT id, broker_job_id, approval_id, status, exit_code, output, output_bytes,
-                    output_truncated, ports_json, started_at, ended_at, expires_at
-             FROM sandbox_jobs WHERE id = ? AND run_id = ?`,
-          )
-          .get(job_id, spec.runId) as JobRow | undefined;
-        if (!row) return { ok: false, error: `Sandbox job "${job_id}" not found.` };
-        const scopeDenial = sandboxJobScopeDenial(
-          ctx.db,
-          spec.runId,
-          row.id,
-          state.activeSkillScope,
-        );
-        if (scopeDenial) return { ...scopeDenial, job_id: row.id };
-        const wrapJobTail = (raw: string): string =>
-          raw
-            ? wrapUntrustedExternalContent(`sandbox://${spec.runId}/shell_job/${row.id}`, raw)
-            : '';
-        if (!ctx.sandboxClient) {
-          return {
-            ok: false,
-            unavailable: true,
-            error:
-              'No isolated sandbox is attached on this desk. shell and all shell_job_*/run_tests/run_build/package tools are unavailable; do not retry any sandbox tool. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats.',
-            status: row.status,
-            output_tail: wrapJobTail(row.output.slice(-tail_chars)),
-          };
-        }
-        try {
-          const polled = await ctx.sandboxClient.pollJob({
-            job_id: row.broker_job_id,
-            run_id: spec.runId,
-            use_case: 'worker_shell_job',
-            approval_id: row.approval_id,
-          });
-          const nowIso = new Date().toISOString();
-          withImmediateTx(ctx.db, () => {
-            ctx.db
-              .prepare(
-                `UPDATE sandbox_jobs
-                 SET status = ?, exit_code = ?, output = ?, output_bytes = ?, output_truncated = ?,
-                     ports_json = ?, last_polled_at = ?, ended_at = ?, expires_at = ?
-                 WHERE id = ?`,
-              )
-              .run(
-                polled.status,
-                polled.exit_code,
-                polled.output,
-                polled.output_bytes,
-                polled.output_truncated ? 1 : 0,
-                JSON.stringify(polled.ports),
-                nowIso,
-                polled.ended_at,
-                polled.expires_at,
-                row.id,
-              );
-          });
-          return {
-            ok: true,
-            job_id: row.id,
-            broker_job_id: row.broker_job_id,
-            status: polled.status,
-            exit_code: polled.exit_code,
-            output_tail: wrapJobTail(polled.output.slice(-tail_chars)),
-            output_bytes: polled.output_bytes,
-            output_truncated: polled.output_truncated,
-            ports: polled.ports,
-            started_at: polled.started_at,
-            ended_at: polled.ended_at,
-            expires_at: polled.expires_at,
-          };
-        } catch (err) {
-          if (isSandboxJobNotFoundError(err)) {
-            reconcileMissingSandboxJob(ctx.db, spec.runId, row.id);
-            return {
-              ok: false,
-              job_missing: true,
-              job_id: row.id,
-              status: 'exited',
-              error: `Sandbox job "${row.id}" is no longer tracked by the sandbox broker (expired or broker restarted); it is no longer running.`,
-            };
-          }
-          const denial = policyDenialFromCaught('shell_job_poll', err, { job_id: row.id });
-          if (denial) {
-            return {
-              ...denial,
-              job_id: row.id,
-              status: row.status,
-              exit_code: row.exit_code,
-              output_tail: wrapJobTail(row.output.slice(-tail_chars)),
-            };
-          }
-          return {
-            ok: false,
-            error: err instanceof Error ? err.message : 'Sandbox job poll failed',
-            job_id: row.id,
-            status: row.status,
-            exit_code: row.exit_code,
-            output_tail: wrapJobTail(row.output.slice(-tail_chars)),
-          };
-        }
-      },
-    }),
-
-    shell_job_write: tool({
-      description:
-        'Write stdin text to a running persistent sandbox job (for example a command line or input).',
-      inputSchema: z.object({
-        job_id: z.string().min(1),
-        input_text: z.string().min(1).max(16_384),
-      }),
-      execute: async ({ job_id, input_text }) => {
-        const row = ctx.db
-          .prepare(
-            'SELECT id, broker_job_id, approval_id, status FROM sandbox_jobs WHERE id = ? AND run_id = ?',
-          )
-          .get(job_id, spec.runId) as
-          { id: string; broker_job_id: string; approval_id: string; status: string } | undefined;
-        if (!row) return { ok: false, error: `Sandbox job "${job_id}" not found.` };
-        const scopeDenial = sandboxJobScopeDenial(
-          ctx.db,
-          spec.runId,
-          row.id,
-          state.activeSkillScope,
-        );
-        if (scopeDenial) return { ...scopeDenial, job_id: row.id };
-        if (!['starting', 'running'].includes(row.status)) {
-          return {
-            ok: false,
-            job_not_running: true,
-            job_id: row.id,
-            status: row.status,
-            error: `Sandbox job "${row.id}" is not running (status: ${row.status}); start a new job instead.`,
-          };
-        }
-        if (!ctx.sandboxClient) {
-          return {
-            ok: false,
-            unavailable: true,
-            error:
-              'No isolated sandbox is attached on this desk. shell and all shell_job_*/run_tests/run_build/package tools are unavailable; do not retry any sandbox tool. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats.',
-          };
-        }
-        try {
-          const res = await ctx.sandboxClient.writeJob({
-            job_id: row.broker_job_id,
-            run_id: spec.runId,
-            use_case: 'worker_shell_job',
-            approval_id: row.approval_id,
-            input_text,
-          });
-          return { ok: true, job_id: row.id, written_bytes: res.written_bytes };
-        } catch (err) {
-          if (isSandboxJobNotFoundError(err)) {
-            reconcileMissingSandboxJob(ctx.db, spec.runId, row.id);
-            return {
-              ok: false,
-              job_missing: true,
-              job_id: row.id,
-              status: 'exited',
-              error: `Sandbox job "${row.id}" is no longer tracked by the sandbox broker (expired or broker restarted); it is no longer running.`,
-            };
-          }
-          const denial = policyDenialFromCaught('shell_job_write', err, { job_id: row.id });
-          if (denial) return denial;
-          return {
-            ok: false,
-            error: err instanceof Error ? err.message : 'Sandbox job write failed',
-          };
-        }
-      },
-    }),
-
-    shell_job_kill: tool({
-      description: 'Terminate a persistent sandbox job and release its container resources.',
-      inputSchema: z.object({
-        job_id: z.string().min(1),
-      }),
-      execute: async ({ job_id }) => {
-        const row = ctx.db
-          .prepare(
-            'SELECT id, broker_job_id, approval_id, status FROM sandbox_jobs WHERE id = ? AND run_id = ?',
-          )
-          .get(job_id, spec.runId) as
-          { id: string; broker_job_id: string; approval_id: string; status: string } | undefined;
-        if (!row) return { ok: false, error: `Sandbox job "${job_id}" not found.` };
-        if (!ctx.sandboxClient) {
-          return {
-            ok: false,
-            unavailable: true,
-            error:
-              'No isolated sandbox is attached on this desk. shell and all shell_job_*/run_tests/run_build/package tools are unavailable; do not retry any sandbox tool. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats.',
-          };
-        }
-        try {
-          const res = await ctx.sandboxClient.killPersistentJob({
-            job_id: row.broker_job_id,
-            run_id: spec.runId,
-            use_case: 'worker_shell_job',
-            approval_id: row.approval_id,
-          });
-          const nowIso = new Date().toISOString();
-          withImmediateTx(ctx.db, () => {
-            ctx.db
-              .prepare(
-                `UPDATE sandbox_jobs SET status = ?, ended_at = COALESCE(ended_at, ?), last_polled_at = ?
-                 WHERE id = ?`,
-              )
-              .run(res.status, nowIso, nowIso, row.id);
-          });
-          if (state.sandboxScopeCleanupFailed) {
-            const active = ctx.db
-              .prepare(
-                `SELECT COUNT(*) AS count FROM sandbox_jobs
-                 WHERE run_id = ? AND status IN ('starting', 'running')`,
-              )
-              .get(spec.runId) as { count: number };
-            if (!active.count) {
-              state.sandboxScopeCleanupFailed = false;
-              persistSandboxScopeCleanupLatch(ctx.db, spec.runId, false);
-            }
-          }
-          return { ok: true, job_id: row.id, killed: res.killed, status: res.status };
-        } catch (err) {
-          if (isSandboxJobNotFoundError(err)) {
-            reconcileMissingSandboxJob(ctx.db, spec.runId, row.id);
-            if (state.sandboxScopeCleanupFailed) {
-              const active = ctx.db
-                .prepare(
-                  `SELECT COUNT(*) AS count FROM sandbox_jobs
-                   WHERE run_id = ? AND status IN ('starting', 'running')`,
-                )
-                .get(spec.runId) as { count: number };
-              if (!active.count) {
-                state.sandboxScopeCleanupFailed = false;
-                persistSandboxScopeCleanupLatch(ctx.db, spec.runId, false);
-              }
-            }
-            return {
-              ok: true,
-              job_id: row.id,
-              killed: false,
-              status: 'exited',
-              reconciled: true,
-            };
-          }
-          const denial = policyDenialFromCaught('shell_job_kill', err, { job_id: row.id });
-          if (denial) return denial;
-          return {
-            ok: false,
-            error: err instanceof Error ? err.message : 'Sandbox job kill failed',
-          };
-        }
-      },
-    }),
-
-    shell_job_list: tool({
-      description:
-        'List persistent sandbox jobs for this task with durable status metadata (survives restart).',
-      inputSchema: z.object({
-        active_only: z.boolean().default(false),
-      }),
-      execute: async ({ active_only }) => {
-        const rows = ctx.db
-          .prepare(
-            `SELECT id, broker_job_id, status, exit_code, command_json, started_at, ended_at, expires_at
-             FROM sandbox_jobs WHERE run_id = ?
-             ORDER BY started_at DESC LIMIT 50`,
-          )
-          .all(spec.runId) as Array<{
-          id: string;
-          broker_job_id: string;
-          status: string;
-          exit_code: number | null;
-          command_json: string;
-          started_at: string;
-          ended_at: string | null;
-          expires_at: string | null;
-        }>;
-        const jobs = rows
-          .filter((r) => (active_only ? ['starting', 'running'].includes(r.status) : true))
-          .map((r) => ({
-            job_id: r.id,
-            broker_job_id: r.broker_job_id,
-            status: r.status,
-            exit_code: r.exit_code,
-            command: (() => {
-              try {
-                const parsed = JSON.parse(r.command_json) as unknown;
-                return Array.isArray(parsed) ? parsed.join(' ') : '';
-              } catch {
-                return '';
-              }
-            })(),
-            started_at: r.started_at,
-            ended_at: r.ended_at,
-            expires_at: r.expires_at,
-          }));
-        return { ok: true, count: jobs.length, jobs };
-      },
-    }),
+    shell_job: createShellJobTool(toolsCtx, options),
 
     run_tests: tool({
       description:
@@ -1091,6 +522,11 @@ export function createSandboxTools(toolsCtx: WorkerToolsContext): ToolSet {
         approval_id: z.string().optional(),
       }),
       execute: async ({ command, filter, workspace_path, timeout_sec, approval_id }) => {
+        if (isReadOnlyMode) {
+          return localPolicyDenial('run_tests', 'read_only_workspace', {
+            metadata: { command: command?.slice(0, 160) },
+          });
+        }
         const resolvedSubdir = resolveWorkspaceSubdirForToolchain('run_tests', workspace_path);
         if (!resolvedSubdir.ok) return resolvedSubdir.denial;
         const { workspaceRel, targetDir } = resolvedSubdir;
@@ -1166,6 +602,11 @@ export function createSandboxTools(toolsCtx: WorkerToolsContext): ToolSet {
         approval_id: z.string().optional(),
       }),
       execute: async ({ command, workspace_path, timeout_sec, approval_id }) => {
+        if (isReadOnlyMode) {
+          return localPolicyDenial('run_build', 'read_only_workspace', {
+            metadata: { command: command?.slice(0, 160) },
+          });
+        }
         const resolvedSubdir = resolveWorkspaceSubdirForToolchain('run_build', workspace_path);
         if (!resolvedSubdir.ok) return resolvedSubdir.denial;
         const { workspaceRel, targetDir } = resolvedSubdir;

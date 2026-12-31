@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_SANDBOX_IMAGE,
   MAX_ACTIVE_CRON_SUBAGENTS,
+  MAX_ACTIVE_SUBAGENTS,
   canonicalSpendFingerprint,
   normalizeEmailAddress,
   USER_PAUSE_ABORT_REASON,
@@ -35,8 +36,10 @@ import { resolveSafeDataPath } from '../config/workspace-fs.js';
 import {
   appendAuditLog,
   appendEventLog,
+  enqueueInboxItem,
   ensureGoalWorkspace,
   getRunBriefVersion,
+  insertAgentMessage,
   materializeGoalWorkspace,
   parseAcceptanceCriteriaJson,
   withImmediateTx,
@@ -198,6 +201,8 @@ export interface RunWorkerOptions {
     ((input: Parameters<WorkerDeskBridge['emitApprovalCard']>[0]) => void) | undefined;
   /** Runtime-driven five-state progress events (ADR-0041 §10; fixed state keys only). */
   readonly onProgress?: RuntimeProgressCallback | undefined;
+  /** Optional Lane 1 inbox wakeup callback when subagent runs route results privately to main. */
+  readonly onWakeThreadInbox?: ((threadId: string) => void) | undefined;
   /** Structured non-bubble system error notice hook (ADR-0061/0089 `chat.error` convention). */
   readonly onTurnError?:
     | ((event: {
@@ -249,7 +254,7 @@ export class RunWorker {
       db,
       store,
       this.signalBus,
-      options?.maxConcurrency ?? 3,
+      options?.maxConcurrency ?? MAX_ACTIVE_SUBAGENTS,
       options?.onSlotAvailable,
     );
     this.watchObserver = options?.watchObserver ?? new WatchObserver(db);
@@ -509,6 +514,12 @@ export class RunWorker {
     this.emitRunProgress(run, 'working', 'run_started');
     if (run.mode === 'sop' && run.parent_run_id) {
       // Defense-in-depth: a malformed legacy child SOP row fails closed without surfacing output.
+      if (run.status === 'queued') {
+        this.store.transitionRun(run.id, 'running', {
+          leaseOwner: 'worker-pool',
+          leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+      }
       this.store.transitionRun(run.id, 'failed', {
         reason: 'child_sop_forbidden',
         acceptanceStatus: 'not_applicable',
@@ -1605,6 +1616,10 @@ export class RunWorker {
       }
 
       const isChildRun = Boolean(latestRun.parent_run_id);
+      const isSubagentRun =
+        activeRun.worker_role === 'subagent' ||
+        Boolean(activeRun.template) ||
+        typeof taskMeta['template'] === 'string';
       const rootWorkerRun = !latestRun.parent_run_id && role === 'worker';
       if (res.status === 'completed' && isRoutineRun && rootWorkerRun) {
         const routineId =
@@ -1618,6 +1633,54 @@ export class RunWorker {
           isReminder: isReminderRun,
           nowIso,
         });
+      } else if (
+        isSubagentRun &&
+        !isRoutineRun &&
+        (res.status === 'completed' || res.status === 'failed')
+      ) {
+        // ADR-0123 Sole Presentation Exit: subagents NEVER post user-visible bubbles directly;
+        // private results and diagnosable errors land in `agent_messages` + `thread_inbox`.
+        const subagentName = activeRun.subagent_name ?? run.id;
+        const kind = res.status === 'completed' ? 'done' : 'error';
+        const content =
+          res.status === 'completed'
+            ? finalSummary || `已完成「${run.title}」。`
+            : `[${res.errorCode ?? 'ERR_SUBAGENT_EXECUTION'}] ${res.errorMessage ?? finalSummary ?? run.title}`;
+        try {
+          const msg = insertAgentMessage(this.db, {
+            threadId: deliveryThreadId,
+            runId: run.id,
+            fromRole: 'subagent',
+            fromAgentId: subagentName,
+            toRole: 'main',
+            toAgentId: 'main',
+            kind,
+            content,
+            createdAt: nowIso,
+          });
+          enqueueInboxItem(this.db, {
+            threadId: deliveryThreadId,
+            kind: 'subagent_message',
+            senderRole: 'subagent',
+            senderId: subagentName,
+            sourceRunId: run.id,
+            dedupeKey: `agent_msg:${msg.id}`,
+            payload: {
+              agent_message_id: msg.id,
+              run_id: run.id,
+              subagent_name: subagentName,
+              template: activeRun.template ?? 'worker',
+              lane: activeRun.lane ?? 'interactive',
+              kind,
+              content,
+              deliverables: [],
+            },
+            nowIso,
+          });
+          this.options?.onWakeThreadInbox?.(deliveryThreadId);
+        } catch {
+          // Best-effort inbox handoff in legacy DB fixtures without migration 0010.
+        }
       } else if (
         res.status === 'completed' &&
         finalSummary &&
@@ -1700,15 +1763,56 @@ export class RunWorker {
           normalizeRunAgentRole(run.agent_role) === 'worker' &&
           run.sop_id !== 'sop.reminder.deliver'
         ) {
-          const existingReply = this.db
-            .prepare("SELECT 1 FROM messages WHERE run_id = ? AND role = 'ailora' LIMIT 1")
-            .get(run.id);
-          if (!existingReply) {
-            this.postRunReplyToThread(deliveryThreadId, run.id, userFailSummary, failNowIso, {
-              includeDeliverables: false,
-              messageRunId: run.id,
-              acceptanceStatus: 'failed',
-            });
+          const isSubagentFailure = run.worker_role === 'subagent' || Boolean(run.template);
+          if (isSubagentFailure) {
+            const subagentName = run.subagent_name ?? run.id;
+            const errContent = `[ERR_SUBAGENT_EXECUTION] ${message.slice(0, 600)}`;
+            try {
+              const msg = insertAgentMessage(this.db, {
+                threadId: deliveryThreadId,
+                runId: run.id,
+                fromRole: 'subagent',
+                fromAgentId: subagentName,
+                toRole: 'main',
+                toAgentId: 'main',
+                kind: 'error',
+                content: errContent,
+                createdAt: failNowIso,
+              });
+              enqueueInboxItem(this.db, {
+                threadId: deliveryThreadId,
+                kind: 'subagent_message',
+                senderRole: 'subagent',
+                senderId: subagentName,
+                sourceRunId: run.id,
+                dedupeKey: `agent_msg:${msg.id}`,
+                payload: {
+                  agent_message_id: msg.id,
+                  run_id: run.id,
+                  subagent_name: subagentName,
+                  template: run.template ?? 'worker',
+                  lane: run.lane ?? 'interactive',
+                  kind: 'error',
+                  content: errContent,
+                  deliverables: [],
+                },
+                nowIso: failNowIso,
+              });
+              this.options?.onWakeThreadInbox?.(deliveryThreadId);
+            } catch {
+              // Best-effort inbox error handoff in legacy fixtures.
+            }
+          } else {
+            const existingReply = this.db
+              .prepare("SELECT 1 FROM messages WHERE run_id = ? AND role = 'ailora' LIMIT 1")
+              .get(run.id);
+            if (!existingReply) {
+              this.postRunReplyToThread(deliveryThreadId, run.id, userFailSummary, failNowIso, {
+                includeDeliverables: false,
+                messageRunId: run.id,
+                acceptanceStatus: 'failed',
+              });
+            }
           }
         }
       } catch {

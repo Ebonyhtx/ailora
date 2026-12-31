@@ -14,8 +14,13 @@ import {
 } from '@ailora/protocol';
 import { isLoopbackHost, loadServerConfig, type ServerConfig } from './config/env.js';
 import { configureOutboundProxy } from './config/network-proxy.js';
+import {
+  ensureSharedWorkspaceLayout,
+  syncAllActiveGoalWorkspaces,
+} from './config/shared-workspace.js';
 import { prepareSandboxWorkspaceDir, sandboxShellCommand } from './config/workspace-fs.js';
 import {
+  countPendingByThread,
   flushSearchIndex,
   openAiloraDatabase,
   PluginService,
@@ -24,7 +29,6 @@ import {
   runMigrations,
   withImmediateTx,
 } from './db/index.js';
-import { countPendingByThread } from './db/thread-inbox-store.js';
 import { SealedVault, SecretRedactor, resolveVaultMasterKey } from './vault/index.js';
 import {
   ApprovalGate,
@@ -57,10 +61,12 @@ import {
   BrowserSessionManager,
   HostAgentInstaller,
   HostAgentLoginManager,
+  MainAgentLoopFacade,
   RunLiveActivityRegistry,
   RunnerRegistry,
   RunWorker,
   SameHostRunnerManager,
+  SubagentRuntime,
   SystemTimerScheduler,
   RoutineInboxEmitter,
   RoutineScheduler,
@@ -73,8 +79,12 @@ import {
   hostAgentVaultHandle,
   inspectActiveRunsReadOnly,
   redoInterruptedRun,
+  type AgentLoopRuntimeDeps,
   type HostAgentVaultCredentialsPort,
+  type McpExecutorPort,
+  type McpToolDescriptor,
   type QuiesceRunSandboxJobsFn,
+  type WorkspaceToolsFactoryPort,
   resumeInterruptedRun,
   resumePausedRun,
   runStartupRecovery,
@@ -110,6 +120,7 @@ import {
   AuthAndPairingService,
   MainTurnRouter,
   RealtimeWsHub,
+  ThreadInboxCoordinator,
   createAiloraLogger,
   createBrowserCardCallbacks,
   createInteractionApp,
@@ -124,7 +135,12 @@ import {
   BuiltinWorkerBackend,
   WorkerRegistry,
   WorkerRuntimeRegistry,
+  cleanupSubagentGitWorktree,
+  createBuiltinWorkerTools,
+  prepareSubagentGitWorktree,
   type WorkerDeskBridge,
+  type WorkerExecutionContext,
+  type WorkerTaskSpec,
 } from './worker/index.js';
 
 export interface BrainRuntimeHandle {
@@ -233,7 +249,9 @@ export function startAiloraServer(
 
   const db = openAiloraDatabase({ dbPath: join(config.dataDir, 'data', 'ailora.db') });
   runMigrations(db);
+  const sharedWorkspace = ensureSharedWorkspaceLayout(config.dataDir);
   refreshAllGoalWorkspaceReadmes(db);
+  syncAllActiveGoalWorkspaces(db, config.dataDir);
   flushSearchIndex(db, config.dataDir);
   const pluginService = new PluginService(db, config.dataDir);
   pluginService.ensureMigrated();
@@ -434,12 +452,13 @@ export function startAiloraServer(
       }
     },
   });
+  let inboxCoordinator: ThreadInboxCoordinator | null = null;
   const routineInboxEmitter = new RoutineInboxEmitter(db, {
     attentionGate,
     onInboxEnqueued: (threadId, item) => {
       // AttentionGate's post-commit `onCapsuleEnqueued` hook already dispatches redacted
       // ADR-0120 Web Push notifications (`kind: 'run_alert', userRequested: true`), so
-      // here we immediately push the live WS inbox update to connected clients.
+      // here we immediately push the live WS inbox update and wake the Lane 1 inbox consumer.
       wsHub.emitInboxUpdated({
         threadId,
         inboxItemId: item.id,
@@ -449,6 +468,7 @@ export function startAiloraServer(
         updatedAt: item.created_at,
       });
       wsHub.flushPendingEvents();
+      inboxCoordinator?.wakeThread(threadId);
     },
   });
   const scheduler = new RoutineScheduler(db, runStore, {
@@ -801,7 +821,7 @@ export function startAiloraServer(
       preapprovalStore,
       httpConnector,
       githubConnector,
-      sandboxClient,
+      ...(sandboxClient ? { sandboxClient } : {}),
       sandboxImage: config.sandboxImage,
       sandboxAvailable: () => sandboxStatusProbe.awaitDecision(),
       sandboxStatus: () => sandboxStatusProbe.awaitStatus(),
@@ -818,6 +838,9 @@ export function startAiloraServer(
       onSlotAvailable: triggerRunDrain,
       onProgress: (event) => {
         progress.note(event);
+      },
+      onWakeThreadInbox: (threadId) => {
+        inboxCoordinator?.wakeThread(threadId);
       },
       onApprovalPresentation: (input) => {
         workerDeskBridge.emitApprovalCard(input);
@@ -1084,10 +1107,323 @@ export function startAiloraServer(
     };
   };
 
+  const workspaceToolsFactory: WorkspaceToolsFactoryPort = (factoryCtx) => {
+    const cleanRel = factoryCtx.workspaceCwd
+      .replace(/\\/g, '/')
+      .replace(/^\.\/?/, '')
+      .replace(/^\/+/, '');
+    const workspaceSubdir = !cleanRel
+      ? 'workspace'
+      : cleanRel === 'workspace' || cleanRel.startsWith('workspace/')
+        ? cleanRel
+        : `workspace/${cleanRel}`;
+    const syntheticRunId = factoryCtx.runId ?? `main_${factoryCtx.threadId}`;
+    const spec: WorkerTaskSpec = {
+      runId: syntheticRunId,
+      threadId: factoryCtx.threadId,
+      traceId: `tr_${randomUUID().slice(0, 12)}`,
+      title:
+        factoryCtx.role === 'main'
+          ? 'Main workspace'
+          : `Subagent ${factoryCtx.template ?? 'worker'}`,
+      intent: '',
+      mode: 'react',
+      adapter: 'builtin',
+      acceptanceCriteria: [],
+      inputRefs: [],
+      workspaceSubdir,
+      maxRounds: 24,
+      maxCostUsd: 2.0,
+      timeoutMs: 600_000,
+      agentRole: 'worker',
+      metadata: {
+        template: factoryCtx.template ?? 'worker',
+        read_only: factoryCtx.readOnlyWorkspace,
+        ...(factoryCtx.inboundEmail ? { origin_channel: 'inbound_email' } : {}),
+        ...(factoryCtx.expectedRecipients && factoryCtx.expectedRecipients.length > 0
+          ? { expected_recipients: [...factoryCtx.expectedRecipients] }
+          : {}),
+        ...(factoryCtx.expectedSites && factoryCtx.expectedSites.length > 0
+          ? { expected_sites: [...factoryCtx.expectedSites] }
+          : {}),
+      },
+    };
+    const execCtx: WorkerExecutionContext = {
+      db,
+      dataDir: config.dataDir,
+      gateway,
+      approvalGate,
+      preapprovalStore,
+      httpConnector,
+      githubConnector,
+      ...(sandboxClient ? { sandboxClient } : {}),
+      sandboxImage: config.sandboxImage,
+      sandboxAvailable: factoryCtx.sandboxAvailable,
+      sandboxExecutionMode: sandboxStatusProbe.snapshot.execution_mode,
+      mcpManager,
+      browserSessionManager,
+      emailConnector,
+      listConnectorCredentialHandles: () =>
+        vault.isUnlocked ? vault.listHandlesInNamespaces(['connector', 'general']) : [],
+      deskBridge: workerDeskBridge,
+      originChannel: factoryCtx.inboundEmail ? 'inbound_email' : undefined,
+      abortSignal: new AbortController().signal,
+      drainSteers: () => [],
+    };
+    return createBuiltinWorkerTools(spec, execCtx, {
+      audioTranscriber: localAudioTranscriber,
+      template: factoryCtx.role === 'main' ? 'worker' : (factoryCtx.template ?? 'worker'),
+      readOnly: factoryCtx.readOnlyWorkspace,
+    }).tools;
+  };
+
+  const mcpExecutor: McpExecutorPort = {
+    hasEnabledServers: () => {
+      try {
+        const row = db
+          .prepare(
+            `SELECT COUNT(*) AS cnt
+             FROM plugin_components c
+             JOIN plugins p ON p.name = c.plugin_name
+             WHERE p.enabled = 1
+               AND c.component_type = 'mcp'
+               AND c.enabled = 1
+               AND c.approval_state = 'approved'
+               AND c.approved_digest IS NOT NULL
+               AND c.approved_digest = c.digest
+               AND c.status NOT IN ('invalid', 'unsupported', 'quarantined', 'unavailable', 'needs_approval')`,
+          )
+          .get() as { cnt: number } | undefined;
+        return Number(row?.cnt ?? 0) > 0;
+      } catch {
+        return false;
+      }
+    },
+    listTools: async (listInput) => {
+      const pService = new PluginService(db, config.dataDir);
+      const out: McpToolDescriptor[] = [];
+      if (listInput?.server) {
+        const resolvedSrv = pService.lookupMcpComponent({ serverName: listInput.server });
+        if (!resolvedSrv) return [];
+        const listed = await mcpManager.listServerTools(resolvedSrv.ref, {
+          ...(listInput.readOnlyOnly ? { readOnlyOnly: true } : {}),
+        });
+        for (const t of listed.tools) {
+          out.push({
+            server: listed.name,
+            name: t.name,
+            description: t.description,
+            readOnlyHint: t.read_only_hint,
+            destructiveHint: t.destructive_hint,
+            inputSchema: t.input_schema,
+          });
+        }
+        return out;
+      }
+      const rows = db
+        .prepare(
+          `SELECT c.plugin_name, c.component_key, c.display_name
+           FROM plugin_components c JOIN plugins p ON p.name = c.plugin_name
+           WHERE c.component_type = 'mcp'
+             AND p.enabled = 1 AND c.enabled = 1
+             AND c.approval_state = 'approved' AND c.approved_digest = c.digest
+             AND c.status NOT IN ('quarantined','invalid','unsupported','unavailable','needs_approval')
+           ORDER BY p.name ASC, c.component_key ASC`,
+        )
+        .all() as Array<{ plugin_name: string; component_key: string; display_name: string }>;
+      for (const row of rows) {
+        const ref = `${row.plugin_name}:${row.component_key}`;
+        try {
+          const listed = await mcpManager.listServerTools(ref, {
+            ...(listInput?.readOnlyOnly ? { readOnlyOnly: true } : {}),
+          });
+          for (const t of listed.tools) {
+            out.push({
+              server: row.display_name || listed.name,
+              name: t.name,
+              description: t.description,
+              readOnlyHint: t.read_only_hint,
+              destructiveHint: t.destructive_hint,
+              inputSchema: t.input_schema,
+            });
+          }
+        } catch {
+          // Skip unreachable MCP server cleanly during discovery listing.
+        }
+      }
+      return out;
+    },
+    callTool: async (callInput) => {
+      const pService = new PluginService(db, config.dataDir);
+      const resolvedSrv = pService.lookupMcpComponent({ serverName: callInput.server });
+      if (!resolvedSrv) {
+        return { ok: false, error: `Enabled MCP server "${callInput.server}" not found.` };
+      }
+      const result = await mcpManager.callTool({
+        serverId: resolvedSrv.ref,
+        toolName: callInput.tool,
+        arguments: callInput.args,
+        runId: callInput.runId ?? `main_${callInput.threadId}`,
+        threadId: callInput.threadId,
+        ...(callInput.approvalId ? { approvalId: callInput.approvalId } : {}),
+        ...(callInput.originChannel ? { originChannel: callInput.originChannel } : {}),
+        ...(callInput.readOnlyOnly ? { readOnlyOnly: true } : {}),
+      });
+      return { ok: true, result };
+    },
+  };
+
+  const agentLoopRuntimeDeps: AgentLoopRuntimeDeps = {
+    db,
+    runStore,
+    gateway,
+    dataDir: config.dataDir,
+    workspaceRoot: sharedWorkspace.rootAbs,
+    sandboxAvailable: sandboxStatusProbe.snapshot.sandbox_ready,
+    sandboxMode: sandboxStatusProbe.snapshot.execution_mode,
+    workspaceToolsFactory,
+    mcpExecutor,
+    createWorktree: async ({ runId, workspaceRoot, branchSlug }) => {
+      const handle = await prepareSubagentGitWorktree({
+        dataDir: config.dataDir,
+        repoDir: workspaceRoot,
+        nameOrSlug: branchSlug,
+        runId,
+      });
+      return {
+        worktreeRelCwd: handle.worktreeRel.replace(/^workspace\//, ''),
+      };
+    },
+    cleanupWorktree: async ({ worktreeRelCwd }) => {
+      await cleanupSubagentGitWorktree({
+        worktreeAbs: join(sharedWorkspace.rootAbs, worktreeRelCwd),
+        deleteBranch: true,
+        force: true,
+      });
+    },
+    quiesceSandboxJobs: async (runId) => {
+      await quiesceRunSandboxJobs([runId]);
+    },
+    closeBrowserSessionsForRun: async (runId) => {
+      await browserSessionManager.closeSessionsForRun(runId, 'subagent_stopped');
+    },
+    processTreeKill: (runId) => {
+      runnerRegistry.cancelRun(runId, 'subagent_stopped');
+      cancelA2aRun(runId);
+    },
+    externalBackendExecutor: async (extInput) => {
+      const backend = workerRuntimeRegistry.get(extInput.runtimeBackend);
+      if (!backend || !backend.isAvailable()) {
+        return {
+          status: 'failed',
+          summary: `External runtime backend "${extInput.runtimeBackend}" is unavailable.`,
+          errorCode: 'ERR_RUNNER_UNAVAILABLE',
+          errorMessage: `External runtime backend "${extInput.runtimeBackend}" is unavailable.`,
+        };
+      }
+      const cleanRel = extInput.workspaceCwd.replace(/\\/g, '/').replace(/^\/+/, '');
+      const workspaceSubdir = cleanRel.startsWith('workspace/')
+        ? cleanRel
+        : `workspace/${cleanRel}`;
+      const extResult = await backend.execute(
+        {
+          runId: extInput.run.id,
+          threadId: extInput.run.thread_id,
+          traceId: extInput.run.trace_id,
+          title: extInput.run.title,
+          intent: extInput.goal,
+          mode: 'react',
+          adapter: extInput.runtimeBackend,
+          acceptanceCriteria: [...(extInput.constraints ?? [])],
+          inputRefs: [],
+          workspaceSubdir,
+          maxRounds: extInput.run.max_rounds,
+          maxCostUsd: extInput.run.max_cost_usd,
+          timeoutMs: extInput.run.timeout_ms,
+          agentRole: 'worker',
+          metadata: {
+            ...(extInput.targetAgent ? { target_agent: extInput.targetAgent } : {}),
+            template: extInput.run.template ?? 'worker',
+          },
+        },
+        {
+          db,
+          dataDir: config.dataDir,
+          gateway,
+          approvalGate,
+          preapprovalStore,
+          httpConnector,
+          githubConnector,
+          ...(sandboxClient ? { sandboxClient } : {}),
+          sandboxImage: config.sandboxImage,
+          sandboxAvailable: sandboxStatusProbe.snapshot.sandbox_ready,
+          mcpManager,
+          browserSessionManager,
+          emailConnector,
+          deskBridge: workerDeskBridge,
+          abortSignal: extInput.abortSignal,
+          drainSteers: () => [],
+        },
+      );
+      return {
+        status:
+          extResult.status === 'completed'
+            ? 'completed'
+            : extResult.status === 'cancelled'
+              ? 'cancelled'
+              : extResult.status === 'interrupted'
+                ? 'interrupted'
+                : 'failed',
+        summary: extResult.summary,
+        errorCode: extResult.errorCode,
+        errorMessage: extResult.errorMessage,
+      };
+    },
+    onSubagentStatus: (event) => {
+      const activeRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM runs
+           WHERE thread_id = ? AND agent_role <> 'verifier'
+             AND status IN ('queued', 'running', 'paused', 'awaiting_approval', 'awaiting_user')`,
+        )
+        .get(event.threadId) as { cnt: number } | undefined;
+      wsHub.emitSubagentStatus({
+        threadId: event.threadId,
+        runId: event.runId,
+        subagentName: event.subagentName,
+        template: event.template,
+        lane: event.lane,
+        status: event.status,
+        activeCount: Number(activeRow?.cnt ?? 0),
+        ...(event.errorSummary ? { errorSummary: event.errorSummary } : {}),
+      });
+      wsHub.flushPendingEvents();
+    },
+    onSubagentMessage: (event) => {
+      wsHub.emitSubagentMessage({
+        threadId: event.threadId,
+        runId: event.runId,
+        messageId: event.id,
+        fromRole: event.fromRole,
+        toRole: event.toRole,
+        messageKind: event.kind,
+        summaryPreview: event.content.slice(0, 400),
+      });
+      wsHub.flushPendingEvents();
+    },
+    onWakeThreadInbox: (threadId) => {
+      inboxCoordinator?.wakeThread(threadId);
+    },
+  };
+  const subagentRuntime = new SubagentRuntime(agentLoopRuntimeDeps);
+  const mainLoopFacade = new MainAgentLoopFacade(agentLoopRuntimeDeps, subagentRuntime);
+
   const router = new MainTurnRouter(db, runStore, steward, gateway, wsHub, triggerRunDrain, {
     dataDir: config.dataDir,
     projector,
     capabilityBridge,
+    mainLoopFacade,
+    subagentRuntime,
     runControl,
     quiesceRunSandboxJobs,
     progress,
@@ -1097,6 +1433,34 @@ export function startAiloraServer(
     browserStatus: () => browserSessionManager.getRuntimeStatus(),
     pluginFetchArchive: (input) =>
       fetchPluginArchiveFromUrl(input, { allowPrivateHosts: config.allowPrivateEgressHosts }),
+  });
+
+  const onCascadeStopThread = async (threadId: string, reason = 'user_stopped'): Promise<void> => {
+    await subagentRuntime.stopAllSubagentsForThread(threadId, reason);
+    const remainingRuns = db
+      .prepare(
+        `SELECT id FROM runs
+         WHERE thread_id = ?
+           AND agent_role <> 'verifier'
+           AND status IN ('queued', 'running', 'paused', 'awaiting_approval', 'awaiting_user')`,
+      )
+      .all(threadId) as Array<{ id: string }>;
+    for (const row of remainingRuns) {
+      try {
+        await runControl({ runId: row.id, action: 'cancel' });
+      } catch {
+        // Best-effort cancellation of remaining active runs on thread.
+      }
+    }
+  };
+
+  inboxCoordinator = new ThreadInboxCoordinator({
+    db,
+    wsHub,
+    logger,
+    onExecuteTurn: (threadId, initialBatch, ctx) =>
+      router.executeInboxTurn(threadId, initialBatch, ctx),
+    onCascadeStopThread,
   });
 
   const moduleDir = dirname(fileURLToPath(import.meta.url));
@@ -1315,6 +1679,16 @@ export function startAiloraServer(
     ...(localExecClient ? { localExecCancelAll: () => localExecClient.cancelAllJobs() } : {}),
     voiceService,
     webPush: webPushService,
+    inboxCoordinator,
+    onCascadeStopThread,
+    onSubagentInstruction: (info) => {
+      void subagentRuntime
+        .manageSubagents(
+          { action: 'resume', run_id: info.runId, include_recent: false },
+          { threadId: info.threadId },
+        )
+        .catch(() => undefined);
+    },
   });
 
   const server = serve({
@@ -1645,6 +2019,7 @@ export function startAiloraServer(
             // ignore
           }
         });
+        await inboxCoordinator?.shutdown();
         await hostAgentLogin.shutdown();
         await hostAgentInstaller.shutdown();
         await sameHostRunner.shutdown();

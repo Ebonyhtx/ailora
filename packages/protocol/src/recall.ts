@@ -112,56 +112,8 @@ export const RecallInputSchema = z
 
 export type RecallInput = z.infer<typeof RecallInputSchema>;
 
-/**
- * @deprecated ADR-0123 Stage 0.2: replaced by `RecallInputSchema` (`recall` with `scope: 'runs'`).
- * Kept temporarily for `apps/server/src/interaction/tools/run-tools.ts` until Stage 1 WS-B.
- */
-export const RecallRunLogsInputSchema = z
-  .object({
-    run_id: z
-      .string()
-      .min(1)
-      .max(128)
-      .regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/)
-      .optional(),
-    query: z.string().min(1).max(RECALL_RUN_LOGS_MAX_QUERY_CHARS).optional(),
-    status: RecallRunLogsStatusSchema.optional(),
-    after: z.string().datetime({ offset: true }).optional(),
-    before: z.string().datetime({ offset: true }).optional(),
-    limit: z
-      .number()
-      .int()
-      .min(1)
-      .max(RECALL_RUN_LOGS_MAX_LIMIT)
-      .default(RECALL_RUN_LOGS_DEFAULT_LIMIT),
-    scope: z.enum(['thread', 'all']).default('thread'),
-  })
-  .strict();
-
-export type RecallRunLogsInput = z.infer<typeof RecallRunLogsInputSchema>;
-
-/** ADR-0120: bounded read-only `recall_episodes` input contract. */
+/** ADR-0120: bounded read-only episode recall limits used by `recall(scope="episodes")`. */
 export const RECALL_EPISODES_DEFAULT_LIMIT = 4;
 export const RECALL_EPISODES_MAX_LIMIT = 6;
 export const RECALL_EPISODES_MAX_QUERY_CHARS = 200;
 export const RECALL_EPISODES_MAX_OUTPUT_BYTES = 16_000;
-
-/**
- * @deprecated ADR-0123 Stage 0.2: replaced by `RecallInputSchema` (`recall` with `scope: 'episodes'`).
- * Kept temporarily for `apps/server/src/interaction/tools/memory-goal-tools.ts` until Stage 1 WS-B.
- */
-export const RecallEpisodesInputSchema = z
-  .object({
-    query: z.string().min(1).max(RECALL_EPISODES_MAX_QUERY_CHARS).optional(),
-    before_seq: z.number().int().positive().optional(),
-    limit: z
-      .number()
-      .int()
-      .min(1)
-      .max(RECALL_EPISODES_MAX_LIMIT)
-      .default(RECALL_EPISODES_DEFAULT_LIMIT),
-    scope: z.enum(['thread', 'all']).default('thread'),
-  })
-  .strict();
-
-export type RecallEpisodesInput = z.infer<typeof RecallEpisodesInputSchema>;

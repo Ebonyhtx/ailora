@@ -1,10 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ModelMessage } from 'ai';
 import { AiloraError, type SubagentRole } from '@ailora/protocol';
-import {
-  maskOldVisualObservations,
-  type MaskableModelMessage,
-} from '../config/context-masking.js';
+import { maskOldVisualObservations, type MaskableModelMessage } from '../config/context-masking.js';
 import { withImmediateTx } from '../db/index.js';
 import { completeMissingToolResults } from '../llm/index.js';
 import type { WorkerTaskSpec } from './adapter.js';
@@ -459,7 +456,8 @@ export function appendRoundPrefacesToMessages(
     // reasoning continuity across rounds.
     messages.push({
       role: 'user',
-      content: 'Continue remaining steps or call `finish` with your concise summary.',
+      content:
+        'Continue remaining steps or report your final findings to `main` via `send_message(to="main", kind="done", content=...)`.',
     });
   }
 }
@@ -645,8 +643,7 @@ export function loadSubagentConversationV1(
     const row = db
       .prepare('SELECT value_json, updated_at FROM run_context WHERE run_id = ? AND key = ?')
       .get(runId, WORKER_CONVERSATION_CONTEXT_KEY) as
-      | { value_json: string; updated_at: string }
-      | undefined;
+      { value_json: string; updated_at: string } | undefined;
     if (!row || row.value_json.length > MAX_PERSISTED_CONVERSATION_CHARS) return null;
     const parsed = JSON.parse(row.value_json) as Record<string, unknown>;
     if (parsed['version'] !== 1) return null;
@@ -670,8 +667,7 @@ export function loadSubagentConversationV1(
       workspaceCwd,
       messages: completeMissingToolResults(rawMessages as ModelMessage[]),
       stepIndex,
-      updatedAt:
-        typeof parsed['updated_at'] === 'string' ? parsed['updated_at'] : row.updated_at,
+      updatedAt: typeof parsed['updated_at'] === 'string' ? parsed['updated_at'] : row.updated_at,
     };
   } catch {
     return null;

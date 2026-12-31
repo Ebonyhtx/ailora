@@ -739,9 +739,9 @@ export async function buildEpisodeFromBlock(input: {
   let allModel = chunks.length > 0;
   const gatewayReady = Boolean(
     input.gateway &&
-      (typeof input.gateway.isScenarioReady === 'function'
-        ? input.gateway.isScenarioReady('steward')
-        : input.gateway.isTierReady('fast_cheap')),
+    (typeof input.gateway.isScenarioReady === 'function'
+      ? input.gateway.isScenarioReady('steward')
+      : input.gateway.isTierReady('fast_cheap')),
   );
 
   for (const chunk of chunks) {

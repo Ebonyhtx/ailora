@@ -323,9 +323,9 @@ export class ThreadCompactor {
     const ledgerBefore = this.ledgerForBudget(input.threadId, assessmentOptions);
     const gatewayReady = Boolean(
       this.gateway &&
-        (typeof this.gateway.isScenarioReady === 'function'
-          ? this.gateway.isScenarioReady('steward')
-          : this.gateway.isTierReady('fast_cheap')),
+      (typeof this.gateway.isScenarioReady === 'function'
+        ? this.gateway.isScenarioReady('steward')
+        : this.gateway.isTierReady('fast_cheap')),
     );
     const estimateEpisodeTokens = (span: readonly CompactionMessageRow[]): number => {
       if (gatewayReady) {

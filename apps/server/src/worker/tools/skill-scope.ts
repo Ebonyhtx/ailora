@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import type { ToolSet } from 'ai';
 import {
   AiloraError,
   SANDBOX_SKILLS_ENV_VAR,
@@ -8,8 +9,10 @@ import {
   WORKER_SANDBOX_INLINE_MAX_LINES,
   getToolDefinition,
   type CheckpointSpend,
+  type CustomSubagentToolConfig,
   type HumanCheckpointRequest,
   type SkillMount,
+  type SubagentTemplate,
 } from '@ailora/protocol';
 import type { AudioTranscriberLike } from '../../capabilities/index.js';
 import { resolveCanonicalSkillsStoreRoot } from '../../config/shared-workspace.js';
@@ -262,7 +265,8 @@ const WORKER_POLICY_DENIAL_COPY: Readonly<
     userSummary: '当前子助手处于只读模式，不允许写入或修改工作区文件，已经拦下。',
   },
   canonical_skills_store_read_only: {
-    message: 'The canonical host plugin/skill store is mounted read-only; use manage_plugins to install or update skills',
+    message:
+      'The canonical host plugin/skill store is mounted read-only; use manage_plugins to install or update skills',
     agentFeedback:
       'Direct writes to the canonical host plugin/skill store are forbidden. Use `manage_plugins` (through the user confirmation flow) to install, edit, or toggle skills/plugins.',
     userSummary: '系统插件与技能目录为只读挂载，不能直接写入文件，请通过插件管理流程变更。',
@@ -335,6 +339,11 @@ export function sandboxCapabilityFeedback(code: string): string {
 
 export interface BuiltinWorkerToolsOptions {
   readonly audioTranscriber?: AudioTranscriberLike | undefined;
+  readonly template?: SubagentTemplate | undefined;
+  readonly readOnly?: boolean | undefined;
+  readonly hasEnabledMcpServers?: boolean | undefined;
+  readonly customTemplateConfig?: CustomSubagentToolConfig | undefined;
+  readonly extraTools?: ToolSet | undefined;
   readonly onCapabilityBlocked?: (event: {
     readonly toolName: string;
     readonly code?: string | undefined;

@@ -1318,10 +1318,7 @@ export function routeAcpResultToMainInbox(input: {
     `ACP subagent "${input.spec.title}" ended with status ${input.result.status}.`;
   const deliverables = input.result.artifacts.slice(0, 32).map((art) => ({
     kind: (art.isBoard ? 'board' : art.libraryItemId ? 'library_item' : 'file') as
-      | 'file'
-      | 'board'
-      | 'media'
-      | 'library_item',
+      'file' | 'board' | 'media' | 'library_item',
     title: art.title.slice(0, 200),
     path: art.path.slice(0, 512),
     ...(art.libraryItemId ? { library_item_id: art.libraryItemId } : {}),

@@ -1578,7 +1578,10 @@ export async function prepareSubagentGitWorktree(input: {
   const resolvedRepo = resolve(input.repoDir);
   assertNoSymlinkPathWithinRoot(layout.rootAbs, resolvedRepo);
   if (!existsSync(resolvedRepo) || !statSync(resolvedRepo).isDirectory()) {
-    throw new AiloraError('ERR_VALIDATION', 'Git worktree source repository directory does not exist');
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'Git worktree source repository directory does not exist',
+    );
   }
   const topLevel = await execGit(resolvedRepo, ['rev-parse', '--show-toplevel']);
   if (!topLevel.ok || !topLevel.stdout.trim()) {
@@ -1775,7 +1778,9 @@ export function listActiveSubagentGitWorktrees(dataDir: string): SubagentGitWork
     try {
       const st = lstatSync(markerPath);
       if (st.isSymbolicLink() || !st.isFile()) continue;
-      const parsed = JSON.parse(readFileSync(markerPath, 'utf8')) as Partial<SubagentGitWorktreeMarker>;
+      const parsed = JSON.parse(
+        readFileSync(markerPath, 'utf8'),
+      ) as Partial<SubagentGitWorktreeMarker>;
       if (
         parsed.version === 1 &&
         typeof parsed.run_id === 'string' &&

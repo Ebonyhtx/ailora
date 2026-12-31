@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
@@ -5,12 +6,8 @@ import {
   AiloraError,
   GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS,
   PublishInputSchema,
-  SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS,
   TOOL_REGISTRY,
   ToolAppIconSpecSchema,
-  WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS,
-  WORKER_FINISH_SUMMARY_MAX_CHARS,
-  clipUntrustedText,
   normalizeAppIconSpec,
   stripInlineMarkdownForPlainTitle,
   type PublishInput,
@@ -32,12 +29,7 @@ import {
 } from '../../config/html-smoke-receipt.js';
 import { projectGoalWorkspaceToSharedDir } from '../../config/shared-workspace.js';
 import { guessMimeType } from '../../config/workspace-fs.js';
-import {
-  appendAuditLog,
-  applyWorkerPlanUpdate,
-  getBriefRevisionStatus,
-  withImmediateTx,
-} from '../../db/index.js';
+import { applyWorkerPlanUpdate } from '../../db/index.js';
 import { projectModelText } from '../../llm/projection.js';
 import type { WorkerApprovalRequest, WorkerDeliverable } from '../adapter.js';
 import { derivePublishedCollectionTitle, resolveWorkerFile } from '../builtin-tool-utils.js';
@@ -85,6 +77,43 @@ export function createPublishTool(toolsCtx: WorkerToolsContext): NonNullable<Too
     inputSchema: PublishInputSchema,
     execute: async (rawInput: PublishInput) => {
       const input = PublishInputSchema.parse(rawInput);
+      let contentDigest: string | null = null;
+      if (!input.idempotency_key) {
+        const targetPath = input.path ?? input.html_path;
+        if (targetPath) {
+          try {
+            const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, targetPath);
+            if (existsSync(resolved.absPath) && statSync(resolved.absPath).isFile()) {
+              contentDigest = createHash('sha256')
+                .update(readFileSync(resolved.absPath))
+                .digest('hex')
+                .slice(0, 16);
+            }
+          } catch {
+            // Path validation happens in the main handler below.
+          }
+        } else if (input.bundle_dir) {
+          try {
+            const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, input.bundle_dir);
+            if (existsSync(resolved.absPath) && statSync(resolved.absPath).isDirectory()) {
+              const scanned = scanBundleDirectory(resolved.absPath);
+              if (scanned.ok) {
+                contentDigest = createHash('sha256')
+                  .update(
+                    scanned.files
+                      .map((f) => `${f.path}:${f.sha256}`)
+                      .sort()
+                      .join('\n'),
+                  )
+                  .digest('hex')
+                  .slice(0, 16);
+              }
+            }
+          } catch {
+            // Bundle validation happens in the main handler below.
+          }
+        }
+      }
       const idemKey = toolIdemKey('publish', input.idempotency_key, {
         kind: input.kind,
         path: input.path ?? null,
@@ -92,9 +121,68 @@ export function createPublishTool(toolsCtx: WorkerToolsContext): NonNullable<Too
         bundle_dir: input.bundle_dir ?? null,
         title: input.title ?? null,
         deliverable_key: input.deliverable_key ?? null,
+        ...(contentDigest ? { content_digest: contentDigest } : {}),
       });
       const replayed = cachedIdempotentResult(idemKey);
-      if (replayed) return replayed;
+      if (replayed) {
+        if (replayed['ok'] === true) {
+          const replayPath =
+            typeof replayed['path'] === 'string'
+              ? replayed['path']
+              : (input.path ?? input.html_path ?? input.bundle_dir ?? '').replace(/^\/+/, '');
+          const replayTitle =
+            typeof replayed['title'] === 'string' ? replayed['title'] : (input.title ?? replayPath);
+          if (replayed['kind'] === 'app' && typeof replayed['board_id'] === 'string') {
+            const boardId = replayed['board_id'];
+            const already = state.deliverables.some(
+              (d) => d.boardId === boardId || (d.isBoard && d.path === replayPath),
+            );
+            if (!already) {
+              state.deliverables.push({
+                path: replayPath,
+                title: replayTitle,
+                artifactKind: 'html_preview',
+                mimeType: 'text/html',
+                bytes: typeof replayed['bytes'] === 'number' ? replayed['bytes'] : 0,
+                isBoard: true,
+                boardId,
+                ...(typeof replayed['library_item_id'] === 'string'
+                  ? { libraryItemId: replayed['library_item_id'] }
+                  : {}),
+                presentationSurface:
+                  replayed['presentation_surface'] === 'app_bundle' ? 'app_bundle' : 'micro_card',
+              });
+            }
+          } else if (
+            replayed['kind'] === 'file' &&
+            typeof replayed['library_item_id'] === 'string'
+          ) {
+            const libId = replayed['library_item_id'];
+            const already = state.deliverables.some(
+              (d) => !d.isBoard && (d.libraryItemId === libId || d.path === replayPath),
+            );
+            if (!already) {
+              const rawKind = replayed['artifact_kind'];
+              const artifactKind: WorkerDeliverable['artifactKind'] =
+                rawKind === 'html_preview' || rawKind === 'markdown' || rawKind === 'media'
+                  ? rawKind
+                  : 'file';
+              state.deliverables.push({
+                path: replayPath,
+                title: replayTitle,
+                artifactKind,
+                mimeType:
+                  typeof replayed['mime_type'] === 'string'
+                    ? replayed['mime_type']
+                    : 'application/octet-stream',
+                bytes: typeof replayed['bytes'] === 'number' ? replayed['bytes'] : 0,
+                libraryItemId: libId,
+              });
+            }
+          }
+        }
+        return replayed;
+      }
 
       if (!ctx.deskBridge) {
         return {
@@ -273,13 +361,29 @@ export function createPublishTool(toolsCtx: WorkerToolsContext): NonNullable<Too
           }
           if (bundleStat.isSymbolicLink() || !bundleStat.isDirectory()) {
             const msg = `Bundle path "${input.bundle_dir}" must be a real directory (no symlink).`;
-            endStep(sid, `发布应用失败：${title}`, 'worker.publish', false, msg, {}, { sourcePath });
+            endStep(
+              sid,
+              `发布应用失败：${title}`,
+              'worker.publish',
+              false,
+              msg,
+              {},
+              { sourcePath },
+            );
             return { ok: false, kind: 'app', error: msg };
           }
           const scan = scanBundleDirectory(dirRes.absPath);
           if (!scan.ok || !scan.manifest || !scan.manifestJson) {
             const msg = scan.errors.slice(0, 8).join('; ') || 'Bundle static validation failed.';
-            endStep(sid, `发布应用失败：${title}`, 'worker.publish', false, msg, {}, { sourcePath });
+            endStep(
+              sid,
+              `发布应用失败：${title}`,
+              'worker.publish',
+              false,
+              msg,
+              {},
+              { sourcePath },
+            );
             return { ok: false, kind: 'app', error: msg };
           }
           const stored = storeBundleDirectory(ctx.dataDir, dirRes.absPath, { scan });
@@ -297,7 +401,15 @@ export function createPublishTool(toolsCtx: WorkerToolsContext): NonNullable<Too
             pendingBundleStoragePath = null;
             const msg =
               verification.errors.join('; ') || 'Bundle verification unavailable or failed.';
-            endStep(sid, `发布应用失败：${title}`, 'worker.publish', false, msg, {}, { sourcePath });
+            endStep(
+              sid,
+              `发布应用失败：${title}`,
+              'worker.publish',
+              false,
+              msg,
+              {},
+              { sourcePath },
+            );
             return { ok: false, kind: 'app', error: msg };
           }
           const normPath = dirRes.relPosix.replace(/^\//, '');
@@ -316,9 +428,7 @@ export function createPublishTool(toolsCtx: WorkerToolsContext): NonNullable<Too
             appMode,
             ...(input.app_icon
               ? {
-                  appIcon: normalizeAppIconSpec(
-                    ToolAppIconSpecSchema.parse(input.app_icon),
-                  ),
+                  appIcon: normalizeAppIconSpec(ToolAppIconSpecSchema.parse(input.app_icon)),
                 }
               : {}),
             presentationSurface: 'app_bundle',
@@ -490,17 +600,8 @@ export function createPublishTool(toolsCtx: WorkerToolsContext): NonNullable<Too
 }
 
 export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
-  const {
-    spec,
-    ctx,
-    state,
-    authorizer,
-    pathPolicyDenialFromError,
-    policyDenialFromError,
-    suspendForApproval,
-    suspendForCheckpoint,
-    endStep,
-  } = toolsCtx;
+  const { spec, ctx, authorizer, policyDenialFromError, suspendForApproval, suspendForCheckpoint } =
+    toolsCtx;
 
   return {
     publish: createPublishTool(toolsCtx),
@@ -937,557 +1038,6 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
             ...(err instanceof AiloraError ? { error_code: err.code } : {}),
           };
         }
-      },
-    }),
-
-    finish: tool({
-      description:
-        TOOL_REGISTRY['finish']?.description ??
-        'Complete the worker run and report private internal findings.',
-      inputSchema: z.object({
-        summary: z
-          .string()
-          .min(1)
-          .max(WORKER_FINISH_SUMMARY_MAX_CHARS)
-          .describe(
-            'Thorough, evidence-backed private internal findings and conclusions for the main companion to synthesize naturally for the user.',
-          ),
-        internal_findings: z
-          .string()
-          .min(1)
-          .max(WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS)
-          .optional()
-          .describe(
-            'Optional extended structured findings, citations, data tables, or caveats handed privately to the main companion.',
-          ),
-        deliverable_paths: z
-          .array(z.string().min(1))
-          .max(24)
-          .optional()
-          .describe(
-            'Workspace-relative paths of final user-requested deliverable files for Collection; omit when no files were requested and never include scratch scripts, temp JSON, or raw downloads.',
-          ),
-        publish_boards: z
-          .array(
-            z
-              .object({
-                deliverable_key: z
-                  .string()
-                  .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/)
-                  .optional(),
-                html_path: z.string().min(1).optional(),
-                bundle_dir: z.string().min(1).optional(),
-                title: z.string().min(1).max(60),
-                summary: z.string().max(300),
-                app_mode: z.enum(['static', 'interactive']).default('interactive'),
-                app_icon: ToolAppIconSpecSchema.optional(),
-              })
-              .refine(
-                (value) =>
-                  Number(Boolean(value.html_path)) + Number(Boolean(value.bundle_dir)) === 1,
-                {
-                  message:
-                    'publish_boards items require exactly one of html_path (micro_card) or bundle_dir (app_bundle)',
-                },
-              ),
-          )
-          .min(1)
-          .max(8)
-          .optional(),
-      }),
-      execute: async ({ summary, internal_findings, deliverable_paths, publish_boards }) => {
-        const pendingBriefBefore = getBriefRevisionStatus(ctx.db, spec.runId);
-        if (pendingBriefBefore.latest_version > 1 && pendingBriefBefore.pending) {
-          return {
-            ok: false,
-            accepted: false,
-            error: `任务要求已更新到第 ${pendingBriefBefore.latest_version} 版，尚未确认。请先按下一轮上下文中的最新要求核对产出，再重新调用 finish。`,
-          };
-        }
-        const cleanSummary = projectModelText(summary, { stripXmlTags: true });
-        const cleanInternalFindings =
-          typeof internal_findings === 'string'
-            ? projectModelText(internal_findings, { stripXmlTags: true })
-            : '';
-        const combinedFindings = (() => {
-          if (!cleanInternalFindings) {
-            return clipUntrustedText(cleanSummary, SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS);
-          }
-          if (!cleanSummary || cleanInternalFindings.includes(cleanSummary)) {
-            return clipUntrustedText(cleanInternalFindings, SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS);
-          }
-          return clipUntrustedText(
-            `${cleanSummary}\n\n${cleanInternalFindings}`,
-            SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS,
-          );
-        })();
-
-        const boardRequests = [...(publish_boards ?? [])];
-        if (spec.metadata?.['task_kind'] === 'interactive_app' && boardRequests.length === 0) {
-          return {
-            ok: false,
-            error:
-              'Interactive app tasks must build and publish at least one verified app via finish.publish_boards[] before finishing.',
-          };
-        }
-        const publishedBoardPaths = new Set<string>();
-        const publishedBoards: Array<{
-          deliverable_key: string;
-          board_id: string;
-          library_item_id: string;
-          title: string;
-          html_path: string;
-          presentation_surface?: 'micro_card' | 'app_bundle';
-          warnings?: string[];
-        }> = [];
-        const failedBoards: Array<{
-          deliverable_key: string;
-          title: string;
-          html_path: string;
-          error: string;
-        }> = [];
-
-        if (boardRequests.length > 0) {
-          const requestedKind = spec.metadata?.['task_kind'];
-          if (requestedKind === 'document') {
-            return {
-              ok: false,
-              error:
-                'Document/essay tasks must save only clean Markdown/document files into Collection (收藏); do NOT create HTML files or publish apps.',
-            };
-          }
-          if (!ctx.deskBridge) {
-            return {
-              ok: false,
-              error: 'Desk bridge unavailable; cannot publish interactive app deliverables.',
-            };
-          }
-          const desiredKeys = boardRequests.map((req, index) => {
-            const raw =
-              req.deliverable_key ?? (boardRequests.length === 1 ? 'app' : `app-${index + 1}`);
-            return raw.trim() || `app-${index + 1}`;
-          });
-          const seenKeys = new Set<string>();
-          for (let i = 0; i < boardRequests.length; i += 1) {
-            const req = boardRequests[i]!;
-            const key = desiredKeys[i]!;
-            const sourcePath = req.html_path ?? req.bundle_dir ?? '';
-            if (seenKeys.has(key)) {
-              failedBoards.push({
-                deliverable_key: key,
-                title: req.title,
-                html_path: sourcePath,
-                error: `Duplicate deliverable_key "${key}" in publish_boards.`,
-              });
-              continue;
-            }
-            seenKeys.add(key);
-            let pendingBundleStoragePath: string | null = null;
-            try {
-              const existingBoardId =
-                typeof spec.metadata?.['existing_board_id'] === 'string' &&
-                key === 'app' &&
-                boardRequests.length === 1
-                  ? spec.metadata['existing_board_id']
-                  : undefined;
-              if (req.bundle_dir) {
-                let dirRes: ReturnType<typeof resolveWorkerFile>;
-                try {
-                  dirRes = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, req.bundle_dir);
-                } catch (err) {
-                  if (
-                    err instanceof AiloraError &&
-                    (err.code === 'ERR_AUTH_FORBIDDEN' || err.code === 'ERR_POLICY_DENIED')
-                  ) {
-                    return pathPolicyDenialFromError('finish', err, req.bundle_dir);
-                  }
-                  throw err;
-                }
-                let bundleStat;
-                try {
-                  bundleStat = lstatSync(dirRes.absPath);
-                } catch {
-                  failedBoards.push({
-                    deliverable_key: key,
-                    title: req.title,
-                    html_path: req.bundle_dir,
-                    error: `Bundle directory "${req.bundle_dir}" not found.`,
-                  });
-                  continue;
-                }
-                if (bundleStat.isSymbolicLink() || !bundleStat.isDirectory()) {
-                  failedBoards.push({
-                    deliverable_key: key,
-                    title: req.title,
-                    html_path: req.bundle_dir,
-                    error: `Bundle path "${req.bundle_dir}" must be a real directory (no symlink).`,
-                  });
-                  continue;
-                }
-                const scan = scanBundleDirectory(dirRes.absPath);
-                if (!scan.ok || !scan.manifest || !scan.manifestJson) {
-                  failedBoards.push({
-                    deliverable_key: key,
-                    title: req.title,
-                    html_path: req.bundle_dir,
-                    error: scan.errors.slice(0, 8).join('; ') || 'Bundle static validation failed.',
-                  });
-                  continue;
-                }
-                const stored = storeBundleDirectory(ctx.dataDir, dirRes.absPath, { scan });
-                pendingBundleStoragePath = stored.storagePath;
-                const verification = await verifyInteractiveAppBundle({
-                  dataDir: ctx.dataDir,
-                  storagePath: stored.storagePath,
-                  manifestJson: stored.manifestJson,
-                  runBrowserSmoke: true,
-                  browserPort: ctx.browserSessionManager,
-                  runId: spec.runId,
-                });
-                if (!verification.ok || !verification.verifiable) {
-                  purgeUnreferencedLibraryStoragePath(
-                    ctx.db,
-                    ctx.dataDir,
-                    pendingBundleStoragePath,
-                  );
-                  pendingBundleStoragePath = null;
-                  failedBoards.push({
-                    deliverable_key: key,
-                    title: req.title,
-                    html_path: req.bundle_dir,
-                    error:
-                      verification.errors.join('; ') ||
-                      'Bundle verification unavailable or failed.',
-                  });
-                  continue;
-                }
-                const normPath = dirRes.relPosix.replace(/^\//, '');
-                const prePublished = state.deliverables.find(
-                  (d) => !d.isBoard && Boolean(d.libraryItemId) && d.path === normPath,
-                );
-                const published = ctx.deskBridge.publishBoard({
-                  runId: spec.runId,
-                  ...(existingBoardId ? { boardId: existingBoardId } : {}),
-                  ...(prePublished?.libraryItemId
-                    ? { entryLibraryItemId: prePublished.libraryItemId }
-                    : {}),
-                  deliverableKey: key,
-                  title: req.title,
-                  summary: req.summary,
-                  appMode: req.app_mode,
-                  ...(req.app_icon ? { appIcon: normalizeAppIconSpec(req.app_icon) } : {}),
-                  presentationSurface: 'app_bundle',
-                  html: '',
-                  bundleStoragePath: stored.storagePath,
-                  bundleManifestJson: stored.manifestJson,
-                });
-                pendingBundleStoragePath = null;
-                publishedBoardPaths.add(req.bundle_dir);
-                publishedBoardPaths.add(normPath);
-                const existingIdx = state.deliverables.findIndex(
-                  (d) => d.boardId === published.boardId || d.path === normPath,
-                );
-                const deliverable: WorkerDeliverable = {
-                  path: normPath,
-                  title: req.title,
-                  artifactKind: 'html_preview',
-                  mimeType: 'text/html',
-                  bytes: stored.manifest.total_bytes,
-                  isBoard: true,
-                  boardId: published.boardId,
-                  libraryItemId: published.libraryItemId,
-                  presentationSurface: 'app_bundle',
-                };
-                if (existingIdx >= 0) state.deliverables[existingIdx] = deliverable;
-                else state.deliverables.push(deliverable);
-                publishedBoards.push({
-                  deliverable_key: key,
-                  board_id: published.boardId,
-                  library_item_id: published.libraryItemId,
-                  title: req.title,
-                  html_path: req.bundle_dir,
-                  presentation_surface: 'app_bundle',
-                  ...(verification.warnings.length > 0
-                    ? { warnings: [...verification.warnings] }
-                    : {}),
-                });
-                continue;
-              }
-              if (!req.html_path) {
-                failedBoards.push({
-                  deliverable_key: key,
-                  title: req.title,
-                  html_path: sourcePath,
-                  error: 'publish_boards item requires html_path or bundle_dir.',
-                });
-                continue;
-              }
-              let htmlRes: ReturnType<typeof resolveWorkerFile>;
-              try {
-                htmlRes = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, req.html_path);
-              } catch (err) {
-                if (
-                  err instanceof AiloraError &&
-                  (err.code === 'ERR_AUTH_FORBIDDEN' || err.code === 'ERR_POLICY_DENIED')
-                ) {
-                  return pathPolicyDenialFromError('finish', err, req.html_path);
-                }
-                throw err;
-              }
-              if (!existsSync(htmlRes.absPath)) {
-                failedBoards.push({
-                  deliverable_key: key,
-                  title: req.title,
-                  html_path: req.html_path,
-                  error: `Board HTML "${req.html_path}" not found.`,
-                });
-                continue;
-              }
-              const rawHtml = readFileSync(htmlRes.absPath, 'utf8');
-              const alreadySmokeVerified = hasValidHostHtmlSmokeReceiptForHtml(
-                ctx.db,
-                spec.runId,
-                rawHtml,
-              );
-              const verification = await verifyInteractiveAppHtml(rawHtml, {
-                runBrowserSmoke: !alreadySmokeVerified,
-                browserPort: ctx.browserSessionManager,
-                runId: spec.runId,
-              });
-              if (!verification.ok || !verification.verifiable) {
-                failedBoards.push({
-                  deliverable_key: key,
-                  title: req.title,
-                  html_path: req.html_path,
-                  error:
-                    verification.errors.join('; ') || 'Browser verification unavailable or failed.',
-                });
-                continue;
-              }
-              if (verification.smokeTestedInBrowser) {
-                recordHostHtmlSmokeReceipt(ctx.db, spec.runId, {
-                  rawHtml,
-                  sanitizedHtml: sanitizeBoardHtml(rawHtml),
-                });
-              }
-              const normPath = htmlRes.relPosix.replace(/^\//, '');
-              const prePublished = state.deliverables.find(
-                (d) => !d.isBoard && Boolean(d.libraryItemId) && d.path === normPath,
-              );
-              const published = ctx.deskBridge.publishBoard({
-                runId: spec.runId,
-                ...(existingBoardId ? { boardId: existingBoardId } : {}),
-                ...(prePublished?.libraryItemId
-                  ? { entryLibraryItemId: prePublished.libraryItemId }
-                  : {}),
-                deliverableKey: key,
-                title: req.title,
-                summary: req.summary,
-                appMode: req.app_mode,
-                ...(req.app_icon ? { appIcon: normalizeAppIconSpec(req.app_icon) } : {}),
-                presentationSurface: 'micro_card',
-                html: sanitizeBoardHtml(rawHtml),
-              });
-              publishedBoardPaths.add(req.html_path);
-              publishedBoardPaths.add(normPath);
-              const existingIdx = state.deliverables.findIndex(
-                (d) => d.boardId === published.boardId || d.path === normPath,
-              );
-              const deliverable: WorkerDeliverable = {
-                path: normPath,
-                title: req.title,
-                artifactKind: 'html_preview',
-                mimeType: 'text/html',
-                bytes: Buffer.byteLength(rawHtml, 'utf8'),
-                isBoard: true,
-                boardId: published.boardId,
-                libraryItemId: published.libraryItemId,
-                presentationSurface: 'micro_card',
-              };
-              if (existingIdx >= 0) state.deliverables[existingIdx] = deliverable;
-              else state.deliverables.push(deliverable);
-              publishedBoards.push({
-                deliverable_key: key,
-                board_id: published.boardId,
-                library_item_id: published.libraryItemId,
-                title: req.title,
-                html_path: req.html_path,
-                presentation_surface: 'micro_card',
-                ...(verification.warnings.length > 0
-                  ? { warnings: [...verification.warnings] }
-                  : {}),
-              });
-            } catch (err) {
-              purgeUnreferencedLibraryStoragePath(ctx.db, ctx.dataDir, pendingBundleStoragePath);
-              if (
-                err instanceof AiloraError &&
-                (err.code === 'ERR_AUTH_FORBIDDEN' || err.code === 'ERR_POLICY_DENIED')
-              ) {
-                return pathPolicyDenialFromError('finish', err, sourcePath);
-              }
-              failedBoards.push({
-                deliverable_key: key,
-                title: req.title,
-                html_path: sourcePath,
-                error: err instanceof Error ? err.message : 'Publish failed.',
-              });
-            }
-          }
-          ctx.deskBridge.flushEvents();
-          if (failedBoards.length > 0) {
-            return {
-              ok: false,
-              accepted: false,
-              partial: publishedBoards.length > 0,
-              published_boards: publishedBoards,
-              failed_boards: failedBoards,
-              error: `${failedBoards.length} of ${boardRequests.length} app(s) failed verification/publish: ${failedBoards
-                .map((b) => `${b.title}: ${b.error}`)
-                .join('; ')}`,
-            };
-          }
-        }
-
-        if (deliverable_paths && ctx.deskBridge) {
-          const allFinishBasenames = new Set(
-            deliverable_paths.map((p) => p.replace(/\\/g, '/').split('/').at(-1) ?? p),
-          );
-          const usedFinishTitles = new Set(state.deliverables.map((d) => d.title));
-          const chosenFinishTitles = new Map<string, string>();
-          for (const relPath of deliverable_paths) {
-            const normRequested = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-            if (isInternalDeliverablePath(relPath) || isInternalDeliverablePath(normRequested))
-              continue;
-            if (publishedBoardPaths.has(relPath) || publishedBoardPaths.has(normRequested))
-              continue;
-            let resolved: ReturnType<typeof resolveWorkerFile>;
-            try {
-              resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, relPath);
-            } catch (err) {
-              if (
-                err instanceof AiloraError &&
-                (err.code === 'ERR_AUTH_FORBIDDEN' || err.code === 'ERR_POLICY_DENIED')
-              ) {
-                return pathPolicyDenialFromError('finish', err, relPath);
-              }
-              throw err;
-            }
-            if (!existsSync(resolved.absPath) || !statSync(resolved.absPath).isFile()) continue;
-            const normRel = resolved.relPosix.replace(/^\//, '');
-            if (isInternalDeliverablePath(normRel, { workspaceSubdir: spec.workspaceSubdir }))
-              continue;
-            if (
-              state.deliverables.some(
-                (d) => Boolean(d.libraryItemId) && (d.path === relPath || d.path === normRel),
-              )
-            ) {
-              continue;
-            }
-            const bytes = readFileSync(resolved.absPath);
-            const mime = guessMimeType(resolved.absPath);
-            const kind = mime.includes('html')
-              ? 'html_preview'
-              : mime.includes('markdown') || resolved.absPath.endsWith('.md')
-                ? 'markdown'
-                : mime.startsWith('image/') || mime.startsWith('video/')
-                  ? 'media'
-                  : 'file';
-            const markdownText = kind === 'markdown' ? bytes.toString('utf8') : '';
-            const preferredTitle = derivePublishedCollectionTitle(
-              normRel,
-              markdownText,
-              undefined,
-              kind,
-            );
-            const baseName = normRel.split('/').at(-1) ?? normRel;
-            const titleCollidesWithSibling =
-              baseName !== preferredTitle &&
-              allFinishBasenames.has(preferredTitle) &&
-              !chosenFinishTitles.has(preferredTitle);
-            let deliverableTitle = preferredTitle;
-            if (usedFinishTitles.has(deliverableTitle) || titleCollidesWithSibling) {
-              deliverableTitle =
-                kind === 'markdown' && /^readme(?:\.|$)/i.test(baseName)
-                  ? baseName.replace(/\.(?:md|markdown)$/i, '')
-                  : baseName;
-            }
-            if (usedFinishTitles.has(deliverableTitle)) {
-              let suffix = 2;
-              while (usedFinishTitles.has(`${deliverableTitle} (${suffix})`)) suffix += 1;
-              deliverableTitle = `${deliverableTitle} (${suffix})`;
-            }
-            usedFinishTitles.add(deliverableTitle);
-            chosenFinishTitles.set(deliverableTitle, normRel);
-            const pub = ctx.deskBridge.publishLibraryItem({
-              runId: spec.runId,
-              title: deliverableTitle,
-              artifactKind: kind,
-              mimeType: mime,
-              bytes,
-              tags: ['worker_deliverable'],
-              sourcePath: normRel,
-            });
-            const deliverable: WorkerDeliverable = {
-              path: normRel,
-              title: deliverableTitle,
-              artifactKind: kind,
-              mimeType: mime,
-              bytes: bytes.byteLength,
-              libraryItemId: pub.libraryItemId,
-            };
-            const existingIndex = state.deliverables.findIndex((d) => d.path === normRel);
-            if (existingIndex >= 0) {
-              state.deliverables[existingIndex] = deliverable;
-            } else {
-              state.deliverables.push(deliverable);
-            }
-          }
-          ctx.deskBridge.flushEvents();
-        }
-
-        const pendingBriefAfter = getBriefRevisionStatus(ctx.db, spec.runId);
-        if (pendingBriefAfter.latest_version > 1 && pendingBriefAfter.pending) {
-          return {
-            ok: false,
-            accepted: false,
-            error: `任务要求已更新到第 ${pendingBriefAfter.latest_version} 版，尚未确认。请先按下一轮上下文中的最新要求核对产出，再重新调用 finish。`,
-          };
-        }
-        state.finishSummary = combinedFindings || cleanSummary;
-        state.finishAccepted = true;
-        withImmediateTx(ctx.db, () => {
-          appendAuditLog(ctx.db, {
-            actor: 'worker:builtin',
-            plane: 'capabilities',
-            action: 'worker.finish',
-            targetRef: spec.runId,
-            metadata: { deliverables: state.deliverables.length },
-          });
-        });
-        endStep(
-          undefined,
-          `整理并核验成果`,
-          'worker.finish',
-          true,
-          (combinedFindings || cleanSummary).slice(0, 4_000),
-          { deliverables: state.deliverables.length },
-          { summary: (combinedFindings || cleanSummary).slice(0, 60) },
-        );
-        return {
-          ok: true,
-          accepted: true,
-          published_boards: publishedBoards,
-          deliverables: state.deliverables
-            .filter((d) => !d.isBoard)
-            .map((d) => ({
-              title: d.title,
-              path: d.path.startsWith(`tasks/${spec.runId}/`)
-                ? d.path.slice(`tasks/${spec.runId}/`.length)
-                : d.path,
-              board_id: d.boardId,
-              library_item_id: d.libraryItemId,
-            })),
-        };
       },
     }),
   };

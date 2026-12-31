@@ -1,6 +1,13 @@
-import type { AgentProfileCard, DelegateWorkerInput } from '@ailora/protocol';
+import type { AgentProfileCard } from '@ailora/protocol';
 import { WORKER_ADAPTER_LABELS } from '@ailora/protocol';
 import type { InteractionToolsContext } from './shared.js';
+
+export interface DelegateRuntimeSelectionInput {
+  readonly worker_profile?:
+    'builtin' | 'codex' | 'claude_code' | 'acp' | 'http_agent' | 'a2a' | undefined;
+  readonly runtime_backend?: 'builtin' | 'acp' | 'a2a' | undefined;
+  readonly target_agent?: string | undefined;
+}
 
 export interface DelegateRuntimeSelection {
   readonly backend: 'builtin' | 'acp' | 'a2a';
@@ -23,7 +30,7 @@ export type DelegateRuntimeSelectionResult =
  */
 export async function resolveDelegateRuntimeSelection(
   ctx: Pick<InteractionToolsContext, 'runtimeProfiles'>,
-  input: Pick<DelegateWorkerInput, 'worker_profile' | 'runtime_backend' | 'target_agent'>,
+  input: DelegateRuntimeSelectionInput,
 ): Promise<DelegateRuntimeSelectionResult> {
   const defaultSelection: DelegateRuntimeSelection = {
     backend: 'builtin',

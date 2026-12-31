@@ -175,7 +175,6 @@ export function createVcsTools(
     spec,
     ctx,
     workspaceDir,
-    state,
     localPolicyDenial,
     toolIdemKey,
     cachedIdempotentResult,
@@ -245,6 +244,11 @@ export function createVcsTools(
         delete_paths,
         idempotency_key,
       }) => {
+        if (isReadOnlyMode) {
+          return localPolicyDenial('github', 'read_only_workspace', {
+            metadata: { action, owner, repo },
+          });
+        }
         if (!ctx.githubConnector) {
           return {
             ok: false,
@@ -413,6 +417,17 @@ export function createVcsTools(
               'Inbound email runs cannot invoke the host git binary without an isolated Desk workflow.',
           };
         }
+        if (
+          isReadOnlyMode &&
+          action !== 'status' &&
+          action !== 'diff' &&
+          action !== 'log' &&
+          action !== 'show'
+        ) {
+          return localPolicyDenial('git', 'read_only_workspace', {
+            metadata: { action },
+          });
+        }
         const sid = startStep(
           '正在处理 Git：' + action,
           'worker.git',
@@ -453,140 +468,5 @@ export function createVcsTools(
     }),
 
     workspace_snapshot: createWorkspaceSnapshotTool(toolsCtx, options),
-
-    workspace_checkpoint: tool({
-      description:
-        'Create a lightweight file-level checkpoint snapshot of the current task workspace (excluding .snapshots/node_modules/.git/tool-outputs).',
-      inputSchema: z.object({
-        label: z.string().min(1).max(80).default('manual'),
-      }),
-      execute: async ({ label }) => {
-        const sid = startStep(
-          '正在建立工作区快照',
-          'worker.workspace_checkpoint',
-          '创建快照：' + label,
-        );
-        try {
-          const snap = createWorkspaceSnapshot({
-            db: ctx.db,
-            dataDir: ctx.dataDir,
-            workspaceSubdir: spec.workspaceSubdir,
-            runId: spec.runId,
-            label,
-          });
-          endStep(
-            sid,
-            '工作区快照：' + label,
-            'worker.workspace_checkpoint',
-            true,
-            '已记录 ' + snap.file_count + ' 个文件（' + snap.bytes + ' 字节）。',
-            { snapshot_id: snap.id, file_count: snap.file_count },
-            { label },
-          );
-          return {
-            ok: true,
-            snapshot_id: snap.id,
-            label: snap.label,
-            file_count: snap.file_count,
-            bytes: snap.bytes,
-            created_at: snap.created_at,
-          };
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Snapshot failed';
-          endStep(sid, '工作区快照失败', 'worker.workspace_checkpoint', false, msg, {}, { label });
-          return { ok: false, error: msg };
-        }
-      },
-    }),
-
-    workspace_restore: tool({
-      description:
-        'Restore the task workspace to a previously created snapshot (removes files added after the snapshot and restores modified/removed files).',
-      inputSchema: z.object({
-        snapshot_id: z.string().min(1).max(80),
-      }),
-      execute: async ({ snapshot_id }) => {
-        if (isReadOnlyMode) {
-          return localPolicyDenial('workspace_restore', 'read_only_workspace', {
-            metadata: { snapshot_id },
-          });
-        }
-        const sid = startStep(
-          '正在恢复工作区快照',
-          'worker.workspace_restore',
-          '恢复快照：' + snapshot_id,
-        );
-        try {
-          const res = restoreWorkspaceSnapshot({
-            db: ctx.db,
-            dataDir: ctx.dataDir,
-            workspaceSubdir: spec.workspaceSubdir,
-            runId: spec.runId,
-            snapshotId: snapshot_id,
-          });
-          bumpWorkspaceVersion(ctx.db, spec.runId);
-          state.writtenContentHashes.clear();
-          endStep(
-            sid,
-            '恢复工作区快照',
-            'worker.workspace_restore',
-            true,
-            '恢复了 ' +
-              res.restored_files.length +
-              ' 个文件，移除了 ' +
-              res.removed_files.length +
-              ' 个新增文件。',
-            { snapshot_id, restored: res.restored_files.length, removed: res.removed_files.length },
-            { snapshot_id },
-          );
-          return {
-            ok: true,
-            snapshot_id,
-            restored_files: res.restored_files,
-            removed_files: res.removed_files,
-          };
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Restore failed';
-          endStep(
-            sid,
-            '恢复工作区快照失败',
-            'worker.workspace_restore',
-            false,
-            msg,
-            {},
-            { snapshot_id },
-          );
-          return { ok: false, error: msg };
-        }
-      },
-    }),
-
-    workspace_diff: tool({
-      description:
-        'Compare the current task workspace against a saved snapshot and list added, removed and modified files.',
-      inputSchema: z.object({
-        snapshot_id: z.string().min(1).max(80),
-      }),
-      execute: async ({ snapshot_id }) => {
-        try {
-          const diff = diffWorkspaceSnapshot({
-            db: ctx.db,
-            dataDir: ctx.dataDir,
-            workspaceSubdir: spec.workspaceSubdir,
-            runId: spec.runId,
-            snapshotId: snapshot_id,
-          });
-          return {
-            ok: true,
-            snapshot_id,
-            added: diff.added,
-            removed: diff.removed,
-            modified: diff.modified,
-          };
-        } catch (err) {
-          return { ok: false, error: err instanceof Error ? err.message : 'Diff failed' };
-        }
-      },
-    }),
   };
 }

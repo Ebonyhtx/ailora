@@ -609,13 +609,22 @@ export function nextHeartbeatDueMs(db: DatabaseSync, nowMs: number): number {
   // engagement; explicit pending approvals/checkpoints stay exempt and wake promptly, and
   // deferral never extends past the Lane 4 bounded ceilings (5m window / 30m reflection).
   if (earliest <= nowMs) {
+    const hasDuePendingEvent = state.pending_events.some((event) => {
+      const at = Date.parse(event.available_at);
+      return Number.isFinite(at) && at <= nowMs;
+    });
     const dueWindow = findDueHeartbeatWindow(nowMs, user.timezone, state.last_window_key);
     const windowMaxReached =
-      dueWindow !== null && nowMs - dueWindow.dueAtMs >= HEARTBEAT_WINDOW_MAX_DEFER_MS;
+      !hasDuePendingEvent &&
+      dueWindow !== null &&
+      nowMs - dueWindow.dueAtMs >= HEARTBEAT_WINDOW_MAX_DEFER_MS;
     const reflectionMaxReached =
-      reflection !== null && nowMs - reflection.dueAtMs >= HEARTBEAT_REFLECTION_MAX_DEFER_MS;
+      !hasDuePendingEvent &&
+      reflection !== null &&
+      reflection.dueAtMs <= nowMs &&
+      nowMs - reflection.dueAtMs >= HEARTBEAT_REFLECTION_MAX_DEFER_MS;
     const deferUntil =
-      dueWindow !== null
+      dueWindow !== null && !hasDuePendingEvent
         ? getLiveMainStreamDeferUntilMs(db, nowMs)
         : getActiveEngagementDeferUntilMs(db, nowMs);
     if (

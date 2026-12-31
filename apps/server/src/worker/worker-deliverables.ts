@@ -218,16 +218,8 @@ export async function completeWorkerRun(params: {
   readonly forceAcceptancePassed: boolean;
   readonly stepIndexRef: { current: number };
 }): Promise<WorkerRunResult> {
-  const {
-    spec,
-    ctx,
-    state,
-    appMode,
-    summaryRaw,
-    round,
-    forceAcceptancePassed,
-    stepIndexRef,
-  } = params;
+  const { spec, ctx, state, appMode, summaryRaw, round, forceAcceptancePassed, stepIndexRef } =
+    params;
   const role: SubagentRole = spec.agentRole ?? 'worker';
   if (role !== 'worker') {
     const summary = sanitizeWorkerSummary(summaryRaw, spec.title, state.deliverables);

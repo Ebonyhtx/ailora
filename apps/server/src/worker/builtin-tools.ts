@@ -1,14 +1,17 @@
 import type { ToolSet } from 'ai';
 import {
   AiloraError,
+  SUBAGENT_FORBIDDEN_TOOL_NAMES,
   assertToolAllowedForRole,
-  SANDBOX_DEPENDENT_WORKER_TOOLS,
-  toolsForProfileNames,
+  isBuiltinSubagentTemplate,
+  toolsForSubagentTemplate,
   type AgentToolProfile,
+  type SubagentTemplate,
 } from '@ailora/protocol';
 import { prepareSandboxWorkspaceDir } from '../config/workspace-fs.js';
 import { PluginService } from '../db/plugin-store.js';
 import type { WorkerExecutionContext, WorkerTaskSpec } from './adapter.js';
+import { loadCustomSubagentTemplate } from './custom-agent-templates.js';
 import { loadReadHashes } from './run-state.js';
 import {
   applyFuzzyPatchHunk,
@@ -30,7 +33,6 @@ import { createDeliveryTools } from './tools/delivery-tools.js';
 import { createExternalTools } from './tools/external-tools.js';
 import { createFsTools } from './tools/fs-tools.js';
 import { createMcpTools } from './tools/mcp-tools.js';
-import { createMediaTools } from './tools/media-tools.js';
 import { createSandboxTools } from './tools/sandbox-tools.js';
 import {
   SANDBOX_TOOLS_BLOCKED_ON_SCOPE_CLEANUP_FAILURE,
@@ -79,25 +81,45 @@ export type {
 const REPAIR_REPLAY_TOOL_NAMES = new Set([
   'save_skill',
   'git',
-  'workspace_checkpoint',
-  'workspace_restore',
-  'shell_job_start',
-  'shell_job_poll',
-  'shell_job_write',
-  'shell_job_kill',
+  'workspace_snapshot',
+  'shell_job',
   'run_tests',
   'run_build',
   'browser',
   'commit_goal_changes',
   'send_email',
   'update_plan',
-  'finish',
+  'publish',
+  'send_message',
 ]);
 
+function hasEnabledMcpComponentsInDb(db: WorkerExecutionContext['db']): boolean {
+  try {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM plugin_components c
+         JOIN plugins p ON p.name = c.plugin_name
+         WHERE p.enabled = 1
+           AND c.component_type = 'mcp'
+           AND c.enabled = 1
+           AND c.approval_state = 'approved'
+           AND c.approved_digest IS NOT NULL
+           AND c.approved_digest = c.digest
+           AND c.status NOT IN ('invalid', 'unsupported', 'quarantined', 'unavailable', 'needs_approval')`,
+      )
+      .get() as { cnt: number } | undefined;
+    return Number(row?.cnt ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Constructs Ailora's canonical built-in worker toolset: workspace file tools,
- * structured code tools (unified `git` / `apply_patch` / snapshots), sandbox shell,
- * web/MCP/browser tools, plan/steering coordination and `finish`.
+ * Constructs Ailora's canonical ADR-0123 converged subagent toolset filtered strictly by
+ * `toolsForSubagentTemplate(template, ...)` (4 built-in specialist templates `research` 7/8,
+ * `worker` 22/23, `browser` 8, `email` 4 + custom `workspace/agents/<slug>.md`).
+ * Zero dual-registered legacy tools exist on this surface.
  */
 export function createBuiltinWorkerTools(
   spec: WorkerTaskSpec,
@@ -157,6 +179,52 @@ export function createBuiltinWorkerTools(
     capabilityBlockedEvents: [],
   };
 
+  const template: SubagentTemplate =
+    options?.template ??
+    (typeof spec.metadata?.['template'] === 'string' && spec.metadata['template'].trim()
+      ? (spec.metadata['template'].trim() as SubagentTemplate)
+      : 'worker');
+  const isInboundEmailOrigin =
+    ctx.originChannel === 'inbound_email' || spec.metadata?.['origin_channel'] === 'inbound_email';
+  const hasEnabledMcpServers = options?.hasEnabledMcpServers ?? hasEnabledMcpComponentsInDb(ctx.db);
+  const sandboxAvailable = ctx.sandboxAvailable ?? Boolean(ctx.sandboxClient);
+
+  let resolvedAllowedTools: string[];
+  let effectiveReadOnly =
+    options?.readOnly === true || spec.metadata?.['read_only'] === true || template === 'research';
+  if (isBuiltinSubagentTemplate(template)) {
+    resolvedAllowedTools = toolsForSubagentTemplate(template, {
+      hasEnabledMcpServers,
+      inboundEmail: isInboundEmailOrigin,
+      sandboxAvailable,
+    });
+  } else if (options?.customTemplateConfig) {
+    effectiveReadOnly =
+      effectiveReadOnly || options.customTemplateConfig.baseTemplate === 'research';
+    resolvedAllowedTools = toolsForSubagentTemplate(template, {
+      hasEnabledMcpServers,
+      customConfig: options.customTemplateConfig,
+      inboundEmail: isInboundEmailOrigin,
+      sandboxAvailable,
+    });
+  } else {
+    const customLoaded = loadCustomSubagentTemplate(ctx.dataDir, template, {
+      hasEnabledMcpServers,
+      inboundEmail: isInboundEmailOrigin,
+      sandboxAvailable,
+    });
+    if (customLoaded) {
+      effectiveReadOnly = effectiveReadOnly || customLoaded.baseTemplate === 'research';
+      resolvedAllowedTools = [...customLoaded.resolvedTools];
+    } else {
+      resolvedAllowedTools = toolsForSubagentTemplate('worker', {
+        hasEnabledMcpServers,
+        inboundEmail: isInboundEmailOrigin,
+        sandboxAvailable,
+      });
+    }
+  }
+
   const toolsCtx = createWorkerToolsContext({
     spec,
     ctx,
@@ -164,19 +232,16 @@ export function createBuiltinWorkerTools(
     state,
     ...(options?.audioTranscriber ? { audioTranscriber: options.audioTranscriber } : {}),
   });
-  const fsTools = createFsTools(toolsCtx);
-  const mediaTools = createMediaTools(toolsCtx);
+  const fsTools = createFsTools(toolsCtx, { readOnly: effectiveReadOnly });
   const skillTools = createSkillTools(toolsCtx);
-  const vcsTools = createVcsTools(toolsCtx);
-  const sandboxTools = createSandboxTools(toolsCtx);
+  const vcsTools = createVcsTools(toolsCtx, { readOnly: effectiveReadOnly });
+  const sandboxTools = createSandboxTools(toolsCtx, { readOnly: effectiveReadOnly });
   const externalTools = createExternalTools(toolsCtx);
-  const mcpTools = createMcpTools(toolsCtx);
+  const mcpTools = createMcpTools(toolsCtx, { readOnlyOnly: effectiveReadOnly });
   const deliveryTools = createDeliveryTools(toolsCtx);
 
   const tools: ToolSet = {
     read: fsTools.read,
-    read_library: fsTools.read_library,
-    ...mediaTools,
     ...skillTools,
     write: fsTools.write,
     edit: fsTools.edit,
@@ -188,6 +253,7 @@ export function createBuiltinWorkerTools(
     ...externalTools,
     ...mcpTools,
     ...deliveryTools,
+    ...(options?.extraTools ?? {}),
   };
 
   try {
@@ -195,7 +261,9 @@ export function createBuiltinWorkerTools(
   } catch {
     // Minimal harnesses without plugin tables fail closed on MCP calls instead.
   }
-  const allowedToolNames = new Set(toolsForProfileNames(role));
+  const allowedToolNames = new Set(
+    resolvedAllowedTools.filter((name) => !SUBAGENT_FORBIDDEN_TOOL_NAMES.has(name)),
+  );
   const guarded: Record<string, unknown> = {};
   let scopeMutexTail: Promise<void> = Promise.resolve();
   const withScopeMutex = async <T>(run: () => Promise<T>): Promise<T> => {
@@ -212,30 +280,16 @@ export function createBuiltinWorkerTools(
     }
   };
   const goalBound = typeof spec.metadata?.['goal_id'] === 'string';
-  const isInboundEmailOrigin =
-    ctx.originChannel === 'inbound_email' || spec.metadata?.['origin_channel'] === 'inbound_email';
   for (const [name, entry] of Object.entries(tools)) {
-    // ADR-0040 structural profile boundary + defense in depth: tools outside the role
-    // profile or using main-only inline conversation execution are never exposed here.
+    // ADR-0040 / ADR-0123 structural profile + template boundary: tools outside the
+    // resolved template toolset or forbidden for subagents are never exposed here.
+    if (SUBAGENT_FORBIDDEN_TOOL_NAMES.has(name)) continue;
     if (!shouldExposeWorkerSessionTool(name, allowedToolNames)) continue;
     // Goal CAS commit is visible only to a Run explicitly bound to a Goal workspace.
     if (name === 'commit_goal_changes' && !goalBound) continue;
     // ADR-0100: inbound-email runs never install persistent custom skill playbooks, execute
     // unsandboxed host git binaries, or initiate unconfirmed MCP discovery probes/spawns.
-    if (
-      isInboundEmailOrigin &&
-      (name === 'save_skill' || name === 'git' || name === 'mcp_list_tools')
-    ) {
-      continue;
-    }
-    // ADR-0066: when the runtime probe reports no usable sandbox (no broker/Docker/image),
-    // sandbox-dependent tools are hidden so the model is not shown tools guaranteed to fail.
-    // Direct calls remain fail-closed through the handlers above.
-    if (
-      ctx.sandboxAvailable === false &&
-      role === 'worker' &&
-      (SANDBOX_DEPENDENT_WORKER_TOOLS as readonly string[]).includes(name)
-    ) {
+    if (isInboundEmailOrigin && (name === 'save_skill' || name === 'git' || name === 'mcp')) {
       continue;
     }
     const toolEntry = entry as {
@@ -264,15 +318,22 @@ export function createBuiltinWorkerTools(
           error: 'Waiting for the user before continuing.',
         };
       }
+      const shellJobCleanupExempt =
+        name === 'shell_job' &&
+        args[0] !== null &&
+        typeof args[0] === 'object' &&
+        ((args[0] as { action?: unknown }).action === 'kill' ||
+          (args[0] as { action?: unknown }).action === 'list');
       if (
         state.sandboxScopeCleanupFailed &&
-        SANDBOX_TOOLS_BLOCKED_ON_SCOPE_CLEANUP_FAILURE.has(name)
+        SANDBOX_TOOLS_BLOCKED_ON_SCOPE_CLEANUP_FAILURE.has(name) &&
+        !shellJobCleanupExempt
       ) {
         return {
           ok: false,
           skill_scope_cleanup_failed: true,
           error:
-            'Sandbox tools are blocked until earlier sandbox jobs are confirmed stopped. Retry read_skill (or shell_job_kill) to finish cleanup, or report back to the user.',
+            'Sandbox tools are blocked until earlier sandbox jobs are confirmed stopped. Retry read_skill (or shell_job(action="kill")) to finish cleanup, or report back to the user.',
         };
       }
       if (!SKILL_SCOPE_EXEMPT_TOOLS.has(name)) {

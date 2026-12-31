@@ -283,11 +283,9 @@ export function resolveWorkspacePath(
     });
   }
   if (rawClean.includes(':')) {
-    throw new AiloraError(
-      'ERR_AUTH_FORBIDDEN',
-      'Workspace paths cannot contain colon separators',
-      { details: { reason_code: 'workspace_path_outside' } },
-    );
+    throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Workspace paths cannot contain colon separators', {
+      details: { reason_code: 'workspace_path_outside' },
+    });
   }
   const rawSegments = rawClean.split('/');
   if (rawSegments.includes('..')) {
@@ -339,7 +337,10 @@ export function resolveWorkspacePath(
   return {
     absPath: safe.absPath,
     workspaceRelPath: relFromWs === '.' ? '' : relFromWs,
-    dataRelPath: relFromWs && relFromWs !== '.' ? `${SHARED_WORKSPACE_ROOT_DIR}/${relFromWs}` : SHARED_WORKSPACE_ROOT_DIR,
+    dataRelPath:
+      relFromWs && relFromWs !== '.'
+        ? `${SHARED_WORKSPACE_ROOT_DIR}/${relFromWs}`
+        : SHARED_WORKSPACE_ROOT_DIR,
   };
 }
 
@@ -419,7 +420,10 @@ function deriveRunShortId(runId: string): string {
   const alnum = stripped.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
   if (alnum.length >= 8) return alnum.slice(0, 12);
   if (alnum.length > 0) return alnum;
-  return createHash('sha256').update(runId || randomUUID(), 'utf8').digest('hex').slice(0, 10);
+  return createHash('sha256')
+    .update(runId || randomUUID(), 'utf8')
+    .digest('hex')
+    .slice(0, 10);
 }
 
 /**
@@ -514,7 +518,11 @@ export function hasActiveGitWorktreeMarker(runDirAbs: string): boolean {
     }
     const wtGitPath = join(runDirAbs, 'wt', '.git');
     const wtGitStat = lstatOrNull(wtGitPath, 'ERR_AUTH_FORBIDDEN');
-    if (wtGitStat && !wtGitStat.isSymbolicLink() && (wtGitStat.isFile() || wtGitStat.isDirectory())) {
+    if (
+      wtGitStat &&
+      !wtGitStat.isSymbolicLink() &&
+      (wtGitStat.isFile() || wtGitStat.isDirectory())
+    ) {
       return true;
     }
   } catch {
@@ -637,8 +645,7 @@ export function projectGoalWorkspaceToSharedDir(
     throw new AiloraError('ERR_VALIDATION', `Invalid goalId "${input.goalId}"`);
   }
   const goalRow = db.prepare('SELECT id FROM goals WHERE id = ?').get(input.goalId) as
-    | { id: string }
-    | undefined;
+    { id: string } | undefined;
   if (!goalRow) {
     throw new AiloraError('ERR_NOT_FOUND', `Goal "${input.goalId}" not found`);
   }

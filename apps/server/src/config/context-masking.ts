@@ -473,9 +473,10 @@ export function extractToolResultIds(message: MaskableModelMessage): string[] {
  * message trajectory so providers never return HTTP 400 from orphaned tool results or
  * unmatched tool calls.
  */
-export function assertPairedToolMessagesIntegrity(
-  messages: readonly MaskableModelMessage[],
-): { readonly ok: boolean; readonly issues: readonly string[] } {
+export function assertPairedToolMessagesIntegrity(messages: readonly MaskableModelMessage[]): {
+  readonly ok: boolean;
+  readonly issues: readonly string[];
+} {
   const issues: string[] = [];
   let cursor = 0;
   while (cursor < messages.length) {
@@ -501,7 +502,9 @@ export function assertPairedToolMessagesIntegrity(
         const resultIds = extractToolResultIds(messages[cursor]!);
         for (const id of resultIds) {
           if (!expectedIds.has(id)) {
-            issues.push(`Tool result "${id}" at index ${cursor} has no matching assistant tool-call`);
+            issues.push(
+              `Tool result "${id}" at index ${cursor} has no matching assistant tool-call`,
+            );
           }
           seenIds.add(id);
         }
@@ -609,7 +612,7 @@ export function maskModelTrajectoryObservations<T extends MaskableModelMessage>(
         typeof rawOutput === 'object' &&
         (rawOutput as { type?: unknown }).type === 'content' &&
         Array.isArray((rawOutput as { value?: unknown }).value) &&
-        ((rawOutput as { value: unknown[] }).value).some(
+        (rawOutput as { value: unknown[] }).value.some(
           (item) =>
             item &&
             typeof item === 'object' &&
@@ -783,10 +786,9 @@ export function spillOversizedToolOutput(input: ToolOutputSpillInput): ToolOutpu
       .replace(/[^a-z0-9_-]+/g, '_')
       .slice(0, 40) || 'tool';
   const ts = Math.trunc(input.nowMs ?? Date.now());
-  const shortId = stableDigest(`${ts}:${safeTool}:${input.rawText.slice(0, 512)}:${randomUUID()}`).slice(
-    0,
-    8,
-  );
+  const shortId = stableDigest(
+    `${ts}:${safeTool}:${input.rawText.slice(0, 512)}:${randomUUID()}`,
+  ).slice(0, 8);
   const filename = `${ts}-${safeTool}-${shortId}.txt`;
   const spillAbsPath = join(input.spillDir, filename);
   const displayDirRel = (input.displayDirRel ?? '.scratch/tool-outputs')

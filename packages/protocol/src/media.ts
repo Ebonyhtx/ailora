@@ -23,14 +23,7 @@ export type ReadModality = z.infer<typeof ReadModalitySchema>;
 /**
  * Local-first audio transcription runtime bounds (`ffmpeg` + `<dataDir>/voice/venv` `sherpa-onnx`
  * with zero silent cloud fallback), backing adaptive `read` for audio/video files.
- * Legacy standalone `inspect_image` / `transcribe_audio` tool input schemas below are `@deprecated`
- * and kept temporarily only for `apps/server/src/worker/tools/media-tools.ts` until Stage 1 WS-B
- * migrates it to unified `read`.
  */
-
-/** @deprecated ADR-0123 Stage 0.2: kept for `worker/tools/media-tools.ts` until WS-B migration to unified `read`. */
-export const WORKER_INSPECT_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
-
 export const TRANSCRIBE_AUDIO_MIN_SEGMENT_SECONDS = 5;
 export const TRANSCRIBE_AUDIO_DEFAULT_SEGMENT_SECONDS = 60;
 export const TRANSCRIBE_AUDIO_MAX_SEGMENT_SECONDS = 300;
@@ -41,71 +34,7 @@ export const TRANSCRIBE_AUDIO_MAX_DURATION_SECONDS = 3600;
 
 export const TRANSCRIBE_AUDIO_MAX_INLINE_CHARS = 12_000;
 
-/**
- * @deprecated ADR-0123 Stage 0.2: replaced by unified `ReadInputSchema` (`read`). Kept only for
- * `apps/server/src/worker/tools/media-tools.ts` until Stage 1 WS-B removes legacy `inspect_image`.
- */
-export const WorkerInspectImageInputSchema = z
-  .object({
-    path: z
-      .string()
-      .min(1)
-      .max(512)
-      .describe('Workspace-relative path to an image file (PNG, JPEG, WebP, or GIF).'),
-    question: z
-      .string()
-      .min(1)
-      .max(1000)
-      .optional()
-      .describe('Optional specific question, OCR extraction target, or detail focus.'),
-  })
-  .strict();
-/** @deprecated ADR-0123 Stage 0.2: replaced by `ReadInput`. */
-export type WorkerInspectImageInput = z.infer<typeof WorkerInspectImageInputSchema>;
-
 export const TRANSCRIBE_AUDIO_LANGUAGE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{1,15}$/;
-
-/**
- * @deprecated ADR-0123 Stage 0.2: replaced by unified `ReadInputSchema` (`read` with
- * `start_sec`/`end_sec`). Kept only for `apps/server/src/worker/tools/media-tools.ts` until
- * Stage 1 WS-B removes legacy `transcribe_audio`.
- */
-export const TranscribeAudioInputSchema = z
-  .object({
-    path: z.string().min(1).max(512).describe('Workspace-relative path to an audio or video file.'),
-    language: z
-      .string()
-      .min(2)
-      .max(16)
-      .regex(
-        TRANSCRIBE_AUDIO_LANGUAGE_RE,
-        'Language hint must start with an alphanumeric character',
-      )
-      .optional()
-      .describe('Optional language hint (e.g. "zh", "en", "auto").'),
-    segment_seconds: z
-      .number()
-      .int()
-      .min(TRANSCRIBE_AUDIO_MIN_SEGMENT_SECONDS)
-      .max(TRANSCRIBE_AUDIO_MAX_SEGMENT_SECONDS)
-      .default(TRANSCRIBE_AUDIO_DEFAULT_SEGMENT_SECONDS)
-      .describe('Chunk duration in seconds for timestamped segmentation (5-300, default 60).'),
-    max_duration_seconds: z
-      .number()
-      .int()
-      .min(TRANSCRIBE_AUDIO_MIN_MAX_DURATION_SECONDS)
-      .max(TRANSCRIBE_AUDIO_MAX_DURATION_SECONDS)
-      .default(TRANSCRIBE_AUDIO_DEFAULT_MAX_DURATION_SECONDS)
-      .describe('Maximum audio duration to transcribe in seconds (10-3600, default 1800).'),
-    output_path: z
-      .string()
-      .min(1)
-      .max(512)
-      .optional()
-      .describe('Optional workspace-relative file path to write the full timestamped transcript.'),
-  })
-  .strict();
-export type TranscribeAudioInput = z.infer<typeof TranscribeAudioInputSchema>;
 
 export const TranscribeAudioSegmentSchema = z
   .object({

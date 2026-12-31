@@ -29,7 +29,7 @@ import {
   type WsServerFrame,
 } from '@ailora/protocol';
 import { ConnectorPolicyStore, PreapprovalStore, type ApprovalGate } from '../approval/index.js';
-import { appendAuditLog, PluginService } from '../db/index.js';
+import { appendAuditLog, appendEventLog, PluginService, withImmediateTx } from '../db/index.js';
 
 import type { ThreadProgressCoordinator } from './progress.js';
 import { type ModelGateway } from '../llm/index.js';
@@ -63,6 +63,7 @@ import {
 } from '../config/bundle-origin.js';
 
 import type { MainTurnRouter } from './main-turn-router.js';
+import type { ThreadCascadeStopHook, ThreadInboxCoordinator } from './thread-inbox-coordinator.js';
 import type { RunControlFn } from './tools.js';
 import type { RealtimeWsHub, WsSendSink } from './ws-hub.js';
 import {
@@ -347,6 +348,18 @@ export interface CreateInteractionAppDeps {
   readonly voiceService?: VoiceInteractionService | undefined;
   /** ADR-0120: optional PWA Web Push / VAPID delivery service port. */
   readonly webPush?: WebPushServicePort | undefined;
+  /** ADR-0123: Lane 1 async inbox coordinator (`POST /api/threads/:id/messages` 202 Accepted & sidepanel ack). */
+  readonly inboxCoordinator?: ThreadInboxCoordinator | undefined;
+  /** ADR-0123: cascading stop hook for active thread subagents/jobs on Stop, `/stop`, thread delete, or Day-0 reset. */
+  readonly onCascadeStopThread?: ThreadCascadeStopHook | undefined;
+  /** ADR-0123: wakes/resumes a paused/awaiting subagent when approval `changes_requested` injects an instruction. */
+  readonly onSubagentInstruction?:
+    | ((info: {
+        readonly threadId: string;
+        readonly runId: string;
+        readonly messageId: string;
+      }) => void)
+    | undefined;
 }
 
 // ADR-0097: Safe read-only Brotli/Gzip compression for `/api/*` JSON responses.
@@ -1767,7 +1780,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
               }
               recentHits.push(nowMs);
               bridgeChatRateByToken.set(activeTokenId, recentHits);
-              bridgeChatInFlightByKey.add(inFlightKey);
               try {
                 appendAuditLog(deps.db, {
                   actor: `bridge:${activeTokenId}`,
@@ -1783,6 +1795,88 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
               } catch {
                 // Best-effort audit logging.
               }
+              if (deps.inboxCoordinator) {
+                const nowIso = new Date().toISOString();
+                const userMsgId = `msg_${randomUUID()}`;
+                const traceId = `brg_${randomUUID().slice(0, 12)}`;
+                try {
+                  withImmediateTx(deps.db, () => {
+                    const contentObj = { text: trimmedText };
+                    deps.db
+                      .prepare(
+                        `INSERT INTO messages (
+                           id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at,
+                           cited_claim_ids_json
+                         ) VALUES (?, ?, 'user', ?, NULL, NULL, 0, ?, '[]')`,
+                      )
+                      .run(userMsgId, targetThreadId, JSON.stringify(contentObj), nowIso);
+                    deps.db
+                      .prepare('UPDATE threads SET updated_at = ? WHERE id = ?')
+                      .run(nowIso, targetThreadId);
+                    appendEventLog(deps.db, {
+                      eventType: 'message.created',
+                      entityType: 'message',
+                      entityId: userMsgId,
+                      payload: {
+                        message_id: userMsgId,
+                        thread_id: targetThreadId,
+                        role: 'user',
+                        content: contentObj,
+                      },
+                      createdAt: nowIso,
+                    });
+                    deps.inboxCoordinator!.enqueue({
+                      threadId: targetThreadId,
+                      kind: 'user_message',
+                      senderRole: 'user',
+                      sourceMessageId: userMsgId,
+                      priority: 0,
+                      payload: {
+                        text: trimmedText,
+                        trace_id: traceId,
+                      },
+                      nowIso,
+                    });
+                  });
+                  if (!detached) {
+                    deps.browserSessionManager.bridge.sendChatAcceptedAck(
+                      activeTokenId,
+                      {
+                        threadId: targetThreadId,
+                        requestId: frame.request_id,
+                        userMessageId: userMsgId,
+                      },
+                      activeConn ?? undefined,
+                    );
+                  }
+                } catch (err) {
+                  if (!(err instanceof AiloraError)) {
+                    logger.error(
+                      { err, threadId: targetThreadId },
+                      'Bridge chat_send async enqueue failed',
+                    );
+                  }
+                  if (
+                    !detached &&
+                    deps.browserSessionManager?.bridge.isActiveConnection(
+                      activeTokenId,
+                      activeConn ?? undefined,
+                    )
+                  ) {
+                    safeSendFrame(ws, {
+                      type: 'error',
+                      ...(frame.request_id ? { request_id: frame.request_id } : {}),
+                      code: err instanceof AiloraError ? err.code : 'ERR_INTERNAL',
+                      message:
+                        err instanceof AiloraError
+                          ? err.message.slice(0, 500)
+                          : 'Internal server error',
+                    });
+                  }
+                }
+                return;
+              }
+              bridgeChatInFlightByKey.add(inFlightKey);
               void deps.router
                 .handleUserTurn({
                   threadId: targetThreadId,
@@ -1800,12 +1894,15 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
                     ) {
                       return;
                     }
-                    safeSendFrame(ws, {
-                      type: 'chat_ack',
-                      ...(frame.request_id ? { request_id: frame.request_id } : {}),
-                      thread_id: targetThreadId,
-                      user_message_id: outcome.userMessage.id,
-                    });
+                    deps.browserSessionManager.bridge.sendChatAcceptedAck(
+                      activeTokenId,
+                      {
+                        threadId: targetThreadId,
+                        requestId: frame.request_id,
+                        userMessageId: outcome.userMessage.id,
+                      },
+                      activeConn ?? undefined,
+                    );
                   },
                   (err: unknown) => {
                     if (!(err instanceof AiloraError)) {
@@ -1850,6 +1947,15 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
                 return;
               }
               deps.router.stopThreadGeneration(targetThreadId);
+              if (deps.inboxCoordinator) {
+                void deps.inboxCoordinator
+                  .stopThread(targetThreadId, { cascade: true, reason: 'user_stopped' })
+                  .catch(() => undefined);
+              } else if (deps.onCascadeStopThread) {
+                void Promise.resolve(
+                  deps.onCascadeStopThread(targetThreadId, 'user_stopped'),
+                ).catch(() => undefined);
+              }
               // ADR-0111 (S5): Emergency stop from Side Panel must also cancel active worker
               // runs on this thread and close active extension-tab browser sessions so background
               // workers cannot immediately re-attach chrome.debugger.

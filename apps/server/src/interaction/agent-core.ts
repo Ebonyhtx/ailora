@@ -18,10 +18,7 @@ import {
   type ModelModalCapabilities,
   type SandboxRuntimeStatus,
 } from '@ailora/protocol';
-import {
-  maskOldVisualObservations,
-  type MaskableModelMessage,
-} from '../config/context-masking.js';
+import { maskOldVisualObservations, type MaskableModelMessage } from '../config/context-masking.js';
 import { buildPrefixStablePrompt, type ApiProtocol, type ModelCapabilities } from '../llm/index.js';
 import {
   buildContextBudgetBreakdown,
@@ -166,12 +163,14 @@ export const AILORA_SELF_KNOWLEDGE_CONTRACT = [
  * Deterministically measures `main`'s Layer 1 fixed prefix token footprint (`sysTok + toolsTok`)
  * against `MAIN_FIXED_PREFIX_TOKEN_BUDGET` (`5_000`) using the exact active Stage 0.2 toolset.
  */
-export function measureMainFixedPrefixTokens(options: {
-  readonly hasEnabledMcpServers?: boolean | undefined;
-  readonly inboundEmail?: boolean | undefined;
-  readonly sandboxAvailable?: boolean | undefined;
-  readonly extraSystemText?: string | undefined;
-} = {}): {
+export function measureMainFixedPrefixTokens(
+  options: {
+    readonly hasEnabledMcpServers?: boolean | undefined;
+    readonly inboundEmail?: boolean | undefined;
+    readonly sandboxAvailable?: boolean | undefined;
+    readonly extraSystemText?: string | undefined;
+  } = {},
+): {
   readonly toolNames: readonly string[];
   readonly toolCount: number;
   readonly systemTokens: number;

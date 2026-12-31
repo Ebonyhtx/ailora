@@ -55,3 +55,5 @@ export * from './host-agent-detect.js';
 export * from './host-agent-installer.js';
 export * from './host-agent-login.js';
 export * from './same-host-runner.js';
+export * from './agent-loop-runtime.js';
+export * from './subagent-tools.js';

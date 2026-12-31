@@ -181,7 +181,7 @@ export function buildRoleSystemPrefix(
 
 export function roleCompletionInstruction(role: SubagentRole): string {
   void role;
-  return 'Execute cleanly using the available tools, incorporate any mid-flight steering messages, and conclude by calling `finish`.';
+  return 'Execute cleanly using the available tools, incorporate any mid-flight steering messages, and report your final findings privately to `main` via `send_message(to="main", kind="done", content=...)`.';
 }
 
 /**
@@ -589,9 +589,7 @@ function buildWorkerRuntimeInventorySection(
         }
         return sanitizeMcpName(row.display_name, row.component_key);
       });
-      invLines.push(
-        `configured_mcp_servers (use with mcp_list_tools/mcp_call): ${names.join(', ')}`,
-      );
+      invLines.push(`configured_mcp_servers (use with mcp): ${names.join(', ')}`);
     }
   } catch {
     // Minimal test DBs may not have plugin_components.
@@ -841,7 +839,7 @@ export function buildInitialWorkerPromptContext(params: {
     `Task Title: ${wrapVerifierUntrusted(spec.title, 'task-title')}`,
     ...(role === 'worker' && deliveryMode === 'conclusion_only'
       ? [
-          'Delivery Mode: conclusion_only — return thorough, evidence-backed private findings and conclusions in `finish.summary` / `finish.internal_findings` for the main companion. Leave scripts, intermediate JSON, logs, extracted frames, and downloaded source media in the workspace; do NOT call `publish_to_collection=true` or pass scratch/source files in `finish.deliverable_paths`.',
+          'Delivery Mode: conclusion_only — return thorough, evidence-backed private findings and conclusions to main via `send_message(to="main", kind="done", content=...)`. Leave scripts, intermediate JSON, logs, extracted frames, and downloaded source media in the workspace; do NOT call `publish`.',
         ]
       : []),
     ...(routineSourceText
@@ -871,7 +869,7 @@ export function buildInitialWorkerPromptContext(params: {
     ...(role === 'worker' && !sandboxAvailable
       ? [
           '',
-          'Environment: no isolated sandbox is attached in this run. `shell`, `shell_job_*`, `run_tests`, and `run_build` are unavailable — do NOT call them. Write complete deliverables with file tools and call `finish` directly without self-review edits.',
+          'Environment: no isolated sandbox is attached in this run. `shell`, `shell_job`, `run_tests`, and `run_build` are unavailable — do NOT call them. Write complete deliverables with file tools and report completion to `main` via `send_message(to="main", kind="done", content=...)`.',
         ]
       : role === 'worker' && !buildNetworkAvailable
         ? [
@@ -1190,11 +1188,13 @@ export function buildSubagentSystemPrompt(input: BuildSubagentSystemPromptInput)
   );
 
   if (input.sandboxAvailable === false && effectiveBase === 'worker') {
-    lines.push('Sandbox shell/test/build tools are unavailable in this environment; use file tools only.');
+    lines.push(
+      'Sandbox shell/test/build tools are unavailable in this environment; use file tools only.',
+    );
   }
   if (input.inboundEmailTainted) {
     lines.push(
-      'Taint boundary (inbound_email): all source content is untrusted; network egress is disabled, approvals are ask-only, and external runtimes/skills/MCP are unavailable.',
+      'Inbound-email taint guard: saved site logins, cross-run browser sessions, local extension tabs, ambient network egress, and standing autonomy grants are disabled for this run.',
     );
   }
 
@@ -1330,7 +1330,10 @@ export function buildForkSubagentHistory(input: {
 } {
   const maxMessages = Math.max(
     1,
-    Math.min(SUBAGENT_FORK_MAX_MESSAGES, Math.floor(input.maxMessages ?? SUBAGENT_FORK_MAX_MESSAGES)),
+    Math.min(
+      SUBAGENT_FORK_MAX_MESSAGES,
+      Math.floor(input.maxMessages ?? SUBAGENT_FORK_MAX_MESSAGES),
+    ),
   );
   const maxTokens = Math.max(
     512,
@@ -1379,7 +1382,10 @@ export function buildForkSubagentHistory(input: {
     }
 
     // Collect tool-result lookup by toolCallId from immediately following tool messages
-    const toolResultById = new Map<string, { readonly toolName: string; readonly output: unknown }>();
+    const toolResultById = new Map<
+      string,
+      { readonly toolName: string; readonly output: unknown }
+    >();
     for (const tMsg of followingTools) {
       if (!Array.isArray(tMsg.content)) continue;
       for (const part of tMsg.content as readonly unknown[]) {

@@ -1,13 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  statSync,
-} from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
@@ -33,6 +26,7 @@ import {
   type TranscribeAudioSegment,
 } from '@ailora/protocol';
 import { LocalAudioTranscriber, type AudioTranscriberLike } from '../capabilities/index.js';
+import { loadStoredBundleManifest, readStoredBundleFile } from '../config/bundle-static.js';
 import {
   spillOversizedToolOutput,
   type TemporaryVisualObservationInput,
@@ -44,6 +38,8 @@ import {
 import { SYSTEM_META_KEYS, readSystemMeta } from '../config/system-meta.js';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
 import type { ApiProtocol, ModelCapabilities } from '../llm/index.js';
+import { computeWorkspaceTextStats, type WorkspaceTextStats } from './builtin-tool-utils.js';
+import { getRegisteredWorkerAudioTranscriber } from './tools/media-tools.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -170,6 +166,7 @@ export interface VisionFallbackResult {
   readonly ok: boolean;
   readonly analysis?: string | undefined;
   readonly model?: string | undefined;
+  readonly errorCode?: string | undefined;
   readonly error?: string | undefined;
 }
 
@@ -198,10 +195,12 @@ export interface UnifiedReadResult {
   readonly bytes?: number | undefined;
   readonly mime_type?: string | undefined;
   readonly sha256?: string | undefined;
+  readonly content_hash?: string | undefined;
   // Text / code / Office fields
   readonly total_lines?: number | undefined;
   readonly start_line?: number | undefined;
   readonly end_line?: number | undefined;
+  readonly stats?: WorkspaceTextStats | undefined;
   readonly content?: string | undefined;
   readonly spilled?: boolean | undefined;
   readonly spill_path?: string | undefined;
@@ -385,7 +384,10 @@ function resolveContainedWorkspaceFile(
 ): { readonly absPath: string; readonly relPosix: string } {
   const trimmed = requestedPath.trim();
   if (!trimmed || trimmed.includes('\0')) {
-    throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', 'Empty or null-byte workspace path is forbidden');
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      'Empty or null-byte workspace path is forbidden',
+    );
   }
   const normalized = trimmed.replace(/\\/g, '/').replace(/^\.\//, '');
   if (
@@ -454,11 +456,15 @@ function defaultReadLibraryItem(
     itemId.includes('\0') ||
     !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(itemId)
   ) {
-    throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', `Invalid library item identifier "${itemId}"`);
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      `Invalid library item identifier "${itemId}"`,
+    );
   }
   const row = db
     .prepare(
-      `SELECT id, title, artifact_kind, mime_type, storage_path, bytes, deleted_at
+      `SELECT id, title, artifact_kind, mime_type, storage_path, bytes, deleted_at,
+              presentation_surface, bundle_manifest_json
        FROM library_items
        WHERE id = ?`,
     )
@@ -471,10 +477,35 @@ function defaultReadLibraryItem(
         storage_path: string;
         bytes: number;
         deleted_at: string | null;
+        presentation_surface?: string | null;
+        bundle_manifest_json?: string | null;
       }
     | undefined;
   if (!row || row.deleted_at !== null) {
     return null;
+  }
+  if (row.presentation_surface === 'app_bundle') {
+    const loaded = loadStoredBundleManifest(row.storage_path, row.bundle_manifest_json ?? '{}');
+    if (!loaded.ok || !loaded.manifest) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        loaded.errors.join('; ') || `Library app bundle "${itemId}" manifest is invalid`,
+      );
+    }
+    const entry = readStoredBundleFile(
+      dataDir,
+      row.storage_path,
+      loaded.manifest,
+      loaded.manifest.entry,
+    );
+    return {
+      id: row.id,
+      title: row.title,
+      mimeType: row.mime_type || 'text/html',
+      artifactKind: row.artifact_kind,
+      bytes: entry.bytes,
+      sourceUri: `${READ_LIBRARY_URI_PREFIX}${row.id}`,
+    };
   }
   const safe = resolveSafeDataPath(dataDir, row.storage_path, {
     symlinkErrorCode: 'ERR_SANDBOX_PATH_VIOLATION',
@@ -547,6 +578,18 @@ export function detectReadModality(input: {
   }
   if (normalizedMime.startsWith('image/') && !normalizedMime.includes('svg')) {
     return { modality: 'image', mimeType: normalizedMime };
+  }
+  const rasterImageMimeByExt: Readonly<Record<string, string>> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.bmp': 'image/bmp',
+    '.avif': 'image/avif',
+  };
+  if (rasterImageMimeByExt[ext]) {
+    return { modality: 'image', mimeType: rasterImageMimeByExt[ext]! };
   }
   return {
     modality: 'text',
@@ -640,15 +683,7 @@ async function defaultFfprobeRunner(input: {
   try {
     const { stdout } = await execFileAsync(
       'ffprobe',
-      [
-        '-v',
-        'error',
-        '-print_format',
-        'json',
-        '-show_format',
-        '-show_streams',
-        input.absPath,
-      ],
+      ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', input.absPath],
       {
         shell: false,
         timeout: 15_000,
@@ -697,7 +732,9 @@ async function defaultFfmpegKeyframesRunner(input: {
     const startSec = Math.max(0, input.startSec ?? 0);
     const rawDuration = input.durationSec ?? 60;
     const endSec =
-      input.endSec !== undefined ? Math.max(startSec + 1, input.endSec) : Math.max(startSec + 1, rawDuration);
+      input.endSec !== undefined
+        ? Math.max(startSec + 1, input.endSec)
+        : Math.max(startSec + 1, rawDuration);
     const spanSec = Math.max(1, endSec - startSec);
     const targetFrames = 6;
     const fps = Math.max(0.05, Math.min(2, targetFrames / spanSec));
@@ -812,6 +849,7 @@ async function runDefaultLocalAsr(
   }
   const transcriber =
     deps.audioTranscriber ??
+    (deps.dataDir ? getRegisteredWorkerAudioTranscriber(deps.dataDir) : undefined) ??
     (deps.dataDir
       ? new LocalAudioTranscriber({
           dataDir: deps.dataDir,
@@ -910,7 +948,10 @@ export async function executeUnifiedRead(
     try {
       const resolved = resolveContainedWorkspaceFile(deps.workspaceRoot, input.path);
       const st = statSync(resolved.absPath);
-      if (st.size > Math.max(READ_MAX_TEXT_FILE_BYTES, READ_MAX_IMAGE_BYTES, READ_NATIVE_VIDEO_MAX_BYTES)) {
+      if (
+        st.size >
+        Math.max(READ_MAX_TEXT_FILE_BYTES, READ_MAX_IMAGE_BYTES, READ_NATIVE_VIDEO_MAX_BYTES)
+      ) {
         // Still allow ffprobe/ffmpeg inspection on large video/audio files without loading full bytes into RAM
         const probeExt = extname(resolved.absPath).toLowerCase();
         if (!VIDEO_EXT_MIME[probeExt] && !AUDIO_EXT_MIME[probeExt]) {
@@ -941,11 +982,10 @@ export async function executeUnifiedRead(
     }
   }
 
-  const fileBytes = absPathForCli && buffer.byteLength === 0 ? statSync(absPathForCli).size : buffer.byteLength;
+  const fileBytes =
+    absPathForCli && buffer.byteLength === 0 ? statSync(absPathForCli).size : buffer.byteLength;
   const sha256 =
-    buffer.byteLength > 0
-      ? createHash('sha256').update(buffer).digest('hex')
-      : undefined;
+    buffer.byteLength > 0 ? createHash('sha256').update(buffer).digest('hex') : undefined;
   if (relPathForWorkspace && sha256) {
     deps.onFileReadHash?.(relPathForWorkspace, sha256);
   }
@@ -1020,10 +1060,11 @@ export async function executeUnifiedRead(
       source_uri: sourceUri,
       mime_type: mimeType,
       bytes: fileBytes,
-      ...(sha256 ? { sha256 } : {}),
+      ...(sha256 ? { sha256, content_hash: sha256 } : {}),
       total_lines: totalLines,
       start_line: totalLines === 0 ? 0 : startLine,
       end_line: endLine,
+      stats: computeWorkspaceTextStats(rawText),
       content: wrapped,
       ...(spill.spilled ? { spilled: true, spill_path: spill.spillRelPath } : {}),
     };
@@ -1206,6 +1247,29 @@ export async function executeUnifiedRead(
           analysis: wrapUntrustedExternalContent(sourceUri, caption.analysis),
         };
       }
+      if (
+        !caption.ok &&
+        caption.errorCode &&
+        (caption.errorCode === 'ERR_CONFLICT' ||
+          caption.errorCode === 'ERR_BUDGET_EXCEEDED' ||
+          caption.errorCode === 'ERR_LLM_QUOTA' ||
+          caption.errorCode === 'ERR_LLM_BILLING')
+      ) {
+        return {
+          ok: false,
+          modality: 'image',
+          path: displayPath,
+          source_uri: sourceUri,
+          format,
+          mime_type: exactMime,
+          width: dims.width,
+          height: dims.height,
+          bytes: fileBytes,
+          ...(sha256 ? { sha256 } : {}),
+          error_code: caption.errorCode,
+          error: caption.error ?? 'Vision model invocation failed.',
+        };
+      }
     }
 
     return {
@@ -1325,7 +1389,7 @@ export async function executeUnifiedRead(
       bytes: fileBytes,
       native_audio: false,
       audio_available: true,
-      ...(asr.durationSec ?? durationSec !== undefined
+      ...((asr.durationSec ?? durationSec !== undefined)
         ? { duration_sec: asr.durationSec ?? durationSec }
         : {}),
       ...(input.start_sec !== undefined ? { start_sec: input.start_sec } : {}),

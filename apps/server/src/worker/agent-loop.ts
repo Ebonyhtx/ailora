@@ -4,6 +4,7 @@ import {
   AiloraError,
   SOFT_DELEGATION_NUDGE_HEAVY_STEPS,
   TOOL_OUTPUT_SPILL_DEFAULT_BYTES,
+  type LlmStreamActivityEvent,
   type SubagentTemplate,
 } from '@ailora/protocol';
 import {
@@ -50,7 +51,16 @@ export interface AgentLoopStepInfo {
   readonly inboxInjectedCount: number;
   readonly visualObservationsInjected: number;
   readonly softDelegationNudgeInjected: boolean;
+  readonly stepResponseMessages: readonly ModelMessage[];
 }
+
+export type AgentLoopStepDecision = void | {
+  readonly stop: true;
+  readonly status: 'completed' | 'failed';
+  readonly text?: string | undefined;
+  readonly errorCode?: string | undefined;
+  readonly errorMessage?: string | undefined;
+};
 
 export interface AgentLoopInput {
   readonly role: 'main' | 'subagent';
@@ -62,6 +72,8 @@ export interface AgentLoopInput {
   readonly scenario?: ModelScenario | undefined;
   readonly tier?: Exclude<ModelTier, 'embedding'> | undefined;
   readonly systemPrompt: string;
+  readonly systemBlocks?:
+    readonly { readonly text: string; readonly cacheControl?: boolean | undefined }[] | undefined;
   readonly initialMessages: readonly ModelMessage[];
   readonly tools: ToolSet;
   readonly apiProtocol?: ApiProtocol | undefined;
@@ -79,11 +91,14 @@ export interface AgentLoopInput {
   /** When true (default for `main`), streams text deltas via `gateway.streamText`. */
   readonly streaming?: boolean | undefined;
   readonly pollInbox?:
-    (() => Promise<readonly AgentLoopInboxInjection[]> | readonly AgentLoopInboxInjection[]) | undefined;
+    | (() => Promise<readonly AgentLoopInboxInjection[]> | readonly AgentLoopInboxInjection[])
+    | undefined;
   readonly consumePendingVisualObservations?:
     (() => readonly TemporaryVisualObservationInput[]) | undefined;
   readonly onTextDelta?: ((delta: string) => void) | undefined;
-  readonly onStepComplete?: ((info: AgentLoopStepInfo) => void | Promise<void>) | undefined;
+  readonly onStepComplete?:
+    | ((info: AgentLoopStepInfo) => AgentLoopStepDecision | Promise<AgentLoopStepDecision>)
+    | undefined;
   readonly onPersistConversation?:
     ((messages: readonly ModelMessage[], stepIndex: number) => void | Promise<void>) | undefined;
   readonly onAsyncSoftCompact?:
@@ -96,6 +111,8 @@ export interface AgentLoopInput {
   readonly onSoftDelegationNudge?: ((consecutiveHeavySteps: number) => void) | undefined;
   readonly shouldStopAfterTool?:
     ((toolName: string, input: unknown, output: unknown) => boolean) | undefined;
+  readonly stopWhen?: (() => boolean) | undefined;
+  readonly onStreamProgress?: ((event: LlmStreamActivityEvent) => void) | undefined;
   readonly compactionSummaryProvider?: (() => string) | undefined;
 }
 
@@ -115,6 +132,7 @@ export interface AgentLoopResult {
   readonly compactedCount: number;
   readonly errorCode?: string | undefined;
   readonly errorMessage?: string | undefined;
+  readonly error?: unknown | undefined;
 }
 
 function extractStepToolCallSummaries(messages: readonly ModelMessage[]): {
@@ -411,13 +429,15 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
         tier,
         scenario,
         plane: (input.role === 'main' ? 'interaction' : 'capabilities') as
-          | 'interaction'
-          | 'capabilities',
+          'interaction' | 'capabilities',
         layer: (input.role === 'main' ? 'main' : 'worker') as 'main' | 'worker',
         usageScope: (input.role === 'main' ? 'main_turn' : 'worker') as 'main_turn' | 'worker',
         traceId: input.traceId,
         ...(input.runId ? { runId: input.runId } : {}),
         system: input.systemPrompt,
+        ...(input.systemBlocks && input.systemBlocks.length > 0
+          ? { systemBlocks: input.systemBlocks }
+          : {}),
         messages,
         tools: wrappedTools,
         maxSteps: 1,
@@ -425,6 +445,7 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
         ...(input.cacheKey ? { cacheKey: input.cacheKey } : {}),
         ...(input.prefixSha256 ? { prefixSha256: input.prefixSha256 } : {}),
         ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
+        ...(input.onStreamProgress ? { onStreamProgress: input.onStreamProgress } : {}),
       };
 
       if (streaming) {
@@ -492,6 +513,7 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
         compactedCount,
         errorCode,
         errorMessage,
+        error: err,
       };
     }
 
@@ -516,9 +538,7 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
     const pendingVisuals = input.consumePendingVisualObservations?.() ?? [];
     if (pendingVisuals.length > 0) {
       for (const visual of pendingVisuals) {
-        messages.push(
-          createTemporaryVisualObservationMessage(visual) as unknown as ModelMessage,
-        );
+        messages.push(createTemporaryVisualObservationMessage(visual) as unknown as ModelMessage);
       }
       hasFreshVisualForNextStep = true;
     }
@@ -557,7 +577,7 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
 
     // 8. Persist conversation snapshot & emit step hook
     await input.onPersistConversation?.(messages, stepsCompleted);
-    await input.onStepComplete?.({
+    const stepDecision = await input.onStepComplete?.({
       stepIndex: stepsCompleted,
       toolNames,
       text: stepText,
@@ -567,7 +587,27 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
       inboxInjectedCount: stepInboxCount,
       visualObservationsInjected: pendingVisuals.length,
       softDelegationNudgeInjected: softNudgeInjected,
+      stepResponseMessages,
     });
+    if (stepDecision && stepDecision.stop === true) {
+      return {
+        status: stepDecision.status,
+        text: stepDecision.text ?? lastText,
+        messages,
+        stepsCompleted,
+        totalInputTokens,
+        totalOutputTokens,
+        totalCacheReadTokens,
+        totalCostUsd,
+        provider: lastProvider,
+        model: lastModel,
+        softDelegationNudgeCount,
+        inboxInjectedCount,
+        compactedCount,
+        ...(stepDecision.errorCode ? { errorCode: stepDecision.errorCode } : {}),
+        ...(stepDecision.errorMessage ? { errorMessage: stepDecision.errorMessage } : {}),
+      };
+    }
 
     // 9. Repeat-call fuse (stop identical stagnant tool-call loops cleanly)
     if (hadToolCalls && signatures.length > 0) {
@@ -602,10 +642,12 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
       consecutiveRepeatCount = 0;
     }
 
-    // 10. Exit condition: explicit stop-after-tool (e.g. subagent called `send_message(kind='done')`)
-    //     OR pure text response with no pending visual observations or new inbox messages.
+    // 10. Exit condition: explicit stop-after-tool (e.g. subagent called `send_message(kind='done')`),
+    //     external stopWhen (approval/checkpoint/takeover suspension), OR pure text response with
+    //     no pending visual observations or new inbox messages.
     const shouldContinue =
       !tracker.stopRequested &&
+      !(input.stopWhen?.() === true) &&
       (hadToolCalls || pendingVisuals.length > 0 || stepInboxCount > 0);
     if (!shouldContinue) {
       const finalTokens = systemTokens + estimateMessagesTokens(messages);

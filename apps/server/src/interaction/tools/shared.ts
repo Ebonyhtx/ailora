@@ -105,9 +105,13 @@ export function createTurnCardState(): TurnCardState {
 }
 
 export function resolveUserTimezone(db: DatabaseSync): string {
-  const row = db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
-    { timezone: string } | undefined;
-  const tz = row?.timezone?.trim();
-  if (tz && tz !== 'local') return tz;
+  try {
+    const row = db.prepare('SELECT timezone FROM user_state WHERE id = 1').get() as
+      { timezone: string } | undefined;
+    const tz = row?.timezone?.trim();
+    if (tz && tz !== 'local') return tz;
+  } catch {
+    // Fall back safely when DB is unavailable or closed.
+  }
   return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
 }

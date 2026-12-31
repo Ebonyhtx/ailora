@@ -94,9 +94,8 @@ function isRawToolOutputOrUntrustedDump(text: string): boolean {
 function isMessageInboundEmailTainted(db: DatabaseSync, messageId: string): boolean {
   if (!messageId) return false;
   try {
-    const row = db
-      .prepare('SELECT content_json FROM messages WHERE id = ?')
-      .get(messageId) as { content_json?: string } | undefined;
+    const row = db.prepare('SELECT content_json FROM messages WHERE id = ?').get(messageId) as
+      { content_json?: string } | undefined;
     if (!row?.content_json) return false;
     const parsed = safeJsonParse<Record<string, unknown>>(row.content_json);
     return Boolean(parsed?.['email_source'] && typeof parsed['email_source'] === 'object');
@@ -1074,7 +1073,9 @@ export class MemorySteward {
     }
     const lastTurn = safeTurns[safeTurns.length - 1]!;
     const nowIso = lastTurn.nowIso ?? new Date().toISOString();
-    const renderedTurns = safeTurns.map((turn, idx) => `[Turn ${idx}] ${turn.userText}`).join('\n\n');
+    const renderedTurns = safeTurns
+      .map((turn, idx) => `[Turn ${idx}] ${turn.userText}`)
+      .join('\n\n');
     const contextHeader = lastTurn.recentContextText?.trim()
       ? `Recent context (read-only disambiguation):\n${lastTurn.recentContextText.trim()}\n\n`
       : '';

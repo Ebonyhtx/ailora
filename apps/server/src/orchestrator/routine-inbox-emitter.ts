@@ -9,10 +9,7 @@ import { enqueueInboxItem } from '../db/thread-inbox-store.js';
 import { projectModelText } from '../llm/index.js';
 
 export type RoutinePresetId =
-  | 'sop.digest.daily'
-  | 'sop.review.weekly'
-  | 'sop.library.triage'
-  | 'sop.reminder.deliver';
+  'sop.digest.daily' | 'sop.review.weekly' | 'sop.library.triage' | 'sop.reminder.deliver';
 
 export interface RoutinePresetCatalogItem {
   readonly id: RoutinePresetId;
@@ -94,8 +91,7 @@ export interface RoutineInboxEmitterOptions {
   readonly attentionGate?: RoutineAttentionGatePort | undefined;
   /** Immediate Lane 1 wakeup callback (e.g. `ThreadInboxCoordinator.wakeThread`). */
   readonly onInboxEnqueued?:
-    | ((threadId: string, item: ThreadInboxItem) => void | Promise<void>)
-    | undefined;
+    ((threadId: string, item: ThreadInboxItem) => void | Promise<void>) | undefined;
   /** Optional Web Push / capsule notification callback fired immediately on reminder/delivery. */
   readonly onWebPush?: ((payload: RoutineWebPushPayload) => void | Promise<void>) | undefined;
 }
@@ -187,11 +183,12 @@ function resolveDeliveryThreadId(db: DatabaseSync, preferredThreadId: string): s
     if (row) return row.id;
   }
   const mainRow = db.prepare("SELECT id FROM threads WHERE id = 'thread_main'").get() as
-    | { id: string }
-    | undefined;
+    { id: string } | undefined;
   if (mainRow) return mainRow.id;
   const fallback = db
-    .prepare("SELECT id FROM threads WHERE kind IN ('main', 'branch') ORDER BY created_at ASC LIMIT 1")
+    .prepare(
+      "SELECT id FROM threads WHERE kind IN ('main', 'branch') ORDER BY created_at ASC LIMIT 1",
+    )
     .get() as { id: string } | undefined;
   return fallback?.id ?? (clean || 'thread_main');
 }
@@ -219,7 +216,10 @@ export class RoutineInboxEmitter {
     const nowIso = input.nowIso ?? new Date().toISOString();
     const deliveryThreadId = resolveDeliveryThreadId(this.db, input.threadId);
     const cleanTitle = projectModelText(input.title).trim().slice(0, 240) || '提醒';
-    const cleanDetail = projectModelText(input.detail ?? input.title).trim().slice(0, 2000) || cleanTitle;
+    const cleanDetail =
+      projectModelText(input.detail ?? input.title)
+        .trim()
+        .slice(0, 2000) || cleanTitle;
     const dedupeKey =
       input.dedupeKey ??
       (input.routineId
@@ -304,9 +304,9 @@ export class RoutineInboxEmitter {
     if (!enqueued.deduplicated) {
       // Zero deferral: wake the inbox coordinator and Web Push immediately regardless of active chat.
       try {
-        void Promise.resolve(
-          this.options.onInboxEnqueued?.(deliveryThreadId, enqueued.item),
-        ).catch(() => undefined);
+        void Promise.resolve(this.options.onInboxEnqueued?.(deliveryThreadId, enqueued.item)).catch(
+          () => undefined,
+        );
       } catch {
         // Non-fatal wakeup error; durable inbox row remains persisted for drain.
       }
@@ -454,9 +454,9 @@ export class RoutineInboxEmitter {
 
     if (!enqueued.deduplicated) {
       try {
-        void Promise.resolve(
-          this.options.onInboxEnqueued?.(deliveryThreadId, enqueued.item),
-        ).catch(() => undefined);
+        void Promise.resolve(this.options.onInboxEnqueued?.(deliveryThreadId, enqueued.item)).catch(
+          () => undefined,
+        );
       } catch {
         // Non-fatal wakeup error.
       }

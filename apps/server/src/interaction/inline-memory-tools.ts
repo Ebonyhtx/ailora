@@ -1,10 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { tool, type ToolSet } from 'ai';
-import {
-  MemoryToolInputSchema,
-  TOOL_REGISTRY,
-  type MemoryToolInput,
-} from '@ailora/protocol';
+import { MemoryToolInputSchema, TOOL_REGISTRY, type MemoryToolInput } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import {
   buildLineDiff,
@@ -222,11 +218,7 @@ export function createInlineMemoryTools(ctx: InteractionToolsContext): ToolSet {
           });
           if (ctx.dataDir) {
             try {
-              ctx.projector?.exportMarkdownFiles(
-                ctx.dataDir,
-                nowIso,
-                resolveUserTimeZone(ctx.db),
-              );
+              ctx.projector?.exportMarkdownFiles(ctx.dataDir, nowIso, resolveUserTimeZone(ctx.db));
             } catch {
               // Best-effort markdown export.
             }

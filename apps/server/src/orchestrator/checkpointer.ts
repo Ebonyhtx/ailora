@@ -437,8 +437,7 @@ export class RunStore {
          ORDER BY created_at DESC, rowid DESC LIMIT 1`,
       )
       .get(runId) as { content: string } | undefined;
-    const lifecycleStatus =
-      run.status === 'escalated' ? 'failed' : run.status;
+    const lifecycleStatus = run.status === 'escalated' ? 'failed' : run.status;
 
     return SubagentInspectSummarySchema.parse({
       run_id: run.id,
@@ -447,11 +446,11 @@ export class RunStore {
       lane: run.lane ?? 'interactive',
       status: lifecycleStatus,
       steps_completed: stepsCompleted,
+      max_rounds: run.max_rounds,
       elapsed_ms: elapsedMs,
       written_files: writtenFiles,
-      last_error: lastErrorRow?.content ? lastErrorRow.content.slice(0, 1000) : null,
+      last_error: lastErrorRow?.content ? lastErrorRow.content.slice(0, 400) : null,
       ...(run.workspace_cwd ? { workspace_cwd: run.workspace_cwd } : {}),
-      created_at: run.created_at,
       updated_at: run.updated_at,
     });
   }

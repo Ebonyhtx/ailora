@@ -147,7 +147,10 @@ export function countActiveSubagentsByLane(
 export function assertSubagentLaneCapacity(
   db: DatabaseSync,
   lane: RunLane,
-  options?: { readonly excludeRunId?: string | undefined; readonly maxActiveOverride?: number | undefined },
+  options?: {
+    readonly excludeRunId?: string | undefined;
+    readonly maxActiveOverride?: number | undefined;
+  },
 ): { readonly activeCount: number; readonly maxActive: number } {
   const parsedLane = RunLaneSchema.parse(lane);
   const maxActive = options?.maxActiveOverride ?? maxActiveSubagentsForLane(parsedLane);

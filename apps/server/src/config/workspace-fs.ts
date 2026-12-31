@@ -455,8 +455,7 @@ export function prepareSandboxWorkspaceDir(rootDir: string, requestedPath: strin
   // ADR-0123 shared workspaces (`workspace` or `workspace/...`) must NOT create `-evidence` /
   // `-home` sibling directories inside `<dataDir>/workspace/`; per-run home lives in `local-exec-home`.
   const workspaceRel = target.relPosix.replace(/^\/+/u, '');
-  const isSharedWorkspace =
-    workspaceRel === 'workspace' || workspaceRel.startsWith('workspace/');
+  const isSharedWorkspace = workspaceRel === 'workspace' || workspaceRel.startsWith('workspace/');
   if (!isSharedWorkspace) {
     const evidenceRel = workspaceRel.length > 0 ? `${workspaceRel}-evidence` : 'evidence';
     const homeRel = workspaceRel.length > 0 ? `${workspaceRel}-home` : 'home';
@@ -1248,10 +1247,17 @@ function isSearchTextCandidate(relPath: string, mime: string): boolean {
   ) {
     return false;
   }
-  return lowerMime.startsWith('text/') || lowerMime.includes('json') || SHARED_SEARCH_TEXT_EXT_RE.test(relPath);
+  return (
+    lowerMime.startsWith('text/') ||
+    lowerMime.includes('json') ||
+    SHARED_SEARCH_TEXT_EXT_RE.test(relPath)
+  );
 }
 
-function readSmallUtf8IfLikelyText(absPath: string, maxBytes: number): {
+function readSmallUtf8IfLikelyText(
+  absPath: string,
+  maxBytes: number,
+): {
   readonly size: number;
   readonly mtimeIso: string;
   readonly text: string;
@@ -1329,7 +1335,12 @@ export function searchSharedWorkspaceFiles(
     }
   };
 
-  const walk = (absDir: string, relDir: string, depth: number, skipNames: ReadonlySet<string>): void => {
+  const walk = (
+    absDir: string,
+    relDir: string,
+    depth: number,
+    skipNames: ReadonlySet<string>,
+  ): void => {
     if (depth > maxDepth || visitedEntries > maxEntries || hits.length >= maxResults) return;
     if (!existsSync(absDir) || !isSafeWithinRoot(absDir)) return;
     let entries;

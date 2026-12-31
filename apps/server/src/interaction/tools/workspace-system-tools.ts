@@ -358,720 +358,755 @@ export function createWorkspaceSystemTools(
               ctx.onToolExecuted?.({ name: 'manage_plugins', summary, ok });
             };
 
-        try {
-          if (ctx.originChannel === 'inbound_email' && action !== 'list' && action !== 'inspect') {
-            return denied(
-              'Inbound email turns cannot install, modify, enable, disable, or delete plugins or MCP servers.',
-            );
-          }
-          if (action === 'list') {
-            const plugins = svc.listPlugins().map((plugin) => ({
-              ...wrapPluginForModel(plugin),
-              source_type: plugin.source_type,
-              ...(plugin.source_ref ? {} : { source_ref: null }),
-              archive_sha256: plugin.archive_sha256,
-              enabled: plugin.enabled,
-              status: plugin.status,
-              built_in: plugin.built_in === true,
-              installed_at: plugin.installed_at,
-              updated_at: plugin.updated_at,
-              components: plugin.components.map((comp) =>
-                wrapComponentSummaryForModel(summarizeComponentForTool(comp), plugin.name),
-              ),
-            }));
-            auditSummary('查看插件列表');
-            ctx.flushEvents();
-            return { ok: true, status: 'ok', plugins };
-          }
-
-          if (action === 'inspect') {
-            if (!plugin_name || !PluginNameSchema.safeParse(plugin_name).success) {
-              return validationError('plugin_name is required and must be a valid plugin name.');
-            }
-            const plugin = svc.getPlugin(plugin_name);
-            if (!plugin) return validationError(`Plugin "${plugin_name}" was not found.`);
-            const components = plugin.components.map((comp) =>
-              wrapComponentSummaryForModel(summarizeComponentForTool(comp), plugin.name),
-            );
-            auditSummary(`查看插件：${plugin.display_name}`);
-            ctx.flushEvents();
-            return {
-              ok: true,
-              status: 'ok',
-              plugin_name: plugin.name,
-              plugin: {
-                ...wrapPluginForModel(plugin),
-                source_type: plugin.source_type,
-                ...(plugin.source_ref ? {} : { source_ref: null }),
-                archive_sha256: plugin.archive_sha256,
-                manifest_sha256: plugin.manifest_sha256,
-                enabled: plugin.enabled,
-                status: plugin.status,
-                built_in: plugin.built_in === true,
-                installed_at: plugin.installed_at,
-                updated_at: plugin.updated_at,
-              },
-              components,
-            };
-          }
-
-          if (action === 'request_install') {
-            if (!source) {
-              return validationError(
-                'source is required for request_install (url or conversation draft).',
-              );
-            }
-            let preview;
-            if (source.kind === 'url') {
-              if (!ctx.pluginFetchArchive) {
-                return validationError(
-                  'Plugin URL download runtime is unavailable on this server.',
-                );
-              }
-              const bytes = await ctx.pluginFetchArchive({
-                url: source.url,
-                sha256: source.sha256,
-              });
-              preview = svc.stageArchive(bytes, {
-                sourceType: 'url',
-                sourceRef: source.url,
-                archiveSha256: source.sha256,
-              });
-            } else {
-              preview = svc.stageConversationSkill({
-                slug: source.draft.slug,
-                name: source.draft.name,
-                description: source.draft.description,
-                instructionsMd: source.draft.instructions_md,
-                allowedTools: source.draft.allowed_tools,
-                egressDomains: source.draft.egress_domains,
-              });
-            }
-            const components = preview.components.map((raw) => {
-              const config =
-                raw['config'] && typeof raw['config'] === 'object'
-                  ? (raw['config'] as Record<string, unknown>)
-                  : {};
-              return summarizeComponentForTool(
-                {
-                  component_type: String(raw['component_type'] ?? ''),
-                  component_key: String(raw['component_key'] ?? ''),
-                  display_name: String(raw['display_name'] ?? ''),
-                  source_path:
-                    typeof raw['source_path'] === 'string' ? raw['source_path'] : undefined,
-                  digest: String(raw['digest'] ?? ''),
-                  enabled: raw['enabled'] === true,
-                  status: String(raw['status'] ?? ''),
-                  approval_state: String(raw['approval_state'] ?? ''),
-                  allowed_tools: Array.isArray(raw['allowed_tools'])
-                    ? (raw['allowed_tools'] as string[])
-                    : [],
-                  egress_domains: Array.isArray(raw['egress_domains'])
-                    ? (raw['egress_domains'] as string[])
-                    : [],
-                  vetting_status:
-                    typeof raw['vetting_status'] === 'string' ? raw['vetting_status'] : null,
-                  quarantine_reason:
-                    typeof raw['quarantine_reason'] === 'string' ? raw['quarantine_reason'] : null,
-                  error:
-                    raw['error'] && typeof raw['error'] === 'object'
-                      ? (raw['error'] as Record<string, unknown>)
-                      : null,
-                  config,
-                },
-                config,
-              );
-            });
-            const componentsForModel = components.map((comp) =>
-              wrapComponentSummaryForModel(comp, preview.plugin_name),
-            );
-            const displayName = preview.display_name || preview.plugin_name;
-            const card = createPluginCard({
-              cardKind: 'plugin_setup',
-              title: `确认安装插件「${displayName}」`,
-              prompt:
-                source.kind === 'url'
-                  ? `从已校验的地址安装「${displayName}」吗？安装后仍需在插件页逐个批准需要授权的组件。`
-                  : `保存这份技能「${displayName}」吗？它只会在你确认后生效。`,
-              payload: {
-                operation: 'install',
-                ticket_id: preview.ticket_id,
-                plugin_name: preview.plugin_name,
-                display_name: preview.display_name,
-                version: preview.version,
-                description: preview.description,
-                source_type: preview.source_type,
-                source_ref: preview.source_ref,
-                archive_sha256: preview.archive_sha256,
-                manifest_sha256: preview.manifest_sha256,
-                warnings: preview.warnings,
-                components,
-              },
-              params: {
-                operation: 'install',
-                ticket_id: preview.ticket_id,
-                plugin_name: preview.plugin_name,
-              },
-              summary: `待确认安装插件：${displayName}`,
-            });
-            return {
-              ok: true,
-              status: 'pending_confirmation',
-              card_id: card.cardId,
-              plugin_name: preview.plugin_name,
-              components: componentsForModel,
-              note: 'An out-of-band confirmation card is shown. Nothing is installed until the user confirms; do not claim installation yet.',
-            };
-          }
-
-          if (action === 'install_skill') {
-            if (!skill_source) {
-              return validationError(
-                'skill_source is required for install_skill (directory, git, or https_skill).',
-              );
-            }
-            const workspaceRoot = ctx.dataDir ?? join(tmpdir(), 'ailora-interaction-plugins');
-            let preview;
-            if (skill_source.kind === 'directory') {
-              const rawDirPath = skill_source.local_path.trim();
-              if (!rawDirPath || rawDirPath.includes('\0')) {
-                return validationError('Invalid skill directory path.');
-              }
-              let relDirPath = rawDirPath;
-              if (isAbsolute(rawDirPath)) {
-                const rootResolved = resolve(workspaceRoot);
-                const candidateResolved = resolve(rawDirPath);
-                const rootCmp =
-                  process.platform === 'win32' ? rootResolved.toLowerCase() : rootResolved;
-                const candCmp =
-                  process.platform === 'win32'
-                    ? candidateResolved.toLowerCase()
-                    : candidateResolved;
-                if (candCmp !== rootCmp && !candCmp.startsWith(`${rootCmp}${sep}`)) {
-                  return denied(
-                    'Skill directory install must stay inside the workspace data directory.',
-                  );
-                }
-                relDirPath =
-                  candCmp === rootCmp ? '' : candidateResolved.slice(rootResolved.length + 1);
-              }
-              const safeDir = resolveSafeDataPath(workspaceRoot, relDirPath);
-              preview = svc.stageDirectory(safeDir.absPath, 'directory', {
-                preferredSkillName: skill_source.skill_name,
-                packageFormatHint: 'agentskills_dir_v1',
-                sourceRef: safeDir.relPosix,
-              });
-            } else {
-              const fetchSkill = ctx.skillFetchSource ?? ctx.capabilityBridge?.fetchSkillSource;
-              if (!fetchSkill) {
-                return validationError('Remote skill fetch runtime is unavailable on this server.');
-              }
-              const fetched = await fetchSkill(skill_source);
-              preview = svc.stageFiles(fetched.files, {
-                sourceType: fetched.sourceType,
-                sourceRef: fetched.sourceRef,
-                archiveSha256: fetched.archiveSha256,
-                preferredSkillName: fetched.preferredSkillName,
-                packageFormatHint: 'agentskills_dir_v1',
-              });
-            }
-
-            const components = preview.components.map((raw) => {
-              const config =
-                raw['config'] && typeof raw['config'] === 'object'
-                  ? (raw['config'] as Record<string, unknown>)
-                  : {};
-              return summarizeComponentForTool(
-                {
-                  component_type: String(raw['component_type'] ?? ''),
-                  component_key: String(raw['component_key'] ?? ''),
-                  display_name: String(raw['display_name'] ?? ''),
-                  source_path:
-                    typeof raw['source_path'] === 'string' ? raw['source_path'] : undefined,
-                  digest: String(raw['digest'] ?? ''),
-                  enabled: raw['enabled'] === true,
-                  status: String(raw['status'] ?? ''),
-                  approval_state: String(raw['approval_state'] ?? ''),
-                  allowed_tools: Array.isArray(raw['allowed_tools'])
-                    ? (raw['allowed_tools'] as string[])
-                    : [],
-                  egress_domains: Array.isArray(raw['egress_domains'])
-                    ? (raw['egress_domains'] as string[])
-                    : [],
-                  vetting_status:
-                    typeof raw['vetting_status'] === 'string' ? raw['vetting_status'] : null,
-                  quarantine_reason:
-                    typeof raw['quarantine_reason'] === 'string' ? raw['quarantine_reason'] : null,
-                  error:
-                    raw['error'] && typeof raw['error'] === 'object'
-                      ? (raw['error'] as Record<string, unknown>)
-                      : null,
-                  config,
-                },
-                config,
-              );
-            });
-            const skillComp = components.find((c) => c['component_type'] === 'skill');
-            const allowedTools = Array.isArray(skillComp?.['allowed_tools'])
-              ? (skillComp!['allowed_tools'] as string[])
-              : [];
-            const egressDomains = Array.isArray(skillComp?.['egress_domains'])
-              ? (skillComp!['egress_domains'] as string[])
-              : [];
-            const displayName = preview.display_name || preview.plugin_name;
-            const scriptNote =
-              preview.script_files.length > 0
-                ? `包含 ${preview.script_files.length} 个脚本文件（${preview.script_files.slice(0, 4).join(', ')}）`
-                : '不含可执行脚本';
-            const card = createPluginCard({
-              cardKind: 'plugin_setup',
-              title: `确认安装技能「${displayName}」`,
-              prompt: `确认安装技能「${displayName}」（${preview.file_list.length} 个文件，${scriptNote}，SHA-256 ${preview.manifest_sha256.slice(0, 12)}…）吗？确认后将立即启用并按声明权限生效。`,
-              payload: {
-                operation: 'install_skill',
-                ticket_id: preview.ticket_id,
-                plugin_name: preview.plugin_name,
-                display_name: preview.display_name,
-                version: preview.version,
-                description: preview.description,
-                package_format: preview.package_format,
-                source_type: preview.source_type,
-                source_ref: preview.source_ref,
-                archive_sha256: preview.archive_sha256,
-                manifest_sha256: preview.manifest_sha256,
-                file_list: preview.file_list,
-                script_files: preview.script_files,
-                has_scripts: preview.script_files.length > 0,
-                scopes: {
-                  allowed_tools: allowedTools,
-                  egress_domains: egressDomains,
-                },
-                warnings: preview.warnings,
-                components,
-              },
-              params: {
-                operation: 'install_skill',
-                ticket_id: preview.ticket_id,
-                plugin_name: preview.plugin_name,
-                expected_manifest_sha256: preview.manifest_sha256,
-              },
-              summary: `待确认安装技能：${displayName}`,
-            });
-            const componentsForModel = components.map((comp) =>
-              wrapComponentSummaryForModel(comp, preview.plugin_name),
-            );
-            return {
-              ok: true,
-              status: 'pending_confirmation',
-              card_id: card.cardId,
-              plugin_name: preview.plugin_name,
-              package_format: preview.package_format,
-              digest: preview.manifest_sha256,
-              file_count: preview.file_list.length,
-              script_files: preview.script_files.map((f) =>
-                wrapPluginMeta(`${preview.plugin_name}#script`, f, 240),
-              ),
-              allowed_tools: allowedTools,
-              egress_domains: egressDomains,
-              components: componentsForModel,
-              note: 'One out-of-band confirmation card is shown. Nothing is installed until the user confirms; do not claim the skill is active yet.',
-            };
-          }
-
-          if (action === 'register_mcp') {
-            if (!direct_mcp) {
-              return validationError('direct_mcp configuration is required for register_mcp.');
-            }
-            const proposal: DirectMcpProposal = direct_mcp;
-            const credHandles = new Set<string>();
-            let endpointOrCmd = '';
-            let mergedEnv: Record<string, string> | undefined;
-            let mergedHeaders: Record<string, string> | undefined;
-            if (proposal.transport === 'stdio') {
-              endpointOrCmd = proposal.command;
-              mergedEnv = { ...(proposal.env ?? {}) };
-              for (const [k, handle] of Object.entries(proposal.env_handles ?? {})) {
-                mergedEnv[k] = handle;
-                credHandles.add(handle);
-              }
-              for (const val of Object.values(mergedEnv)) {
-                if (val.trim().startsWith('cred://')) credHandles.add(val.trim());
-              }
-            } else {
-              endpointOrCmd = proposal.url;
-              mergedHeaders = { ...(proposal.headers ?? {}) };
-              for (const [k, handle] of Object.entries(proposal.headers_handles ?? {})) {
-                mergedHeaders[k] = handle;
-                credHandles.add(handle);
-              }
-              for (const val of Object.values(mergedHeaders)) {
-                if (val.trim().startsWith('cred://')) credHandles.add(val.trim());
-              }
-              if (proposal.auth?.credential_handle) {
-                credHandles.add(proposal.auth.credential_handle);
-              }
-            }
-            const authMode =
-              proposal.transport === 'stdio'
-                ? 'none'
-                : (proposal.auth?.mode ?? (credHandles.size > 0 ? 'surrogate_header' : 'none'));
-            const validated = validateDirectMcpConfig({
-              transport: proposal.transport,
-              endpoint_or_cmd: endpointOrCmd,
-              ...(proposal.transport === 'stdio' ? { args: proposal.args, cwd: proposal.cwd } : {}),
-              ...(mergedEnv ? { env: mergedEnv } : {}),
-              ...(mergedHeaders ? { headers: mergedHeaders } : {}),
-              ...(proposal.transport !== 'stdio' && proposal.allowlist
-                ? { allowlist: proposal.allowlist }
-                : {}),
-              auth_mode: authMode,
-              ...(proposal.transport !== 'stdio' && proposal.auth?.oauth
-                ? { oauth: proposal.auth.oauth as Record<string, unknown> }
-                : {}),
-              requireConfirmationForStdio: false,
-            });
-            const credentialHandleList = [...credHandles].sort();
-            const endpointSummary =
-              proposal.transport === 'stdio'
-                ? `${validated.endpointOrCmd}${proposal.args.length > 0 ? ` ${proposal.args.join(' ')}` : ''}`
-                : validated.endpointOrCmd;
-            const credNote =
-              credentialHandleList.length > 0
-                ? `使用凭据句柄：${credentialHandleList.join(', ')}`
-                : '不引用 Vault 凭据';
-            const card = createPluginCard({
-              cardKind: 'plugin_setup',
-              title: `确认接入 MCP 服务「${proposal.name}」`,
-              prompt: `确认以 ${proposal.transport} 方式接入「${proposal.name}」（${endpointSummary.slice(0, 180)}，${credNote}）吗？确认后将保存并在下一个任务中可用。`,
-              payload: {
-                operation: 'register_mcp',
-                plugin_name: proposal.name,
-                display_name: proposal.name,
-                source_type: 'direct_mcp',
-                source_ref: endpointSummary.slice(0, 400),
-                credential_handles: credentialHandleList,
-                direct_mcp: {
-                  name: proposal.name,
-                  transport: proposal.transport,
-                  endpoint_or_cmd: validated.endpointOrCmd,
-                  ...(proposal.transport === 'stdio'
-                    ? {
-                        args: [...proposal.args],
-                        ...(proposal.cwd ? { cwd: proposal.cwd } : {}),
-                      }
-                    : { allowlist: [...validated.allowlist] }),
-                  auth_mode: authMode,
-                  credential_handles: credentialHandleList,
-                  default_risk_tier: proposal.default_risk_tier,
-                  elicitation_policy: proposal.elicitation_policy,
-                },
-              },
-              params: {
-                operation: 'register_mcp',
-                plugin_name: proposal.name,
-                direct_mcp: proposal,
-              },
-              summary: `待确认接入 MCP：${proposal.name}`,
-            });
-            return {
-              ok: true,
-              status: 'pending_confirmation',
-              card_id: card.cardId,
-              server_name: wrapPluginMeta(`direct-mcp#${proposal.name}`, proposal.name, 120),
-              transport: proposal.transport,
-              endpoint_or_cmd: wrapPluginMeta(
-                `direct-mcp#${proposal.name}/endpoint`,
-                endpointSummary,
-                500,
-              ),
-              credential_handles: credentialHandleList,
-              note: 'One out-of-band confirmation card is shown. Nothing is registered until the user confirms; do not claim the MCP server is active yet.',
-            };
-          }
-
-          if (action === 'set_enabled') {
-            if (!plugin_name || !PluginNameSchema.safeParse(plugin_name).success) {
-              return validationError('plugin_name is required and must be a valid plugin name.');
-            }
-            if (typeof enabled !== 'boolean') {
-              return validationError('enabled (boolean) is required for set_enabled.');
-            }
-            const plugin = svc.getPlugin(plugin_name);
-            if (!plugin) return validationError(`Plugin "${plugin_name}" was not found.`);
-            if (plugin.built_in) {
-              return denied('Built-in system plugins cannot be enabled or disabled.');
-            }
-            let component: (typeof plugin.components)[number] | undefined;
-            if (component_type || component_key) {
-              if (!component_type || !component_key) {
-                return validationError(
-                  'component_type and component_key must be provided together.',
-                );
-              }
-              component = plugin.components.find(
-                (c) => c.component_type === component_type && c.component_key === component_key,
-              );
-              if (!component) {
-                return validationError(
-                  `Plugin component "${plugin_name}/${component_key}" was not found.`,
-                );
-              }
-            }
-            const operation = component ? 'component_set_enabled' : 'set_enabled';
-            const label = component ? component.display_name : plugin.display_name;
-            const card = createPluginCard({
-              cardKind: 'plugin_setup',
-              title: `${enabled ? '确认启用' : '确认禁用'}「${label}」`,
-              prompt: enabled
-                ? `启用「${label}」吗？它的能力会在下一个新的任务中生效。`
-                : `禁用「${label}」吗？正在运行的任务里对它的调用会立即停止。`,
-              payload: {
-                operation,
-                plugin_name: plugin.name,
-                display_name: plugin.display_name,
-                enabled,
-                ...(component
-                  ? {
-                      component_type: component.component_type,
-                      component_key: component.component_key,
-                      component: summarizeComponentForTool(component),
-                    }
-                  : {}),
-              },
-              params: {
-                operation,
-                plugin_name: plugin.name,
-                enabled,
-                ...(component
-                  ? {
-                      component_type: component.component_type,
-                      component_key: component.component_key,
-                    }
-                  : {}),
-              },
-              summary: `待确认${enabled ? '启用' : '禁用'}：${label}`,
-            });
-            return {
-              ok: true,
-              status: 'pending_confirmation',
-              card_id: card.cardId,
-              plugin_name: plugin.name,
-              ...(component
-                ? {
-                    components: [
-                      wrapComponentSummaryForModel(
-                        summarizeComponentForTool(component),
-                        plugin.name,
-                      ),
-                    ],
-                  }
-                : {}),
-              note: 'An out-of-band confirmation card is shown. Nothing changes until the user confirms.',
-            };
-          }
-
-          if (action === 'remove') {
-            if (!plugin_name || !PluginNameSchema.safeParse(plugin_name).success) {
-              return validationError('plugin_name is required and must be a valid plugin name.');
-            }
-            const plugin = svc.getPlugin(plugin_name);
-            if (!plugin) return validationError(`Plugin "${plugin_name}" was not found.`);
-            if (plugin.built_in) {
-              return denied('Built-in system plugins cannot be removed.');
-            }
-            const components = plugin.components.map((comp) => summarizeComponentForTool(comp));
-            const componentsForModel = components.map((comp) =>
-              wrapComponentSummaryForModel(comp, plugin.name),
-            );
-            const card = createPluginCard({
-              cardKind: 'plugin_setup',
-              title: `确认移除插件「${plugin.display_name}」`,
-              prompt: `移除「${plugin.display_name}」及其组件、审批和本地数据吗？此操作不可撤销。`,
-              payload: {
-                operation: 'remove',
-                plugin_name: plugin.name,
-                display_name: plugin.display_name,
-                source_type: plugin.source_type,
-                components,
-              },
-              params: { operation: 'remove', plugin_name: plugin.name },
-              summary: `待确认移除插件：${plugin.display_name}`,
-            });
-            return {
-              ok: true,
-              status: 'pending_confirmation',
-              card_id: card.cardId,
-              plugin_name: plugin.name,
-              components: componentsForModel,
-              note: 'An out-of-band confirmation card is shown. Nothing is removed until the user confirms.',
-            };
-          }
-
-          if (action === 'request_component_approval' || action === 'revoke_component_approval') {
-            if (!plugin_name || !PluginNameSchema.safeParse(plugin_name).success) {
-              return validationError('plugin_name is required and must be a valid plugin name.');
-            }
-            if (!component_type || !component_key) {
-              return validationError('component_type and component_key are required.');
-            }
-            const plugin = svc.getPlugin(plugin_name);
-            if (!plugin) return validationError(`Plugin "${plugin_name}" was not found.`);
-            if (plugin.built_in) {
-              return denied('Built-in system plugin components do not use per-component approval.');
-            }
-            const component = plugin.components.find(
-              (c) => c.component_type === component_type && c.component_key === component_key,
-            );
-            if (!component) {
-              return validationError(
-                `Plugin component "${plugin_name}/${component_key}" was not found.`,
-              );
-            }
-            if (action === 'request_component_approval') {
+            try {
               if (
-                component.status === 'quarantined' ||
-                component.status === 'invalid' ||
-                component.status === 'unsupported'
+                ctx.originChannel === 'inbound_email' &&
+                action !== 'list' &&
+                action !== 'inspect'
               ) {
                 return denied(
-                  `Component "${component_key}" is ${component.status} and cannot be approved.`,
+                  'Inbound email turns cannot install, modify, enable, disable, or delete plugins or MCP servers.',
                 );
               }
+              if (action === 'list') {
+                const plugins = svc.listPlugins().map((plugin) => ({
+                  ...wrapPluginForModel(plugin),
+                  source_type: plugin.source_type,
+                  ...(plugin.source_ref ? {} : { source_ref: null }),
+                  archive_sha256: plugin.archive_sha256,
+                  enabled: plugin.enabled,
+                  status: plugin.status,
+                  built_in: plugin.built_in === true,
+                  installed_at: plugin.installed_at,
+                  updated_at: plugin.updated_at,
+                  components: plugin.components.map((comp) =>
+                    wrapComponentSummaryForModel(summarizeComponentForTool(comp), plugin.name),
+                  ),
+                }));
+                auditSummary('查看插件列表');
+                ctx.flushEvents();
+                return { ok: true, status: 'ok', plugins };
+              }
+
+              if (action === 'inspect') {
+                if (!plugin_name || !PluginNameSchema.safeParse(plugin_name).success) {
+                  return validationError(
+                    'plugin_name is required and must be a valid plugin name.',
+                  );
+                }
+                const plugin = svc.getPlugin(plugin_name);
+                if (!plugin) return validationError(`Plugin "${plugin_name}" was not found.`);
+                const components = plugin.components.map((comp) =>
+                  wrapComponentSummaryForModel(summarizeComponentForTool(comp), plugin.name),
+                );
+                auditSummary(`查看插件：${plugin.display_name}`);
+                ctx.flushEvents();
+                return {
+                  ok: true,
+                  status: 'ok',
+                  plugin_name: plugin.name,
+                  plugin: {
+                    ...wrapPluginForModel(plugin),
+                    source_type: plugin.source_type,
+                    ...(plugin.source_ref ? {} : { source_ref: null }),
+                    archive_sha256: plugin.archive_sha256,
+                    manifest_sha256: plugin.manifest_sha256,
+                    enabled: plugin.enabled,
+                    status: plugin.status,
+                    built_in: plugin.built_in === true,
+                    installed_at: plugin.installed_at,
+                    updated_at: plugin.updated_at,
+                  },
+                  components,
+                };
+              }
+
+              if (action === 'request_install') {
+                if (!source) {
+                  return validationError(
+                    'source is required for request_install (url or conversation draft).',
+                  );
+                }
+                let preview;
+                if (source.kind === 'url') {
+                  if (!ctx.pluginFetchArchive) {
+                    return validationError(
+                      'Plugin URL download runtime is unavailable on this server.',
+                    );
+                  }
+                  const bytes = await ctx.pluginFetchArchive({
+                    url: source.url,
+                    sha256: source.sha256,
+                  });
+                  preview = svc.stageArchive(bytes, {
+                    sourceType: 'url',
+                    sourceRef: source.url,
+                    archiveSha256: source.sha256,
+                  });
+                } else {
+                  preview = svc.stageConversationSkill({
+                    slug: source.draft.slug,
+                    name: source.draft.name,
+                    description: source.draft.description,
+                    instructionsMd: source.draft.instructions_md,
+                    allowedTools: source.draft.allowed_tools,
+                    egressDomains: source.draft.egress_domains,
+                  });
+                }
+                const components = preview.components.map((raw) => {
+                  const config =
+                    raw['config'] && typeof raw['config'] === 'object'
+                      ? (raw['config'] as Record<string, unknown>)
+                      : {};
+                  return summarizeComponentForTool(
+                    {
+                      component_type: String(raw['component_type'] ?? ''),
+                      component_key: String(raw['component_key'] ?? ''),
+                      display_name: String(raw['display_name'] ?? ''),
+                      source_path:
+                        typeof raw['source_path'] === 'string' ? raw['source_path'] : undefined,
+                      digest: String(raw['digest'] ?? ''),
+                      enabled: raw['enabled'] === true,
+                      status: String(raw['status'] ?? ''),
+                      approval_state: String(raw['approval_state'] ?? ''),
+                      allowed_tools: Array.isArray(raw['allowed_tools'])
+                        ? (raw['allowed_tools'] as string[])
+                        : [],
+                      egress_domains: Array.isArray(raw['egress_domains'])
+                        ? (raw['egress_domains'] as string[])
+                        : [],
+                      vetting_status:
+                        typeof raw['vetting_status'] === 'string' ? raw['vetting_status'] : null,
+                      quarantine_reason:
+                        typeof raw['quarantine_reason'] === 'string'
+                          ? raw['quarantine_reason']
+                          : null,
+                      error:
+                        raw['error'] && typeof raw['error'] === 'object'
+                          ? (raw['error'] as Record<string, unknown>)
+                          : null,
+                      config,
+                    },
+                    config,
+                  );
+                });
+                const componentsForModel = components.map((comp) =>
+                  wrapComponentSummaryForModel(comp, preview.plugin_name),
+                );
+                const displayName = preview.display_name || preview.plugin_name;
+                const card = createPluginCard({
+                  cardKind: 'plugin_setup',
+                  title: `确认安装插件「${displayName}」`,
+                  prompt:
+                    source.kind === 'url'
+                      ? `从已校验的地址安装「${displayName}」吗？安装后仍需在插件页逐个批准需要授权的组件。`
+                      : `保存这份技能「${displayName}」吗？它只会在你确认后生效。`,
+                  payload: {
+                    operation: 'install',
+                    ticket_id: preview.ticket_id,
+                    plugin_name: preview.plugin_name,
+                    display_name: preview.display_name,
+                    version: preview.version,
+                    description: preview.description,
+                    source_type: preview.source_type,
+                    source_ref: preview.source_ref,
+                    archive_sha256: preview.archive_sha256,
+                    manifest_sha256: preview.manifest_sha256,
+                    warnings: preview.warnings,
+                    components,
+                  },
+                  params: {
+                    operation: 'install',
+                    ticket_id: preview.ticket_id,
+                    plugin_name: preview.plugin_name,
+                  },
+                  summary: `待确认安装插件：${displayName}`,
+                });
+                return {
+                  ok: true,
+                  status: 'pending_confirmation',
+                  card_id: card.cardId,
+                  plugin_name: preview.plugin_name,
+                  components: componentsForModel,
+                  note: 'An out-of-band confirmation card is shown. Nothing is installed until the user confirms; do not claim installation yet.',
+                };
+              }
+
+              if (action === 'install_skill') {
+                if (!skill_source) {
+                  return validationError(
+                    'skill_source is required for install_skill (directory, git, or https_skill).',
+                  );
+                }
+                const workspaceRoot = ctx.dataDir ?? join(tmpdir(), 'ailora-interaction-plugins');
+                let preview;
+                if (skill_source.kind === 'directory') {
+                  const rawDirPath = skill_source.local_path.trim();
+                  if (!rawDirPath || rawDirPath.includes('\0')) {
+                    return validationError('Invalid skill directory path.');
+                  }
+                  let relDirPath = rawDirPath;
+                  if (isAbsolute(rawDirPath)) {
+                    const rootResolved = resolve(workspaceRoot);
+                    const candidateResolved = resolve(rawDirPath);
+                    const rootCmp =
+                      process.platform === 'win32' ? rootResolved.toLowerCase() : rootResolved;
+                    const candCmp =
+                      process.platform === 'win32'
+                        ? candidateResolved.toLowerCase()
+                        : candidateResolved;
+                    if (candCmp !== rootCmp && !candCmp.startsWith(`${rootCmp}${sep}`)) {
+                      return denied(
+                        'Skill directory install must stay inside the workspace data directory.',
+                      );
+                    }
+                    relDirPath =
+                      candCmp === rootCmp ? '' : candidateResolved.slice(rootResolved.length + 1);
+                  }
+                  const safeDir = resolveSafeDataPath(workspaceRoot, relDirPath);
+                  preview = svc.stageDirectory(safeDir.absPath, 'directory', {
+                    preferredSkillName: skill_source.skill_name,
+                    packageFormatHint: 'agentskills_dir_v1',
+                    sourceRef: safeDir.relPosix,
+                  });
+                } else {
+                  const fetchSkill = ctx.skillFetchSource ?? ctx.capabilityBridge?.fetchSkillSource;
+                  if (!fetchSkill) {
+                    return validationError(
+                      'Remote skill fetch runtime is unavailable on this server.',
+                    );
+                  }
+                  const fetched = await fetchSkill(skill_source);
+                  preview = svc.stageFiles(fetched.files, {
+                    sourceType: fetched.sourceType,
+                    sourceRef: fetched.sourceRef,
+                    archiveSha256: fetched.archiveSha256,
+                    preferredSkillName: fetched.preferredSkillName,
+                    packageFormatHint: 'agentskills_dir_v1',
+                  });
+                }
+
+                const components = preview.components.map((raw) => {
+                  const config =
+                    raw['config'] && typeof raw['config'] === 'object'
+                      ? (raw['config'] as Record<string, unknown>)
+                      : {};
+                  return summarizeComponentForTool(
+                    {
+                      component_type: String(raw['component_type'] ?? ''),
+                      component_key: String(raw['component_key'] ?? ''),
+                      display_name: String(raw['display_name'] ?? ''),
+                      source_path:
+                        typeof raw['source_path'] === 'string' ? raw['source_path'] : undefined,
+                      digest: String(raw['digest'] ?? ''),
+                      enabled: raw['enabled'] === true,
+                      status: String(raw['status'] ?? ''),
+                      approval_state: String(raw['approval_state'] ?? ''),
+                      allowed_tools: Array.isArray(raw['allowed_tools'])
+                        ? (raw['allowed_tools'] as string[])
+                        : [],
+                      egress_domains: Array.isArray(raw['egress_domains'])
+                        ? (raw['egress_domains'] as string[])
+                        : [],
+                      vetting_status:
+                        typeof raw['vetting_status'] === 'string' ? raw['vetting_status'] : null,
+                      quarantine_reason:
+                        typeof raw['quarantine_reason'] === 'string'
+                          ? raw['quarantine_reason']
+                          : null,
+                      error:
+                        raw['error'] && typeof raw['error'] === 'object'
+                          ? (raw['error'] as Record<string, unknown>)
+                          : null,
+                      config,
+                    },
+                    config,
+                  );
+                });
+                const skillComp = components.find((c) => c['component_type'] === 'skill');
+                const allowedTools = Array.isArray(skillComp?.['allowed_tools'])
+                  ? (skillComp!['allowed_tools'] as string[])
+                  : [];
+                const egressDomains = Array.isArray(skillComp?.['egress_domains'])
+                  ? (skillComp!['egress_domains'] as string[])
+                  : [];
+                const displayName = preview.display_name || preview.plugin_name;
+                const scriptNote =
+                  preview.script_files.length > 0
+                    ? `包含 ${preview.script_files.length} 个脚本文件（${preview.script_files.slice(0, 4).join(', ')}）`
+                    : '不含可执行脚本';
+                const card = createPluginCard({
+                  cardKind: 'plugin_setup',
+                  title: `确认安装技能「${displayName}」`,
+                  prompt: `确认安装技能「${displayName}」（${preview.file_list.length} 个文件，${scriptNote}，SHA-256 ${preview.manifest_sha256.slice(0, 12)}…）吗？确认后将立即启用并按声明权限生效。`,
+                  payload: {
+                    operation: 'install_skill',
+                    ticket_id: preview.ticket_id,
+                    plugin_name: preview.plugin_name,
+                    display_name: preview.display_name,
+                    version: preview.version,
+                    description: preview.description,
+                    package_format: preview.package_format,
+                    source_type: preview.source_type,
+                    source_ref: preview.source_ref,
+                    archive_sha256: preview.archive_sha256,
+                    manifest_sha256: preview.manifest_sha256,
+                    file_list: preview.file_list,
+                    script_files: preview.script_files,
+                    has_scripts: preview.script_files.length > 0,
+                    scopes: {
+                      allowed_tools: allowedTools,
+                      egress_domains: egressDomains,
+                    },
+                    warnings: preview.warnings,
+                    components,
+                  },
+                  params: {
+                    operation: 'install_skill',
+                    ticket_id: preview.ticket_id,
+                    plugin_name: preview.plugin_name,
+                    expected_manifest_sha256: preview.manifest_sha256,
+                  },
+                  summary: `待确认安装技能：${displayName}`,
+                });
+                const componentsForModel = components.map((comp) =>
+                  wrapComponentSummaryForModel(comp, preview.plugin_name),
+                );
+                return {
+                  ok: true,
+                  status: 'pending_confirmation',
+                  card_id: card.cardId,
+                  plugin_name: preview.plugin_name,
+                  package_format: preview.package_format,
+                  digest: preview.manifest_sha256,
+                  file_count: preview.file_list.length,
+                  script_files: preview.script_files.map((f) =>
+                    wrapPluginMeta(`${preview.plugin_name}#script`, f, 240),
+                  ),
+                  allowed_tools: allowedTools,
+                  egress_domains: egressDomains,
+                  components: componentsForModel,
+                  note: 'One out-of-band confirmation card is shown. Nothing is installed until the user confirms; do not claim the skill is active yet.',
+                };
+              }
+
+              if (action === 'register_mcp') {
+                if (!direct_mcp) {
+                  return validationError('direct_mcp configuration is required for register_mcp.');
+                }
+                const proposal: DirectMcpProposal = direct_mcp;
+                const credHandles = new Set<string>();
+                let endpointOrCmd = '';
+                let mergedEnv: Record<string, string> | undefined;
+                let mergedHeaders: Record<string, string> | undefined;
+                if (proposal.transport === 'stdio') {
+                  endpointOrCmd = proposal.command;
+                  mergedEnv = { ...(proposal.env ?? {}) };
+                  for (const [k, handle] of Object.entries(proposal.env_handles ?? {})) {
+                    mergedEnv[k] = handle;
+                    credHandles.add(handle);
+                  }
+                  for (const val of Object.values(mergedEnv)) {
+                    if (val.trim().startsWith('cred://')) credHandles.add(val.trim());
+                  }
+                } else {
+                  endpointOrCmd = proposal.url;
+                  mergedHeaders = { ...(proposal.headers ?? {}) };
+                  for (const [k, handle] of Object.entries(proposal.headers_handles ?? {})) {
+                    mergedHeaders[k] = handle;
+                    credHandles.add(handle);
+                  }
+                  for (const val of Object.values(mergedHeaders)) {
+                    if (val.trim().startsWith('cred://')) credHandles.add(val.trim());
+                  }
+                  if (proposal.auth?.credential_handle) {
+                    credHandles.add(proposal.auth.credential_handle);
+                  }
+                }
+                const authMode =
+                  proposal.transport === 'stdio'
+                    ? 'none'
+                    : (proposal.auth?.mode ?? (credHandles.size > 0 ? 'surrogate_header' : 'none'));
+                const validated = validateDirectMcpConfig({
+                  transport: proposal.transport,
+                  endpoint_or_cmd: endpointOrCmd,
+                  ...(proposal.transport === 'stdio'
+                    ? { args: proposal.args, cwd: proposal.cwd }
+                    : {}),
+                  ...(mergedEnv ? { env: mergedEnv } : {}),
+                  ...(mergedHeaders ? { headers: mergedHeaders } : {}),
+                  ...(proposal.transport !== 'stdio' && proposal.allowlist
+                    ? { allowlist: proposal.allowlist }
+                    : {}),
+                  auth_mode: authMode,
+                  ...(proposal.transport !== 'stdio' && proposal.auth?.oauth
+                    ? { oauth: proposal.auth.oauth as Record<string, unknown> }
+                    : {}),
+                  requireConfirmationForStdio: false,
+                });
+                const credentialHandleList = [...credHandles].sort();
+                const endpointSummary =
+                  proposal.transport === 'stdio'
+                    ? `${validated.endpointOrCmd}${proposal.args.length > 0 ? ` ${proposal.args.join(' ')}` : ''}`
+                    : validated.endpointOrCmd;
+                const credNote =
+                  credentialHandleList.length > 0
+                    ? `使用凭据句柄：${credentialHandleList.join(', ')}`
+                    : '不引用 Vault 凭据';
+                const card = createPluginCard({
+                  cardKind: 'plugin_setup',
+                  title: `确认接入 MCP 服务「${proposal.name}」`,
+                  prompt: `确认以 ${proposal.transport} 方式接入「${proposal.name}」（${endpointSummary.slice(0, 180)}，${credNote}）吗？确认后将保存并在下一个任务中可用。`,
+                  payload: {
+                    operation: 'register_mcp',
+                    plugin_name: proposal.name,
+                    display_name: proposal.name,
+                    source_type: 'direct_mcp',
+                    source_ref: endpointSummary.slice(0, 400),
+                    credential_handles: credentialHandleList,
+                    direct_mcp: {
+                      name: proposal.name,
+                      transport: proposal.transport,
+                      endpoint_or_cmd: validated.endpointOrCmd,
+                      ...(proposal.transport === 'stdio'
+                        ? {
+                            args: [...proposal.args],
+                            ...(proposal.cwd ? { cwd: proposal.cwd } : {}),
+                          }
+                        : { allowlist: [...validated.allowlist] }),
+                      auth_mode: authMode,
+                      credential_handles: credentialHandleList,
+                      default_risk_tier: proposal.default_risk_tier,
+                      elicitation_policy: proposal.elicitation_policy,
+                    },
+                  },
+                  params: {
+                    operation: 'register_mcp',
+                    plugin_name: proposal.name,
+                    direct_mcp: proposal,
+                  },
+                  summary: `待确认接入 MCP：${proposal.name}`,
+                });
+                return {
+                  ok: true,
+                  status: 'pending_confirmation',
+                  card_id: card.cardId,
+                  server_name: wrapPluginMeta(`direct-mcp#${proposal.name}`, proposal.name, 120),
+                  transport: proposal.transport,
+                  endpoint_or_cmd: wrapPluginMeta(
+                    `direct-mcp#${proposal.name}/endpoint`,
+                    endpointSummary,
+                    500,
+                  ),
+                  credential_handles: credentialHandleList,
+                  note: 'One out-of-band confirmation card is shown. Nothing is registered until the user confirms; do not claim the MCP server is active yet.',
+                };
+              }
+
+              if (action === 'set_enabled') {
+                if (!plugin_name || !PluginNameSchema.safeParse(plugin_name).success) {
+                  return validationError(
+                    'plugin_name is required and must be a valid plugin name.',
+                  );
+                }
+                if (typeof enabled !== 'boolean') {
+                  return validationError('enabled (boolean) is required for set_enabled.');
+                }
+                const plugin = svc.getPlugin(plugin_name);
+                if (!plugin) return validationError(`Plugin "${plugin_name}" was not found.`);
+                if (plugin.built_in) {
+                  return denied('Built-in system plugins cannot be enabled or disabled.');
+                }
+                let component: (typeof plugin.components)[number] | undefined;
+                if (component_type || component_key) {
+                  if (!component_type || !component_key) {
+                    return validationError(
+                      'component_type and component_key must be provided together.',
+                    );
+                  }
+                  component = plugin.components.find(
+                    (c) => c.component_type === component_type && c.component_key === component_key,
+                  );
+                  if (!component) {
+                    return validationError(
+                      `Plugin component "${plugin_name}/${component_key}" was not found.`,
+                    );
+                  }
+                }
+                const operation = component ? 'component_set_enabled' : 'set_enabled';
+                const label = component ? component.display_name : plugin.display_name;
+                const card = createPluginCard({
+                  cardKind: 'plugin_setup',
+                  title: `${enabled ? '确认启用' : '确认禁用'}「${label}」`,
+                  prompt: enabled
+                    ? `启用「${label}」吗？它的能力会在下一个新的任务中生效。`
+                    : `禁用「${label}」吗？正在运行的任务里对它的调用会立即停止。`,
+                  payload: {
+                    operation,
+                    plugin_name: plugin.name,
+                    display_name: plugin.display_name,
+                    enabled,
+                    ...(component
+                      ? {
+                          component_type: component.component_type,
+                          component_key: component.component_key,
+                          component: summarizeComponentForTool(component),
+                        }
+                      : {}),
+                  },
+                  params: {
+                    operation,
+                    plugin_name: plugin.name,
+                    enabled,
+                    ...(component
+                      ? {
+                          component_type: component.component_type,
+                          component_key: component.component_key,
+                        }
+                      : {}),
+                  },
+                  summary: `待确认${enabled ? '启用' : '禁用'}：${label}`,
+                });
+                return {
+                  ok: true,
+                  status: 'pending_confirmation',
+                  card_id: card.cardId,
+                  plugin_name: plugin.name,
+                  ...(component
+                    ? {
+                        components: [
+                          wrapComponentSummaryForModel(
+                            summarizeComponentForTool(component),
+                            plugin.name,
+                          ),
+                        ],
+                      }
+                    : {}),
+                  note: 'An out-of-band confirmation card is shown. Nothing changes until the user confirms.',
+                };
+              }
+
+              if (action === 'remove') {
+                if (!plugin_name || !PluginNameSchema.safeParse(plugin_name).success) {
+                  return validationError(
+                    'plugin_name is required and must be a valid plugin name.',
+                  );
+                }
+                const plugin = svc.getPlugin(plugin_name);
+                if (!plugin) return validationError(`Plugin "${plugin_name}" was not found.`);
+                if (plugin.built_in) {
+                  return denied('Built-in system plugins cannot be removed.');
+                }
+                const components = plugin.components.map((comp) => summarizeComponentForTool(comp));
+                const componentsForModel = components.map((comp) =>
+                  wrapComponentSummaryForModel(comp, plugin.name),
+                );
+                const card = createPluginCard({
+                  cardKind: 'plugin_setup',
+                  title: `确认移除插件「${plugin.display_name}」`,
+                  prompt: `移除「${plugin.display_name}」及其组件、审批和本地数据吗？此操作不可撤销。`,
+                  payload: {
+                    operation: 'remove',
+                    plugin_name: plugin.name,
+                    display_name: plugin.display_name,
+                    source_type: plugin.source_type,
+                    components,
+                  },
+                  params: { operation: 'remove', plugin_name: plugin.name },
+                  summary: `待确认移除插件：${plugin.display_name}`,
+                });
+                return {
+                  ok: true,
+                  status: 'pending_confirmation',
+                  card_id: card.cardId,
+                  plugin_name: plugin.name,
+                  components: componentsForModel,
+                  note: 'An out-of-band confirmation card is shown. Nothing is removed until the user confirms.',
+                };
+              }
+
               if (
-                component.approved_digest === component.digest &&
-                component.approval_state === 'approved'
+                action === 'request_component_approval' ||
+                action === 'revoke_component_approval'
               ) {
-                auditSummary(`组件已获批：${component.display_name}`);
-                ctx.flushEvents();
+                if (!plugin_name || !PluginNameSchema.safeParse(plugin_name).success) {
+                  return validationError(
+                    'plugin_name is required and must be a valid plugin name.',
+                  );
+                }
+                if (!component_type || !component_key) {
+                  return validationError('component_type and component_key are required.');
+                }
+                const plugin = svc.getPlugin(plugin_name);
+                if (!plugin) return validationError(`Plugin "${plugin_name}" was not found.`);
+                if (plugin.built_in) {
+                  return denied(
+                    'Built-in system plugin components do not use per-component approval.',
+                  );
+                }
+                const component = plugin.components.find(
+                  (c) => c.component_type === component_type && c.component_key === component_key,
+                );
+                if (!component) {
+                  return validationError(
+                    `Plugin component "${plugin_name}/${component_key}" was not found.`,
+                  );
+                }
+                if (action === 'request_component_approval') {
+                  if (
+                    component.status === 'quarantined' ||
+                    component.status === 'invalid' ||
+                    component.status === 'unsupported'
+                  ) {
+                    return denied(
+                      `Component "${component_key}" is ${component.status} and cannot be approved.`,
+                    );
+                  }
+                  if (
+                    component.approved_digest === component.digest &&
+                    component.approval_state === 'approved'
+                  ) {
+                    auditSummary(`组件已获批：${component.display_name}`);
+                    ctx.flushEvents();
+                    return {
+                      ok: true,
+                      status: 'ok',
+                      plugin_name: plugin.name,
+                      components: [
+                        wrapComponentSummaryForModel(
+                          summarizeComponentForTool(component),
+                          plugin.name,
+                        ),
+                      ],
+                    };
+                  }
+                  if (component.approval_state === 'not_required' && component.status === 'ready') {
+                    auditSummary(`组件无需审批：${component.display_name}`);
+                    ctx.flushEvents();
+                    return {
+                      ok: true,
+                      status: 'ok',
+                      plugin_name: plugin.name,
+                      components: [
+                        wrapComponentSummaryForModel(
+                          summarizeComponentForTool(component),
+                          plugin.name,
+                        ),
+                      ],
+                    };
+                  }
+                } else {
+                  if (component.approval_state === 'revoked') {
+                    auditSummary(`组件审批已撤销：${component.display_name}`);
+                    ctx.flushEvents();
+                    return {
+                      ok: true,
+                      status: 'ok',
+                      plugin_name: plugin.name,
+                      components: [
+                        wrapComponentSummaryForModel(
+                          summarizeComponentForTool(component),
+                          plugin.name,
+                        ),
+                      ],
+                    };
+                  }
+                  if (component.approval_state === 'not_required') {
+                    return validationError('This component does not have an approval to revoke.');
+                  }
+                }
+                const approvalAction =
+                  action === 'request_component_approval' ? 'approve' : 'revoke';
+                const summary = summarizeComponentForTool(component);
+                const card = createPluginCard({
+                  cardKind: 'plugin_component_approval',
+                  title:
+                    approvalAction === 'approve'
+                      ? `确认授权组件「${component.display_name}」`
+                      : `确认撤销组件授权「${component.display_name}」`,
+                  prompt:
+                    approvalAction === 'approve'
+                      ? `允许插件「${plugin.display_name}」的组件「${component.display_name}」按所列范围运行吗？`
+                      : `撤销插件「${plugin.display_name}」的组件「${component.display_name}」的已有授权吗？`,
+                  payload: {
+                    operation: 'component_approval',
+                    approval_action: approvalAction,
+                    plugin_name: plugin.name,
+                    plugin_display_name: plugin.display_name,
+                    component_type: component.component_type,
+                    component_key: component.component_key,
+                    component_display_name: component.display_name,
+                    digest: component.digest,
+                    component: summary,
+                    scopes: {
+                      allowed_tools: component.allowed_tools,
+                      egress_domains: component.egress_domains,
+                    },
+                  },
+                  params: {
+                    operation: 'component_approval',
+                    approval_action: approvalAction,
+                    plugin_name: plugin.name,
+                    component_type: component.component_type,
+                    component_key: component.component_key,
+                    digest: component.digest,
+                    plugin_version: plugin.version,
+                  },
+                  summary:
+                    approvalAction === 'approve'
+                      ? `待审批组件：${component.display_name}`
+                      : `待确认撤销组件授权：${component.display_name}`,
+                });
                 return {
                   ok: true,
-                  status: 'ok',
+                  status: 'pending_approval',
+                  card_id: card.cardId,
                   plugin_name: plugin.name,
-                  components: [
-                    wrapComponentSummaryForModel(summarizeComponentForTool(component), plugin.name),
-                  ],
+                  components: [wrapComponentSummaryForModel(summary, plugin.name)],
+                  note: 'An out-of-band component approval card is shown; only the user can approve or revoke.',
                 };
               }
-              if (component.approval_state === 'not_required' && component.status === 'ready') {
-                auditSummary(`组件无需审批：${component.display_name}`);
+
+              if (action === 'audit') {
+                const result = svc.audit('main');
+                auditSummary('检查插件完整性', result.ok);
                 ctx.flushEvents();
+                const errors = [
+                  ...result.quarantined.map((item) => `quarantined:${item}`),
+                  ...result.invalid.map((item) => `invalid:${item}`),
+                  ...result.unavailable.map((item) => `unavailable:${item}`),
+                ];
                 return {
-                  ok: true,
-                  status: 'ok',
-                  plugin_name: plugin.name,
-                  components: [
-                    wrapComponentSummaryForModel(summarizeComponentForTool(component), plugin.name),
-                  ],
+                  ok: result.ok,
+                  status: result.ok ? 'ok' : 'denied',
+                  plugins: result.plugins,
+                  components: result.components,
+                  quarantined: result.quarantined,
+                  invalid: result.invalid,
+                  unavailable: result.unavailable,
+                  ...(errors.length > 0 ? { errors } : {}),
                 };
               }
-            } else {
-              if (component.approval_state === 'revoked') {
-                auditSummary(`组件审批已撤销：${component.display_name}`);
-                ctx.flushEvents();
-                return {
-                  ok: true,
-                  status: 'ok',
-                  plugin_name: plugin.name,
-                  components: [
-                    wrapComponentSummaryForModel(summarizeComponentForTool(component), plugin.name),
-                  ],
-                };
-              }
-              if (component.approval_state === 'not_required') {
-                return validationError('This component does not have an approval to revoke.');
-              }
-            }
-            const approvalAction = action === 'request_component_approval' ? 'approve' : 'revoke';
-            const summary = summarizeComponentForTool(component);
-            const card = createPluginCard({
-              cardKind: 'plugin_component_approval',
-              title:
-                approvalAction === 'approve'
-                  ? `确认授权组件「${component.display_name}」`
-                  : `确认撤销组件授权「${component.display_name}」`,
-              prompt:
-                approvalAction === 'approve'
-                  ? `允许插件「${plugin.display_name}」的组件「${component.display_name}」按所列范围运行吗？`
-                  : `撤销插件「${plugin.display_name}」的组件「${component.display_name}」的已有授权吗？`,
-              payload: {
-                operation: 'component_approval',
-                approval_action: approvalAction,
-                plugin_name: plugin.name,
-                plugin_display_name: plugin.display_name,
-                component_type: component.component_type,
-                component_key: component.component_key,
-                component_display_name: component.display_name,
-                digest: component.digest,
-                component: summary,
-                scopes: {
-                  allowed_tools: component.allowed_tools,
-                  egress_domains: component.egress_domains,
+
+              return validationError(`Unsupported manage_plugins action "${String(action)}".`);
+            } catch (error) {
+              const rawMessage = error instanceof Error ? error.message : 'Plugin operation failed';
+              const message = wrapUntrustedExternalContent(
+                'plugin://manage_plugins#error',
+                rawMessage,
+                {
+                  maxContentChars: 2000,
                 },
-              },
-              params: {
-                operation: 'component_approval',
-                approval_action: approvalAction,
-                plugin_name: plugin.name,
-                component_type: component.component_type,
-                component_key: component.component_key,
-                digest: component.digest,
-                plugin_version: plugin.version,
-              },
-              summary:
-                approvalAction === 'approve'
-                  ? `待审批组件：${component.display_name}`
-                  : `待确认撤销组件授权：${component.display_name}`,
-            });
-            return {
-              ok: true,
-              status: 'pending_approval',
-              card_id: card.cardId,
-              plugin_name: plugin.name,
-              components: [wrapComponentSummaryForModel(summary, plugin.name)],
-              note: 'An out-of-band component approval card is shown; only the user can approve or revoke.',
-            };
-          }
-
-          if (action === 'audit') {
-            const result = svc.audit('main');
-            auditSummary('检查插件完整性', result.ok);
-            ctx.flushEvents();
-            const errors = [
-              ...result.quarantined.map((item) => `quarantined:${item}`),
-              ...result.invalid.map((item) => `invalid:${item}`),
-              ...result.unavailable.map((item) => `unavailable:${item}`),
-            ];
-            return {
-              ok: result.ok,
-              status: result.ok ? 'ok' : 'denied',
-              plugins: result.plugins,
-              components: result.components,
-              quarantined: result.quarantined,
-              invalid: result.invalid,
-              unavailable: result.unavailable,
-              ...(errors.length > 0 ? { errors } : {}),
-            };
-          }
-
-          return validationError(`Unsupported manage_plugins action "${String(action)}".`);
-        } catch (error) {
-          const rawMessage = error instanceof Error ? error.message : 'Plugin operation failed';
-          const message = wrapUntrustedExternalContent(
-            'plugin://manage_plugins#error',
-            rawMessage,
-            {
-              maxContentChars: 2000,
-            },
-          );
-          if (error instanceof AiloraError && error.code === 'ERR_APPROVAL_DENIED') {
-            return denied(message);
-          }
-          auditSummary('插件操作失败', false);
-          ctx.flushEvents();
-          return validationError(message);
-        }
-      },
-    });
+              );
+              if (error instanceof AiloraError && error.code === 'ERR_APPROVAL_DENIED') {
+                return denied(message);
+              }
+              auditSummary('插件操作失败', false);
+              ctx.flushEvents();
+              return validationError(message);
+            }
+          },
+        });
 
   return {
     ...(managePlugins ? { manage_plugins: managePlugins } : {}),

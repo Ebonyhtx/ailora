@@ -165,37 +165,3 @@ export const FileConflictDetailsSchema = z
   })
   .strict();
 export type FileConflictDetails = z.infer<typeof FileConflictDetailsSchema>;
-
-/**
- * @deprecated ADR-0123 Stage 0.2: consolidated into unified `ReadInputSchema` (`read` with
- * `path: "library://<library_item_id>"`). Kept temporarily until Integrator migrates
- * `apps/server/src/worker/tools/fs-tools.ts` (owned by WS-C) off `read_library`.
- */
-export const ReadLibraryInputSchema = z.object({
-  item_id: z.string().min(1).max(128),
-  cursor: z.string().min(1).max(256).optional(),
-  max_chars: z.number().int().min(200).max(24_000).optional(),
-});
-/** @deprecated ADR-0123 Stage 0.2: replaced by `ReadInput`. */
-export type ReadLibraryInput = z.infer<typeof ReadLibraryInputSchema>;
-
-/** @deprecated ADR-0123 Stage 0.2: replaced by unified `read`. */
-export const READ_LIBRARY_TOOL_DESCRIPTION = 'Read Collection item by id (bounded text + cursor).';
-
-/**
- * @deprecated TODO(integrator): temporary read_library-only shim kept solely for unedited
- * `worker/tools/fs-tools.ts` (owned by WS-C) after `evaluator.ts` deletion. Delete once
- * `fs-tools.ts` removes standalone `read_library`.
- */
-export const EVALUATOR_TOOL_DESCRIPTIONS = {
-  read_library: READ_LIBRARY_TOOL_DESCRIPTION,
-} as const;
-
-/**
- * @deprecated TODO(integrator): temporary read_library-only shim kept solely for unedited
- * `worker/tools/fs-tools.ts` (owned by WS-C) after `evaluator.ts` deletion. Delete once
- * `fs-tools.ts` removes standalone `read_library`.
- */
-export const EVALUATOR_TOOL_INPUT_SCHEMAS = {
-  read_library: ReadLibraryInputSchema,
-} as const;

@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { tool, type ToolSet } from 'ai';
-import { z } from 'zod';
+import type { ToolSet } from 'ai';
 import {
   AiloraError,
   WORKER_ADAPTER_LABELS,
@@ -11,10 +10,7 @@ import {
 } from '@ailora/protocol';
 import { insertAgentMessage, listAgentMessagesByRun } from '../../db/agent-messages-store.js';
 import { appendAuditLog, withImmediateTx } from '../../db/index.js';
-import {
-  assertSubagentLaneCapacity,
-  resolveRunDispatch,
-} from '../../orchestrator/agent-roles.js';
+import { assertSubagentLaneCapacity, resolveRunDispatch } from '../../orchestrator/agent-roles.js';
 import type { RunRow } from '../../orchestrator/checkpointer.js';
 import {
   createMainSubagentToolSet,
@@ -48,6 +44,19 @@ function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): Subagent
       .get(target, threadId) as RunRow | undefined;
   };
 
+  const isTargetRunEmailTainted = (runId: string): boolean => {
+    try {
+      const row = ctx.db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(runId) as { value_json: string } | undefined;
+      if (!row) return false;
+      const meta = JSON.parse(row.value_json) as Record<string, unknown>;
+      return meta['origin_channel'] === 'inbound_email';
+    } catch {
+      return false;
+    }
+  };
+
   return {
     async spawnSubagent(
       input: SpawnSubagentInput,
@@ -74,6 +83,8 @@ function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): Subagent
       let resolvedBackend: 'builtin' | 'acp' | 'a2a' = requestedBackend;
       let resolvedTargetAgent = input.target_agent?.trim() || undefined;
       let resolvedRunnerDeviceId: string | undefined;
+      let resolvedRunnerProfileId: string | undefined;
+      let resolvedRunnerSelection: Record<string, unknown> | undefined;
       if (requestedBackend !== 'builtin' || resolvedTargetAgent) {
         const selection = await resolveDelegateRuntimeSelection(ctx, {
           worker_profile: requestedBackend,
@@ -90,6 +101,8 @@ function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): Subagent
         resolvedBackend = selection.selection.backend;
         resolvedTargetAgent = selection.selection.target_agent ?? undefined;
         resolvedRunnerDeviceId = selection.selection.runner_device_id ?? undefined;
+        resolvedRunnerProfileId = selection.selection.profile_id ?? undefined;
+        resolvedRunnerSelection = selection.selection as unknown as Record<string, unknown>;
       }
 
       const expectedRecipients =
@@ -179,6 +192,8 @@ function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): Subagent
               runtime_backend: resolvedBackend,
               ...(resolvedTargetAgent ? { target_agent: resolvedTargetAgent } : {}),
               ...(resolvedRunnerDeviceId ? { runner_device_id: resolvedRunnerDeviceId } : {}),
+              ...(resolvedRunnerProfileId ? { runner_profile_id: resolvedRunnerProfileId } : {}),
+              ...(resolvedRunnerSelection ? { runner_selection: resolvedRunnerSelection } : {}),
               ...(callCtx.originChannel ? { origin_channel: callCtx.originChannel } : {}),
               ...(expectedRecipients.length > 0 ? { expected_recipients: expectedRecipients } : {}),
               constraints: input.constraints ?? [],
@@ -235,6 +250,13 @@ function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): Subagent
           ok: false,
           error_code: 'ERR_NOT_FOUND',
           error: `Subagent "${input.to}" was not found on this thread.`,
+        };
+      }
+      if (input.originChannel === 'inbound_email' && !isTargetRunEmailTainted(target.id)) {
+        return {
+          ok: false,
+          error_code: 'ERR_POLICY_DENIED',
+          error: 'Inbound email turns cannot send instructions to untainted interactive subagents.',
         };
       }
       const nowIso = new Date().toISOString();
@@ -321,6 +343,18 @@ function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): Subagent
           action: input.action,
           error_code: 'ERR_NOT_FOUND',
           error: `Subagent "${targetRef}" was not found on this thread.`,
+        };
+      }
+      if (
+        input.action !== 'inspect' &&
+        callCtx.originChannel === 'inbound_email' &&
+        !isTargetRunEmailTainted(target.id)
+      ) {
+        return {
+          ok: false,
+          action: input.action,
+          error_code: 'ERR_POLICY_DENIED',
+          error: 'Inbound email turns cannot control untainted interactive subagents.',
         };
       }
 
@@ -475,42 +509,5 @@ export function createConvergedSubagentTools(ctx: InteractionToolsContext): {
     spawn_subagent: tools['spawn_subagent']!,
     send_message: tools['send_message']!,
     manage_subagents: tools['manage_subagents']!,
-  };
-}
-
-/**
- * @deprecated Kept ONLY so un-merged legacy `adr0122-*.test.ts` files compile on `a091dca`
- * before `wsa-excise` lands. NEVER exposed in `createInteractionAgentTools` or any LLM toolset.
- */
-export function createRunTools(ctx: InteractionToolsContext): {
-  readonly spawn_subagent: ToolSet[string];
-  readonly send_message: ToolSet[string];
-  readonly manage_subagents: ToolSet[string];
-  readonly delegate_worker: ToolSet[string];
-} {
-  const converged = createConvergedSubagentTools(ctx);
-  const runtime = ctx.subagentRuntime ?? createDbFallbackSubagentRuntime(ctx);
-  const legacyShim = tool({
-    description: 'Deprecated test-only shim; never registered in active LLM toolsets.',
-    inputSchema: z.object({ goal: z.string().min(1) }).passthrough(),
-    execute: async (input) =>
-      runtime.spawnSubagent(
-        {
-          goal: String(input.goal),
-          template: 'worker',
-          context_mode: 'fresh',
-          isolation: 'shared',
-        },
-        {
-          threadId: ctx.threadId,
-          traceId: ctx.traceId,
-          originChannel: ctx.originChannel,
-          lane: 'interactive',
-        },
-      ),
-  });
-  return {
-    ...converged,
-    delegate_worker: legacyShim,
   };
 }

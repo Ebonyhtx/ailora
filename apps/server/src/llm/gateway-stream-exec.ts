@@ -1528,11 +1528,17 @@ export async function executeStreamChat(
     textStream: selfHealingTextStream,
     finalize: async () => {
       try {
-        const [rawFinalText, usage, steps] = await Promise.all([
+        const [rawFinalText, usage, steps, rawResponseMessages] = await Promise.all([
           activeResult.text,
           activeResult.totalUsage,
           activeResult.steps,
+          activeResult.responseMessages,
         ]);
+        const responseMessages = completeMissingToolResults(
+          (Array.isArray(rawResponseMessages) && rawResponseMessages.length > 0
+            ? rawResponseMessages
+            : steps.flatMap((step) => step.response?.messages ?? [])) as unknown as ModelMessage[],
+        );
         // Structured direct-turn responses are one raw JSON envelope; content-level
         // projection runs after parsing on `reply_text` through llm/projection so control
         // markers inside the JSON string never corrupt the envelope before validation.
@@ -1583,6 +1589,7 @@ export async function executeStreamChat(
           reasoningTokens: thinkStats,
           costUsd,
           latencyMs,
+          responseMessages,
         };
       } catch (err) {
         const details = classifyErrorDetails(err, req.traceId);

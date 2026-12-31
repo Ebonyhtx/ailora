@@ -1070,7 +1070,10 @@ export class McpRuntimeManager {
         : err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
           ? (err as { code: string }).code
           : undefined;
-    if (typeof code === 'string' && (code.startsWith('ERR_APPROVAL') || code === 'ERR_POLICY_DENIED')) {
+    if (
+      typeof code === 'string' &&
+      (code.startsWith('ERR_APPROVAL') || code === 'ERR_POLICY_DENIED')
+    ) {
       return true;
     }
     return (
@@ -1945,9 +1948,11 @@ export type McpToolActionResult =
       readonly server_id?: string | undefined;
       readonly name?: string | undefined;
       readonly transport?: McpServerEntry['transport'] | undefined;
-      readonly tools?: Awaited<ReturnType<McpRuntimeManager['listServerTools']>>['tools'] | undefined;
+      readonly tools?:
+        Awaited<ReturnType<McpRuntimeManager['listServerTools']>>['tools'] | undefined;
       readonly servers: ReadonlyArray<Awaited<ReturnType<McpRuntimeManager['listServerTools']>>>;
-      readonly errors?: ReadonlyArray<{ readonly server: string; readonly error: string }> | undefined;
+      readonly errors?:
+        ReadonlyArray<{ readonly server: string; readonly error: string }> | undefined;
     }
   | {
       readonly ok: true;

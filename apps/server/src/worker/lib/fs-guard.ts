@@ -150,9 +150,7 @@ function assertSafeDirectoryChainLegacy(rootAbs: string, relDir: string, create:
       }
     }
     if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw pathViolation(
-        'Workspace path cannot be or traverse a symbolic link or non-directory',
-      );
+      throw pathViolation('Workspace path cannot be or traverse a symbolic link or non-directory');
     }
   }
   return cursor;

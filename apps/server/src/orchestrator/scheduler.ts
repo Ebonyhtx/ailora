@@ -63,8 +63,7 @@ export interface RoutineSchedulerOptions {
   readonly routineInboxEmitter?: RoutineInboxEmitter | undefined;
   /** Immediate Lane 1 wakeup callback when a zero-deferral reminder enqueues into `thread_inbox`. */
   readonly onInboxEnqueued?:
-    | ((threadId: string, item: ThreadInboxItem) => void | Promise<void>)
-    | undefined;
+    ((threadId: string, item: ThreadInboxItem) => void | Promise<void>) | undefined;
   /** Optional Web Push notification hook for reminders and scheduled routine completions. */
   readonly onWebPush?: ((payload: RoutineWebPushPayload) => void | Promise<void>) | undefined;
 }
@@ -493,13 +492,7 @@ export class RoutineScheduler {
         dedupeKey: `reminder:${routine.id}:${manualSuffix}`,
         nowIso,
       });
-      const spawned = this.spawnRunForRoutine(
-        routine,
-        cfg,
-        manualSuffix,
-        nowIso,
-        deliveryThreadId,
-      );
+      const spawned = this.spawnRunForRoutine(routine, cfg, manualSuffix, nowIso, deliveryThreadId);
       this.store.transitionRun(spawned.id, 'running', { nowIso });
       return this.store.transitionRun(spawned.id, 'completed', {
         reason: 'reminder_enqueued_to_inbox',

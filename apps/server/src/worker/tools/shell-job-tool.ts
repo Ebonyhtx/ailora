@@ -74,8 +74,7 @@ export function createShellJobTool(
   const buildNetworkAvailable =
     (ctx.sandboxAvailable ?? Boolean(ctx.sandboxClient)) && resolvedBuildFlag !== false;
   const isInboundEmailOrigin =
-    ctx.originChannel === 'inbound_email' ||
-    spec.metadata?.['origin_channel'] === 'inbound_email';
+    ctx.originChannel === 'inbound_email' || spec.metadata?.['origin_channel'] === 'inbound_email';
 
   const resolveSandboxNetworkOptions = (): {
     readonly network_profile: 'none' | 'build' | 'egress';
@@ -560,8 +559,7 @@ export function createShellJobTool(
               'SELECT id, broker_job_id, approval_id, status FROM sandbox_jobs WHERE id = ? AND run_id = ?',
             )
             .get(jobId, spec.runId) as
-            | { id: string; broker_job_id: string; approval_id: string; status: string }
-            | undefined;
+            { id: string; broker_job_id: string; approval_id: string; status: string } | undefined;
           if (!row) return { ok: false, error: `Sandbox job "${jobId}" not found.` };
           const scopeDenial = sandboxJobScopeDenial(
             ctx.db,
@@ -621,8 +619,7 @@ export function createShellJobTool(
               'SELECT id, broker_job_id, approval_id, status FROM sandbox_jobs WHERE id = ? AND run_id = ?',
             )
             .get(jobId, spec.runId) as
-            | { id: string; broker_job_id: string; approval_id: string; status: string }
-            | undefined;
+            { id: string; broker_job_id: string; approval_id: string; status: string } | undefined;
           if (!row) return { ok: false, error: `Sandbox job "${jobId}" not found.` };
           if (!ctx.sandboxClient) {
             return { ok: false, unavailable: true, error: UNAVAILABLE_SANDBOX_ERROR };

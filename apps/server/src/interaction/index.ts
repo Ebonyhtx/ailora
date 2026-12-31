@@ -15,3 +15,4 @@ export * from './receipt-invariants.js';
 export * from './progress.js';
 export * from './checkpoint-routes.js';
 export * from './approval-lifecycle.js';
+export * from './thread-inbox-coordinator.js';

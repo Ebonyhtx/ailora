@@ -43,6 +43,7 @@ import {
   runUnifiedAgentLoop,
   type AgentLoopInboxInjection,
   type AgentLoopResult,
+  type AgentLoopStepInfo,
 } from '../worker/agent-loop.js';
 import { loadCustomSubagentTemplate } from '../worker/custom-agent-templates.js';
 import {
@@ -172,10 +173,21 @@ export interface AgentLoopRuntimeDeps {
   readonly sandboxMode?: 'docker_container' | 'local_process' | 'unavailable' | undefined;
   readonly workspaceToolsFactory?: WorkspaceToolsFactoryPort | undefined;
   readonly inboxPoller?:
-    ((threadId: string, claimerId: string) => Promise<readonly AgentLoopInboxInjection[]> | readonly AgentLoopInboxInjection[]) | undefined;
+    | ((
+        threadId: string,
+        claimerId: string,
+      ) => Promise<readonly AgentLoopInboxInjection[]> | readonly AgentLoopInboxInjection[])
+    | undefined;
   readonly createWorktree?:
-    ((input: { readonly runId: string; readonly workspaceRoot: string; readonly branchSlug: string }) => Promise<{ readonly worktreeRelCwd: string }>) | undefined;
-  readonly cleanupWorktree?: ((input: { readonly runId: string; readonly worktreeRelCwd: string }) => Promise<void> | void) | undefined;
+    | ((input: {
+        readonly runId: string;
+        readonly workspaceRoot: string;
+        readonly branchSlug: string;
+      }) => Promise<{ readonly worktreeRelCwd: string }>)
+    | undefined;
+  readonly cleanupWorktree?:
+    | ((input: { readonly runId: string; readonly worktreeRelCwd: string }) => Promise<void> | void)
+    | undefined;
   readonly quiesceSandboxJobs?: ((runId: string) => Promise<void> | void) | undefined;
   readonly closeBrowserSessionsForRun?: ((runId: string) => Promise<void> | void) | undefined;
   readonly processTreeKill?: ((runId: string) => Promise<void> | void) | undefined;
@@ -257,7 +269,11 @@ function buildGuardedMcpTool(params: {
         const descriptor = available.find(
           (entry) => entry.server === input.server && entry.name === input.tool,
         );
-        if (!descriptor || descriptor.readOnlyHint !== true || descriptor.destructiveHint === true) {
+        if (
+          !descriptor ||
+          descriptor.readOnlyHint !== true ||
+          descriptor.destructiveHint === true
+        ) {
           return {
             ok: false,
             error_code: 'ERR_POLICY_DENIED',
@@ -407,7 +423,8 @@ export class SubagentRuntime implements SubagentRuntimePort {
 
   private get spillDir(): string {
     return (
-      this.deps.spillDir ?? join(resolve(this.deps.workspaceRoot), SHARED_WORKSPACE_TOOL_OUTPUTS_REL)
+      this.deps.spillDir ??
+      join(resolve(this.deps.workspaceRoot), SHARED_WORKSPACE_TOOL_OUTPUTS_REL)
     );
   }
 
@@ -732,6 +749,30 @@ export class SubagentRuntime implements SubagentRuntimePort {
           ...(rawInput.target_agent ? { target_agent: rawInput.target_agent } : {}),
           ...(normalizedRecipients.length > 0 ? { expected_recipients: normalizedRecipients } : {}),
         });
+        this.deps.db
+          .prepare(
+            `INSERT INTO run_context (run_id, key, value_json, updated_at)
+             VALUES (?, 'task_meta', ?, ?)
+             ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+          )
+          .run(
+            spawned.run.id,
+            JSON.stringify({
+              template: templateSpec.template,
+              lane,
+              context_mode: rawInput.context_mode,
+              isolation: rawInput.isolation,
+              workspace_cwd: workspaceCwd,
+              subagent_name: subagentName,
+              runtime_backend: runtimeBackend,
+              ...(rawInput.target_agent ? { target_agent: rawInput.target_agent } : {}),
+              ...(ctx.originChannel ? { origin_channel: ctx.originChannel } : {}),
+              ...(normalizedRecipients.length > 0
+                ? { expected_recipients: normalizedRecipients }
+                : {}),
+            }),
+            spawned.run.created_at,
+          );
         return spawned.run;
       });
     } catch (err) {
@@ -788,7 +829,8 @@ export class SubagentRuntime implements SubagentRuntimePort {
       workspaceCwd,
       isolation: rawInput.isolation,
       sandboxMode:
-        this.deps.sandboxMode ?? (this.deps.sandboxAvailable === false ? 'unavailable' : 'local_process'),
+        this.deps.sandboxMode ??
+        (this.deps.sandboxAvailable === false ? 'unavailable' : 'local_process'),
       modelCapabilities: modelMeta.capabilities,
       expectedRecipients: normalizedRecipients,
       expectedSites: normalizedSites,
@@ -995,7 +1037,8 @@ export class SubagentRuntime implements SubagentRuntimePort {
         abortSignal: entry.controller.signal,
         originChannel: params.originChannel,
         streaming: false,
-        consumePendingVisualObservations: () => pendingVisualQueue.splice(0, pendingVisualQueue.length),
+        consumePendingVisualObservations: () =>
+          pendingVisualQueue.splice(0, pendingVisualQueue.length),
         pollInbox: () => {
           const undelivered = drainUndeliveredAgentMessages(this.deps.db, entry.runId, 'subagent');
           return undelivered.map((msg) => ({
@@ -1083,13 +1126,17 @@ export class SubagentRuntime implements SubagentRuntimePort {
     errorMessage: string,
   ): Promise<void> {
     const cleanSummary = `[${errorCode}] ${errorMessage}`.slice(0, 1000);
-    await this.sendMessageFromSubagent({
-      threadId: entry.threadId,
-      runId: entry.runId,
-      subagentName: entry.subagentName,
-      kind: 'error',
-      content: cleanSummary,
-    });
+    try {
+      await this.sendMessageFromSubagent({
+        threadId: entry.threadId,
+        runId: entry.runId,
+        subagentName: entry.subagentName,
+        kind: 'error',
+        content: cleanSummary,
+      });
+    } catch {
+      // Best-effort handoff during shutdown or closed-DB teardown; never emit unhandled rejection.
+    }
   }
 
   async sendMessageFromSubagent(input: {
@@ -1206,10 +1253,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
     };
   }
 
-  private resolveTargetRunOnThread(
-    threadId: string,
-    targetIdOrName: string,
-  ): RunRow | null {
+  private resolveTargetRunOnThread(threadId: string, targetIdOrName: string): RunRow | null {
     const clean = targetIdOrName.trim();
     if (!clean) return null;
     const byId = this.deps.db
@@ -1252,6 +1296,13 @@ export class SubagentRuntime implements SubagentRuntimePort {
         ok: false,
         error_code: 'ERR_AUTH_FORBIDDEN',
         error: `Legacy "${target.agent_role}" run "${target.id}" is read-only.`,
+      };
+    }
+    if (input.originChannel === 'inbound_email' && !this.isTargetRunEmailTainted(target.id)) {
+      return {
+        ok: false,
+        error_code: 'ERR_POLICY_DENIED',
+        error: 'Inbound email turns cannot send instructions to untainted interactive subagents.',
       };
     }
     if (target.status === 'cancelled' || target.status === 'escalated') {
@@ -1323,6 +1374,20 @@ export class SubagentRuntime implements SubagentRuntimePort {
     };
   }
 
+  private isTargetRunEmailTainted(runId: string): boolean {
+    if (this.metaByRunId.get(runId)?.originChannel === 'inbound_email') return true;
+    try {
+      const row = this.deps.db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(runId) as { value_json: string } | undefined;
+      if (!row) return false;
+      const meta = JSON.parse(row.value_json) as Record<string, unknown>;
+      return meta['origin_channel'] === 'inbound_email';
+    } catch {
+      return false;
+    }
+  }
+
   private async resumeSubagentInternal(
     target: RunRow,
     options?: {
@@ -1382,8 +1447,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
 
     // Load persisted `worker_conversation_v1` & reuse `workspace_cwd` seamlessly!
     const persisted = loadSubagentConversationV1(this.deps.db, target.id);
-    const workspaceCwd =
-      target.workspace_cwd || persisted?.workspaceCwd || `runs/${subagentName}`;
+    const workspaceCwd = target.workspace_cwd || persisted?.workspaceCwd || `runs/${subagentName}`;
     const undelivered = drainUndeliveredAgentMessages(this.deps.db, target.id, 'subagent');
     const resumeNoteLines = [
       '<subagent_resume note="Resuming your previous session with persisted conversation and workspace_cwd.">',
@@ -1491,6 +1555,18 @@ export class SubagentRuntime implements SubagentRuntimePort {
         action: input.action,
         error_code: 'ERR_NOT_FOUND',
         error: `Subagent "${targetKey}" was not found on this thread.`,
+      };
+    }
+    if (
+      input.action !== 'inspect' &&
+      ctx.originChannel === 'inbound_email' &&
+      !this.isTargetRunEmailTainted(target.id)
+    ) {
+      return {
+        ok: false,
+        action: input.action,
+        error_code: 'ERR_POLICY_DENIED',
+        error: 'Inbound email turns cannot control untainted interactive subagents.',
       };
     }
     const subagentName = target.subagent_name ?? target.id;
@@ -1665,17 +1741,25 @@ export interface MainTurnExecutionInput {
   readonly threadId: string;
   readonly traceId: string;
   readonly systemPrompt: string;
+  readonly systemBlocks?:
+    readonly { readonly text: string; readonly cacheControl?: boolean | undefined }[] | undefined;
   readonly initialMessages: readonly ModelMessage[];
   /** Main-only companion tools constructed in `server-interaction` (`recall`, `memory`, `present`, `manage_goals`, `manage_schedules`, `manage_plugins`). */
   readonly companionTools: ToolSet;
   readonly originChannel?: string | undefined;
+  readonly hasEnabledMcpServers?: boolean | undefined;
+  readonly sandboxAvailable?: boolean | undefined;
   readonly claimerId?: string | undefined;
   readonly abortSignal?: AbortSignal | undefined;
   readonly maxSteps?: number | undefined;
   readonly streaming?: boolean | undefined;
   readonly cacheKey?: string | undefined;
   readonly prefixSha256?: string | undefined;
+  readonly pollInbox?:
+    | (() => Promise<readonly AgentLoopInboxInjection[]> | readonly AgentLoopInboxInjection[])
+    | undefined;
   readonly onTextDelta?: ((delta: string) => void) | undefined;
+  readonly onStepComplete?: ((info: AgentLoopStepInfo) => void | Promise<void>) | undefined;
   readonly onAsyncSoftCompact?:
     | ((info: {
         readonly estimatedTokens: number;
@@ -1762,7 +1846,8 @@ export class MainAgentLoopFacade {
     });
 
     const spillDir =
-      this.deps.spillDir ?? join(resolve(this.deps.workspaceRoot), SHARED_WORKSPACE_TOOL_OUTPUTS_REL);
+      this.deps.spillDir ??
+      join(resolve(this.deps.workspaceRoot), SHARED_WORKSPACE_TOOL_OUTPUTS_REL);
     const mediaScratchDir =
       this.deps.mediaScratchDir ??
       join(resolve(this.deps.workspaceRoot), SHARED_WORKSPACE_MEDIA_SCRATCH_REL);
@@ -1808,12 +1893,12 @@ export class MainAgentLoopFacade {
         }
         continue;
       }
-      if (subagentTools[name]) {
-        assembled[name] = subagentTools[name]!;
-        continue;
-      }
       if (params.companionTools[name]) {
         assembled[name] = params.companionTools[name]!;
+        continue;
+      }
+      if (subagentTools[name]) {
+        assembled[name] = subagentTools[name]!;
         continue;
       }
       if (factoryTools[name]) {
@@ -1836,6 +1921,8 @@ export class MainAgentLoopFacade {
       traceId: input.traceId,
       companionTools: input.companionTools,
       originChannel: input.originChannel,
+      hasEnabledMcpServers: input.hasEnabledMcpServers,
+      sandboxAvailable: input.sandboxAvailable,
       apiProtocol: modelMeta.apiProtocol,
       modelCapabilities: modelMeta.capabilities,
       abortSignal: input.abortSignal,
@@ -1845,9 +1932,13 @@ export class MainAgentLoopFacade {
     });
 
     const spillDir =
-      this.deps.spillDir ?? join(resolve(this.deps.workspaceRoot), SHARED_WORKSPACE_TOOL_OUTPUTS_REL);
+      this.deps.spillDir ??
+      join(resolve(this.deps.workspaceRoot), SHARED_WORKSPACE_TOOL_OUTPUTS_REL);
 
     const pollInbox = async (): Promise<readonly AgentLoopInboxInjection[]> => {
+      if (input.pollInbox) {
+        return input.pollInbox();
+      }
       if (this.deps.inboxPoller) {
         return this.deps.inboxPoller(input.threadId, claimerId);
       }
@@ -1877,6 +1968,9 @@ export class MainAgentLoopFacade {
       scenario: 'dialogue',
       tier: 'balanced',
       systemPrompt: input.systemPrompt,
+      ...(input.systemBlocks && input.systemBlocks.length > 0
+        ? { systemBlocks: input.systemBlocks }
+        : {}),
       initialMessages: input.initialMessages,
       tools,
       apiProtocol: modelMeta.apiProtocol,
@@ -1889,8 +1983,10 @@ export class MainAgentLoopFacade {
       prefixSha256: input.prefixSha256,
       streaming: input.streaming ?? true,
       pollInbox,
-      consumePendingVisualObservations: () => pendingVisualQueue.splice(0, pendingVisualQueue.length),
+      consumePendingVisualObservations: () =>
+        pendingVisualQueue.splice(0, pendingVisualQueue.length),
       onTextDelta: input.onTextDelta,
+      onStepComplete: input.onStepComplete,
       onPersistConversation: (msgs) => {
         latestMessages = msgs;
       },

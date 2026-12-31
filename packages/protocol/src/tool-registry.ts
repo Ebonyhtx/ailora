@@ -80,17 +80,6 @@ export const WORKER_SANDBOX_INLINE_BUDGET: RegistryResultBudget = Object.freeze(
   max_bytes: WORKER_SANDBOX_INLINE_MAX_BYTES,
 });
 
-/**
- * @deprecated ADR-0123 Stage 0.2: subagents report completion via `send_message(kind='done')`.
- * Kept temporarily for `apps/server/src/worker/tools/delivery-tools.ts` until Stage 1 WS-B deletes `finish`.
- */
-export const WORKER_FINISH_SUMMARY_MAX_CHARS = 24_000;
-/**
- * @deprecated ADR-0123 Stage 0.2: subagents report completion via `send_message(kind='done')`.
- * Kept temporarily for `apps/server/src/worker/tools/delivery-tools.ts` until Stage 1 WS-B deletes `finish`.
- */
-export const WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS = 24_000;
-
 const DEFAULT_RESULT_BUDGET: RegistryResultBudget = {
   max_lines: 2000,
   max_bytes: 51_200,

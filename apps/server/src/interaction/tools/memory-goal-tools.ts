@@ -4,7 +4,11 @@ import type { AgentProfileCard } from '@ailora/protocol';
 import {
   ManageGoalsInputSchema,
   ManageSchedulesInputSchema,
+  RECALL_EPISODES_DEFAULT_LIMIT,
+  RECALL_EPISODES_MAX_LIMIT,
+  RECALL_EPISODES_MAX_OUTPUT_BYTES,
   RECALL_MAX_OUTPUT_BYTES,
+  RECALL_RUN_LOGS_MAX_OUTPUT_BYTES,
   RecallInputSchema,
   TOOL_REGISTRY,
   clipUntrustedText,
@@ -444,6 +448,15 @@ export function createMemoryGoalTools(
             ]
           : [];
 
+        const rawLimitProvided =
+          rawInput &&
+          typeof rawInput === 'object' &&
+          'limit' in (rawInput as Record<string, unknown>) &&
+          (rawInput as Record<string, unknown>)['limit'] !== undefined;
+        const episodesLimit =
+          scope === 'episodes' && !rawLimitProvided
+            ? RECALL_EPISODES_DEFAULT_LIMIT
+            : Math.min(limit, RECALL_EPISODES_MAX_LIMIT);
         const episodes: RecalledEpisodeEntry[] = [];
         let episodesHasMore = false;
         if (includeEpisodes) {
@@ -455,7 +468,7 @@ export function createMemoryGoalTools(
               ...(thread_scope === 'thread' && before_seq !== undefined
                 ? { beforeSeq: before_seq }
                 : {}),
-              limit: Math.min(limit, 6),
+              limit: episodesLimit,
               scope: thread_scope,
             });
             episodesHasMore = epResult.hasMore;
@@ -476,6 +489,7 @@ export function createMemoryGoalTools(
 
         let logs: RecalledRunLog[] = [];
         let runsHasMore = false;
+        let runsOutputTruncated = false;
         if (includeRuns) {
           try {
             const runResult = recallRunLogs({
@@ -490,6 +504,7 @@ export function createMemoryGoalTools(
               scope: thread_scope,
             });
             runsHasMore = runResult.has_more;
+            runsOutputTruncated = runResult.output_truncated;
             logs = [...runResult.logs];
             // Preserve hidden `workspace` thread isolation when scanning across all threads.
             if (thread_scope === 'all' && logs.length > 0) {
@@ -518,7 +533,7 @@ export function createMemoryGoalTools(
           }
         }
 
-        let outputTruncated = false;
+        let outputTruncated = runsOutputTruncated;
         let hasMore = episodesHasMore || runsHasMore;
         const computeNextBeforeSeq = (): number | null => {
           if (!includeEpisodes || thread_scope !== 'thread' || !episodesHasMore) return null;
@@ -543,7 +558,13 @@ export function createMemoryGoalTools(
           ...(includeRuns ? { logs: [...logs] } : {}),
         });
 
-        while (Buffer.byteLength(JSON.stringify(makeResult()), 'utf8') > RECALL_MAX_OUTPUT_BYTES) {
+        const maxOutputBytes =
+          scope === 'episodes'
+            ? RECALL_EPISODES_MAX_OUTPUT_BYTES
+            : scope === 'runs'
+              ? RECALL_RUN_LOGS_MAX_OUTPUT_BYTES
+              : RECALL_MAX_OUTPUT_BYTES;
+        while (Buffer.byteLength(JSON.stringify(makeResult()), 'utf8') > maxOutputBytes) {
           const candidates: Array<{ key: 'logs' | 'episodes' | 'messages'; size: number }> = [];
           if (logs.length > 0) {
             candidates.push({

@@ -424,20 +424,21 @@ export async function hydrateExistingInteractiveAppWorkspace(
   const existingBoard = findExistingBoardForTask(ctx.db, spec);
   if (!existingBoard) return spec;
 
-  const resumedConversation = (ctx.resumedCheckpoints?.length ?? 0) > 0;
+  const hasAcceptanceFeedback = Boolean(
+    ctx.db
+      .prepare(
+        "SELECT 1 AS present FROM run_context WHERE run_id = ? AND key = 'acceptance_feedback'",
+      )
+      .get(spec.runId),
+  );
+  const resumedConversation = (ctx.resumedCheckpoints?.length ?? 0) > 0 || hasAcceptanceFeedback;
   const ownRunResume = existingBoard.source_run_id === spec.runId && resumedConversation;
   let existingHtmlPath: string | undefined;
 
-  if (
-    !ownRunResume &&
-    existingBoard.source_run_id &&
-    existingBoard.source_run_id !== spec.runId
-  ) {
+  if (!ownRunResume && existingBoard.source_run_id && existingBoard.source_run_id !== spec.runId) {
     try {
       const alreadySeeded = ctx.db
-        .prepare(
-          "SELECT 1 AS present FROM run_context WHERE run_id = ? AND key = 'workspace_seed'",
-        )
+        .prepare("SELECT 1 AS present FROM run_context WHERE run_id = ? AND key = 'workspace_seed'")
         .get(spec.runId);
       const sourceStatusRow = ctx.db
         .prepare('SELECT status FROM runs WHERE id = ?')

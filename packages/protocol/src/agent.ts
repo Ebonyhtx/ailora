@@ -1,12 +1,6 @@
 import { z } from 'zod';
-import { CheckpointKindSchema } from './checkpoints.js';
 import { AiloraError } from './errors.js';
-import {
-  DeliveryModeSchema,
-  KnownArtifactKindSchema,
-  RouteBriefFlagsSchema,
-  VerifyDepthSchema,
-} from './verification.js';
+import { KnownArtifactKindSchema } from './verification.js';
 
 /**
  * One Agent Core execution contracts (`docs/adr/0021-one-agent-core-turn-task.md`):
@@ -635,61 +629,6 @@ export const ProjectAppSpecSchema = z
   })
   .strict();
 export type ProjectAppSpec = z.infer<typeof ProjectAppSpecSchema>;
-
-/**
- * @deprecated ADR-0123: replaced by `SpawnSubagentInputSchema` (`spawn_subagent`). Kept in Stage 0
- * so existing callers compile cleanly until Stage 1 WS-B removes legacy `delegate_worker`.
- *
- * `delegate_worker` is a self-contained task brief. A Task never silently inherits the
- * whole conversation: goal + constraints + references + acceptance must stand on their own.
- * `project_apps[]` lets Turn fan out N independent app Tasks (one durable run + workspace
- * per app) through the Orchestrator without generating any HTML itself.
- */
-export const DelegateWorkerInputSchema = z
-  .object({
-    goal: z.string().min(1).max(4000),
-    delivery_mode: DeliveryModeSchema.optional(),
-    project_apps: z.array(ProjectAppSpecSchema).min(1).max(8).optional(),
-    constraints: z.array(z.string().min(1).max(300)).max(12).optional(),
-    acceptance_criteria: z.array(z.string().min(1).max(300)).max(8).optional(),
-    deliverables: z.array(DelegateDeliverableSchema).max(12).optional(),
-    artifact_kind: KnownArtifactKindSchema.optional(),
-    artifact_kinds: z.array(KnownArtifactKindSchema).max(24).optional(),
-    style_notes: z.array(z.string().min(1).max(500)).max(12).optional(),
-    external_commitment: z.boolean().optional(),
-    verify_depth: VerifyDepthSchema.optional().describe("'auto'|'deep'"),
-    route_flags: RouteBriefFlagsSchema.optional().describe(
-      'cross_artifact_consistency|external_fact_check',
-    ),
-    human_judgment_criteria: z.array(z.string().min(1).max(500)).max(24).optional(),
-    human_checkpoints: z
-      .array(
-        z
-          .object({
-            id: z.string().min(1).max(80),
-            kind: CheckpointKindSchema,
-            title: z.string().min(1).max(120),
-            prompt: z.string().min(1).max(1200).optional(),
-            required: z.boolean().optional(),
-          })
-          .strict(),
-      )
-      .max(8)
-      .optional(),
-    expected_recipients: z.array(z.string().min(3).max(254)).max(50).optional(),
-    expected_sites: z.array(z.string().min(1).max(253)).max(50).optional(),
-    context_refs: z.array(z.string().min(1).max(200)).max(12).optional(),
-    worker_profile: z
-      .enum(['builtin', 'codex', 'claude_code', 'acp', 'http_agent', 'a2a'])
-      .default('builtin'),
-    target_agent: z.string().min(1).max(120).optional(),
-    runtime_backend: z.enum(['builtin', 'acp', 'a2a']).optional(),
-    agent_role: z.literal('worker').optional(),
-    parent_run_id: z.string().min(1).max(80).optional(),
-    retry_of_run_id: z.string().min(1).max(128).optional(),
-  })
-  .strict();
-export type DelegateWorkerInput = z.infer<typeof DelegateWorkerInputSchema>;
 
 /**
  * The three dispositions a Turn can produce. They are observations for the ledger and

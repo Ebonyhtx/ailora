@@ -89,7 +89,10 @@ export function resolveQuarantinedDownloadPath(
   }
 
   let quarantineDir: string;
-  const rawSubdir = options?.workspaceSubdir?.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const rawSubdir = options?.workspaceSubdir
+    ?.trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '');
   if (rawSubdir) {
     if (!isSafeSharedWorkspaceSubdir(rawSubdir) && rawSubdir !== `tasks/${runId}`) {
       throw new AiloraError(
@@ -172,7 +175,10 @@ export function saveQuarantinedDownload(input: {
   });
   mkdirSync(dirname(fullPath), { recursive: true });
   writeFileSync(fullPath, input.content);
-  const normSubdir = input.workspaceSubdir?.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const normSubdir = input.workspaceSubdir
+    ?.trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '');
   const baseRel = normSubdir || `tasks/${input.runId}`;
   return {
     filename: input.filename,

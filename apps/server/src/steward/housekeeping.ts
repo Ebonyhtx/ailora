@@ -282,7 +282,10 @@ function getActiveWorkspaceRunProtection(db: DatabaseSync): {
   for (const row of rows) {
     runIds.add(row.id);
     if (typeof row.workspace_cwd === 'string' && row.workspace_cwd.trim()) {
-      const norm = row.workspace_cwd.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      const norm = row.workspace_cwd
+        .trim()
+        .replace(/\\/g, '/')
+        .replace(/^\/+|\/+$/g, '');
       workspaceCwds.add(norm);
     }
   }

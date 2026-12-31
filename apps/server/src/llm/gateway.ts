@@ -1,9 +1,5 @@
 import type { EmbeddingModel, LanguageModel } from 'ai';
-import {
-  AiloraError,
-  CredentialHandleSchema,
-  type ModelModalCapabilities,
-} from '@ailora/protocol';
+import { AiloraError, CredentialHandleSchema, type ModelModalCapabilities } from '@ailora/protocol';
 
 import { appendAuditLog } from '../db/index.js';
 import {
@@ -652,8 +648,7 @@ export class ModelGateway {
               details.errorClass !== 'auth' &&
               details.errorClass !== 'billing' &&
               details.errorClass !== 'quota' &&
-              !attemptState.openStepExecutedTool &&
-              attemptState.completedResponseMessages.length > 0
+              !attemptState.openStepExecutedTool
             ) {
               throw new AiloraError(details.error.code, details.error.message, {
                 httpStatus: details.error.httpStatus,
@@ -662,7 +657,9 @@ export class ModelGateway {
                 cause: details.error.cause ?? rawErr,
                 details: {
                   ...(details.error.details ?? {}),
-                  partial_response_messages: attemptState.completedResponseMessages,
+                  ...(attemptState.completedResponseMessages.length > 0
+                    ? { partial_response_messages: attemptState.completedResponseMessages }
+                    : {}),
                 },
               });
             }

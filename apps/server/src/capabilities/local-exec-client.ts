@@ -1684,9 +1684,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       const isSharedWorkspace = isSafeSharedWorkspaceSubdir(input.workspace_subdir);
       const sharedWorkspaceRoot = join(this.dataDir, 'workspace');
       const allowReadPaths = [
-        ...(readOnlyWorkspace
-          ? [isSharedWorkspace ? sharedWorkspaceRoot : mounts.scratchAbs]
-          : []),
+        ...(readOnlyWorkspace ? [isSharedWorkspace ? sharedWorkspaceRoot : mounts.scratchAbs] : []),
         ...(mounts.artifactAbs ? [mounts.artifactAbs] : []),
         ...(mounts.skillsViewAbs ? [mounts.skillsViewAbs] : []),
         ...(mounts.pluginRootViewAbs ? [mounts.pluginRootViewAbs] : []),
@@ -2029,9 +2027,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       const isSharedWorkspace = isSafeSharedWorkspaceSubdir(input.workspace_subdir);
       const sharedWorkspaceRoot = join(this.dataDir, 'workspace');
       const allowReadPaths = [
-        ...(readOnlyWorkspace
-          ? [isSharedWorkspace ? sharedWorkspaceRoot : mounts.scratchAbs]
-          : []),
+        ...(readOnlyWorkspace ? [isSharedWorkspace ? sharedWorkspaceRoot : mounts.scratchAbs] : []),
         ...(mounts.artifactAbs ? [mounts.artifactAbs] : []),
         ...(mounts.skillsViewAbs ? [mounts.skillsViewAbs] : []),
         ...(mounts.pluginRootViewAbs ? [mounts.pluginRootViewAbs] : []),

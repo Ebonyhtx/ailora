@@ -196,7 +196,10 @@ const SHARED_GOAL_DEST_RE = /^workspace\/goals\/([A-Za-z0-9_-]{1,128})(?:\/(.+))
  * never `own_workspace` default-allow.
  */
 export function isSharedGoalWorkspaceDestination(destination: string): boolean {
-  const norm = destination.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const norm = destination
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '');
   if (!norm || norm.includes('..') || norm.includes('\0') || norm.includes(':')) return false;
   return SHARED_GOAL_DEST_RE.test(norm);
 }
@@ -208,7 +211,10 @@ export function isSharedGoalWorkspaceDestination(destination: string): boolean {
  * `workspace/goals/<id>`, `workspace/plugins`, `workspace/plugin-data`, and traversal/secret paths.
  */
 export function isOwnSharedWorkspaceDestination(destination: string): boolean {
-  const norm = destination.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const norm = destination
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '');
   if (!norm || norm.includes('..') || norm.includes('\0') || norm.includes(':')) return false;
   if (norm === 'workspace') return true;
   if (!norm.startsWith('workspace/')) return false;

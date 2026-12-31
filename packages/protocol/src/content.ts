@@ -256,49 +256,6 @@ export const SetupExternalAgentIdSchema = z.enum([
 ]);
 export type SetupExternalAgentId = z.infer<typeof SetupExternalAgentIdSchema>;
 
-/**
- * @deprecated ADR-0123 Stage 0.2: superseded by `PresentInputSchema` (`present` with `kind: 'setup'`).
- * Kept temporarily for `apps/server/src/interaction/tools/collection-email-tools.ts` until Stage 1 WS-B.
- */
-export const PresentSetupCardInputSchema = z
-  .object({
-    setup_kind: z.enum(['email_setup', 'external_agent_setup']),
-    title: z.string().trim().min(1).max(120).optional(),
-    note: z.string().trim().max(280).optional(),
-    email_prefill: EmailSetupPrefillSchema.optional(),
-    agent_id: SetupExternalAgentIdSchema.optional(),
-  })
-  .strict()
-  .superRefine((val, ctx) => {
-    if (val.setup_kind === 'email_setup' && val.agent_id !== undefined) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['agent_id'],
-        message: 'agent_id is only valid for external_agent_setup',
-      });
-    }
-    if (val.setup_kind === 'external_agent_setup' && val.email_prefill !== undefined) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['email_prefill'],
-        message: 'email_prefill is only valid for email_setup',
-      });
-    }
-    if (
-      val.setup_kind === 'email_setup' &&
-      val.email_prefill?.provider === 'smtp' &&
-      val.email_prefill.inbound_enabled === true
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['email_prefill', 'inbound_enabled'],
-        message: 'SMTP accounts do not support inbound webhook reception',
-      });
-    }
-  });
-
-export type PresentSetupCardInput = z.infer<typeof PresentSetupCardInputSchema>;
-
 export const InteractionCardStatusSchema = z.enum(['pending', 'answered', 'dismissed', 'expired']);
 export type InteractionCardStatus = z.infer<typeof InteractionCardStatusSchema>;
 

@@ -25,11 +25,7 @@ import {
   NOT_CONFIGURED_LITESTREAM,
   restoreDefaultCompanionAvatar,
 } from '../../steward/index.js';
-import {
-  parseJsonRequest,
-  type HonoEnv,
-  type InteractionRouteDeps,
-} from './shared.js';
+import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 function deleteIfTableExists(db: DatabaseSync, tableName: string): number {
   const exists = db
@@ -444,9 +440,9 @@ export function registerSystemRoutes(
     // ADR-0123: cascade-stop active threads/subagents and sandbox/MCP child processes BEFORE
     // clearing DB tables and workspace directories (prevents Windows EBUSY and orphan runs).
     try {
-      const threadsToStop = deps.db
-        .prepare('SELECT id FROM threads')
-        .all() as Array<{ id: string }>;
+      const threadsToStop = deps.db.prepare('SELECT id FROM threads').all() as Array<{
+        id: string;
+      }>;
       for (const row of threadsToStop) {
         await deps.inboxCoordinator?.stopThread(row.id).catch(() => undefined);
         await deps.onCascadeStopThread?.(row.id);

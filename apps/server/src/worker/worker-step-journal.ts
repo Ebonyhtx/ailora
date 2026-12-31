@@ -578,7 +578,10 @@ export function evaluateWorkerRoundProgress(params: {
     guard.capabilityBlockedRounds = 0;
     guard.lastCapabilityBlockedDetail = '';
   }
-  const hadToolActivity = meaningfulSteps.length > 0 || roundCapabilityBlockedEvents.length > 0;
+  const hadToolActivity =
+    meaningfulSteps.length > 0 ||
+    roundCapabilityBlockedEvents.length > 0 ||
+    madeSubstantiveProgress;
   const endedWithProse =
     Boolean(genText.trim()) &&
     (!Array.isArray(carried) ||
@@ -599,7 +602,12 @@ export function evaluateWorkerRoundProgress(params: {
       summary: honestBlocker,
     };
   }
-  if (!hadToolActivity && !state.finishAccepted) {
+  if (
+    !hadToolActivity &&
+    !state.finishAccepted &&
+    !hasPendingSteers() &&
+    !hasPendingBriefRevision()
+  ) {
     guard.emptyRounds += 1;
     if (guard.emptyRounds >= 2) {
       if (appMode) {
@@ -614,7 +622,7 @@ export function evaluateWorkerRoundProgress(params: {
         recordStepName: '执行没有调用工具',
       };
     }
-  } else if (hadToolActivity) {
+  } else if (hadToolActivity || hasPendingSteers() || hasPendingBriefRevision()) {
     guard.emptyRounds = 0;
   }
   const roundReadSignatures: string[] = [];

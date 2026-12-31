@@ -93,10 +93,7 @@ function rowToAgentMessage(row: RawAgentMessageRow): AgentMessage {
  * Atomically inserts a persistent bidirectional `agent_messages` row (`main <-> subagent`)
  * inside `BEGIN IMMEDIATE` (ADR-0123 Pillar C).
  */
-export function insertAgentMessage(
-  db: DatabaseSync,
-  input: InsertAgentMessageInput,
-): AgentMessage {
+export function insertAgentMessage(db: DatabaseSync, input: InsertAgentMessageInput): AgentMessage {
   const threadId = input.threadId.trim();
   const runId = input.runId.trim();
   const fromAgentId = input.fromAgentId.trim();
