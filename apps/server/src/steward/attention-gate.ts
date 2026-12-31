@@ -1,13 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { and, desc, eq, gt, gte, isNull, or } from 'drizzle-orm';
 import { AiloraError } from '@ailora/protocol';
 import { SYSTEM_META_KEYS, readSystemMeta } from '../config/system-meta.js';
 import {
   appendAuditLog,
   appendEventLog,
-  attentionQueueTable,
-  createDrizzleDb,
   withImmediateTx,
   withImmediateTxIfNeeded,
 } from '../db/index.js';
@@ -243,38 +240,30 @@ export class AttentionGate {
   }
 
   getCapsuleItems(limit = 20, nowIso = new Date().toISOString()): readonly AttentionQueueRow[] {
-    const drizzle = createDrizzleDb(this.db);
-    return drizzle
-      .select()
-      .from(attentionQueueTable)
-      .where(
-        and(
-          isNull(attentionQueueTable.resolved_at),
-          eq(attentionQueueTable.surface_target, 'capsule'),
-          or(isNull(attentionQueueTable.expires_at), gt(attentionQueueTable.expires_at, nowIso)),
-        ),
+    return this.db
+      .prepare(
+        `SELECT * FROM attention_queue
+         WHERE resolved_at IS NULL
+           AND surface_target = 'capsule'
+           AND (expires_at IS NULL OR expires_at > ?)
+         ORDER BY urgency DESC, created_at DESC
+         LIMIT ?`,
       )
-      .orderBy(desc(attentionQueueTable.urgency), desc(attentionQueueTable.created_at))
-      .limit(limit)
-      .all() as AttentionQueueRow[];
+      .all(nowIso, limit) as unknown as AttentionQueueRow[];
   }
 
   /** Non-intrusive digest items the user can revisit when they open the panel. */
   getDigestItems(limit = 30, nowIso = new Date().toISOString()): readonly AttentionQueueRow[] {
-    const drizzle = createDrizzleDb(this.db);
-    return drizzle
-      .select()
-      .from(attentionQueueTable)
-      .where(
-        and(
-          isNull(attentionQueueTable.resolved_at),
-          eq(attentionQueueTable.surface_target, 'digest'),
-          or(isNull(attentionQueueTable.expires_at), gt(attentionQueueTable.expires_at, nowIso)),
-        ),
+    return this.db
+      .prepare(
+        `SELECT * FROM attention_queue
+         WHERE resolved_at IS NULL
+           AND surface_target = 'digest'
+           AND (expires_at IS NULL OR expires_at > ?)
+         ORDER BY created_at DESC
+         LIMIT ?`,
       )
-      .orderBy(desc(attentionQueueTable.created_at))
-      .limit(limit)
-      .all() as AttentionQueueRow[];
+      .all(nowIso, limit) as unknown as AttentionQueueRow[];
   }
 
   /**
@@ -306,19 +295,14 @@ export class AttentionGate {
     const cutoffIso = new Date(nowMs - windowMs).toISOString();
 
     return withImmediateTxIfNeeded(this.db, () => {
-      const drizzle = createDrizzleDb(this.db);
       if (input.dedupeKey) {
-        const sameKey = drizzle
-          .select()
-          .from(attentionQueueTable)
-          .where(
-            and(
-              eq(attentionQueueTable.dedupe_key, input.dedupeKey),
-              isNull(attentionQueueTable.resolved_at),
-            ),
+        const sameKey = this.db
+          .prepare(
+            `SELECT id FROM attention_queue
+             WHERE dedupe_key = ? AND resolved_at IS NULL
+             LIMIT 1`,
           )
-          .limit(1)
-          .get();
+          .get(input.dedupeKey) as { id: string } | undefined;
         if (sameKey) {
           return { row: this.evaluateAndEnqueue(input), coalesced: false };
         }
@@ -326,38 +310,31 @@ export class AttentionGate {
           const cooldownCutoff = new Date(
             nowMs - input.cooldownHours * 60 * 60 * 1000,
           ).toISOString();
-          const cooldownHit = drizzle
-            .select({ id: attentionQueueTable.id })
-            .from(attentionQueueTable)
-            .where(
-              and(
-                eq(attentionQueueTable.dedupe_key, input.dedupeKey),
-                gte(attentionQueueTable.created_at, cooldownCutoff),
-              ),
+          const cooldownHit = this.db
+            .prepare(
+              `SELECT id FROM attention_queue
+               WHERE dedupe_key = ? AND created_at >= ?
+               LIMIT 1`,
             )
-            .limit(1)
-            .get();
+            .get(input.dedupeKey, cooldownCutoff) as { id: string } | undefined;
           if (cooldownHit) {
             return { row: this.evaluateAndEnqueue(input), coalesced: false };
           }
         }
       }
       const protectedIds = this.loadProtectedAttentionIds();
-      const recentOpen = drizzle
-        .select()
-        .from(attentionQueueTable)
-        .where(
-          and(
-            isNull(attentionQueueTable.resolved_at),
-            eq(attentionQueueTable.kind, 'run_alert'),
-            eq(attentionQueueTable.surface_target, 'capsule'),
-            gte(attentionQueueTable.created_at, cutoffIso),
-            or(isNull(attentionQueueTable.expires_at), gt(attentionQueueTable.expires_at, nowIso)),
-          ),
+      const recentOpen = this.db
+        .prepare(
+          `SELECT * FROM attention_queue
+           WHERE resolved_at IS NULL
+             AND kind = 'run_alert'
+             AND surface_target = 'capsule'
+             AND created_at >= ?
+             AND (expires_at IS NULL OR expires_at > ?)
+           ORDER BY created_at DESC
+           LIMIT 5`,
         )
-        .orderBy(desc(attentionQueueTable.created_at))
-        .limit(5)
-        .all() as AttentionQueueRow[];
+        .all(cutoffIso, nowIso) as unknown as AttentionQueueRow[];
 
       const existing = recentOpen.find((row) => !protectedIds.has(row.id));
       if (!existing) {
@@ -373,15 +350,13 @@ export class AttentionGate {
       const nextUrgency = Math.max(existing.urgency, input.urgency);
       const nextActionability = Math.max(existing.actionability, input.actionability);
 
-      drizzle
-        .update(attentionQueueTable)
-        .set({
-          title: combinedTitle,
-          urgency: nextUrgency,
-          actionability: nextActionability,
-        })
-        .where(eq(attentionQueueTable.id, existing.id))
-        .run();
+      this.db
+        .prepare(
+          `UPDATE attention_queue
+           SET title = ?, urgency = ?, actionability = ?
+           WHERE id = ?`,
+        )
+        .run(combinedTitle, nextUrgency, nextActionability, existing.id);
 
       appendEventLog(this.db, {
         eventType: 'capsule.updated',
@@ -410,11 +385,9 @@ export class AttentionGate {
         timestamp: nowIso,
       });
 
-      const updated = drizzle
-        .select()
-        .from(attentionQueueTable)
-        .where(eq(attentionQueueTable.id, existing.id))
-        .get() as AttentionQueueRow | undefined;
+      const updated = this.db
+        .prepare('SELECT * FROM attention_queue WHERE id = ?')
+        .get(existing.id) as AttentionQueueRow | undefined;
       if (!updated) {
         throw new AiloraError('ERR_TX_INVARIANT', 'Missing attention_queue row after coalesce');
       }

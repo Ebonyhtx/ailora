@@ -572,7 +572,7 @@ export class MemorySteward {
   }): readonly RecalledClaim[] {
     const atIso = options.activeAtIso ?? new Date().toISOString();
     const limit = Math.min(50, Math.max(1, options.limit ?? 12));
-    flushSearchIndex(this.db);
+    flushSearchIndex(this.db, undefined, { scopes: ['messages', 'claims'] });
     const ftsQuery = buildSearchFtsQuery(options.query, {
       maxTokens: options.queryMode === 'natural' ? 12 : 8,
       mode: options.queryMode ?? 'auto',

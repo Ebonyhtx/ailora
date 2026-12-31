@@ -37,6 +37,10 @@ import {
 } from '../queries/index.js';
 import { useStreamStore } from '../stores/stream-store.js';
 
+export const WS_DISCONNECTED_POLL_INTERVAL_MS = 2_000;
+export const WS_CONNECTED_QUIET_SAFETY_INTERVAL_MS = 25_000;
+export const WS_CONNECTED_QUIET_THRESHOLD_MS = 20_000;
+
 export interface ThreadAlertEntry {
   readonly threadId: string;
   readonly excerpt: string;
@@ -140,6 +144,7 @@ export function useWsSyncBridge({
   const [wsDegraded, setWsDegraded] = useState(false);
   const [threadAlertsById, setThreadAlertsById] = useState<Record<string, ThreadAlertEntry>>({});
   const wsHasConnectedRef = useRef(false);
+  const lastWsFrameAtRef = useRef<number>(Date.now());
 
   const dismissThreadAlert = useCallback((targetThreadId: string) => {
     setThreadAlertsById((prev) => {
@@ -233,9 +238,13 @@ export function useWsSyncBridge({
             }
           }
         }
-        invalidator.schedule('messages:active', () => {
-          void loadMessagesForThread(activeThreadIdRef.current);
-        });
+        if (!eventThreadId || eventThreadId === activeThreadIdRef.current) {
+          invalidator.schedule('messages:active', () => {
+            void loadMessagesForThread(activeThreadIdRef.current);
+          });
+        } else {
+          invalidator.scheduleInvalidate('threads', queryKeys.threads.list(true));
+        }
         invalidator.scheduleInvalidate('requests', queryKeys.requests.list());
       } else if (t === 'message.updated') {
         const eventThreadId =
@@ -510,13 +519,24 @@ export function useWsSyncBridge({
       onStatus: (st) => {
         setWsStatus(st);
         if (st === 'connected') {
+          lastWsFrameAtRef.current = Date.now();
           void flushOutbox();
         }
       },
-      onEvent: handleSyncEvent,
-      onPresence: (st) => setPresence(st),
-      onProgress: (st) => setProgress(st),
+      onEvent: (evt) => {
+        lastWsFrameAtRef.current = Date.now();
+        handleSyncEvent(evt);
+      },
+      onPresence: (st) => {
+        lastWsFrameAtRef.current = Date.now();
+        setPresence(st);
+      },
+      onProgress: (st) => {
+        lastWsFrameAtRef.current = Date.now();
+        setProgress(st);
+      },
       onRunActivity: (activity) => {
+        lastWsFrameAtRef.current = Date.now();
         patchRunLiveActivityInCache(queryClient, activity);
         setLiveActivityByRunId((prev) => {
           const existing = prev[activity.run_id];
@@ -532,6 +552,7 @@ export function useWsSyncBridge({
         });
       },
       onStreamUpdate: (stream) => {
+        lastWsFrameAtRef.current = Date.now();
         if (stream.status !== 'streaming') {
           if (stream.threadId === activeThreadIdRef.current) {
             invalidator.schedule(
@@ -549,6 +570,7 @@ export function useWsSyncBridge({
         useStreamStore.getState().setThreadStream(stream.threadId, stream.text);
       },
       onTurnError: ({ threadId, error }) => {
+        lastWsFrameAtRef.current = Date.now();
         useStreamStore.getState().clearThreadStream(threadId);
         setTurnErrorByThread((prev) => ({ ...prev, [threadId]: error }));
         if (threadId === activeThreadIdRef.current && !showDialoguePaneRef.current) {
@@ -564,6 +586,7 @@ export function useWsSyncBridge({
         threadId: string;
         notice: SystemNotice;
       }) => {
+        lastWsFrameAtRef.current = Date.now();
         const base = copy.systemNoticeCopy[notice.notice];
         const extra =
           notice.notice === 'need_run_choice' && notice.run_titles?.length
@@ -617,20 +640,26 @@ export function useWsSyncBridge({
     wsMuxRef,
   ]);
 
-  // 2s fallback poller for delta sync events & runs list whenever WS is disconnected OR runs are active.
-  // Active inspected run detail polling is owned declaratively by React Query `refetchInterval` in `useInspectDialogs`.
+  // Degraded 2s HTTP fallback poller ONLY when WS is not connected. When WS is connected,
+  // stop high-frequency 2s polling; keep only a low-frequency quiet-socket safety net (>= 20s)
+  // while active runs/streams exist and no WS frame has arrived recently.
+  // Active inspected run detail polling stays owned declaratively by `useInspectDialogs`.
   useEffect(() => {
     if (authStatus !== 'paired') return;
-    if (
-      wsStatus === 'connected' &&
-      !hasActiveRun &&
-      !isStreamingActiveThread &&
-      !inspectingActiveRun
-    ) {
+    const wsConnected = wsStatus === 'connected';
+    const needsActiveSafetyNet = hasActiveRun || isStreamingActiveThread || inspectingActiveRun;
+    if (wsConnected && !needsActiveSafetyNet) {
       return;
     }
 
+    const intervalMs = wsConnected
+      ? WS_CONNECTED_QUIET_SAFETY_INTERVAL_MS
+      : WS_DISCONNECTED_POLL_INTERVAL_MS;
+
     const timer = window.setInterval(() => {
+      if (wsConnected && Date.now() - lastWsFrameAtRef.current < WS_CONNECTED_QUIET_THRESHOLD_MS) {
+        return;
+      }
       void ailoraApi
         .getSyncEvents(sinceSeqRef.current)
         .then((res) => {
@@ -650,7 +679,7 @@ export function useWsSyncBridge({
           refetchType: 'active',
         });
       }
-    }, 2000);
+    }, intervalMs);
 
     return () => {
       window.clearInterval(timer);

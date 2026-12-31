@@ -2434,18 +2434,18 @@ describe('Wave 5 — Encrypted backup, MCP hardening, skill load vetting & red-t
       const ciphertext = Buffer.from(exported.envelope.ciphertext_b64, 'base64');
       expect(ciphertext.subarray(0, 2).toString('utf8')).not.toBe('PK');
 
-      const decrypted = decryptBackupEnvelope(exported.envelope, passphrase);
+      const decrypted = await decryptBackupEnvelope(exported.envelope, passphrase);
       expect(decrypted.subarray(0, 2).toString('utf8')).toBe('PK');
-      expect(() => decryptBackupEnvelope(exported.envelope, 'wrong-passphrase')).toThrowError(
-        /decrypt/i,
-      );
+      await expect(
+        decryptBackupEnvelope(exported.envelope, 'wrong-passphrase'),
+      ).rejects.toThrowError(/decrypt/i);
       const tampered = {
         ...exported.envelope,
         ciphertext_b64: Buffer.from(ciphertext.map((b, i) => (i === 0 ? b ^ 0xff : b))).toString(
           'base64',
         ),
       };
-      expect(() => decryptBackupEnvelope(tampered, passphrase)).toThrowError(AiloraError);
+      await expect(decryptBackupEnvelope(tampered, passphrase)).rejects.toThrowError(AiloraError);
 
       const wrongRes = await h.app.request('/api/backup/restore', {
         method: 'POST',
@@ -2500,8 +2500,12 @@ describe('Wave 5 — Encrypted backup, MCP hardening, skill load vetting & red-t
       ).toBeUndefined();
 
       // Direct helper rejects short passphrases + invalid envelope shapes
-      expect(() => encryptBackupBuffer(Buffer.from('abc'), 'short')).toThrowError(AiloraError);
-      expect(() => decryptBackupEnvelope({ format: 'nope' }, passphrase)).toThrowError(AiloraError);
+      await expect(encryptBackupBuffer(Buffer.from('abc'), 'short')).rejects.toThrowError(
+        AiloraError,
+      );
+      await expect(decryptBackupEnvelope({ format: 'nope' }, passphrase)).rejects.toThrowError(
+        AiloraError,
+      );
     } finally {
       h.cleanup();
     }

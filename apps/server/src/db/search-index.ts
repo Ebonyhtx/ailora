@@ -9,7 +9,7 @@ import {
 } from '../config/office-preview.js';
 import { isReadmeVisibleWorkspacePath } from './goal-readme.js';
 import { pathTraversesSymlink } from './library-revisions.js';
-import { withImmediateTxIfNeeded } from './tx.js';
+import { isInImmediateTx, withImmediateTxIfNeeded } from './tx.js';
 import { goalBlobRelPath, readCasBlob } from './workspace-service.js';
 
 /**
@@ -331,6 +331,7 @@ interface LibraryProjectionRow {
   readonly storage_path: string;
   readonly mime_type: string;
   readonly artifact_kind: string;
+  readonly content_hash: string;
   readonly bytes: number;
   readonly deleted_at: string | null;
   readonly presentation_surface: string;
@@ -341,6 +342,89 @@ interface WorkspaceFileProjectionRow {
   readonly blob_sha256: string;
   readonly bytes: number;
 }
+
+export type SearchIndexScope = 'messages' | 'claims' | 'library' | 'workspace';
+
+export interface FlushSearchIndexOptions {
+  /**
+   * Restrict which pending projection queues are drained. Hot chat paths (e.g. `recallClaims`)
+   * flush only `['messages', 'claims']` so large document indexing never stalls turns, while
+   * full search (`/api/search`) drains all queues when `dataDir` is supplied.
+   */
+  readonly scopes?: readonly SearchIndexScope[] | undefined;
+}
+
+type SearchEntityKind = 'message' | 'claim' | 'library_item' | 'workspace_file';
+
+interface PreparedMessageItem {
+  readonly kind: 'message';
+  readonly entityId: string;
+  readonly snapshot: { readonly role: string; readonly contentJson: string } | null;
+  readonly entry: {
+    readonly id: string;
+    readonly threadId: string;
+    readonly bodyText: string;
+    readonly unigrams: string;
+  } | null;
+}
+
+interface PreparedClaimItem {
+  readonly kind: 'claim';
+  readonly entityId: string;
+  readonly snapshot: {
+    readonly topic: string;
+    readonly text: string;
+    readonly status: string;
+  } | null;
+  readonly entry: {
+    readonly id: string;
+    readonly bodyText: string;
+    readonly unigrams: string;
+  } | null;
+}
+
+interface PreparedLibraryItem {
+  readonly kind: 'library_item';
+  readonly entityId: string;
+  readonly snapshot: {
+    readonly title: string;
+    readonly storagePath: string;
+    readonly contentHash: string;
+    readonly deletedAt: string | null;
+    readonly presentationSurface: string;
+  } | null;
+  readonly entry: {
+    readonly id: string;
+    readonly title: string;
+    readonly bodyText: string;
+    readonly unigrams: string;
+  } | null;
+}
+
+interface PreparedWorkspaceEntry {
+  readonly goalId: string;
+  readonly rev: number;
+  readonly path: string;
+  readonly title: string;
+  readonly bodyText: string;
+  readonly unigrams: string;
+}
+
+interface PreparedWorkspaceItem {
+  readonly kind: 'workspace_file';
+  readonly entityId: string;
+  readonly snapshot: {
+    readonly goalExists: boolean;
+    readonly headRev: number;
+    readonly readmePath: string | null;
+    readonly readmeRev: number | null;
+    readonly readmeContentMd: string | null;
+  };
+  readonly entries: readonly PreparedWorkspaceEntry[];
+}
+
+type PreparedPendingItem =
+  PreparedMessageItem | PreparedClaimItem | PreparedLibraryItem | PreparedWorkspaceItem;
 
 function isTextLikeLibraryDocument(row: {
   readonly title?: string;
@@ -413,54 +497,125 @@ function readLibrarySearchText(
   }
 }
 
-function indexLibraryItem(
+function resolveEntityKindsForFlush(
+  documentTables: boolean,
+  dataDir: string | undefined,
+  options?: FlushSearchIndexOptions,
+): readonly SearchEntityKind[] {
+  const supportsDocuments = documentTables && Boolean(dataDir);
+  if (!options?.scopes) {
+    return supportsDocuments
+      ? ['message', 'claim', 'library_item', 'workspace_file']
+      : ['message', 'claim'];
+  }
+  const kinds: SearchEntityKind[] = [];
+  const seen = new Set<SearchEntityKind>();
+  const add = (kind: SearchEntityKind): void => {
+    if (!seen.has(kind)) {
+      seen.add(kind);
+      kinds.push(kind);
+    }
+  };
+  for (const scope of options.scopes) {
+    if (scope === 'messages') add('message');
+    else if (scope === 'claims') add('claim');
+    else if (scope === 'library' && supportsDocuments) add('library_item');
+    else if (scope === 'workspace' && supportsDocuments) add('workspace_file');
+  }
+  return kinds;
+}
+
+/**
+ * Prepares FTS5 projection payloads for a pending batch — including all synchronous filesystem
+ * reads, OOXML extraction, CAS SHA-256 verification, and CJK bigram tokenization — BEFORE
+ * acquiring a SQLite `BEGIN IMMEDIATE` write lock.
+ */
+function prepareLibraryItem(
   db: DatabaseSync,
   dataDir: string,
   itemId: string,
-  deleteStmt: ReturnType<DatabaseSync['prepare']>,
-  insertStmt: ReturnType<DatabaseSync['prepare']>,
-): void {
-  deleteStmt.run(itemId);
+): PreparedLibraryItem {
   const row = db
     .prepare(
-      `SELECT id, title, storage_path, mime_type, artifact_kind, bytes, deleted_at, presentation_surface
+      `SELECT id, title, storage_path, mime_type, artifact_kind, content_hash, bytes, deleted_at, presentation_surface
        FROM library_items WHERE id = ?`,
     )
     .get(itemId) as LibraryProjectionRow | undefined;
+  if (!row) {
+    return { kind: 'library_item', entityId: itemId, snapshot: null, entry: null };
+  }
+  const snapshot = {
+    title: row.title,
+    storagePath: row.storage_path,
+    contentHash: row.content_hash,
+    deletedAt: row.deleted_at,
+    presentationSurface: row.presentation_surface,
+  };
   if (
-    !row ||
     row.deleted_at !== null ||
     row.presentation_surface === 'app_bundle' ||
     row.bytes > SEARCH_DOCUMENT_MAX_BYTES ||
     !isTextLikeLibraryDocument(row)
   ) {
-    return;
+    return { kind: 'library_item', entityId: itemId, snapshot, entry: null };
   }
-  const body = readLibrarySearchText(dataDir, row);
-  if (!body) return;
+  let body: string | null = null;
+  try {
+    body = readLibrarySearchText(dataDir, row);
+  } catch {
+    body = null;
+  }
+  if (!body) {
+    return { kind: 'library_item', entityId: itemId, snapshot, entry: null };
+  }
   const text = `${row.title}\n${body}`.trim();
-  if (!text) return;
+  if (!text) {
+    return { kind: 'library_item', entityId: itemId, snapshot, entry: null };
+  }
   const columns = buildSearchIndexColumns(text);
-  if (!columns.bodyText && !columns.unigrams) return;
-  insertStmt.run(row.id, row.title, columns.bodyText, columns.unigrams);
+  if (!columns.bodyText && !columns.unigrams) {
+    return { kind: 'library_item', entityId: itemId, snapshot, entry: null };
+  }
+  return {
+    kind: 'library_item',
+    entityId: itemId,
+    snapshot,
+    entry: {
+      id: row.id,
+      title: row.title,
+      bodyText: columns.bodyText,
+      unigrams: columns.unigrams,
+    },
+  };
 }
 
-function indexWorkspaceFiles(
+function prepareWorkspaceFiles(
   db: DatabaseSync,
   dataDir: string,
   goalId: string,
-  deleteStmt: ReturnType<DatabaseSync['prepare']>,
-  insertStmt: ReturnType<DatabaseSync['prepare']>,
-): void {
-  deleteStmt.run(goalId);
+): PreparedWorkspaceItem {
   const goal = db.prepare('SELECT id FROM goals WHERE id = ?').get(goalId) as
     { id: string } | undefined;
-  if (!goal) return;
+  if (!goal) {
+    return {
+      kind: 'workspace_file',
+      entityId: goalId,
+      snapshot: {
+        goalExists: false,
+        headRev: 0,
+        readmePath: null,
+        readmeRev: null,
+        readmeContentMd: null,
+      },
+      entries: [],
+    };
+  }
   const workspace = db
     .prepare('SELECT head_rev FROM goal_workspaces WHERE goal_id = ?')
     .get(goalId) as { head_rev: number } | undefined;
   const headRev = workspace?.head_rev ?? 0;
   const indexed = new Set<string>();
+  const entries: PreparedWorkspaceEntry[] = [];
   if (headRev > 0) {
     const fileRows = db
       .prepare(
@@ -497,57 +652,183 @@ function indexWorkspaceFiles(
       if (!text) continue;
       const columns = buildSearchIndexColumns(text);
       if (!columns.bodyText && !columns.unigrams) continue;
-      insertStmt.run(goalId, headRev, file.path, file.path, columns.bodyText, columns.unigrams);
+      entries.push({
+        goalId,
+        rev: headRev,
+        path: file.path,
+        title: file.path,
+        bodyText: columns.bodyText,
+        unigrams: columns.unigrams,
+      });
       indexed.add(file.path);
     }
   }
+  let readmePath: string | null = null;
+  let readmeRev: number | null = null;
+  let readmeContentMd: string | null = null;
   if (hasGoalReadmeTable(db)) {
     const readme = db
       .prepare('SELECT path, rev, content_md FROM goal_workspace_readme WHERE goal_id = ?')
       .get(goalId) as { path: string; rev: number; content_md: string } | undefined;
-    if (readme && !indexed.has(readme.path) && isReadmeVisibleWorkspacePath(readme.path)) {
-      const text = `${readme.path}\n${readme.content_md}`.trim();
-      if (text) {
-        const columns = buildSearchIndexColumns(text);
-        if (columns.bodyText || columns.unigrams) {
-          insertStmt.run(
-            goalId,
-            readme.rev,
-            readme.path,
-            readme.path,
-            columns.bodyText,
-            columns.unigrams,
-          );
+    if (readme) {
+      readmePath = readme.path;
+      readmeRev = readme.rev;
+      readmeContentMd = readme.content_md;
+      if (!indexed.has(readme.path) && isReadmeVisibleWorkspacePath(readme.path)) {
+        const text = `${readme.path}\n${readme.content_md}`.trim();
+        if (text) {
+          const columns = buildSearchIndexColumns(text);
+          if (columns.bodyText || columns.unigrams) {
+            entries.push({
+              goalId,
+              rev: readme.rev,
+              path: readme.path,
+              title: readme.path,
+              bodyText: columns.bodyText,
+              unigrams: columns.unigrams,
+            });
+          }
         }
       }
     }
   }
+  return {
+    kind: 'workspace_file',
+    entityId: goalId,
+    snapshot: {
+      goalExists: true,
+      headRev,
+      readmePath,
+      readmeRev,
+      readmeContentMd,
+    },
+    entries,
+  };
 }
 
-function drainPendingRows(db: DatabaseSync, dataDir?: string | undefined): number {
-  let processed = 0;
-  const documentTables = hasDocumentSearchTables(db);
-  const supportsDocuments = documentTables && Boolean(dataDir);
-  const pendingSql = supportsDocuments
-    ? `SELECT entity_kind, entity_id FROM search_index_pending
-       WHERE entity_kind IN ('message','claim','library_item','workspace_file')
-       ORDER BY entity_kind ASC, entity_id ASC LIMIT ?`
-    : `SELECT entity_kind, entity_id FROM search_index_pending
-       WHERE entity_kind IN ('message','claim')
-       ORDER BY entity_kind ASC, entity_id ASC LIMIT ?`;
-  const pendingStmt = db.prepare(pendingSql);
-  const deletePending = db.prepare(
-    'DELETE FROM search_index_pending WHERE entity_kind = ? AND entity_id = ?',
-  );
+function preparePendingBatch(
+  db: DatabaseSync,
+  batch: readonly PendingRow[],
+  dataDir: string | undefined,
+  supportsDocuments: boolean,
+): readonly PreparedPendingItem[] {
   const selectMessage = db.prepare(
     'SELECT id, thread_id, role, content_json FROM messages WHERE id = ?',
+  );
+  const selectClaim = db.prepare('SELECT id, topic, text, status FROM claims WHERE id = ?');
+  const prepared: PreparedPendingItem[] = [];
+
+  for (const item of batch) {
+    if (item.entity_kind === 'message') {
+      const row = selectMessage.get(item.entity_id) as unknown as MessageProjectionRow | undefined;
+      if (!row) {
+        prepared.push({
+          kind: 'message',
+          entityId: item.entity_id,
+          snapshot: null,
+          entry: null,
+        });
+        continue;
+      }
+      let entry: PreparedMessageItem['entry'] = null;
+      if (row.role === 'user' || row.role === 'ailora') {
+        const text = extractMessageSearchText(row.content_json);
+        if (text) {
+          const columns = buildSearchIndexColumns(text);
+          if (columns.bodyText || columns.unigrams) {
+            entry = {
+              id: row.id,
+              threadId: row.thread_id,
+              bodyText: columns.bodyText,
+              unigrams: columns.unigrams,
+            };
+          }
+        }
+      }
+      prepared.push({
+        kind: 'message',
+        entityId: item.entity_id,
+        snapshot: { role: row.role, contentJson: row.content_json },
+        entry,
+      });
+    } else if (item.entity_kind === 'claim') {
+      const row = selectClaim.get(item.entity_id) as unknown as ClaimProjectionRow | undefined;
+      if (!row) {
+        prepared.push({
+          kind: 'claim',
+          entityId: item.entity_id,
+          snapshot: null,
+          entry: null,
+        });
+        continue;
+      }
+      let entry: PreparedClaimItem['entry'] = null;
+      if (row.status === 'active') {
+        const text = `${row.topic} ${row.text.trim()}`.trim();
+        if (text) {
+          const columns = buildSearchIndexColumns(text);
+          if (columns.bodyText || columns.unigrams) {
+            entry = {
+              id: row.id,
+              bodyText: columns.bodyText,
+              unigrams: columns.unigrams,
+            };
+          }
+        }
+      }
+      prepared.push({
+        kind: 'claim',
+        entityId: item.entity_id,
+        snapshot: { topic: row.topic, text: row.text, status: row.status },
+        entry,
+      });
+    } else if (item.entity_kind === 'library_item' && supportsDocuments && dataDir) {
+      try {
+        prepared.push(prepareLibraryItem(db, dataDir, item.entity_id));
+      } catch {
+        prepared.push({
+          kind: 'library_item',
+          entityId: item.entity_id,
+          snapshot: null,
+          entry: null,
+        });
+      }
+    } else if (item.entity_kind === 'workspace_file' && supportsDocuments && dataDir) {
+      try {
+        prepared.push(prepareWorkspaceFiles(db, dataDir, item.entity_id));
+      } catch {
+        prepared.push({
+          kind: 'workspace_file',
+          entityId: item.entity_id,
+          snapshot: {
+            goalExists: false,
+            headRev: 0,
+            readmePath: null,
+            readmeRev: null,
+            readmeContentMd: null,
+          },
+          entries: [],
+        });
+      }
+    }
+  }
+  return prepared;
+}
+
+function commitPreparedBatchInTx(
+  db: DatabaseSync,
+  prepared: readonly PreparedPendingItem[],
+  documentTables: boolean,
+  verifyFreshness: boolean,
+): { readonly committed: number; readonly staleCount: number } {
+  const deletePending = db.prepare(
+    'DELETE FROM search_index_pending WHERE entity_kind = ? AND entity_id = ?',
   );
   const deleteMessageFts = db.prepare('DELETE FROM messages_search_fts WHERE message_id = ?');
   const insertMessageFts = db.prepare(
     `INSERT INTO messages_search_fts (message_id, thread_id, body_text, unigrams)
      VALUES (?, ?, ?, ?)`,
   );
-  const selectClaim = db.prepare('SELECT id, topic, text, status FROM claims WHERE id = ?');
   const deleteClaimFts = db.prepare('DELETE FROM claims_search_fts WHERE claim_id = ?');
   const insertClaimFts = db.prepare(
     `INSERT INTO claims_search_fts (claim_id, body_text, unigrams)
@@ -572,87 +853,258 @@ function drainPendingRows(db: DatabaseSync, dataDir?: string | undefined): numbe
       )
     : null;
 
-  for (;;) {
-    const batch = pendingStmt.all(PENDING_BATCH_SIZE) as unknown as PendingRow[];
-    if (batch.length === 0) break;
-    for (const item of batch) {
-      if (item.entity_kind === 'message') {
-        deleteMessageFts.run(item.entity_id);
-        const row = selectMessage.get(item.entity_id) as unknown as
-          MessageProjectionRow | undefined;
-        if (row && (row.role === 'user' || row.role === 'ailora')) {
-          const text = extractMessageSearchText(row.content_json);
-          if (text) {
-            const columns = buildSearchIndexColumns(text);
-            if (columns.bodyText || columns.unigrams) {
-              insertMessageFts.run(row.id, row.thread_id, columns.bodyText, columns.unigrams);
-            }
-          }
-        }
-      } else if (item.entity_kind === 'claim') {
-        deleteClaimFts.run(item.entity_id);
-        const row = selectClaim.get(item.entity_id) as unknown as ClaimProjectionRow | undefined;
-        if (row && row.status === 'active') {
-          const text = `${row.topic} ${row.text.trim()}`.trim();
-          if (text) {
-            const columns = buildSearchIndexColumns(text);
-            if (columns.bodyText || columns.unigrams) {
-              insertClaimFts.run(row.id, columns.bodyText, columns.unigrams);
-            }
-          }
-        }
-      } else if (
-        item.entity_kind === 'library_item' &&
-        supportsDocuments &&
-        dataDir &&
-        deleteLibraryFts &&
-        insertLibraryFts
-      ) {
-        try {
-          indexLibraryItem(db, dataDir, item.entity_id, deleteLibraryFts, insertLibraryFts);
-        } catch {
-          // Honest skip: a missing/corrupted/unreadable file simply leaves no projection.
-          deleteLibraryFts.run(item.entity_id);
-        }
-      } else if (
-        item.entity_kind === 'workspace_file' &&
-        supportsDocuments &&
-        dataDir &&
-        deleteWorkspaceFts &&
-        insertWorkspaceFts
-      ) {
-        try {
-          indexWorkspaceFiles(db, dataDir, item.entity_id, deleteWorkspaceFts, insertWorkspaceFts);
-        } catch {
-          deleteWorkspaceFts.run(item.entity_id);
+  const checkMessage = verifyFreshness
+    ? db.prepare('SELECT role, content_json FROM messages WHERE id = ?')
+    : null;
+  const checkClaim = verifyFreshness
+    ? db.prepare('SELECT topic, text, status FROM claims WHERE id = ?')
+    : null;
+  const checkLibrary =
+    verifyFreshness && documentTables
+      ? db.prepare(
+          'SELECT title, storage_path, content_hash, deleted_at, presentation_surface FROM library_items WHERE id = ?',
+        )
+      : null;
+  const checkGoal =
+    verifyFreshness && documentTables ? db.prepare('SELECT id FROM goals WHERE id = ?') : null;
+  const checkWorkspace =
+    verifyFreshness && documentTables
+      ? db.prepare('SELECT head_rev FROM goal_workspaces WHERE goal_id = ?')
+      : null;
+  const checkReadme =
+    verifyFreshness && documentTables && hasGoalReadmeTable(db)
+      ? db.prepare('SELECT path, rev, content_md FROM goal_workspace_readme WHERE goal_id = ?')
+      : null;
+
+  let committed = 0;
+  let staleCount = 0;
+
+  for (const item of prepared) {
+    if (item.kind === 'message') {
+      if (checkMessage) {
+        const cur = checkMessage.get(item.entityId) as
+          { role: string; content_json: string } | undefined;
+        const unchanged =
+          item.snapshot === null
+            ? !cur
+            : Boolean(
+                cur &&
+                cur.role === item.snapshot.role &&
+                cur.content_json === item.snapshot.contentJson,
+              );
+        if (!unchanged) {
+          staleCount += 1;
+          continue;
         }
       }
-      deletePending.run(item.entity_kind, item.entity_id);
-      processed += 1;
+      deleteMessageFts.run(item.entityId);
+      if (item.entry) {
+        insertMessageFts.run(
+          item.entry.id,
+          item.entry.threadId,
+          item.entry.bodyText,
+          item.entry.unigrams,
+        );
+      }
+      deletePending.run('message', item.entityId);
+      committed += 1;
+    } else if (item.kind === 'claim') {
+      if (checkClaim) {
+        const cur = checkClaim.get(item.entityId) as
+          { topic: string; text: string; status: string } | undefined;
+        const unchanged =
+          item.snapshot === null
+            ? !cur
+            : Boolean(
+                cur &&
+                cur.topic === item.snapshot.topic &&
+                cur.text === item.snapshot.text &&
+                cur.status === item.snapshot.status,
+              );
+        if (!unchanged) {
+          staleCount += 1;
+          continue;
+        }
+      }
+      deleteClaimFts.run(item.entityId);
+      if (item.entry) {
+        insertClaimFts.run(item.entry.id, item.entry.bodyText, item.entry.unigrams);
+      }
+      deletePending.run('claim', item.entityId);
+      committed += 1;
+    } else if (item.kind === 'library_item' && deleteLibraryFts && insertLibraryFts) {
+      if (checkLibrary) {
+        const cur = checkLibrary.get(item.entityId) as
+          | {
+              title: string;
+              storage_path: string;
+              content_hash: string;
+              deleted_at: string | null;
+              presentation_surface: string;
+            }
+          | undefined;
+        if (!cur || cur.deleted_at !== null) {
+          // Item vanished or was soft-deleted between pre-read and commit: remove FTS entry cleanly.
+          deleteLibraryFts.run(item.entityId);
+          deletePending.run('library_item', item.entityId);
+          committed += 1;
+          continue;
+        }
+        const unchanged = Boolean(
+          item.snapshot &&
+          cur.title === item.snapshot.title &&
+          cur.storage_path === item.snapshot.storagePath &&
+          cur.content_hash === item.snapshot.contentHash &&
+          cur.deleted_at === item.snapshot.deletedAt &&
+          cur.presentation_surface === item.snapshot.presentationSurface,
+        );
+        if (!unchanged) {
+          staleCount += 1;
+          continue;
+        }
+      }
+      deleteLibraryFts.run(item.entityId);
+      if (item.entry) {
+        insertLibraryFts.run(
+          item.entry.id,
+          item.entry.title,
+          item.entry.bodyText,
+          item.entry.unigrams,
+        );
+      }
+      deletePending.run('library_item', item.entityId);
+      committed += 1;
+    } else if (item.kind === 'workspace_file' && deleteWorkspaceFts && insertWorkspaceFts) {
+      if (checkGoal && checkWorkspace) {
+        const curGoal = checkGoal.get(item.entityId) as { id: string } | undefined;
+        if (!curGoal) {
+          deleteWorkspaceFts.run(item.entityId);
+          deletePending.run('workspace_file', item.entityId);
+          committed += 1;
+          continue;
+        }
+        const curWs = checkWorkspace.get(item.entityId) as { head_rev: number } | undefined;
+        const curHeadRev = curWs?.head_rev ?? 0;
+        const curReadme = checkReadme
+          ? (checkReadme.get(item.entityId) as
+              { path: string; rev: number; content_md: string } | undefined)
+          : undefined;
+        const unchanged =
+          item.snapshot.goalExists &&
+          curHeadRev === item.snapshot.headRev &&
+          (curReadme?.path ?? null) === item.snapshot.readmePath &&
+          (curReadme?.rev ?? null) === item.snapshot.readmeRev &&
+          (curReadme?.content_md ?? null) === item.snapshot.readmeContentMd;
+        if (!unchanged) {
+          staleCount += 1;
+          continue;
+        }
+      }
+      deleteWorkspaceFts.run(item.entityId);
+      for (const entry of item.entries) {
+        insertWorkspaceFts.run(
+          entry.goalId,
+          entry.rev,
+          entry.path,
+          entry.title,
+          entry.bodyText,
+          entry.unigrams,
+        );
+      }
+      deletePending.run('workspace_file', item.entityId);
+      committed += 1;
     }
-    if (batch.length < PENDING_BATCH_SIZE) break;
   }
+
+  return { committed, staleCount };
+}
+
+function drainPendingQueues(
+  db: DatabaseSync,
+  dataDir: string | undefined,
+  entityKinds: readonly SearchEntityKind[],
+  documentTables: boolean,
+): number {
+  if (entityKinds.length === 0) return 0;
+  const supportsDocuments = documentTables && Boolean(dataDir);
+  const placeholders = entityKinds.map(() => '?').join(', ');
+  const pendingStmt = db.prepare(
+    `SELECT entity_kind, entity_id FROM search_index_pending
+     WHERE entity_kind IN (${placeholders})
+     ORDER BY entity_kind ASC, entity_id ASC LIMIT ?`,
+  );
+
+  let processed = 0;
+  const maxStalePasses = 3;
+  let consecutiveZeroCommitPasses = 0;
+
+  for (;;) {
+    const batch = pendingStmt.all(...entityKinds, PENDING_BATCH_SIZE) as unknown as PendingRow[];
+    if (batch.length === 0) break;
+
+    if (isInImmediateTx(db)) {
+      // Caller already holds BEGIN IMMEDIATE (e.g. atomic backup restore).
+      const prepared = preparePendingBatch(db, batch, dataDir, supportsDocuments);
+      const { committed } = commitPreparedBatchInTx(db, prepared, documentTables, false);
+      processed += committed;
+      if (batch.length < PENDING_BATCH_SIZE) break;
+      continue;
+    }
+
+    // Outside any transaction: perform ALL disk reads & CJK bigram tokenization BEFORE
+    // opening BEGIN IMMEDIATE so SQLite write locks only wrap fast prepared SQL writes.
+    const prepared = preparePendingBatch(db, batch, dataDir, supportsDocuments);
+    const { committed, staleCount } = withImmediateTxIfNeeded(db, () =>
+      commitPreparedBatchInTx(db, prepared, documentTables, true),
+    );
+    processed += committed;
+
+    if (committed === 0 && staleCount > 0) {
+      consecutiveZeroCommitPasses += 1;
+      if (consecutiveZeroCommitPasses >= maxStalePasses) break;
+    } else {
+      consecutiveZeroCommitPasses = 0;
+    }
+    if (batch.length < PENDING_BATCH_SIZE && staleCount === 0) break;
+  }
+
   return processed;
 }
 
 /**
- * Applies trigger-queued index changes. Safe to call before reads; joins an active
- * `BEGIN IMMEDIATE` transaction or opens one when needed. No-op before migration 0043.
- * Document projections require a `dataDir`; without one their pending rows remain queued.
+ * Applies trigger-queued index changes. Safe to call before reads; when called outside a
+ * transaction, pre-reads files and computes CJK bigram projections BEFORE opening `BEGIN
+ * IMMEDIATE` so SQLite write locks stay brief. No-op before migration 0043.
+ * Document projections require a `dataDir`; without one (or when `options.scopes` excludes
+ * `'library'`/`'workspace'`), document pending rows remain queued without blocking chat paths.
  */
-export function flushSearchIndex(db: DatabaseSync, dataDir?: string | undefined): number {
+export function flushSearchIndex(
+  db: DatabaseSync,
+  dataDir?: string | undefined,
+  options?: FlushSearchIndexOptions,
+): number {
   if (!hasSearchIndexTables(db)) return 0;
-  const hasPending = db.prepare('SELECT 1 AS present FROM search_index_pending LIMIT 1').get() as
-    { present: number } | undefined;
+  const documentTables = hasDocumentSearchTables(db);
+  const entityKinds = resolveEntityKindsForFlush(documentTables, dataDir, options);
+  if (entityKinds.length === 0) return 0;
+  const placeholders = entityKinds.map(() => '?').join(', ');
+  const hasPending = db
+    .prepare(
+      `SELECT 1 AS present FROM search_index_pending
+       WHERE entity_kind IN (${placeholders})
+       LIMIT 1`,
+    )
+    .get(...entityKinds) as { present: number } | undefined;
   if (!hasPending) return 0;
-  return withImmediateTxIfNeeded(db, () => drainPendingRows(db, dataDir));
+  return drainPendingQueues(db, dataDir, entityKinds, documentTables);
 }
 
 /** Clears and rebuilds all projection tables from authoritative rows. */
 export function rebuildSearchIndex(db: DatabaseSync, dataDir?: string | undefined): number {
   if (!hasSearchIndexTables(db)) return 0;
   const documentTables = hasDocumentSearchTables(db);
-  return withImmediateTxIfNeeded(db, () => {
+  const entityKinds = resolveEntityKindsForFlush(documentTables, dataDir);
+  withImmediateTxIfNeeded(db, () => {
     db.exec(`
       DELETE FROM messages_search_fts;
       DELETE FROM claims_search_fts;
@@ -685,6 +1137,6 @@ export function rebuildSearchIndex(db: DatabaseSync, dataDir?: string | undefine
         `);
       }
     }
-    return drainPendingRows(db, dataDir);
   });
+  return drainPendingQueues(db, dataDir, entityKinds, documentTables);
 }

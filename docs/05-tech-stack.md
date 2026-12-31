@@ -10,7 +10,7 @@
 | Layer / Concern | Selected Stack | Rejected Alternatives | Why Optimal for Ailora |
 | :--- | :--- | :--- | :--- |
 | **Runtime & Language** | **Node.js 24 LTS / 26 Active LTS**, strict ESM TypeScript | Python core, Bun | Native `node:sqlite`, single language across Brain + Web + Mobile, rich AI/MCP/Playwright ecosystem |
-| **Database & Vectors** | Built-in **`node:sqlite`** (`DatabaseSync`, `allowExtension: true`) + **FTS5** (live); **`sqlite-vec`** + **`drizzle-orm/node-sqlite`** planned (`docs/09` P2-4) | `better-sqlite3` (`node-gyp` breakage), Postgres, Qdrant/Pinecone | Zero C++ compiler toolchain for core SQLite; single portable file with BM25 search today, hybrid vector recall once P2-4 lands |
+| **Database & Vectors** | Built-in **`node:sqlite`** (`DatabaseSync`, `allowExtension: true`) + **FTS5** (sole unified layer, ADR-0001 / ADR-0119); **`sqlite-vec`** planned (`docs/09` P2-4) | `better-sqlite3` (`node-gyp` breakage), `drizzle-orm` dual-track (retired by ADR-0119), Postgres, Qdrant/Pinecone | Zero C++ compiler toolchain for core SQLite; single portable file with BM25 search today, hybrid vector recall once P2-4 lands |
 | **HTTP, WS & Validation** | **Hono** (`@hono/node-server`) + **`ws`** (`@hono/node-ws`) + `streamSSE` + built-in RFC 9110 Brotli/Gzip (`http-compression.ts`, ADR-0097) + **`zod`** + **`pino`** | NestJS, Express | Minimal RAM footprint, clean SSE/WS streaming, 1-RTT WAN bootstrap, end-to-end Zod type safety, redacted JSON logs |
 | **Model Gateway** | **`ai` (Vercel AI SDK Core)** + `@ai-sdk/openai` / `@ai-sdk/anthropic` / `@ai-sdk/google` / `@ai-sdk/openai-compatible` + **`nodemailer`** (SMTP) + zero-dep Resend/AgentMail HTTP transports | **LiteLLM** (CVE history & Python bloat), custom raw SSE parsers | Zero external proxy attack surface; single `ResolvedModelBinding` + AIMD request admission + two-phase 300s timeouts + sole `model_usage` ledger (ADR-0075/0076/0087/0089) |
 | **Tool Protocol** | **`@modelcontextprotocol/sdk`** supporting 4 transports behind `approval/`: direct stateful local **`stdio`** (`StdioClientTransport` via host `McpStdioPool`, user-confirmed, `shell: false`, sanitized env), DNS-pinned **`StreamableHTTP`** & **`SSE`** (`SSEClientTransport`), and plugin **`stdio_sandbox`** via `sandbox-broker` (ADR-0093) | Proprietary plugin RPC from scratch | Instant compatibility with both local and remote MCP servers under structural 3-tier `PermissionEngine` & `mcp_tool` grants |
@@ -49,7 +49,7 @@ ailora/
 │   │                           #   src/vault/         AES-256-GCM vault & Host Egress credential injector
 │   │                           #   src/llm/           ModelGateway (ai-sdk adapters, ModelBinding, reasoning replay, admission, model_usage)
 │   │                           #   src/db/            node:sqlite + FTS5 + 7 SQL migrations (`0001_baseline.sql`–`0007_mailbox_soft_delete.sql`)
-│   │                           #                      (sqlite-vec loader + Drizzle schema planned, P2-4)
+│   │                           #                      (unified native node:sqlite per ADR-0119; sqlite-vec loader planned, P2-4)
 │   ├── web/                    # MVP Web SPA + Installable Mobile-First PWA
 │   ├── mobile/                 # [v1.1] Expo React Native app
 │   └── desktop/                # [v1.1] Tauri 2 thin shell

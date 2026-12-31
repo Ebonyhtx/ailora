@@ -1,6 +1,8 @@
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+
+export const REMARK_PLUGINS = [remarkGfm];
 
 const CJK_OR_FULLWIDTH_RE = /[\u3000-\u303F\uFF00-\uFFEF\u4e00-\u9fff]/;
 
@@ -121,17 +123,16 @@ function decodeURIComponentSafe(value: string): string {
   }
 }
 
-/**
- * Pure React literary Markdown renderer backed by `react-markdown` + `remark-gfm` (ADR-0114).
- * Zero raw HTML execution (`skipHtml`), strict `http:`/`https:`/`mailto:` URL allowlist,
- * and CJK-safe bare autolink boundary splitting.
- */
-export function renderLiteraryMarkdown(markdown: string): ReactNode {
+const LiteraryMarkdown = memo(function LiteraryMarkdown({
+  markdown,
+}: {
+  readonly markdown: string;
+}) {
   const normalized = markdown.replace(/\r\n?/g, '\n');
   return (
     <div className="ailora-md">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={REMARK_PLUGINS}
         urlTransform={safeMarkdownUrl}
         skipHtml
         components={LITERARY_MD_COMPONENTS}
@@ -140,4 +141,13 @@ export function renderLiteraryMarkdown(markdown: string): ReactNode {
       </ReactMarkdown>
     </div>
   );
+});
+
+/**
+ * Pure React literary Markdown renderer backed by `react-markdown` + `remark-gfm` (ADR-0114).
+ * Zero raw HTML execution (`skipHtml`), strict `http:`/`https:`/`mailto:` URL allowlist,
+ * and CJK-safe bare autolink boundary splitting.
+ */
+export function renderLiteraryMarkdown(markdown: string): ReactNode {
+  return <LiteraryMarkdown markdown={markdown} />;
 }

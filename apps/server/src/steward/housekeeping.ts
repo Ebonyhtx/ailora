@@ -827,8 +827,9 @@ export function runNightlyHousekeeping(input: {
   }
   purgeLibraryRevisionFiles(input.db, input.dataDir, dbStats.expiredTrashItemIds);
 
-  // WAL truncate & query planner optimization outside transaction (`docs/13` Section 2)
-  input.db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;');
+  // Non-blocking passive WAL checkpoint & query planner optimization outside transaction
+  // (graceful shutdown and backup restore retain TRUNCATE for full WAL compaction).
+  input.db.exec('PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;');
 
   let deletedTaskDirs = 0;
   const tasksRoot = join(input.dataDir, 'tasks');

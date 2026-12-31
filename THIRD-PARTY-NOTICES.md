@@ -8,7 +8,6 @@ This file documents the third-party open-source dependencies, formats, and typog
 | :--- | :--- | :--- |
 | Node.js 24 LTS / 26 Active LTS (`node:sqlite`) | MIT | Core runtime & embedded SQLite engine |
 | `sqlite-vec` | Apache-2.0 / MIT | Local 768d compact vector search extension |
-| Drizzle ORM (`drizzle-orm`) | Apache-2.0 | Typed SQL query builder & forward-only migrations |
 | Hono (`hono`, `@hono/node-server`) | MIT | Lightweight HTTP, SSE & WebSocket gateway |
 | Vercel AI SDK Core (`ai`) | Apache-2.0 | Unified streaming, tool calling & token metering |
 | Model Context Protocol SDK (`@modelcontextprotocol/sdk`) | MIT | Sandboxed Stdio & Streamable HTTP MCP transport |

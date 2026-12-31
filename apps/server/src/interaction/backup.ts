@@ -4,12 +4,14 @@ import {
   createHash,
   randomBytes,
   randomUUID,
-  scryptSync,
+  scrypt,
+  type ScryptOptions,
 } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { promisify } from 'node:util';
 import { isThemeId } from '@ailora/design-tokens';
 import {
   AiloraError,
@@ -917,22 +919,38 @@ export type EncryptedBackupEnvelope = z.infer<typeof EncryptedBackupEnvelopeSche
 
 const BACKUP_KDF_PARAMS = { name: 'scrypt' as const, N: 16_384, r: 8, p: 1, key_len: 32 };
 const BACKUP_AAD = Buffer.from('ailora-enc-v1', 'utf8');
+const scryptAsync = promisify<
+  string | NodeJS.ArrayBufferView,
+  string | NodeJS.ArrayBufferView,
+  number,
+  ScryptOptions,
+  Buffer
+>(
+  scrypt as (
+    password: string | NodeJS.ArrayBufferView,
+    salt: string | NodeJS.ArrayBufferView,
+    keylen: number,
+    options: ScryptOptions,
+    callback: (err: Error | null, derivedKey: Buffer) => void,
+  ) => void,
+);
 
 /**
  * Wraps the selective backup ZIP in an authenticated AES-256-GCM envelope with a random
- * scrypt-derived key. Passphrases are never persisted or logged.
+ * scrypt-derived key computed off the main event loop on libuv's threadpool. Passphrases are
+ * never persisted or logged.
  */
-export function encryptBackupBuffer(
+export async function encryptBackupBuffer(
   zipBuffer: Buffer,
   passphrase: string,
   nowIso = new Date().toISOString(),
-): EncryptedBackupEnvelope {
+): Promise<EncryptedBackupEnvelope> {
   if (passphrase.length < 8) {
     throw new AiloraError('ERR_VALIDATION', 'Backup passphrase must be at least 8 characters');
   }
   const salt = randomBytes(16);
   const iv = randomBytes(12);
-  const key = scryptSync(passphrase, salt, BACKUP_KDF_PARAMS.key_len, {
+  const key = await scryptAsync(passphrase, salt, BACKUP_KDF_PARAMS.key_len, {
     N: BACKUP_KDF_PARAMS.N,
     r: BACKUP_KDF_PARAMS.r,
     p: BACKUP_KDF_PARAMS.p,
@@ -958,7 +976,10 @@ export function encryptBackupBuffer(
   }
 }
 
-export function decryptBackupEnvelope(rawEnvelope: unknown, passphrase: string): Buffer {
+export async function decryptBackupEnvelope(
+  rawEnvelope: unknown,
+  passphrase: string,
+): Promise<Buffer> {
   const parsed = EncryptedBackupEnvelopeSchema.safeParse(rawEnvelope);
   if (!parsed.success) {
     throw new AiloraError('ERR_VALIDATION', 'Invalid encrypted backup envelope');
@@ -967,7 +988,7 @@ export function decryptBackupEnvelope(rawEnvelope: unknown, passphrase: string):
   if (passphrase.length < 8) {
     throw new AiloraError('ERR_VALIDATION', 'Backup passphrase is required');
   }
-  const key = scryptSync(
+  const key = await scryptAsync(
     passphrase,
     Buffer.from(envelope.salt_b64, 'base64'),
     envelope.kdf.key_len,

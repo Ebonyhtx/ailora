@@ -37,7 +37,6 @@
     "acorn": "^8.19.2",
     "ai": "^7.1.5",
     "croner": "^11.2.1",
-    "drizzle-orm": "^0.45.4",
     "email-addresses": "^5.0.0",
     "fflate": "^0.8.4",
     "hono": "^4.13.24",

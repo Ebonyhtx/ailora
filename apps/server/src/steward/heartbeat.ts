@@ -1,16 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import { wrapUntrustedToolResult } from '@ailora/protocol';
 import { SYSTEM_META_KEYS, readSystemMeta, writeSystemMeta } from '../config/system-meta.js';
-import {
-  activeStreamsTable,
-  appendAuditLog,
-  approvalsTable,
-  createDrizzleDb,
-  humanCheckpointsTable,
-  messagesTable,
-  withImmediateTx,
-} from '../db/index.js';
+import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
 import { AttentionGate, loadUiPrefs, type AttentionKind } from './attention-gate.js';
 import { getLatestLookCandidates, prepareLookCandidates } from './look-candidates.js';
@@ -37,29 +28,22 @@ export function getActiveEngagementDeferUntilMs(
   nowMs: number,
   activeWindowMs = HEARTBEAT_ACTIVE_USER_DEFER_MS,
 ): number | null {
-  const drizzle = createDrizzleDb(db);
-  const liveStream = drizzle
-    .select({ stream_id: activeStreamsTable.stream_id })
-    .from(activeStreamsTable)
-    .where(eq(activeStreamsTable.status, 'streaming'))
-    .limit(1)
-    .get();
+  const liveStream = db
+    .prepare("SELECT stream_id FROM active_streams WHERE status = 'streaming' LIMIT 1")
+    .get() as { stream_id: string } | undefined;
   if (liveStream) return nowMs + HEARTBEAT_STREAM_DEFER_MS;
 
   const cutoffIso = new Date(nowMs - activeWindowMs).toISOString();
-  const recentUserMsg = drizzle
-    .select({ created_at: messagesTable.created_at })
-    .from(messagesTable)
-    .where(
-      and(
-        eq(messagesTable.role, 'user'),
-        gt(messagesTable.created_at, cutoffIso),
-        sql`json_extract(${messagesTable.content_json}, '$.email_source') IS NULL`,
-      ),
+  const recentUserMsg = db
+    .prepare(
+      `SELECT created_at FROM messages
+       WHERE role = 'user'
+         AND created_at > ?
+         AND json_extract(content_json, '$.email_source') IS NULL
+       ORDER BY created_at DESC
+       LIMIT 1`,
     )
-    .orderBy(desc(messagesTable.created_at))
-    .limit(1)
-    .get();
+    .get(cutoffIso) as { created_at: string } | undefined;
   if (!recentUserMsg) return null;
   const msgMs = Date.parse(recentUserMsg.created_at);
   return Number.isFinite(msgMs)
@@ -108,29 +92,22 @@ function hasUnhandledPendingApprovalOrCheckpoint(
   nowMs: number,
   nowIso: string,
 ): boolean {
-  const drizzle = createDrizzleDb(db);
-  const pendingApprovals = drizzle
-    .select({ id: approvalsTable.id })
-    .from(approvalsTable)
-    .where(
-      and(
-        eq(approvalsTable.status, 'pending'),
-        or(isNull(approvalsTable.expires_at), gt(approvalsTable.expires_at, nowIso)),
-      ),
+  const pendingApprovals = db
+    .prepare(
+      `SELECT id FROM approvals
+       WHERE status = 'pending'
+         AND (expires_at IS NULL OR expires_at > ?)
+       LIMIT 16`,
     )
-    .limit(16)
-    .all();
+    .all(nowIso) as Array<{ id: string }>;
   for (const row of pendingApprovals) {
     if (!isDedupeKeyHandled(db, `heartbeat:approval:${row.id}`, state, nowMs)) {
       return true;
     }
   }
-  const pendingCheckpoints = drizzle
-    .select({ id: humanCheckpointsTable.id })
-    .from(humanCheckpointsTable)
-    .where(eq(humanCheckpointsTable.status, 'pending'))
-    .limit(16)
-    .all();
+  const pendingCheckpoints = db
+    .prepare("SELECT id FROM human_checkpoints WHERE status = 'pending' LIMIT 16")
+    .all() as Array<{ id: string }>;
   for (const row of pendingCheckpoints) {
     if (!isDedupeKeyHandled(db, `heartbeat:checkpoint:${row.id}`, state, nowMs)) {
       return true;

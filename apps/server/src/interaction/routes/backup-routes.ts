@@ -93,7 +93,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         );
       }
       const zipResult = exportBackupZip(deps.db, workspaceDataDir, scopes);
-      const envelope = encryptBackupBuffer(zipResult.buffer, passphrase);
+      const envelope = await encryptBackupBuffer(zipResult.buffer, passphrase);
       return c.json({
         schema_version: '2.0',
         format: 'ailora-enc-v1',
@@ -257,7 +257,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         }
       }
       const passphrase = body.passphrase ?? process.env.AILORA_BACKUP_PASSPHRASE ?? '';
-      const zipBuffer = decryptBackupEnvelope(envelopeRaw, passphrase);
+      const zipBuffer = await decryptBackupEnvelope(envelopeRaw, passphrase);
       if (!isDryRun) await stopActiveSidecars();
       const result = await planAndRestoreBackup(
         deps.db,

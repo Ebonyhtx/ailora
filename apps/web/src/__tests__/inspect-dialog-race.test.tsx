@@ -739,7 +739,7 @@ describe('Inspect detail modal resurrection races (Footprint / Commitment / Requ
   });
 
   it('filters unrelated run WS events from CommitmentDetailDialog and stops 2s fallback polling of terminal inspected runs while another run is active', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
     try {
       const routineA = makeRoutine('rt_filter_a', '每日晨间巡检');
       const routineHistory: RoutineHistoryEntry[] = [
@@ -880,8 +880,15 @@ describe('Inspect detail modal resurrection races (Footprint / Commitment / Requ
       await act(async () => {
         await vi.advanceTimersByTimeAsync(6500);
       });
-      // Fallback poller ran multiple times because Run B is active, but NEVER polled terminal Run A
-      expect(syncPollCalls).toBeGreaterThanOrEqual(syncBefore + 3);
+      // While WS is connected, high-frequency 2s HTTP polling is disabled and terminal Run A is never polled
+      expect(syncPollCalls).toBe(syncBefore);
+      expect(runFinishedDetailCalls).toBe(1);
+
+      // Quiet-socket safety net (>= 20s silence / 25s tick) fires once without polling terminal Run A
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(syncPollCalls).toBe(syncBefore + 1);
       expect(runFinishedDetailCalls).toBe(1);
 
       // Switching to active Run B DOES poll getRunDetails(run_bg_b)

@@ -78,7 +78,6 @@ import {
 } from './ElicitationFields.js';
 import type {
   ComposerContextRef,
-  ContentBlock,
   EphemeralSlipPayload,
   LocaleCode,
   MessageAttachmentRef,
@@ -114,6 +113,21 @@ import {
 } from './chat/stream-parsing.js';
 
 export { collectDeliveryItems, resetBoardPreviewCache };
+
+export const CHAT_STREAM_VIRTUALIZE_THRESHOLD = 50;
+
+const parsedContentCache = new WeakMap<
+  MessageRecord,
+  { readonly raw: string; readonly parsed: ParsedDialogueOrSlip }
+>();
+
+function getCachedParsedContent(msg: MessageRecord): ParsedDialogueOrSlip {
+  const hit = parsedContentCache.get(msg);
+  if (hit && hit.raw === msg.content_json) return hit.parsed;
+  const parsed = parseContentJson(msg.content_json);
+  parsedContentCache.set(msg, { raw: msg.content_json, parsed });
+  return parsed;
+}
 
 const CheckpointCard = lazy(() =>
   import('./CheckpointCard.js').then((module) => ({ default: module.CheckpointCard })),
@@ -265,6 +279,445 @@ const StreamingBubbleSlot = memo(function StreamingBubbleSlot({
   );
 });
 
+interface ChatDialogueRowProps {
+  readonly msg: MessageRecord;
+  readonly index: number;
+  readonly dayKey: string;
+  readonly dayDividerLabel: string | null;
+  readonly absoluteTop?: number | undefined;
+  readonly measureElement?: ((node: HTMLDivElement | null) => void) | undefined;
+  readonly isHighlighted: boolean;
+  readonly isMessageMenuActive: boolean;
+  readonly isDownloadMenuActive: boolean;
+  readonly actionFeedbackKind: 'copy' | 'reply' | null;
+  readonly copy: CopyBundle;
+  readonly locale: LocaleCode;
+  readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
+  readonly onOpenBoard?: ((boardId: string) => void) | undefined;
+  readonly onSubmitDeclarativeAnswer?:
+    | ((
+        messageId: string,
+        blockId: string,
+        payload: DeclarativeAnswerPayload,
+      ) => Promise<DeclarativeAnswerRecord>)
+    | undefined;
+  readonly onReplyToMessage?: ((quote: MessageQuote) => void) | undefined;
+  readonly onEditUserMessage?:
+    | ((draft: {
+        readonly text: string;
+        readonly attachments: readonly MessageAttachmentRef[];
+        readonly refs: readonly ComposerContextRef[];
+        readonly quote?: MessageQuote | null | undefined;
+      }) => void)
+    | undefined;
+  readonly onOpenReceipt?: ((messageId: string) => void) | undefined;
+  readonly onRetryOutboxMessage?: ((clientMutationId: string) => void) | undefined;
+  readonly onEditOutboxMessage?: ((clientMutationId: string) => void) | undefined;
+  readonly onDiscardOutboxMessage?: ((clientMutationId: string) => void) | undefined;
+  readonly onOpenLightbox: (state: LightboxGalleryState) => void;
+  readonly onOpenDeliveryOverlay: (overlay: {
+    readonly groupId: string;
+    readonly items: readonly DeliveryGroupItem[];
+  }) => void;
+  readonly onMarkBubbleAction: (id: string, kind: 'copy' | 'reply') => void;
+  readonly onOpenMessageMenu: (
+    msg: MessageRecord,
+    parsed: ParsedDialogueOrSlip,
+    anchor: DOMRect,
+  ) => void;
+  readonly onToggleDownloadMenu: (
+    msgId: string,
+    items: readonly DeliveryGroupItem[],
+    anchor: DOMRect,
+  ) => void;
+}
+
+const ChatDialogueRow = memo(function ChatDialogueRow({
+  msg,
+  index,
+  dayKey,
+  dayDividerLabel,
+  absoluteTop,
+  measureElement,
+  isHighlighted,
+  isMessageMenuActive,
+  isDownloadMenuActive,
+  actionFeedbackKind,
+  copy,
+  locale,
+  onOpenAttachment,
+  onOpenBoard,
+  onSubmitDeclarativeAnswer,
+  onReplyToMessage,
+  onEditUserMessage,
+  onOpenReceipt,
+  onRetryOutboxMessage,
+  onEditOutboxMessage,
+  onDiscardOutboxMessage,
+  onOpenLightbox,
+  onOpenDeliveryOverlay,
+  onMarkBubbleAction,
+  onOpenMessageMenu,
+  onToggleDownloadMenu,
+}: ChatDialogueRowProps) {
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  }, []);
+
+  useEffect(() => () => clearLongPress(), [clearLongPress]);
+
+  const parsed = useMemo(() => getCachedParsedContent(msg), [msg]);
+  const blocks = parsed.blocks ?? [];
+  const hasDeliveryGroup = blocks.some((blk) => blk.type === 'delivery_group');
+  // When a delivery_group block is present it is the single canonical renderer for files;
+  // legacy attachments mirror the same items for older clients and must not duplicate here.
+  const attachments = hasDeliveryGroup ? [] : (parsed.attachments ?? []);
+  const refs = parsed.refs ?? [];
+  const bubbleText = (parsed.text ?? '').trim();
+  const deliveryItems = useMemo(() => collectDeliveryItems(blocks), [blocks]);
+  const actionCopyText = bubbleText || deliveryItems.map((item) => item.title).join('\n');
+  const actionReplyText = bubbleText || deliveryItems.map((item) => item.title).join('、');
+  const canHoverAct =
+    (bubbleText.length > 0 || deliveryItems.length > 0) &&
+    (msg.role === 'user' || msg.role === 'ailora');
+  // A message that is only one delivery card or board preview should render as a single
+  // squircle card, without an extra bubble-paper frame and doubled shadow around it.
+  const firstBlock = blocks.length === 1 ? blocks[0] : undefined;
+  const soloCard =
+    msg.role === 'ailora' &&
+    !bubbleText &&
+    !parsed.quote &&
+    refs.length === 0 &&
+    attachments.length === 0 &&
+    (firstBlock?.type === 'board_preview' ||
+      (firstBlock?.type === 'delivery_group' && firstBlock.items.length === 1));
+
+  const wrapperStyle: React.CSSProperties | undefined =
+    absoluteTop === undefined
+      ? undefined
+      : {
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          width: '100%',
+          transform: `translateY(${absoluteTop}px)`,
+        };
+
+  return (
+    <div data-index={index} ref={measureElement} style={wrapperStyle}>
+      {dayDividerLabel ? (
+        <div
+          className="chat-day-divider"
+          data-testid="chat-day-divider"
+          data-day={dayKey}
+          role="separator"
+          aria-label={dayDividerLabel}
+        >
+          <span className="ailora-serif">{dayDividerLabel}</span>
+        </div>
+      ) : null}
+      <div
+        className="bubble-row"
+        data-role={msg.role === 'user' ? 'user' : 'ailora'}
+        data-delivery={hasDeliveryGroup ? 'true' : undefined}
+        data-solo-card={soloCard ? 'true' : undefined}
+        data-message-id={msg.id}
+        data-menu-active={isMessageMenuActive ? 'true' : undefined}
+        data-download-menu-active={isDownloadMenuActive ? 'true' : undefined}
+        data-highlighted={isHighlighted ? 'true' : undefined}
+      >
+        <div className="bubble-wrap">
+          <div
+            className="bubble-paper"
+            data-menu-target={isMessageMenuActive ? 'true' : undefined}
+            onPointerDown={(e) => {
+              // Mouse devices use right-click; long-press is reserved for touch/pen only,
+              // so dragging across bubbles stays a normal text selection.
+              if (e.pointerType === 'mouse') return;
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('a,button')) return;
+              const bubbleEl = e.currentTarget as HTMLElement;
+              const start = { x: e.clientX, y: e.clientY };
+              longPressStartRef.current = start;
+              if (longPressTimerRef.current !== null) {
+                window.clearTimeout(longPressTimerRef.current);
+              }
+              longPressTimerRef.current = window.setTimeout(() => {
+                longPressTimerRef.current = null;
+                onOpenMessageMenu(msg, parsed, bubbleEl.getBoundingClientRect());
+              }, 480);
+            }}
+            onPointerMove={(e) => {
+              const start = longPressStartRef.current;
+              if (!start) return;
+              if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) clearLongPress();
+            }}
+            onPointerUp={clearLongPress}
+            onPointerCancel={clearLongPress}
+          >
+            {parsed.quote ? (
+              <div className="bubble-quote">
+                <span className="bubble-quote-label">
+                  {parsed.quote.role === 'user'
+                    ? copy.composerReplyToMe
+                    : copy.composerReplyToAilora}
+                </span>
+                <span className="bubble-quote-text">{parsed.quote.excerpt}</span>
+              </div>
+            ) : null}
+            {refs.length > 0 ? (
+              <div className="bubble-refs-strip">
+                {refs.map((ref) => {
+                  if (ref.kind === 'snippet') {
+                    const excerpt = (ref.content ?? ref.title).replace(/\s+/g, ' ').trim();
+                    return (
+                      <div key={ref.id} className="bubble-quote w-full">
+                        <span className="bubble-quote-label">{copy.composerRefSnippet}</span>
+                        <span className="bubble-quote-text">
+                          {excerpt.length > 240 ? `${excerpt.slice(0, 240)}…` : excerpt}
+                        </span>
+                      </div>
+                    );
+                  }
+                  const canOpen = Boolean(ref.library_item_id || ref.board_id || ref.url);
+                  if (ref.url && !ref.library_item_id && !ref.board_id) {
+                    return (
+                      <a
+                        key={ref.id}
+                        href={ref.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="bubble-ref-chip"
+                      >
+                        <span className="truncate font-medium">{ref.title}</span>
+                        {ref.subtitle ? (
+                          <span className="truncate max-w-[140px] opacity-75">
+                            · {ref.subtitle}
+                          </span>
+                        ) : null}
+                      </a>
+                    );
+                  }
+                  return (
+                    <button
+                      key={ref.id}
+                      type="button"
+                      disabled={!canOpen}
+                      className="bubble-ref-chip"
+                      onClick={() => {
+                        if (ref.library_item_id) onOpenAttachment?.(ref.library_item_id);
+                        else if (ref.board_id) onOpenBoard?.(ref.board_id);
+                      }}
+                    >
+                      <span className="truncate font-medium">{ref.title}</span>
+                      {ref.subtitle ? (
+                        <span className="truncate max-w-[140px] opacity-75">· {ref.subtitle}</span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+            {attachments.length > 0 ? (
+              <div
+                className={
+                  parsed.text || blocks.length > 0
+                    ? 'mb-2.5 flex flex-wrap gap-2'
+                    : 'flex flex-wrap gap-2'
+                }
+              >
+                {attachments.map((att) => (
+                  <InlineStreamFileCard
+                    key={att.library_item_id}
+                    title={att.title}
+                    mimeType={att.mime_type}
+                    bytes={att.bytes}
+                    libraryItemId={att.library_item_id}
+                    locale={locale}
+                    onOpenAttachment={onOpenAttachment}
+                    onOpenImageLightbox={(imgUrl, label) =>
+                      onOpenLightbox({ items: [{ url: imgUrl, label }], index: 0 })
+                    }
+                  />
+                ))}
+              </div>
+            ) : null}
+            {parsed.text ? renderLiteraryMarkdown(parsed.text) : null}
+            {blocks.length > 0 ? (
+              <div className={parsed.text ? 'mt-3 space-y-3' : 'space-y-3'}>
+                {blocks.map((blk, bIdx) => (
+                  <ContentBlockRenderer
+                    key={`blk-${bIdx}`}
+                    block={blk}
+                    msg={msg}
+                    parsed={parsed}
+                    copy={copy}
+                    locale={locale}
+                    onOpenAttachment={onOpenAttachment}
+                    onOpenBoard={onOpenBoard}
+                    onSubmitDeclarativeAnswer={onSubmitDeclarativeAnswer}
+                    onOpenLightbox={onOpenLightbox}
+                    onOpenDeliveryOverlay={onOpenDeliveryOverlay}
+                  />
+                ))}
+              </div>
+            ) : null}
+          </div>
+          {canHoverAct ? (
+            <div className="bubble-actions" role="group" aria-label={copy.messageMenuCopy}>
+              <button
+                type="button"
+                className="bubble-action-btn"
+                data-feedback={actionFeedbackKind === 'copy' ? 'confirmed' : undefined}
+                aria-label={copy.messageMenuCopy}
+                title={copy.messageMenuCopy}
+                onClick={() => {
+                  void navigator.clipboard?.writeText(actionCopyText).catch(() => undefined);
+                  onMarkBubbleAction(msg.id, 'copy');
+                }}
+              >
+                {actionFeedbackKind === 'copy' ? (
+                  <Check size={16} aria-hidden="true" className="ailora-sig sig-check" />
+                ) : (
+                  <Copy size={16} aria-hidden="true" className="ailora-sig sig-copy" />
+                )}
+              </button>
+              <button
+                type="button"
+                className="bubble-action-btn"
+                data-feedback={actionFeedbackKind === 'reply' ? 'pressed' : undefined}
+                aria-label={copy.messageMenuReply}
+                title={copy.messageMenuReply}
+                onClick={() => {
+                  onReplyToMessage?.({
+                    ...(msg.id.startsWith('local_') ? {} : { message_id: msg.id }),
+                    role: msg.role === 'user' ? 'user' : 'ailora',
+                    excerpt: actionReplyText.slice(0, 180),
+                  });
+                  onMarkBubbleAction(msg.id, 'reply');
+                }}
+              >
+                <Reply size={16} aria-hidden="true" className="ailora-sig sig-reply" />
+              </button>
+              {msg.role === 'user' && onEditUserMessage ? (
+                <button
+                  type="button"
+                  className="bubble-action-btn"
+                  aria-label={copy.messageMenuEditResend}
+                  title={copy.messageMenuEditResend}
+                  onClick={() => {
+                    onEditUserMessage({
+                      text: parsed.text ?? '',
+                      attachments,
+                      refs,
+                      quote: parsed.quote ?? null,
+                    });
+                  }}
+                >
+                  <Pencil size={16} aria-hidden="true" />
+                </button>
+              ) : null}
+              {msg.role === 'ailora' && !msg.id.startsWith('local_') && onOpenReceipt ? (
+                <button
+                  type="button"
+                  className="bubble-action-btn"
+                  aria-label={copy.messageMenuReceipt}
+                  title={copy.messageMenuReceipt}
+                  onClick={() => onOpenReceipt(msg.id)}
+                >
+                  <Quotes size={16} aria-hidden="true" />
+                </button>
+              ) : null}
+              {deliveryItems.length > 0 ? (
+                <button
+                  type="button"
+                  className="bubble-action-btn bubble-download-trigger"
+                  aria-label={copy.chat.downloadDeliverables}
+                  title={copy.chat.downloadDeliverables}
+                  aria-haspopup="menu"
+                  aria-expanded={isDownloadMenuActive}
+                  data-feedback={isDownloadMenuActive ? 'pressed' : undefined}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onToggleDownloadMenu(
+                      msg.id,
+                      deliveryItems,
+                      event.currentTarget.getBoundingClientRect(),
+                    );
+                  }}
+                >
+                  <DotsThree size={16} aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        {msg.sync_status === 'failed' ? (
+          <div className="outbox-status-bar" data-testid="outbox-failed-row" role="status">
+            <span style={{ color: 'var(--ailora-accent-danger)' }}>{copy.messageSendFailed}</span>
+            {msg.client_mutation_id && onRetryOutboxMessage ? (
+              <button
+                type="button"
+                className="outbox-status-action"
+                onClick={() => onRetryOutboxMessage(msg.client_mutation_id!)}
+              >
+                {copy.messageRetryBtn}
+              </button>
+            ) : null}
+            {msg.client_mutation_id && onEditOutboxMessage ? (
+              <button
+                type="button"
+                className="outbox-status-action"
+                onClick={() => onEditOutboxMessage(msg.client_mutation_id!)}
+              >
+                {copy.messageEditDraftBtn}
+              </button>
+            ) : null}
+            {msg.client_mutation_id && onDiscardOutboxMessage ? (
+              <button
+                type="button"
+                className="outbox-status-action"
+                onClick={() => onDiscardOutboxMessage(msg.client_mutation_id!)}
+              >
+                {copy.messageDiscardBtn}
+              </button>
+            ) : null}
+          </div>
+        ) : msg.pending_sync ? (
+          <div className="outbox-status-bar" data-testid="outbox-pending-row">
+            <span style={{ color: 'var(--ailora-text-muted)' }}>{copy.pendingSync}</span>
+            {msg.client_mutation_id && onEditOutboxMessage ? (
+              <button
+                type="button"
+                className="outbox-status-action"
+                onClick={() => onEditOutboxMessage(msg.client_mutation_id!)}
+              >
+                {copy.messageEditDraftBtn}
+              </button>
+            ) : null}
+            {msg.client_mutation_id && onDiscardOutboxMessage ? (
+              <button
+                type="button"
+                className="outbox-status-action"
+                onClick={() => onDiscardOutboxMessage(msg.client_mutation_id!)}
+              >
+                {copy.messageDiscardBtn}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+});
+
 export const ChatStream = memo(function ChatStream({
   threadId,
   messages,
@@ -401,10 +854,8 @@ export const ChatStream = memo(function ChatStream({
     readonly kind: 'copy' | 'reply';
   } | null>(null);
   const bubbleActionTimerRef = useRef<number | null>(null);
-  const longPressTimerRef = useRef<number | null>(null);
-  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
 
-  const markBubbleAction = (id: string, kind: 'copy' | 'reply') => {
+  const markBubbleAction = useCallback((id: string, kind: 'copy' | 'reply') => {
     if (bubbleActionTimerRef.current !== null) {
       window.clearTimeout(bubbleActionTimerRef.current);
     }
@@ -416,7 +867,7 @@ export const ChatStream = memo(function ChatStream({
       },
       kind === 'copy' ? 1300 : 650,
     );
-  };
+  }, []);
 
   useEffect(
     () => () => {
@@ -426,16 +877,6 @@ export const ChatStream = memo(function ChatStream({
     },
     [],
   );
-
-  const clearLongPress = () => {
-    if (longPressTimerRef.current !== null) {
-      window.clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-    longPressStartRef.current = null;
-  };
-
-  useEffect(() => () => clearLongPress(), []);
 
   useEffect(() => {
     if (!messageMenu) return;
@@ -483,11 +924,6 @@ export const ChatStream = memo(function ChatStream({
   }, [downloadMenu]);
 
   useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 5_000);
-    return () => window.clearInterval(id);
-  }, []);
-
-  useEffect(() => {
     const onSelectionChange = () => {
       const sel = window.getSelection();
       const text = sel && !sel.isCollapsed ? sel.toString().trim() : '';
@@ -531,6 +967,46 @@ export const ChatStream = memo(function ChatStream({
     () => buildWaitQueue(messages, nowMs, dismissedIds),
     [messages, nowMs, dismissedIds],
   );
+  const hasActiveCountdownCard = useMemo(() => {
+    for (const item of waitQueue) {
+      if (
+        item.expiresAtMs !== null &&
+        !isApprovalExpired(item.slip, nowMs) &&
+        item.expiresAtMs > nowMs
+      ) {
+        return true;
+      }
+    }
+    for (const msg of messages) {
+      if (msg.role !== 'card' || dismissedIds.has(msg.id)) continue;
+      const slip = getCachedParsedContent(msg).slip;
+      if (!slip || slip.dismissed_at) continue;
+      if (slip.status && slip.status !== 'pending') continue;
+      if (slip.approval_status && slip.approval_status !== 'pending') continue;
+      if (slip.kind === 'browser_session' && slip.card_state === 'ended') continue;
+      if (slip.expires_at) {
+        const expiresMs = Date.parse(slip.expires_at);
+        if (Number.isFinite(expiresMs) && expiresMs > nowMs) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }, [dismissedIds, messages, nowMs, waitQueue]);
+
+  const nowMsRef = useRef(nowMs);
+  nowMsRef.current = nowMs;
+
+  useEffect(() => {
+    if (!hasActiveCountdownCard) return;
+    const currentNow = Date.now();
+    if (currentNow - nowMsRef.current >= 5_000) {
+      setNowMs(currentNow);
+    }
+    const id = window.setInterval(() => setNowMs(Date.now()), 5_000);
+    return () => window.clearInterval(id);
+  }, [hasActiveCountdownCard]);
+
   useEffect(() => {
     if (activeQueueId && waitQueue.some((item) => item.messageId === activeQueueId)) return;
     setActiveQueueId(waitQueue[0]?.messageId ?? null);
@@ -556,7 +1032,7 @@ export const ChatStream = memo(function ChatStream({
     return messages.filter((msg) => {
       if (dismissedIds.has(msg.id)) return false;
       if (msg.role === 'card') {
-        const parsed = parseContentJson(msg.content_json);
+        const parsed = getCachedParsedContent(msg);
         const slip = parsed.slip;
         if (!slip) return false;
         const isQueueSlip =
@@ -586,7 +1062,7 @@ export const ChatStream = memo(function ChatStream({
     });
   }, [messages, dismissedIds, nowMs, copy, activeQueueMessageId]);
 
-  const shouldVirtualize = visibleItems.length > 200;
+  const shouldVirtualize = visibleItems.length > CHAT_STREAM_VIRTUALIZE_THRESHOLD;
 
   const rowVirtualizer = useVirtualizer({
     count: shouldVirtualize ? visibleItems.length : 0,
@@ -599,6 +1075,14 @@ export const ChatStream = memo(function ChatStream({
     gap: 18,
     overscan: 8,
   });
+
+  const rowVirtualizerRef = useRef(rowVirtualizer);
+  rowVirtualizerRef.current = rowVirtualizer;
+  const measureRowElement = useCallback((node: HTMLDivElement | null) => {
+    rowVirtualizerRef.current.measureElement(node);
+  }, []);
+  const scrollTargetRef = useRef(scrollTarget);
+  scrollTargetRef.current = scrollTarget;
 
   const virtualItems = shouldVirtualize ? rowVirtualizer.getVirtualItems() : [];
   const totalVirtualSize = shouldVirtualize ? rowVirtualizer.getTotalSize() : 0;
@@ -688,7 +1172,7 @@ export const ChatStream = memo(function ChatStream({
       const viewportResized = Math.abs(nextClientHeight - prevClientHeightRef.current) > 0.5;
       prevInnerHeightRef.current = nextInnerHeight;
       prevClientHeightRef.current = nextClientHeight;
-      if (!nearBottomRef.current) return;
+      if (!nearBottomRef.current || scrollTargetRef.current) return;
       // Ignore padding-only chrome changes (for example opening the ribbon) so the reader is not
       // yanked to the bottom; real content or viewport growth still sticks to the bottom.
       if (!contentResized && !viewportResized) return;
@@ -726,6 +1210,7 @@ export const ChatStream = memo(function ChatStream({
     if (!scrollTarget) return;
     const idx = visibleItems.findIndex((m) => m.id === scrollTarget.id);
     if (idx >= 0) {
+      nearBottomRef.current = false;
       const behavior: ScrollBehavior = prefersReducedMotion() ? 'auto' : 'smooth';
       if (shouldVirtualize) {
         rowVirtualizer.scrollToIndex(idx, { align: 'center', behavior });
@@ -793,25 +1278,26 @@ export const ChatStream = memo(function ChatStream({
   const usePlainFallback =
     !shouldVirtualize || (virtualItems.length === 0 && visibleItems.length > 0);
 
-  const renderContentBlock = (
-    block: ContentBlock,
-    idx: number,
-    msg: MessageRecord,
-    parsed: ParsedDialogueOrSlip,
-  ) => (
-    <ContentBlockRenderer
-      key={`blk-${idx}`}
-      block={block}
-      msg={msg}
-      parsed={parsed}
-      copy={copy}
-      locale={locale}
-      onOpenAttachment={onOpenAttachment}
-      onOpenBoard={onOpenBoard}
-      onSubmitDeclarativeAnswer={onSubmitDeclarativeAnswer}
-      onOpenLightbox={setLightbox}
-      onOpenDeliveryOverlay={setDeliveryOverlay}
-    />
+  const handleToggleDownloadMenu = useCallback(
+    (msgId: string, deliveryItems: readonly DeliveryGroupItem[], rect: DOMRect) => {
+      setDownloadError(null);
+      setDownloadBusy(false);
+      setDownloadMenu((prev) => {
+        if (prev?.messageId === msgId) return null;
+        const width = 236;
+        const height = Math.min(
+          320,
+          resolveDownloadOptions(deliveryItems, locale).length * 40 + 24,
+        );
+        return {
+          messageId: msgId,
+          x: Math.max(8, Math.min(window.innerWidth - width - 8, rect.right + 10)),
+          y: Math.max(8, Math.min(window.innerHeight - height - 8, rect.top - 4)),
+          items: deliveryItems,
+        };
+      });
+    },
+    [locale],
   );
 
   const renderQuestionCard = (
@@ -1232,34 +1718,37 @@ export const ChatStream = memo(function ChatStream({
     };
   };
 
-  const openMessageMenu = (msg: MessageRecord, parsed: ParsedDialogueOrSlip, anchor: DOMRect) => {
-    const items = collectDeliveryItems(parsed.blocks ?? []);
-    const text = (parsed.text ?? '').trim();
-    if ((!text && items.length === 0) || (msg.role !== 'user' && msg.role !== 'ailora')) return;
-    const width = 180;
-    const hasReceipt = msg.role === 'ailora' && !msg.id.startsWith('local_');
-    const hasEditResend = msg.role === 'user' && Boolean(onEditUserMessage);
-    const height =
-      (items.length > 0 ? 148 : 100) + (hasReceipt ? 48 : 0) + (hasEditResend ? 48 : 0);
-    const x = Math.min(
-      Math.max(8, anchor.left + anchor.width / 2 - width / 2),
-      window.innerWidth - width - 8,
-    );
-    const below = anchor.bottom + 6;
-    const y =
-      below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6);
-    setMessageMenu({
-      text,
-      role: msg.role,
-      messageId: msg.id,
-      x,
-      y,
-      items,
-      attachments: parsed.attachments ?? [],
-      refs: parsed.refs ?? [],
-      quote: parsed.quote ?? null,
-    });
-  };
+  const openMessageMenu = useCallback(
+    (msg: MessageRecord, parsed: ParsedDialogueOrSlip, anchor: DOMRect) => {
+      const items = collectDeliveryItems(parsed.blocks ?? []);
+      const text = (parsed.text ?? '').trim();
+      if ((!text && items.length === 0) || (msg.role !== 'user' && msg.role !== 'ailora')) return;
+      const width = 180;
+      const hasReceipt = msg.role === 'ailora' && !msg.id.startsWith('local_');
+      const hasEditResend = msg.role === 'user' && Boolean(onEditUserMessage);
+      const height =
+        (items.length > 0 ? 148 : 100) + (hasReceipt ? 48 : 0) + (hasEditResend ? 48 : 0);
+      const x = Math.min(
+        Math.max(8, anchor.left + anchor.width / 2 - width / 2),
+        window.innerWidth - width - 8,
+      );
+      const below = anchor.bottom + 6;
+      const y =
+        below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6);
+      setMessageMenu({
+        text,
+        role: msg.role,
+        messageId: msg.id,
+        x,
+        y,
+        items,
+        attachments: parsed.attachments ?? [],
+        refs: parsed.refs ?? [],
+        quote: parsed.quote ?? null,
+      });
+    },
+    [onEditUserMessage],
+  );
 
   const clearSlipError = (msgId: string) => {
     setSlipErrors((prev) => {
@@ -1339,11 +1828,49 @@ export const ChatStream = memo(function ChatStream({
   };
 
   const renderRow = (msg: MessageRecord, index: number, absoluteTop?: number) => {
-    const parsed = parseContentJson(msg.content_json);
+    const parsed = getCachedParsedContent(msg);
     const prevMsg = index > 0 ? visibleItems[index - 1] : undefined;
     const prevDayKey = prevMsg ? getDayKey(prevMsg.created_at) : openingDayKey;
     const currentDayKey = getDayKey(msg.created_at);
     const dayDividerLabel = currentDayKey !== prevDayKey ? formatDayLabel(msg.created_at) : null;
+
+    if (msg.role !== 'card' || !parsed.slip) {
+      const rowKey = msg.client_mutation_id || msg.id;
+      return (
+        <ChatDialogueRow
+          key={rowKey}
+          msg={msg}
+          index={index}
+          dayKey={currentDayKey}
+          dayDividerLabel={dayDividerLabel}
+          absoluteTop={absoluteTop}
+          measureElement={absoluteTop === undefined ? undefined : measureRowElement}
+          isHighlighted={highlightedMessageId === msg.id}
+          isMessageMenuActive={messageMenu?.messageId === msg.id}
+          isDownloadMenuActive={downloadMenu?.messageId === msg.id}
+          actionFeedbackKind={
+            bubbleActionFeedback?.id === msg.id ? bubbleActionFeedback.kind : null
+          }
+          copy={copy}
+          locale={locale}
+          onOpenAttachment={onOpenAttachment}
+          onOpenBoard={onOpenBoard}
+          onSubmitDeclarativeAnswer={onSubmitDeclarativeAnswer}
+          onReplyToMessage={onReplyToMessage}
+          onEditUserMessage={onEditUserMessage}
+          onOpenReceipt={onOpenReceipt}
+          onRetryOutboxMessage={onRetryOutboxMessage}
+          onEditOutboxMessage={onEditOutboxMessage}
+          onDiscardOutboxMessage={onDiscardOutboxMessage}
+          onOpenLightbox={setLightbox}
+          onOpenDeliveryOverlay={setDeliveryOverlay}
+          onMarkBubbleAction={markBubbleAction}
+          onOpenMessageMenu={openMessageMenu}
+          onToggleDownloadMenu={handleToggleDownloadMenu}
+        />
+      );
+    }
+
     const dayDivider = dayDividerLabel ? (
       <div
         className="chat-day-divider"
@@ -1377,7 +1904,7 @@ export const ChatStream = memo(function ChatStream({
           key={msg.id}
           data-index={index}
           data-message-id={msg.id}
-          ref={absoluteTop === undefined ? undefined : rowVirtualizer.measureElement}
+          ref={absoluteTop === undefined ? undefined : measureRowElement}
           style={wrapperStyle}
         >
           {dayDivider}
@@ -2197,344 +2724,7 @@ export const ChatStream = memo(function ChatStream({
       );
     }
 
-    const blocks = parsed.blocks ?? [];
-    const hasDeliveryGroup = blocks.some((blk) => blk.type === 'delivery_group');
-    // When a delivery_group block is present it is the single canonical renderer for files;
-    // legacy attachments mirror the same items for older clients and must not duplicate here.
-    const attachments = hasDeliveryGroup ? [] : (parsed.attachments ?? []);
-    const refs = parsed.refs ?? [];
-    const bubbleText = (parsed.text ?? '').trim();
-    const deliveryItems = collectDeliveryItems(blocks);
-    const actionCopyText = bubbleText || deliveryItems.map((item) => item.title).join('\n');
-    const actionReplyText = bubbleText || deliveryItems.map((item) => item.title).join('、');
-    const canHoverAct =
-      (bubbleText.length > 0 || deliveryItems.length > 0) &&
-      (msg.role === 'user' || msg.role === 'ailora');
-    // A message that is only one delivery card or board preview should render as a single
-    // squircle card, without an extra bubble-paper frame and doubled shadow around it.
-    const firstBlock = blocks.length === 1 ? blocks[0] : undefined;
-    const soloCard =
-      msg.role === 'ailora' &&
-      !bubbleText &&
-      !parsed.quote &&
-      refs.length === 0 &&
-      attachments.length === 0 &&
-      (firstBlock?.type === 'board_preview' ||
-        (firstBlock?.type === 'delivery_group' && firstBlock.items.length === 1));
-
-    /* Pure serif dialogue bubble: zero per-message avatars or timestamps */
-    const rowKey = msg.client_mutation_id || msg.id;
-    return (
-      <div
-        key={rowKey}
-        data-index={index}
-        ref={absoluteTop === undefined ? undefined : rowVirtualizer.measureElement}
-        style={wrapperStyle}
-      >
-        {dayDivider}
-        <div
-          className="bubble-row"
-          data-role={msg.role === 'user' ? 'user' : 'ailora'}
-          data-delivery={hasDeliveryGroup ? 'true' : undefined}
-          data-solo-card={soloCard ? 'true' : undefined}
-          data-message-id={msg.id}
-          data-menu-active={messageMenu?.messageId === msg.id ? 'true' : undefined}
-          data-download-menu-active={downloadMenu?.messageId === msg.id ? 'true' : undefined}
-          data-highlighted={highlightedMessageId === msg.id ? 'true' : undefined}
-        >
-          <div className="bubble-wrap">
-            <div
-              className="bubble-paper"
-              data-menu-target={messageMenu?.messageId === msg.id ? 'true' : undefined}
-              onPointerDown={(e) => {
-                // Mouse devices use right-click; long-press is reserved for touch/pen only,
-                // so dragging across bubbles stays a normal text selection.
-                if (e.pointerType === 'mouse') return;
-                const target = e.target as HTMLElement | null;
-                if (target?.closest('a,button')) return;
-                const bubbleEl = e.currentTarget as HTMLElement;
-                const start = { x: e.clientX, y: e.clientY };
-                longPressStartRef.current = start;
-                if (longPressTimerRef.current !== null) {
-                  window.clearTimeout(longPressTimerRef.current);
-                }
-                longPressTimerRef.current = window.setTimeout(() => {
-                  longPressTimerRef.current = null;
-                  openMessageMenu(msg, parsed, bubbleEl.getBoundingClientRect());
-                }, 480);
-              }}
-              onPointerMove={(e) => {
-                const start = longPressStartRef.current;
-                if (!start) return;
-                if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) clearLongPress();
-              }}
-              onPointerUp={clearLongPress}
-              onPointerCancel={clearLongPress}
-            >
-              {parsed.quote ? (
-                <div className="bubble-quote">
-                  <span className="bubble-quote-label">
-                    {parsed.quote.role === 'user'
-                      ? copy.composerReplyToMe
-                      : copy.composerReplyToAilora}
-                  </span>
-                  <span className="bubble-quote-text">{parsed.quote.excerpt}</span>
-                </div>
-              ) : null}
-              {refs.length > 0 ? (
-                <div className="bubble-refs-strip">
-                  {refs.map((ref) => {
-                    if (ref.kind === 'snippet') {
-                      const excerpt = (ref.content ?? ref.title).replace(/\s+/g, ' ').trim();
-                      return (
-                        <div key={ref.id} className="bubble-quote w-full">
-                          <span className="bubble-quote-label">{copy.composerRefSnippet}</span>
-                          <span className="bubble-quote-text">
-                            {excerpt.length > 240 ? `${excerpt.slice(0, 240)}…` : excerpt}
-                          </span>
-                        </div>
-                      );
-                    }
-                    const canOpen = Boolean(ref.library_item_id || ref.board_id || ref.url);
-                    if (ref.url && !ref.library_item_id && !ref.board_id) {
-                      return (
-                        <a
-                          key={ref.id}
-                          href={ref.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="bubble-ref-chip"
-                        >
-                          <span className="truncate font-medium">{ref.title}</span>
-                          {ref.subtitle ? (
-                            <span className="truncate max-w-[140px] opacity-75">
-                              · {ref.subtitle}
-                            </span>
-                          ) : null}
-                        </a>
-                      );
-                    }
-                    return (
-                      <button
-                        key={ref.id}
-                        type="button"
-                        disabled={!canOpen}
-                        className="bubble-ref-chip"
-                        onClick={() => {
-                          if (ref.library_item_id) onOpenAttachment?.(ref.library_item_id);
-                          else if (ref.board_id) onOpenBoard?.(ref.board_id);
-                        }}
-                      >
-                        <span className="truncate font-medium">{ref.title}</span>
-                        {ref.subtitle ? (
-                          <span className="truncate max-w-[140px] opacity-75">
-                            · {ref.subtitle}
-                          </span>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
-              {attachments.length > 0 ? (
-                <div
-                  className={
-                    parsed.text || blocks.length > 0
-                      ? 'mb-2.5 flex flex-wrap gap-2'
-                      : 'flex flex-wrap gap-2'
-                  }
-                >
-                  {attachments.map((att) => (
-                    <InlineStreamFileCard
-                      key={att.library_item_id}
-                      title={att.title}
-                      mimeType={att.mime_type}
-                      bytes={att.bytes}
-                      libraryItemId={att.library_item_id}
-                      locale={locale}
-                      onOpenAttachment={onOpenAttachment}
-                      onOpenImageLightbox={(imgUrl, label) =>
-                        setLightbox({ items: [{ url: imgUrl, label }], index: 0 })
-                      }
-                    />
-                  ))}
-                </div>
-              ) : null}
-              {parsed.text ? renderLiteraryMarkdown(parsed.text) : null}
-              {blocks.length > 0 ? (
-                <div className={parsed.text ? 'mt-3 space-y-3' : 'space-y-3'}>
-                  {blocks.map((blk, bIdx) => renderContentBlock(blk, bIdx, msg, parsed))}
-                </div>
-              ) : null}
-            </div>
-            {canHoverAct ? (
-              <div className="bubble-actions" role="group" aria-label={copy.messageMenuCopy}>
-                <button
-                  type="button"
-                  className="bubble-action-btn"
-                  data-feedback={
-                    bubbleActionFeedback?.id === msg.id && bubbleActionFeedback.kind === 'copy'
-                      ? 'confirmed'
-                      : undefined
-                  }
-                  aria-label={copy.messageMenuCopy}
-                  title={copy.messageMenuCopy}
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(actionCopyText).catch(() => undefined);
-                    markBubbleAction(msg.id, 'copy');
-                  }}
-                >
-                  {bubbleActionFeedback?.id === msg.id && bubbleActionFeedback.kind === 'copy' ? (
-                    <Check size={16} aria-hidden="true" className="ailora-sig sig-check" />
-                  ) : (
-                    <Copy size={16} aria-hidden="true" className="ailora-sig sig-copy" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="bubble-action-btn"
-                  data-feedback={
-                    bubbleActionFeedback?.id === msg.id && bubbleActionFeedback.kind === 'reply'
-                      ? 'pressed'
-                      : undefined
-                  }
-                  aria-label={copy.messageMenuReply}
-                  title={copy.messageMenuReply}
-                  onClick={() => {
-                    onReplyToMessage?.({
-                      ...(msg.id.startsWith('local_') ? {} : { message_id: msg.id }),
-                      role: msg.role === 'user' ? 'user' : 'ailora',
-                      excerpt: actionReplyText.slice(0, 180),
-                    });
-                    markBubbleAction(msg.id, 'reply');
-                  }}
-                >
-                  <Reply size={16} aria-hidden="true" className="ailora-sig sig-reply" />
-                </button>
-                {msg.role === 'user' && onEditUserMessage ? (
-                  <button
-                    type="button"
-                    className="bubble-action-btn"
-                    aria-label={copy.messageMenuEditResend}
-                    title={copy.messageMenuEditResend}
-                    onClick={() => {
-                      onEditUserMessage({
-                        text: parsed.text ?? '',
-                        attachments,
-                        refs,
-                        quote: parsed.quote ?? null,
-                      });
-                    }}
-                  >
-                    <Pencil size={16} aria-hidden="true" />
-                  </button>
-                ) : null}
-                {msg.role === 'ailora' && !msg.id.startsWith('local_') && onOpenReceipt ? (
-                  <button
-                    type="button"
-                    className="bubble-action-btn"
-                    aria-label={copy.messageMenuReceipt}
-                    title={copy.messageMenuReceipt}
-                    onClick={() => onOpenReceipt(msg.id)}
-                  >
-                    <Quotes size={16} aria-hidden="true" />
-                  </button>
-                ) : null}
-                {deliveryItems.length > 0 ? (
-                  <button
-                    type="button"
-                    className="bubble-action-btn bubble-download-trigger"
-                    aria-label={copy.chat.downloadDeliverables}
-                    title={copy.chat.downloadDeliverables}
-                    aria-haspopup="menu"
-                    aria-expanded={downloadMenu?.messageId === msg.id}
-                    data-feedback={downloadMenu?.messageId === msg.id ? 'pressed' : undefined}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (downloadMenu?.messageId === msg.id) {
-                        setDownloadMenu(null);
-                        setDownloadError(null);
-                        return;
-                      }
-                      const rect = event.currentTarget.getBoundingClientRect();
-                      const width = 236;
-                      const height = Math.min(
-                        320,
-                        resolveDownloadOptions(deliveryItems, locale).length * 40 + 24,
-                      );
-                      setDownloadError(null);
-                      setDownloadBusy(false);
-                      setDownloadMenu({
-                        messageId: msg.id,
-                        x: Math.max(8, Math.min(window.innerWidth - width - 8, rect.right + 10)),
-                        y: Math.max(8, Math.min(window.innerHeight - height - 8, rect.top - 4)),
-                        items: deliveryItems,
-                      });
-                    }}
-                  >
-                    <DotsThree size={16} aria-hidden="true" />
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-          {msg.sync_status === 'failed' ? (
-            <div className="outbox-status-bar" data-testid="outbox-failed-row" role="status">
-              <span style={{ color: 'var(--ailora-accent-danger)' }}>{copy.messageSendFailed}</span>
-              {msg.client_mutation_id && onRetryOutboxMessage ? (
-                <button
-                  type="button"
-                  className="outbox-status-action"
-                  onClick={() => onRetryOutboxMessage(msg.client_mutation_id!)}
-                >
-                  {copy.messageRetryBtn}
-                </button>
-              ) : null}
-              {msg.client_mutation_id && onEditOutboxMessage ? (
-                <button
-                  type="button"
-                  className="outbox-status-action"
-                  onClick={() => onEditOutboxMessage(msg.client_mutation_id!)}
-                >
-                  {copy.messageEditDraftBtn}
-                </button>
-              ) : null}
-              {msg.client_mutation_id && onDiscardOutboxMessage ? (
-                <button
-                  type="button"
-                  className="outbox-status-action"
-                  onClick={() => onDiscardOutboxMessage(msg.client_mutation_id!)}
-                >
-                  {copy.messageDiscardBtn}
-                </button>
-              ) : null}
-            </div>
-          ) : msg.pending_sync ? (
-            <div className="outbox-status-bar" data-testid="outbox-pending-row">
-              <span style={{ color: 'var(--ailora-text-muted)' }}>{copy.pendingSync}</span>
-              {msg.client_mutation_id && onEditOutboxMessage ? (
-                <button
-                  type="button"
-                  className="outbox-status-action"
-                  onClick={() => onEditOutboxMessage(msg.client_mutation_id!)}
-                >
-                  {copy.messageEditDraftBtn}
-                </button>
-              ) : null}
-              {msg.client_mutation_id && onDiscardOutboxMessage ? (
-                <button
-                  type="button"
-                  className="outbox-status-action"
-                  onClick={() => onDiscardOutboxMessage(msg.client_mutation_id!)}
-                >
-                  {copy.messageDiscardBtn}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      </div>
-    );
+    return null;
   };
 
   return (

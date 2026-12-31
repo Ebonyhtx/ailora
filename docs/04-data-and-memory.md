@@ -1,7 +1,7 @@
 # 04 · Data Model, Memory System & Backup Architecture
 
 > **Document Status**: Authoritative v9.3 (2026-12-29)  
-> **Database Engine**: Single WAL-mode SQLite database (`data/ailora.db`) via Node.js **`node:sqlite`** + **FTS5** (live). **`sqlite-vec`** semantic recall and **`drizzle-orm/node-sqlite`** are planned (`docs/09` P2-4), not yet installed.  
+> **Database Engine**: Single WAL-mode SQLite database (`data/ailora.db`) via Node.js **`node:sqlite`** + **FTS5** as the sole unified query layer (ADR-0001 / ADR-0119). **`sqlite-vec`** semantic recall is planned (`docs/09` P2-4), not yet installed.  
 > **Concrete DDL Reference**: 7 forward-only pure-LF SQL migrations under [`apps/server/src/db/migrations/`](../apps/server/src/db/migrations/0001_baseline.sql) (`0001_baseline.sql` through `0007_mailbox_soft_delete.sql`: 73 logical / 94 `sqlite_master` tables, 2 views, 97 explicit indexes, 29 triggers; ADR-0091–0110) · **Tuning & Budgets**: [`docs/13-performance-and-efficiency.md`](13-performance-and-efficiency.md).
 
 ---

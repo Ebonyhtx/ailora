@@ -1,17 +1,9 @@
 import { createHmac } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
-import { eq } from 'drizzle-orm';
 import { parseProxyAuthority, stripProxyHopByHopHeaders } from '@ailora/protocol';
 import { createZipArchive, readZipArchive } from '../config/zip.js';
-import {
-  activeStreamsTable,
-  createDrizzleDb,
-  openAiloraDatabase,
-  runMigrations,
-  systemMetaTable,
-  withImmediateTx,
-} from '../db/index.js';
+import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import {
   extractSingleEmailAddress,
   verifySvixWebhookSignature,
@@ -52,7 +44,7 @@ function setupDb() {
   return db;
 }
 
-describe('ADR-0115 Batch 4: OSS adoption, OS sandbox, Drizzle, Steward & deduplication', () => {
+describe('ADR-0115 Batch 4: OSS adoption, OS sandbox, Steward & deduplication', () => {
   it('round-trips UTF-8 ZIP archives via fflate while rejecting zip-slip, symlinks, and bomb limits', () => {
     const archive = createZipArchive([
       { path: 'notes/中文.txt', data: '你好世界'.repeat(40) },
@@ -149,48 +141,6 @@ describe('ADR-0115 Batch 4: OSS adoption, OS sandbox, Drizzle, Steward & dedupli
     expect(extractSingleEmailAddress('Alice <alice@example.com>')).toBe('alice@example.com');
     expect(extractSingleEmailAddress('a@example.com, b@example.com')).toBeNull();
     expect(extractSingleEmailAddress('Group: a@example.com;')).toBeNull();
-  });
-
-  it('executes typed synchronous Drizzle ORM queries over node:sqlite DatabaseSync', () => {
-    const db = setupDb();
-    try {
-      const drizzle = createDrizzleDb(db);
-      drizzle
-        .insert(systemMetaTable)
-        .values({
-          key: 'adr0115_test_key',
-          value: 'hello-drizzle',
-          updated_at: '2026-12-29T00:00:00.000Z',
-        })
-        .run();
-
-      const fetched = drizzle
-        .select()
-        .from(systemMetaTable)
-        .where(eq(systemMetaTable.key, 'adr0115_test_key'))
-        .get();
-      expect(fetched).toEqual({
-        key: 'adr0115_test_key',
-        value: 'hello-drizzle',
-        updated_at: '2026-12-29T00:00:00.000Z',
-      });
-
-      drizzle.transaction((tx) => {
-        tx.update(systemMetaTable)
-          .set({ value: 'updated-in-tx' })
-          .where(eq(systemMetaTable.key, 'adr0115_test_key'))
-          .run();
-      });
-
-      const updated = drizzle
-        .select({ value: systemMetaTable.value })
-        .from(systemMetaTable)
-        .where(eq(systemMetaTable.key, 'adr0115_test_key'))
-        .get();
-      expect(updated?.value).toBe('updated-in-tx');
-    } finally {
-      db.close();
-    }
   });
 
   it('probes OS sandbox truthfully, falls back in auto mode, and fails closed in required mode', async () => {
@@ -322,21 +272,11 @@ describe('ADR-0115 Batch 4: OSS adoption, OS sandbox, Drizzle, Steward & dedupli
       db.prepare("DELETE FROM system_meta WHERE key = 'heartbeat_state_v1'").run();
       db.prepare("UPDATE runs SET status = 'failed' WHERE id = 'run_apr'").run();
 
-      const drizzle = createDrizzleDb(db);
-      drizzle
-        .insert(activeStreamsTable)
-        .values({
-          stream_id: 'str_live_1',
-          thread_id: 'thread_main',
-          run_id: null,
-          status: 'streaming',
-          last_seq: 1,
-          abort_requested_at: null,
-          error_code: null,
-          created_at: nowIso,
-          updated_at: nowIso,
-        })
-        .run();
+      db.prepare(
+        `INSERT INTO active_streams (
+           stream_id, thread_id, run_id, status, last_seq, abort_requested_at, error_code, created_at, updated_at
+         ) VALUES ('str_live_1', 'thread_main', NULL, 'streaming', 1, NULL, NULL, ?, ?)`,
+      ).run(nowIso, nowIso);
       expect(isUserActivelyEngaged(db, nowMs)).toBe(true);
 
       const readyGateway = {
@@ -518,7 +458,7 @@ describe('ADR-0115 Batch 4: OSS adoption, OS sandbox, Drizzle, Steward & dedupli
     }
   });
 
-  it('R1 regressions: closes ZIP differential/duplicate/bomb, unpadded Svix, PSL cookies, Drizzle savepoint, OS sandbox network, heartbeat backoff, coalescing guards, and dispose abort', async () => {
+  it('R1 regressions: closes ZIP differential/duplicate/bomb, unpadded Svix, PSL cookies, OS sandbox network, heartbeat backoff, coalescing guards, and dispose abort', async () => {
     // 1. BLOCK-3: ZIP duplicate paths, EOCD count mismatch, forged declaredSize=0 deflate bomb.
     expect(() =>
       createZipArchive([
@@ -676,33 +616,10 @@ describe('ADR-0115 Batch 4: OSS adoption, OS sandbox, Drizzle, Steward & dedupli
     expect(parseProxyAuthority('example.com:', 443)).toBeNull();
     expect(parseProxyAuthority(':443', 443)).toBeNull();
 
-    // 6. MAJOR-3 + MINOR-2: Drizzle transaction inside outer withImmediateTx rolls back via SAVEPOINT.
+    // 6. BLOCK-2 + MINOR-5: Heartbeat active-user deferral backs off cleanly (no 1 ms spin)
+    // and ignores inbound email user rows.
     const db = setupDb();
     try {
-      const drizzle = createDrizzleDb(db);
-      withImmediateTx(db, () => {
-        drizzle
-          .insert(systemMetaTable)
-          .values({ key: 'outer_ok', value: '1', updated_at: '2026-12-29T00:00:00.000Z' })
-          .run();
-        expect(() =>
-          drizzle.transaction((tx) => {
-            tx.insert(systemMetaTable)
-              .values({ key: 'inner_abort', value: 'bad', updated_at: '2026-12-29T00:00:00.000Z' })
-              .run();
-            throw new Error('inner rollback');
-          }),
-        ).toThrowError('inner rollback');
-      });
-      expect(
-        drizzle.select().from(systemMetaTable).where(eq(systemMetaTable.key, 'outer_ok')).get(),
-      ).toBeTruthy();
-      expect(
-        drizzle.select().from(systemMetaTable).where(eq(systemMetaTable.key, 'inner_abort')).get(),
-      ).toBeUndefined();
-
-      // 7. BLOCK-2 + MINOR-5: Heartbeat active-user deferral backs off cleanly (no 1 ms spin)
-      // and ignores inbound email user rows.
       const baseMs = Date.parse('2026-12-18T02:00:00.000Z');
       const baseIso = new Date(baseMs).toISOString();
       db.prepare(
@@ -712,20 +629,11 @@ describe('ADR-0115 Batch 4: OSS adoption, OS sandbox, Drizzle, Steward & dedupli
       expect(isUserActivelyEngaged(db, baseMs)).toBe(false);
 
       requestHeartbeatEvent(db, { trigger: 'run_needs_attention', nowMs: baseMs, delayMs: 0 });
-      drizzle
-        .insert(activeStreamsTable)
-        .values({
-          stream_id: 'str_backoff_1',
-          thread_id: 'thread_main',
-          run_id: null,
-          status: 'streaming',
-          last_seq: 1,
-          abort_requested_at: null,
-          error_code: null,
-          created_at: baseIso,
-          updated_at: baseIso,
-        })
-        .run();
+      db.prepare(
+        `INSERT INTO active_streams (
+           stream_id, thread_id, run_id, status, last_seq, abort_requested_at, error_code, created_at, updated_at
+         ) VALUES ('str_backoff_1', 'thread_main', NULL, 'streaming', 1, NULL, NULL, ?, ?)`,
+      ).run(baseIso, baseIso);
       const nextSched = nextHeartbeatSchedulerDueMs(db, baseMs);
       expect(nextSched - baseMs).toBeGreaterThanOrEqual(10_000);
 

@@ -1,6 +1,6 @@
 # ADR-0115: Pragmatic OSS Adoption, OS Sandbox Runtime, Dead-Code Cleanup, Proactive Steward Upgrades & Governance Streamlining
 
-- **Status**: Accepted (2026-12-29)
+- **Status**: Accepted (2026-12-29; amended by ADR-0119: `drizzle-orm` retired)
 - **Domains**: Config / DB / Capabilities / Orchestrator / Steward / Watch / Interaction / Web UI / Scripts / Docs / Testing
 - **Amends**: ADR-0001 (activates `drizzle-orm/node-sqlite`), ADR-0042 (removes unreferenced legacy `acceptance-catalog.ts` / `acceptance-binary.ts`), ADR-0060 (eliminates heartbeat LLM theater for explicit approvals & adds zero-model completion coalescing / active-turn deferral), ADR-0070 (adds `0.60` proactive between-turn async soft compaction), ADR-0096 (adds optional OS-level kernel sandbox via `@anthropic-ai/sandbox-runtime`), ADR-0100 (adopts `standardwebhooks` & `email-addresses` for inbound email verification/parsing).
 
