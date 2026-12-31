@@ -70,6 +70,11 @@ export interface ExecSandboxApprovalContext {
   readonly approval_destination?: string | undefined;
   /** True only when the trusted package resolver produced the deterministic identity. */
   readonly package_resolved?: boolean | undefined;
+  /**
+   * ADR-0123: When true (e.g. `'research'` template), enforces kernel read-only mount
+   * (`--ro-bind`) over `<dataDir>/workspace` (only isolated temp/cache writable).
+   */
+  readonly read_only_workspace?: boolean | undefined;
 }
 
 export interface SandboxAuthorizationReceipt {
@@ -77,6 +82,7 @@ export interface SandboxAuthorizationReceipt {
   readonly use_case: string;
   readonly destination: string;
   readonly run_id: string;
+  readonly read_only_workspace?: boolean | undefined;
 }
 
 /**
@@ -98,6 +104,7 @@ export interface SandboxClientLike {
     readonly actor?: string | undefined;
     readonly approval_destination?: string | undefined;
     readonly package_resolved?: boolean | undefined;
+    readonly read_only_workspace?: boolean | undefined;
   }): SandboxAuthorizationReceipt;
   execJob(
     rawRequest: BrokerExecInput,
@@ -203,6 +210,7 @@ export class SandboxBrokerClient implements SandboxClientLike {
     readonly actor?: string | undefined;
     readonly approval_destination?: string | undefined;
     readonly package_resolved?: boolean | undefined;
+    readonly read_only_workspace?: boolean | undefined;
   }): SandboxAuthorizationReceipt {
     this.options.connectorPolicy?.assertNotDenied('sandbox');
     if (!this.options.approvalGate) {
@@ -265,6 +273,7 @@ export class SandboxBrokerClient implements SandboxClientLike {
       use_case: request.use_case,
       destination: request.workspace_subdir,
       run_id: request.run_id,
+      ...(request.read_only_workspace ? { read_only_workspace: true } : {}),
     };
   }
 
@@ -291,6 +300,7 @@ export class SandboxBrokerClient implements SandboxClientLike {
       ...(auth.actor ? { actor: auth.actor } : {}),
       ...(auth.approval_destination ? { approval_destination: auth.approval_destination } : {}),
       ...(auth.package_resolved !== undefined ? { package_resolved: auth.package_resolved } : {}),
+      ...(auth.read_only_workspace ? { read_only_workspace: true } : {}),
     });
     return this.execJobWithReceipt(input, receipt, signal);
   }
@@ -458,6 +468,7 @@ export class SandboxBrokerClient implements SandboxClientLike {
       ...(auth.actor ? { actor: auth.actor } : {}),
       ...(auth.approval_destination ? { approval_destination: auth.approval_destination } : {}),
       ...(auth.package_resolved !== undefined ? { package_resolved: auth.package_resolved } : {}),
+      ...(auth.read_only_workspace ? { read_only_workspace: true } : {}),
     });
     return this.startJobWithReceipt(input, receipt, signal);
   }

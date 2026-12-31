@@ -1,16 +1,27 @@
+import { resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
+  SANDBOX_SKILLS_ENV_VAR,
+  SANDBOX_SKILLS_MOUNT_ROOT,
   WORKER_SANDBOX_INLINE_MAX_BYTES,
   WORKER_SANDBOX_INLINE_MAX_LINES,
   getToolDefinition,
   type CheckpointSpend,
   type HumanCheckpointRequest,
+  type SkillMount,
 } from '@ailora/protocol';
 import type { AudioTranscriberLike } from '../../capabilities/index.js';
+import { resolveCanonicalSkillsStoreRoot } from '../../config/shared-workspace.js';
 import { withImmediateTx } from '../../db/index.js';
 import type { WorkerApprovalRequest, WorkerDeliverable } from '../adapter.js';
-import { resolveSkillAccessScope, type SkillAccessScope } from '../skill-catalog.js';
+import {
+  discoverSkillCatalog,
+  resolveEnabledSkillMountsForWorker,
+  resolveSkillAccessScope,
+  type DiscoveredSkillEntry,
+  type SkillAccessScope,
+} from '../skill-catalog.js';
 
 // ADR-0122: dual-representation CodeAct shell output budget (200 lines / 12 KiB
 // inline; oversized output spills in full to `tasks/<run-id>/tool-outputs/*` for targeted `read`).
@@ -86,6 +97,7 @@ export function shouldExposeWorkerSessionTool(
 export const SKILL_SCOPE_EXEMPT_TOOLS = new Set([
   'read_skill',
   'finish',
+  'send_message',
   'update_plan',
   'request_human_checkpoint',
 ]);
@@ -95,6 +107,7 @@ export const SKILL_SCOPE_EXEMPT_TOOLS = new Set([
 export const TOOL_SCOPE_MUTEX_NAMES = new Set([
   'read_skill',
   'shell',
+  'shell_job',
   'shell_job_start',
   'shell_job_poll',
   'shell_job_write',
@@ -105,12 +118,47 @@ export const TOOL_SCOPE_MUTEX_NAMES = new Set([
 
 export const SANDBOX_TOOLS_BLOCKED_ON_SCOPE_CLEANUP_FAILURE = new Set([
   'shell',
+  'shell_job',
   'shell_job_start',
   'shell_job_poll',
   'shell_job_write',
   'run_tests',
   'run_build',
 ]);
+
+export interface CanonicalHostSkillsStoreResolution {
+  readonly hostPluginsRoot: string;
+  readonly mountRoot: string;
+  readonly envVar: string;
+  readonly activeSkillsDir: string;
+  readonly readOnly: true;
+  readonly mounts: readonly SkillMount[];
+  readonly skills: readonly DiscoveredSkillEntry[];
+}
+
+/**
+ * Resolves the single canonical host plugin/skill store read-only (`<dataDir>/workspace/plugins`
+ * + `plugins`/`plugin_components`, exposed via `$AILORA_SKILLS_DIR` / `/skills:ro`) for Main and
+ * all subagent templates. Never uses or creates a duplicate `<dataDir>/workspace/skills/` folder.
+ */
+export function resolveCanonicalHostSkillsStore(input: {
+  readonly dataDir: string;
+  readonly db?: DatabaseSync | undefined;
+  readonly env?: NodeJS.ProcessEnv | undefined;
+}): CanonicalHostSkillsStoreResolution {
+  const hostPluginsRoot = resolveCanonicalSkillsStoreRoot(input.dataDir);
+  const envSkillsDir = input.env?.[SANDBOX_SKILLS_ENV_VAR]?.trim();
+  const activeSkillsDir = envSkillsDir ? resolve(envSkillsDir) : SANDBOX_SKILLS_MOUNT_ROOT;
+  return {
+    hostPluginsRoot,
+    mountRoot: SANDBOX_SKILLS_MOUNT_ROOT,
+    envVar: SANDBOX_SKILLS_ENV_VAR,
+    activeSkillsDir,
+    readOnly: true,
+    mounts: resolveEnabledSkillMountsForWorker(input.dataDir, input.db),
+    skills: discoverSkillCatalog(input.dataDir, input.db),
+  };
+}
 
 export const SCOPE_POSTCHECK_TOOLS = new Set(['shell', 'run_tests', 'run_build']);
 
@@ -206,6 +254,18 @@ const WORKER_POLICY_DENIAL_COPY: Readonly<
     agentFeedback:
       'The active skill/egress scope changed after this sandbox job started, so it can no longer be driven. Start a new job under the current scope or report back to the user.',
     userSummary: '技能范围已经变化，之前启动的后台任务不再允许继续操作，已经拦下。',
+  },
+  read_only_workspace: {
+    message: 'This agent template is read-only and cannot modify workspace files',
+    agentFeedback:
+      'This agent runs in read-only mode (for example the research template) and cannot write, edit, patch, or restore workspace files. Return findings via send_message instead.',
+    userSummary: '当前子助手处于只读模式，不允许写入或修改工作区文件，已经拦下。',
+  },
+  canonical_skills_store_read_only: {
+    message: 'The canonical host plugin/skill store is mounted read-only; use manage_plugins to install or update skills',
+    agentFeedback:
+      'Direct writes to the canonical host plugin/skill store are forbidden. Use `manage_plugins` (through the user confirmation flow) to install, edit, or toggle skills/plugins.',
+    userSummary: '系统插件与技能目录为只读挂载，不能直接写入文件，请通过插件管理流程变更。',
   },
   policy_denied: {
     message: 'This action is not allowed by the current permission scope',

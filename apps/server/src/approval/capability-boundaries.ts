@@ -179,10 +179,66 @@ export function isTypedProtectedRedlineUseCase(useCase: string): boolean {
   return PROTECTED_REDLINE_USE_CASES.has(useCase.trim());
 }
 
+const SHARED_WORKSPACE_OWN_SUBDIRS: ReadonlySet<string> = new Set([
+  'tools',
+  'projects',
+  'files',
+  'agents',
+  'runs',
+  '.scratch',
+]);
+
+const SHARED_GOAL_DEST_RE = /^workspace\/goals\/([A-Za-z0-9_-]{1,128})(?:\/(.+))?$/;
+
 /**
- * Reversible sandbox work inside the run's own `tasks/<run-id>/` workspace is allowed by
- * default (ADR-0037): file writes, build/test commands and acceptance checks never create
- * approval cards or capability switches. Goal commits are separate.
+ * Checks whether a sandbox destination targets a projected ADR-0123 Goal workspace
+ * (`workspace/goals/<goal-id>(/<rel>)`). Goal writes always go through `project` grants / CAS,
+ * never `own_workspace` default-allow.
+ */
+export function isSharedGoalWorkspaceDestination(destination: string): boolean {
+  const norm = destination.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!norm || norm.includes('..') || norm.includes('\0') || norm.includes(':')) return false;
+  return SHARED_GOAL_DEST_RE.test(norm);
+}
+
+/**
+ * Checks whether a sandbox destination targets the ADR-0123 shared workspace (`workspace`,
+ * `workspace/runs/<slug>-<id>`, `workspace/projects/...`, `workspace/files/...`,
+ * `workspace/tools/...`, `workspace/agents/...`, `workspace/.scratch/...`), strictly excluding
+ * `workspace/goals/<id>`, `workspace/plugins`, `workspace/plugin-data`, and traversal/secret paths.
+ */
+export function isOwnSharedWorkspaceDestination(destination: string): boolean {
+  const norm = destination.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!norm || norm.includes('..') || norm.includes('\0') || norm.includes(':')) return false;
+  if (norm === 'workspace') return true;
+  if (!norm.startsWith('workspace/')) return false;
+  const segments = norm.split('/');
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return false;
+  const subdir = segments[1] ?? '';
+  if (!SHARED_WORKSPACE_OWN_SUBDIRS.has(subdir)) return false;
+  // Never allow secret/plugin segments inside own-workspace default-allow.
+  for (const seg of segments) {
+    const lower = seg.toLowerCase();
+    if (
+      lower === 'vault' ||
+      lower === '.env' ||
+      lower.startsWith('.env.') ||
+      lower.endsWith('.key') ||
+      lower.endsWith('.enc') ||
+      lower.endsWith('.db')
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Reversible sandbox work inside the run's own `tasks/<run-id>/` OR ADR-0123 shared workspace
+ * (`workspace`, `workspace/runs/<slug>-<id>`, `workspace/{projects,files,tools,agents,.scratch}`)
+ * is allowed by default (ADR-0037 / ADR-0123): file writes, build/test commands and reversible
+ * sandbox work never create approval cards or capability switches. Goal workspaces
+ * (`goal:<id>` and `workspace/goals/<id>`) remain separate `project` boundaries.
  */
 export function isOwnWorkspaceReversibleSandboxAction(input: {
   readonly connector: string;
@@ -194,10 +250,11 @@ export function isOwnWorkspaceReversibleSandboxAction(input: {
   if (normalizeConnector(input.connector) !== 'sandbox') return false;
   if (input.risk_tier === 'high') return false;
   if (!OWN_WORKSPACE_REVERSIBLE_SANDBOX_USE_CASES.has(input.use_case.trim())) return false;
-  const normalizedDestination = input.destination.trim().replace(/\/+$/, '');
+  const normalizedDestination = input.destination.trim().replace(/\\/g, '/').replace(/\/+$/, '');
   const runId = input.run_id.trim();
   if (!runId) return false;
-  return normalizedDestination === `tasks/${runId}`;
+  if (normalizedDestination === `tasks/${runId}`) return true;
+  return isOwnSharedWorkspaceDestination(normalizedDestination);
 }
 
 /**
@@ -254,7 +311,9 @@ export function classifyPermissionRequest(request: PermissionRequest): Permissio
       connector === 'sandbox' && Boolean(detail?.runner_device_id && detail.workspace_path);
     const hasGoalTarget =
       connector === 'sandbox' &&
-      (Boolean(detail?.goal_id) || request.destination.trim().startsWith('goal:'));
+      (Boolean(detail?.goal_id) ||
+        request.destination.trim().startsWith('goal:') ||
+        isSharedGoalWorkspaceDestination(request.destination));
     if (isRunnerUseCase ? hasRunnerTarget : hasGoalTarget) {
       return { capability: 'project', grants_allowed: true, reason_code: 'project_workspace' };
     }
@@ -271,7 +330,11 @@ export function classifyPermissionRequest(request: PermissionRequest): Permissio
     ) {
       return { capability: 'project', grants_allowed: true, reason_code: 'project_workspace' };
     }
-    if (connector === 'sandbox' && !isRunnerUseCase && destination.startsWith('goal:')) {
+    if (
+      connector === 'sandbox' &&
+      !isRunnerUseCase &&
+      (destination.startsWith('goal:') || isSharedGoalWorkspaceDestination(destination))
+    ) {
       return { capability: 'project', grants_allowed: true, reason_code: 'project_workspace' };
     }
     if (

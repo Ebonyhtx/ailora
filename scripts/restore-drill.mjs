@@ -61,8 +61,19 @@ function clipError(text) {
 
 /**
  * Validates one SQLite file and returns only aggregate metadata (no row content).
+ * Supports both ADR-0123 (0010+) databases and older pre-0010 backups containing historical
+ * `runs(agent_role='verifier')` rows and lacking `thread_inbox`/`agent_messages` tables.
  * @param {string} dbPath
- * @returns {{ integrity: 'ok', foreign_keys: 'ok', counts: Record<string, number> }}
+ * @returns {{
+ *   integrity: 'ok',
+ *   foreign_keys: 'ok',
+ *   counts: Record<string, number>,
+ *   schema_compat: {
+ *     has_thread_inbox: boolean,
+ *     has_agent_messages: boolean,
+ *     historical_verifier_runs: number,
+ *   }
+ * }}
  */
 export function verifySqliteFile(dbPath) {
   if (!existsSync(dbPath)) {
@@ -108,7 +119,39 @@ export function verifySqliteFile(dbPath) {
         );
       }
     }
-    return { integrity: 'ok', foreign_keys: 'ok', counts };
+
+    const tableExists = (name) =>
+      Boolean(
+        db
+          .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+          .get(name),
+      );
+    const hasThreadInbox = tableExists('thread_inbox');
+    const hasAgentMessages = tableExists('agent_messages');
+    let historicalVerifierRuns = 0;
+    if (tableExists('runs')) {
+      try {
+        const cols = db.prepare('PRAGMA table_info(runs)').all();
+        if (cols.some((col) => col.name === 'agent_role')) {
+          const row = db
+            .prepare("SELECT COUNT(*) AS cnt FROM runs WHERE agent_role = 'verifier'")
+            .get();
+          historicalVerifierRuns = Number(row?.cnt ?? 0);
+        }
+      } catch {
+        historicalVerifierRuns = 0;
+      }
+    }
+    return {
+      integrity: 'ok',
+      foreign_keys: 'ok',
+      counts,
+      schema_compat: {
+        has_thread_inbox: hasThreadInbox,
+        has_agent_messages: hasAgentMessages,
+        historical_verifier_runs: historicalVerifierRuns,
+      },
+    };
   } finally {
     try {
       db.close();
@@ -290,6 +333,28 @@ export function runRestoreDrill(options = {}) {
         if (savedAwsSecret === undefined) delete process.env['AWS_SECRET_ACCESS_KEY'];
         else process.env['AWS_SECRET_ACCESS_KEY'] = savedAwsSecret;
       }
+      const legacyVerifierPath = join(tempRoot, 'legacy-verifier.db');
+      const legacyDb = new DatabaseSync(legacyVerifierPath);
+      legacyDb.exec(`
+        CREATE TABLE threads (id TEXT PRIMARY KEY);
+        CREATE TABLE claims (id TEXT PRIMARY KEY);
+        CREATE TABLE audit_logs (id TEXT PRIMARY KEY);
+        CREATE TABLE runs (id TEXT PRIMARY KEY, thread_id TEXT REFERENCES threads(id), agent_role TEXT);
+        INSERT INTO threads(id) VALUES ('thread_main');
+        INSERT INTO claims(id) VALUES ('c1');
+        INSERT INTO audit_logs(id) VALUES ('a1');
+        INSERT INTO runs(id, thread_id, agent_role) VALUES ('run_ver_1', 'thread_main', 'verifier');
+      `);
+      legacyDb.close();
+      const legacyVerified = verifySqliteFile(legacyVerifierPath);
+      if (
+        legacyVerified.schema_compat.has_thread_inbox !== false ||
+        legacyVerified.schema_compat.has_agent_messages !== false ||
+        legacyVerified.schema_compat.historical_verifier_runs !== 1
+      ) {
+        throw new Error('self-test legacy pre-0010 verifier DB compatibility check failed');
+      }
+
       summary = {
         ok: true,
         self_test: true,
@@ -301,6 +366,7 @@ export function runRestoreDrill(options = {}) {
           foreign_key_violation_rejected: true,
           error_redaction: true,
           live_wal_snapshot: true,
+          legacy_pre_0010_verifier_compat: true,
         },
       };
     } else {

@@ -6,6 +6,7 @@ import {
   AiloraError,
   EVALUATOR_TOOL_DESCRIPTIONS,
   EVALUATOR_TOOL_INPUT_SCHEMAS,
+  FileConflictDetailsSchema,
 } from '@ailora/protocol';
 import { loadStoredBundleManifest, readStoredBundleFile } from '../../config/bundle-static.js';
 import {
@@ -14,6 +15,7 @@ import {
   isExtractableOfficeDocument,
   isPlainTextMime,
 } from '../../config/office-preview.js';
+import { isCanonicalSkillsStoreTarget } from '../../config/shared-workspace.js';
 import { guessMimeType, resolveSafeDataPath } from '../../config/workspace-fs.js';
 import type { WorkerDeliverable } from '../adapter.js';
 import {
@@ -105,7 +107,47 @@ export type FsToolName =
   'read' | 'read_library' | 'write' | 'edit' | 'apply_patch' | 'glob' | 'grep';
 export type FsToolsSet = Record<FsToolName, NonNullable<ToolSet[string]>>;
 
-export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
+export interface CreateFsToolsOptions {
+  readonly readOnly?: boolean | undefined;
+}
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+function buildFileConflictResult(input: {
+  readonly displayPath: string;
+  readonly actualText: string;
+  readonly actualHash?: string | undefined;
+  readonly expectedHash?: string | undefined;
+  readonly priorHash?: string | undefined;
+  readonly error: string;
+}): Record<string, unknown> {
+  const actualSha256 = input.actualHash ?? sha256Hex(input.actualText);
+  const candidateExpected = input.expectedHash ?? input.priorHash;
+  const validExpected =
+    candidateExpected && SHA256_HEX_RE.test(candidateExpected) ? candidateExpected : undefined;
+  const details = FileConflictDetailsSchema.parse({
+    path: input.displayPath,
+    ...(validExpected ? { expected_sha256: validExpected } : {}),
+    actual_sha256: actualSha256,
+    actual_bytes: Buffer.byteLength(input.actualText, 'utf8'),
+    hint: 'Concurrent modification detected. Call `read` to fetch the latest file content and SHA-256 hash before retrying.',
+  });
+  return {
+    ok: false,
+    code: 'ERR_FILE_CONFLICT',
+    error_code: 'ERR_FILE_CONFLICT',
+    http_status: 409,
+    conflict: true,
+    details,
+    ...details,
+    error: input.error,
+  };
+}
+
+export function createFsTools(
+  toolsCtx: WorkerToolsContext,
+  options: CreateFsToolsOptions = {},
+): FsToolsSet {
   const {
     spec,
     ctx,
@@ -122,6 +164,11 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
     startStep,
     endStep,
   } = toolsCtx;
+
+  const isReadOnlyMode =
+    options.readOnly === true ||
+    spec.metadata?.['read_only'] === true ||
+    spec.metadata?.['template'] === 'research';
 
   const normalizeSourceTagPath = (raw: string): string =>
     raw.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -823,6 +870,12 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
         overwrite,
         idempotency_key,
       }) => {
+        if (isReadOnlyMode) {
+          return localPolicyDenial('write', 'read_only_workspace', { path });
+        }
+        if (isCanonicalSkillsStoreTarget(ctx.dataDir, path)) {
+          return localPolicyDenial('write', 'canonical_skills_store_read_only', { path });
+        }
         let resolved: ReturnType<typeof resolveWorkerFile>;
         try {
           resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path, {
@@ -833,6 +886,9 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
             return localPathPolicyDenial('write', err, path);
           }
           return { ok: false, error: err instanceof Error ? err.message : 'Path is not allowed.' };
+        }
+        if (isCanonicalSkillsStoreTarget(ctx.dataDir, resolved.absPath)) {
+          return localPolicyDenial('write', 'canonical_skills_store_read_only', { path });
         }
         const newHash = sha256Hex(content);
         const idemKey = toolIdemKey('write', idempotency_key, {
@@ -849,11 +905,16 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
         const sid = startStep(`正在写入 ${path}`, 'worker.write', `正在写入 \`${path}\`…`, {
           path,
         });
+        const displayPath = workerDisplayPath(resolved.relPosix, spec.workspaceSubdir);
+        let preflightDiskHash: string | null = null;
         if (existsSync(resolved.absPath) && statSync(resolved.absPath).isFile()) {
           const priorHash = state.readHashes.get(resolved.relPosix);
-          const diskHash = sha256Hex(readFileSync(resolved.absPath, 'utf8'));
+          const diskText = readFileSync(resolved.absPath, 'utf8');
+          const diskHash = sha256Hex(diskText);
+          preflightDiskHash = diskHash;
           const guard = verifyReadHash({
             relPath: resolved.relPosix,
+            displayPath,
             actualHash: diskHash,
             priorHash,
             expectedHash: expected_hash,
@@ -870,10 +931,40 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
               { path, [guard.kind]: true },
               { path, [guard.kind]: true },
             );
+            if (guard.kind === 'stale') {
+              return buildFileConflictResult({
+                displayPath,
+                actualText: diskText,
+                actualHash: diskHash,
+                expectedHash: expected_hash,
+                priorHash,
+                error: guard.error,
+              });
+            }
             return { ok: false, error: guard.error };
           }
         }
         ensurePreMutationSnapshot();
+        // Real-time SHA-256 optimistic lock check right before commit to catch concurrent writes.
+        if (existsSync(resolved.absPath) && statSync(resolved.absPath).isFile()) {
+          const liveText = readFileSync(resolved.absPath, 'utf8');
+          const liveHash = sha256Hex(liveText);
+          if (
+            (preflightDiskHash !== null && liveHash !== preflightDiskHash) ||
+            (preflightDiskHash === null && overwrite !== true)
+          ) {
+            const msg = `Concurrent modification detected on "${displayPath}" before write commit. Re-read the latest file and retry.`;
+            endStep(sid, `写入 ${path}`, 'worker.write', false, msg, { path, conflict: true }, { path });
+            return buildFileConflictResult({
+              displayPath,
+              actualText: liveText,
+              actualHash: liveHash,
+              expectedHash: expected_hash ?? preflightDiskHash ?? undefined,
+              priorHash: state.readHashes.get(resolved.relPosix),
+              error: msg,
+            });
+          }
+        }
         atomicWriteUtf8(resolved.absPath, content, workspaceDir);
         state.readHashes.set(resolved.relPosix, newHash);
         state.writtenPaths.add(resolved.relPosix);
@@ -966,6 +1057,12 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
           .max(24),
       }),
       execute: async ({ path, expected_hash, fuzzy = false, idempotency_key, hunks }) => {
+        if (isReadOnlyMode) {
+          return localPolicyDenial('edit', 'read_only_workspace', { path });
+        }
+        if (isCanonicalSkillsStoreTarget(ctx.dataDir, path)) {
+          return localPolicyDenial('edit', 'canonical_skills_store_read_only', { path });
+        }
         let resolved: ReturnType<typeof resolveWorkerFile>;
         try {
           resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path, {
@@ -976,6 +1073,9 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
             return localPathPolicyDenial('edit', err, path);
           }
           return { ok: false, error: err instanceof Error ? err.message : 'Path is not allowed.' };
+        }
+        if (isCanonicalSkillsStoreTarget(ctx.dataDir, resolved.absPath)) {
+          return localPolicyDenial('edit', 'canonical_skills_store_read_only', { path });
         }
         const idemKey = toolIdemKey('edit', idempotency_key, {
           path: resolved.relPosix,
@@ -1008,11 +1108,13 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
           );
           return { ok: false, error: `File "${resolved.relPosix}" does not exist.` };
         }
+        const displayPath = workerDisplayPath(resolved.relPosix, spec.workspaceSubdir);
         const originalText = readFileSync(resolved.absPath, 'utf8');
         const actualHash = sha256Hex(originalText);
         const priorHash = state.readHashes.get(resolved.relPosix);
         const guard = verifyReadHash({
           relPath: resolved.relPosix,
+          displayPath,
           actualHash,
           priorHash,
           expectedHash: expected_hash,
@@ -1028,6 +1130,16 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
             { path, [guard.kind]: true },
             { path, [guard.kind]: true },
           );
+          if (guard.kind === 'stale') {
+            return buildFileConflictResult({
+              displayPath,
+              actualText: originalText,
+              actualHash,
+              expectedHash: expected_hash,
+              priorHash,
+              error: guard.error,
+            });
+          }
           return { ok: false, error: guard.error };
         }
 
@@ -1055,6 +1167,21 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
         }
 
         ensurePreMutationSnapshot();
+        // Real-time SHA-256 optimistic lock check right before commit.
+        const liveText = readFileSync(resolved.absPath, 'utf8');
+        const liveHash = sha256Hex(liveText);
+        if (liveHash !== actualHash) {
+          const msg = `Concurrent modification detected on "${displayPath}" before edit commit. Re-read the latest file and retry.`;
+          endStep(sid, `编辑 ${path}`, 'worker.edit', false, msg, { path, conflict: true }, { path });
+          return buildFileConflictResult({
+            displayPath,
+            actualText: liveText,
+            actualHash: liveHash,
+            expectedHash: expected_hash ?? actualHash,
+            priorHash,
+            error: msg,
+          });
+        }
         const editWrite = writeFilesAtomically(
           [{ absPath: resolved.absPath, nextText: working, originalText }],
           workspaceDir,
@@ -1128,6 +1255,9 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
         idempotency_key: z.string().min(1).max(128).optional(),
       }),
       execute: async ({ patch, dry_run = false, expected_hashes, idempotency_key }) => {
+        if (isReadOnlyMode && !dry_run) {
+          return localPolicyDenial('apply_patch', 'read_only_workspace');
+        }
         const sid = startStep(
           '正在应用补丁',
           'worker.apply_patch',
@@ -1146,6 +1276,7 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
           readonly hunks: ParsedUnifiedHunk[];
           readonly isNewFile: boolean;
           originalText: string;
+          originalHash: string | null;
           nextText: string;
         }> = [];
         const seenPaths = new Set<string>();
@@ -1155,6 +1286,21 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
             const msg = 'Patch file has no target path.';
             endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, {}, {});
             return { ok: false, error: msg };
+          }
+          if (isCanonicalSkillsStoreTarget(ctx.dataDir, rawPath)) {
+            const denial = localPolicyDenial('apply_patch', 'canonical_skills_store_read_only', {
+              path: rawPath,
+            });
+            endStep(
+              sid,
+              '应用补丁',
+              'worker.apply_patch',
+              false,
+              String(denial['error']),
+              { policy_denied: true, reason_code: denial['reason_code'] },
+              {},
+            );
+            return denial;
           }
           let ws: ReturnType<typeof resolveWorkspaceFileStrict>;
           try {
@@ -1195,6 +1341,21 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
             );
             return denial;
           }
+          if (isCanonicalSkillsStoreTarget(ctx.dataDir, ws.absPath)) {
+            const denial = localPolicyDenial('apply_patch', 'canonical_skills_store_read_only', {
+              path: rawPath,
+            });
+            endStep(
+              sid,
+              '应用补丁',
+              'worker.apply_patch',
+              false,
+              String(denial['error']),
+              { policy_denied: true, reason_code: denial['reason_code'] },
+              {},
+            );
+            return denial;
+          }
           if (seenPaths.has(ws.relPosix)) {
             const msg = `Patch modifies "${ws.relToWorkspace}" more than once.`;
             endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, {}, {});
@@ -1208,6 +1369,7 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
             hunks: [...file.hunks],
             isNewFile: file.oldPath === null,
             originalText: '',
+            originalHash: null,
             nextText: '',
           });
         }
@@ -1256,6 +1418,7 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
           target.originalText = exists ? readFileSync(target.absPath, 'utf8') : '';
           if (exists) {
             const actualHash = sha256Hex(target.originalText);
+            target.originalHash = actualHash;
             const expected =
               expected_hashes?.[target.relToWorkspace] ??
               expected_hashes?.[`/${target.relToWorkspace}`] ??
@@ -1272,6 +1435,16 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
             });
             if (!guard.ok) {
               endStep(sid, '应用补丁', 'worker.apply_patch', false, guard.detailMd, {}, {});
+              if (guard.kind === 'stale') {
+                return buildFileConflictResult({
+                  displayPath: target.relToWorkspace,
+                  actualText: target.originalText,
+                  actualHash,
+                  expectedHash: expected,
+                  priorHash,
+                  error: guard.error,
+                });
+              }
               return { ok: false, error: guard.error };
             }
           }
@@ -1311,6 +1484,36 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
         }
 
         ensurePreMutationSnapshot();
+        // Real-time SHA-256 optimistic lock check right before committing multi-file patch.
+        for (const target of targets) {
+          const liveExists = existsSync(target.absPath) && statSync(target.absPath).isFile();
+          if (target.isNewFile && liveExists) {
+            const liveText = readFileSync(target.absPath, 'utf8');
+            const msg = `Concurrent file creation detected on "${target.relToWorkspace}" before patch commit.`;
+            endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, { conflict: true }, {});
+            return buildFileConflictResult({
+              displayPath: target.relToWorkspace,
+              actualText: liveText,
+              error: msg,
+            });
+          }
+          if (!target.isNewFile && liveExists && target.originalHash !== null) {
+            const liveText = readFileSync(target.absPath, 'utf8');
+            const liveHash = sha256Hex(liveText);
+            if (liveHash !== target.originalHash) {
+              const msg = `Concurrent modification detected on "${target.relToWorkspace}" before patch commit.`;
+              endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, { conflict: true }, {});
+              return buildFileConflictResult({
+                displayPath: target.relToWorkspace,
+                actualText: liveText,
+                actualHash: liveHash,
+                expectedHash: target.originalHash,
+                priorHash: state.readHashes.get(target.relPosix),
+                error: msg,
+              });
+            }
+          }
+        }
         const patchWrite = writeFilesAtomically(
           targets.map((target) => ({
             absPath: target.absPath,

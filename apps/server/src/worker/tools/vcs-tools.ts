@@ -1,6 +1,11 @@
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
-import { AiloraError } from '@ailora/protocol';
+import {
+  AiloraError,
+  TOOL_REGISTRY,
+  WorkspaceSnapshotInputSchema,
+  type WorkspaceSnapshotInput,
+} from '@ailora/protocol';
 import type { WorkerApprovalRequest } from '../adapter.js';
 import { runUnifiedGitAction } from '../git-tool.js';
 import { bumpWorkspaceVersion, sha256Hex } from '../run-state.js';
@@ -12,12 +17,166 @@ import {
 } from '../workspace-snapshots.js';
 import type { WorkerToolsContext } from './context.js';
 
-export function createVcsTools(toolsCtx: WorkerToolsContext): ToolSet {
+export interface CreateVcsToolsOptions {
+  readonly readOnly?: boolean | undefined;
+}
+
+export function createWorkspaceSnapshotTool(
+  toolsCtx: WorkerToolsContext,
+  options: CreateVcsToolsOptions = {},
+): NonNullable<ToolSet[string]> {
+  const { spec, ctx, state, localPolicyDenial, startStep, endStep } = toolsCtx;
+  const isReadOnlyMode =
+    options.readOnly === true ||
+    spec.metadata?.['read_only'] === true ||
+    spec.metadata?.['template'] === 'research';
+
+  return tool({
+    description:
+      TOOL_REGISTRY['workspace_snapshot']?.description ??
+      'Save, restore, or diff workspace snapshots (action=save|restore|diff).',
+    inputSchema: WorkspaceSnapshotInputSchema,
+    execute: async (rawInput: WorkspaceSnapshotInput) => {
+      const input = WorkspaceSnapshotInputSchema.parse(rawInput);
+      if (input.action === 'save') {
+        const label = input.label ?? 'manual';
+        const sid = startStep(
+          '正在建立工作区快照',
+          'worker.workspace_snapshot',
+          '创建快照：' + label,
+        );
+        try {
+          const snap = createWorkspaceSnapshot({
+            db: ctx.db,
+            dataDir: ctx.dataDir,
+            workspaceSubdir: spec.workspaceSubdir,
+            runId: spec.runId,
+            label,
+          });
+          endStep(
+            sid,
+            '工作区快照：' + label,
+            'worker.workspace_snapshot',
+            true,
+            '已记录 ' + snap.file_count + ' 个文件（' + snap.bytes + ' 字节）。',
+            { snapshot_id: snap.id, file_count: snap.file_count },
+            { action: 'save', label },
+          );
+          return {
+            ok: true,
+            action: 'save',
+            snapshot_id: snap.id,
+            label: snap.label,
+            file_count: snap.file_count,
+            bytes: snap.bytes,
+            created_at: snap.created_at,
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Snapshot failed';
+          endStep(sid, '工作区快照失败', 'worker.workspace_snapshot', false, msg, {}, { label });
+          return { ok: false, action: 'save', error: msg };
+        }
+      }
+
+      if (input.action === 'restore') {
+        const snapshotId = input.snapshot_id!;
+        if (isReadOnlyMode) {
+          return localPolicyDenial('workspace_snapshot', 'read_only_workspace', {
+            metadata: { action: 'restore', snapshot_id: snapshotId },
+          });
+        }
+        const sid = startStep(
+          '正在恢复工作区快照',
+          'worker.workspace_snapshot',
+          '恢复快照：' + snapshotId,
+        );
+        try {
+          const res = restoreWorkspaceSnapshot({
+            db: ctx.db,
+            dataDir: ctx.dataDir,
+            workspaceSubdir: spec.workspaceSubdir,
+            runId: spec.runId,
+            snapshotId,
+          });
+          bumpWorkspaceVersion(ctx.db, spec.runId);
+          state.writtenContentHashes.clear();
+          endStep(
+            sid,
+            '恢复工作区快照',
+            'worker.workspace_snapshot',
+            true,
+            '恢复了 ' +
+              res.restored_files.length +
+              ' 个文件，移除了 ' +
+              res.removed_files.length +
+              ' 个新增文件。',
+            {
+              snapshot_id: snapshotId,
+              restored: res.restored_files.length,
+              removed: res.removed_files.length,
+            },
+            { action: 'restore', snapshot_id: snapshotId },
+          );
+          return {
+            ok: true,
+            action: 'restore',
+            snapshot_id: snapshotId,
+            restored_files: res.restored_files,
+            removed_files: res.removed_files,
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Restore failed';
+          endStep(
+            sid,
+            '恢复工作区快照失败',
+            'worker.workspace_snapshot',
+            false,
+            msg,
+            {},
+            { action: 'restore', snapshot_id: snapshotId },
+          );
+          return { ok: false, action: 'restore', error: msg };
+        }
+      }
+
+      const snapshotId = input.snapshot_id!;
+      try {
+        const diff = diffWorkspaceSnapshot({
+          db: ctx.db,
+          dataDir: ctx.dataDir,
+          workspaceSubdir: spec.workspaceSubdir,
+          runId: spec.runId,
+          snapshotId,
+        });
+        return {
+          ok: true,
+          action: 'diff',
+          snapshot_id: snapshotId,
+          added: diff.added,
+          removed: diff.removed,
+          modified: diff.modified,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          action: 'diff',
+          error: err instanceof Error ? err.message : 'Diff failed',
+        };
+      }
+    },
+  });
+}
+
+export function createVcsTools(
+  toolsCtx: WorkerToolsContext,
+  options: CreateVcsToolsOptions = {},
+): ToolSet {
   const {
     spec,
     ctx,
     workspaceDir,
     state,
+    localPolicyDenial,
     toolIdemKey,
     cachedIdempotentResult,
     rememberIdempotentResult,
@@ -26,6 +185,10 @@ export function createVcsTools(toolsCtx: WorkerToolsContext): ToolSet {
     suspendForApproval,
     policyDenialFromCaught,
   } = toolsCtx;
+  const isReadOnlyMode =
+    options.readOnly === true ||
+    spec.metadata?.['read_only'] === true ||
+    spec.metadata?.['template'] === 'research';
 
   return {
     github: tool({
@@ -289,6 +452,8 @@ export function createVcsTools(toolsCtx: WorkerToolsContext): ToolSet {
       },
     }),
 
+    workspace_snapshot: createWorkspaceSnapshotTool(toolsCtx, options),
+
     workspace_checkpoint: tool({
       description:
         'Create a lightweight file-level checkpoint snapshot of the current task workspace (excluding .snapshots/node_modules/.git/tool-outputs).',
@@ -341,6 +506,11 @@ export function createVcsTools(toolsCtx: WorkerToolsContext): ToolSet {
         snapshot_id: z.string().min(1).max(80),
       }),
       execute: async ({ snapshot_id }) => {
+        if (isReadOnlyMode) {
+          return localPolicyDenial('workspace_restore', 'read_only_workspace', {
+            metadata: { snapshot_id },
+          });
+        }
         const sid = startStep(
           '正在恢复工作区快照',
           'worker.workspace_restore',

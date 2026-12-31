@@ -28,6 +28,9 @@ import {
 import { resolveSafeDataPath } from '../library-fs.js';
 import { createZipArchive, normalizeZipPath, type ZipInputEntry } from '../zip.js';
 import {
+  BACKUP_EXCLUDED_DIR_SEGMENTS,
+  BACKUP_SHARED_WORKSPACE_EXPORT_SUBDIRS,
+  isBlockedBackupBinaryPath,
   parseBackupScopeList,
   sanitizeVoiceConfigForBackup,
   type BackupPreviewReport,
@@ -146,7 +149,11 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
     {
       scope: 'library_files',
       count: libAgg.cnt,
-      estimated_bytes: Math.max(libAgg.bytes, storageStats.libraryBytes),
+      estimated_bytes:
+        Math.max(libAgg.bytes, storageStats.libraryBytes) +
+        storageStats.sharedWorkspace.projects_bytes +
+        storageStats.sharedWorkspace.files_bytes +
+        storageStats.sharedWorkspace.agents_bytes,
     },
     {
       scope: 'boards_apps',
@@ -386,6 +393,7 @@ export function exportBackupZip(
 
   let packagedFilesCount = 0;
   let packagedBundleFilesCount = 0;
+  let packagedSharedWorkspaceFilesCount = 0;
   if (scopeSet.has('library_files') && snapshot.library_files) {
     const MAX_SINGLE_FILE = 50 * 1024 * 1024;
     const packagedZipPaths = new Set<string>();
@@ -510,6 +518,74 @@ export function exportBackupZip(
       packagedZipPaths.add(normalized);
       entries.push({ path: normalized, data: revisionBytes });
       packagedFilesCount += 1;
+    }
+
+    // ADR-0123: Export user persistent `<dataDir>/workspace/{projects,files,agents}` files while
+    // explicitly excluding `.venv`, `venv`, `node_modules`, `__pycache__`, `.git`, `runs/`,
+    // `.scratch/`, `tools/`, `goals/` (exported via CAS), `plugins/` (exported via plugins scope),
+    // `plugin-data/`, `tasks/`, and symlinks.
+    const workspaceRoot = resolve(dataDir, 'workspace');
+    const MAX_SHARED_WORKSPACE_TOTAL = 250 * 1024 * 1024;
+    let totalSharedWorkspaceBytes = 0;
+    if (existsSync(workspaceRoot)) {
+      let wsRootStat;
+      try {
+        wsRootStat = lstatSync(workspaceRoot);
+      } catch {
+        wsRootStat = null;
+      }
+      if (wsRootStat && !wsRootStat.isSymbolicLink() && wsRootStat.isDirectory()) {
+        const walkPersistentDir = (dirAbs: string, relPrefix: string): void => {
+          let dirEntries;
+          try {
+            dirEntries = readdirSync(dirAbs, { withFileTypes: true });
+          } catch {
+            return;
+          }
+          dirEntries.sort((a, b) => a.name.localeCompare(b.name));
+          for (const ent of dirEntries) {
+            if (BACKUP_EXCLUDED_DIR_SEGMENTS.has(ent.name.toLowerCase())) continue;
+            const childAbs = join(dirAbs, ent.name);
+            const relPosix = `${relPrefix}/${ent.name}`;
+            if (isBlockedBackupBinaryPath(relPosix)) continue;
+            let st;
+            try {
+              st = lstatSync(childAbs);
+            } catch {
+              continue;
+            }
+            if (st.isSymbolicLink()) continue;
+            if (st.isDirectory()) {
+              walkPersistentDir(childAbs, relPosix);
+              continue;
+            }
+            if (!st.isFile() || st.size > MAX_SINGLE_FILE) continue;
+            if (totalSharedWorkspaceBytes + st.size > MAX_SHARED_WORKSPACE_TOTAL) continue;
+            try {
+              const zipPath = normalizeZipPath(`files/${relPosix}`);
+              if (packagedZipPaths.has(zipPath)) continue;
+              packagedZipPaths.add(zipPath);
+              entries.push({ path: zipPath, data: readFileSync(childAbs) });
+              totalSharedWorkspaceBytes += st.size;
+              packagedSharedWorkspaceFilesCount += 1;
+              packagedFilesCount += 1;
+            } catch {
+              // Ignore unsafe filenames cleanly.
+            }
+          }
+        };
+        for (const subdir of BACKUP_SHARED_WORKSPACE_EXPORT_SUBDIRS) {
+          const subAbs = join(workspaceRoot, subdir);
+          if (!existsSync(subAbs)) continue;
+          try {
+            const subStat = lstatSync(subAbs);
+            if (subStat.isSymbolicLink() || !subStat.isDirectory()) continue;
+          } catch {
+            continue;
+          }
+          walkPersistentDir(subAbs, `workspace/${subdir}`);
+        }
+      }
     }
   }
 
@@ -660,6 +736,7 @@ export function exportBackupZip(
       library_items: snapshot.library_files?.library_items.length ?? 0,
       library_binary_files: packagedFilesCount,
       library_bundle_files: packagedBundleFilesCount,
+      shared_workspace_files: packagedSharedWorkspaceFilesCount,
       boards: snapshot.boards_apps?.boards.length ?? 0,
       routines: snapshot.routines?.routines.length ?? 0,
       plugins: snapshot.plugins?.plugins.length ?? 0,

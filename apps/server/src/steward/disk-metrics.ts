@@ -1,6 +1,14 @@
-import { existsSync, statSync, statfsSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, statSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
-import { DISK_CRIT_PCT, DISK_WARN_PCT, type DiskHealth, type DiskState } from '@ailora/protocol';
+import {
+  DISK_CRIT_PCT,
+  DISK_WARN_PCT,
+  SHARED_WORKSPACE_MEDIA_SCRATCH_REL,
+  SHARED_WORKSPACE_ROOT_DIR,
+  SHARED_WORKSPACE_TOOL_OUTPUTS_REL,
+  type DiskHealth,
+  type DiskState,
+} from '@ailora/protocol';
 
 export interface StatFsSnapshot {
   readonly blocks: number;
@@ -8,6 +16,76 @@ export interface StatFsSnapshot {
 }
 
 export type StatFsFn = (targetPath: string) => StatFsSnapshot;
+
+export interface SharedWorkspaceDiskMetrics {
+  readonly total_bytes: number;
+  readonly projects_bytes: number;
+  readonly files_bytes: number;
+  readonly tools_bytes: number;
+  readonly goals_bytes: number;
+  readonly agents_bytes: number;
+  readonly runs_bytes: number;
+  readonly scratch_tool_outputs_bytes: number;
+  readonly scratch_media_bytes: number;
+  readonly scratch_total_bytes: number;
+}
+
+function measureDirBytesNoFollow(dirPath: string): number {
+  if (!existsSync(dirPath)) return 0;
+  let total = 0;
+  try {
+    const rootStat = lstatSync(dirPath);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return 0;
+    for (const ent of readdirSync(dirPath, { withFileTypes: true })) {
+      const child = join(dirPath, ent.name);
+      try {
+        const st = lstatSync(child);
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) {
+          total += measureDirBytesNoFollow(child);
+        } else if (st.isFile()) {
+          total += st.size;
+        }
+      } catch {
+        // Ignore transient unreadable entries cleanly.
+      }
+    }
+  } catch {
+    return 0;
+  }
+  return total;
+}
+
+/** Measures `<dataDir>/workspace/` total and per-subdirectory disk usage without following symlinks. */
+export function getSharedWorkspaceDiskMetrics(dataDir: string): SharedWorkspaceDiskMetrics {
+  const wsRoot = join(dataDir, SHARED_WORKSPACE_ROOT_DIR);
+  const projects_bytes = measureDirBytesNoFollow(join(wsRoot, 'projects'));
+  const files_bytes = measureDirBytesNoFollow(join(wsRoot, 'files'));
+  const tools_bytes = measureDirBytesNoFollow(join(wsRoot, 'tools'));
+  const goals_bytes = measureDirBytesNoFollow(join(wsRoot, 'goals'));
+  const agents_bytes = measureDirBytesNoFollow(join(wsRoot, 'agents'));
+  const runs_bytes = measureDirBytesNoFollow(join(wsRoot, 'runs'));
+  const scratch_tool_outputs_bytes = measureDirBytesNoFollow(
+    join(wsRoot, SHARED_WORKSPACE_TOOL_OUTPUTS_REL),
+  );
+  const scratch_media_bytes = measureDirBytesNoFollow(
+    join(wsRoot, SHARED_WORKSPACE_MEDIA_SCRATCH_REL),
+  );
+  const scratch_total_bytes = measureDirBytesNoFollow(join(wsRoot, '.scratch'));
+  const total_bytes = measureDirBytesNoFollow(wsRoot);
+  return {
+    total_bytes,
+    projects_bytes,
+    files_bytes,
+    tools_bytes,
+    goals_bytes,
+    agents_bytes,
+    runs_bytes,
+    scratch_tool_outputs_bytes,
+    scratch_media_bytes,
+    scratch_total_bytes,
+  };
+}
 
 const defaultStatFs: StatFsFn = (targetPath) => {
   const st = statfsSync(targetPath);

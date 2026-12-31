@@ -6,12 +6,23 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
+  readFileSync,
   readSync,
   realpathSync,
+  rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { AiloraError } from '@ailora/protocol';
+import {
+  SUBAGENT_WORKTREE_MARKER_FILE,
+  allocateSubagentRunCwd,
+  assertNoSymlinkPathWithinRoot,
+  ensureSharedWorkspaceLayout,
+} from '../config/shared-workspace.js';
 import { buildWorkerChildEnv } from './child-env.js';
 
 const execFileAsync = promisify(execFile);
@@ -1523,4 +1534,260 @@ export async function runUnifiedGitAction(
     default:
       return fail(String(action), `Unsupported git action "${String(action)}"`);
   }
+}
+
+export interface SubagentGitWorktreeMarker {
+  readonly version: 1;
+  readonly run_id: string;
+  readonly slug: string;
+  readonly repo_dir: string;
+  readonly worktree_path: string;
+  readonly worktree_rel: string;
+  readonly branch: string;
+  readonly created_at: string;
+}
+
+export interface SubagentGitWorktreeHandle {
+  readonly repoDir: string;
+  readonly runDirAbs: string;
+  readonly runDirRel: string;
+  readonly worktreeAbs: string;
+  readonly worktreeRel: string;
+  readonly markerPath: string;
+  readonly branch: string;
+  readonly createdBranch: boolean;
+  readonly baseRef: string | null;
+}
+
+/**
+ * Allocates an isolated Git worktree for a subagent at `<dataDir>/workspace/runs/<slug>-<shortId>/wt/`
+ * over an existing Git repository inside `<dataDir>/workspace/`, using hardened `execGit` (hooks,
+ * fsmonitor, custom filter/merge/diff drivers all neutralized). Writes `.ailora-worktree.json` in
+ * the parent run directory (outside `wt/`) so `git status` stays clean and Steward housekeeping
+ * never prunes an active worktree.
+ */
+export async function prepareSubagentGitWorktree(input: {
+  readonly dataDir: string;
+  readonly repoDir: string;
+  readonly nameOrSlug: string;
+  readonly runId: string;
+  readonly branch?: string | undefined;
+  readonly baseRef?: string | undefined;
+}): Promise<SubagentGitWorktreeHandle> {
+  const layout = ensureSharedWorkspaceLayout(input.dataDir);
+  const resolvedRepo = resolve(input.repoDir);
+  assertNoSymlinkPathWithinRoot(layout.rootAbs, resolvedRepo);
+  if (!existsSync(resolvedRepo) || !statSync(resolvedRepo).isDirectory()) {
+    throw new AiloraError('ERR_VALIDATION', 'Git worktree source repository directory does not exist');
+  }
+  const topLevel = await execGit(resolvedRepo, ['rev-parse', '--show-toplevel']);
+  if (!topLevel.ok || !topLevel.stdout.trim()) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Target directory is not a Git repository: ${topLevel.error ?? topLevel.stderr}`,
+    );
+  }
+  const repoReal = realpathSync(topLevel.stdout.trim());
+  assertNoSymlinkPathWithinRoot(layout.rootAbs, repoReal);
+
+  const allocated = allocateSubagentRunCwd(input.dataDir, input.nameOrSlug, input.runId);
+  const worktreeAbs = join(allocated.absPath, 'wt');
+  const worktreeRel = `${allocated.dataRelPath}/wt`;
+  if (existsSync(worktreeAbs)) {
+    throw new AiloraError('ERR_CONFLICT', `Subagent worktree already exists at "${worktreeRel}"`);
+  }
+
+  const branchName = input.branch?.trim() || `subagent/${allocated.dirName}`;
+  if (!isSafeGitBranchName(branchName)) {
+    throw new AiloraError('ERR_VALIDATION', `Invalid subagent worktree branch "${branchName}"`);
+  }
+  const baseRef = input.baseRef?.trim() || null;
+  if (baseRef !== null && !isSafeGitRef(baseRef)) {
+    throw new AiloraError('ERR_VALIDATION', `Invalid subagent worktree base ref "${baseRef}"`);
+  }
+
+  const gitArgs = ['worktree', 'add', '-b', branchName, worktreeAbs];
+  if (baseRef) gitArgs.push(baseRef);
+  const added = await execGit(repoReal, gitArgs);
+  if (!added.ok) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Failed to create subagent git worktree: ${added.error ?? added.stderr}`,
+    );
+  }
+
+  const markerPath = join(allocated.absPath, SUBAGENT_WORKTREE_MARKER_FILE);
+  const marker: SubagentGitWorktreeMarker = {
+    version: 1,
+    run_id: input.runId,
+    slug: allocated.dirName,
+    repo_dir: repoReal,
+    worktree_path: worktreeAbs,
+    worktree_rel: worktreeRel,
+    branch: branchName,
+    created_at: new Date().toISOString(),
+  };
+  writeFileSync(markerPath, JSON.stringify(marker, null, 2), 'utf8');
+
+  return {
+    repoDir: repoReal,
+    runDirAbs: allocated.absPath,
+    runDirRel: allocated.dataRelPath,
+    worktreeAbs,
+    worktreeRel,
+    markerPath,
+    branch: branchName,
+    createdBranch: true,
+    baseRef,
+  };
+}
+
+/**
+ * Cleanly removes a subagent Git worktree created by `prepareSubagentGitWorktree`, prunes stale
+ * worktree admin metadata, optionally deletes the subagent branch, and removes the active marker
+ * so Steward housekeeping can later reclaim the run directory.
+ */
+export async function cleanupSubagentGitWorktree(input: {
+  readonly repoDir?: string | undefined;
+  readonly worktreeAbs?: string | undefined;
+  readonly runDirAbs?: string | undefined;
+  readonly branch?: string | undefined;
+  readonly deleteBranch?: boolean | undefined;
+  readonly force?: boolean | undefined;
+}): Promise<{
+  readonly ok: boolean;
+  readonly removedWorktree: boolean;
+  readonly deletedBranch: boolean;
+  readonly removedMarker: boolean;
+  readonly error?: string | undefined;
+}> {
+  const runDirAbs = input.runDirAbs
+    ? resolve(input.runDirAbs)
+    : input.worktreeAbs
+      ? dirname(resolve(input.worktreeAbs))
+      : undefined;
+  const markerPath = runDirAbs ? join(runDirAbs, SUBAGENT_WORKTREE_MARKER_FILE) : undefined;
+  let marker: SubagentGitWorktreeMarker | null = null;
+  if (markerPath && existsSync(markerPath)) {
+    try {
+      const st = lstatSync(markerPath);
+      if (!st.isSymbolicLink() && st.isFile()) {
+        marker = JSON.parse(readFileSync(markerPath, 'utf8')) as SubagentGitWorktreeMarker;
+      }
+    } catch {
+      marker = null;
+    }
+  }
+
+  const effectiveRepoDir = input.repoDir
+    ? resolve(input.repoDir)
+    : marker?.repo_dir
+      ? resolve(marker.repo_dir)
+      : undefined;
+  const effectiveWorktreeAbs = input.worktreeAbs
+    ? resolve(input.worktreeAbs)
+    : marker?.worktree_path
+      ? resolve(marker.worktree_path)
+      : runDirAbs
+        ? join(runDirAbs, 'wt')
+        : undefined;
+  const effectiveBranch = input.branch ?? marker?.branch;
+
+  if (!effectiveRepoDir || !effectiveWorktreeAbs) {
+    return {
+      ok: false,
+      removedWorktree: false,
+      deletedBranch: false,
+      removedMarker: false,
+      error: 'repoDir and worktreeAbs (or runDirAbs with worktree marker) are required',
+    };
+  }
+
+  let removedWorktree = false;
+  let error: string | undefined;
+  if (existsSync(effectiveWorktreeAbs)) {
+    const removeArgs = ['worktree', 'remove'];
+    if (input.force) removeArgs.push('--force');
+    removeArgs.push(effectiveWorktreeAbs);
+    const removed = await execGit(effectiveRepoDir, removeArgs);
+    if (removed.ok) {
+      removedWorktree = true;
+    } else if (input.force) {
+      rmSync(effectiveWorktreeAbs, { recursive: true, force: true });
+      removedWorktree = true;
+    } else {
+      error = removed.error ?? removed.stderr;
+    }
+  } else {
+    removedWorktree = true;
+  }
+
+  await execGit(effectiveRepoDir, ['worktree', 'prune']);
+
+  let deletedBranch = false;
+  if (
+    removedWorktree &&
+    input.deleteBranch === true &&
+    effectiveBranch &&
+    isSafeGitBranchName(effectiveBranch)
+  ) {
+    const br = await execGit(effectiveRepoDir, [
+      'branch',
+      input.force ? '-D' : '-d',
+      effectiveBranch,
+    ]);
+    deletedBranch = br.ok;
+  }
+
+  let removedMarker = false;
+  if (removedWorktree && markerPath && existsSync(markerPath)) {
+    try {
+      rmSync(markerPath, { force: true });
+      removedMarker = true;
+    } catch {
+      removedMarker = false;
+    }
+  }
+
+  return {
+    ok: removedWorktree && !error,
+    removedWorktree,
+    deletedBranch,
+    removedMarker,
+    ...(error ? { error } : {}),
+  };
+}
+
+/** Lists active subagent Git worktrees recorded under `<dataDir>/workspace/runs/`. */
+export function listActiveSubagentGitWorktrees(dataDir: string): SubagentGitWorktreeMarker[] {
+  const runsDir = join(resolve(dataDir), 'workspace', 'runs');
+  if (!existsSync(runsDir)) return [];
+  const results: SubagentGitWorktreeMarker[] = [];
+  let entries;
+  try {
+    entries = readdirSync(runsDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const markerPath = join(runsDir, entry.name, SUBAGENT_WORKTREE_MARKER_FILE);
+    try {
+      const st = lstatSync(markerPath);
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      const parsed = JSON.parse(readFileSync(markerPath, 'utf8')) as Partial<SubagentGitWorktreeMarker>;
+      if (
+        parsed.version === 1 &&
+        typeof parsed.run_id === 'string' &&
+        typeof parsed.repo_dir === 'string' &&
+        typeof parsed.worktree_path === 'string' &&
+        typeof parsed.branch === 'string'
+      ) {
+        results.push(parsed as SubagentGitWorktreeMarker);
+      }
+    } catch {
+      // Ignore malformed markers
+    }
+  }
+  return results;
 }

@@ -35,6 +35,7 @@ import {
 } from 'node:fs';
 import { cpus, totalmem } from 'node:os';
 import { delimiter, join, resolve, sep } from 'node:path';
+import { z } from 'zod';
 import {
   AiloraError,
   BrokerExecInputSchema,
@@ -71,6 +72,10 @@ import {
 } from '../approval/index.js';
 import { buildWorkerChildEnv } from '../config/child-env.js';
 import { killProcessTree, waitForChildExit } from '../config/process-tree.js';
+import {
+  ensureSharedWorkspaceLayout,
+  isSafeSharedWorkspaceSubdir,
+} from '../config/shared-workspace.js';
 import { prepareSandboxWorkspaceDir, resolveSafeDataPath } from '../config/workspace-fs.js';
 import {
   resolveHostHttpProxyUrl,
@@ -92,6 +97,22 @@ const MAX_STREAM_OUTPUT_BYTES = 256 * 1024;
 const MAX_PERSISTENT_OUTPUT_BYTES = 512 * 1024;
 const DEFAULT_MAX_CONCURRENT_JOBS = 4;
 const MAX_RETAINED_TERMINAL_JOBS = 64;
+
+const LEGACY_TASK_SUBDIR_RE = /^tasks\/[a-zA-Z0-9_-]+$/;
+const LocalWorkspaceSubdirSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine(
+    (value) => LEGACY_TASK_SUBDIR_RE.test(value) || isSafeSharedWorkspaceSubdir(value),
+    'workspace_subdir must be tasks/<run-id> or a safe workspace/... shared workspace path',
+  );
+const LocalExecInputSchema = BrokerExecInputSchema.extend({
+  workspace_subdir: LocalWorkspaceSubdirSchema,
+});
+const LocalJobStartInputSchema = BrokerJobStartInputSchema.extend({
+  workspace_subdir: LocalWorkspaceSubdirSchema,
+});
 
 const FORBIDDEN_SAFE_ENV_KEYS = new Set([
   'path',
@@ -816,6 +837,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     readonly actor?: string | undefined;
     readonly approval_destination?: string | undefined;
     readonly package_resolved?: boolean | undefined;
+    readonly read_only_workspace?: boolean | undefined;
   }): SandboxAuthorizationReceipt {
     this.options.connectorPolicy?.assertNotDenied('sandbox');
     if (!this.options.approvalGate) {
@@ -874,6 +896,9 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       use_case: request.use_case,
       destination: request.workspace_subdir,
       run_id: request.run_id,
+      ...(request.read_only_workspace !== undefined
+        ? { read_only_workspace: request.read_only_workspace }
+        : {}),
     };
   }
 
@@ -968,6 +993,9 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     },
     options: { readonly useEmptyMountpointsForBwrap?: boolean | undefined } = {},
   ): ResolvedLocalMounts {
+    if (isSafeSharedWorkspaceSubdir(input.workspace_subdir)) {
+      ensureSharedWorkspaceLayout(this.dataDir);
+    }
     const scratchAbs = prepareSandboxWorkspaceDir(this.dataDir, input.workspace_subdir);
     // Never call prepareSandboxWorkspaceDir on frozen artifact snapshots or evidence mounts:
     // resolve safely within dataDir without mutating permissions or creating sibling dirs.
@@ -1285,8 +1313,23 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       this.baseEnv,
       hostRust.toolchainBinDir,
     );
-    if (augmentedPath) {
-      baseChild['PATH'] = augmentedPath;
+    const workspaceRootDir = join(this.dataDir, 'workspace');
+    const workspaceToolsDir = join(workspaceRootDir, 'tools');
+    const workspaceToolsBinDir = join(workspaceToolsDir, 'bin');
+    const workspaceVenvDir = join(workspaceToolsDir, '.venv');
+    const workspaceVenvBinDir = isWin
+      ? join(workspaceVenvDir, 'Scripts')
+      : join(workspaceVenvDir, 'bin');
+    const prependToolPaths: string[] = [];
+    if (existsSync(workspaceVenvBinDir)) prependToolPaths.push(workspaceVenvBinDir);
+    if (existsSync(workspaceToolsBinDir)) prependToolPaths.push(workspaceToolsBinDir);
+    if (existsSync(workspaceToolsDir)) prependToolPaths.push(workspaceToolsDir);
+    const combinedPath =
+      prependToolPaths.length > 0
+        ? [...prependToolPaths, ...(augmentedPath ? [augmentedPath] : [])].join(delimiter)
+        : augmentedPath;
+    if (combinedPath) {
+      baseChild['PATH'] = combinedPath;
     }
 
     const cargoJobs = resolveDefaultCargoBuildJobs(this.baseEnv);
@@ -1349,6 +1392,15 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     if (input.mounts) {
       const fmt = (p: string) => (input.usePosixMountPaths ? toPosixPath(p) : p);
       env['AILORA_SCRATCH_DIR'] = fmt(input.mounts.scratchAbs);
+      if (existsSync(workspaceRootDir)) {
+        env['AILORA_WORKSPACE_DIR'] = fmt(workspaceRootDir);
+      }
+      if (existsSync(workspaceToolsDir)) {
+        env['AILORA_TOOLS_DIR'] = fmt(workspaceToolsDir);
+      }
+      if (existsSync(workspaceVenvDir)) {
+        env['VIRTUAL_ENV'] = fmt(workspaceVenvDir);
+      }
       if (input.mounts.artifactAbs) {
         env['AILORA_ARTIFACT_DIR'] = fmt(input.mounts.artifactAbs);
       }
@@ -1494,7 +1546,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     auth: ExecSandboxApprovalContext,
     signal?: AbortSignal,
   ): Promise<BrokerExecResponse> {
-    const input = BrokerExecInputSchema.parse(rawRequest);
+    const input = LocalExecInputSchema.parse(rawRequest);
     const receipt = this.authorizeSandboxAction({
       run_id: input.run_id,
       workspace_subdir: input.workspace_subdir,
@@ -1508,6 +1560,9 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       ...(auth.actor ? { actor: auth.actor } : {}),
       ...(auth.approval_destination ? { approval_destination: auth.approval_destination } : {}),
       ...(auth.package_resolved !== undefined ? { package_resolved: auth.package_resolved } : {}),
+      ...(auth.read_only_workspace !== undefined
+        ? { read_only_workspace: auth.read_only_workspace }
+        : {}),
     });
     return this.execJobWithReceipt(input, receipt, signal);
   }
@@ -1539,11 +1594,12 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     signal?: AbortSignal,
   ): Promise<BrokerExecResponse> {
     this.options.connectorPolicy?.assertNotDenied('sandbox');
-    const input = BrokerExecInputSchema.parse(rawRequest);
+    const input = LocalExecInputSchema.parse(rawRequest);
     this.assertValidReceipt(receipt, input.run_id, input.workspace_subdir);
     this.assertInboundEmailNoNetwork(input.run_id, input.network_profile);
     this.assertLocalFeaturesSupported(input);
     const epoch = this.cancelEpoch;
+    const readOnlyWorkspace = receipt.read_only_workspace === true;
     const runOneShot = () => {
       if (this.disposed || this.cancelEpoch !== epoch) {
         throw new AiloraError(
@@ -1551,7 +1607,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
           'Local workspace execution cancelled by reset or shutdown',
         );
       }
-      return this.executeLocalOneShot(input, epoch, signal);
+      return this.executeLocalOneShot(input, epoch, signal, readOnlyWorkspace);
     };
     if (input.sandbox_profile === 'build') {
       return this.withBuildExecSlot(signal, runOneShot);
@@ -1563,6 +1619,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     input: BrokerExecInput,
     epoch: number,
     signal?: AbortSignal,
+    readOnlyWorkspace = false,
   ): Promise<BrokerExecResponse> {
     if (this.disposed || this.cancelEpoch !== epoch) {
       throw new AiloraError(
@@ -1624,10 +1681,27 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
           ? [{ source: mounts.pluginRootHostAbs, target: toPosixPath(mounts.pluginRootViewAbs) }]
           : []),
       ];
+      const isSharedWorkspace = isSafeSharedWorkspaceSubdir(input.workspace_subdir);
+      const sharedWorkspaceRoot = join(this.dataDir, 'workspace');
       const allowReadPaths = [
+        ...(readOnlyWorkspace
+          ? [isSharedWorkspace ? sharedWorkspaceRoot : mounts.scratchAbs]
+          : []),
         ...(mounts.artifactAbs ? [mounts.artifactAbs] : []),
         ...(mounts.skillsViewAbs ? [mounts.skillsViewAbs] : []),
         ...(mounts.pluginRootViewAbs ? [mounts.pluginRootViewAbs] : []),
+      ];
+      const allowWritePaths = [
+        ...(readOnlyWorkspace
+          ? []
+          : [
+              ...(isSharedWorkspace ? [sharedWorkspaceRoot] : []),
+              mounts.scratchAbs,
+              ...(mounts.evidenceAbs ? [mounts.evidenceAbs] : []),
+              ...(mounts.pluginDataAbs ? [mounts.pluginDataAbs] : []),
+            ]),
+        this.resolveRunHomeDir(input.run_id),
+        this.cacheDir,
       ];
 
       const startMs = this.now();
@@ -1635,14 +1709,9 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         executable: spawnSpec.executable,
         args: spawnSpec.args,
         dataDir: this.dataDir,
-        allowWritePaths: [
-          mounts.scratchAbs,
-          ...(mounts.evidenceAbs ? [mounts.evidenceAbs] : []),
-          ...(mounts.pluginDataAbs ? [mounts.pluginDataAbs] : []),
-          this.resolveRunHomeDir(input.run_id),
-          this.cacheDir,
-        ],
+        allowWritePaths,
         allowReadPaths,
+        ...(readOnlyWorkspace ? { readOnlyWorkspace: true } : {}),
         ...(readOnlyBinds.length > 0 ? { readOnlyBinds } : {}),
         ...(mounts.pluginWorkdirViewAbs
           ? { readOnlyBindChdir: toPosixPath(mounts.pluginWorkdirViewAbs) }
@@ -1858,7 +1927,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     auth: ExecSandboxApprovalContext,
     signal?: AbortSignal,
   ): Promise<BrokerJobStartResponse> {
-    const input = BrokerJobStartInputSchema.parse(rawRequest);
+    const input = LocalJobStartInputSchema.parse(rawRequest);
     const receipt = this.authorizeSandboxAction({
       run_id: input.run_id,
       workspace_subdir: input.workspace_subdir,
@@ -1871,6 +1940,9 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       ...(auth.actor ? { actor: auth.actor } : {}),
       ...(auth.approval_destination ? { approval_destination: auth.approval_destination } : {}),
       ...(auth.package_resolved !== undefined ? { package_resolved: auth.package_resolved } : {}),
+      ...(auth.read_only_workspace !== undefined
+        ? { read_only_workspace: auth.read_only_workspace }
+        : {}),
     });
     return this.startJobWithReceipt(input, receipt, signal);
   }
@@ -1884,7 +1956,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
     }
     this.options.connectorPolicy?.assertNotDenied('sandbox');
-    const input = BrokerJobStartInputSchema.parse(rawInput);
+    const input = LocalJobStartInputSchema.parse(rawInput);
     this.assertValidReceipt(receipt, input.run_id, input.workspace_subdir);
     this.assertInboundEmailNoNetwork(input.run_id, input.network_profile);
     this.assertLocalFeaturesSupported(input);
@@ -1953,24 +2025,37 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
           ? [{ source: mounts.pluginRootHostAbs, target: toPosixPath(mounts.pluginRootViewAbs) }]
           : []),
       ];
+      const readOnlyWorkspace = receipt.read_only_workspace === true;
+      const isSharedWorkspace = isSafeSharedWorkspaceSubdir(input.workspace_subdir);
+      const sharedWorkspaceRoot = join(this.dataDir, 'workspace');
       const allowReadPaths = [
+        ...(readOnlyWorkspace
+          ? [isSharedWorkspace ? sharedWorkspaceRoot : mounts.scratchAbs]
+          : []),
         ...(mounts.artifactAbs ? [mounts.artifactAbs] : []),
         ...(mounts.skillsViewAbs ? [mounts.skillsViewAbs] : []),
         ...(mounts.pluginRootViewAbs ? [mounts.pluginRootViewAbs] : []),
+      ];
+      const allowWritePaths = [
+        ...(readOnlyWorkspace
+          ? []
+          : [
+              ...(isSharedWorkspace ? [sharedWorkspaceRoot] : []),
+              mounts.scratchAbs,
+              ...(mounts.evidenceAbs ? [mounts.evidenceAbs] : []),
+              ...(mounts.pluginDataAbs ? [mounts.pluginDataAbs] : []),
+            ]),
+        this.resolveRunHomeDir(input.run_id),
+        this.cacheDir,
       ];
 
       const effectiveSpec = await wrapSpawnSpecWithOsSandbox({
         executable: spawnSpec.executable,
         args: spawnSpec.args,
         dataDir: this.dataDir,
-        allowWritePaths: [
-          mounts.scratchAbs,
-          ...(mounts.evidenceAbs ? [mounts.evidenceAbs] : []),
-          ...(mounts.pluginDataAbs ? [mounts.pluginDataAbs] : []),
-          this.resolveRunHomeDir(input.run_id),
-          this.cacheDir,
-        ],
+        allowWritePaths,
         allowReadPaths,
+        ...(readOnlyWorkspace ? { readOnlyWorkspace: true } : {}),
         ...(readOnlyBinds.length > 0 ? { readOnlyBinds } : {}),
         ...(mounts.pluginWorkdirViewAbs
           ? { readOnlyBindChdir: toPosixPath(mounts.pluginWorkdirViewAbs) }

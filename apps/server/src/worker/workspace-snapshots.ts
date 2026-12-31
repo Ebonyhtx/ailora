@@ -19,7 +19,17 @@ import { resolveSafeDataPath } from '../config/workspace-fs.js';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 
 const SNAPSHOT_DIR_NAME = '.snapshots';
-const SNAPSHOT_EXCLUDED_DIRS = new Set([SNAPSHOT_DIR_NAME, 'node_modules', '.git', 'tool-outputs']);
+const SNAPSHOT_EXCLUDED_DIRS = new Set([
+  SNAPSHOT_DIR_NAME,
+  'node_modules',
+  '.git',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.scratch',
+  'runs',
+  'tool-outputs',
+]);
 
 const SNAPSHOT_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const MAX_LABEL_CHARS = 120;

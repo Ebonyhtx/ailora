@@ -1,5 +1,4 @@
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, readFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import {
   MANAGED_WORKSPACE_README_PATH,
@@ -14,22 +13,15 @@ import {
 import {
   extractReadableDocumentText,
   isExtractableOfficeDocument,
-  isPlainTextMime,
 } from '../../config/office-preview.js';
-import {
-  guessMimeType,
-  isBlockedFsPath,
-  isSensitiveFsPath,
-  resolveSafeDataPath,
-} from '../library-fs.js';
+import { searchSharedWorkspaceFiles } from '../../config/workspace-fs.js';
+import { resolveSafeDataPath } from '../library-fs.js';
 import { type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 const MAX_SNIPPET_CHARS = 160;
 const MAX_DEVICE_SCAN_ENTRIES = 500;
 const MAX_DEVICE_READ_FILES = 80;
 const MAX_DEVICE_READ_BYTES = 256 * 1024;
-const DEVICE_TEXT_EXTENSION_RE =
-  /\.(?:md|markdown|txt|text|json|jsonc|ts|tsx|mts|cts|js|jsx|mjs|cjs|css|html?|xhtml|xml|svg|sql|yml|yaml|toml|ini|csv|tsv|log|py|rb|php|go|rs|java|c|h|cpp|hpp|cs|sh|bash|zsh|ps1)$/i;
 
 function compactWhitespace(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
@@ -143,33 +135,6 @@ function readWorkspaceDocumentSnippet(
   } catch {
     return null;
   }
-}
-
-function isDeviceTextCandidate(path: string, mime: string): boolean {
-  const base = path.split('/').at(-1) ?? '';
-  if (base && !base.startsWith('.') && !base.includes('.')) return true;
-  const lowerMime = mime.toLowerCase();
-  if (
-    lowerMime.startsWith('image/') ||
-    lowerMime.startsWith('video/') ||
-    lowerMime.startsWith('audio/') ||
-    lowerMime === 'application/pdf'
-  ) {
-    return false;
-  }
-  return isPlainTextMime(lowerMime) || DEVICE_TEXT_EXTENSION_RE.test(path);
-}
-
-function isLikelyDeviceText(bytes: Buffer): boolean {
-  if (bytes.byteLength === 0) return false;
-  const sampleLength = Math.min(bytes.byteLength, 4096);
-  for (let index = 0; index < sampleLength; index += 1) {
-    const byte = bytes[index]!;
-    if (byte === 0) return false;
-  }
-  const text = bytes.toString('utf8');
-  const replacementCount = (text.match(/\uFFFD/g) ?? []).length;
-  return text.length > 0 && replacementCount / text.length <= 0.05;
 }
 
 export function registerSearchRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
@@ -485,109 +450,14 @@ export function registerSearchRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       snippet: row.subtitle ? `${row.title} · ${row.subtitle}` : row.title,
     }));
 
-    const workspaceFiles: Array<{
-      path: string;
-      name: string;
-      size: number;
-      modified_at: string;
-      mime_type: string;
-      source: 'device';
-      match_kind: 'name' | 'content';
-      snippet: string;
-    }> = [];
-    const skipDirs = new Set([
-      'vault',
-      'data',
-      'cache',
-      'logs',
-      'library',
-      'library-revisions',
-      'memory',
-      '.snapshots',
-      'quarantine',
-      'node_modules',
-      '.git',
-      'dist',
-      'bundles',
-    ]);
-    const contentTokens = q
-      .toLowerCase()
-      .split(/\s+/)
-      .map((token) => token.trim())
-      .filter((token) => token.length > 0 && /[\p{L}\p{N}]/u.test(token));
-    let visitedEntries = 0;
-    let contentReads = 0;
-    const walk = (absDir: string, relDir: string, depth: number): void => {
-      if (depth > 5 || visitedEntries > MAX_DEVICE_SCAN_ENTRIES || workspaceFiles.length >= 20) {
-        return;
-      }
-      let entries;
-      try {
-        entries = readdirSync(absDir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const ent of entries) {
-        if (workspaceFiles.length >= 20 || visitedEntries > MAX_DEVICE_SCAN_ENTRIES) return;
-        visitedEntries += 1;
-        const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
-        if (ent.name.startsWith('.') || isBlockedFsPath(rel) || isSensitiveFsPath(rel)) continue;
-        const abs = join(absDir, ent.name);
-        if (ent.isSymbolicLink() || pathTraversesSymlink(workspaceDataDir, abs)) continue;
-        if (ent.isDirectory()) {
-          if (skipDirs.has(ent.name.toLowerCase())) continue;
-          walk(abs, rel, depth + 1);
-          continue;
-        }
-        if (!ent.isFile()) continue;
-        const nameMatches = ent.name.toLowerCase().includes(qLower);
-        if (!nameMatches) {
-          if (contentReads >= MAX_DEVICE_READ_FILES || contentTokens.length === 0) continue;
-          const mime = guessMimeType(ent.name);
-          if (!isDeviceTextCandidate(rel, mime)) continue;
-          try {
-            const st = lstatSync(abs);
-            if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_DEVICE_READ_BYTES) continue;
-            contentReads += 1;
-            const bytes = readFileSync(abs);
-            if (!isLikelyDeviceText(bytes)) continue;
-            const text = bytes.toString('utf8');
-            const lower = text.toLowerCase();
-            if (!contentTokens.some((token) => lower.includes(token))) continue;
-            workspaceFiles.push({
-              path: `/${rel}`,
-              name: ent.name,
-              size: st.size,
-              modified_at: st.mtime.toISOString(),
-              mime_type: mime,
-              source: 'device',
-              match_kind: 'content',
-              snippet: makeSnippet(text, q),
-            });
-          } catch {
-            // ignore transient/unreadable file
-          }
-          continue;
-        }
-        try {
-          const st = lstatSync(abs);
-          if (st.isSymbolicLink() || !st.isFile()) continue;
-          workspaceFiles.push({
-            path: `/${rel}`,
-            name: ent.name,
-            size: st.size,
-            modified_at: st.mtime.toISOString(),
-            mime_type: guessMimeType(ent.name),
-            source: 'device',
-            match_kind: 'name',
-            snippet: makeSnippet(`/${rel}`, q),
-          });
-        } catch {
-          // ignore transient file
-        }
-      }
-    };
-    walk(workspaceDataDir, '', 0);
+    const workspaceFiles = searchSharedWorkspaceFiles(workspaceDataDir, q, {
+      maxResults: 20,
+      maxEntries: MAX_DEVICE_SCAN_ENTRIES,
+      maxContentReads: MAX_DEVICE_READ_FILES,
+      maxFileBytes: MAX_DEVICE_READ_BYTES,
+      maxDepth: 5,
+      includeLegacyDeviceRoots: true,
+    });
 
     return c.json({
       claims: claims.slice(0, 15),

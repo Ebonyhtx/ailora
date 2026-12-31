@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   AiloraError,
   GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS,
+  PublishInputSchema,
   SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS,
   TOOL_REGISTRY,
   ToolAppIconSpecSchema,
@@ -12,6 +13,7 @@ import {
   clipUntrustedText,
   normalizeAppIconSpec,
   stripInlineMarkdownForPlainTitle,
+  type PublishInput,
 } from '@ailora/protocol';
 import {
   authorizeGoalReversibleWrite,
@@ -28,6 +30,7 @@ import {
   hasValidHostHtmlSmokeReceiptForHtml,
   recordHostHtmlSmokeReceipt,
 } from '../../config/html-smoke-receipt.js';
+import { projectGoalWorkspaceToSharedDir } from '../../config/shared-workspace.js';
 import { guessMimeType } from '../../config/workspace-fs.js';
 import {
   appendAuditLog,
@@ -47,6 +50,445 @@ import {
 } from '../skills/interactive-app.js';
 import type { WorkerToolsContext } from './context.js';
 
+function isScratchWorkspacePath(rawPath: string): boolean {
+  const norm = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  return (
+    norm === '.scratch' ||
+    norm.startsWith('.scratch/') ||
+    norm.includes('/.scratch/') ||
+    norm.startsWith('workspace/.scratch/')
+  );
+}
+
+/**
+ * ADR-0123 Stage 0.2: Converged explicit delivery boundary tool (`publish(kind: 'file' | 'app')`)
+ * matching `PublishInputSchema`. Workspace files remain private/silent by default; only files and
+ * verified interactive apps/bundles explicitly passed to `publish` enter Collection & Apps.
+ */
+export function createPublishTool(toolsCtx: WorkerToolsContext): NonNullable<ToolSet[string]> {
+  const {
+    spec,
+    ctx,
+    state,
+    pathPolicyDenialFromError,
+    toolIdemKey,
+    cachedIdempotentResult,
+    rememberIdempotentResult,
+    startStep,
+    endStep,
+  } = toolsCtx;
+
+  return tool({
+    description:
+      TOOL_REGISTRY['publish']?.description ??
+      'Publish deliverable to Collection (kind=file, path) or verified HTML app/bundle (kind=app, html_path|bundle_dir).',
+    inputSchema: PublishInputSchema,
+    execute: async (rawInput: PublishInput) => {
+      const input = PublishInputSchema.parse(rawInput);
+      const idemKey = toolIdemKey('publish', input.idempotency_key, {
+        kind: input.kind,
+        path: input.path ?? null,
+        html_path: input.html_path ?? null,
+        bundle_dir: input.bundle_dir ?? null,
+        title: input.title ?? null,
+        deliverable_key: input.deliverable_key ?? null,
+      });
+      const replayed = cachedIdempotentResult(idemKey);
+      if (replayed) return replayed;
+
+      if (!ctx.deskBridge) {
+        return {
+          ok: false,
+          error: 'Desk bridge unavailable; cannot publish deliverables to Collection or Apps.',
+        };
+      }
+
+      if (input.kind === 'file') {
+        const relPath = input.path!;
+        const normRequested = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+        if (
+          isScratchWorkspacePath(relPath) ||
+          isScratchWorkspacePath(normRequested) ||
+          isInternalDeliverablePath(relPath) ||
+          isInternalDeliverablePath(normRequested)
+        ) {
+          return {
+            ok: false,
+            error_code: 'ERR_VALIDATION',
+            error: `Path "${relPath}" is an internal/scratch artifact and cannot be published to Collection.`,
+          };
+        }
+        let resolved: ReturnType<typeof resolveWorkerFile>;
+        try {
+          resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, relPath);
+        } catch (err) {
+          if (
+            err instanceof AiloraError &&
+            (err.code === 'ERR_AUTH_FORBIDDEN' || err.code === 'ERR_POLICY_DENIED')
+          ) {
+            return pathPolicyDenialFromError('publish', err, relPath);
+          }
+          return { ok: false, error: err instanceof Error ? err.message : 'Path is not allowed.' };
+        }
+        const normRel = resolved.relPosix.replace(/^\//, '');
+        if (
+          isScratchWorkspacePath(normRel) ||
+          isInternalDeliverablePath(normRel, { workspaceSubdir: spec.workspaceSubdir })
+        ) {
+          return {
+            ok: false,
+            error_code: 'ERR_VALIDATION',
+            error: `Path "${normRel}" is an internal/scratch artifact and cannot be published to Collection.`,
+          };
+        }
+        if (!existsSync(resolved.absPath) || !statSync(resolved.absPath).isFile()) {
+          return { ok: false, error: `File "${relPath}" not found in workspace.` };
+        }
+        const sid = startStep(
+          `正在发布文件：${input.title ?? relPath}`,
+          'worker.publish',
+          `将 \`${normRel}\` 发布到收藏。`,
+          { kind: 'file', path: normRel },
+        );
+        const bytes = readFileSync(resolved.absPath);
+        const mimeType = input.mime_type?.trim() || guessMimeType(resolved.absPath);
+        const artifactKind: WorkerDeliverable['artifactKind'] = mimeType.includes('html')
+          ? 'html_preview'
+          : mimeType.includes('markdown') || resolved.absPath.endsWith('.md')
+            ? 'markdown'
+            : mimeType.startsWith('image/') ||
+                mimeType.startsWith('video/') ||
+                mimeType.startsWith('audio/')
+              ? 'media'
+              : 'file';
+        const markdownText = artifactKind === 'markdown' ? bytes.toString('utf8') : '';
+        const title = derivePublishedCollectionTitle(
+          normRel,
+          markdownText,
+          input.title,
+          artifactKind,
+        );
+        const pub = ctx.deskBridge.publishLibraryItem({
+          runId: spec.runId,
+          title,
+          artifactKind,
+          mimeType,
+          bytes,
+          tags: ['worker_deliverable'],
+          sourcePath: normRel,
+        });
+        ctx.deskBridge.flushEvents();
+        const deliverable: WorkerDeliverable = {
+          path: normRel,
+          title,
+          artifactKind,
+          mimeType,
+          bytes: bytes.byteLength,
+          libraryItemId: pub.libraryItemId,
+        };
+        const existingIdx = state.deliverables.findIndex((d) => d.path === normRel && !d.isBoard);
+        if (existingIdx >= 0) state.deliverables[existingIdx] = deliverable;
+        else state.deliverables.push(deliverable);
+        endStep(
+          sid,
+          `已发布文件：${title}`,
+          'worker.publish',
+          true,
+          `已将 \`${normRel}\` 收进收藏（${bytes.byteLength} 字节）。`,
+          { kind: 'file', library_item_id: pub.libraryItemId, path: normRel },
+          { kind: 'file', path: normRel },
+        );
+        const result = {
+          ok: true,
+          kind: 'file',
+          library_item_id: pub.libraryItemId,
+          storage_path: pub.storagePath,
+          path: normRel,
+          title,
+          artifact_kind: artifactKind,
+          mime_type: mimeType,
+          bytes: bytes.byteLength,
+        };
+        rememberIdempotentResult(idemKey, 'publish', result);
+        return result;
+      }
+
+      // kind === 'app'
+      if (spec.metadata?.['task_kind'] === 'document') {
+        return {
+          ok: false,
+          error:
+            'Document/essay tasks must save only clean Markdown/document files into Collection; do NOT publish HTML apps.',
+        };
+      }
+      const key = input.deliverable_key?.trim() || 'app';
+      const appMode = input.app_mode ?? 'interactive';
+      const title = input.title!;
+      const summary = input.summary!;
+      const sourcePath = input.html_path ?? input.bundle_dir ?? '';
+      const existingBoardId =
+        typeof spec.metadata?.['existing_board_id'] === 'string' && key === 'app'
+          ? spec.metadata['existing_board_id']
+          : undefined;
+      const sid = startStep(
+        `正在核验并发布应用：${title}`,
+        'worker.publish',
+        `核验并发布应用 \`${sourcePath}\`。`,
+        { kind: 'app', deliverable_key: key, source_path: sourcePath },
+      );
+
+      let pendingBundleStoragePath: string | null = null;
+      try {
+        if (input.bundle_dir) {
+          let dirRes: ReturnType<typeof resolveWorkerFile>;
+          try {
+            dirRes = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, input.bundle_dir);
+          } catch (err) {
+            if (
+              err instanceof AiloraError &&
+              (err.code === 'ERR_AUTH_FORBIDDEN' || err.code === 'ERR_POLICY_DENIED')
+            ) {
+              return pathPolicyDenialFromError('publish', err, input.bundle_dir);
+            }
+            throw err;
+          }
+          let bundleStat;
+          try {
+            bundleStat = lstatSync(dirRes.absPath);
+          } catch {
+            endStep(
+              sid,
+              `发布应用失败：${title}`,
+              'worker.publish',
+              false,
+              `Bundle directory "${input.bundle_dir}" not found.`,
+              { kind: 'app' },
+              { sourcePath },
+            );
+            return {
+              ok: false,
+              kind: 'app',
+              error: `Bundle directory "${input.bundle_dir}" not found.`,
+            };
+          }
+          if (bundleStat.isSymbolicLink() || !bundleStat.isDirectory()) {
+            const msg = `Bundle path "${input.bundle_dir}" must be a real directory (no symlink).`;
+            endStep(sid, `发布应用失败：${title}`, 'worker.publish', false, msg, {}, { sourcePath });
+            return { ok: false, kind: 'app', error: msg };
+          }
+          const scan = scanBundleDirectory(dirRes.absPath);
+          if (!scan.ok || !scan.manifest || !scan.manifestJson) {
+            const msg = scan.errors.slice(0, 8).join('; ') || 'Bundle static validation failed.';
+            endStep(sid, `发布应用失败：${title}`, 'worker.publish', false, msg, {}, { sourcePath });
+            return { ok: false, kind: 'app', error: msg };
+          }
+          const stored = storeBundleDirectory(ctx.dataDir, dirRes.absPath, { scan });
+          pendingBundleStoragePath = stored.storagePath;
+          const verification = await verifyInteractiveAppBundle({
+            dataDir: ctx.dataDir,
+            storagePath: stored.storagePath,
+            manifestJson: stored.manifestJson,
+            runBrowserSmoke: true,
+            browserPort: ctx.browserSessionManager,
+            runId: spec.runId,
+          });
+          if (!verification.ok || !verification.verifiable) {
+            purgeUnreferencedLibraryStoragePath(ctx.db, ctx.dataDir, pendingBundleStoragePath);
+            pendingBundleStoragePath = null;
+            const msg =
+              verification.errors.join('; ') || 'Bundle verification unavailable or failed.';
+            endStep(sid, `发布应用失败：${title}`, 'worker.publish', false, msg, {}, { sourcePath });
+            return { ok: false, kind: 'app', error: msg };
+          }
+          const normPath = dirRes.relPosix.replace(/^\//, '');
+          const prePublished = state.deliverables.find(
+            (d) => !d.isBoard && Boolean(d.libraryItemId) && d.path === normPath,
+          );
+          const published = ctx.deskBridge.publishBoard({
+            runId: spec.runId,
+            ...(existingBoardId ? { boardId: existingBoardId } : {}),
+            ...(prePublished?.libraryItemId
+              ? { entryLibraryItemId: prePublished.libraryItemId }
+              : {}),
+            deliverableKey: key,
+            title,
+            summary,
+            appMode,
+            ...(input.app_icon
+              ? {
+                  appIcon: normalizeAppIconSpec(
+                    ToolAppIconSpecSchema.parse(input.app_icon),
+                  ),
+                }
+              : {}),
+            presentationSurface: 'app_bundle',
+            html: '',
+            bundleStoragePath: stored.storagePath,
+            bundleManifestJson: stored.manifestJson,
+          });
+          pendingBundleStoragePath = null;
+          ctx.deskBridge.flushEvents();
+          const deliverable: WorkerDeliverable = {
+            path: normPath,
+            title,
+            artifactKind: 'html_preview',
+            mimeType: 'text/html',
+            bytes: stored.manifest.total_bytes,
+            isBoard: true,
+            boardId: published.boardId,
+            libraryItemId: published.libraryItemId,
+            presentationSurface: 'app_bundle',
+          };
+          const existingIdx = state.deliverables.findIndex(
+            (d) => d.boardId === published.boardId || d.path === normPath,
+          );
+          if (existingIdx >= 0) state.deliverables[existingIdx] = deliverable;
+          else state.deliverables.push(deliverable);
+          endStep(
+            sid,
+            `已发布应用包：${title}`,
+            'worker.publish',
+            true,
+            `已核验并发布多文件应用包 \`${normPath}\`。`,
+            { kind: 'app', board_id: published.boardId, presentation_surface: 'app_bundle' },
+            { sourcePath },
+          );
+          const result = {
+            ok: true,
+            kind: 'app',
+            presentation_surface: 'app_bundle',
+            deliverable_key: key,
+            board_id: published.boardId,
+            library_item_id: published.libraryItemId,
+            slug: published.slug,
+            title,
+            path: normPath,
+            ...(verification.warnings.length > 0 ? { warnings: [...verification.warnings] } : {}),
+          };
+          rememberIdempotentResult(idemKey, 'publish', result);
+          return result;
+        }
+
+        // Single-file micro_card via html_path
+        const htmlPath = input.html_path!;
+        let htmlRes: ReturnType<typeof resolveWorkerFile>;
+        try {
+          htmlRes = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, htmlPath);
+        } catch (err) {
+          if (
+            err instanceof AiloraError &&
+            (err.code === 'ERR_AUTH_FORBIDDEN' || err.code === 'ERR_POLICY_DENIED')
+          ) {
+            return pathPolicyDenialFromError('publish', err, htmlPath);
+          }
+          throw err;
+        }
+        if (!existsSync(htmlRes.absPath) || !statSync(htmlRes.absPath).isFile()) {
+          const msg = `Board HTML "${htmlPath}" not found.`;
+          endStep(sid, `发布应用失败：${title}`, 'worker.publish', false, msg, {}, { sourcePath });
+          return { ok: false, kind: 'app', error: msg };
+        }
+        const rawHtml = readFileSync(htmlRes.absPath, 'utf8');
+        const alreadySmokeVerified = hasValidHostHtmlSmokeReceiptForHtml(
+          ctx.db,
+          spec.runId,
+          rawHtml,
+        );
+        const verification = await verifyInteractiveAppHtml(rawHtml, {
+          runBrowserSmoke: !alreadySmokeVerified,
+          browserPort: ctx.browserSessionManager,
+          runId: spec.runId,
+        });
+        if (!verification.ok || !verification.verifiable) {
+          const msg =
+            verification.errors.join('; ') || 'HTML app verification unavailable or failed.';
+          endStep(sid, `发布应用失败：${title}`, 'worker.publish', false, msg, {}, { sourcePath });
+          return { ok: false, kind: 'app', error: msg };
+        }
+        if (verification.smokeTestedInBrowser) {
+          recordHostHtmlSmokeReceipt(ctx.db, spec.runId, {
+            rawHtml,
+            sanitizedHtml: sanitizeBoardHtml(rawHtml),
+          });
+        }
+        const normPath = htmlRes.relPosix.replace(/^\//, '');
+        const prePublished = state.deliverables.find(
+          (d) => !d.isBoard && Boolean(d.libraryItemId) && d.path === normPath,
+        );
+        const published = ctx.deskBridge.publishBoard({
+          runId: spec.runId,
+          ...(existingBoardId ? { boardId: existingBoardId } : {}),
+          ...(prePublished?.libraryItemId
+            ? { entryLibraryItemId: prePublished.libraryItemId }
+            : {}),
+          deliverableKey: key,
+          title,
+          summary,
+          appMode,
+          ...(input.app_icon
+            ? {
+                appIcon: normalizeAppIconSpec(ToolAppIconSpecSchema.parse(input.app_icon)),
+              }
+            : {}),
+          presentationSurface: 'micro_card',
+          html: sanitizeBoardHtml(rawHtml),
+        });
+        ctx.deskBridge.flushEvents();
+        const deliverable: WorkerDeliverable = {
+          path: normPath,
+          title,
+          artifactKind: 'html_preview',
+          mimeType: 'text/html',
+          bytes: Buffer.byteLength(rawHtml, 'utf8'),
+          isBoard: true,
+          boardId: published.boardId,
+          libraryItemId: published.libraryItemId,
+          presentationSurface: 'micro_card',
+        };
+        const existingIdx = state.deliverables.findIndex(
+          (d) => d.boardId === published.boardId || d.path === normPath,
+        );
+        if (existingIdx >= 0) state.deliverables[existingIdx] = deliverable;
+        else state.deliverables.push(deliverable);
+        endStep(
+          sid,
+          `已发布应用：${title}`,
+          'worker.publish',
+          true,
+          `已核验并发布微应用 \`${normPath}\`。`,
+          { kind: 'app', board_id: published.boardId, presentation_surface: 'micro_card' },
+          { sourcePath },
+        );
+        const result = {
+          ok: true,
+          kind: 'app',
+          presentation_surface: 'micro_card',
+          deliverable_key: key,
+          board_id: published.boardId,
+          library_item_id: published.libraryItemId,
+          slug: published.slug,
+          title,
+          path: normPath,
+          ...(verification.warnings.length > 0 ? { warnings: [...verification.warnings] } : {}),
+        };
+        rememberIdempotentResult(idemKey, 'publish', result);
+        return result;
+      } catch (err) {
+        purgeUnreferencedLibraryStoragePath(ctx.db, ctx.dataDir, pendingBundleStoragePath);
+        if (
+          err instanceof AiloraError &&
+          (err.code === 'ERR_AUTH_FORBIDDEN' || err.code === 'ERR_POLICY_DENIED')
+        ) {
+          return pathPolicyDenialFromError('publish', err, sourcePath);
+        }
+        const msg = err instanceof Error ? err.message : 'Publish failed.';
+        endStep(sid, `发布应用失败：${title}`, 'worker.publish', false, msg, {}, { sourcePath });
+        return { ok: false, kind: 'app', error: msg };
+      }
+    },
+  });
+}
+
 export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
   const {
     spec,
@@ -61,6 +503,8 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
   } = toolsCtx;
 
   return {
+    publish: createPublishTool(toolsCtx),
+
     update_plan: tool({
       description:
         'Maintain the user-facing todo checklist for this task, shown in Footprint. Optional for simple 1-2 step tasks (skip it and execute directly). For multi-step tasks (3+ steps, up to 100), MUST be called in the same step in parallel with your first substantive read/write/shell tool call — never burn a standalone step just to call update_plan. Keep it living as reality changes: revise the full ordered list with `steps` (preserve existing `id`s when possible), insert with `add_steps` (`after` accepts a step id/index/title), patch title/summary/status with `update_steps`, or drop obsolete steps with `remove_steps`. Steps can bind dependencies (`depends_on`), owning child run (`owner_run_id`), artifact references (`artifact_refs`) and parallel groups (`parallel_group`) for long-horizon/parallel work. Use `complete_current` / `advance_to` while working; statuses support pending, running, done, blocked, failed, skipped (at most one running). Never put internal cleanup or self-review in the plan; step titles describe what the user will receive.',
@@ -353,7 +797,7 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
               scriptPreview: onlyChange.content.slice(0, 800),
               actor: 'worker:builtin',
             });
-            return commitGoalReversibleWrite({
+            const committed = commitGoalReversibleWrite({
               db: ctx.db,
               dataDir: ctx.dataDir,
               authorized,
@@ -364,6 +808,14 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
               runId: spec.runId,
               actor: 'worker:builtin',
             });
+            if (committed.ok) {
+              try {
+                projectGoalWorkspaceToSharedDir(ctx.db, ctx.dataDir, { goalId: goal_id });
+              } catch {
+                // Best-effort projection refresh; CAS commit succeeded.
+              }
+            }
+            return committed;
           } catch (err) {
             if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
               const approvalRequest = err.details?.['approval_request'];
@@ -443,7 +895,7 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
             scriptPreview: changes[0]?.content?.slice(0, 800),
             actor: 'worker:builtin',
           });
-          return commitGoalWorkspaceChanges({
+          const committed = commitGoalWorkspaceChanges({
             db: ctx.db,
             dataDir: ctx.dataDir,
             authorized,
@@ -458,6 +910,14 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
             runId: spec.runId,
             actor: 'worker:builtin',
           });
+          if (committed.ok) {
+            try {
+              projectGoalWorkspaceToSharedDir(ctx.db, ctx.dataDir, { goalId: goal_id });
+            } catch {
+              // Best-effort projection refresh; CAS commit succeeded.
+            }
+          }
+          return committed;
         } catch (err) {
           if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
             const approvalRequest = err.details?.['approval_request'];
@@ -481,7 +941,9 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
     }),
 
     finish: tool({
-      description: TOOL_REGISTRY['finish']!.description,
+      description:
+        TOOL_REGISTRY['finish']?.description ??
+        'Complete the worker run and report private internal findings.',
       inputSchema: z.object({
         summary: z
           .string()

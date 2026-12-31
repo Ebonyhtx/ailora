@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
@@ -10,6 +11,7 @@ import {
   VOICE_VOLCENGINE_CRED_HANDLE,
   safeJsonParse,
 } from '@ailora/protocol';
+import { ensureSharedWorkspaceLayout } from '../../config/shared-workspace.js';
 import {
   appendAuditLog,
   appendEventLog,
@@ -23,7 +25,98 @@ import {
   NOT_CONFIGURED_LITESTREAM,
   restoreDefaultCompanionAvatar,
 } from '../../steward/index.js';
-import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
+import {
+  parseJsonRequest,
+  type HonoEnv,
+  type InteractionRouteDeps,
+} from './shared.js';
+
+function deleteIfTableExists(db: DatabaseSync, tableName: string): number {
+  const exists = db
+    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+    .get(tableName) as { ok?: number } | undefined;
+  if (!exists?.ok) return 0;
+  return Number(db.prepare(`DELETE FROM ${tableName}`).run().changes);
+}
+
+/**
+ * ADR-0123 Day-0 shared workspace reset helper (exported for Integrator & tests):
+ * 1. Invokes cascade-stop hooks for every active thread (stopping active subagents) and cancels
+ *    active sandbox & MCP stdio processes BEFORE touching files on disk.
+ * 2. Clears `thread_inbox` and `agent_messages` (table-existence guarded for pre-0010 DBs).
+ * 3. Removes `<dataDir>/workspace` and immediately recreates clean `SHARED_WORKSPACE_SUBDIRS`
+ *    (`tools`, `projects`, `files`, `goals`, `agents`, `runs`, `.scratch/{tool-outputs,media}`,
+ *    with NO duplicate `workspace/skills/`).
+ */
+export async function resetSharedWorkspaceForDayZero(input: {
+  readonly db: DatabaseSync;
+  readonly workspaceDataDir: string;
+  readonly onCascadeStopThread?: InteractionRouteDeps['onCascadeStopThread'] | undefined;
+  readonly inboxCoordinator?: InteractionRouteDeps['inboxCoordinator'] | undefined;
+  readonly localExecCancelAll?: (() => Promise<void>) | undefined;
+  readonly mcpCloseAll?: (() => Promise<void>) | undefined;
+}): Promise<{
+  readonly stoppedThreads: readonly string[];
+  readonly clearedThreadInboxRows: number;
+  readonly clearedAgentMessagesRows: number;
+  readonly workspaceRoot: string;
+}> {
+  const threadIds = new Set<string>();
+  try {
+    const activeRunThreads = input.db
+      .prepare(
+        "SELECT DISTINCT thread_id FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused', 'interrupted')",
+      )
+      .all() as Array<{ thread_id: string }>;
+    for (const row of activeRunThreads) {
+      if (row.thread_id) threadIds.add(row.thread_id);
+    }
+    const allThreads = input.db.prepare('SELECT id FROM threads').all() as Array<{ id: string }>;
+    for (const row of allThreads) {
+      if (row.id) threadIds.add(row.id);
+    }
+  } catch {
+    // Ignore missing tables in minimal test DBs.
+  }
+
+  const stoppedThreads: string[] = [];
+  for (const threadId of threadIds) {
+    try {
+      await input.inboxCoordinator?.stopThread(threadId);
+    } catch {
+      // Best-effort inbox stop.
+    }
+    try {
+      await input.onCascadeStopThread?.(threadId);
+    } catch {
+      // Best-effort subagent cascade stop.
+    }
+    stoppedThreads.push(threadId);
+  }
+
+  await input.localExecCancelAll?.().catch(() => undefined);
+  await input.mcpCloseAll?.().catch(() => undefined);
+
+  let clearedThreadInboxRows = 0;
+  let clearedAgentMessagesRows = 0;
+  withImmediateTx(input.db, () => {
+    clearedAgentMessagesRows = deleteIfTableExists(input.db, 'agent_messages');
+    clearedThreadInboxRows = deleteIfTableExists(input.db, 'thread_inbox');
+  });
+
+  const wsTarget = join(input.workspaceDataDir, 'workspace');
+  if (existsSync(wsTarget)) {
+    rmSync(wsTarget, { recursive: true, force: true });
+  }
+  const layout = ensureSharedWorkspaceLayout(input.workspaceDataDir);
+
+  return {
+    stoppedThreads,
+    clearedThreadInboxRows,
+    clearedAgentMessagesRows,
+    workspaceRoot: layout.rootAbs,
+  };
+}
 
 export function registerSystemRoutes(
   app: Hono<HonoEnv>,
@@ -348,6 +441,21 @@ export function registerSystemRoutes(
       emailAccountsRemoved = 0;
     }
     await deps.browserSessionManager?.resetForDayZero?.().catch(() => undefined);
+    // ADR-0123: cascade-stop active threads/subagents and sandbox/MCP child processes BEFORE
+    // clearing DB tables and workspace directories (prevents Windows EBUSY and orphan runs).
+    try {
+      const threadsToStop = deps.db
+        .prepare('SELECT id FROM threads')
+        .all() as Array<{ id: string }>;
+      for (const row of threadsToStop) {
+        await deps.inboxCoordinator?.stopThread(row.id).catch(() => undefined);
+        await deps.onCascadeStopThread?.(row.id);
+      }
+    } catch {
+      // Best-effort cascade stop before reset.
+    }
+    await deps.localExecCancelAll?.().catch(() => undefined);
+    await deps.mcpCloseAll?.().catch(() => undefined);
 
     if (deps.gateway.getVaultStatus().vault_unlocked) {
       for (const handle of emailAccountHandles) {
@@ -431,6 +539,12 @@ export function registerSystemRoutes(
       DELETE FROM run_context;
       DELETE FROM run_incidents;
       DELETE FROM run_steps;
+    `);
+      // ADR-0123: clear 0010 inbox & agent message tables before deleting runs/threads
+      // (table-existence guarded for compatibility with pre-0010 DBs).
+      deleteIfTableExists(deps.db, 'agent_messages');
+      deleteIfTableExists(deps.db, 'thread_inbox');
+      deps.db.exec(`
       DELETE FROM runs;
       DELETE FROM approvals;
       DELETE FROM autonomy_grants;
@@ -580,6 +694,9 @@ export function registerSystemRoutes(
         rmSync(target, { recursive: true, force: true });
       }
     }
+
+    // ADR-0123: recreate clean canonical SHARED_WORKSPACE_SUBDIRS (NO duplicate workspace/skills/).
+    ensureSharedWorkspaceLayout(workspaceDataDir);
 
     restoreDefaultCompanionAvatar(deps.db, nowIso);
     PluginService.resetMigrationCacheForTests(deps.db);

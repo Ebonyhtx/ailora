@@ -7,11 +7,13 @@ import {
   DEFAULT_SANDBOX_IMAGE,
   McpOAuthStartResponseSchema,
   McpServerEntrySchema,
+  McpToolInputSchema,
   PluginNameSchema,
   type BrokerExecInput,
   type BrokerExecResponse,
   type InterruptSpec,
   type McpOAuthStartResponse,
+  type McpToolInput,
 } from '@ailora/protocol';
 import {
   ActionAuthorizer,
@@ -249,6 +251,10 @@ export class McpRuntimeManager {
       });
   }
 
+  getSharedStdioPool(): McpStdioPool {
+    return this.stdioPool;
+  }
+
   getServerRuntimeStatus(serverId: string): McpStdioServerStatus {
     return this.stdioPool.getStatus(serverId);
   }
@@ -263,6 +269,70 @@ export class McpRuntimeManager {
 
   async shutdown(): Promise<void> {
     await this.stdioPool.closeAll();
+  }
+
+  /** Lists all enabled, approved, non-quarantined MCP components currently active for agents. */
+  listEnabledServerRefs(): ReadonlyArray<{
+    readonly ref: string;
+    readonly entryId: string;
+    readonly name: string;
+    readonly pluginName: string;
+    readonly componentKey: string;
+  }> {
+    let rows: Array<Record<string, unknown>> = [];
+    try {
+      rows = this.options.db
+        .prepare(
+          `SELECT c.*, p.enabled AS plugin_enabled, p.status AS plugin_status,
+                  p.source_type AS plugin_source_type, p.installed_at AS plugin_installed_at
+           FROM plugin_components c JOIN plugins p ON p.name = c.plugin_name
+           WHERE c.component_type = 'mcp'
+             AND p.enabled = 1
+             AND c.enabled = 1
+             AND c.approval_state = 'approved'
+             AND c.approved_digest = c.digest
+             AND c.status NOT IN ('quarantined', 'invalid', 'unsupported', 'unavailable', 'needs_approval')
+           ORDER BY p.name ASC, c.component_key ASC`,
+        )
+        .all() as Array<Record<string, unknown>>;
+    } catch {
+      return [];
+    }
+    return rows.map((row) => {
+      const pluginName = String(row['plugin_name']);
+      const componentKey = String(row['component_key']);
+      const config = parseJsonObjectSafe(String(row['config_json'] ?? '{}'));
+      const entryId = deriveMcpEntryId({
+        pluginName,
+        componentKey,
+        digest: String(row['digest'] ?? ''),
+        sourceType: String(row['plugin_source_type'] ?? ''),
+        installedAt: String(row['plugin_installed_at'] ?? ''),
+        config,
+      });
+      return {
+        ref: `${pluginName}:${componentKey}`,
+        entryId,
+        name: String(config['name'] ?? row['display_name'] ?? componentKey),
+        pluginName,
+        componentKey,
+      };
+    });
+  }
+
+  private resolveComponentRefByNameOrId(server: string): string {
+    const trimmed = server.trim();
+    if (!trimmed) {
+      throw new AiloraError('ERR_VALIDATION', 'MCP server name or id is required');
+    }
+    try {
+      const loaded = this.loadComponent({ serverId: trimmed });
+      return `${loaded.pluginName}:${loaded.componentKey}`;
+    } catch (err) {
+      if (!(err instanceof AiloraError) || err.code !== 'ERR_NOT_FOUND') throw err;
+    }
+    const loaded = this.loadComponent({ serverName: trimmed });
+    return `${loaded.pluginName}:${loaded.componentKey}`;
   }
 
   private loadComponent(selector: {
@@ -357,7 +427,17 @@ export class McpRuntimeManager {
     const pluginEnabled = Number(matched['plugin_enabled']) === 1;
     const componentEnabled = Number(matched['enabled']) === 1;
     const componentStatus = String(matched['status'] ?? '');
+    const liveEntryId = deriveMcpEntryId({
+      pluginName,
+      componentKey,
+      digest: String(matched['digest'] ?? ''),
+      sourceType,
+      installedAt: String(matched['plugin_installed_at'] ?? ''),
+      config,
+    });
     if (!pluginEnabled || !componentEnabled) {
+      // Immediately tear down any pooled stdio daemon when live-disabled so Main + all subagents see it at once.
+      void this.stdioPool.close(liveEntryId).catch(() => undefined);
       throw new AiloraError(
         'ERR_APPROVAL_DENIED',
         `MCP component "${pluginName}/${componentKey}" is disabled`,
@@ -368,12 +448,14 @@ export class McpRuntimeManager {
       componentStatus === 'invalid' ||
       componentStatus === 'unsupported'
     ) {
+      void this.stdioPool.close(liveEntryId).catch(() => undefined);
       throw new AiloraError(
         'ERR_SKILL_UNTRUSTED',
         `MCP component "${pluginName}/${componentKey}" is ${componentStatus}`,
       );
     }
     if (componentStatus === 'unavailable') {
+      void this.stdioPool.close(liveEntryId).catch(() => undefined);
       throw new AiloraError(
         'ERR_SANDBOX_BROKER_UNAVAILABLE',
         `MCP component "${pluginName}/${componentKey}" is unavailable`,
@@ -889,6 +971,37 @@ export class McpRuntimeManager {
     return { handler, state };
   }
 
+  private closePooledStdioIfInactive(pluginName: string, componentKey: string): void {
+    try {
+      const row = this.options.db
+        .prepare(
+          `SELECT c.status, c.enabled, c.digest, c.config_json,
+                  p.enabled AS plugin_enabled, p.source_type AS plugin_source_type,
+                  p.installed_at AS plugin_installed_at
+           FROM plugin_components c JOIN plugins p ON p.name = c.plugin_name
+           WHERE c.plugin_name = ? AND c.component_type = 'mcp' AND c.component_key = ?`,
+        )
+        .get(pluginName, componentKey) as Record<string, unknown> | undefined;
+      if (!row) return;
+      const inactive =
+        Number(row['plugin_enabled']) !== 1 ||
+        Number(row['enabled']) !== 1 ||
+        String(row['status'] ?? '') === 'quarantined';
+      if (!inactive) return;
+      const entryId = deriveMcpEntryId({
+        pluginName,
+        componentKey,
+        digest: String(row['digest'] ?? ''),
+        sourceType: String(row['plugin_source_type'] ?? ''),
+        installedAt: String(row['plugin_installed_at'] ?? ''),
+        config: parseJsonObjectSafe(String(row['config_json'] ?? '{}')),
+      });
+      void this.stdioPool.close(entryId).catch(() => undefined);
+    } catch {
+      // Best-effort cleanup on disable/quarantine.
+    }
+  }
+
   private recordComponentUsage(
     pluginName: string,
     componentKey: string,
@@ -905,6 +1018,7 @@ export class McpRuntimeManager {
           ...(errorSummary ? { errorSummary } : {}),
           nowIso,
         });
+        if (!ok) this.closePooledStdioIfInactive(pluginName, componentKey);
         return;
       }
       this.options.db
@@ -943,6 +1057,7 @@ export class McpRuntimeManager {
           pluginName,
           componentKey,
         );
+      if (!ok) this.closePooledStdioIfInactive(pluginName, componentKey);
     } catch {
       // Usage accounting is best-effort and never blocks MCP calls.
     }
@@ -955,7 +1070,9 @@ export class McpRuntimeManager {
         : err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
           ? (err as { code: string }).code
           : undefined;
-    if (typeof code === 'string' && code.startsWith('ERR_APPROVAL')) return true;
+    if (typeof code === 'string' && (code.startsWith('ERR_APPROVAL') || code === 'ERR_POLICY_DENIED')) {
+      return true;
+    }
     return (
       err instanceof AiloraError && err.details?.['reason'] === 'elicitation_retry_unsupported'
     );
@@ -1258,7 +1375,10 @@ export class McpRuntimeManager {
 
   async listServerTools(
     serverId: string,
-    options?: { readonly forceRefresh?: boolean | undefined },
+    options?: {
+      readonly forceRefresh?: boolean | undefined;
+      readonly readOnlyOnly?: boolean | undefined;
+    },
   ): Promise<{
     readonly server_id: string;
     readonly name: string;
@@ -1292,7 +1412,7 @@ export class McpRuntimeManager {
       throw err;
     }
 
-    const tools = listedTools
+    const mappedTools = listedTools
       .filter((t) => t.name.length > 0)
       .map((t) => {
         const policy = computeEffectiveMcpToolRisk(entry, t.name, {
@@ -1313,6 +1433,12 @@ export class McpRuntimeManager {
           ...(t.inputSchema ? { input_schema: t.inputSchema } : {}),
         };
       });
+    const tools =
+      options?.readOnlyOnly === true
+        ? mappedTools.filter(
+            (t) => t.disabled !== true && t.read_only_hint === true && t.destructive_hint !== true,
+          )
+        : mappedTools;
     return {
       server_id: entry.id,
       name: entry.name,
@@ -1378,6 +1504,7 @@ export class McpRuntimeManager {
     readonly routineId?: string | undefined;
     readonly permissionMode?: 'auto' | 'ask' | undefined;
     readonly originChannel?: string | undefined;
+    readonly readOnlyOnly?: boolean | undefined;
   }): Promise<unknown> {
     const loaded = this.loadComponent({ serverId: input.serverId });
     const { entry } = loaded;
@@ -1429,6 +1556,23 @@ export class McpRuntimeManager {
           'ERR_APPROVAL_DENIED',
           `MCP tool "${entry.name}.${input.toolName}" is disabled by server policy`,
         );
+      }
+      if (input.readOnlyOnly === true && options?.preConnect !== true) {
+        const strictlyReadOnly =
+          annotations?.readOnlyHint === true && annotations?.destructiveHint !== true;
+        if (!strictlyReadOnly) {
+          throw new AiloraError(
+            'ERR_POLICY_DENIED',
+            `MCP tool "${entry.name}.${input.toolName}" is blocked in read-only mode (requires readOnlyHint=true and destructiveHint!=true)`,
+            {
+              details: {
+                reason_code: 'mcp_read_only_required',
+                server_id: entry.id,
+                tool_name: input.toolName,
+              },
+            },
+          );
+        }
       }
       const isReadOnlyLowRisk =
         annotations?.readOnlyHint === true &&
@@ -1688,4 +1832,138 @@ export class McpRuntimeManager {
       if (created) await created.transport.close().catch(() => undefined);
     }
   }
+
+  /**
+   * Unified ADR-0123 `mcp(action: 'list' | 'call')` execution helper backed by the shared
+   * `McpStdioPool` across Main + all subagent templates. Enforces `readOnlyOnly`
+   * (`readOnlyHint === true && destructiveHint !== true`) for read-only templates (`research`)
+   * and propagates live disable / 3-strike quarantine immediately.
+   */
+  async executeMcpToolAction(input: {
+    readonly action: McpToolInput['action'];
+    readonly server?: string | undefined;
+    readonly tool?: string | undefined;
+    readonly args?: Record<string, unknown> | undefined;
+    readonly approval_id?: string | undefined;
+    readonly idempotency_key?: string | undefined;
+    readonly runId: string;
+    readonly threadId?: string | undefined;
+    readonly routineId?: string | undefined;
+    readonly permissionMode?: 'auto' | 'ask' | undefined;
+    readonly originChannel?: string | undefined;
+    readonly readOnlyOnly?: boolean | undefined;
+    readonly forceRefresh?: boolean | undefined;
+  }): Promise<McpToolActionResult> {
+    const parsed = McpToolInputSchema.parse({
+      action: input.action,
+      ...(input.server !== undefined ? { server: input.server } : {}),
+      ...(input.tool !== undefined ? { tool: input.tool } : {}),
+      ...(input.args !== undefined ? { args: input.args } : {}),
+      ...(input.approval_id !== undefined ? { approval_id: input.approval_id } : {}),
+      ...(input.idempotency_key !== undefined ? { idempotency_key: input.idempotency_key } : {}),
+    });
+
+    if (parsed.action === 'list') {
+      if (input.originChannel === 'inbound_email') {
+        throw new AiloraError(
+          'ERR_POLICY_DENIED',
+          'Inbound email runs cannot initiate unconfirmed MCP tool discovery probes or spawn MCP processes.',
+          { details: { reason_code: 'inbound_email_mcp_list_blocked' } },
+        );
+      }
+      if (parsed.server) {
+        const ref = this.resolveComponentRefByNameOrId(parsed.server);
+        const listed = await this.listServerTools(ref, {
+          forceRefresh: input.forceRefresh,
+          readOnlyOnly: input.readOnlyOnly,
+        });
+        return {
+          ok: true,
+          action: 'list',
+          read_only_only: input.readOnlyOnly === true,
+          server_id: listed.server_id,
+          name: listed.name,
+          transport: listed.transport,
+          tools: listed.tools,
+          servers: [listed],
+        };
+      }
+      const refs = this.listEnabledServerRefs();
+      const servers: Array<Awaited<ReturnType<McpRuntimeManager['listServerTools']>>> = [];
+      const errors: Array<{ readonly server: string; readonly error: string }> = [];
+      for (const item of refs) {
+        try {
+          const listed = await this.listServerTools(item.ref, {
+            forceRefresh: input.forceRefresh,
+            readOnlyOnly: input.readOnlyOnly,
+          });
+          servers.push(listed);
+        } catch (err) {
+          errors.push({
+            server: item.name,
+            error: err instanceof Error ? err.message : 'MCP list failed',
+          });
+        }
+      }
+      return {
+        ok: true,
+        action: 'list',
+        read_only_only: input.readOnlyOnly === true,
+        servers,
+        ...(errors.length > 0 ? { errors } : {}),
+      };
+    }
+
+    const ref = this.resolveComponentRefByNameOrId(parsed.server!);
+    const result = await this.callTool({
+      serverId: ref,
+      toolName: parsed.tool!,
+      arguments: parsed.args ?? {},
+      runId: input.runId,
+      ...(input.threadId ? { threadId: input.threadId } : {}),
+      ...(parsed.approval_id ? { approvalId: parsed.approval_id } : {}),
+      ...(input.routineId ? { routineId: input.routineId } : {}),
+      ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+      ...(input.originChannel ? { originChannel: input.originChannel } : {}),
+      ...(input.readOnlyOnly === true ? { readOnlyOnly: true } : {}),
+    });
+    return {
+      ok: true,
+      action: 'call',
+      server: parsed.server!,
+      tool: parsed.tool!,
+      result,
+    };
+  }
+}
+
+export type McpToolActionResult =
+  | {
+      readonly ok: true;
+      readonly action: 'list';
+      readonly read_only_only: boolean;
+      readonly server_id?: string | undefined;
+      readonly name?: string | undefined;
+      readonly transport?: McpServerEntry['transport'] | undefined;
+      readonly tools?: Awaited<ReturnType<McpRuntimeManager['listServerTools']>>['tools'] | undefined;
+      readonly servers: ReadonlyArray<Awaited<ReturnType<McpRuntimeManager['listServerTools']>>>;
+      readonly errors?: ReadonlyArray<{ readonly server: string; readonly error: string }> | undefined;
+    }
+  | {
+      readonly ok: true;
+      readonly action: 'call';
+      readonly server: string;
+      readonly tool: string;
+      readonly result: unknown;
+    };
+
+/**
+ * Standalone wrapper for Integrator / Main / Subagent tool adapters invoking the unified
+ * ADR-0123 `mcp(action: 'list' | 'call')` contract on a shared `McpRuntimeManager`.
+ */
+export function executeMcpToolAction(
+  manager: Pick<McpRuntimeManager, 'executeMcpToolAction'>,
+  input: Parameters<McpRuntimeManager['executeMcpToolAction']>[0],
+): Promise<McpToolActionResult> {
+  return manager.executeMcpToolAction(input);
 }

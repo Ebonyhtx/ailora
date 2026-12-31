@@ -2,6 +2,10 @@ import { existsSync, rmSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError } from '@ailora/protocol';
 import {
+  ensureSharedWorkspaceLayout,
+  syncAllActiveGoalWorkspaces,
+} from '../../config/shared-workspace.js';
+import {
   appendAuditLog,
   appendEventLog,
   pruneLibraryRevisionFilesForItem,
@@ -194,6 +198,16 @@ export async function planAndRestoreBackup(
     });
     for (const itemId of new Set(restoredLibraryItemIds)) {
       pruneLibraryRevisionFilesForItem(db, workspaceDataDir, itemId);
+    }
+    // ADR-0123: Ensure clean canonical shared workspace layout exists and project restored active
+    // Goal workspaces into `<dataDir>/workspace/goals/<goal-id>/`.
+    ensureSharedWorkspaceLayout(workspaceDataDir);
+    if (plan.scopeSet.has('memories')) {
+      try {
+        syncAllActiveGoalWorkspaces(db, workspaceDataDir);
+      } catch {
+        // Best-effort Goal workspace projection after DB commit.
+      }
     }
   } catch (err) {
     // A failed DB restore must not leave newly written CAS/revision blobs unreferenced on disk.

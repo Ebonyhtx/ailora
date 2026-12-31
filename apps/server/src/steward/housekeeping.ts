@@ -1,8 +1,18 @@
-import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, rmSync, statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
-import { join } from 'node:path';
-import { DISK_CRIT_PCT, DISK_WARN_PCT } from '@ailora/protocol';
+import { join, resolve } from 'node:path';
+import {
+  DISK_CRIT_PCT,
+  DISK_WARN_PCT,
+  SHARED_WORKSPACE_MEDIA_SCRATCH_REL,
+  SHARED_WORKSPACE_ROOT_DIR,
+  SHARED_WORKSPACE_TOOL_OUTPUTS_REL,
+} from '@ailora/protocol';
 import { purgeUnreferencedLibraryStoragePath } from '../config/bundle-static.js';
+import {
+  PROTECTED_SHARED_WORKSPACE_SUBDIRS,
+  hasActiveGitWorktreeMarker,
+} from '../config/shared-workspace.js';
 import {
   appendAuditLog,
   deleteBoardWorkspaceResources,
@@ -13,7 +23,12 @@ import {
 } from '../db/index.js';
 import { readSystemMeta, writeSystemMeta } from '../config/system-meta.js';
 import type { ClaimRow } from './claims.js';
-import { defaultDiskUsedRatio, workspaceDatabasePaths } from './disk-metrics.js';
+import {
+  defaultDiskUsedRatio,
+  getSharedWorkspaceDiskMetrics,
+  workspaceDatabasePaths,
+  type SharedWorkspaceDiskMetrics,
+} from './disk-metrics.js';
 import { pruneInvalidPinnedFacts } from './episodes.js';
 import { resolveUserTimeZone } from './projector.js';
 
@@ -162,6 +177,9 @@ export interface EntropyMetrics {
   readonly libraryBytes: number;
   readonly tasksBytes: number;
   readonly memoryBytes: number;
+  readonly workspaceBytes: number;
+  readonly workspaceRunsBytes: number;
+  readonly workspaceScratchBytes: number;
   readonly logsBytes: number;
   readonly cacheBytes: number;
   readonly activeClaims: number;
@@ -183,6 +201,11 @@ export interface HousekeepingReport {
   readonly cleanedInvites: number;
   readonly purgedTrashItems: number;
   readonly deletedTaskDirs: number;
+  readonly deletedWorkspaceRunDirs: number;
+  readonly deletedScratchToolOutputs: number;
+  readonly deletedScratchMediaFiles: number;
+  readonly cleanedThreadInboxRows: number;
+  readonly cleanedAgentMessagesRows: number;
   readonly deletedLogFiles: number;
   readonly clearedCacheEntries: number;
   readonly clearedWorkspaceCacheRows: number;
@@ -207,6 +230,8 @@ export interface WorkspaceStorageStats {
   readonly libraryBytes: number;
   readonly tasksBytes: number;
   readonly memoryBytes: number;
+  readonly workspaceBytes: number;
+  readonly sharedWorkspace: SharedWorkspaceDiskMetrics;
   readonly totalBytes: number;
 }
 
@@ -228,6 +253,173 @@ function sumDirectoryBytes(dirPath: string): number {
   return total;
 }
 
+function hasSqliteTable(db: DatabaseSync, tableName: string): boolean {
+  const row = db
+    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+    .get(tableName) as { ok?: number } | undefined;
+  return Boolean(row?.ok);
+}
+
+function getActiveWorkspaceRunProtection(db: DatabaseSync): {
+  readonly runIds: Set<string>;
+  readonly workspaceCwds: Set<string>;
+} {
+  const runIds = new Set<string>();
+  const workspaceCwds = new Set<string>();
+  const hasWorkspaceCwdCol = (() => {
+    try {
+      const cols = db.prepare('PRAGMA table_info(runs)').all() as Array<{ name?: string }>;
+      return cols.some((col) => col.name === 'workspace_cwd');
+    } catch {
+      return false;
+    }
+  })();
+
+  const activeSql = hasWorkspaceCwdCol
+    ? "SELECT id, workspace_cwd FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused', 'interrupted')"
+    : "SELECT id FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused', 'interrupted')";
+  const rows = db.prepare(activeSql).all() as Array<{ id: string; workspace_cwd?: string | null }>;
+  for (const row of rows) {
+    runIds.add(row.id);
+    if (typeof row.workspace_cwd === 'string' && row.workspace_cwd.trim()) {
+      const norm = row.workspace_cwd.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      workspaceCwds.add(norm);
+    }
+  }
+  for (const protectedRunId of getPendingCheckpointProtection(db).runIds) {
+    runIds.add(protectedRunId);
+  }
+  return { runIds, workspaceCwds };
+}
+
+function isProtectedWorkspaceRunEntry(
+  entryName: string,
+  fullPath: string,
+  protection: { readonly runIds: ReadonlySet<string>; readonly workspaceCwds: ReadonlySet<string> },
+): boolean {
+  if (PROTECTED_SHARED_WORKSPACE_SUBDIRS.has(entryName)) return true;
+  if (hasActiveGitWorktreeMarker(fullPath)) return true;
+  const relDir = `${SHARED_WORKSPACE_ROOT_DIR}/runs/${entryName}`;
+  for (const cwd of protection.workspaceCwds) {
+    if (cwd === relDir || cwd.startsWith(`${relDir}/`) || cwd.endsWith(`/runs/${entryName}`)) {
+      return true;
+    }
+  }
+  for (const runId of protection.runIds) {
+    const cleanRun = runId.replace(/[^a-zA-Z0-9_-]/g, '');
+    const shortId = cleanRun.slice(-8).toLowerCase();
+    if (
+      entryName === runId ||
+      entryName === cleanRun ||
+      (shortId.length >= 6 && entryName.toLowerCase().endsWith(`-${shortId}`))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isProtectedScratchEntry(entryName: string, activeRunIds: ReadonlySet<string>): boolean {
+  for (const runId of activeRunIds) {
+    if (!runId) continue;
+    if (entryName === runId || entryName.startsWith(`${runId}-`) || entryName.includes(runId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function pruneSharedWorkspaceEphemera(input: {
+  readonly dataDir: string;
+  readonly nowMs: number;
+  readonly taskTtlMs: number;
+  readonly scratchTtlMs: number;
+  readonly protection: {
+    readonly runIds: ReadonlySet<string>;
+    readonly workspaceCwds: ReadonlySet<string>;
+  };
+  readonly dryRun: boolean;
+}): {
+  readonly deletedWorkspaceRunDirs: number;
+  readonly deletedScratchToolOutputs: number;
+  readonly deletedScratchMediaFiles: number;
+} {
+  const wsRoot = resolve(input.dataDir, SHARED_WORKSPACE_ROOT_DIR);
+  let deletedWorkspaceRunDirs = 0;
+  let deletedScratchToolOutputs = 0;
+  let deletedScratchMediaFiles = 0;
+
+  // IRON RULE: Housekeeping ONLY ever prunes inside `workspace/runs/`,
+  // `workspace/.scratch/tool-outputs/`, and `workspace/.scratch/media/`.
+  // `workspace/{projects,files,tools,goals,agents}`, `plugins/`, `library/`, `memory/` are NEVER touched.
+  const runsRoot = join(wsRoot, 'runs');
+  if (existsSync(runsRoot)) {
+    try {
+      const rootStat = lstatSync(runsRoot);
+      if (!rootStat.isSymbolicLink() && rootStat.isDirectory()) {
+        for (const entry of readdirSync(runsRoot, { withFileTypes: true })) {
+          const fullPath = join(runsRoot, entry.name);
+          let st;
+          try {
+            st = lstatSync(fullPath);
+          } catch {
+            continue;
+          }
+          if (st.isSymbolicLink() || !st.isDirectory()) continue;
+          if (isProtectedWorkspaceRunEntry(entry.name, fullPath, input.protection)) continue;
+          if (input.nowMs - st.mtimeMs > input.taskTtlMs) {
+            if (!input.dryRun) {
+              rmSync(fullPath, { recursive: true, force: true });
+            }
+            deletedWorkspaceRunDirs += 1;
+          }
+        }
+      }
+    } catch {
+      // Ignore unreadable runs dir cleanly.
+    }
+  }
+
+  const pruneScratchDir = (relDir: string): number => {
+    const targetDir = join(wsRoot, relDir);
+    if (!existsSync(targetDir)) return 0;
+    let deleted = 0;
+    try {
+      const rootStat = lstatSync(targetDir);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return 0;
+      for (const entry of readdirSync(targetDir, { withFileTypes: true })) {
+        const fullPath = join(targetDir, entry.name);
+        let st;
+        try {
+          st = lstatSync(fullPath);
+        } catch {
+          continue;
+        }
+        if (st.isSymbolicLink()) continue;
+        if (isProtectedScratchEntry(entry.name, input.protection.runIds)) continue;
+        if (input.nowMs - st.mtimeMs > input.scratchTtlMs) {
+          if (!input.dryRun) {
+            rmSync(fullPath, { recursive: true, force: true });
+          }
+          deleted += 1;
+        }
+      }
+    } catch {
+      // Ignore unreadable scratch dir cleanly.
+    }
+    return deleted;
+  };
+
+  deletedScratchToolOutputs = pruneScratchDir(SHARED_WORKSPACE_TOOL_OUTPUTS_REL);
+  deletedScratchMediaFiles = pruneScratchDir(SHARED_WORKSPACE_MEDIA_SCRATCH_REL);
+
+  return {
+    deletedWorkspaceRunDirs,
+    deletedScratchToolOutputs,
+    deletedScratchMediaFiles,
+  };
+}
+
 function isProtectedTaskEntry(name: string, activeRunIds: ReadonlySet<string>): boolean {
   if (activeRunIds.has(name)) return true;
   if (name.endsWith('-evidence') && activeRunIds.has(name.slice(0, -'-evidence'.length))) {
@@ -245,12 +437,16 @@ export function getWorkspaceStorageStats(dataDir: string): WorkspaceStorageStats
     sumDirectoryBytes(join(dataDir, 'library')) + sumDirectoryBytes(join(dataDir, 'bundles'));
   const tasksBytes = sumDirectoryBytes(join(dataDir, 'tasks'));
   const memoryBytes = sumDirectoryBytes(join(dataDir, 'memory'));
+  const sharedWorkspace = getSharedWorkspaceDiskMetrics(dataDir);
+  const workspaceBytes = sharedWorkspace.total_bytes;
   return {
     databaseBytes,
     libraryBytes,
     tasksBytes,
     memoryBytes,
-    totalBytes: databaseBytes + libraryBytes + tasksBytes + memoryBytes,
+    workspaceBytes,
+    sharedWorkspace,
+    totalBytes: databaseBytes + libraryBytes + tasksBytes + memoryBytes + workspaceBytes,
   };
 }
 
@@ -380,6 +576,9 @@ export function getEntropyMetrics(db: DatabaseSync, dataDir: string): EntropyMet
     libraryBytes: storage.libraryBytes,
     tasksBytes: storage.tasksBytes,
     memoryBytes: storage.memoryBytes,
+    workspaceBytes: storage.workspaceBytes,
+    workspaceRunsBytes: storage.sharedWorkspace.runs_bytes,
+    workspaceScratchBytes: storage.sharedWorkspace.scratch_total_bytes,
     logsBytes,
     cacheBytes,
     activeClaims: activeRows.length,
@@ -396,6 +595,7 @@ export function runNightlyHousekeeping(input: {
   readonly dataDir: string;
   readonly nowMs?: number | undefined;
   readonly taskTtlMs?: number | undefined;
+  readonly scratchTtlMs?: number | undefined;
   readonly trashRetentionMs?: number | undefined;
   readonly maxCoreClaims?: number | undefined;
   readonly diskUsedRatioFn?: StatFsRatioFn | undefined;
@@ -413,6 +613,7 @@ export function runNightlyHousekeeping(input: {
   const nowIso = new Date(nowMs).toISOString();
   const dryRun = input.dryRun === true;
   const taskTtlMs = input.taskTtlMs ?? 7 * 24 * 60 * 60 * 1000;
+  const scratchTtlMs = input.scratchTtlMs ?? taskTtlMs;
   const trashRetentionMs = input.trashRetentionMs ?? 30 * 24 * 60 * 60 * 1000;
   const logsTtlMs = input.logsTtlMs ?? 30 * 24 * 60 * 60 * 1000;
   const maxCoreClaims = Math.max(10, input.maxCoreClaims ?? 35);
@@ -519,6 +720,44 @@ export function runNightlyHousekeeping(input: {
         }
       }
     }
+    const activeProtection = getActiveWorkspaceRunProtection(input.db);
+    const sharedPruneDryRun = pruneSharedWorkspaceEphemera({
+      dataDir: input.dataDir,
+      nowMs,
+      taskTtlMs,
+      scratchTtlMs,
+      protection: activeProtection,
+      dryRun: true,
+    });
+    const cleanedThreadInboxRows = hasSqliteTable(input.db, 'thread_inbox')
+      ? Number(
+          (
+            input.db
+              .prepare(
+                `SELECT COUNT(*) AS cnt FROM thread_inbox
+                 WHERE status IN ('processed', 'failed')
+                   AND COALESCE(processed_at, created_at) < ?`,
+              )
+              .get(staleCutoffIso) as { cnt: number }
+          ).cnt,
+        )
+      : 0;
+    const cleanedAgentMessagesRows = hasSqliteTable(input.db, 'agent_messages')
+      ? Number(
+          (
+            input.db
+              .prepare(
+                `SELECT COUNT(*) AS cnt FROM agent_messages
+                 WHERE (delivered_at IS NOT NULL AND delivered_at < ?)
+                    OR (created_at < ? AND run_id IN (
+                          SELECT id FROM runs
+                          WHERE status NOT IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused', 'interrupted')
+                        ))`,
+              )
+              .get(staleCutoffIso, staleCutoffIso) as { cnt: number }
+          ).cnt,
+        )
+      : 0;
     let deletedLogFiles = 0;
     const logsRoot = join(input.dataDir, 'logs');
     if (existsSync(logsRoot)) {
@@ -559,6 +798,11 @@ export function runNightlyHousekeeping(input: {
       ).cnt,
       purgedTrashItems,
       deletedTaskDirs,
+      deletedWorkspaceRunDirs: sharedPruneDryRun.deletedWorkspaceRunDirs,
+      deletedScratchToolOutputs: sharedPruneDryRun.deletedScratchToolOutputs,
+      deletedScratchMediaFiles: sharedPruneDryRun.deletedScratchMediaFiles,
+      cleanedThreadInboxRows,
+      cleanedAgentMessagesRows,
       deletedLogFiles,
       clearedCacheEntries,
       clearedWorkspaceCacheRows: dryRunMaintenance.clearedCacheRows,
@@ -781,6 +1025,34 @@ export function runNightlyHousekeeping(input: {
     }
     const purgedTrashItems = purgeableTrashItems.length + deletedTrashBoards;
 
+    // ADR-0123: prune processed/failed thread_inbox items and delivered/expired agent_messages
+    // safely (table-existence guarded for pre-0010 DB compatibility).
+    const cleanedThreadInboxRows = hasSqliteTable(input.db, 'thread_inbox')
+      ? Number(
+          input.db
+            .prepare(
+              `DELETE FROM thread_inbox
+               WHERE status IN ('processed', 'failed')
+                 AND COALESCE(processed_at, created_at) < ?`,
+            )
+            .run(staleCutoffIso).changes,
+        )
+      : 0;
+    const cleanedAgentMessagesRows = hasSqliteTable(input.db, 'agent_messages')
+      ? Number(
+          input.db
+            .prepare(
+              `DELETE FROM agent_messages
+               WHERE (delivered_at IS NOT NULL AND delivered_at < ?)
+                  OR (created_at < ? AND run_id IN (
+                        SELECT id FROM runs
+                        WHERE status NOT IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused', 'interrupted')
+                      ))`,
+            )
+            .run(staleCutoffIso, staleCutoffIso).changes,
+        )
+      : 0;
+
     appendAuditLog(input.db, {
       actor: 'system:housekeeper',
       plane: 'steward',
@@ -795,6 +1067,8 @@ export function runNightlyHousekeeping(input: {
         cleaned_streams: Number(streamRes.changes),
         cleaned_invites: Number(inviteExpireRes.changes) + Number(inviteDeleteRes.changes),
         purged_trash_items: purgedTrashItems,
+        cleaned_thread_inbox: cleanedThreadInboxRows,
+        cleaned_agent_messages: cleanedAgentMessagesRows,
       },
       timestamp: nowIso,
     });
@@ -809,6 +1083,8 @@ export function runNightlyHousekeeping(input: {
       cleanedStreams: Number(streamRes.changes),
       cleanedInvites: Number(inviteExpireRes.changes) + Number(inviteDeleteRes.changes),
       purgedTrashItems,
+      cleanedThreadInboxRows,
+      cleanedAgentMessagesRows,
       expiredTrashStoragePaths: purgeableTrashItems.map((row) => row.storage_path),
       expiredTrashItemIds: purgeableTrashItems.map((row) => row.id),
     };
@@ -831,21 +1107,20 @@ export function runNightlyHousekeeping(input: {
   // (graceful shutdown and backup restore retain TRUNCATE for full WAL compaction).
   input.db.exec('PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;');
 
+  const activeProtection = getActiveWorkspaceRunProtection(input.db);
+  const sharedPruned = pruneSharedWorkspaceEphemera({
+    dataDir: input.dataDir,
+    nowMs,
+    taskTtlMs,
+    scratchTtlMs,
+    protection: activeProtection,
+    dryRun: false,
+  });
+
   let deletedTaskDirs = 0;
   const tasksRoot = join(input.dataDir, 'tasks');
   if (existsSync(tasksRoot)) {
-    const activeRunIds = new Set(
-      (
-        input.db
-          .prepare(
-            "SELECT id FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user', 'paused', 'interrupted')",
-          )
-          .all() as Array<{ id: string }>
-      ).map((r) => r.id),
-    );
-    for (const protectedRunId of getPendingCheckpointProtection(input.db).runIds) {
-      activeRunIds.add(protectedRunId);
-    }
+    const activeRunIds = activeProtection.runIds;
 
     for (const entry of readdirSync(tasksRoot, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
@@ -898,6 +1173,11 @@ export function runNightlyHousekeeping(input: {
     cleanedInvites: dbStats.cleanedInvites,
     purgedTrashItems: dbStats.purgedTrashItems,
     deletedTaskDirs,
+    deletedWorkspaceRunDirs: sharedPruned.deletedWorkspaceRunDirs,
+    deletedScratchToolOutputs: sharedPruned.deletedScratchToolOutputs,
+    deletedScratchMediaFiles: sharedPruned.deletedScratchMediaFiles,
+    cleanedThreadInboxRows: dbStats.cleanedThreadInboxRows,
+    cleanedAgentMessagesRows: dbStats.cleanedAgentMessagesRows,
     deletedLogFiles,
     clearedCacheEntries,
     clearedWorkspaceCacheRows: workspaceMaintenance.clearedCacheRows,

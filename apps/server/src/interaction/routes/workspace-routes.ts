@@ -27,6 +27,7 @@ import {
   withImmediateTx,
   writeCurrentLibraryFileAtomic,
 } from '../../db/index.js';
+import { projectGoalWorkspaceToSharedDir } from '../../config/shared-workspace.js';
 import { prepareBoardActionTrigger, RoutineScheduler } from '../../orchestrator/index.js';
 import { buildRawFileSecurityHeaders, guessMimeType, resolveUploadExt } from '../library-fs.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
@@ -278,6 +279,11 @@ export function registerWorkspaceRoutes(app: Hono<HonoEnv>, deps: InteractionRou
     const snapshot = withImmediateTx(deps.db, () =>
       ensureGoalWorkspace(deps.db, { goalId: c.req.param('id'), nowIso }),
     );
+    try {
+      projectGoalWorkspaceToSharedDir(deps.db, dataDir, { goalId: snapshot.goal_id });
+    } catch {
+      // Projection refresh is best-effort; CAS tables remain authoritative.
+    }
     deps.wsHub.flushPendingEvents();
     return c.json({
       ...snapshot,
@@ -335,6 +341,13 @@ export function registerWorkspaceRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       ...(body.idempotency_key !== undefined ? { idempotencyKey: body.idempotency_key } : {}),
       actor: c.get('session')?.deviceId ?? 'user',
     });
+    if (result.ok) {
+      try {
+        projectGoalWorkspaceToSharedDir(deps.db, dataDir, { goalId });
+      } catch {
+        // Projection refresh is best-effort; CAS commit already succeeded.
+      }
+    }
     deps.wsHub.flushPendingEvents();
     return c.json(result, result.ok ? 200 : 409);
   });
@@ -347,6 +360,11 @@ export function registerWorkspaceRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       rev: body.rev,
       actor: c.get('session')?.deviceId ?? 'user',
     });
+    try {
+      projectGoalWorkspaceToSharedDir(deps.db, dataDir, { goalId });
+    } catch {
+      // Projection refresh is best-effort; CAS rollback already succeeded.
+    }
     deps.wsHub.flushPendingEvents();
     return c.json({
       ...snapshot,

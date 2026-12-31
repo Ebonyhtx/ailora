@@ -52,16 +52,44 @@ export const SAFE_BACKUP_BINARY_PREFIXES = [
   'boards/',
   'goals/',
   'workspace/',
-  'tasks/',
 ] as const;
 
+/** ADR-0123: User-persistent shared workspace subdirectories packaged in encrypted/ZIP backups. */
+export const BACKUP_SHARED_WORKSPACE_EXPORT_SUBDIRS = ['projects', 'files', 'agents'] as const;
+
+/** ADR-0123: Ephemeral/reconstructible directory segments excluded from both export and restore. */
+export const BACKUP_EXCLUDED_DIR_SEGMENTS: ReadonlySet<string> = new Set([
+  '.venv',
+  'venv',
+  'node_modules',
+  '__pycache__',
+  '.git',
+]);
+
 export function isBlockedBackupBinaryPath(canonicalRel: string): boolean {
-  const lowerRel = canonicalRel.toLowerCase();
+  const lowerRel = canonicalRel.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+  const segments = lowerRel.split('/').filter(Boolean);
+  if (segments.some((seg) => BACKUP_EXCLUDED_DIR_SEGMENTS.has(seg))) {
+    return true;
+  }
+  if (lowerRel === 'tasks' || lowerRel.startsWith('tasks/')) {
+    return true;
+  }
   return (
     lowerRel === 'workspace/plugins' ||
     lowerRel.startsWith('workspace/plugins/') ||
     lowerRel === 'workspace/plugin-data' ||
-    lowerRel.startsWith('workspace/plugin-data/')
+    lowerRel.startsWith('workspace/plugin-data/') ||
+    lowerRel === 'workspace/runs' ||
+    lowerRel.startsWith('workspace/runs/') ||
+    lowerRel === 'workspace/.scratch' ||
+    lowerRel.startsWith('workspace/.scratch/') ||
+    lowerRel === 'workspace/tools' ||
+    lowerRel.startsWith('workspace/tools/') ||
+    lowerRel === 'workspace/goals' ||
+    lowerRel.startsWith('workspace/goals/') ||
+    lowerRel === 'workspace/skills' ||
+    lowerRel.startsWith('workspace/skills/')
   );
 }
 

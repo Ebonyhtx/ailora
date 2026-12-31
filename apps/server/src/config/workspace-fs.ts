@@ -451,13 +451,18 @@ export function prepareSandboxWorkspaceDir(rootDir: string, requestedPath: strin
     );
   }
   // Core pre-creates the standard /evidence and /sandbox-home bind sources as siblings
-  // outside the sandbox-writable workspace tree, with shared group modes. The broker's data
-  // mount is read-only in compose and Docker would otherwise create a root-owned 0755 dir.
+  // outside the sandbox-writable workspace tree for legacy `tasks/<run-id>` workspaces.
+  // ADR-0123 shared workspaces (`workspace` or `workspace/...`) must NOT create `-evidence` /
+  // `-home` sibling directories inside `<dataDir>/workspace/`; per-run home lives in `local-exec-home`.
   const workspaceRel = target.relPosix.replace(/^\/+/u, '');
-  const evidenceRel = workspaceRel.length > 0 ? `${workspaceRel}-evidence` : 'evidence';
-  const homeRel = workspaceRel.length > 0 ? `${workspaceRel}-home` : 'home';
-  prepareSiblingSandboxDir(rootDir, evidenceRel, 'evidence');
-  prepareSiblingSandboxDir(rootDir, homeRel, 'home');
+  const isSharedWorkspace =
+    workspaceRel === 'workspace' || workspaceRel.startsWith('workspace/');
+  if (!isSharedWorkspace) {
+    const evidenceRel = workspaceRel.length > 0 ? `${workspaceRel}-evidence` : 'evidence';
+    const homeRel = workspaceRel.length > 0 ? `${workspaceRel}-home` : 'home';
+    prepareSiblingSandboxDir(rootDir, evidenceRel, 'evidence');
+    prepareSiblingSandboxDir(rootDir, homeRel, 'home');
+  }
   let visited = 0;
   const visit = (absDir: string) => {
     if (visited > 500) return;
@@ -1155,4 +1160,269 @@ export function seedWorkspaceFromPriorRun(options: SeedWorkspaceOptions): SeedWo
     skippedUnsafeSymlinks,
     truncatedByCap,
   };
+}
+
+/**
+ * ADR-0123 Pillar D: Bounded text/filename search across `<dataDir>/workspace/{projects,files,goals}`
+ * (and optional non-internal device roots) for `/api/search` (翻找).
+ * Explicitly excludes `.venv`, `venv`, `node_modules`, `__pycache__`, `runs/`, `.scratch/`,
+ * `.git`, `plugins/`, `plugin-data/`, `tools/`, `agents/`, symlinks, binary/oversized files,
+ * and blocked/sensitive secret paths.
+ */
+export const SHARED_WORKSPACE_SEARCH_SKIP_DIRS: ReadonlySet<string> = new Set([
+  '.venv',
+  'venv',
+  'node_modules',
+  '__pycache__',
+  'runs',
+  '.scratch',
+  '.git',
+  '.snapshots',
+  'dist',
+  'quarantine',
+  'plugins',
+  'plugin-data',
+  'tools',
+  'agents',
+]);
+
+const SHARED_SEARCH_TEXT_EXT_RE =
+  /\.(?:md|markdown|txt|text|json|jsonc|ts|tsx|mts|cts|js|jsx|mjs|cjs|css|html?|xhtml|xml|svg|sql|yml|yaml|toml|ini|csv|tsv|log|py|rb|php|go|rs|java|c|h|cpp|hpp|cs|sh|bash|zsh|ps1)$/i;
+
+export interface SharedWorkspaceSearchHit {
+  readonly path: string;
+  readonly name: string;
+  readonly size: number;
+  readonly modified_at: string;
+  readonly mime_type: string;
+  readonly source: 'device';
+  readonly match_kind: 'name' | 'content';
+  readonly snippet: string;
+}
+
+function makeBoundedSearchSnippet(text: string, query: string, maxChars = 160): string {
+  const compact = text.replace(/\s+/g, ' ').trim();
+  if (!compact) return '';
+  const lower = compact.toLowerCase();
+  const candidates = [query.toLowerCase(), ...query.toLowerCase().split(/\s+/)]
+    .map((token) => token.trim())
+    .filter(Boolean);
+  let hitIndex = -1;
+  let hitLength = 0;
+  for (const candidate of candidates) {
+    const idx = lower.indexOf(candidate);
+    if (idx >= 0 && (hitIndex < 0 || idx < hitIndex)) {
+      hitIndex = idx;
+      hitLength = candidate.length;
+    }
+  }
+  if (maxChars <= 1) return compact.slice(0, Math.max(0, maxChars));
+  if (hitIndex < 0) {
+    return compact.length <= maxChars ? compact : `${compact.slice(0, maxChars - 1)}…`;
+  }
+  const start = Math.max(0, hitIndex - 48);
+  const end = Math.min(compact.length, hitIndex + hitLength + 72);
+  const leading = start > 0 ? 1 : 0;
+  let needsSuffix = end < compact.length;
+  let budget = Math.max(1, maxChars - leading - (needsSuffix ? 1 : 0));
+  let boundedEnd = Math.min(end, start + budget);
+  if (boundedEnd < end) {
+    needsSuffix = true;
+    budget = Math.max(1, maxChars - leading - 1);
+    boundedEnd = Math.min(end, start + budget);
+  }
+  const bounded = compact.slice(start, boundedEnd);
+  const result = `${leading ? '…' : ''}${bounded}${needsSuffix ? '…' : ''}`;
+  return result.length > maxChars ? result.slice(0, maxChars) : result;
+}
+
+function isSearchTextCandidate(relPath: string, mime: string): boolean {
+  const base = relPath.split('/').at(-1) ?? '';
+  if (base && !base.startsWith('.') && !base.includes('.')) return true;
+  const lowerMime = mime.toLowerCase();
+  if (
+    lowerMime.startsWith('image/') ||
+    lowerMime.startsWith('video/') ||
+    lowerMime.startsWith('audio/') ||
+    lowerMime === 'application/pdf'
+  ) {
+    return false;
+  }
+  return lowerMime.startsWith('text/') || lowerMime.includes('json') || SHARED_SEARCH_TEXT_EXT_RE.test(relPath);
+}
+
+function readSmallUtf8IfLikelyText(absPath: string, maxBytes: number): {
+  readonly size: number;
+  readonly mtimeIso: string;
+  readonly text: string;
+} | null {
+  try {
+    const st = lstatSync(absPath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > maxBytes) return null;
+    const fd = openSync(absPath, fsConstants.O_RDONLY | OPEN_NOFOLLOW);
+    try {
+      const buf = Buffer.allocUnsafe(st.size);
+      let readTotal = 0;
+      while (readTotal < st.size) {
+        const n = readSync(fd, buf, readTotal, st.size - readTotal, readTotal);
+        if (n <= 0) break;
+        readTotal += n;
+      }
+      const slice = buf.subarray(0, readTotal);
+      const sampleLen = Math.min(slice.byteLength, 4096);
+      for (let i = 0; i < sampleLen; i += 1) {
+        if (slice[i] === 0) return null;
+      }
+      const text = slice.toString('utf8');
+      const replacementCount = (text.match(/\uFFFD/g) ?? []).length;
+      if (text.length === 0 || replacementCount / text.length > 0.05) return null;
+      return { size: st.size, mtimeIso: st.mtime.toISOString(), text };
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+export function searchSharedWorkspaceFiles(
+  dataDir: string,
+  query: string,
+  options: {
+    readonly maxResults?: number | undefined;
+    readonly maxEntries?: number | undefined;
+    readonly maxContentReads?: number | undefined;
+    readonly maxFileBytes?: number | undefined;
+    readonly maxDepth?: number | undefined;
+    readonly includeLegacyDeviceRoots?: boolean | undefined;
+  } = {},
+): SharedWorkspaceSearchHit[] {
+  const q = query.trim();
+  if (!q) return [];
+  const qLower = q.toLowerCase();
+  const maxResults = options.maxResults ?? 20;
+  const maxEntries = options.maxEntries ?? 500;
+  const maxContentReads = options.maxContentReads ?? 80;
+  const maxFileBytes = options.maxFileBytes ?? 256 * 1024;
+  const maxDepth = options.maxDepth ?? 6;
+  const contentTokens = qLower
+    .split(/\s+/)
+    .map((token) => token.trim())
+    .filter((token) => token.length > 0 && /[\p{L}\p{N}]/u.test(token));
+
+  const rootResolved = resolve(dataDir);
+  if (!existsSync(rootResolved)) return [];
+  const rootReal = realpathSync(rootResolved);
+  const hits: SharedWorkspaceSearchHit[] = [];
+  const seenPaths = new Set<string>();
+  let visitedEntries = 0;
+  let contentReads = 0;
+
+  const isSafeWithinRoot = (absPath: string): boolean => {
+    try {
+      const st = lstatSync(absPath);
+      if (st.isSymbolicLink()) return false;
+      const real = realpathSync(absPath);
+      return real === rootReal || real.startsWith(`${rootReal}${sep}`);
+    } catch {
+      return false;
+    }
+  };
+
+  const walk = (absDir: string, relDir: string, depth: number, skipNames: ReadonlySet<string>): void => {
+    if (depth > maxDepth || visitedEntries > maxEntries || hits.length >= maxResults) return;
+    if (!existsSync(absDir) || !isSafeWithinRoot(absDir)) return;
+    let entries;
+    try {
+      entries = readdirSync(absDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (hits.length >= maxResults || visitedEntries > maxEntries) return;
+      visitedEntries += 1;
+      const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+      if (ent.name.startsWith('.') || isBlockedFsPath(rel) || isSensitiveFsPath(rel)) continue;
+      const abs = join(absDir, ent.name);
+      if (ent.isSymbolicLink() || !isSafeWithinRoot(abs)) continue;
+      if (ent.isDirectory()) {
+        if (skipNames.has(ent.name.toLowerCase())) continue;
+        walk(abs, rel, depth + 1, SHARED_WORKSPACE_SEARCH_SKIP_DIRS);
+        continue;
+      }
+      if (!ent.isFile()) continue;
+      const displayPath = `/${rel}`;
+      if (seenPaths.has(displayPath)) continue;
+      const nameMatches = ent.name.toLowerCase().includes(qLower);
+      if (nameMatches) {
+        try {
+          const st = lstatSync(abs);
+          if (st.isSymbolicLink() || !st.isFile()) continue;
+          seenPaths.add(displayPath);
+          hits.push({
+            path: displayPath,
+            name: ent.name,
+            size: st.size,
+            modified_at: st.mtime.toISOString(),
+            mime_type: guessMimeType(ent.name),
+            source: 'device',
+            match_kind: 'name',
+            snippet: makeBoundedSearchSnippet(displayPath, q),
+          });
+        } catch {
+          // ignore transient file
+        }
+        continue;
+      }
+      if (contentReads >= maxContentReads || contentTokens.length === 0) continue;
+      const mime = guessMimeType(ent.name);
+      if (!isSearchTextCandidate(rel, mime)) continue;
+      contentReads += 1;
+      const loaded = readSmallUtf8IfLikelyText(abs, maxFileBytes);
+      if (!loaded) continue;
+      const lower = loaded.text.toLowerCase();
+      if (!contentTokens.some((token) => lower.includes(token))) continue;
+      seenPaths.add(displayPath);
+      hits.push({
+        path: displayPath,
+        name: ent.name,
+        size: loaded.size,
+        modified_at: loaded.mtimeIso,
+        mime_type: mime,
+        source: 'device',
+        match_kind: 'content',
+        snippet: makeBoundedSearchSnippet(loaded.text, q),
+      });
+    }
+  };
+
+  // 1. Search canonical shared workspace persistent user directories: projects, files, goals.
+  for (const sub of ['projects', 'files', 'goals'] as const) {
+    walk(
+      join(rootResolved, 'workspace', sub),
+      `workspace/${sub}`,
+      0,
+      SHARED_WORKSPACE_SEARCH_SKIP_DIRS,
+    );
+  }
+
+  // 2. Optionally scan non-internal top-level device folders (excluding workspace/ and internal dirs).
+  if (options.includeLegacyDeviceRoots !== false && hits.length < maxResults) {
+    const topLevelSkip = new Set([
+      ...SHARED_WORKSPACE_SEARCH_SKIP_DIRS,
+      'workspace',
+      'tasks',
+      'vault',
+      'data',
+      'cache',
+      'logs',
+      'library',
+      'library-revisions',
+      'memory',
+      'bundles',
+    ]);
+    walk(rootResolved, '', 0, topLevelSkip);
+  }
+
+  return hits;
 }

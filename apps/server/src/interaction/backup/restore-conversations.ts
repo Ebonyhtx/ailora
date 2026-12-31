@@ -257,6 +257,7 @@ export function restoreLibraryTx(
 ): void {
   const { scopeSet, libraryItems, restoredBundles, restoredLibraryRevisions, nowIso } = plan;
 
+  const runExistsStmt = db.prepare('SELECT 1 FROM runs WHERE id = ? LIMIT 1');
   for (const item of libraryItems) {
     const itemId = String(item['id']);
     const rawSurface = item['presentation_surface'];
@@ -271,6 +272,14 @@ export function restoreLibraryTx(
         );
       }
     }
+    const rawSourceRunId =
+      typeof item['source_run_id'] === 'string' && item['source_run_id'].trim()
+        ? item['source_run_id'].trim()
+        : null;
+    // Older backups may reference historical runs (including retired `verifier` runs) that do
+    // not exist in a fresh target DB; unlink cleanly so PRAGMA foreign_key_check stays valid.
+    const resolvedSourceRunId =
+      rawSourceRunId && runExistsStmt.get(rawSourceRunId) ? rawSourceRunId : null;
     db.prepare(
       `INSERT INTO library_items (
        id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes,
@@ -288,7 +297,7 @@ export function restoreLibraryTx(
        bundle_manifest_json = excluded.bundle_manifest_json`,
     ).run(
       itemId,
-      (item['source_run_id'] as string | null) ?? null,
+      resolvedSourceRunId,
       String(item['title'] ?? 'Restored Item'),
       String(item['artifact_kind'] ?? 'file'),
       String(item['mime_type'] ?? 'application/octet-stream'),

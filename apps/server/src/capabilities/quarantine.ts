@@ -1,6 +1,10 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
+import {
+  assertNoSymlinkPathWithinRoot,
+  isSafeSharedWorkspaceSubdir,
+} from '../config/shared-workspace.js';
 import { wrapUntrustedExternalContent } from './http-connector.js';
 
 const MAX_QUARANTINE_BYTES = 20 * 1024 * 1024;
@@ -58,12 +62,15 @@ export function extractSemanticDom(rawHtml: string, sourceUri: string): string {
 }
 
 /**
- * Confines browser downloads strictly inside `$AILORA_DATA_DIR/tasks/<run-id>/quarantine/`.
+ * Confines browser downloads strictly inside either the run's ADR-0123 shared workspace
+ * (`$AILORA_DATA_DIR/workspace/.../quarantine/`, e.g. `workspace/runs/<slug>-<id>/quarantine/`)
+ * or legacy `$AILORA_DATA_DIR/tasks/<run-id>/quarantine/`, blocking traversal and symlinks.
  */
 export function resolveQuarantinedDownloadPath(
   dataDir: string,
   runId: string,
   rawFilename: string,
+  options?: { readonly workspaceSubdir?: string | undefined },
 ): string {
   if (!/^[a-zA-Z0-9_-]{3,64}$/.test(runId)) {
     throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', `Invalid runId "${runId}"`);
@@ -81,7 +88,19 @@ export function resolveQuarantinedDownloadPath(
     );
   }
 
-  const quarantineDir = resolve(dataDir, 'tasks', runId, 'quarantine');
+  let quarantineDir: string;
+  const rawSubdir = options?.workspaceSubdir?.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (rawSubdir) {
+    if (!isSafeSharedWorkspaceSubdir(rawSubdir) && rawSubdir !== `tasks/${runId}`) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `Disallowed quarantine workspace subdir "${rawSubdir}"`,
+      );
+    }
+    quarantineDir = resolve(dataDir, ...rawSubdir.split('/'), 'quarantine');
+  } else {
+    quarantineDir = resolve(dataDir, 'tasks', runId, 'quarantine');
+  }
   const fullPath = resolve(quarantineDir, rawFilename);
   if (!fullPath.startsWith(`${quarantineDir}${sep}`)) {
     throw new AiloraError(
@@ -89,6 +108,7 @@ export function resolveQuarantinedDownloadPath(
       'Resolved download path escaped quarantine boundary',
     );
   }
+  assertNoSymlinkPathWithinRoot(resolve(dataDir), fullPath, 'ERR_SANDBOX_PATH_VIOLATION');
 
   return fullPath;
 }
@@ -135,6 +155,7 @@ export function saveQuarantinedDownload(input: {
   readonly filename: string;
   readonly mimeType: string;
   readonly content: Buffer;
+  readonly workspaceSubdir?: string | undefined;
 }): {
   readonly filename: string;
   readonly mime_type: string;
@@ -146,13 +167,17 @@ export function saveQuarantinedDownload(input: {
     mimeType: input.mimeType,
     bytesSize: input.content.length,
   });
-  const fullPath = resolveQuarantinedDownloadPath(input.dataDir, input.runId, input.filename);
+  const fullPath = resolveQuarantinedDownloadPath(input.dataDir, input.runId, input.filename, {
+    ...(input.workspaceSubdir ? { workspaceSubdir: input.workspaceSubdir } : {}),
+  });
   mkdirSync(dirname(fullPath), { recursive: true });
   writeFileSync(fullPath, input.content);
+  const normSubdir = input.workspaceSubdir?.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const baseRel = normSubdir || `tasks/${input.runId}`;
   return {
     filename: input.filename,
     mime_type: input.mimeType.split(';')[0]!.trim().toLowerCase(),
     bytes: input.content.length,
-    quarantine_path: `tasks/${input.runId}/quarantine/${input.filename}`,
+    quarantine_path: `${baseRel}/quarantine/${input.filename}`,
   };
 }

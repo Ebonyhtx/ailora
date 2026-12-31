@@ -14,6 +14,7 @@
  *   local-runner tokens, host-agent-tools) and scopes writes strictly to the task workspace dirs.
  */
 import { execFileSync } from 'node:child_process';
+import { lstatSync, mkdirSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { SandboxManager, type SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime';
 import { AiloraError, SANDBOX_SKILLS_MOUNT_ROOT } from '@ailora/protocol';
@@ -40,6 +41,13 @@ export interface OsSandboxWrapInput {
   readonly dataDir: string;
   readonly allowWritePaths: readonly string[];
   readonly allowReadPaths?: readonly string[] | undefined;
+  /**
+   * ADR-0123: When true (e.g. `'research'` template), enforces kernel `--ro-bind` over the entire
+   * `<dataDir>/workspace` tree: strips all `<dataDir>/workspace` paths from `allowWritePaths` and
+   * places `<dataDir>/workspace` in `allowReadPaths` + `denyWrite` so only isolated temp/cache
+   * dirs outside `workspace/` remain writable.
+   */
+  readonly readOnlyWorkspace?: boolean | undefined;
   readonly readOnlyBinds?: readonly ReadOnlyBindMount[] | undefined;
   readonly readOnlyBindChdir?: string | undefined;
   readonly networkProfile?: string | undefined;
@@ -366,18 +374,61 @@ export async function probeOsSandboxSupport(
   });
 }
 
+/**
+ * Pre-creates every host mountpoint directory referenced by `readOnlyBinds` before spawning
+ * Linux `bwrap` so `bwrap` never fails trying to create a directory beneath `--ro-bind / /`.
+ */
+export function ensureBwrapHostMountpoints(
+  binds: readonly ReadOnlyBindMount[],
+  allowedTargetRoot?: string,
+): void {
+  for (const bind of binds) {
+    assertSafeBwrapBindTarget(bind.target, allowedTargetRoot);
+    let existing: ReturnType<typeof lstatSync> | null = null;
+    try {
+      existing = lstatSync(bind.target);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `Cannot inspect bwrap host mountpoint "${bind.target}"`,
+        );
+      }
+    }
+    if (existing) {
+      if (existing.isSymbolicLink() || !existing.isDirectory()) {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `bwrap host mountpoint "${bind.target}" must be a non-symlink directory`,
+        );
+      }
+      continue;
+    }
+    mkdirSync(bind.target, { recursive: true });
+  }
+}
+
 export function buildOsSandboxRuntimeConfig(input: {
   readonly dataDir: string;
   readonly allowWritePaths: readonly string[];
   readonly allowReadPaths?: readonly string[] | undefined;
+  readonly readOnlyWorkspace?: boolean | undefined;
   readonly networkProfile?: string | undefined;
   readonly baseEnv?: NodeJS.ProcessEnv | undefined;
   readonly platform?: NodeJS.Platform | undefined;
 }): Partial<SandboxRuntimeConfig> {
   const env = input.baseEnv ?? process.env;
   const resolvedDataDir = resolve(input.dataDir);
+  const sharedWorkspaceRoot = join(resolvedDataDir, 'workspace');
+  // ADR-0115 / ADR-0123: Secret & authoritative state roots unconditionally blocked from both
+  // reads and writes (never allowed in allowWrite or allowRead even if accidentally passed).
   const forbiddenSecretRoots = new Set<string>([
     join(resolvedDataDir, 'vault'),
+    join(resolvedDataDir, 'memory'),
+    join(resolvedDataDir, 'data'),
+    join(resolvedDataDir, 'data', 'ailora.db'),
+    join(resolvedDataDir, 'data', 'ailora.db-wal'),
+    join(resolvedDataDir, 'data', 'ailora.db-shm'),
     join(resolvedDataDir, 'home'),
     join(resolvedDataDir, 'local-runner'),
     join(resolvedDataDir, 'host-agent-tools'),
@@ -389,7 +440,6 @@ export function buildOsSandboxRuntimeConfig(input: {
   ]);
   const literalPaths = new Set<string>([
     ...forbiddenSecretRoots,
-    join(resolvedDataDir, 'data'),
     join(resolvedDataDir, 'plugins'),
     join(resolvedDataDir, 'workspace', 'plugins'),
     join(resolvedDataDir, 'workspace', 'plugin-data'),
@@ -441,18 +491,29 @@ export function buildOsSandboxRuntimeConfig(input: {
     return false;
   };
 
+  const readOnlyWs = input.readOnlyWorkspace === true;
   const uniqueAllowWritePaths = Array.from(
     new Set(
       input.allowWritePaths
         .map((p) => resolve(p))
-        .filter((p) => Boolean(p) && !isUnderForbiddenSecret(p)),
+        .filter((p) => {
+          if (!p || isUnderForbiddenSecret(p)) return false;
+          // For read-only templates (`research`), strip all `<dataDir>/workspace` paths from
+          // allowWrite so kernel `--ro-bind` holds over the entire shared workspace tree.
+          if (readOnlyWs && isSameOrSubpath(p, sharedWorkspaceRoot)) return false;
+          return true;
+        }),
     ),
   );
   const uniqueAllowWrite = uniqueAllowWritePaths.map((path) => ({ path, literal: true as const }));
 
+  const rawReadOnlyAllowRead = [
+    ...(input.allowReadPaths ?? []),
+    ...(readOnlyWs ? [sharedWorkspaceRoot] : []),
+  ];
   const uniqueReadOnlyAllowReadPaths = Array.from(
     new Set(
-      (input.allowReadPaths ?? [])
+      rawReadOnlyAllowRead
         .map((p) => resolve(p))
         .filter((p) => Boolean(p) && !isUnderForbiddenSecret(p)),
     ),
@@ -463,28 +524,24 @@ export function buildOsSandboxRuntimeConfig(input: {
   }));
 
   // Include non-secret `allowWritePaths` in `allowRead` (without adding them to `denyWrite`) so
-  // macOS Seatbelt permits reading `<dataDir>/tasks/<run-id>` and `workspace/plugin-data/<plugin>`
-  // carved out under `denyRead`; Linux `bwrap` skips redundant `--ro-bind` for `restoredWrites`.
+  // macOS Seatbelt permits reading `<dataDir>/tasks/<run-id>`, `<dataDir>/workspace`, and
+  // `workspace/plugin-data/<plugin>` carved out under `denyRead`; Linux `bwrap` skips redundant
+  // `--ro-bind` for `restoredWrites`.
   const uniqueAllowRead = Array.from(
     new Set([...uniqueReadOnlyAllowReadPaths, ...uniqueAllowWritePaths]),
   ).map((path) => ({ path, literal: true as const }));
 
-  // Writes outside `allowWrite` are already default-deny (`--ro-bind / /` on Linux bwrap,
-  // `(deny default)` on macOS Seatbelt). Never place `<dataDir>/tasks`,
-  // `<dataDir>/workspace/plugin-data`, or any non-secret ancestor of an `allowWrite` path in
-  // `denyWrite`, or sandbox-runtime re-binds/denies the allowed write workspace as read-only.
-  const denyReadOnlyContainerDirs = new Set<string>([
-    join(resolvedDataDir, 'tasks'),
-    join(resolvedDataDir, 'workspace', 'plugin-data'),
-  ]);
+  // Writes outside `allowWrite` are default-deny (`--ro-bind / /` on Linux bwrap,
+  // `(deny default)` on macOS Seatbelt). NEVER place any non-secret ancestor of an `allowWrite`
+  // path (including `<dataDir>/workspace`, `<dataDir>/tasks` when a task dir is writable, or
+  // `workspace/plugin-data` when a plugin's data dir is writable) in `denyWrite`, or
+  // sandbox-runtime emits `--ro-bind` LAST and triggers `EROFS` on writable paths!
+  // Conversely, when `<dataDir>/tasks` or `workspace/plugin-data` has NO writable descendant
+  // (e.g. ADR-0123 shared workspace runs), it remains in `denyWrite` (read-only/blocked).
   const isAncestorOfAllowedWrite = (candidate: string): boolean =>
     uniqueAllowWritePaths.some((writePath) => isSameOrSubpath(writePath, candidate));
   const blockedWriteDirs = Array.from(literalPaths)
-    .filter(
-      (dir) =>
-        forbiddenSecretRoots.has(dir) ||
-        (!denyReadOnlyContainerDirs.has(dir) && !isAncestorOfAllowedWrite(dir)),
-    )
+    .filter((dir) => forbiddenSecretRoots.has(dir) || !isAncestorOfAllowedWrite(dir))
     .map((path) => ({ path, literal: true as const }));
 
   const denyRead = [
@@ -523,6 +580,64 @@ export function buildOsSandboxRuntimeConfig(input: {
   };
 }
 
+export interface SharedWorkspaceSandboxPolicy {
+  readonly role: 'main' | 'worker' | 'browser' | 'research';
+  readonly readOnlyWorkspace: boolean;
+  readonly allowWritePaths: readonly string[];
+  readonly allowReadPaths: readonly string[];
+  readonly runtimeConfig: Partial<SandboxRuntimeConfig>;
+}
+
+/**
+ * Builds the canonical ADR-0123 OS sandbox mount policy for `main` / `worker` / `browser`
+ * (writable `<dataDir>/workspace`, zero `EROFS`, legacy `tasks/` read-only, `workspace/plugins` &
+ * `workspace/plugin-data` blocked unless granted) vs `research` (`readOnlyWorkspace: true` ->
+ * kernel-enforced `--ro-bind` on `<dataDir>/workspace`, only isolated temp/cache writable).
+ */
+export function buildSharedWorkspaceSandboxPolicy(input: {
+  readonly dataDir: string;
+  readonly role: 'main' | 'worker' | 'browser' | 'research';
+  readonly runHomeDir: string;
+  readonly cacheDir: string;
+  readonly extraWritePaths?: readonly string[] | undefined;
+  readonly extraReadPaths?: readonly string[] | undefined;
+  readonly networkProfile?: string | undefined;
+  readonly baseEnv?: NodeJS.ProcessEnv | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+}): SharedWorkspaceSandboxPolicy {
+  const resolvedDataDir = resolve(input.dataDir);
+  const sharedWorkspaceRoot = join(resolvedDataDir, 'workspace');
+  const readOnlyWorkspace = input.role === 'research';
+  const allowWritePaths = readOnlyWorkspace
+    ? [resolve(input.runHomeDir), resolve(input.cacheDir)]
+    : [
+        sharedWorkspaceRoot,
+        resolve(input.runHomeDir),
+        resolve(input.cacheDir),
+        ...(input.extraWritePaths ?? []).map((p) => resolve(p)),
+      ];
+  const allowReadPaths = [
+    ...(readOnlyWorkspace ? [sharedWorkspaceRoot] : []),
+    ...(input.extraReadPaths ?? []).map((p) => resolve(p)),
+  ];
+  const runtimeConfig = buildOsSandboxRuntimeConfig({
+    dataDir: resolvedDataDir,
+    allowWritePaths,
+    allowReadPaths,
+    readOnlyWorkspace,
+    networkProfile: input.networkProfile,
+    baseEnv: input.baseEnv,
+    platform: input.platform,
+  });
+  return {
+    role: input.role,
+    readOnlyWorkspace,
+    allowWritePaths,
+    allowReadPaths,
+    runtimeConfig,
+  };
+}
+
 const NOOP_CLEANUP = (): void => {};
 
 /**
@@ -555,6 +670,7 @@ export async function wrapSpawnSpecWithOsSandbox(
     dataDir: input.dataDir,
     allowWritePaths: input.allowWritePaths,
     allowReadPaths: input.allowReadPaths,
+    readOnlyWorkspace: input.readOnlyWorkspace,
     networkProfile: input.networkProfile,
     baseEnv: input.baseEnv,
     platform: probe.platform,
@@ -565,6 +681,14 @@ export async function wrapSpawnSpecWithOsSandbox(
     probe.platform === 'linux' && input.dataDir.startsWith('/')
       ? `${toPosixNormPath(input.dataDir)}/cache/local-exec-skills`
       : toPosixNormPath(join(resolve(input.dataDir), 'cache', 'local-exec-skills'));
+  if (
+    probe.platform === 'linux' &&
+    !input.wrapCommandFn &&
+    input.readOnlyBinds &&
+    input.readOnlyBinds.length > 0
+  ) {
+    ensureBwrapHostMountpoints(input.readOnlyBinds, allowedMountRoot);
+  }
   try {
     const rawWrapped = input.wrapCommandFn
       ? await input.wrapCommandFn(commandLine, '/bin/sh', runtimeConfig, input.abortSignal)
