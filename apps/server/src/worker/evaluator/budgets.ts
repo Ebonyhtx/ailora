@@ -195,9 +195,13 @@ export class EvaluatorBudgetController {
       .prepare('SELECT max_cost_usd FROM runs WHERE id = ?')
       .get(this.rootRunId) as { max_cost_usd: number } | undefined;
     const maxCost = Number(rootRow?.max_cost_usd ?? 0);
-    const subtree = subtreeCostUsd(this.db, this.rootRunId);
-    const remaining = maxCost > 0 ? Math.max(0, maxCost - subtree) : Number.POSITIVE_INFINITY;
-    const hardRemaining = Number.isFinite(remaining) ? remaining : 0;
+    let hardRemaining: number | null;
+    if (maxCost > 0) {
+      const subtree = subtreeCostUsd(this.db, this.rootRunId);
+      hardRemaining = Number.isFinite(subtree) ? Math.max(0, maxCost - subtree) : 0;
+    } else {
+      hardRemaining = null;
+    }
     const state: EvaluatorBudgetState = {
       version: 1,
       tier: this.tier,
@@ -254,7 +258,17 @@ export class EvaluatorBudgetController {
         .prepare('SELECT max_cost_usd FROM runs WHERE id = ?')
         .get(this.rootRunId) as { max_cost_usd: number } | undefined;
       const maxCost = Number(rootRow?.max_cost_usd ?? 0);
-      if (!(maxCost > 0)) return;
+      if (!(maxCost > 0)) {
+        this.state = {
+          ...this.state,
+          hard: {
+            ...this.state.hard,
+            cost_usd: null,
+            remaining_task_usd: null,
+          },
+        };
+        return;
+      }
       const subtree = subtreeCostUsd(this.db, this.rootRunId);
       const remaining = Number.isFinite(subtree) ? Math.max(0, maxCost - subtree) : 0;
       this.state = {
@@ -344,20 +358,45 @@ export class EvaluatorBudgetController {
     };
     if (this.state.consumed.calls > 0) {
       const existingSoftCost = this.state.soft.cost_usd;
+      const userAddedCost = this.state.user_added?.cost_usd ?? 0;
       const avgCostPerCall = costDelta > 0 ? runCost / this.state.consumed.calls : 0;
+      const computedSoftCost =
+        avgCostPerCall > 0 ? avgCostPerCall * this.state.soft.calls + userAddedCost : null;
+      let nextSoftCost = existingSoftCost;
+      if (computedSoftCost !== null) {
+        nextSoftCost =
+          existingSoftCost !== null && existingSoftCost !== undefined
+            ? Math.max(computedSoftCost, existingSoftCost)
+            : computedSoftCost;
+      }
       this.state = {
         ...this.state,
         soft: {
           ...this.state.soft,
-          // A resumed/new evaluator attempt starts its own run cost at 0; preserve the persisted
-          // cost soft threshold instead of nulling it when no positive cost delta exists yet.
-          cost_usd: avgCostPerCall > 0 ? avgCostPerCall * this.state.soft.calls : existingSoftCost,
+          // A resumed/new evaluator attempt starts its own run cost at 0; preserve persisted
+          // pricing thresholds and manually added user budget across subsequent rounds.
+          cost_usd: nextSoftCost,
         },
       };
     }
 
-    const remainingUsd = this.state.hard.remaining_task_usd ?? this.state.hard.cost_usd;
-    const hardExceeded = remainingUsd <= 1e-9;
+    const remainingUsd =
+      this.state.hard.remaining_task_usd !== undefined
+        ? this.state.hard.remaining_task_usd
+        : this.state.hard.cost_usd;
+    const hardCostExceeded =
+      typeof remainingUsd === 'number' && Number.isFinite(remainingUsd) && remainingUsd <= 1e-9;
+    const hardCallsExceeded =
+      typeof this.state.hard.max_calls === 'number' &&
+      Number.isFinite(this.state.hard.max_calls) &&
+      this.state.hard.max_calls > 0 &&
+      this.state.consumed.calls >= this.state.hard.max_calls;
+    const hardTimeExceeded =
+      typeof this.state.hard.max_time_ms === 'number' &&
+      Number.isFinite(this.state.hard.max_time_ms) &&
+      this.state.hard.max_time_ms > 0 &&
+      this.state.consumed.time_ms >= this.state.hard.max_time_ms;
+    const hardExceeded = hardCostExceeded || hardCallsExceeded || hardTimeExceeded;
     if (hardExceeded) {
       this.state = {
         ...this.state,

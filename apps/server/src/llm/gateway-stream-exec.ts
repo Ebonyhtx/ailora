@@ -59,6 +59,68 @@ import { extractThinkBlocks } from './thinking-bridge.js';
 const STREAM_PROGRESS_THROTTLE_MS = 300;
 
 /**
+ * Returns true when the resolved Anthropic Messages route has extended or adaptive thinking
+ * enabled (explicit `thinking: { type: 'enabled' | 'adaptive' }`, explicit `effort`, or
+ * model-default reasoning on a thinking-capable Anthropic model without `thinking: disabled`).
+ */
+export function isAnthropicThinkingActive(
+  binding: Pick<ResolvedModelBinding, 'candidate' | 'outputPolicy'>,
+  providerOptions: Record<string, Record<string, unknown>> | undefined,
+): boolean {
+  const protocol = resolveApiProtocol(binding.candidate.provider, binding.candidate.apiProtocol);
+  if (protocol !== 'anthropic_messages') return false;
+  const anthropic = providerOptions?.['anthropic'];
+  const thinking = anthropic?.['thinking'];
+  if (thinking && typeof thinking === 'object' && !Array.isArray(thinking)) {
+    const type = (thinking as { readonly type?: unknown }).type;
+    if (type === 'disabled') return false;
+    if (type === 'enabled' || type === 'adaptive') return true;
+  }
+  if (typeof anthropic?.['effort'] === 'string' && anthropic['effort'].trim().length > 0) {
+    return true;
+  }
+  return binding.outputPolicy.reasoningEnabled;
+}
+
+/**
+ * Adapts caller `toolChoice` to Anthropic thinking constraints (extended & adaptive thinking
+ * forbid forced `any` / `tool` choices, while supporting `'auto'` and `'none'`) and handles
+ * one-shot HTTP 400 fallback retries when a provider/relay rejects `tool_choice` with thinking.
+ */
+export function resolveEffectiveToolChoice(params: {
+  readonly toolChoice: GenerateChatRequest['toolChoice'];
+  readonly binding: Pick<ResolvedModelBinding, 'candidate' | 'outputPolicy'>;
+  readonly providerOptions: Record<string, Record<string, unknown>> | undefined;
+  readonly stripFields?: ReadonlySet<string> | undefined;
+}): {
+  readonly toolChoice: GenerateChatRequest['toolChoice'];
+  readonly omitToolsForNoneFallback: boolean;
+} {
+  const { toolChoice, binding, providerOptions, stripFields } = params;
+  if (toolChoice === undefined) {
+    return { toolChoice: undefined, omitToolsForNoneFallback: false };
+  }
+  const anthropicThinking = isAnthropicThinkingActive(binding, providerOptions);
+  const toolChoiceRejected = stripFields?.has('tool_choice') === true;
+
+  if (toolChoice === 'required' || (typeof toolChoice === 'object' && toolChoice !== null)) {
+    if (anthropicThinking || toolChoiceRejected) {
+      return { toolChoice: 'auto', omitToolsForNoneFallback: false };
+    }
+    return { toolChoice, omitToolsForNoneFallback: false };
+  }
+
+  if (toolChoice === 'none') {
+    if (toolChoiceRejected) {
+      return { toolChoice: undefined, omitToolsForNoneFallback: true };
+    }
+    return { toolChoice: 'none', omitToolsForNoneFallback: false };
+  }
+
+  return { toolChoice, omitToolsForNoneFallback: false };
+}
+
+/**
  * AI SDK skips client tool execution when a provider response is truncated (`length`) or ends
  * early while still containing tool calls. The returned responseMessages can therefore contain
  * tool calls without matching tool results; replaying them in the next round throws
@@ -282,6 +344,13 @@ async function executeGenerateChatWithOptions(
     cacheKey: req.cacheKey,
     stripFields: activeStrip,
   });
+  const { toolChoice: effectiveToolChoice, omitToolsForNoneFallback } = resolveEffectiveToolChoice({
+    toolChoice: req.toolChoice,
+    binding,
+    providerOptions,
+    stripFields: activeStrip,
+  });
+  const effectiveTools = omitToolsForNoneFallback ? undefined : sortedTools;
   const { initialMaxOutputTokens, stopConditions, prepareStep } = buildStepExecutionControls(
     deps.db,
     {
@@ -290,7 +359,7 @@ async function executeGenerateChatWithOptions(
       layer,
       providerOptions,
       hinted,
-      sortedTools,
+      sortedTools: effectiveTools,
     },
   );
   const commonCallOptions = {
@@ -301,11 +370,11 @@ async function executeGenerateChatWithOptions(
     allowSystemInMessages: true,
     maxRetries: 0,
     ...(hinted.system !== undefined ? { system: hinted.system } : {}),
-    ...(sortedTools !== undefined
+    ...(effectiveTools !== undefined
       ? {
-          tools: sortedTools,
+          tools: effectiveTools,
           ...(toolOrder && toolOrder.length > 0 ? { toolOrder } : {}),
-          ...(req.toolChoice !== undefined ? { toolChoice: req.toolChoice } : {}),
+          ...(effectiveToolChoice !== undefined ? { toolChoice: effectiveToolChoice } : {}),
           stopWhen: stopConditions,
           ...(prepareStep ? { prepareStep } : {}),
           onToolExecutionStart: (event: unknown) => {
@@ -909,6 +978,14 @@ export async function executeStreamChat(
         cacheKey: req.cacheKey,
         stripFields: activeStrip,
       });
+      const { toolChoice: effectiveToolChoice, omitToolsForNoneFallback } =
+        resolveEffectiveToolChoice({
+          toolChoice: req.toolChoice,
+          binding,
+          providerOptions,
+          stripFields: activeStrip,
+        });
+      const effectiveTools = omitToolsForNoneFallback ? undefined : sortedTools;
       const {
         initialMaxOutputTokens: wireMaxOutputTokens,
         stopConditions,
@@ -919,7 +996,7 @@ export async function executeStreamChat(
         layer,
         providerOptions,
         hinted,
-        sortedTools,
+        sortedTools: effectiveTools,
       });
 
       return streamText({
@@ -940,11 +1017,11 @@ export async function executeStreamChat(
               }),
             }
           : {}),
-        ...(sortedTools !== undefined
+        ...(effectiveTools !== undefined
           ? {
-              tools: sortedTools,
+              tools: effectiveTools,
               ...(toolOrder && toolOrder.length > 0 ? { toolOrder } : {}),
-              ...(req.toolChoice !== undefined ? { toolChoice: req.toolChoice } : {}),
+              ...(effectiveToolChoice !== undefined ? { toolChoice: effectiveToolChoice } : {}),
               stopWhen: stopConditions,
               ...(prepareStep ? { prepareStep } : {}),
               // Mark activity as soon as a tool starts executing so a later stream failure can
@@ -1026,6 +1103,7 @@ export async function executeStreamChat(
   let activeSlot: Slot = createSlot(candidates[0]!);
   let activeResult!: OpenedStream;
   let initialOpenAttempt = 1;
+  let initialRetriedOn400 = false;
   // If the chosen profile rejects the initial request (e.g. transient rate/network error,
   // exhausted balance, bad key, unsupported field), retry transient errors with backoff on
   // the same route before failing over to the next configured candidate.
@@ -1040,6 +1118,20 @@ export async function executeStreamChat(
       }
       recordFailure(activeSlot.candidate, details);
       if (details.reasoningReplayRejected && !sawStepActivity && activeSlot.repairReasoning()) {
+        continue;
+      }
+      if (
+        !sawStepActivity &&
+        !initialRetriedOn400 &&
+        details.error.httpStatus === 400 &&
+        details.rejectedFieldHint
+      ) {
+        initialRetriedOn400 = true;
+        const hint = details.rejectedFieldHint;
+        activeSlot.stripFields.add(hint);
+        if (PERSISTABLE_UNFIT_FIELDS.has(hint)) {
+          deps.routing.persistUnfitField(activeSlot.candidate, hint);
+        }
         continue;
       }
       const transientOpenRetryable =

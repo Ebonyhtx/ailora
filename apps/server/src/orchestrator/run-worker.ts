@@ -12,6 +12,7 @@ import {
   type LlmStreamActivityEvent,
   type ProgressState,
   type SandboxRuntimeStatus,
+  type TurnErrorState,
   type WorkerAdapterKind,
 } from '@ailora/protocol';
 import {
@@ -210,6 +211,14 @@ export interface RunWorkerOptions {
     ((input: Parameters<WorkerDeskBridge['emitApprovalCard']>[0]) => void) | undefined;
   /** Runtime-driven five-state progress events (ADR-0041 §10; fixed state keys only). */
   readonly onProgress?: RuntimeProgressCallback | undefined;
+  /** Structured non-bubble system error notice hook (ADR-0061/0089 `chat.error` convention). */
+  readonly onTurnError?:
+    | ((event: {
+        readonly threadId: string;
+        readonly runId: string;
+        readonly error: TurnErrorState;
+      }) => void)
+    | undefined;
 }
 
 export class RunWorker {
@@ -1628,12 +1637,18 @@ export class RunWorker {
         isReminder: isReminderRun,
       });
       roundsSeen += pipelineResult.roundsDelta;
+      const goalCommitEligibleAcceptance =
+        pipelineResult.acceptanceStatus === 'verified_pass' ||
+        pipelineResult.acceptanceStatus === 'surface_only_unverified';
       if (
         boundGoalId &&
         boundGoalBaseRev !== null &&
         agentRole === 'worker' &&
         pipelineResult.runStatus === 'completed' &&
-        pipelineResult.acceptanceStatus === 'verified_pass' &&
+        pipelineResult.res.status === 'completed' &&
+        pipelineResult.action === 'deliver' &&
+        !pipelineResult.interruption &&
+        goalCommitEligibleAcceptance &&
         !abortSignal.aborted &&
         this.store.getRunById(run.id)?.status === 'running'
       ) {
@@ -1691,6 +1706,9 @@ export class RunWorker {
         pipelineResult.runStatus === 'completed' &&
         pipelineResult.action === 'deliver' &&
         pipelineResult.res.status === 'completed';
+      const isBudgetCheckpointPause =
+        pipelineResult.safeSummaryKey === 'budget_checkpoint' && !latestRun.parent_run_id;
+      let settledStatus: 'completed' | 'paused' | 'cancelled' | 'failed';
       if (
         pipelineResult.runStatus === 'completed' &&
         (!presentationError || preserveCompletedOnPresentationError)
@@ -1706,22 +1724,13 @@ export class RunWorker {
             : 'worker_completed',
           acceptanceStatus: pipelineResult.acceptanceStatus,
         });
+        settledStatus = 'completed';
         if (presentationError) {
           this.db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run('', run.id);
         }
-      } else if (presentationError) {
-        this.store.transitionRun(run.id, 'failed', {
-          currentRound: Math.max(1, roundsSeen),
-          reason: 'presentation_unavailable',
-          acceptanceStatus:
-            pipelineResult.acceptanceStatus === 'env_unavailable' ? 'env_unavailable' : 'failed',
-        });
-        this.db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run('', run.id);
-        retirePendingHandoffsForRun(this.db, run.id, nowIso, 'archive');
-      } else if (
-        pipelineResult.safeSummaryKey === 'budget_checkpoint' &&
-        !latestRun.parent_run_id
-      ) {
+      } else if (isBudgetCheckpointPause) {
+        // Hoisted above `presentationError`: a presentation hiccup must never kill a legitimate
+        // budget checkpoint pause as `failed`; keep `paused` so the user can add budget and resume.
         this.store.transitionRun(run.id, 'paused', {
           currentRound: Math.max(1, roundsSeen),
           reason: 'budget_checkpoint',
@@ -1732,11 +1741,26 @@ export class RunWorker {
             paused_at: nowIso,
           },
         });
+        settledStatus = 'paused';
+        if (presentationError) {
+          this.db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run('', run.id);
+        }
+      } else if (presentationError) {
+        this.store.transitionRun(run.id, 'failed', {
+          currentRound: Math.max(1, roundsSeen),
+          reason: 'presentation_unavailable',
+          acceptanceStatus:
+            pipelineResult.acceptanceStatus === 'env_unavailable' ? 'env_unavailable' : 'failed',
+        });
+        settledStatus = 'failed';
+        this.db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run('', run.id);
+        retirePendingHandoffsForRun(this.db, run.id, nowIso, 'archive');
       } else if (pipelineResult.res.status === 'cancelled') {
         this.store.transitionRun(run.id, 'cancelled', {
           reason: 'worker_cancelled',
           acceptanceStatus: 'not_applicable',
         });
+        settledStatus = 'cancelled';
         retirePendingHandoffsForRun(this.db, run.id, nowIso, 'archive');
       } else {
         this.store.transitionRun(run.id, 'failed', {
@@ -1744,10 +1768,12 @@ export class RunWorker {
           reason: pipelineResult.res.errorMessage ?? 'worker_failed',
           acceptanceStatus: pipelineResult.acceptanceStatus,
         });
+        settledStatus = 'failed';
         retirePendingHandoffsForRun(this.db, run.id, nowIso, 'archive');
       }
       const isChildRun = Boolean(latestRun.parent_run_id);
       const rootWorkerRun = !latestRun.parent_run_id && role === 'worker';
+      let postedChatReply = false;
       if (
         !presentationError &&
         pipelineResult.deliverToChat &&
@@ -1760,6 +1786,7 @@ export class RunWorker {
           messageRunId: rootWorkerRun ? run.id : null,
           acceptanceStatus: pipelineResult.acceptanceStatus,
         });
+        postedChatReply = true;
       } else if (
         presentationError &&
         preserveCompletedOnPresentationError &&
@@ -1774,6 +1801,57 @@ export class RunWorker {
           messageRunId: run.id,
           acceptanceStatus: pipelineResult.acceptanceStatus,
         });
+        postedChatReply = true;
+      }
+      if (presentationError && !postedChatReply && !isReminderRun && rootWorkerRun) {
+        // ADR-0061/0089: never fabricate an assistant prose bubble on presentation failure; emit
+        // a structured non-bubble system error notice (`chat.error` + durable event_log + run_alert)
+        // so the chat window never silently swallows the failure.
+        this.options?.onTurnError?.({
+          threadId: deliveryThreadId,
+          runId: run.id,
+          error: presentationError,
+        });
+        withImmediateTx(this.db, () => {
+          appendEventLog(this.db, {
+            eventType: 'run.updated',
+            entityType: 'run',
+            entityId: run.id,
+            payload: {
+              run_id: run.id,
+              thread_id: deliveryThreadId,
+              status: settledStatus,
+              notice_kind: 'chat.error',
+              error: {
+                code: presentationError.code,
+                retryable: presentationError.retryable,
+              },
+            },
+            createdAt: nowIso,
+          });
+        });
+        if (this.options?.attentionGate) {
+          try {
+            const safeTitle =
+              projectModelText(run.title || '这项任务')
+                .trim()
+                .slice(0, 80) || '这项任务';
+            this.options.attentionGate.evaluateAndEnqueue({
+              kind: 'run_alert',
+              refId: run.id,
+              title: isBudgetCheckpointPause
+                ? `「${safeTitle}」已到达预算检查点，暂时停在这里，确认追加预算后可继续。`
+                : `「${safeTitle}」这次结果没能整理成回复，暂时没有写入对话，请重试。`,
+              urgency: 0.8,
+              actionability: 0.8,
+              requiresExplicitApproval: true,
+              dedupeKey: `${isBudgetCheckpointPause ? 'budget_checkpoint_notice' : 'presentation_error'}:${run.id}`,
+              nowIso,
+            });
+          } catch {
+            // Best-effort attention alert; never mask run lifecycle settlement.
+          }
+        }
       }
       if (isChildRun && latestRun.parent_run_id) {
         withImmediateTx(this.db, () => {
@@ -1795,14 +1873,14 @@ export class RunWorker {
         this.emitRunProgress(activeRun, 'idle', 'child_settled', { terminal: true });
       } else {
         const finalKey = pipelineResult.safeSummaryKey;
-        if (presentationError) {
+        if (finalKey === 'budget_checkpoint') {
+          this.emitRunProgress(activeRun, 'needs_attention', 'budget_checkpoint');
+        } else if (presentationError) {
           this.emitRunProgress(activeRun, 'needs_attention', 'presentation_unavailable');
         } else if (finalKey === 'billing_pause') {
           this.emitRunProgress(activeRun, 'needs_attention', 'billing_pause');
         } else if (finalKey === 'verifier_unavailable' || finalKey === 'env_unavailable') {
           this.emitRunProgress(activeRun, 'needs_attention', 'env_unavailable');
-        } else if (finalKey === 'budget_checkpoint') {
-          this.emitRunProgress(activeRun, 'needs_attention', 'budget_checkpoint');
         } else if (finalKey === 'human_changes_requested') {
           this.emitRunProgress(activeRun, 'awaiting_user', 'human_changes_requested');
         } else if (finalKey === 'delivery_failed') {

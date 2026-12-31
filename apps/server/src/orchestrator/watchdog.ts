@@ -169,6 +169,11 @@ export function inspectActiveRunsReadOnly(
   const costStmt = db.prepare(
     'SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM model_usage WHERE run_id = ?',
   );
+  const runningStartedStmt = db.prepare(
+    `SELECT timestamp FROM audit_logs
+     WHERE target_ref = ? AND action = 'run.status.running'
+     ORDER BY rowid DESC LIMIT 1`,
+  );
   const stepsStmt = db.prepare(
     `SELECT name, capability, status, error_code, detail_md
      FROM run_steps
@@ -190,7 +195,7 @@ export function inspectActiveRunsReadOnly(
     // observation list but never flag it as stalled/timeout/failed.
     if (run.status === 'awaiting_user') continue;
     const costRow = costStmt.get(run.id) as { spent: number };
-    if (costRow.spent > run.max_cost_usd) {
+    if (run.max_cost_usd > 0 && costRow.spent > run.max_cost_usd) {
       findings.push({
         runId: run.id,
         reason: 'cost_budget_exceeded',
@@ -200,44 +205,64 @@ export function inspectActiveRunsReadOnly(
       continue;
     }
 
-    const acceptancePhase = readAcceptancePhaseReadOnly(db, run.id);
-    if (acceptancePhase) {
-      const phaseStartedMs = Date.parse(acceptancePhase.started_at);
-      // ADR-0086: while a finished worker run is legitimately executing the acceptance /
-      // clean-room verifier phase, separate the verifier phase budget from the worker's
-      // `created_at + timeout_ms` so watchdog never preempts an active verifier mid-check.
-      const verifierActive = acceptancePhase.verifier_run_id
-        ? Boolean(
-            db
-              .prepare(
-                "SELECT 1 FROM runs WHERE id = ? AND status IN ('running', 'queued') LIMIT 1",
-              )
-              .get(acceptancePhase.verifier_run_id),
-          )
-        : false;
-      if (
-        Number.isFinite(phaseStartedMs) &&
-        nowMs - phaseStartedMs > acceptancePhase.budget_ms &&
-        !verifierActive
-      ) {
-        findings.push({
-          runId: run.id,
-          reason: 'timeout_exceeded',
-          recommendedStatus: 'failed',
-          detail: `Acceptance phase (${acceptancePhase.phase}) elapsed ${nowMs - phaseStartedMs}ms > budget ${acceptancePhase.budget_ms}ms`,
-        });
-        continue;
-      }
-    } else {
-      const createdMs = Date.parse(run.created_at);
-      if (Number.isFinite(createdMs) && nowMs - createdMs > run.timeout_ms) {
-        findings.push({
-          runId: run.id,
-          reason: 'timeout_exceeded',
-          recommendedStatus: 'failed',
-          detail: `Elapsed ${nowMs - createdMs}ms > timeout ${run.timeout_ms}ms`,
-        });
-        continue;
+    // Approvals have their own expiry/reissue lifecycle (`awaiting_approval`), and `queued` runs
+    // have not started executing yet; monitor execution timeout strictly once the run is `running`.
+    if (run.status === 'running') {
+      const acceptancePhase = readAcceptancePhaseReadOnly(db, run.id);
+      if (acceptancePhase) {
+        const phaseStartedMs = Date.parse(acceptancePhase.started_at);
+        // ADR-0086: while a finished worker run is legitimately executing the acceptance /
+        // clean-room verifier phase, separate the verifier phase budget from the worker's
+        // `created_at + timeout_ms` so watchdog never preempts an active verifier mid-check.
+        const verifierActive = acceptancePhase.verifier_run_id
+          ? Boolean(
+              db
+                .prepare(
+                  "SELECT 1 FROM runs WHERE id = ? AND status IN ('running', 'queued') LIMIT 1",
+                )
+                .get(acceptancePhase.verifier_run_id),
+            )
+          : false;
+        if (
+          Number.isFinite(phaseStartedMs) &&
+          nowMs - phaseStartedMs > acceptancePhase.budget_ms &&
+          !verifierActive
+        ) {
+          findings.push({
+            runId: run.id,
+            reason: 'timeout_exceeded',
+            recommendedStatus: 'failed',
+            detail: `Acceptance phase (${acceptancePhase.phase}) elapsed ${nowMs - phaseStartedMs}ms > budget ${acceptancePhase.budget_ms}ms`,
+          });
+          continue;
+        }
+      } else {
+        const createdMs = Date.parse(run.created_at);
+        let executionStartMs = createdMs;
+        try {
+          const startRow = runningStartedStmt.get(run.id) as { timestamp?: unknown } | undefined;
+          if (typeof startRow?.timestamp === 'string') {
+            const parsedStart = Date.parse(startRow.timestamp);
+            if (
+              Number.isFinite(parsedStart) &&
+              (!Number.isFinite(createdMs) || parsedStart >= createdMs) &&
+              parsedStart <= nowMs
+            ) {
+              executionStartMs = parsedStart;
+            }
+          }
+        } catch {
+          // Minimal fixtures without audit_logs fall back to created_at.
+        }
+        if (Number.isFinite(executionStartMs) && nowMs - executionStartMs > run.timeout_ms) {
+          findings.push({
+            runId: run.id,
+            reason: 'timeout_exceeded',
+            recommendedStatus: 'failed',
+            detail: `Elapsed ${nowMs - executionStartMs}ms > timeout ${run.timeout_ms}ms`,
+          });
+          continue;
+        }
       }
     }
 

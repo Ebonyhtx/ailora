@@ -1395,9 +1395,11 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       });
       expect(ctx.llmCalls()).toBe(3);
       expect(outcome.kind).toBe('direct_reply');
+      const primaryRequest = ctx.streamRequests[0] as Record<string, unknown>;
       const followUpRequest = ctx.streamRequests[2] as Record<string, unknown>;
-      expect((ctx.streamRequests[0] as Record<string, unknown>)['tools']).toBeDefined();
-      expect(followUpRequest['tools']).toBeUndefined();
+      expect(primaryRequest['tools']).toBeDefined();
+      expect(followUpRequest['tools']).toEqual(primaryRequest['tools']);
+      expect(followUpRequest['toolChoice']).toEqual({ type: 'none' });
       expect(JSON.stringify(followUpRequest)).toContain('<turn_followup>');
       expect(JSON.stringify(followUpRequest)).toContain('tool=update_preference');
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
@@ -2894,7 +2896,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       expect(toolResult).toMatchObject({
         ok: false,
         error_code: 'ERR_TOOL_EXECUTION',
-        error: 'tool_execution_failed',
+        error: 'boom',
         retryable: true,
       });
       expect((toolResult['action_receipt'] as Record<string, unknown>)['status']).toBe('failed');

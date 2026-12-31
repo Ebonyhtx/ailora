@@ -27,11 +27,48 @@ import {
   type TaskAcceptanceStateRow,
 } from './retry-policy.js';
 
-interface RepairCostGuardRecord {
+export interface RepairCostGuardRecord {
   readonly baseline_run_cost_usd: number;
-  readonly remaining_usd: number;
+  /** Positive remaining USD budget for capped runs; `null` means unlimited (`max_cost_usd <= 0`). */
+  readonly remaining_usd: number | null;
   readonly target_run_id: string;
   readonly excluded_run_ids: readonly string[];
+}
+
+/**
+ * Normalizes a persisted or computed `repair_cost_guard.remaining_usd` value.
+ * Unlimited (`null`, non-finite, or `<= 0`) returns `null` so readers skip the budget guard
+ * instead of coercing `JSON.stringify(Infinity) -> null` into `$0`.
+ */
+export function normalizeRepairCostGuardRemainingUsd(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return null;
+  }
+  return raw;
+}
+
+export function readRepairCostGuardRecord(
+  db: DatabaseSync,
+  rootRunId: string,
+): RepairCostGuardRecord | null {
+  const parsed = parseRunContextJson<Record<string, unknown>>(db, rootRunId, 'repair_cost_guard');
+  if (!parsed) return null;
+  const baseline =
+    typeof parsed['baseline_run_cost_usd'] === 'number' &&
+    Number.isFinite(parsed['baseline_run_cost_usd'])
+      ? Math.max(0, parsed['baseline_run_cost_usd'])
+      : 0;
+  const targetRunId = typeof parsed['target_run_id'] === 'string' ? parsed['target_run_id'] : '';
+  if (!targetRunId) return null;
+  const excludedRunIds = Array.isArray(parsed['excluded_run_ids'])
+    ? parsed['excluded_run_ids'].filter((id): id is string => typeof id === 'string')
+    : [];
+  return {
+    baseline_run_cost_usd: baseline,
+    remaining_usd: normalizeRepairCostGuardRemainingUsd(parsed['remaining_usd']),
+    target_run_id: targetRunId,
+    excluded_run_ids: excludedRunIds,
+  };
 }
 
 const FAILURE_HISTORY_CONTEXT_KEY = 'acceptance_failure_fingerprints';
@@ -109,23 +146,24 @@ function getGuardedRepairCostUsd(
   return getRunIdsCostUsd(db, included);
 }
 
-function setRepairCostGuard(
+export function setRepairCostGuard(
   db: DatabaseSync,
   rootRunId: string,
   targetRunId: string,
-  remainingUsd: number,
+  remainingUsd: number | null,
 ): RepairCostGuardRecord {
-  const nowIso = new Date().toISOString();
   const excludedRunIds = getRunTreeRunIds(db, rootRunId).filter((id) => id !== targetRunId);
   const baselineRunCostUsd = getRunIdsCostUsd(db, [targetRunId]);
+  // Never pass Infinity/NaN to JSON.stringify (which turns Infinity into null and used to be
+  // read back as $0): persist explicit `null` when root max_cost_usd <= 0 (unlimited).
+  const normalizedRemainingUsd = normalizeRepairCostGuardRemainingUsd(remainingUsd);
   const record: RepairCostGuardRecord = {
     baseline_run_cost_usd: baselineRunCostUsd,
-    remaining_usd: remainingUsd,
+    remaining_usd: normalizedRemainingUsd,
     target_run_id: targetRunId,
     excluded_run_ids: excludedRunIds,
   };
   writeRunContextJsonValue(db, rootRunId, 'repair_cost_guard', record);
-  void nowIso;
   return record;
 }
 
@@ -350,10 +388,7 @@ export async function runReservedDefectRepair(params: {
         createdAt: nowIso,
       });
     });
-    const remaining =
-      reservation.remainingBudgetUsd === Number.POSITIVE_INFINITY
-        ? Number.POSITIVE_INFINITY
-        : Math.max(0, reservation.remainingBudgetUsd);
+    const remaining = normalizeRepairCostGuardRemainingUsd(reservation.remainingBudgetUsd);
     const guard = setRepairCostGuard(params.db, params.rootRunId, params.run.id, remaining);
     params.onProgress?.({ state: 'working', reason: 'repair_retry' });
     let repairRes: WorkerRunResult;

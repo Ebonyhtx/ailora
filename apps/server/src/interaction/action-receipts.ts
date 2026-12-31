@@ -8,6 +8,7 @@ import {
   type ActionReceiptStatus,
 } from '@ailora/protocol';
 import { withImmediateTx } from '../db/index.js';
+import { redactRunLogText } from './run-log-recall.js';
 import { toolMetadataFor } from './tool-metadata.js';
 
 /**
@@ -241,6 +242,76 @@ export class ActionReceiptLedger {
   }
 }
 
+const MAX_TOOL_EXECUTION_ERROR_CHARS = 200;
+
+const URL_BASIC_AUTH_RE = /([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+:[^/\s@]+)@/gi;
+const SENSITIVE_HEADER_LINE_RE =
+  /\b(cookie|set-cookie|x-api-key|x-auth-token|x-ailora-broker-token)\s*:\s*[^\r\n,;]+/gi;
+const QUOTED_WINDOWS_PATH_RE = /(['"`])[A-Za-z]:[\\/][^'"`\r\n]+\1/g;
+const QUOTED_POSIX_HOST_PATH_RE =
+  /(['"`])\/(?:Users|home|root|var|etc|tmp|opt|srv|usr|private|Volumes|mnt|proc|sys|run|bin|sbin|lib|dev|boot|data|app)(?:\/[^'"`\r\n]*)?\1/gi;
+const WINDOWS_DRIVE_PATH_RE = /(?<![A-Za-z0-9_:/\\])[A-Za-z]:[\\/][^\s"'`<>()[\]{},;]+/g;
+const WINDOWS_UNC_PATH_RE =
+  /(?<![A-Za-z0-9_:/\\])\\\\[^\s\\"'`<>()[\]{},;]+\\[^\s"'`<>()[\]{},;]+/g;
+const TILDE_HOME_PATH_RE = /(?<![A-Za-z0-9_./:-])~[\\/][^\s"'`<>()[\]{},;]+/g;
+const POSIX_HOST_PATH_RE =
+  /(?<![A-Za-z0-9_.:/-])\/(?:Users|home|root|var|etc|tmp|opt|srv|usr|private|Volumes|mnt|proc|sys|run|bin|sbin|lib|dev|boot|data|app)(?:\/[^\s"'`<>()[\]{},;]*)?/gi;
+const STACK_FRAME_TAIL_RE = /\s+at\s+(?:[^\s(]+\s+\([^)]*\)|[^\s(]+:\d+:\d+)[\s\S]*$/;
+
+function stripControlChars(input: string): string {
+  let out = '';
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    out += code <= 0x1f || code === 0x7f ? ' ' : input[i]!;
+  }
+  return out;
+}
+
+/**
+ * Produces a concise, secret-redacted, host-path-stripped error summary for the model when a
+ * tool throws unexpectedly, falling back to `tool_execution_failed` when no usable message exists.
+ */
+export function sanitizeToolExecutionError(
+  error: unknown,
+  maxChars = MAX_TOOL_EXECUTION_ERROR_CHARS,
+): string {
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : error &&
+            typeof error === 'object' &&
+            typeof (error as { message?: unknown }).message === 'string'
+          ? (error as { message: string }).message
+          : '';
+  const firstMeaningfulLine =
+    rawMessage
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0 && !line.startsWith('at ')) ?? '';
+  if (!firstMeaningfulLine) return 'tool_execution_failed';
+
+  let sanitized = stripControlChars(firstMeaningfulLine.replace(STACK_FRAME_TAIL_RE, ''));
+  sanitized = redactRunLogText(sanitized);
+  sanitized = sanitized
+    .replace(URL_BASIC_AUTH_RE, '$1[REDACTED]@')
+    .replace(SENSITIVE_HEADER_LINE_RE, '$1: [REDACTED]')
+    .replace(QUOTED_WINDOWS_PATH_RE, '$1[path]$1')
+    .replace(QUOTED_POSIX_HOST_PATH_RE, '$1[path]$1')
+    .replace(WINDOWS_UNC_PATH_RE, '[path]')
+    .replace(WINDOWS_DRIVE_PATH_RE, '[path]')
+    .replace(TILDE_HOME_PATH_RE, '[path]')
+    .replace(POSIX_HOST_PATH_RE, '[path]')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!sanitized) return 'tool_execution_failed';
+  const limit = Math.max(16, Math.floor(maxChars));
+  if (sanitized.length <= limit) return sanitized;
+  return `${sanitized.slice(0, limit - 1).trimEnd()}…`;
+}
+
 export interface ActionReceiptToolHooks {
   readonly onSideEffectToolStart?: ((info: { readonly toolName: string }) => void) | undefined;
   readonly onSideEffectTool?:
@@ -292,7 +363,7 @@ export function wrapToolsWithActionReceipts(
           return {
             ok: false,
             error_code: 'ERR_TOOL_EXECUTION',
-            error: 'tool_execution_failed',
+            error: sanitizeToolExecutionError(error),
             retryable: true,
             ...(receipt
               ? {

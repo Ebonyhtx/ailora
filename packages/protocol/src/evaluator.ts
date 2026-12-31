@@ -291,8 +291,8 @@ export const EvaluatorBudgetStateSchema = z
       .strict(),
     hard: z
       .object({
-        cost_usd: z.number().nonnegative(),
-        remaining_task_usd: z.number().nonnegative().optional(),
+        cost_usd: z.number().nonnegative().nullable(),
+        remaining_task_usd: z.number().nonnegative().nullable().optional(),
         max_calls: z.number().int().positive().optional(),
         max_time_ms: z.number().int().positive().optional(),
       })

@@ -21,6 +21,7 @@ import {
 } from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../db/index.js';
 import {
+  buildProviderOptionsForRoute,
   resolveApiProtocol,
   type ApiProtocol,
   type ModelCapabilities,
@@ -97,6 +98,45 @@ export interface HandleTurnOutcome {
   readonly notice?: SystemNotice | undefined;
   /** ADR-0061 structured turn failure state; no assistant message row is written. */
   readonly error?: TurnErrorState | undefined;
+}
+
+const DELEGATION_ONLY_STOP_TOOLS = new Set<string>(['delegate_worker']);
+
+function isAnthropicThinkingPossiblyActive(
+  activeApiProtocol: ApiProtocol | undefined,
+  routeMeta: ReturnType<ModelGateway['getPrimaryRouteMeta']>,
+): boolean {
+  if (activeApiProtocol !== 'anthropic_messages') return false;
+  const route = routeMeta.route;
+  if (!route) return false;
+  const providerOptions = buildProviderOptionsForRoute(route);
+  const anthropicOpts = providerOptions?.['anthropic'] as Record<string, unknown> | undefined;
+  const thinking = anthropicOpts?.['thinking'] as { readonly type?: unknown } | undefined;
+  if (thinking?.type === 'enabled' || thinking?.type === 'adaptive') {
+    return true;
+  }
+  if (thinking?.type === 'disabled') {
+    return false;
+  }
+  const effort = route.reasoningEffort;
+  if (effort === 'off' || effort === 'disabled' || effort === 'none') {
+    return false;
+  }
+  // Fail-safe for reasoning-capable Anthropic models where provider-default thinking may be active.
+  return routeMeta.inferred.reasoningLevels.some(
+    (level) => level !== 'off' && level !== 'disabled' && level !== 'none',
+  );
+}
+
+function stripToolExecutors<T extends Record<string, unknown>>(tools: T): T {
+  return Object.fromEntries(
+    Object.entries(tools).map(([toolName, rawTool]) => {
+      if (!rawTool || typeof rawTool !== 'object') return [toolName, rawTool];
+      const clone = { ...(rawTool as Record<string, unknown>) };
+      delete clone['execute'];
+      return [toolName, clone];
+    }),
+  ) as T;
 }
 
 function dismissPendingNonBlockingCards(
@@ -941,11 +981,20 @@ export class MainTurnRouter {
     let replyText = '';
     let chunkSeq = 0;
     let turnError: TurnErrorState | undefined;
+    let currentStepReplyStartLen = 0;
     let emittedVisibleTextBeforeTool = false;
     let needsStepParagraphBreak = false;
+    let currentStepHadConfirmedDelegation = false;
+    let currentStepHadFailedDelegation = false;
+    let currentStepHadNonDelegationTool = false;
+    let shouldStopAfterDelegation = false;
+    const hasCurrentStepVisibleText = (): boolean =>
+      replyText.slice(currentStepReplyStartLen).trim().length > 0;
     const markToolStepBoundary = (): void => {
-      if (replyText.trim().length > 0) {
+      if (hasCurrentStepVisibleText()) {
         emittedVisibleTextBeforeTool = true;
+      }
+      if (replyText.trim().length > 0) {
         needsStepParagraphBreak = true;
       }
     };
@@ -983,7 +1032,7 @@ export class MainTurnRouter {
         },
         emittedDeclarativeBlockIds,
         hasEmittedVisibleTextBeforeTool: () =>
-          emittedVisibleTextBeforeTool || replyText.trim().length > 0,
+          emittedVisibleTextBeforeTool || hasCurrentStepVisibleText(),
         onToolExecuted: (info) => {
           executedToolDetails.push(info);
         },
@@ -1010,6 +1059,19 @@ export class MainTurnRouter {
               const res = await origExecute(...args);
               if (meta?.read_only && readToolOutcomes.length < 4) {
                 readToolOutcomes.push({ toolName, result: res });
+              }
+              const resObj =
+                res && typeof res === 'object' && !Array.isArray(res)
+                  ? (res as Record<string, unknown>)
+                  : null;
+              if (DELEGATION_ONLY_STOP_TOOLS.has(toolName)) {
+                if (resObj?.['ok'] === true && resObj['already_acknowledged_to_user'] === true) {
+                  currentStepHadConfirmedDelegation = true;
+                } else {
+                  currentStepHadFailedDelegation = true;
+                }
+              } else {
+                currentStepHadNonDelegationTool = true;
               }
               return res;
             },
@@ -1237,6 +1299,7 @@ export class MainTurnRouter {
         messages: context.modelMessages,
         tools,
         maxSteps: 6,
+        stopWhen: () => shouldStopAfterDelegation,
         onToolExecutionStart: () => {
           markToolStepBoundary();
         },
@@ -1244,8 +1307,24 @@ export class MainTurnRouter {
           if (toolNames.length > 0) {
             markToolStepBoundary();
             for (const tn of toolNames) executedTools.push(tn);
+            const stepOnlyDelegation = toolNames.every((tn) => DELEGATION_ONLY_STOP_TOOLS.has(tn));
+            const stepHasVisibleText = emittedVisibleTextBeforeTool || hasCurrentStepVisibleText();
+            if (
+              stepOnlyDelegation &&
+              !currentStepHadNonDelegationTool &&
+              !currentStepHadFailedDelegation &&
+              currentStepHadConfirmedDelegation &&
+              stepHasVisibleText
+            ) {
+              shouldStopAfterDelegation = true;
+            }
             this.wsHub?.emitPresence('working', new Date().toISOString());
           }
+          currentStepReplyStartLen = replyText.length;
+          emittedVisibleTextBeforeTool = false;
+          currentStepHadConfirmedDelegation = false;
+          currentStepHadFailedDelegation = false;
+          currentStepHadNonDelegationTool = false;
         },
         abortSignal: abortController.signal,
       });
@@ -1351,7 +1430,7 @@ export class MainTurnRouter {
           const followUpNote =
             followUpSections.length > 0
               ? `<turn_followup>\n${followUpSections.join('\n')}\n</turn_followup>`
-              : '<turn_followup>Your previous reply was empty. Answer the user naturally and briefly.</turn_followup>';
+              : '<turn_followup>Your previous reply was empty. Answer the user naturally and briefly without calling any tools.</turn_followup>';
           // Merge into the trailing message (`system` when midConversationSystem appended an
           // ephemeral runtime block, or `user` otherwise) to preserve strict role alternation
           // on Anthropic/Gemini without introducing synthetic turns (ADR-0116 K2-Main).
@@ -1381,6 +1460,15 @@ export class MainTurnRouter {
             followUpMessages.push({ role: 'user', content: followUpNote });
           }
           try {
+            // Preserve the byte-identical tool schema prefix so Anthropic/provider prompt caches
+            // stay warm, while stripping `execute` handlers (and setting `toolChoice: 'none'`
+            // whenever Anthropic thinking is not active) so the rescue call can never invoke tools
+            // or trigger a thinking + tool_choice HTTP 400.
+            const nonExecutableRescueTools = stripToolExecutors(tools);
+            const anthropicThinkingActive = isAnthropicThinkingPossiblyActive(
+              activeApiProtocol,
+              routeMeta,
+            );
             const followUpHandle = await this.gateway.streamText({
               tier: 'balanced',
               scenario: 'dialogue',
@@ -1392,6 +1480,8 @@ export class MainTurnRouter {
               system: systemPrompt,
               systemBlocks,
               messages: followUpMessages,
+              tools: nonExecutableRescueTools,
+              ...(!anthropicThinkingActive ? { toolChoice: 'none' as const } : {}),
               maxSteps: 1,
               abortSignal: abortController.signal,
             });

@@ -787,6 +787,14 @@ export function startAiloraServer(
       onApprovalPresentation: (input) => {
         workerDeskBridge.emitApprovalCard(input);
       },
+      onTurnError: (event) => {
+        wsHub.broadcastFrame({
+          kind: 'chat.error',
+          thread_id: event.threadId,
+          stream_id: `run_${event.runId}`,
+          error: event.error,
+        });
+      },
       onPresentation: async (request) => {
         const explicitReminder = request.isReminder;
         const presented = await presentMainAcceptance({

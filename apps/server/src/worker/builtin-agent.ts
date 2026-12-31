@@ -27,7 +27,7 @@ import {
   resolveBoundContextWindow,
   resolveWorkerCompactionThresholds,
 } from './context-compaction.js';
-import { executeCleanRoomEvaluator } from './evaluator/agent.js';
+import { estimateSerializedToolsTokens, executeCleanRoomEvaluator } from './evaluator/agent.js';
 import {
   buildToolTranscript,
   getMaxStepIndex,
@@ -421,7 +421,9 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       : 'balanced';
     const workerContextWindow = resolveBoundContextWindow(ctx.gateway, 'creation', workerModelTier);
     const workerCompactionThresholds = resolveWorkerCompactionThresholds(workerContextWindow);
-    const workerSystemTokens = estimateMessagesTokens([], promptCtx.effectiveSystemPrompt);
+    const workerSystemTokens =
+      estimateMessagesTokens([], promptCtx.effectiveSystemPrompt) +
+      estimateSerializedToolsTokens(tools);
     const bufferedSteers: Array<ReturnType<typeof ctx.drainSteers>[number]> = [];
     const hasPendingSteers = (): boolean => {
       const drained = ctx.drainSteers();

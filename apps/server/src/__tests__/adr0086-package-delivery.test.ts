@@ -3545,8 +3545,22 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       },
     );
     const nowIso = '2026-12-25T00:05:00.000Z';
+    // Approvals own their expiry/reissue lifecycle, so awaiting_approval is exempt from timeout_exceeded;
+    // trigger escalation via a valid non-timeout watchdog finding (cost_budget_exceeded over positive cap).
+    expect(
+      inspectActiveRunsReadOnly(h.db, Date.parse(nowIso)).some(
+        (item) => item.runId === run.id && item.reason === 'timeout_exceeded',
+      ),
+    ).toBe(false);
+    h.db
+      .prepare(
+        `INSERT INTO model_usage (
+           id, run_id, plane, provider, model, input_tokens, output_tokens, latency_ms, cost_usd, created_at
+         ) VALUES ('mu_watchdog_suspend', ?, 'orchestrator', 'openai', 'gpt-4o-mini', 1000, 500, 100, ?, ?)`,
+      )
+      .run(run.id, run.max_cost_usd + 0.5, '2026-12-25T00:00:01.500Z');
     const finding = inspectActiveRunsReadOnly(h.db, Date.parse(nowIso)).find(
-      (item) => item.runId === run.id && item.reason === 'timeout_exceeded',
+      (item) => item.runId === run.id && item.reason === 'cost_budget_exceeded',
     );
     expect(finding).toBeDefined();
     const transitioned = enforceWatchdogFindings(h.store, [finding!], nowIso, {

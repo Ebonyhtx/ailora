@@ -60,6 +60,54 @@ export function createRunTools(ctx: InteractionToolsContext): {
     }
   };
 
+  /**
+   * Historical blocked runs persisted before Batch-3 3A used `status = 'completed'` while
+   * recording `acceptance_status IN ('failed', 'env_unavailable')`, a non-null
+   * `task_acceptance_state.paused_reason`, or a `blocked_needs_user` handoff. Allow retrying
+   * those unfinished blocked runs alongside `failed`/`interrupted`/`cancelled` runs, while
+   * keeping genuinely completed deliveries rejected with `ERR_CONFLICT`.
+   */
+  const isRetryableBlockedCompletedRun = (run: {
+    readonly id: string;
+    readonly status: string;
+    readonly acceptance_status?: string | null | undefined;
+  }): boolean => {
+    if (run.status !== 'completed') return false;
+    if (
+      run.acceptance_status === 'passed' ||
+      run.acceptance_status === 'verified_pass' ||
+      run.acceptance_status === 'surface_only_unverified'
+    ) {
+      return false;
+    }
+    if (run.acceptance_status === 'failed' || run.acceptance_status === 'env_unavailable') {
+      return true;
+    }
+    try {
+      const pausedRow = ctx.db
+        .prepare(
+          `SELECT paused_reason FROM task_acceptance_state
+           WHERE root_run_id = ? AND paused_reason IS NOT NULL LIMIT 1`,
+        )
+        .get(run.id) as { paused_reason?: string | null } | undefined;
+      if (pausedRow?.paused_reason) return true;
+    } catch {
+      // Older test harnesses may omit task_acceptance_state.
+    }
+    try {
+      const handoffRow = ctx.db
+        .prepare(
+          `SELECT status FROM subagent_handoffs
+           WHERE run_id = ? ORDER BY rowid DESC LIMIT 1`,
+        )
+        .get(run.id) as { status?: string } | undefined;
+      if (handoffRow?.status === 'blocked_needs_user') return true;
+    } catch {
+      // Older test harnesses may omit subagent_handoffs.
+    }
+    return false;
+  };
+
   return {
     delegate_worker: tool({
       description: TOOL_REGISTRY['delegate_worker']!.description,
@@ -469,6 +517,7 @@ export function createRunTools(ctx: InteractionToolsContext): {
               readonly status: string;
               readonly agent_role: string;
               readonly recovery_state_json: string | null;
+              readonly acceptance_status?: string | null | undefined;
             }
           | undefined;
         if (retryOfRunId) {
@@ -482,7 +531,7 @@ export function createRunTools(ctx: InteractionToolsContext): {
           }
           const candidate = ctx.db
             .prepare(
-              'SELECT id, thread_id, status, agent_role, recovery_state_json FROM runs WHERE id = ?',
+              'SELECT id, thread_id, status, agent_role, recovery_state_json, acceptance_status FROM runs WHERE id = ?',
             )
             .get(retryOfRunId) as
             | {
@@ -491,6 +540,7 @@ export function createRunTools(ctx: InteractionToolsContext): {
                 status: string;
                 agent_role: string;
                 recovery_state_json: string | null;
+                acceptance_status: string | null;
               }
             | undefined;
           if (
@@ -504,11 +554,14 @@ export function createRunTools(ctx: InteractionToolsContext): {
               error: `找不到当前对话中可复用的历史任务「${retryOfRunId}」。`,
             };
           }
-          if (!['failed', 'interrupted', 'cancelled'].includes(candidate.status)) {
+          const canRetryCandidate =
+            ['failed', 'interrupted', 'cancelled'].includes(candidate.status) ||
+            isRetryableBlockedCompletedRun(candidate);
+          if (!canRetryCandidate) {
             return {
               ok: false,
               error_code: 'ERR_CONFLICT',
-              error: `任务「${retryOfRunId}」当前状态为 ${candidate.status}，retry_of_run_id 仅用于失败、中断或已取消的任务重试。`,
+              error: `任务「${retryOfRunId}」当前状态为 ${candidate.status}，retry_of_run_id 仅用于失败、中断、阻塞或已取消的任务重试。`,
             };
           }
           if (
@@ -762,16 +815,19 @@ export function createRunTools(ctx: InteractionToolsContext): {
               ? rawActive.filter((r) => readRunOriginChannel(r.id) === 'inbound_email')
               : rawActive;
           if (active.length === 0 && action === 'redo') {
-            const rawFailed = ctx.db
+            const rawRedoCandidates = ctx.db
               .prepare(
                 `SELECT * FROM runs
                  WHERE thread_id = ? AND parent_run_id IS NULL
                    AND agent_role = 'worker'
-                   AND status = 'failed'
-                 ORDER BY updated_at DESC LIMIT 10`,
+                   AND status IN ('failed', 'completed')
+                 ORDER BY updated_at DESC LIMIT 20`,
               )
               .all(ctx.threadId) as unknown as RunRow[];
-            const failed = rawFailed.filter((r) => {
+            const failed = rawRedoCandidates.filter((r) => {
+              if (r.status !== 'failed' && !isRetryableBlockedCompletedRun(r)) {
+                return false;
+              }
               if (
                 ctx.originChannel === 'inbound_email' &&
                 readRunOriginChannel(r.id) !== 'inbound_email'
@@ -910,7 +966,11 @@ export function createRunTools(ctx: InteractionToolsContext): {
               };
             }
           } else if (action === 'redo') {
-            if (target.status !== 'interrupted' && target.status !== 'failed') {
+            if (
+              target.status !== 'interrupted' &&
+              target.status !== 'failed' &&
+              !isRetryableBlockedCompletedRun(target)
+            ) {
               result = {
                 ok: false,
                 error: `任务「${target.title}」当前状态为 ${target.status}，无法重新开始。`,

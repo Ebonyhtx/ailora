@@ -82,6 +82,7 @@ export interface ClassifiedModelError {
     | 'prompt_cache_key'
     | 'stream_options'
     | 'cache_control'
+    | 'tool_choice'
     | undefined;
   readonly reasoningReplayRejected?: boolean | undefined;
 }
@@ -379,6 +380,15 @@ export function estimateCostUsd(route: ModelRouteCandidate, usage: TokenCostInpu
 const BILLING_ERROR_RE =
   /insufficient[_\s]?(?:balance|funds|credits?)|billing|payment|out of credits?|credit balance|余额不足|账户余额|余额用尽|欠费|请充值/i;
 
+function isThinkingToolChoiceConflictMessage(message: string): boolean {
+  return (
+    /thinking[\s\S]{0,160}tool[_\s]?choice|tool[_\s]?choice[\s\S]{0,160}thinking/i.test(message) &&
+    /(?:may not|cannot|can't|not (?:be )?(?:enabled|supported|allowed|compatible)|incompatible|conflict|forces? tool|forced tool|invalid|disallowed|forbidden|unsupported)/i.test(
+      message,
+    )
+  );
+}
+
 export function classifyErrorDetails(error: unknown, traceId?: string): ClassifiedModelError {
   if (error instanceof AiloraError) {
     const errorClass: ModelErrorClass =
@@ -423,19 +433,25 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
     const reasoningReplayRejected =
       status === 400 && isReasoningReplayRejectedMessage(combinedMessage);
     const unsupportedFieldMessage = isUnsupportedReasoningFieldMessage(error.message);
+    const thinkingToolChoiceConflict =
+      status === 400 &&
+      !reasoningReplayRejected &&
+      isThinkingToolChoiceConflictMessage(combinedMessage);
     const rejectedFieldHint =
       status === 400 && !reasoningReplayRejected
-        ? /prompt[_\s]?cache[_\s]?key/i.test(error.message)
-          ? 'prompt_cache_key'
-          : /stream[_\s]?options|include[_\s]?usage/i.test(error.message)
-            ? 'stream_options'
-            : /cache[_\s]?control/i.test(error.message)
-              ? 'cache_control'
-              : /reasoning[_\s]?content/i.test(error.message) && unsupportedFieldMessage
-                ? 'reasoning_content'
-                : /reasoning[_\s]?effort|thinking/i.test(error.message) && unsupportedFieldMessage
-                  ? 'reasoning_effort'
-                  : undefined
+        ? thinkingToolChoiceConflict
+          ? 'tool_choice'
+          : /prompt[_\s]?cache[_\s]?key/i.test(error.message)
+            ? 'prompt_cache_key'
+            : /stream[_\s]?options|include[_\s]?usage/i.test(error.message)
+              ? 'stream_options'
+              : /cache[_\s]?control/i.test(error.message)
+                ? 'cache_control'
+                : /reasoning[_\s]?content/i.test(error.message) && unsupportedFieldMessage
+                  ? 'reasoning_content'
+                  : /reasoning[_\s]?effort|thinking/i.test(error.message) && unsupportedFieldMessage
+                    ? 'reasoning_effort'
+                    : undefined
         : undefined;
 
     if (status === 401 || status === 403) {
@@ -536,7 +552,14 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
     }
     const code: AiloraErrorCode = error.isRetryable ? 'ERR_LLM_RATE_LIMIT' : 'ERR_LLM_INVALID';
     return {
-      error: new AiloraError(code, error.message, { traceId, httpStatus: status, cause: error }),
+      error: new AiloraError(code, error.message, {
+        traceId,
+        httpStatus: status,
+        ...(thinkingToolChoiceConflict
+          ? { details: { reason: 'thinking_tool_choice_conflict' } }
+          : {}),
+        cause: error,
+      }),
       errorClass: status === 400 ? 'invalid_request' : error.isRetryable ? 'rate_limit' : 'unknown',
       cooldownMs: error.isRetryable ? 15_000 : 0,
       ...(rejectedFieldHint ? { rejectedFieldHint } : {}),

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { ModelMessage } from 'ai';
+import { asSchema, type ModelMessage } from 'ai';
 import {
   formatAppDeliveryContractForVerifier,
   toolsForProfileNames,
@@ -11,9 +11,11 @@ import type { WorkerExecutionContext, WorkerRunResult, WorkerTaskSpec } from '..
 import { createBuiltinWorkerTools } from '../builtin-tools.js';
 import {
   estimateMessagesTokens,
+  estimateTextTokens,
   resolveBoundContextWindow,
   resolveWorkerCompactionThresholds,
 } from '../context-compaction.js';
+import { buildProviderOptionsForRoute, type ModelRouteCandidate } from '../../llm/catalog.js';
 import { projectModelText } from '../../llm/projection.js';
 import type { EvaluatorSession } from './session.js';
 import {
@@ -26,6 +28,96 @@ const EVALUATOR_RECENT_MESSAGES = 8;
 const EVALUATOR_COMPACTION_EVIDENCE_LIMIT = 48;
 const EVALUATOR_COMPACTION_ACK =
   '[Earlier evaluator tool steps compacted into the following evidence summary.]';
+
+interface SerializedToolDefInput {
+  readonly description?: unknown;
+  readonly inputSchema?: unknown;
+  readonly parameters?: unknown;
+}
+
+/**
+ * Estimates the provider-facing token footprint of exposed tool schemas (sorted tool name,
+ * description, and JSON Schema) using the shared CJK/Latin-aware `estimateTextTokens` estimator
+ * so worker and evaluator compaction triggers accurately account for tool-definition overhead.
+ */
+export function estimateSerializedToolsTokens(tools: Readonly<Record<string, unknown>>): number {
+  const entries = Object.entries(tools)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([name, raw]) => {
+      const definition = (raw && typeof raw === 'object' ? raw : {}) as SerializedToolDefInput;
+      const schemaRaw = definition.inputSchema ?? definition.parameters;
+      let inputSchema: unknown = null;
+      if (schemaRaw !== undefined && schemaRaw !== null) {
+        try {
+          inputSchema = asSchema(schemaRaw as Parameters<typeof asSchema>[0]).jsonSchema;
+        } catch {
+          inputSchema = { type: 'unknown' };
+        }
+      }
+      return {
+        name,
+        description: typeof definition.description === 'string' ? definition.description : '',
+        inputSchema,
+      };
+    });
+  if (entries.length === 0) return 0;
+  return estimateTextTokens(JSON.stringify(entries));
+}
+
+/**
+ * Determines the evaluator's `toolChoice` while respecting Anthropic extended/adaptive thinking
+ * constraints (Anthropic rejects forced `tool_choice: { type: 'any' }` / `'required'` when
+ * thinking is enabled). Pairs with the gateway-level downgrade so both primary and fallback
+ * Anthropic thinking routes run cleanly without HTTP 400.
+ */
+export function resolveEvaluatorToolChoice(
+  route: Pick<
+    ModelRouteCandidate,
+    | 'provider'
+    | 'templateId'
+    | 'baseUrl'
+    | 'modelId'
+    | 'apiProtocol'
+    | 'modelKind'
+    | 'reasoningEffort'
+    | 'reasoningLevels'
+    | 'reasoningParamMap'
+    | 'capabilities'
+  > | null,
+): 'auto' | 'required' {
+  if (!route) return 'required';
+  try {
+    const providerOpts = buildProviderOptionsForRoute(route);
+    const anthropicSection = providerOpts?.['anthropic'];
+    const thinking =
+      anthropicSection && typeof anthropicSection === 'object'
+        ? (anthropicSection['thinking'] as Record<string, unknown> | undefined)
+        : undefined;
+    if (
+      thinking &&
+      typeof thinking === 'object' &&
+      (thinking['type'] === 'enabled' || thinking['type'] === 'adaptive')
+    ) {
+      return 'auto';
+    }
+  } catch {
+    // Fall back to 'required' if route options cannot be inspected.
+  }
+  return 'required';
+}
+
+function isThinkingToolChoiceConflict(
+  code: string,
+  details: Record<string, unknown>,
+  message: string,
+): boolean {
+  if (details['reason'] === 'thinking_tool_choice_conflict') return true;
+  return (
+    code === 'ERR_LLM_INVALID' &&
+    /thinking/i.test(message) &&
+    /tool_choice|tool choice|forces? tool/i.test(message)
+  );
+}
 
 export interface EvaluatorStreamProgressOptions {
   readonly onStreamProgress?: ((event: LlmStreamActivityEvent) => void) | undefined;
@@ -507,7 +599,14 @@ export async function executeCleanRoomEvaluator(
     .digest('hex');
   const contextWindow = resolveBoundContextWindow(ctx.gateway, evalScenario, evalModelTier);
   const compactionThresholds = resolveWorkerCompactionThresholds(contextWindow);
-  const systemTokens = estimateMessagesTokens([], systemPrompt);
+  const systemTokens =
+    estimateMessagesTokens([], systemPrompt) + estimateSerializedToolsTokens(tools);
+  const primaryRoute =
+    typeof ctx.gateway.getPrimaryRouteMeta === 'function'
+      ? ctx.gateway.getPrimaryRouteMeta(evalScenario, evalModelTier).route
+      : null;
+  let activeToolChoice: 'auto' | 'required' = resolveEvaluatorToolChoice(primaryRoute);
+  let downgradedToolChoiceForThinking = false;
   const onStreamProgress = options?.onStreamProgress ?? ctx.onStreamProgress;
   const userPrompt = buildEvaluatorUserPrompt(spec, evaluator);
   const messages: ModelMessage[] = [{ role: 'user', content: userPrompt }];
@@ -561,9 +660,10 @@ export async function executeCleanRoomEvaluator(
           system: systemPrompt,
           messages,
           tools,
-          // The evaluator is a tool-only loop: require a tool call on every step so prose-only
-          // turns cannot waste a full-context model round or force re-prompting.
-          toolChoice: 'required',
+          // The evaluator is a tool-only loop: require a tool call when compatible, and use
+          // 'auto' when Anthropic thinking forbids forced tool_choice (paired with gateway-level
+          // downgrade and prose-round recovery below).
+          toolChoice: activeToolChoice,
           maxSteps: 6,
           stopWhenToolNames: ['submit_verdict'],
           maxOutputTokens: 4096,
@@ -590,6 +690,16 @@ export async function executeCleanRoomEvaluator(
           typeof error.details === 'object'
             ? (error.details as Record<string, unknown>)
             : {};
+        if (
+          activeToolChoice === 'required' &&
+          !downgradedToolChoiceForThinking &&
+          isThinkingToolChoiceConflict(code, details, message)
+        ) {
+          activeToolChoice = 'auto';
+          downgradedToolChoiceForThinking = true;
+          round -= 1;
+          continue;
+        }
         const budgetExceeded =
           details['reason'] === 'run_budget_exceeded' ||
           details['reason'] === 'retry_budget_exceeded';
@@ -690,7 +800,7 @@ export async function executeCleanRoomEvaluator(
       }
       // Compaction rewrites the transcript tail and breaks provider prefix caching, so it only
       // runs when the bound model's dynamic contextWindow trigger (70%) is exceeded.
-      if (estimateMessagesTokens(messages, systemPrompt) > compactionThresholds.triggerTokens) {
+      if (systemTokens + estimateMessagesTokens(messages) > compactionThresholds.triggerTokens) {
         const fuse = evaluator.observeCompactionCycle();
         if (fuse.triggered) {
           const verdict = evaluator.finalizeVerdict('env_unavailable');

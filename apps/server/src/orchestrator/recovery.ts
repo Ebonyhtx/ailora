@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
@@ -10,7 +11,11 @@ import {
   type RunStatus,
   type SpawnRunCommand,
 } from '@ailora/protocol';
-import { seedWorkspaceFromPriorRun, type SeedWorkspaceResult } from '../config/workspace-fs.js';
+import {
+  resolveSafeDataPath,
+  seedWorkspaceFromPriorRun,
+  type SeedWorkspaceResult,
+} from '../config/workspace-fs.js';
 import {
   appendAuditLog,
   appendEventLog,
@@ -434,6 +439,39 @@ export type QuiesceRunSandboxJobsFn = (runIds: readonly string[]) => Promise<voi
  * `dataDir` is supplied (ADR-0088). An `interrupted` source Run transitions to `cancelled`; a
  * `failed` source Run preserves its honest `failed` status while recording `redone_as_run_id`.
  */
+function isRedoableRun(db: DatabaseSync, run: RunRow): boolean {
+  if (run.status === 'interrupted' || run.status === 'failed') return true;
+  // Backward compatibility for historical blocked-unfinished rows (`billing_quota`,
+  // `env_unavailable`, etc.) recorded before 3A mapped them cleanly to `failed`.
+  if (run.status !== 'completed') return false;
+  if (run.acceptance_status === 'failed' || run.acceptance_status === 'env_unavailable') {
+    return true;
+  }
+  try {
+    const stateRow = db
+      .prepare(
+        `SELECT paused_reason FROM task_acceptance_state
+         WHERE root_run_id = ? AND paused_reason IS NOT NULL LIMIT 1`,
+      )
+      .get(run.id) as { paused_reason: string | null } | undefined;
+    if (stateRow?.paused_reason) return true;
+  } catch {
+    // Ignore in minimal DB fixtures without task_acceptance_state.
+  }
+  return false;
+}
+
+function cleanupPartialWorkspaceDir(dataDir: string, runId: string): void {
+  for (const subdir of [`tasks/${runId}`, `tasks/${runId}-home`]) {
+    try {
+      const safe = resolveSafeDataPath(dataDir, subdir);
+      rmSync(safe.absPath, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup after aborted redo.
+    }
+  }
+}
+
 export async function redoInterruptedRun(input: {
   readonly db: DatabaseSync;
   readonly store: RunStore;
@@ -447,7 +485,7 @@ export async function redoInterruptedRun(input: {
   const nowIso = input.nowIso ?? new Date().toISOString();
   const sourceBefore = input.store.requireRun(input.runId);
   rejectNonWorkerRecoveryRun(sourceBefore, 'redo');
-  if (sourceBefore.status !== 'interrupted' && sourceBefore.status !== 'failed') {
+  if (!isRedoableRun(input.db, sourceBefore)) {
     throw new AiloraError(
       'ERR_CONFLICT',
       `Run "${sourceBefore.id}" is ${sourceBefore.status} and cannot be redone`,
@@ -470,10 +508,10 @@ export async function redoInterruptedRun(input: {
         // Best-effort: active sandbox_jobs rows still block workspace seeding below.
       }
     }
-    const txResult = withImmediateTx(input.db, () => {
+    return withImmediateTx(input.db, () => {
       const source = input.store.requireRun(input.runId);
       rejectNonWorkerRecoveryRun(source, 'redo');
-      if (source.status !== 'interrupted' && source.status !== 'failed') {
+      if (!isRedoableRun(input.db, source)) {
         throw new AiloraError(
           'ERR_CONFLICT',
           `Run "${source.id}" is ${source.status} and cannot be redone`,
@@ -554,7 +592,7 @@ export async function redoInterruptedRun(input: {
         | undefined;
       const workerAdapter =
         sourceExecution?.worker_adapter &&
-        ['builtin', 'codex', 'claude_code', 'acp', 'http_agent'].includes(
+        ['builtin', 'codex', 'claude_code', 'acp', 'a2a', 'http_agent'].includes(
           sourceExecution.worker_adapter,
         )
           ? sourceExecution.worker_adapter
@@ -703,44 +741,47 @@ export async function redoInterruptedRun(input: {
         });
       }
 
+      // Complete workspace seeding BEFORE the transaction commits `newRun` as `queued`, so no
+      // concurrent drain can ever pick up the run against an empty or half-copied workspace.
+      let workspaceSeed: SeedWorkspaceResult | undefined;
+      if (input.dataDir) {
+        try {
+          workspaceSeed = seedWorkspaceFromPriorRun({
+            dataDir: input.dataDir,
+            sourceRunId: updatedSource.id,
+            targetRunId: newRun.id,
+            mode: 'full',
+            sourceHasActiveJobs: hasActiveSandboxJobsForRun(input.db, updatedSource.id),
+          });
+          if (workspaceSeed.seeded) {
+            input.db
+              .prepare(
+                `INSERT INTO run_context (run_id, key, value_json, updated_at)
+               VALUES (?, 'workspace_seed', ?, ?)
+               ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+              )
+              .run(
+                newRun.id,
+                JSON.stringify({
+                  source_run_id: updatedSource.id,
+                  ...workspaceSeed,
+                  seeded_at: nowIso,
+                }),
+                nowIso,
+              );
+          }
+        } catch (err) {
+          cleanupPartialWorkspaceDir(input.dataDir, newRun.id);
+          throw err;
+        }
+      }
+
       return {
         newRun: input.store.requireRun(newRun.id),
         sourceRun: updatedSource,
+        ...(workspaceSeed ? { workspaceSeed } : {}),
       };
     });
-
-    if (!input.dataDir) return txResult;
-    const workspaceSeed = seedWorkspaceFromPriorRun({
-      dataDir: input.dataDir,
-      sourceRunId: txResult.sourceRun.id,
-      targetRunId: txResult.newRun.id,
-      mode: 'full',
-      sourceHasActiveJobs: hasActiveSandboxJobsForRun(input.db, txResult.sourceRun.id),
-    });
-    if (workspaceSeed.seeded) {
-      try {
-        withImmediateTx(input.db, () => {
-          input.db
-            .prepare(
-              `INSERT INTO run_context (run_id, key, value_json, updated_at)
-             VALUES (?, 'workspace_seed', ?, ?)
-             ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-            )
-            .run(
-              txResult.newRun.id,
-              JSON.stringify({
-                source_run_id: txResult.sourceRun.id,
-                ...workspaceSeed,
-                seeded_at: nowIso,
-              }),
-              nowIso,
-            );
-        });
-      } catch {
-        // Non-fatal metadata record.
-      }
-    }
-    return { ...txResult, workspaceSeed };
   } finally {
     redoInProgress.delete(sourceBefore.id);
   }

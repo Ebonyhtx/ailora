@@ -819,7 +819,7 @@ describe('ADR-0117 multi-step main-turn prose stitching & delegate_worker receip
     return out;
   }
 
-  it('inserts \\n\\n between pre-tool and post-tool prose and sets already_acknowledged_to_user: true on delegate_worker', async () => {
+  it('inserts \\n\\n between pre-tool and post-tool prose and sets already_acknowledged_to_user: true on delegate_worker in multi-step turns', async () => {
     const h = createRouterHarness((callIndex) => {
       if (callIndex === 0) {
         return simulateReadableStream({
@@ -827,6 +827,12 @@ describe('ADR-0117 multi-step main-turn prose stitching & delegate_worker receip
             { type: 'text-start', id: 't1' },
             { type: 'text-delta', id: 't1', delta: '好的，我马上去帮你做这个计时器。' },
             { type: 'text-end', id: 't1' },
+            {
+              type: 'tool-call',
+              toolCallId: 'tc_recall_pre',
+              toolName: 'recall_messages',
+              input: JSON.stringify({ query: '番茄钟' }),
+            },
             {
               type: 'tool-call',
               toolCallId: 'tc_delegate_pre',

@@ -15,6 +15,7 @@ import {
 } from './catalog.js';
 import {
   deriveUsageScope,
+  estimatePromptTextTokens,
   normalizeUsage,
   type GenerateChatRequest,
   type ModelLayer,
@@ -81,6 +82,26 @@ export function getRepairWindowCostUsd(
   return total;
 }
 
+export const WARM_CACHE_PREFIX_CONSERVATIVE_RATIO = 0.75;
+export const MIN_CACHEABLE_PREFIX_TOKENS = 1_024;
+
+/**
+ * Character-based upper-bound token estimate for serialized prompt/tool payloads using Ailora's
+ * CJK/Latin-aware `estimatePromptTextTokens` estimator (avoiding `Buffer.byteLength`'s 3–5×
+ * UTF-8 inflation on CJK text). Real `model_usage` accumulation remains the final hard gate
+ * whenever `max_cost_usd > 0`.
+ */
+export function estimatePayloadTokensUpperBound(payload: unknown, overheadTokens = 256): number {
+  const overhead = Math.max(0, Math.floor(overheadTokens));
+  if (payload === undefined || payload === null) return overhead;
+  try {
+    const serialized = typeof payload === 'string' ? payload : (JSON.stringify(payload) ?? '');
+    return estimatePromptTextTokens(serialized) + overhead;
+  } catch {
+    return 16_384;
+  }
+}
+
 export function readRepairCostGuard(
   db: DatabaseSync,
   runId: string | undefined,
@@ -99,9 +120,22 @@ export function readRepairCostGuard(
         remaining_usd?: unknown;
         excluded_run_ids?: unknown;
       };
+      // Explicit `null`, non-finite, or `<= 0` repair cost guards denote unlimited budget
+      // (matching `readTaskBudgetGuard`'s `max_cost_usd <= 0` convention); never coerce `null`
+      // to `$0` and abort the run. Finite positive `> 0` caps remain strictly enforced.
+      if (
+        typeof guard.remaining_usd !== 'number' ||
+        !Number.isFinite(guard.remaining_usd) ||
+        guard.remaining_usd <= 0
+      ) {
+        continue;
+      }
       const baselineRunCostUsd =
-        typeof guard.baseline_run_cost_usd === 'number' ? guard.baseline_run_cost_usd : 0;
-      const remainingUsd = typeof guard.remaining_usd === 'number' ? guard.remaining_usd : 0;
+        typeof guard.baseline_run_cost_usd === 'number' &&
+        Number.isFinite(guard.baseline_run_cost_usd)
+          ? guard.baseline_run_cost_usd
+          : 0;
+      const remainingUsd = guard.remaining_usd;
       const excludedRunIds = Array.isArray(guard.excluded_run_ids)
         ? guard.excluded_run_ids.filter((id): id is string => typeof id === 'string')
         : [];
@@ -341,7 +375,15 @@ export function buildStepExecutionControls(
     req.maxTotalOutputTokens,
     outputBudgetContext,
   );
-  const inferredContextWindow = inferModelCapabilities(candidate).contextWindow;
+  const inferredMeta = inferModelCapabilities(candidate);
+  const inferredContextWindow = inferredMeta.contextWindow;
+  const promptCachingEnabled =
+    candidate.capabilities?.promptCaching === false
+      ? false
+      : inferredMeta.capabilities.promptCaching === true ||
+        (candidate.cacheReadCostPer1M !== undefined &&
+          candidate.cacheReadCostPer1M >= 0 &&
+          candidate.cacheReadCostPer1M < candidate.inputCostPer1M);
   const repairGuard = readRepairCostGuard(db, req.runId);
   const repairSpentBefore = repairGuard
     ? Math.max(0, repairGuard.treeCostUsd - repairGuard.baselineRunCostUsd)
@@ -349,20 +391,18 @@ export function buildStepExecutionControls(
   const taskGuard = readTaskBudgetGuard(db, req.runId);
   const taskSpentBefore = taskGuard?.treeCostUsd ?? 0;
 
-  const estimatePromptTokensUpperBound = (payload: unknown): number => {
-    try {
-      return Buffer.byteLength(JSON.stringify(payload) ?? '', 'utf8') + 1024;
-    } catch {
-      return 16_384;
-    }
-  };
-  const estimateInputCostUsd = (inputTokens: number): number =>
-    estimateCostUsd(candidate, {
-      inputTokens: Math.max(0, Math.ceil(inputTokens)),
+  const estimateInputCostUsd = (inputTokens: number, cachedPrefixTokens = 0): number => {
+    const totalInput = Math.max(0, Math.ceil(inputTokens));
+    const cacheRead = promptCachingEnabled
+      ? Math.min(totalInput, Math.max(0, Math.floor(cachedPrefixTokens)))
+      : 0;
+    return estimateCostUsd(candidate, {
+      inputTokens: totalInput,
       outputTokens: 0,
-      cacheReadTokens: 0,
+      cacheReadTokens: cacheRead,
       timestamp: new Date().toISOString(),
     });
+  };
   const outputPricePerToken =
     estimateCostUsd(candidate, {
       inputTokens: 0,
@@ -370,16 +410,52 @@ export function buildStepExecutionControls(
       cacheReadTokens: 0,
       timestamp: new Date().toISOString(),
     }) / 1_000_000;
-  const affordableOutputTokens = (remainingUsd: number, promptTokensUpperBound: number): number => {
+  const affordableOutputTokens = (
+    remainingUsd: number,
+    promptTokensUpperBound: number,
+    cachedPrefixTokens = 0,
+  ): number => {
     if (remainingUsd <= 1e-9) return 0;
     if (!(outputPricePerToken > 0)) return Number.POSITIVE_INFINITY;
-    const inputCost = estimateInputCostUsd(promptTokensUpperBound);
+    const inputCost = estimateInputCostUsd(promptTokensUpperBound, cachedPrefixTokens);
     const available = remainingUsd - inputCost - 1e-9;
     if (available <= 0) return 0;
     // Leave one token of price-rounding margin; fail closed instead of forcing a call
     // that cannot fit even one output token.
     const tokens = Math.floor(available / outputPricePerToken) - 1;
     return tokens >= 1 ? tokens : 0;
+  };
+  const estimatePromptBudget = (input: {
+    readonly instructions: unknown;
+    readonly prompt?: string | undefined;
+    readonly messages: readonly ModelMessage[];
+    readonly tools?: ToolSet | undefined;
+    readonly warm: boolean;
+    readonly observedCacheReadTokens?: number | undefined;
+  }): { readonly totalTokens: number; readonly cachedPrefixTokens: number } => {
+    const staticPrefixTokens =
+      (input.instructions !== undefined && input.instructions !== null && input.instructions !== ''
+        ? estimatePayloadTokensUpperBound(input.instructions, 0)
+        : 0) + (input.tools ? estimatePayloadTokensUpperBound(input.tools, 0) : 0);
+    const priorMessages = input.messages.length > 1 ? input.messages.slice(0, -1) : [];
+    const trailingMessage =
+      input.messages.length > 0 ? input.messages[input.messages.length - 1] : undefined;
+    const priorMessagesTokens =
+      priorMessages.length > 0 ? estimatePayloadTokensUpperBound(priorMessages, 0) : 0;
+    const trailingTokens =
+      (trailingMessage !== undefined ? estimatePayloadTokensUpperBound(trailingMessage, 0) : 0) +
+      (input.prompt ? estimatePayloadTokensUpperBound(input.prompt, 0) : 0);
+    const totalTokens = staticPrefixTokens + priorMessagesTokens + trailingTokens + 256;
+    const cacheablePrefixTokens = staticPrefixTokens + priorMessagesTokens;
+    const observedCacheRead = Math.max(0, Math.floor(input.observedCacheReadTokens ?? 0));
+    const cachedPrefixTokens =
+      promptCachingEnabled && input.warm && cacheablePrefixTokens >= MIN_CACHEABLE_PREFIX_TOKENS
+        ? Math.max(
+            observedCacheRead,
+            Math.floor(cacheablePrefixTokens * WARM_CACHE_PREFIX_CONSERVATIVE_RATIO),
+          )
+        : observedCacheRead;
+    return { totalTokens, cachedPrefixTokens };
   };
   const totalOutputTokens = (
     steps: ReadonlyArray<{ readonly usage: LanguageModelUsage }>,
@@ -402,6 +478,26 @@ export function buildStepExecutionControls(
   if (outputCap !== undefined) {
     initialMaxOutputTokens = Math.min(initialMaxOutputTokens, toSdkStepTokens(outputCap));
   }
+  let cachedInitialPromptBudget:
+    { readonly totalTokens: number; readonly cachedPrefixTokens: number } | undefined;
+  const getInitialPromptBudget = () => {
+    if (!cachedInitialPromptBudget) {
+      const initialMessages = hinted.messages ?? req.messages ?? [];
+      const priorSlice = initialMessages.length > 1 ? initialMessages.slice(0, -1) : [];
+      const hasWarmHistory =
+        taskSpentBefore > 0 ||
+        repairSpentBefore > 0 ||
+        priorSlice.some((m) => m.role === 'assistant' || m.role === 'tool');
+      cachedInitialPromptBudget = estimatePromptBudget({
+        instructions: hinted.system ?? req.system ?? '',
+        prompt: req.prompt ?? '',
+        messages: initialMessages,
+        tools: sortedTools,
+        warm: hasWarmHistory,
+      });
+    }
+    return cachedInitialPromptBudget;
+  };
   if (repairGuard) {
     const remainingBudget = repairGuard.remainingUsd - repairSpentBefore;
     if (remainingBudget <= 1e-9) {
@@ -412,13 +508,8 @@ export function buildStepExecutionControls(
         repairGuard.remainingUsd,
       );
     }
-    const promptUpper = estimatePromptTokensUpperBound({
-      system: hinted.system ?? req.system ?? '',
-      prompt: req.prompt ?? '',
-      messages: hinted.messages ?? req.messages ?? [],
-      tools: sortedTools ?? null,
-    });
-    const affordable = affordableOutputTokens(remainingBudget, promptUpper);
+    const { totalTokens, cachedPrefixTokens } = getInitialPromptBudget();
+    const affordable = affordableOutputTokens(remainingBudget, totalTokens, cachedPrefixTokens);
     if (affordable <= 0) {
       throwRetryBudgetExceeded(
         req.traceId,
@@ -440,13 +531,8 @@ export function buildStepExecutionControls(
         taskGuard.maxCostUsd,
       );
     }
-    const promptUpper = estimatePromptTokensUpperBound({
-      system: hinted.system ?? req.system ?? '',
-      prompt: req.prompt ?? '',
-      messages: hinted.messages ?? req.messages ?? [],
-      tools: sortedTools ?? null,
-    });
-    const affordable = affordableOutputTokens(remainingBudget, promptUpper);
+    const { totalTokens, cachedPrefixTokens } = getInitialPromptBudget();
+    const affordable = affordableOutputTokens(remainingBudget, totalTokens, cachedPrefixTokens);
     if (affordable <= 0) {
       throwSubtreeBudgetExceeded(
         req.traceId,
@@ -474,6 +560,22 @@ export function buildStepExecutionControls(
     const predicate = req.stopWhen;
     stopConditions.push(() => Boolean(predicate()));
   }
+  const estimateNextStepInputCostUsd = (lastStep: {
+    readonly usage: LanguageModelUsage;
+    readonly toolResults?: unknown;
+  }): number => {
+    const lastUsage = normalizeUsage(lastStep.usage);
+    const toolResultTokens = estimatePayloadTokensUpperBound(lastStep.toolResults ?? [], 0);
+    const nextInputUpper = lastUsage.inputTokens + lastUsage.outputTokens + toolResultTokens + 128;
+    const warmCachedPrefix =
+      promptCachingEnabled && lastUsage.inputTokens >= MIN_CACHEABLE_PREFIX_TOKENS
+        ? Math.max(
+            lastUsage.cacheReadTokens,
+            Math.floor(lastUsage.inputTokens * WARM_CACHE_PREFIX_CONSERVATIVE_RATIO),
+          )
+        : lastUsage.cacheReadTokens;
+    return estimateInputCostUsd(nextInputUpper, warmCachedPrefix);
+  };
   if (repairGuard) {
     stopConditions.push(({ steps }) => {
       const spent = repairSpentBefore + stepsCostUsd(steps);
@@ -481,16 +583,7 @@ export function buildStepExecutionControls(
       if (remaining <= 1e-9) return true;
       const lastStep = steps[steps.length - 1];
       if (!lastStep) return false;
-      const lastUsage = normalizeUsage(lastStep.usage);
-      let toolResultBytes = 0;
-      try {
-        toolResultBytes = Buffer.byteLength(JSON.stringify(lastStep.toolResults ?? []), 'utf8');
-      } catch {
-        toolResultBytes = 16_384;
-      }
-      const nextInputUpper =
-        lastUsage.inputTokens + lastUsage.outputTokens + toolResultBytes + 1024;
-      const nextInputCost = estimateInputCostUsd(nextInputUpper);
+      const nextInputCost = estimateNextStepInputCostUsd(lastStep);
       return remaining <= nextInputCost + outputPricePerToken + 1e-9;
     });
   }
@@ -501,16 +594,7 @@ export function buildStepExecutionControls(
       if (remaining <= 1e-9) return true;
       const lastStep = steps[steps.length - 1];
       if (!lastStep) return false;
-      const lastUsage = normalizeUsage(lastStep.usage);
-      let toolResultBytes = 0;
-      try {
-        toolResultBytes = Buffer.byteLength(JSON.stringify(lastStep.toolResults ?? []), 'utf8');
-      } catch {
-        toolResultBytes = 16_384;
-      }
-      const nextInputUpper =
-        lastUsage.inputTokens + lastUsage.outputTokens + toolResultBytes + 1024;
-      const nextInputCost = estimateInputCostUsd(nextInputUpper);
+      const nextInputCost = estimateNextStepInputCostUsd(lastStep);
       return remaining <= nextInputCost + outputPricePerToken + 1e-9;
     });
   }
@@ -527,17 +611,41 @@ export function buildStepExecutionControls(
           if (outputCap !== undefined) {
             applyStepCap(toSdkStepTokens(outputCap - totalOutputTokens(steps)));
           }
+          let cachedStepPromptBudget:
+            { readonly totalTokens: number; readonly cachedPrefixTokens: number } | undefined;
+          const getStepPromptBudget = () => {
+            if (!cachedStepPromptBudget) {
+              const lastStep = steps[steps.length - 1];
+              const lastUsage = lastStep ? normalizeUsage(lastStep.usage) : undefined;
+              const typedMessages = messages as readonly ModelMessage[];
+              const priorSlice = typedMessages.length > 1 ? typedMessages.slice(0, -1) : [];
+              const warm =
+                steps.length > 0 ||
+                taskSpentBefore > 0 ||
+                repairSpentBefore > 0 ||
+                priorSlice.some((m) => m.role === 'assistant' || m.role === 'tool');
+              cachedStepPromptBudget = estimatePromptBudget({
+                instructions: instructions ?? null,
+                messages: typedMessages,
+                tools: sortedTools,
+                warm,
+                observedCacheReadTokens: lastUsage?.cacheReadTokens,
+              });
+            }
+            return cachedStepPromptBudget;
+          };
           if (repairGuard) {
             const spent = repairSpentBefore + stepsCostUsd(steps);
             const remainingBudget = repairGuard.remainingUsd - spent;
             if (remainingBudget <= 1e-9) {
               applyStepCap(0);
             } else {
-              const promptUpper = estimatePromptTokensUpperBound({
-                instructions: instructions ?? null,
-                messages,
-              });
-              applyStepCap(toSdkStepTokens(affordableOutputTokens(remainingBudget, promptUpper)));
+              const { totalTokens, cachedPrefixTokens } = getStepPromptBudget();
+              applyStepCap(
+                toSdkStepTokens(
+                  affordableOutputTokens(remainingBudget, totalTokens, cachedPrefixTokens),
+                ),
+              );
             }
           }
           if (taskGuard) {
@@ -546,11 +654,12 @@ export function buildStepExecutionControls(
             if (remainingBudget <= 1e-9) {
               applyStepCap(0);
             } else {
-              const promptUpper = estimatePromptTokensUpperBound({
-                instructions: instructions ?? null,
-                messages,
-              });
-              applyStepCap(toSdkStepTokens(affordableOutputTokens(remainingBudget, promptUpper)));
+              const { totalTokens, cachedPrefixTokens } = getStepPromptBudget();
+              applyStepCap(
+                toSdkStepTokens(
+                  affordableOutputTokens(remainingBudget, totalTokens, cachedPrefixTokens),
+                ),
+              );
             }
           }
           if (capActive) {

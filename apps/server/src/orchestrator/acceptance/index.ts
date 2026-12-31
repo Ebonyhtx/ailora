@@ -1521,15 +1521,13 @@ async function runWorkerAcceptancePipeline(
       taskState,
       rootRunId,
       messageRunId: rootWorker ? run.id : null,
-      runEnvelopeStatus:
-        (handoffStatusOverride as string) === 'blocked_needs_user' ? 'completed' : 'failed',
+      runEnvelopeStatus: 'failed',
       acceptanceEnvelope: 'failed',
       nowIso: new Date().toISOString(),
     });
     return {
       res: { ...res, summary: failedPresented.presentationText },
-      runStatus:
-        (handoffStatusOverride as string) === 'blocked_needs_user' ? 'completed' : 'failed',
+      runStatus: 'failed',
       acceptanceStatus:
         (acceptanceStatus as string) === 'env_unavailable' ? 'env_unavailable' : 'failed',
       handoff: failedHandoff,
@@ -1704,13 +1702,13 @@ async function runWorkerAcceptancePipeline(
     taskState,
     rootRunId,
     messageRunId: rootWorker ? run.id : null,
-    runEnvelopeStatus: handoffStatusOverride === 'blocked_needs_user' ? 'completed' : 'failed',
+    runEnvelopeStatus: 'failed',
     acceptanceEnvelope: 'failed',
     nowIso: new Date().toISOString(),
   });
   return {
     res: { ...res, summary: failedPresented.presentationText },
-    runStatus: handoffStatusOverride === 'blocked_needs_user' ? 'completed' : 'failed',
+    runStatus: 'failed',
     acceptanceStatus,
     handoff: failedHandoff,
     routeDecision,
