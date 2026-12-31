@@ -2257,6 +2257,15 @@ export async function planAndRestoreBackup(
         if (!SAFE_BACKUP_BINARY_PREFIXES.some((prefix) => canonicalRel.startsWith(prefix))) {
           continue;
         }
+        const lowerRel = canonicalRel.toLowerCase();
+        if (
+          lowerRel === 'workspace/plugins' ||
+          lowerRel.startsWith('workspace/plugins/') ||
+          lowerRel === 'workspace/plugin-data' ||
+          lowerRel.startsWith('workspace/plugin-data/')
+        ) {
+          continue;
+        }
         if (canonicalRel.startsWith('bundles/') && !allowedBundleBlobPaths.has(canonicalRel)) {
           continue;
         }

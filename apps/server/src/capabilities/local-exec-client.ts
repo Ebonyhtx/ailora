@@ -463,11 +463,25 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       (j) => j.status === 'running' || j.status === 'starting',
     ).length;
     const osProbe = await probeOsSandboxSupport({ env: this.baseEnv });
+    const windowsPosixShellFields =
+      process.platform === 'win32'
+        ? (() => {
+            const winPosixShell = this.getWindowsPosixShell();
+            return {
+              windows_posix_shell_available: winPosixShell !== null,
+              windows_posix_shell_reason:
+                winPosixShell !== null
+                  ? 'windows_posix_shell_ready'
+                  : 'windows_posix_shell_missing',
+            };
+          })()
+        : {};
     return BrokerHealthResponseSchema.parse({
       status: this.disposed ? 'degraded' : 'ok',
       execution_mode: 'local_process',
       os_sandbox_active: osProbe.active,
       os_sandbox_reason: osProbe.reason,
+      ...windowsPosixShellFields,
       active_jobs: this.activeOneShotCount + runningPersistent,
       max_concurrent_jobs: this.maxConcurrentJobs,
       browser_active: false,

@@ -344,6 +344,128 @@ export interface CreateInteractionAppDeps {
   readonly voiceService?: VoiceInteractionService | undefined;
 }
 
+// ADR-0097: Safe read-only Brotli/Gzip compression for `/api/*` JSON responses.
+// Explicitly excludes auth/pairing/ticket/vault/backup/email/capability-token routes
+// as defense-in-depth against compression side channels (BREACH).
+export function isCompressionExcludedApiPath(rawPath: string): boolean {
+  const p = rawPath.toLowerCase().replace(/\/+$/, '') || '/';
+  return (
+    p === '/api/fs' ||
+    p.startsWith('/api/fs/') ||
+    p === '/api/auth' ||
+    p.startsWith('/api/auth/') ||
+    p === '/api/pairing' ||
+    p.startsWith('/api/pairing/') ||
+    p === '/api/ws-ticket' ||
+    p.startsWith('/api/ws-ticket/') ||
+    p === '/api/vault' ||
+    p.startsWith('/api/vault/') ||
+    p === '/api/personal-vault' ||
+    p.startsWith('/api/personal-vault/') ||
+    p === '/api/backup' ||
+    p.startsWith('/api/backup/') ||
+    p === '/api/email-accounts' ||
+    p.startsWith('/api/email-accounts/') ||
+    p === '/api/mailbox' ||
+    p.startsWith('/api/mailbox/') ||
+    p === '/api/webhooks' ||
+    p.startsWith('/api/webhooks/') ||
+    p === '/api/models/credentials' ||
+    p.startsWith('/api/models/credentials/') ||
+    p === '/api/models/vault' ||
+    p.startsWith('/api/models/vault/') ||
+    p === '/api/runner/pairing' ||
+    p.startsWith('/api/runner/pairing/') ||
+    p === '/api/runner/host-agents' ||
+    p.startsWith('/api/runner/host-agents/') ||
+    p === '/api/runner/local-host' ||
+    p.startsWith('/api/runner/local-host/') ||
+    p === '/api/bundle-preview' ||
+    p.startsWith('/api/bundle-preview/') ||
+    (p.startsWith('/api/library/') && p.endsWith('/bundle-preview'))
+  );
+}
+
+/**
+ * Checks RFC 9111 Cache-Control directive token presence (case-insensitive),
+ * skipping quoted-string parameter values so embedded text never causes false matches.
+ */
+function hasCacheControlDirective(headerValue: string, targetDirective: string): boolean {
+  const target = targetDirective.toLowerCase();
+  let i = 0;
+  const len = headerValue.length;
+  while (i < len) {
+    while (
+      i < len &&
+      (headerValue[i] === ',' || headerValue[i] === ' ' || headerValue[i] === '\t')
+    ) {
+      i += 1;
+    }
+    if (i >= len) break;
+    const tokenStart = i;
+    while (
+      i < len &&
+      headerValue[i] !== ',' &&
+      headerValue[i] !== '=' &&
+      headerValue[i] !== ' ' &&
+      headerValue[i] !== '\t'
+    ) {
+      i += 1;
+    }
+    const token = headerValue.slice(tokenStart, i).toLowerCase();
+    if (token === target) return true;
+    let inQuotes = false;
+    while (i < len) {
+      const ch = headerValue[i];
+      if (inQuotes) {
+        if (ch === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (ch === '"') {
+          inQuotes = false;
+        }
+      } else if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        i += 1;
+        break;
+      }
+      i += 1;
+    }
+  }
+  return false;
+}
+
+export function appendNoTransformCacheControl(existing: string | null): string {
+  if (existing === null) return 'no-transform';
+  const trimmed = existing.trim();
+  if (!trimmed) return 'no-transform';
+  if (hasCacheControlDirective(trimmed, 'no-transform')) return existing;
+  const cleaned = trimmed.replace(/,+\s*$/, '');
+  return cleaned ? `${cleaned}, no-transform` : 'no-transform';
+}
+
+function setResponseHeaderSafe(c: { res: Response }, name: string, value: string): void {
+  try {
+    c.res.headers.set(name, value);
+  } catch {
+    if (c.res.status < 200 || c.res.status > 599) return;
+    const headers = new Headers(c.res.headers);
+    headers.set(name, value);
+    const body =
+      c.res.status === 204 || c.res.status === 205 || c.res.status === 304 ? null : c.res.body;
+    c.res = new Response(body, {
+      status: c.res.status,
+      statusText: c.res.statusText,
+      headers,
+    });
+    // Hono's `c.res` setter merges prior `this.#res.headers` back onto the replacement Response;
+    // the replacement Response now has mutable headers, so apply the target header directly.
+    c.res.headers.set(name, value);
+  }
+}
+
 export function createInteractionApp(deps: CreateInteractionAppDeps): {
   readonly app: Hono<HonoEnv>;
   readonly injectWebSocket: NodeWebSocket['injectWebSocket'];
@@ -489,56 +611,24 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   // ADR-0097: Safe read-only Brotli/Gzip compression for `/api/*` JSON responses.
   // Explicitly excludes auth/pairing/ticket/vault/backup/email/capability-token routes
-  // as defense-in-depth against compression side channels (BREACH).
-  const isCompressionExcludedApiPath = (rawPath: string): boolean => {
-    const p = rawPath.toLowerCase().replace(/\/+$/, '') || '/';
-    return (
-      p === '/api/fs' ||
-      p.startsWith('/api/fs/') ||
-      p === '/api/auth' ||
-      p.startsWith('/api/auth/') ||
-      p === '/api/pairing' ||
-      p.startsWith('/api/pairing/') ||
-      p === '/api/ws-ticket' ||
-      p.startsWith('/api/ws-ticket/') ||
-      p === '/api/vault' ||
-      p.startsWith('/api/vault/') ||
-      p === '/api/personal-vault' ||
-      p.startsWith('/api/personal-vault/') ||
-      p === '/api/backup' ||
-      p.startsWith('/api/backup/') ||
-      p === '/api/email-accounts' ||
-      p.startsWith('/api/email-accounts/') ||
-      p === '/api/mailbox' ||
-      p.startsWith('/api/mailbox/') ||
-      p === '/api/webhooks' ||
-      p.startsWith('/api/webhooks/') ||
-      p === '/api/models/credentials' ||
-      p.startsWith('/api/models/credentials/') ||
-      p === '/api/models/vault' ||
-      p.startsWith('/api/models/vault/') ||
-      p === '/api/runner/pairing' ||
-      p.startsWith('/api/runner/pairing/') ||
-      p === '/api/runner/host-agents' ||
-      p.startsWith('/api/runner/host-agents/') ||
-      p === '/api/runner/local-host' ||
-      p.startsWith('/api/runner/local-host/') ||
-      p === '/api/bundle-preview' ||
-      p.startsWith('/api/bundle-preview/') ||
-      (p.startsWith('/api/library/') && p.endsWith('/bundle-preview'))
-    );
-  };
-
+  // as defense-in-depth against compression side channels (BREACH), and marks those
+  // responses `Cache-Control: no-transform` so upstream proxies/CDNs never compress them either.
   app.use('/api/*', async (c, next) => {
     await next();
+    if (isCompressionExcludedApiPath(c.req.path)) {
+      if (c.res.status !== 101) {
+        const nextCacheControl = appendNoTransformCacheControl(c.res.headers.get('cache-control'));
+        setResponseHeaderSafe(c, 'cache-control', nextCacheControl);
+      }
+      return;
+    }
     const method = c.req.method;
     if (method !== 'GET' && method !== 'HEAD') return;
     if (c.res.status !== 200) return;
     if (c.res.headers.has('content-encoding')) return;
     if (c.res.headers.has('content-disposition')) return;
-    const cacheControl = (c.res.headers.get('cache-control') ?? '').toLowerCase();
-    if (cacheControl.includes('no-transform')) return;
-    if (isCompressionExcludedApiPath(c.req.path)) return;
+    const cacheControl = c.res.headers.get('cache-control') ?? '';
+    if (hasCacheControlDirective(cacheControl, 'no-transform')) return;
     const contentType = c.res.headers.get('content-type') ?? '';
     const mediaType = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
     if (mediaType !== 'application/json') return;

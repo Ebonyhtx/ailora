@@ -1,10 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { lstatSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
   DEFAULT_SANDBOX_IMAGE,
   McpOAuthStartResponseSchema,
   McpServerEntrySchema,
+  PluginNameSchema,
   type BrokerExecInput,
   type BrokerExecResponse,
   type InterruptSpec,
@@ -29,6 +32,7 @@ import {
   deriveMcpEntryId,
   expandPluginRuntimeValue,
   mcpDigestInputFromConfig,
+  type McpComponentDigestOptions,
 } from '../config/plugin-format.js';
 import { prepareSandboxWorkspaceDir } from '../config/workspace-fs.js';
 import {
@@ -392,16 +396,6 @@ export class McpRuntimeManager {
       );
     }
     const serverKey = String(config['server_key'] ?? componentKey);
-    const recomputed = computeMcpComponentDigest(
-      String(config['plugin_version'] ?? matched['plugin_version'] ?? '1.0.0'),
-      mcpDigestInputFromConfig(serverKey, config),
-    );
-    if (recomputed !== digest) {
-      throw new AiloraError(
-        'ERR_SKILL_UNTRUSTED',
-        `MCP component "${pluginName}/${componentKey}" digest mismatch`,
-      );
-    }
     const transportRaw = config['transport'];
     const transport: McpServerEntry['transport'] =
       transportRaw === 'stdio'
@@ -411,6 +405,58 @@ export class McpRuntimeManager {
           : transportRaw === 'sse'
             ? 'sse'
             : 'streamable_http';
+    const isPackagedPlugin =
+      sourceType !== 'legacy-mcp' && sourceType !== 'direct_mcp' && sourceType !== 'builtin';
+    let digestOptions: McpComponentDigestOptions | undefined;
+    if (isPackagedPlugin && (transport === 'stdio_sandbox' || transport === 'stdio')) {
+      if (!this.options.dataDir) {
+        throw new AiloraError(
+          'ERR_SKILL_UNTRUSTED',
+          `MCP component "${pluginName}/${componentKey}" cannot verify plugin files without dataDir`,
+        );
+      }
+      const parsedPluginName = PluginNameSchema.safeParse(pluginName);
+      if (!parsedPluginName.success) {
+        throw new AiloraError(
+          'ERR_SKILL_UNTRUSTED',
+          `MCP component "${pluginName}/${componentKey}" has an invalid plugin name`,
+        );
+      }
+      const pluginsRoot = resolve(this.options.dataDir, 'workspace', 'plugins');
+      try {
+        if (lstatSync(pluginsRoot).isSymbolicLink()) {
+          throw new AiloraError(
+            'ERR_SKILL_UNTRUSTED',
+            `MCP component "${pluginName}/${componentKey}" plugins root cannot be a symbolic link`,
+          );
+        }
+      } catch (err) {
+        if (err instanceof AiloraError) throw err;
+        throw new AiloraError(
+          'ERR_SKILL_UNTRUSTED',
+          `MCP component "${pluginName}/${componentKey}" plugins root is unavailable`,
+        );
+      }
+      const pluginRootDir = resolve(pluginsRoot, parsedPluginName.data);
+      if (!pluginRootDir.startsWith(pluginsRoot + sep)) {
+        throw new AiloraError(
+          'ERR_SKILL_UNTRUSTED',
+          `MCP component "${pluginName}/${componentKey}" plugin root escapes plugins directory`,
+        );
+      }
+      digestOptions = { pluginRootDir };
+    }
+    const recomputed = computeMcpComponentDigest(
+      String(config['plugin_version'] ?? matched['plugin_version'] ?? '1.0.0'),
+      mcpDigestInputFromConfig(serverKey, config),
+      digestOptions,
+    );
+    if (recomputed !== digest) {
+      throw new AiloraError(
+        'ERR_SKILL_UNTRUSTED',
+        `MCP component "${pluginName}/${componentKey}" digest mismatch`,
+      );
+    }
     if (sourceType === 'legacy-mcp' || sourceType === 'direct_mcp') {
       const expectedManifest = createHash('sha256')
         .update(`${transport}:${String(config['command_or_url'] ?? '')}`, 'utf8')
@@ -460,8 +506,10 @@ export class McpRuntimeManager {
         : config['elicitation_policy'] === 'deny'
           ? 'deny'
           : 'approval_gated';
+    const entryConfig = { ...config };
+    delete entryConfig['local_script_digests'];
     const entry = McpServerEntrySchema.parse({
-      ...config,
+      ...entryConfig,
       id: entryId,
       name: String(config['name'] ?? matched['display_name'] ?? componentKey),
       transport,

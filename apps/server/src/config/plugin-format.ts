@@ -1,5 +1,14 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
 import { join, posix, resolve, sep } from 'node:path';
 import { readZipArchive } from './zip.js';
 import {
@@ -236,16 +245,455 @@ function computeSkillDigest(
   return hash.digest('hex');
 }
 
+export interface McpComponentDigestOptions {
+  /** In-memory plugin package files (used during parse, staging, and rollback). */
+  readonly files?: ReadonlyMap<string, Buffer> | undefined;
+  /** Installed plugin snapshot root on disk (used during verification, audit, and launch). */
+  readonly pluginRootDir?: string | undefined;
+  /**
+   * Non-runtime fallback for metadata-only updates in stores that do not hold `dataDir`.
+   * Runtime launch and plugin audit MUST always pass `pluginRootDir` and never rely on this.
+   */
+  readonly precomputedFileDigests?: Readonly<Record<string, string>> | undefined;
+}
+
+const OPEN_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
+const PLUGIN_ROOT_PREFIX_RE =
+  /^(?:\$\{(?:PLUGIN_ROOT|CLAUDE_PLUGIN_ROOT)\}|\/plugin-root)(?:[\\/]|$)/;
+const PLUGIN_DATA_PREFIX_RE = /^(?:\$\{PLUGIN_DATA\}|\/plugin-data)(?:[\\/]|$)/;
+const EMBEDDED_PLUGIN_ROOT_RE =
+  /(?:\$\{(?:PLUGIN_ROOT|CLAUDE_PLUGIN_ROOT)\}|\/plugin-root)(?:[\\/][^\s"'`();,]+)?/g;
+const EMBEDDED_PLUGIN_DATA_RE = /(?:\$\{PLUGIN_DATA\}|\/plugin-data)[\\/][^\s"'`();,]+/g;
+
+type PluginLocalRef =
+  { readonly kind: 'root' } | { readonly kind: 'rel'; readonly relPath: string };
+
+function normalizePluginLocalRef(rawToken: string, baseCwdRel: string): PluginLocalRef | null {
+  const trimmed = rawToken.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes('\0')) {
+    throw new AiloraError('ERR_SKILL_UNTRUSTED', 'Plugin MCP path contains NUL byte');
+  }
+  const slashed = trimmed.replace(/\\/g, '/');
+  if (PLUGIN_DATA_PREFIX_RE.test(slashed)) {
+    const rest = slashed.replace(/^(?:\$\{PLUGIN_DATA\}|\/plugin-data)\/?/, '');
+    if (rest) {
+      const normData = posix.normalize(rest);
+      if (
+        normData === '..' ||
+        normData.startsWith('../') ||
+        normData.startsWith('/') ||
+        /(^|\/)\.\.(\/|$)/.test(rest)
+      ) {
+        throw new AiloraError('ERR_SKILL_UNTRUSTED', 'Plugin MCP data path traversal blocked');
+      }
+    }
+    return null;
+  }
+  if (PLUGIN_ROOT_PREFIX_RE.test(slashed)) {
+    const rest = slashed.replace(
+      /^(?:\$\{(?:PLUGIN_ROOT|CLAUDE_PLUGIN_ROOT)\}|\/plugin-root)\/?/,
+      '',
+    );
+    if (!rest) return { kind: 'root' };
+    const norm = posix.normalize(rest).replace(/\/+$/, '');
+    if (norm === '..' || norm.startsWith('../') || norm.startsWith('/')) {
+      throw new AiloraError(
+        'ERR_SKILL_UNTRUSTED',
+        `Plugin MCP path escapes plugin root: "${rawToken}"`,
+      );
+    }
+    if (!norm || norm === '.') return { kind: 'root' };
+    return { kind: 'rel', relPath: assertSafeRelativePluginPath(norm) };
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(slashed)) return null;
+  if (slashed.startsWith('/') || /^[a-zA-Z]:/.test(slashed) || slashed.startsWith('//')) {
+    return null;
+  }
+  if (slashed.includes('${')) return null;
+
+  const combined = baseCwdRel ? `${baseCwdRel}/${slashed}` : slashed;
+  const norm = posix.normalize(combined).replace(/\/+$/, '');
+  if (norm === '..' || norm.startsWith('../') || norm.startsWith('/')) {
+    throw new AiloraError(
+      'ERR_SKILL_UNTRUSTED',
+      `Plugin MCP path escapes plugin root: "${rawToken}"`,
+    );
+  }
+  if (!norm || norm === '.') return { kind: 'root' };
+  return { kind: 'rel', relPath: assertSafeRelativePluginPath(norm) };
+}
+
+function stripOuterQuotes(value: string): string {
+  if (
+    value.length >= 2 &&
+    ((value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'")))
+  ) {
+    return value.slice(1, -1);
+  }
+  return value;
+}
+
+function extractMcpLocalCandidates(metadata: Record<string, unknown>): readonly PluginLocalRef[] {
+  const candidates: PluginLocalRef[] = [];
+  const seen = new Set<string>();
+  const addRef = (ref: PluginLocalRef | null): void => {
+    if (!ref) return;
+    const key = ref.kind === 'root' ? '.' : ref.relPath;
+    if (key === '.history' || key.startsWith('.history/')) {
+      throw new AiloraError('ERR_SKILL_UNTRUSTED', 'Plugin MCP cannot reference .history');
+    }
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(ref);
+  };
+
+  let cwdRel = '';
+  if (typeof metadata['cwd'] === 'string') {
+    const rawCwd = metadata['cwd'].trim();
+    if (rawCwd && rawCwd !== '.' && rawCwd !== './') {
+      const slashedCwd = rawCwd.replace(/\\/g, '/');
+      if (
+        !PLUGIN_ROOT_PREFIX_RE.test(slashedCwd) &&
+        (slashedCwd.startsWith('/') || /^[a-zA-Z]:/.test(slashedCwd) || slashedCwd.startsWith('//'))
+      ) {
+        throw new AiloraError(
+          'ERR_SKILL_UNTRUSTED',
+          `Plugin MCP cwd escapes plugin root: "${rawCwd}"`,
+        );
+      }
+      const cwdRef = normalizePluginLocalRef(rawCwd, '');
+      if (!cwdRef) {
+        throw new AiloraError('ERR_SKILL_UNTRUSTED', `Invalid plugin MCP cwd: "${rawCwd}"`);
+      }
+      if (cwdRef.kind === 'rel') {
+        cwdRel = cwdRef.relPath;
+        addRef(cwdRef);
+      }
+    }
+  }
+
+  const scanEmbedded = (value: string): void => {
+    for (const match of value.matchAll(EMBEDDED_PLUGIN_DATA_RE)) {
+      normalizePluginLocalRef(match[0], '');
+    }
+    for (const match of value.matchAll(EMBEDDED_PLUGIN_ROOT_RE)) {
+      addRef(normalizePluginLocalRef(match[0], ''));
+    }
+  };
+
+  if (typeof metadata['command_or_url'] === 'string') {
+    const cmd = metadata['command_or_url'].trim();
+    if (cmd) {
+      scanEmbedded(cmd);
+      addRef(normalizePluginLocalRef(cmd, cwdRel));
+    }
+  }
+
+  if (Array.isArray(metadata['args'])) {
+    for (const rawArg of metadata['args']) {
+      if (typeof rawArg !== 'string') continue;
+      scanEmbedded(rawArg);
+      const trimmed = rawArg.trim();
+      if (!trimmed) continue;
+      if (trimmed.startsWith('-')) {
+        const eqIdx = trimmed.indexOf('=');
+        if (eqIdx > 0 && eqIdx < trimmed.length - 1) {
+          const val = stripOuterQuotes(trimmed.slice(eqIdx + 1));
+          addRef(normalizePluginLocalRef(val, cwdRel));
+        }
+        continue;
+      }
+      addRef(normalizePluginLocalRef(stripOuterQuotes(trimmed), cwdRel));
+    }
+  }
+
+  if (metadata['env'] && typeof metadata['env'] === 'object' && !Array.isArray(metadata['env'])) {
+    for (const rawVal of Object.values(metadata['env'] as Record<string, unknown>)) {
+      if (typeof rawVal === 'string') {
+        scanEmbedded(rawVal);
+      }
+    }
+  }
+
+  return candidates;
+}
+
+function readRegularPluginFileBytes(
+  absPath: string,
+  remainingBytes: number,
+  relPath: string,
+): Buffer {
+  let fd: number;
+  try {
+    fd = openSync(absPath, fsConstants.O_RDONLY | OPEN_NOFOLLOW);
+  } catch {
+    throw new AiloraError(
+      'ERR_SKILL_UNTRUSTED',
+      `Plugin MCP local file "${relPath}" could not be opened safely`,
+    );
+  }
+  try {
+    const fst = fstatSync(fd);
+    if (!fst.isFile()) {
+      throw new AiloraError(
+        'ERR_SKILL_UNTRUSTED',
+        `Plugin MCP local file "${relPath}" is not a regular file`,
+      );
+    }
+    if (fst.size > remainingBytes) {
+      throw new AiloraError(
+        'ERR_SKILL_UNTRUSTED',
+        `Plugin MCP local file "${relPath}" exceeds plugin size limit`,
+      );
+    }
+    return readFileSync(fd);
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // best-effort fd cleanup
+    }
+  }
+}
+
+export function resolveMcpLocalFileDigests(
+  metadata: Record<string, unknown>,
+  options: McpComponentDigestOptions,
+): Record<string, string> {
+  const rawTransport = String(metadata['transport'] ?? '');
+  if (rawTransport !== 'stdio_sandbox' && rawTransport !== 'stdio') {
+    return {};
+  }
+  if (options.files) {
+    const candidates = extractMcpLocalCandidates(metadata);
+    const out: Record<string, string> = {};
+    for (const ref of candidates) {
+      if (ref.kind === 'root') {
+        for (const [path, bytes] of options.files.entries()) {
+          if (path === '.history' || path.startsWith('.history/')) continue;
+          if (!(path in out)) out[path] = sha256Hex(bytes);
+        }
+        continue;
+      }
+      const exact = options.files.get(ref.relPath);
+      if (exact !== undefined) {
+        if (!(ref.relPath in out)) out[ref.relPath] = sha256Hex(exact);
+        continue;
+      }
+      const dirPrefix = `${ref.relPath}/`;
+      for (const [path, bytes] of options.files.entries()) {
+        if (path.startsWith(dirPrefix) && !(path in out)) {
+          out[path] = sha256Hex(bytes);
+        }
+      }
+    }
+    return out;
+  }
+
+  if (options.pluginRootDir) {
+    const candidates = extractMcpLocalCandidates(metadata);
+    let rootStat;
+    try {
+      rootStat = lstatSync(options.pluginRootDir);
+    } catch {
+      throw new AiloraError(
+        'ERR_SKILL_UNTRUSTED',
+        'Plugin directory is missing or unreadable for MCP digest verification',
+      );
+    }
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      throw new AiloraError(
+        'ERR_SKILL_UNTRUSTED',
+        'Plugin directory cannot be a symbolic link or non-directory',
+      );
+    }
+    const rootReal = realpathSync(options.pluginRootDir);
+    const out: Record<string, string> = {};
+    let fileCount = 0;
+    let totalBytes = 0;
+
+    const addDiskFile = (relPath: string, absPath: string, sizeHint: number): void => {
+      if (relPath in out) return;
+      fileCount += 1;
+      if (fileCount > PLUGIN_LIMITS.maxEntries) {
+        throw new AiloraError('ERR_SKILL_UNTRUSTED', 'Plugin MCP references too many local files');
+      }
+      const remaining = PLUGIN_LIMITS.maxTotalBytes - totalBytes;
+      if (sizeHint > remaining) {
+        throw new AiloraError(
+          'ERR_SKILL_UNTRUSTED',
+          `Plugin MCP local files exceed size limit at "${relPath}"`,
+        );
+      }
+      const bytes = readRegularPluginFileBytes(absPath, remaining, relPath);
+      totalBytes += bytes.length;
+      out[relPath] = sha256Hex(bytes);
+    };
+
+    const walkDiskDir = (absDir: string, relDir: string): void => {
+      let entries;
+      try {
+        entries = readdirSync(absDir, { withFileTypes: true });
+      } catch {
+        throw new AiloraError(
+          'ERR_SKILL_UNTRUSTED',
+          `Plugin MCP directory "${relDir || '.'}" could not be read safely`,
+        );
+      }
+      for (const ent of entries) {
+        if (relDir === '' && ent.name === '.history') continue;
+        if (ent.name.includes('\0') || ent.name.includes('\\')) {
+          throw new AiloraError('ERR_SKILL_UNTRUSTED', `Unsafe plugin entry name "${ent.name}"`);
+        }
+        const childAbs = join(absDir, ent.name);
+        const childRel = relDir ? `${relDir}/${ent.name}` : ent.name;
+        let st;
+        try {
+          st = lstatSync(childAbs);
+        } catch {
+          throw new AiloraError(
+            'ERR_SKILL_UNTRUSTED',
+            `Plugin MCP entry "${childRel}" could not be inspected safely`,
+          );
+        }
+        if (st.isSymbolicLink()) {
+          throw new AiloraError(
+            'ERR_SKILL_UNTRUSTED',
+            `Plugin MCP path cannot be or traverse a symbolic link: "${childRel}"`,
+          );
+        }
+        const childReal = realpathSync(childAbs);
+        if (childReal !== rootReal && !childReal.startsWith(rootReal + sep)) {
+          throw new AiloraError(
+            'ERR_SKILL_UNTRUSTED',
+            `Plugin MCP path escapes plugin root: "${childRel}"`,
+          );
+        }
+        if (st.isDirectory()) {
+          walkDiskDir(childReal, childRel);
+        } else if (st.isFile()) {
+          addDiskFile(assertSafeRelativePluginPath(childRel), childReal, st.size);
+        } else {
+          throw new AiloraError(
+            'ERR_SKILL_UNTRUSTED',
+            `Plugin MCP path has unsupported file type: "${childRel}"`,
+          );
+        }
+      }
+    };
+
+    for (const ref of candidates) {
+      if (ref.kind === 'root') {
+        walkDiskDir(rootReal, '');
+        continue;
+      }
+      let cursor = rootReal;
+      const segments = ref.relPath.split('/');
+      for (let i = 0; i < segments.length; i += 1) {
+        cursor = join(cursor, segments[i]!);
+        let st;
+        try {
+          st = lstatSync(cursor);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (
+            code === 'ENOENT' ||
+            code === 'ENOTDIR' ||
+            code === 'EINVAL' ||
+            code === 'ENAMETOOLONG'
+          ) {
+            break;
+          }
+          throw new AiloraError(
+            'ERR_SKILL_UNTRUSTED',
+            `Plugin MCP local file "${ref.relPath}" could not be inspected safely`,
+          );
+        }
+        if (st.isSymbolicLink()) {
+          throw new AiloraError(
+            'ERR_SKILL_UNTRUSTED',
+            `Plugin MCP path cannot be or traverse a symbolic link: "${ref.relPath}"`,
+          );
+        }
+        const isLast = i === segments.length - 1;
+        if (!isLast) {
+          if (!st.isDirectory()) break;
+          continue;
+        }
+        const targetReal = realpathSync(cursor);
+        if (targetReal !== rootReal && !targetReal.startsWith(rootReal + sep)) {
+          throw new AiloraError(
+            'ERR_SKILL_UNTRUSTED',
+            `Plugin MCP path escapes plugin root: "${ref.relPath}"`,
+          );
+        }
+        if (st.isFile()) {
+          addDiskFile(ref.relPath, targetReal, st.size);
+        } else if (st.isDirectory()) {
+          walkDiskDir(targetReal, ref.relPath);
+        } else {
+          throw new AiloraError(
+            'ERR_SKILL_UNTRUSTED',
+            `Plugin MCP path has unsupported file type: "${ref.relPath}"`,
+          );
+        }
+      }
+    }
+    return out;
+  }
+
+  if (options.precomputedFileDigests) {
+    const out: Record<string, string> = {};
+    for (const [rawPath, digest] of Object.entries(options.precomputedFileDigests)) {
+      if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
+        throw new AiloraError('ERR_SKILL_UNTRUSTED', 'Invalid precomputed MCP file digest');
+      }
+      const clean = assertSafeRelativePluginPath(rawPath);
+      out[clean] = digest;
+    }
+    return out;
+  }
+
+  return {};
+}
+
 export function computeMcpComponentDigest(
   pluginVersion: string,
   metadata: Record<string, unknown>,
+  options?: McpComponentDigestOptions,
 ): string {
   // ADR-0062 §2.3: approval binds content digest + plugin version, so a version-only bump resets approval.
-  return sha256Hex(`ader-plugin-mcp:v1:${pluginVersion}:${canonicalJson(metadata)}`);
+  const baseInput = `ader-plugin-mcp:v1:${pluginVersion}:${canonicalJson(metadata)}`;
+  const rawTransport = String(metadata['transport'] ?? '');
+  const isLocalStdio = rawTransport === 'stdio_sandbox' || rawTransport === 'stdio';
+  if (!isLocalStdio || !options) {
+    return sha256Hex(baseInput);
+  }
+  const fileDigests = resolveMcpLocalFileDigests(metadata, options);
+  const paths = Object.keys(fileDigests).sort();
+  if (paths.length === 0) {
+    return sha256Hex(baseInput);
+  }
+  const hash = createHash('sha256');
+  hash.update(baseInput);
+  hash.update('\0local-files:v1');
+  for (const relPath of paths) {
+    hash.update('\0');
+    hash.update(relPath);
+    hash.update('\0');
+    hash.update(fileDigests[relPath]!);
+  }
+  return hash.digest('hex');
 }
 
-function computeMcpDigest(pluginVersion: string, metadata: Record<string, unknown>): string {
-  return computeMcpComponentDigest(pluginVersion, metadata);
+function computeMcpDigest(
+  pluginVersion: string,
+  metadata: Record<string, unknown>,
+  options?: McpComponentDigestOptions,
+): string {
+  return computeMcpComponentDigest(pluginVersion, metadata, options);
 }
 
 export function mcpDigestInputFromConfig(
@@ -947,10 +1395,9 @@ export function parsePluginFiles(
             continue;
           }
           const entryConfig = parsedEntry.config;
-          const digest = computeMcpDigest(
-            version,
-            mcpDigestInputFromConfig(serverKeyRaw, entryConfig),
-          );
+          const digestInput = mcpDigestInputFromConfig(serverKeyRaw, entryConfig);
+          const localScriptDigests = resolveMcpLocalFileDigests(digestInput, { files });
+          const digest = computeMcpDigest(version, digestInput, { files });
           components.push({
             componentType: 'mcp',
             componentKey: key,
@@ -959,7 +1406,14 @@ export function parsePluginFiles(
             digest,
             enabled: true,
             status: 'needs_approval',
-            config: { ...entryConfig, component_key: key, plugin_version: version },
+            config: {
+              ...entryConfig,
+              ...(Object.keys(localScriptDigests).length > 0
+                ? { local_script_digests: localScriptDigests }
+                : {}),
+              component_key: key,
+              plugin_version: version,
+            },
             allowedTools: [],
             egressDomains: Array.isArray(entryConfig['egress_allowlist'])
               ? (entryConfig['egress_allowlist'] as string[])

@@ -541,6 +541,7 @@ export class SealedVault {
     this.secrets.clear();
     this.namespaces.clear();
     this.unlocked = false;
+    this.observer?.clearSecrets?.();
   }
 
   private persistCurrentPayload(): void {

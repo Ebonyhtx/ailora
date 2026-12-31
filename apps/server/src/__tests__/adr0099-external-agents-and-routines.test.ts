@@ -267,7 +267,7 @@ describe('ADR-0099 safe-transport runner enablement, host CLI probe, and routine
 
     const hostRes = await app.request('/api/runner/host-agents?refresh=1', { headers: authHeader });
     expect(hostRes.status).toBe(200);
-    expect(hostRes.headers.get('cache-control')).toBe('no-store');
+    expect(hostRes.headers.get('cache-control')).toBe('no-store, no-transform');
     expect(detectSpy).toHaveBeenCalledWith({ forceRefresh: true });
     const hostBody = (await hostRes.json()) as { items: Array<{ id: string; status: string }> };
     expect(hostBody.items[0]?.id).toBe('claude-code');

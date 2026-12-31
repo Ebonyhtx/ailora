@@ -934,12 +934,12 @@ describe('ADR-0100 multi-provider EmailConnector & full webhook integration', ()
     // Opening the stranger email via open-branch resolves its pending digest item (leaving 1 digest: spoofed owner).
     expect(h.attentionGate.getDigestItems().length).toBe(1);
 
-    // 6. GET /api/email-accounts/inbound returns bounded items with no-store.
+    // 6. GET /api/email-accounts/inbound returns bounded items with no-store, no-transform.
     const inboundListRes = await h.app.request('/api/email-accounts/inbound', {
       headers: h.authHeaders,
     });
     expect(inboundListRes.status).toBe(200);
-    expect(inboundListRes.headers.get('cache-control')).toBe('no-store');
+    expect(inboundListRes.headers.get('cache-control')).toBe('no-store, no-transform');
     const inboundPayload = (await inboundListRes.json()) as {
       items: Array<{ sender_trust: string }>;
     };

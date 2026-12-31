@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
   DirectMcpServerCreateSchema,
   DirectMcpServerPatchSchema,
+  PluginNameSchema,
   isSafeMcpEnvValue,
   isSafeMcpHeaderValue,
   isValidEgressDomain,
@@ -22,6 +24,7 @@ import {
   mcpDigestInputFromConfig,
   sanitizePluginNameSeed,
   sha256Hex,
+  type McpComponentDigestOptions,
 } from '../config/plugin-format.js';
 import { appendAuditLog, appendEventLog, withImmediateTxIfNeeded } from './tx.js';
 
@@ -333,7 +336,10 @@ export function validateDirectMcpConfig(input: {
  * so backup/restore, run snapshots, and audit trails stay unified without bloating `plugin-store.ts`.
  */
 export class McpServerStore {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly dataDir?: string | undefined,
+  ) {}
 
   private queryJoinedRows(): JoinedMcpRow[] {
     return this.db
@@ -784,10 +790,54 @@ export class McpServerStore {
     if (Object.keys(nextToolOverrides).length > 0) nextConfig['tool_overrides'] = nextToolOverrides;
     else delete nextConfig['tool_overrides'];
 
-    const nextDigest = computeMcpComponentDigest(
-      String(prevConfig['plugin_version'] ?? row.plugin_version ?? '1.0.0'),
-      mcpDigestInputFromConfig(serverKey, nextConfig),
-    );
+    const pluginVersion = String(prevConfig['plugin_version'] ?? row.plugin_version ?? '1.0.0');
+    let digestOptions: McpComponentDigestOptions | undefined;
+    if (!isDirectOrLegacy && (nextTransport === 'stdio_sandbox' || nextTransport === 'stdio')) {
+      if (this.dataDir) {
+        const parsedName = PluginNameSchema.safeParse(row.plugin_name);
+        if (!parsedName.success) {
+          throw new AiloraError('ERR_SKILL_UNTRUSTED', `Invalid plugin name "${row.plugin_name}"`);
+        }
+        digestOptions = {
+          pluginRootDir: join(this.dataDir, 'workspace', 'plugins', parsedName.data),
+        };
+      } else if (
+        prevConfig['local_script_digests'] &&
+        typeof prevConfig['local_script_digests'] === 'object' &&
+        !Array.isArray(prevConfig['local_script_digests'])
+      ) {
+        const stored: Record<string, string> = {};
+        for (const [k, v] of Object.entries(
+          prevConfig['local_script_digests'] as Record<string, unknown>,
+        )) {
+          if (typeof v === 'string') stored[k] = v;
+        }
+        if (Object.keys(stored).length > 0) {
+          digestOptions = { precomputedFileDigests: stored };
+        }
+      }
+    }
+    if (digestOptions?.pluginRootDir && !isPureDisable) {
+      const currentRecomputed = computeMcpComponentDigest(
+        pluginVersion,
+        mcpDigestInputFromConfig(serverKey, prevConfig),
+        digestOptions,
+      );
+      if (currentRecomputed !== row.digest) {
+        throw new AiloraError(
+          'ERR_SKILL_UNTRUSTED',
+          `MCP component "${row.plugin_name}/${row.component_key}" files changed on disk since installation; reinstall before configuring`,
+        );
+      }
+    }
+    const nextDigest =
+      !isDirectOrLegacy && isPureDisable
+        ? row.digest
+        : computeMcpComponentDigest(
+            pluginVersion,
+            mcpDigestInputFromConfig(serverKey, nextConfig),
+            digestOptions,
+          );
     const digestChanged = nextDigest !== row.digest;
     const nextApprovalState = isDirectOrLegacy
       ? wasPending

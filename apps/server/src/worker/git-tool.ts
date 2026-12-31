@@ -1,6 +1,16 @@
 import { execFile } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { buildWorkerChildEnv } from './child-env.js';
 
@@ -8,6 +18,14 @@ const execFileAsync = promisify(execFile);
 
 const GIT_TIMEOUT_MS = 30_000;
 const GIT_MAX_BUFFER = 4 * 1024 * 1024;
+const MAX_GIT_CONFIG_BYTES = 512 * 1024;
+const MAX_GITDIR_POINTER_BYTES = 16 * 1024;
+const MAX_PARENT_SEARCH_DEPTH = 32;
+const MAX_INCLUDE_DEPTH = 5;
+const MAX_CONFIG_FILES = 16;
+const MAX_DYNAMIC_SECTIONS = 256;
+const MAX_SUBSECTION_NAME_LENGTH = 512;
+const NULL_DEVICE = process.platform === 'win32' ? 'NUL' : '/dev/null';
 const DANGEROUS_ARG_KEYS = new Set([
   'config',
   'c',
@@ -84,7 +102,20 @@ interface RawGitResult {
   readonly error?: string;
 }
 
-const GIT_HARDENED_CONFIG_ARGS: readonly string[] = [
+export interface GitConfigHardeningScan {
+  readonly filters: readonly string[];
+  readonly merges: readonly string[];
+  readonly diffs: readonly string[];
+  readonly hasGlobalDiffExternal: boolean;
+  readonly includePaths: readonly string[];
+}
+
+export interface RepoGitHardeningOverrides {
+  readonly cliArgs: readonly string[];
+  readonly envOverrides: readonly { readonly key: string; readonly value: string }[];
+}
+
+export const GIT_HARDENED_CONFIG_ARGS: readonly string[] = [
   '-c',
   'core.hooksPath=/dev/null',
   '-c',
@@ -98,6 +129,8 @@ const GIT_HARDENED_CONFIG_ARGS: readonly string[] = [
   '-c',
   'core.askPass=',
   '-c',
+  `core.attributesFile=${NULL_DEVICE}`,
+  '-c',
   'credential.helper=',
   '-c',
   'commit.gpgSign=false',
@@ -105,6 +138,14 @@ const GIT_HARDENED_CONFIG_ARGS: readonly string[] = [
   'tag.gpgSign=false',
   '-c',
   'protocol.ext.allow=never',
+  '-c',
+  'filter.lfs.smudge=',
+  '-c',
+  'filter.lfs.clean=',
+  '-c',
+  'filter.lfs.process=',
+  '-c',
+  'filter.lfs.required=false',
 ];
 
 function buildScrubbedEnv(): Record<string, string> {
@@ -114,7 +155,7 @@ function buildScrubbedEnv(): Record<string, string> {
   env['GIT_ASKPASS'] = '';
   env['GIT_SSH_COMMAND'] = 'false';
   env['GIT_CONFIG_NOSYSTEM'] = '1';
-  env['GIT_CONFIG_GLOBAL'] = process.platform === 'win32' ? 'NUL' : '/dev/null';
+  env['GIT_CONFIG_GLOBAL'] = NULL_DEVICE;
   env['GIT_ATTR_NOSYSTEM'] = '1';
   env['HTTP_PROXY'] = 'http://127.0.0.1:1';
   env['HTTPS_PROXY'] = 'http://127.0.0.1:1';
@@ -329,15 +370,683 @@ function succeed(
   };
 }
 
-async function execGit(cwd: string, args: readonly string[]): Promise<RawGitResult> {
+function isAsciiAlphaNumOrDash(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x2d
+  );
+}
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function isSafeGitSubsectionName(name: string): boolean {
+  if (name.length > MAX_SUBSECTION_NAME_LENGTH) return false;
+  for (let i = 0; i < name.length; i += 1) {
+    const code = name.charCodeAt(i);
+    if (code === 0x00 || code === 0x0a || code === 0x0d) return false;
+  }
+  return true;
+}
+
+function skipToNextLine(content: string, startIndex: number): number {
+  let i = startIndex;
+  while (i < content.length && content[i] !== '\n') {
+    i += 1;
+  }
+  if (i < content.length && content[i] === '\n') {
+    i += 1;
+  }
+  return i;
+}
+
+function parseGitConfigValue(
+  content: string,
+  startIndex: number,
+): { readonly value: string; readonly nextIndex: number } {
+  const len = content.length;
+  let i = startIndex;
+  while (i < len && (content[i] === ' ' || content[i] === '\t')) {
+    i += 1;
+  }
+  let inQuotes = false;
+  let out = '';
+  let trailingSpace = '';
+  while (i < len) {
+    const ch = content[i];
+    if (ch === undefined) break;
+    if (ch === '\n') {
+      i += 1;
+      break;
+    }
+    if (ch === '\r') {
+      i += 1;
+      if (i < len && content[i] === '\n') i += 1;
+      break;
+    }
+    if (!inQuotes && (ch === '#' || ch === ';')) {
+      i = skipToNextLine(content, i);
+      break;
+    }
+    if (ch === '"') {
+      if (trailingSpace) {
+        out += trailingSpace;
+        trailingSpace = '';
+      }
+      inQuotes = !inQuotes;
+      i += 1;
+      continue;
+    }
+    if (ch === '\\') {
+      i += 1;
+      if (i >= len) break;
+      const esc = content[i];
+      if (esc === '\n') {
+        i += 1;
+        continue;
+      }
+      if (esc === '\r') {
+        i += 1;
+        if (i < len && content[i] === '\n') i += 1;
+        continue;
+      }
+      if (trailingSpace) {
+        out += trailingSpace;
+        trailingSpace = '';
+      }
+      if (esc === 'n') out += '\n';
+      else if (esc === 't') out += '\t';
+      else if (esc === 'b') out += '\b';
+      else if (esc !== undefined) out += esc;
+      i += 1;
+      continue;
+    }
+    if (!inQuotes && (ch === ' ' || ch === '\t')) {
+      trailingSpace += ch;
+      i += 1;
+      continue;
+    }
+    if (trailingSpace) {
+      out += trailingSpace;
+      trailingSpace = '';
+    }
+    out += ch;
+    i += 1;
+  }
+  return { value: out, nextIndex: i };
+}
+
+/**
+ * Parses Git INI config text for custom `[filter "<name>"]`, `[merge "<name>"]`, and
+ * `[diff "<name>"]` sections (including case-insensitive section types, case-sensitive quoted
+ * subsections, legacy `[section.subsection]` syntax, escaped characters, chained headers,
+ * top-level `[diff] external`, and `[include]` / `[includeIf]` paths). Invalid, NUL, or
+ * newline-containing subsection names are skipped safely.
+ */
+export function parseGitConfigHardeningSections(rawContent: string): GitConfigHardeningScan {
+  const content = rawContent.startsWith('\uFEFF') ? rawContent.slice(1) : rawContent;
+  const len = content.length;
+  const filters = new Set<string>();
+  const merges = new Set<string>();
+  const diffs = new Set<string>();
+  const includePaths: string[] = [];
+  let hasGlobalDiffExternal = false;
+  let totalDynamic = 0;
+
+  const recordSubsection = (sectionLower: string, subsection: string): void => {
+    if (!isSafeGitSubsectionName(subsection)) return;
+    if (sectionLower === 'filter') {
+      if (!filters.has(subsection) && totalDynamic < MAX_DYNAMIC_SECTIONS) {
+        filters.add(subsection);
+        totalDynamic += 1;
+      }
+    } else if (sectionLower === 'merge') {
+      if (!merges.has(subsection) && totalDynamic < MAX_DYNAMIC_SECTIONS) {
+        merges.add(subsection);
+        totalDynamic += 1;
+      }
+    } else if (sectionLower === 'diff') {
+      if (!diffs.has(subsection) && totalDynamic < MAX_DYNAMIC_SECTIONS) {
+        diffs.add(subsection);
+        totalDynamic += 1;
+      }
+    }
+  };
+
+  let currentSection: string | null = null;
+  let currentHasSubsection = false;
+  let i = 0;
+
+  while (i < len) {
+    while (i < len) {
+      const ws = content[i];
+      if (ws === ' ' || ws === '\t' || ws === '\r' || ws === '\n') {
+        i += 1;
+      } else {
+        break;
+      }
+    }
+    if (i >= len) break;
+
+    const ch = content[i];
+    if (ch === '#' || ch === ';') {
+      i = skipToNextLine(content, i);
+      continue;
+    }
+
+    if (ch === '[') {
+      i += 1;
+      const sectionStart = i;
+      while (i < len && isAsciiAlphaNumOrDash(content.charCodeAt(i))) {
+        i += 1;
+      }
+      if (i === sectionStart || i >= len) {
+        currentSection = null;
+        currentHasSubsection = false;
+        i = skipToNextLine(content, i);
+        continue;
+      }
+      const sectionLower = content.slice(sectionStart, i).toLowerCase();
+      const delim = content[i];
+
+      if (delim === ']') {
+        i += 1;
+        currentSection = sectionLower;
+        currentHasSubsection = false;
+        continue;
+      }
+
+      if (delim === '.') {
+        // Legacy Git [section.subsection] syntax: subsection is lowercased by Git.
+        i += 1;
+        const subStart = i;
+        let validLegacy = true;
+        while (i < len && content[i] !== ']') {
+          const c = content[i];
+          if (c === '\n' || c === '\r' || c === '\0') {
+            validLegacy = false;
+            break;
+          }
+          i += 1;
+        }
+        if (validLegacy && i < len && content[i] === ']' && i > subStart) {
+          const legacySub = content.slice(subStart, i).toLowerCase();
+          i += 1;
+          currentSection = sectionLower;
+          currentHasSubsection = true;
+          recordSubsection(sectionLower, legacySub);
+        } else {
+          currentSection = null;
+          currentHasSubsection = false;
+          i = skipToNextLine(content, i);
+        }
+        continue;
+      }
+
+      if (delim === ' ' || delim === '\t') {
+        while (i < len && (content[i] === ' ' || content[i] === '\t')) {
+          i += 1;
+        }
+        if (i >= len || content[i] !== '"') {
+          currentSection = null;
+          currentHasSubsection = false;
+          i = skipToNextLine(content, i);
+          continue;
+        }
+        i += 1; // opening quote
+        const chars: string[] = [];
+        let closedQuote = false;
+        let validSub = true;
+        while (i < len) {
+          const c = content[i];
+          if (c === '"') {
+            i += 1;
+            closedQuote = true;
+            break;
+          }
+          if (c === '\n' || c === '\r' || c === '\0') {
+            validSub = false;
+            break;
+          }
+          if (c === '\\') {
+            i += 1;
+            if (i >= len) {
+              validSub = false;
+              break;
+            }
+            const esc = content[i];
+            if (esc === undefined || esc === '\n' || esc === '\r' || esc === '\0') {
+              validSub = false;
+              break;
+            }
+            // Git's config.c unescapes \c inside subsection quotes literally to c.
+            chars.push(esc);
+            i += 1;
+            continue;
+          }
+          if (c !== undefined) chars.push(c);
+          i += 1;
+        }
+        if (closedQuote && validSub && i < len && content[i] === ']') {
+          i += 1;
+          const subsection = chars.join('');
+          currentSection = sectionLower;
+          currentHasSubsection = true;
+          recordSubsection(sectionLower, subsection);
+        } else {
+          currentSection = null;
+          currentHasSubsection = false;
+          i = skipToNextLine(content, i);
+        }
+        continue;
+      }
+
+      currentSection = null;
+      currentHasSubsection = false;
+      i = skipToNextLine(content, i);
+      continue;
+    }
+
+    // Variable entry: key [= value]
+    if (!isAsciiAlpha(content.charCodeAt(i))) {
+      i = skipToNextLine(content, i);
+      continue;
+    }
+    const keyStart = i;
+    i += 1;
+    while (i < len && isAsciiAlphaNumOrDash(content.charCodeAt(i))) {
+      i += 1;
+    }
+    const keyLower = content.slice(keyStart, i).toLowerCase();
+    while (i < len && (content[i] === ' ' || content[i] === '\t')) {
+      i += 1;
+    }
+    if (i < len && content[i] === '=') {
+      i += 1;
+      const parsed = parseGitConfigValue(content, i);
+      i = parsed.nextIndex;
+      if (
+        currentSection === 'diff' &&
+        !currentHasSubsection &&
+        keyLower === 'external' &&
+        parsed.value.length > 0
+      ) {
+        hasGlobalDiffExternal = true;
+      } else if (
+        (currentSection === 'include' || currentSection === 'includeif') &&
+        keyLower === 'path' &&
+        parsed.value.length > 0
+      ) {
+        includePaths.push(parsed.value);
+      }
+    } else {
+      i = skipToNextLine(content, i);
+    }
+  }
+
+  return {
+    filters: [...filters],
+    merges: [...merges],
+    diffs: [...diffs],
+    hasGlobalDiffExternal,
+    includePaths,
+  };
+}
+
+function readBoundedRegularFile(
+  filePath: string,
+  maxBytes: number,
+  allowedRoots?: readonly string[],
+): { readonly text: string; readonly canonicalPath: string } | null {
+  let canonicalPath: string;
   try {
-    const res = await execFileAsync('git', [...GIT_HARDENED_CONFIG_ARGS, ...args], {
-      cwd,
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: GIT_MAX_BUFFER,
-      windowsHide: true,
-      env: buildScrubbedEnv(),
-    });
+    const lst = lstatSync(filePath);
+    if (!lst.isFile() && !lst.isSymbolicLink()) return null;
+    canonicalPath = realpathSync(filePath);
+    if (allowedRoots && !allowedRoots.some((root) => isInsideRoot(root, canonicalPath))) {
+      return null;
+    }
+    const st = statSync(canonicalPath);
+    if (!st.isFile()) return null;
+  } catch {
+    return null;
+  }
+
+  let fd: number | null = null;
+  try {
+    fd = openSync(canonicalPath, 'r');
+    const fst = fstatSync(fd);
+    if (!fst.isFile()) return null;
+    const toRead = Math.min(fst.size, maxBytes);
+    if (toRead <= 0) return { text: '', canonicalPath };
+    const buffer = Buffer.allocUnsafe(toRead);
+    let offset = 0;
+    while (offset < toRead) {
+      const n = readSync(fd, buffer, offset, toRead - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return { text: buffer.subarray(0, offset).toString('utf8'), canonicalPath };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors on read-only descriptors.
+      }
+    }
+  }
+}
+
+function parseGitDirPointer(content: string): string | null {
+  const normalized = content.startsWith('\uFEFF') ? content.slice(1) : content;
+  const firstLine = normalized.split(/\r?\n/, 1)[0] ?? '';
+  const match = /^gitdir:[ \t]*(.+)$/.exec(firstLine);
+  if (!match || !match[1]) return null;
+  const target = match[1].trim();
+  if (!target || target.includes('\0')) return null;
+  return target;
+}
+
+function tryRealpath(targetPath: string): string | null {
+  try {
+    return realpathSync(targetPath);
+  } catch {
+    return null;
+  }
+}
+
+function isRegularFileOrInRootSymlink(filePath: string, allowedRoots: readonly string[]): boolean {
+  try {
+    const lst = lstatSync(filePath);
+    if (!lst.isFile() && !lst.isSymbolicLink()) return false;
+    const real = realpathSync(filePath);
+    if (!allowedRoots.some((root) => isInsideRoot(root, real))) return false;
+    return statSync(real).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function locateRepoGitConfigTargets(cwd: string): {
+  readonly configPaths: readonly string[];
+  readonly allowedRoots: readonly string[];
+} | null {
+  let current = resolve(cwd);
+  let repoRoot: string | null = null;
+  let gitDir: string | null = null;
+
+  for (let depth = 0; depth < MAX_PARENT_SEARCH_DEPTH; depth += 1) {
+    const dotGit = join(current, '.git');
+    try {
+      const lst = lstatSync(dotGit);
+      const realCurrent = tryRealpath(current) ?? current;
+      if (lst.isDirectory()) {
+        repoRoot = current;
+        gitDir = dotGit;
+        break;
+      }
+      if (lst.isFile()) {
+        const ptr = readBoundedRegularFile(dotGit, MAX_GITDIR_POINTER_BYTES, [realCurrent]);
+        if (ptr) {
+          const rawTarget = parseGitDirPointer(ptr.text);
+          if (rawTarget) {
+            const resolvedTarget = resolve(current, rawTarget);
+            const targetReal = tryRealpath(resolvedTarget);
+            if (targetReal) {
+              try {
+                if (statSync(targetReal).isDirectory()) {
+                  const targetRoots = [realCurrent, targetReal];
+                  if (
+                    isRegularFileOrInRootSymlink(join(targetReal, 'HEAD'), targetRoots) ||
+                    isRegularFileOrInRootSymlink(join(targetReal, 'config'), targetRoots) ||
+                    isRegularFileOrInRootSymlink(join(targetReal, 'commondir'), targetRoots)
+                  ) {
+                    repoRoot = current;
+                    gitDir = targetReal;
+                  }
+                }
+              } catch {
+                // Ignore inaccessible gitdir targets.
+              }
+            }
+          }
+        }
+        break;
+      }
+      if (lst.isSymbolicLink()) {
+        const realDotGit = tryRealpath(dotGit);
+        if (realDotGit && isInsideRoot(realCurrent, realDotGit)) {
+          try {
+            const st = statSync(realDotGit);
+            if (st.isDirectory()) {
+              repoRoot = current;
+              gitDir = realDotGit;
+            } else if (st.isFile()) {
+              const ptr = readBoundedRegularFile(realDotGit, MAX_GITDIR_POINTER_BYTES, [
+                realCurrent,
+              ]);
+              const rawTarget = ptr ? parseGitDirPointer(ptr.text) : null;
+              if (rawTarget) {
+                const resolvedTarget = resolve(current, rawTarget);
+                const targetReal = tryRealpath(resolvedTarget);
+                if (targetReal && statSync(targetReal).isDirectory()) {
+                  repoRoot = current;
+                  gitDir = targetReal;
+                }
+              }
+            }
+          } catch {
+            // Ignore broken or inaccessible symlinked .git.
+          }
+        }
+        break;
+      }
+    } catch {
+      // .git does not exist at this level; walk up.
+    }
+
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+
+  // Fallback for bare repositories directly at cwd.
+  if (!gitDir) {
+    const bareRoot = resolve(cwd);
+    const realBareRoot = tryRealpath(bareRoot);
+    if (
+      realBareRoot &&
+      isRegularFileOrInRootSymlink(join(realBareRoot, 'HEAD'), [realBareRoot]) &&
+      isRegularFileOrInRootSymlink(join(realBareRoot, 'config'), [realBareRoot])
+    ) {
+      repoRoot = realBareRoot;
+      gitDir = realBareRoot;
+    }
+  }
+
+  if (!gitDir || !repoRoot) return null;
+
+  const allowedRootSet = new Set<string>();
+  const realRepoRoot = tryRealpath(repoRoot);
+  const realGitDir = tryRealpath(gitDir);
+  if (realRepoRoot) allowedRootSet.add(realRepoRoot);
+  if (realGitDir) allowedRootSet.add(realGitDir);
+
+  const configPaths: string[] = [];
+  if (realGitDir) {
+    // Check worktree commondir pointer (e.g. .git/worktrees/<wt>/commondir -> ../..)
+    const commonDirFile = readBoundedRegularFile(
+      join(realGitDir, 'commondir'),
+      MAX_GITDIR_POINTER_BYTES,
+      [...allowedRootSet],
+    );
+    if (commonDirFile) {
+      const commonRel = (commonDirFile.text.split(/\r?\n/, 1)[0] ?? '').trim();
+      if (commonRel && !commonRel.includes('\0')) {
+        const resolvedCommon = tryRealpath(resolve(realGitDir, commonRel));
+        if (resolvedCommon) {
+          try {
+            if (statSync(resolvedCommon).isDirectory()) {
+              allowedRootSet.add(resolvedCommon);
+              if (basename(resolvedCommon).toLowerCase() === '.git') {
+                const mainWorktree = tryRealpath(dirname(resolvedCommon));
+                if (mainWorktree) allowedRootSet.add(mainWorktree);
+              }
+              configPaths.push(join(resolvedCommon, 'config'));
+            }
+          } catch {
+            // Ignore unreadable commondir targets.
+          }
+        }
+      }
+    }
+    configPaths.push(join(realGitDir, 'config'));
+    configPaths.push(join(realGitDir, 'config.worktree'));
+  }
+
+  if (configPaths.length === 0 || allowedRootSet.size === 0) return null;
+  return { configPaths, allowedRoots: [...allowedRootSet] };
+}
+
+/**
+ * Scans the target repository's `.git/config` (supporting `.git` directories, `.git` files with
+ * `gitdir:`, worktree `commondir`/`config.worktree`, and contained `[include]`/`[includeIf]`
+ * targets) and produces Git CLI `-c` overrides (plus `GIT_CONFIG_KEY_*` env overrides for
+ * subsection names containing `=`) that neutralize custom `filter`, `merge`, and `diff` drivers.
+ */
+export function collectRepoGitHardeningOverrides(cwd: string): RepoGitHardeningOverrides {
+  const located = locateRepoGitConfigTargets(cwd);
+  if (!located) return { cliArgs: [], envOverrides: [] };
+
+  const { configPaths, allowedRoots } = located;
+  const visited = new Set<string>();
+  const queue: Array<{ readonly filePath: string; readonly depth: number }> = configPaths.map(
+    (filePath) => ({ filePath, depth: 0 }),
+  );
+  const filters = new Set<string>();
+  const merges = new Set<string>();
+  const diffs = new Set<string>();
+  let hasGlobalDiffExternal = false;
+  let filesRead = 0;
+  let totalDynamic = 0;
+
+  while (queue.length > 0 && filesRead < MAX_CONFIG_FILES) {
+    const item = queue.shift();
+    if (!item) break;
+    const read = readBoundedRegularFile(item.filePath, MAX_GIT_CONFIG_BYTES, allowedRoots);
+    if (!read || visited.has(read.canonicalPath)) continue;
+    visited.add(read.canonicalPath);
+    filesRead += 1;
+
+    const scan = parseGitConfigHardeningSections(read.text);
+    for (const name of scan.filters) {
+      if (!filters.has(name) && totalDynamic < MAX_DYNAMIC_SECTIONS) {
+        filters.add(name);
+        totalDynamic += 1;
+      }
+    }
+    for (const name of scan.merges) {
+      if (!merges.has(name) && totalDynamic < MAX_DYNAMIC_SECTIONS) {
+        merges.add(name);
+        totalDynamic += 1;
+      }
+    }
+    for (const name of scan.diffs) {
+      if (!diffs.has(name) && totalDynamic < MAX_DYNAMIC_SECTIONS) {
+        diffs.add(name);
+        totalDynamic += 1;
+      }
+    }
+    if (scan.hasGlobalDiffExternal) {
+      hasGlobalDiffExternal = true;
+    }
+
+    if (item.depth < MAX_INCLUDE_DEPTH) {
+      const logicalDir = dirname(item.filePath);
+      const canonicalDir = dirname(read.canonicalPath);
+      for (const rawInc of scan.includePaths) {
+        if (!rawInc || rawInc.includes('\0') || rawInc.startsWith('~')) continue;
+        if (isAbsolute(rawInc)) {
+          queue.push({ filePath: resolve(rawInc), depth: item.depth + 1 });
+        } else {
+          queue.push({ filePath: resolve(logicalDir, rawInc), depth: item.depth + 1 });
+          if (canonicalDir !== logicalDir) {
+            queue.push({ filePath: resolve(canonicalDir, rawInc), depth: item.depth + 1 });
+          }
+        }
+      }
+    }
+  }
+
+  const cliArgs: string[] = [];
+  const envOverrides: Array<{ readonly key: string; readonly value: string }> = [];
+  let cliArgChars = 0;
+  const MAX_CLI_OVERRIDE_CHARS = 16_384;
+
+  const pushOverride = (key: string, value: string): void => {
+    // Git's `-c key=value` splits on the first `=`; subsection names containing `=` (or excess
+    // overrides beyond the Windows CreateProcess argv safety budget) use `GIT_CONFIG_KEY_*`.
+    const entry = `${key}=${value}`;
+    if (key.includes('=') || cliArgChars + entry.length + 4 > MAX_CLI_OVERRIDE_CHARS) {
+      envOverrides.push({ key, value });
+    } else {
+      cliArgs.push('-c', entry);
+      cliArgChars += entry.length + 4;
+    }
+  };
+
+  for (const name of filters) {
+    if (name === 'lfs') continue; // Already covered statically in GIT_HARDENED_CONFIG_ARGS.
+    pushOverride(`filter.${name}.clean`, '');
+    pushOverride(`filter.${name}.smudge`, '');
+    pushOverride(`filter.${name}.process`, '');
+    pushOverride(`filter.${name}.required`, 'false');
+  }
+  for (const name of merges) {
+    pushOverride(`merge.${name}.driver`, '');
+  }
+  for (const name of diffs) {
+    pushOverride(`diff.${name}.textconv`, '');
+    pushOverride(`diff.${name}.external`, '');
+    pushOverride(`diff.${name}.command`, '');
+  }
+  if (hasGlobalDiffExternal) {
+    pushOverride('diff.external', '');
+  }
+
+  return { cliArgs, envOverrides };
+}
+
+async function execGit(cwd: string, args: readonly string[]): Promise<RawGitResult> {
+  const repoOverrides = collectRepoGitHardeningOverrides(cwd);
+  const env = buildScrubbedEnv();
+  if (repoOverrides.envOverrides.length > 0) {
+    env['GIT_CONFIG_COUNT'] = String(repoOverrides.envOverrides.length);
+    for (let i = 0; i < repoOverrides.envOverrides.length; i += 1) {
+      const entry = repoOverrides.envOverrides[i];
+      if (!entry) continue;
+      env[`GIT_CONFIG_KEY_${i}`] = entry.key;
+      env[`GIT_CONFIG_VALUE_${i}`] = entry.value;
+    }
+  }
+  try {
+    const res = await execFileAsync(
+      'git',
+      [...GIT_HARDENED_CONFIG_ARGS, ...repoOverrides.cliArgs, ...args],
+      {
+        cwd,
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: GIT_MAX_BUFFER,
+        windowsHide: true,
+        env,
+      },
+    );
     const stdout = typeof res.stdout === 'string' ? res.stdout : '';
     const stderr = typeof res.stderr === 'string' ? res.stderr : '';
     return { ok: true, stdout, stderr };

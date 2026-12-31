@@ -53,8 +53,10 @@ import {
   parsePluginFiles,
   readPluginArchiveToFiles,
   readPluginDirectoryToFiles,
+  resolveMcpLocalFileDigests,
   sanitizePluginNameSeed,
   sha256Hex,
+  type McpComponentDigestOptions,
   type ParsedPluginComponent,
   type ParsedPluginPackage,
 } from '../config/plugin-format.js';
@@ -2007,10 +2009,25 @@ export class PluginService {
           const rawKey = String(currentConfig['server_key'] ?? key);
           nextConfig = mergeRestoredMcpConfig(currentConfig, parsedBackupConfig, rawKey);
           nextConfig['plugin_version'] = plugin.version;
-          nextDigest = computeMcpComponentDigest(
-            plugin.version,
-            mcpDigestInputFromConfig(rawKey, nextConfig),
-          );
+          const isPackagedPlugin =
+            plugin.source_type !== 'legacy-mcp' &&
+            plugin.source_type !== 'direct_mcp' &&
+            plugin.source_type !== 'builtin';
+          const digestOptions: McpComponentDigestOptions | undefined =
+            isPackagedPlugin &&
+            (nextConfig['transport'] === 'stdio_sandbox' || nextConfig['transport'] === 'stdio')
+              ? { pluginRootDir: this.pluginRoot(pluginName) }
+              : undefined;
+          const digestInput = mcpDigestInputFromConfig(rawKey, nextConfig);
+          if (digestOptions) {
+            const localDigests = resolveMcpLocalFileDigests(digestInput, digestOptions);
+            if (Object.keys(localDigests).length > 0) {
+              nextConfig['local_script_digests'] = localDigests;
+            } else {
+              delete nextConfig['local_script_digests'];
+            }
+          }
+          nextDigest = computeMcpComponentDigest(plugin.version, digestInput, digestOptions);
           nextApprovalState = 'pending';
           nextStatus = desiredEnabled === 1 ? 'needs_approval' : 'disabled';
         } else if (type === 'skill') {
@@ -2469,6 +2486,27 @@ export class PluginService {
       );
     }
     const config = parseJson<Record<string, unknown>>(row.config_json, {});
+    if (componentType === 'mcp') {
+      const isPackagedPlugin =
+        plugin.source_type !== 'legacy-mcp' &&
+        plugin.source_type !== 'direct_mcp' &&
+        plugin.source_type !== 'builtin';
+      const transport = String(config['transport'] ?? config['type'] ?? '');
+      if (isPackagedPlugin && (transport === 'stdio_sandbox' || transport === 'stdio')) {
+        const serverKey = String(config['server_key'] ?? row.component_key);
+        const recomputed = computeMcpComponentDigest(
+          String(config['plugin_version'] ?? plugin.version),
+          mcpDigestInputFromConfig(serverKey, config),
+          { pluginRootDir: this.pluginRoot(pluginName) },
+        );
+        if (recomputed !== row.digest) {
+          throw new AiloraError(
+            'ERR_SKILL_UNTRUSTED',
+            `MCP component "${pluginName}/${key}" files changed on disk since installation; reinstall before approving`,
+          );
+        }
+      }
+    }
     withImmediateTxIfNeeded(this.db, () => {
       const enabled = row.enabled === 1;
       const status: PluginComponentStatus = enabled ? 'ready' : 'disabled';
@@ -2805,6 +2843,27 @@ export class PluginService {
       throw new AiloraError('ERR_VALIDATION', 'Component is not quarantined by runtime failures');
     }
     const config = parseJson<Record<string, unknown>>(row.config_json, {});
+    if (componentType === 'mcp') {
+      const isPackagedPlugin =
+        plugin.source_type !== 'legacy-mcp' &&
+        plugin.source_type !== 'direct_mcp' &&
+        plugin.source_type !== 'builtin';
+      const transport = String(config['transport'] ?? config['type'] ?? '');
+      if (isPackagedPlugin && (transport === 'stdio_sandbox' || transport === 'stdio')) {
+        const serverKey = String(config['server_key'] ?? row.component_key);
+        const recomputed = computeMcpComponentDigest(
+          String(config['plugin_version'] ?? plugin.version),
+          mcpDigestInputFromConfig(serverKey, config),
+          { pluginRootDir: this.pluginRoot(pluginName) },
+        );
+        if (recomputed !== row.digest) {
+          throw new AiloraError(
+            'ERR_SKILL_UNTRUSTED',
+            `MCP component "${pluginName}/${key}" files changed on disk since installation; reinstall before restoring`,
+          );
+        }
+      }
+    }
     withImmediateTxIfNeeded(this.db, () => {
       const status: PluginComponentStatus =
         row.enabled === 1
@@ -3044,9 +3103,31 @@ export class PluginService {
         : {}),
     };
     const serverKey = String(config['server_key'] ?? row.component_key);
+    const isPackagedPlugin =
+      plugin.source_type !== 'legacy-mcp' &&
+      plugin.source_type !== 'direct_mcp' &&
+      plugin.source_type !== 'builtin';
+    const digestOptions: McpComponentDigestOptions | undefined =
+      isPackagedPlugin && (transport === 'stdio_sandbox' || transport === 'stdio')
+        ? { pluginRootDir: this.pluginRoot(pluginName) }
+        : undefined;
+    if (digestOptions) {
+      const currentRecomputed = computeMcpComponentDigest(
+        String(config['plugin_version'] ?? plugin.version),
+        mcpDigestInputFromConfig(serverKey, config),
+        digestOptions,
+      );
+      if (currentRecomputed !== row.digest) {
+        throw new AiloraError(
+          'ERR_SKILL_UNTRUSTED',
+          `MCP component "${pluginName}/${row.component_key}" files changed on disk since installation; reinstall before configuring`,
+        );
+      }
+    }
     const nextDigest = computeMcpComponentDigest(
       String(nextConfig['plugin_version'] ?? plugin.version),
       mcpDigestInputFromConfig(serverKey, nextConfig),
+      digestOptions,
     );
     const capturePreviousApproved =
       nextDigest !== row.digest &&
@@ -3841,12 +3922,67 @@ export class PluginService {
       } else if (row.component_type === 'mcp') {
         const config = parseJson<Record<string, unknown>>(row.config_json, {});
         const serverKey = String(config['server_key'] ?? row.component_key);
-        const digest = computeMcpComponentDigest(
-          String(config['plugin_version'] ?? plugin.version),
-          mcpDigestInputFromConfig(serverKey, config),
-        );
-        if (digest !== row.digest) {
-          // Config drift: force re-approval instead of silently serving a changed endpoint.
+        const isPackagedPlugin =
+          plugin.source_type !== 'legacy-mcp' &&
+          plugin.source_type !== 'direct_mcp' &&
+          plugin.source_type !== 'builtin';
+        const isLocalStdio =
+          config['transport'] === 'stdio_sandbox' || config['transport'] === 'stdio';
+        let digestOptions: McpComponentDigestOptions | undefined;
+        let rootMissing = false;
+        let integrityFailed = false;
+        if (isPackagedPlugin && isLocalStdio) {
+          const root = this.pluginRoot(plugin.name);
+          let rootStat;
+          try {
+            rootStat = lstatSync(root);
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+              rootMissing = true;
+            } else {
+              integrityFailed = true;
+            }
+          }
+          if (rootStat) {
+            if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+              integrityFailed = true;
+            } else {
+              digestOptions = { pluginRootDir: root };
+            }
+          }
+        }
+        if (rootMissing) {
+          unavailable.push(`${row.plugin_name}/${row.component_key}`);
+          continue;
+        }
+        let digest: string | null = null;
+        if (!integrityFailed) {
+          try {
+            digest = computeMcpComponentDigest(
+              String(config['plugin_version'] ?? plugin.version),
+              mcpDigestInputFromConfig(serverKey, config),
+              digestOptions,
+            );
+          } catch {
+            integrityFailed = true;
+          }
+        }
+        if (integrityFailed) {
+          withImmediateTxIfNeeded(this.db, () => {
+            this.db
+              .prepare(
+                `UPDATE plugin_components
+                 SET enabled = 0, status = 'quarantined', vetting_status = 'untrusted_quarantined',
+                     quarantine_reason = 'digest_mismatch', approval_state = 'pending',
+                     approved_digest = NULL, approved_at = NULL, updated_at = ?
+                 WHERE plugin_name = ? AND component_type = 'mcp' AND component_key = ?`,
+              )
+              .run(nowIso, plugin.name, row.component_key);
+            this.refreshPluginStatus(plugin.name, nowIso);
+          });
+          quarantined.push(`${row.plugin_name}/${row.component_key}`);
+        } else if (digest !== row.digest) {
+          // Config or local script drift: force re-approval instead of silently serving a changed endpoint/script.
           withImmediateTxIfNeeded(this.db, () => {
             this.db
               .prepare(
@@ -3857,14 +3993,6 @@ export class PluginService {
               .run(nowIso, plugin.name, row.component_key);
             this.refreshPluginStatus(plugin.name, nowIso);
           });
-        }
-        if (
-          config['transport'] === 'stdio_sandbox' &&
-          plugin.source_type !== 'legacy-mcp' &&
-          plugin.source_type !== 'direct_mcp'
-        ) {
-          const root = this.pluginRoot(plugin.name);
-          if (!existsSync(root)) unavailable.push(`${row.plugin_name}/${row.component_key}`);
         }
       }
     }

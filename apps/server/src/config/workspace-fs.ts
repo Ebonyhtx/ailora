@@ -166,7 +166,13 @@ const BLOCKED_FS_ROOT_SEGMENTS = new Set([
   'plugins',
   'external-workspaces',
   'home',
+  'local-exec-home',
+  'local-exec-cache',
+  'logs',
+  'cache',
 ]);
+
+const BLOCKED_WORKSPACE_CHILD_SEGMENTS = new Set(['plugins', 'plugin-data']);
 
 /**
  * Checks whether a single path segment is unconditionally blocked at any depth
@@ -207,21 +213,31 @@ export function hasBlockedFsSegment(relPosix: string): boolean {
 }
 
 /**
- * Evaluates a `<dataDir>`-relative path against both root-level internal runtime directories
- * (`local-runner`, `host-agent-tools`, `voice`, `plugins`, `external-workspaces`, `home` at
- * segment index 0 only so nested user folders like `workspace/app/src/home/` remain accessible)
- * and unconditionally blocked secret/database segments at any depth (ADR-0111).
+ * Evaluates a `<dataDir>`-relative path against root-level internal runtime directories
+ * (`local-runner`, `host-agent-tools`, `voice`, `plugins`, `external-workspaces`, `home`,
+ * `local-exec-home`, `local-exec-cache`, `logs`, `cache` at segment index 0 only so nested user
+ * folders like `workspace/app/src/home/` remain accessible), protected plugin subtrees
+ * (`workspace/plugins` and `workspace/plugin-data` only at `segments[0] === 'workspace'`), and
+ * unconditionally blocked secret/database segments at any depth (ADR-0111).
  */
 export function isBlockedFsPath(relPosix: string): boolean {
   const segments = relPosix
     .split(/[\\/]/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0 && s !== '.');
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i]!;
-    if (i === 0 && BLOCKED_FS_ROOT_SEGMENTS.has(seg.toLowerCase())) {
-      return true;
-    }
+  const firstLower = segments[0]?.toLowerCase();
+  const secondLower = segments[1]?.toLowerCase();
+  if (firstLower && BLOCKED_FS_ROOT_SEGMENTS.has(firstLower)) {
+    return true;
+  }
+  if (
+    firstLower === 'workspace' &&
+    secondLower &&
+    BLOCKED_WORKSPACE_CHILD_SEGMENTS.has(secondLower)
+  ) {
+    return true;
+  }
+  for (const seg of segments) {
     if (isBlockedFsSegment(seg)) {
       return true;
     }

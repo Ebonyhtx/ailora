@@ -44,11 +44,11 @@ if is_protected_home_path "${DATA_REAL}"; then
   exit 1
 fi
 
-echo "==> [1/6] Checking system packages (git, curl, python3-venv, qrencode, CJK fonts, native Chrome, dev toolchains)..."
+echo "==> [1/6] Checking system packages (git, curl, python3-venv, qrencode, CJK fonts, bubblewrap, socat, native Chrome, dev toolchains)..."
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq ca-certificates curl gnupg git python3 python3-venv python3-pip qrencode fonts-noto-cjk xvfb >/dev/null
+  apt-get install -y -qq ca-certificates curl gnupg git python3 python3-venv python3-pip qrencode fonts-noto-cjk xvfb bubblewrap socat >/dev/null
   if [[ "${INSTALL_DEV_TOOLCHAINS}" == "true" ]]; then
     echo "==> Installing out-of-the-box Go, Rust, C/C++ build tools & ffmpeg..."
     apt-get install -y -qq build-essential pkg-config golang-go rustc cargo ffmpeg >/dev/null
@@ -81,6 +81,22 @@ profile ailora-google-chrome /opt/google/chrome/chrome flags=(unconfined) {
 AAPROFILE
     if ! apparmor_parser -r /etc/apparmor.d/ailora-google-chrome 2>/dev/null; then
       rm -f /etc/apparmor.d/ailora-google-chrome
+    fi
+  fi
+  # On Ubuntu 24.04+ (AppArmor 4.0) with unprivileged userns restrictions, install an unconfined
+  # userns profile for bubblewrap (ADR-0115) ONLY if /etc/apparmor.d/bwrap does not already exist.
+  if [[ -x /usr/bin/bwrap && -f /etc/apparmor.d/abi/4.0 && ! -f /etc/apparmor.d/bwrap ]] && command -v apparmor_parser >/dev/null 2>&1; then
+    cat > /etc/apparmor.d/bwrap <<'AAPROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+AAPROFILE
+    if ! apparmor_parser -r /etc/apparmor.d/bwrap 2>/dev/null; then
+      rm -f /etc/apparmor.d/bwrap
     fi
   fi
 fi

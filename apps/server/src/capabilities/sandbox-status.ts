@@ -305,6 +305,18 @@ export class SandboxStatusProbe {
           configured: true,
           sandbox_ready: ready,
           execution_mode: executionMode,
+          ...(health.os_sandbox_active !== undefined
+            ? { os_sandbox_active: health.os_sandbox_active }
+            : {}),
+          ...(health.os_sandbox_reason !== undefined
+            ? { os_sandbox_reason: health.os_sandbox_reason }
+            : {}),
+          ...(health.windows_posix_shell_available !== undefined
+            ? { windows_posix_shell_available: health.windows_posix_shell_available }
+            : {}),
+          ...(health.windows_posix_shell_reason !== undefined
+            ? { windows_posix_shell_reason: health.windows_posix_shell_reason }
+            : {}),
           broker_status: ready ? 'ready' : 'degraded',
           docker_ready: health.docker_ready,
           sandbox_image_present: health.sandbox_image_present,
@@ -314,10 +326,24 @@ export class SandboxStatusProbe {
           last_checked_at: new Date().toISOString(),
         };
         this.snapshotValue = next;
+        const hasAdvisoryWarning = health.windows_posix_shell_available === false;
         this.options.onLog?.(
-          ready && health.degraded_reasons.length === 0 ? 'info' : 'warn',
+          ready && health.degraded_reasons.length === 0 && !hasAdvisoryWarning ? 'info' : 'warn',
           {
             sandbox_ready: ready,
+            execution_mode: executionMode,
+            ...(health.os_sandbox_active !== undefined
+              ? { os_sandbox_active: health.os_sandbox_active }
+              : {}),
+            ...(health.os_sandbox_reason !== undefined
+              ? { os_sandbox_reason: health.os_sandbox_reason }
+              : {}),
+            ...(health.windows_posix_shell_available !== undefined
+              ? { windows_posix_shell_available: health.windows_posix_shell_available }
+              : {}),
+            ...(health.windows_posix_shell_reason !== undefined
+              ? { windows_posix_shell_reason: health.windows_posix_shell_reason }
+              : {}),
             docker_ready: health.docker_ready,
             sandbox_image_present: health.sandbox_image_present,
             degraded_reasons: health.degraded_reasons,

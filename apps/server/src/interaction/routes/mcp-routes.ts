@@ -44,7 +44,7 @@ function attachRuntimeStatus(
  * and delegates runtime transport calls strictly through injected `InteractionRouteDeps` callbacks.
  */
 export function registerMcpRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
-  const store = () => new McpServerStore(deps.db);
+  const store = () => new McpServerStore(deps.db, deps.workspaceDataDir);
   const actorOf = (c: { get: (key: 'session') => { deviceId?: string } | undefined }) =>
     c.get('session')?.deviceId ?? 'user';
 
