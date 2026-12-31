@@ -49,21 +49,76 @@ export type SubagentRole = z.infer<typeof SubagentRoleSchema>;
 /** Two-layer subagent cap (ADR-0040 amended by ADR-0047/0123): main=0, subagents=1; subagents cannot spawn. */
 export const MAX_SUBAGENT_DEPTH = 1;
 
-/** ADR-0123 Pillar C: Hard concurrency cap on active subagents per thread/runtime. */
+/** ADR-0123 Pillar C / Lane 2: Hard concurrency cap on active interactive subagents. */
 export const MAX_ACTIVE_SUBAGENTS = 6;
+
+/**
+ * ADR-0123 Lane 3: Dedicated reserved concurrency cap for scheduled Cron subagents.
+ * NEVER competes with the interactive Lane 2 cap (`MAX_ACTIVE_SUBAGENTS = 6`).
+ */
+export const MAX_ACTIVE_CRON_SUBAGENTS = 2;
+
+/** ADR-0123 Lane 3: Zero-deferral inbox priority for explicit user reminders. */
+export const REMINDER_INBOX_PRIORITY = 100;
+
+/** ADR-0123 Lane 4: Maximum deferral ceiling for scheduled Steward heartbeat windows (5 min). */
+export const HEARTBEAT_WINDOW_MAX_DEFER_MS = 5 * 60_000;
+
+/** ADR-0123 Lane 4: Maximum deferral ceiling for Steward quiet reflection (30 min). */
+export const HEARTBEAT_REFLECTION_MAX_DEFER_MS = 30 * 60_000;
+
+/** ADR-0123 Revision 1: Fixed prefix token budget (`sysTok + toolsTok`) for lean `main` turns. */
+export const MAIN_FIXED_PREFIX_TOKEN_BUDGET = 6_000;
 
 /** ADR-0123 Pillar C: Max UTF-16 character length for persistent `agent_messages.content`. */
 export const AGENT_MESSAGE_MAX_CONTENT_CHARS = 32_000;
 
 /**
- * ADR-0123 Pillar C: Built-in async subagent templates.
- * - `'research'`: read-only tools + OS sandbox read-only workspace mount (`--ro-bind`).
- * - `'worker'`: full workspace/shell/browser/MCP/media/publish tools; no `spawn_subagent`,
- *   no presentation tools, no memory/persona writes.
+ * ADR-0123 Revision 1: Four built-in async subagent specialist templates:
+ * - `'research'`: read-only tools + `mcp_call` (`readOnlyHint && !destructiveHint`) + OS sandbox `--ro-bind`.
+ * - `'worker'`: full engineering/workspace/shell/git/MCP/media/publish tools; no `browser`/`send_email`/spawn/presentation/memory writes.
+ * - `'browser'`: browser automation + screenshot inspection + file/fetch/collection delivery.
+ * - `'email'`: least-privilege email sending (`send_email`, `read`, `read_library`, `request_human_checkpoint`, `send_message`); strictly NO `shell`, `write`, `browser`, `mcp_call`, or `mcp_list_tools`.
  */
-export const SUBAGENT_TEMPLATES = ['research', 'worker'] as const;
-export const SubagentTemplateSchema = z.enum(SUBAGENT_TEMPLATES);
+export const BUILTIN_SUBAGENT_TEMPLATES = ['research', 'worker', 'browser', 'email'] as const;
+export const BuiltinSubagentTemplateSchema = z.enum(BUILTIN_SUBAGENT_TEMPLATES);
+export type BuiltinSubagentTemplate = z.infer<typeof BuiltinSubagentTemplateSchema>;
+
+/** Alias for `BUILTIN_SUBAGENT_TEMPLATES`. */
+export const SUBAGENT_TEMPLATES = BUILTIN_SUBAGENT_TEMPLATES;
+
+/** Reserved system/retired role names that cannot be shadowed by custom workspace subagent templates. */
+export const RESERVED_SUBAGENT_TEMPLATE_SLUGS: ReadonlySet<string> = new Set([
+  'main',
+  'verifier',
+  'coordinator',
+]);
+
+/**
+ * Slug for a custom workspace subagent template stored at `<dataDir>/workspace/agents/<slug>.md`.
+ */
+export const CustomSubagentTemplateSlugSchema = z
+  .string()
+  .regex(
+    /^[a-z0-9][a-z0-9_-]{0,47}$/,
+    'Custom subagent template slug must be 1-48 lowercase alphanumeric, hyphen, or underscore characters',
+  )
+  .refine(
+    (slug) => !RESERVED_SUBAGENT_TEMPLATE_SLUGS.has(slug),
+    'Reserved system role name cannot be used as a subagent template slug',
+  );
+export type CustomSubagentTemplateSlug = z.infer<typeof CustomSubagentTemplateSlugSchema>;
+
+/** Built-in specialist template OR custom `<dataDir>/workspace/agents/<slug>.md` template slug. */
+export const SubagentTemplateSchema = z.union([
+  BuiltinSubagentTemplateSchema,
+  CustomSubagentTemplateSlugSchema,
+]);
 export type SubagentTemplate = z.infer<typeof SubagentTemplateSchema>;
+
+export function isBuiltinSubagentTemplate(value: string): value is BuiltinSubagentTemplate {
+  return (BUILTIN_SUBAGENT_TEMPLATES as readonly string[]).includes(value);
+}
 
 /** ADR-0123 Pillar C: Subagent context initialization mode (`'fresh'` default vs `'fork'`). */
 export const SUBAGENT_CONTEXT_MODES = ['fresh', 'fork'] as const;
@@ -136,35 +191,16 @@ export type AgentMessage = z.infer<typeof AgentMessageSchema>;
 /** ADR-0123 Pillar C: Minimal `spawn_subagent` (`main`-only) tool input contract. */
 export const SpawnSubagentInputSchema = z
   .object({
-    name: SubagentNameSchema.optional().describe(
-      'Short lowercase slug identifying this subagent (used for default workspace/runs/<slug>-<shortId>/ directory).',
-    ),
-    goal: z
-      .string()
-      .min(1)
-      .max(8_000)
-      .describe('Self-contained task brief: objective, scope, and expected outcome.'),
-    template: SubagentTemplateSchema.default('worker').describe(
-      "'research' (read-only tools + read-only workspace mount) or 'worker' (full workspace/shell/browser/MCP/media/publish tools; no spawn, no user bubbles, no memory writes).",
-    ),
-    context_mode: SubagentContextModeSchema.default('fresh').describe(
-      "'fresh' (default, clean context from brief) or 'fork' (bounded read-only snapshot of recent thread context).",
-    ),
-    isolation: SubagentIsolationSchema.default('shared').describe(
-      "'shared' (default, shared workspace with runs/<slug>-<shortId>/ default cwd and SHA-256 optimistic locking) or 'git_worktree' (isolated Git worktree branch).",
-    ),
-    workspace_cwd: z
-      .string()
-      .min(1)
-      .max(400)
-      .optional()
-      .describe(
-        'Optional workspace-relative working directory (defaults to runs/<slug>-<shortId>/).',
-      ),
+    name: SubagentNameSchema.optional(),
+    goal: z.string().min(1).max(8_000),
+    template: SubagentTemplateSchema.default('worker'),
+    context_mode: SubagentContextModeSchema.default('fresh'),
+    isolation: SubagentIsolationSchema.default('shared'),
+    workspace_cwd: z.string().min(1).max(400).optional(),
     constraints: z.array(z.string().min(1).max(400)).max(12).optional(),
-    expected_recipients: z.array(z.string().min(3).max(254)).max(50).optional(),
+    expected_recipients: z.array(z.string().min(1).max(254)).max(20).optional(),
     expected_sites: z.array(z.string().min(1).max(253)).max(50).optional(),
-    runtime_backend: z.enum(['builtin', 'acp', 'a2a']).default('builtin'),
+    runtime_backend: z.enum(['builtin', 'acp', 'a2a']).optional(),
     target_agent: z.string().min(1).max(120).optional(),
     max_rounds: z.number().int().min(1).max(100).optional(),
     max_cost_usd: z.number().min(0.01).max(25.0).optional(),
@@ -176,28 +212,16 @@ export type SpawnSubagentInput = z.infer<typeof SpawnSubagentInputSchema>;
 /** ADR-0123 Pillar C: Persistent bidirectional `send_message` (`main <-> subagent`) tool input. */
 export const SendMessageInputSchema = z
   .object({
-    to: z
-      .string()
-      .min(1)
-      .max(128)
-      .describe(
-        "Target recipient: 'main' (subagent reporting/waking real Main Agent via thread_inbox) or a subagent run_id / subagent_name (main sending follow-up instruction).",
-      ),
-    kind: AgentMessageKindSchema.default('instruction').describe(
-      "Message kind: 'instruction' (main->subagent), or 'progress' | 'question' | 'done' | 'error' (subagent->main).",
-    ),
-    content: z
-      .string()
-      .min(1)
-      .max(AGENT_MESSAGE_MAX_CONTENT_CHARS)
-      .describe('Structured message body, findings, question, or follow-up instruction.'),
+    to: z.string().min(1).max(128),
+    kind: AgentMessageKindSchema.default('instruction'),
+    content: z.string().min(1).max(AGENT_MESSAGE_MAX_CONTENT_CHARS),
     deliverables: z.array(AgentMessageDeliverableSchema).max(32).optional(),
   })
   .strict();
 export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;
 
-/** ADR-0123 Pillar C: Minimal `manage_subagents` (`main`-only) lifecycle control tool input. */
-export const ManageSubagentsActionSchema = z.enum(['list', 'status', 'cancel', 'pause', 'resume']);
+/** ADR-0123 Pillar C / Revision 1: Minimal `manage_subagents` (`main`-only) lifecycle control tool input. */
+export const ManageSubagentsActionSchema = z.enum(['list', 'inspect', 'pause', 'resume', 'stop']);
 export type ManageSubagentsAction = z.infer<typeof ManageSubagentsActionSchema>;
 
 export const ManageSubagentsInputSchema = z
@@ -206,7 +230,8 @@ export const ManageSubagentsInputSchema = z
     run_id: z.string().min(1).max(128).optional(),
     subagent_name: SubagentNameSchema.optional(),
     instruction: z.string().min(1).max(4_000).optional(),
-    include_terminal: z.boolean().default(false),
+    reason: z.string().min(1).max(1_000).optional(),
+    include_recent: z.boolean().default(false),
   })
   .strict();
 export type ManageSubagentsInput = z.infer<typeof ManageSubagentsInputSchema>;

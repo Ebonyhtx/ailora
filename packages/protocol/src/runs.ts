@@ -28,6 +28,33 @@ export const RunStatusSchema = z.enum([
 
 export type RunStatus = z.infer<typeof RunStatusSchema>;
 
+/**
+ * ADR-0123 Revision 2: Dedicated execution lanes so Cron scheduled runs (`lane = 'cron'`,
+ * `MAX_ACTIVE_CRON_SUBAGENTS = 2`) NEVER compete with interactive subagents
+ * (`lane = 'interactive'`, `MAX_ACTIVE_SUBAGENTS = 6`).
+ */
+export const RUN_LANES = ['interactive', 'cron'] as const;
+export const RunLaneSchema = z.enum(RUN_LANES);
+export type RunLane = z.infer<typeof RunLaneSchema>;
+
+/**
+ * ADR-0123 Revision 3: Full subagent lifecycle states supporting pause, resume,
+ * diagnosable failure, cascading stop, and startup `interrupted` recovery.
+ */
+export const SUBAGENT_LIFECYCLE_STATES = [
+  'queued',
+  'running',
+  'paused',
+  'awaiting_approval',
+  'awaiting_user',
+  'interrupted',
+  'completed',
+  'failed',
+  'cancelled',
+] as const;
+export const SubagentLifecycleStateSchema = z.enum(SUBAGENT_LIFECYCLE_STATES);
+export type SubagentLifecycleState = z.infer<typeof SubagentLifecycleStateSchema>;
+
 /** Abort reason attached by the run pool when a user pauses a run. */
 export const USER_PAUSE_ABORT_REASON = 'ailora:user_paused' as const;
 
@@ -148,8 +175,10 @@ export const SpawnRunCommandSchema = z
     agent_role: SubagentRoleSchema.optional(),
     /** Parent Run when this Run is dispatched as a subagent; depth/edges are validated by run creation. */
     parent_run_id: z.string().min(1).max(80).optional(),
-    /** ADR-0123 Pillar C/D: Built-in subagent template (`'research' | 'worker'`). */
+    /** ADR-0123 Pillar C/D: Built-in specialist template or custom `workspace/agents/<slug>.md` slug. */
     template: SubagentTemplateSchema.optional(),
+    /** ADR-0123 Revision 2: Execution lane (`'interactive'` cap 6 vs reserved `'cron'` cap 2). */
+    lane: RunLaneSchema.optional(),
     /** ADR-0123 Pillar C: Context initialization mode (`'fresh' | 'fork'`). */
     context_mode: SubagentContextModeSchema.optional(),
     /** ADR-0123 Pillar D: Shared-workspace relative cwd (`runs/<slug>-<shortId>/` default). */
@@ -158,6 +187,12 @@ export const SpawnRunCommandSchema = z
     isolation: SubagentIsolationSchema.optional(),
     /** ADR-0123 Pillar C: Optional short lowercase slug for subagent identity. */
     subagent_name: SubagentNameSchema.optional(),
+    /** ADR-0123 Revision 3: Optional runtime backend (`builtin` | `acp` | `a2a`). */
+    runtime_backend: z.enum(['builtin', 'acp', 'a2a']).optional(),
+    /** Optional external agent target id when `runtime_backend` is `acp` or `a2a`. */
+    target_agent: z.string().min(1).max(120).optional(),
+    /** ADR-0123 Revision 1: Least-privilege exact recipients for `email` specialist subagents. */
+    expected_recipients: z.array(z.string().min(1).max(254)).max(20).optional(),
     /** Structured ADR-0041 brief used by the server to derive and persist RouteDecision. */
     verification_brief: VerificationBriefSchema.optional(),
   })
@@ -322,12 +357,14 @@ export const StepExecutionResultSchema = z
 export type StepExecutionResult = z.infer<typeof StepExecutionResultSchema>;
 
 /**
- * ADR-0123 Pillar C/D: Nullable subagent metadata columns stored on `runs`
- * (`0010_unified_agent_inbox_and_subagents.sql`). Legacy runs have all fields `null`.
+ * ADR-0123 Pillar C/D & Revision 2: Subagent metadata columns stored on `runs`
+ * (`0010_unified_agent_inbox_and_subagents.sql`). Legacy runs have nullable metadata `null`
+ * and `lane = 'interactive'`.
  */
 export const SubagentRunMetadataSchema = z
   .object({
     template: SubagentTemplateSchema.nullable().default(null),
+    lane: RunLaneSchema.default('interactive'),
     context_mode: SubagentContextModeSchema.nullable().default(null),
     workspace_cwd: z.string().min(1).max(400).nullable().default(null),
     isolation: SubagentIsolationSchema.nullable().default(null),
@@ -347,6 +384,7 @@ export const SubagentRunSummarySchema = z
     subagent_name: z.string().min(1).max(64).nullable().optional(),
     title: z.string().min(1).max(160),
     template: SubagentTemplateSchema.nullable().optional(),
+    lane: RunLaneSchema.optional(),
     context_mode: SubagentContextModeSchema.nullable().optional(),
     isolation: SubagentIsolationSchema.nullable().optional(),
     workspace_cwd: z.string().max(400).nullable().optional(),
@@ -354,9 +392,32 @@ export const SubagentRunSummarySchema = z
     current_round: z.number().int().nonnegative(),
     max_rounds: z.number().int().positive(),
     summary_md: z.string().nullable().optional(),
+    error_summary: z.string().max(400).nullable().optional(),
     created_at: z.string().datetime({ offset: true }),
     updated_at: z.string().datetime({ offset: true }),
     completed_at: z.string().datetime({ offset: true }).nullable().optional(),
   })
   .strict();
 export type SubagentRunSummary = z.infer<typeof SubagentRunSummarySchema>;
+
+/**
+ * ADR-0123 Revision 1: Concise payload returned by `manage_subagents(action='inspect')`
+ * summarizing steps completed, elapsed duration, written files, and any diagnosable error.
+ */
+export const SubagentInspectSummarySchema = z
+  .object({
+    run_id: z.string().min(1).max(128),
+    subagent_name: z.string().min(1).max(64).nullable().optional(),
+    template: SubagentTemplateSchema.nullable().optional(),
+    lane: RunLaneSchema.default('interactive'),
+    status: SubagentLifecycleStateSchema,
+    steps_completed: z.number().int().nonnegative(),
+    max_rounds: z.number().int().positive(),
+    elapsed_ms: z.number().int().nonnegative(),
+    workspace_cwd: z.string().max(400).nullable().optional(),
+    written_files: z.array(z.string().min(1).max(512)).max(64).default([]),
+    last_error: z.string().max(400).nullable().optional(),
+    updated_at: z.string().datetime({ offset: true }),
+  })
+  .strict();
+export type SubagentInspectSummary = z.infer<typeof SubagentInspectSummarySchema>;

@@ -640,35 +640,75 @@ describe('apps/server SQLite DB & migrations', () => {
       ).run(now, now);
       const histRow = db
         .prepare(
-          `SELECT agent_role, template, context_mode, workspace_cwd, isolation, subagent_name
+          `SELECT agent_role, template, lane, context_mode, workspace_cwd, isolation, subagent_name
            FROM runs WHERE id = 'run_hist_verifier'`,
         )
         .get() as Record<string, unknown>;
       expect(histRow).toEqual({
         agent_role: 'verifier',
         template: null,
+        lane: 'interactive',
         context_mode: null,
         workspace_cwd: null,
         isolation: null,
         subagent_name: null,
       });
 
-      // Subagent runs accept valid ADR-0123 metadata and reject invalid CHECK values.
+      // Subagent runs accept built-in 4 templates ('research', 'worker', 'browser', 'email') + custom slugs
+      // and both lanes ('interactive', 'cron'), while rejecting empty/>48-char templates and invalid CHECK values.
       db.prepare(
         `INSERT INTO runs (
            id, thread_id, idempotency_key, trace_id, title, mode, status, agent_role,
-           template, context_mode, workspace_cwd, isolation, subagent_name, created_at, updated_at
+           template, lane, context_mode, workspace_cwd, isolation, subagent_name, created_at, updated_at
          ) VALUES (
            'run_sub_1', 'thread_main', 'ik_sub_1', 'tr_sub_1', 'Research Task', 'react', 'running', 'worker',
-           'research', 'fork', 'runs/research-a1b2', 'shared', 'market-research', ?, ?
+           'research', 'interactive', 'fork', 'runs/research-a1b2', 'shared', 'market-research', ?, ?
          )`,
       ).run(now, now);
+      db.prepare(
+        `INSERT INTO runs (
+           id, thread_id, idempotency_key, trace_id, title, mode, status, agent_role,
+           template, lane, created_at, updated_at
+         ) VALUES
+           ('run_sub_browser', 'thread_main', 'ik_sub_b', 'tr_sub_b', 'Browser', 'react', 'running', 'worker', 'browser', 'interactive', ?, ?),
+           ('run_sub_email', 'thread_main', 'ik_sub_e', 'tr_sub_e', 'Email', 'react', 'running', 'worker', 'email', 'cron', ?, ?),
+           ('run_sub_custom', 'thread_main', 'ik_sub_c', 'tr_sub_c', 'Custom', 'react', 'running', 'worker', 'security-auditor_1', 'cron', ?, ?)`,
+      ).run(now, now, now, now, now, now);
+      const cronRows = db
+        .prepare(`SELECT id, template, lane FROM runs WHERE lane = 'cron' ORDER BY id ASC`)
+        .all();
+      expect(cronRows).toEqual([
+        { id: 'run_sub_custom', template: 'security-auditor_1', lane: 'cron' },
+        { id: 'run_sub_email', template: 'email', lane: 'cron' },
+      ]);
+      const runIndexes = (
+        db.prepare(`PRAGMA index_list(runs)`).all() as Array<{ name: string }>
+      ).map((idx) => idx.name);
+      expect(runIndexes).toContain('idx_runs_lane_active');
       expect(() =>
         db
           .prepare(
             `INSERT INTO runs (
                id, thread_id, idempotency_key, trace_id, title, mode, status, template, created_at, updated_at
-             ) VALUES ('run_bad_tpl', 'thread_main', 'ik_bt', 'tr_bt', 'Bad', 'react', 'running', 'bogus', ?, ?)`,
+             ) VALUES ('run_empty_tpl', 'thread_main', 'ik_et', 'tr_et', 'Bad', 'react', 'running', '', ?, ?)`,
+          )
+          .run(now, now),
+      ).toThrow(/CHECK constraint failed/i);
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO runs (
+               id, thread_id, idempotency_key, trace_id, title, mode, status, template, created_at, updated_at
+             ) VALUES ('run_long_tpl', 'thread_main', 'ik_lt', 'tr_lt', 'Bad', 'react', 'running', ?, ?, ?)`,
+          )
+          .run('a'.repeat(49), now, now),
+      ).toThrow(/CHECK constraint failed/i);
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO runs (
+               id, thread_id, idempotency_key, trace_id, title, mode, status, lane, created_at, updated_at
+             ) VALUES ('run_bad_lane', 'thread_main', 'ik_bl', 'tr_bl', 'Bad', 'react', 'running', 'background', ?, ?)`,
           )
           .run(now, now),
       ).toThrow(/CHECK constraint failed/i);
@@ -690,6 +730,12 @@ describe('apps/server SQLite DB & migrations', () => {
           )
           .run(now, now),
       ).toThrow(/CHECK constraint failed/i);
+
+      // Verify v_active_runs stays 19-column compatible with the new runs columns.
+      const vActiveCols = (
+        db.prepare('PRAGMA table_info(v_active_runs)').all() as Array<{ name: string }>
+      ).map((col) => col.name);
+      expect(vActiveCols).toHaveLength(19);
 
       // STRICT thread_inbox enforces CHECK constraints and partial unique dedupe/client_message_id indexes.
       const insertInbox = db.prepare(
@@ -771,6 +817,22 @@ describe('apps/server SQLite DB & migrations', () => {
           now,
         ),
       ).not.toThrow();
+      // Priority DESC ordering ensures priority=100 reminders jump immediately ahead of priority=0 user messages.
+      db.prepare(
+        `INSERT INTO thread_inbox (
+           id, thread_id, kind, status, sender_role, payload_json, priority, created_at
+         ) VALUES ('ibx_reminder_p100', 'thread_main', 'routine_event', 'pending', 'routine', '{"reminder":true}', 100, '2026-12-31T12:05:00.000Z')`,
+      ).run();
+      const orderedPending = db
+        .prepare(
+          `SELECT id, priority FROM thread_inbox
+             WHERE thread_id = 'thread_main' AND status = 'pending'
+             ORDER BY priority DESC, created_at ASC`,
+        )
+        .all() as Array<{ id: string; priority: number }>;
+      expect(orderedPending[0]).toEqual({ id: 'ibx_reminder_p100', priority: 100 });
+      expect(orderedPending[1]).toEqual({ id: 'ibx_1', priority: 0 });
+
       // Invalid kind / status / JSON rejected.
       expect(() =>
         insertInbox.run(

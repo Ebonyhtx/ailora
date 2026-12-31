@@ -70,7 +70,10 @@ CREATE INDEX idx_agent_messages_thread
   ON agent_messages(thread_id, created_at DESC);
 
 ALTER TABLE runs ADD COLUMN template TEXT
-  CHECK (template IS NULL OR template IN ('research', 'worker'));
+  CHECK (template IS NULL OR (length(template) >= 1 AND length(template) <= 48));
+
+ALTER TABLE runs ADD COLUMN lane TEXT NOT NULL DEFAULT 'interactive'
+  CHECK (lane IN ('interactive', 'cron'));
 
 ALTER TABLE runs ADD COLUMN context_mode TEXT
   CHECK (context_mode IS NULL OR context_mode IN ('fresh', 'fork'));
@@ -84,3 +87,6 @@ ALTER TABLE runs ADD COLUMN subagent_name TEXT;
 
 CREATE INDEX idx_runs_thread_active_subagents
   ON runs(thread_id, status, created_at DESC);
+
+CREATE INDEX idx_runs_lane_active
+  ON runs(lane, status, thread_id, created_at DESC);

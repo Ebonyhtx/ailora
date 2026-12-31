@@ -142,12 +142,23 @@ import {
   assertToolAllowedForRole,
   assertToolAllowedForSubagentTemplate,
   isApprovalGrantActiveForRequest,
+  isBuiltinSubagentTemplate,
   isSubagentDispatchAllowed,
   isToolAllowedForRole,
   isToolAllowedForSubagentTemplate,
+  resolveCustomSubagentTools,
+  toolsForMainAgent,
   toolsForSubagentTemplate,
   MAX_ACTIVE_SUBAGENTS,
+  MAX_ACTIVE_CRON_SUBAGENTS,
+  REMINDER_INBOX_PRIORITY,
+  HEARTBEAT_WINDOW_MAX_DEFER_MS,
+  HEARTBEAT_REFLECTION_MAX_DEFER_MS,
+  MAIN_FIXED_PREFIX_TOKEN_BUDGET,
   AGENT_MESSAGE_MAX_CONTENT_CHARS,
+  BUILTIN_SUBAGENT_TEMPLATES,
+  BuiltinSubagentTemplateSchema,
+  CustomSubagentTemplateSlugSchema,
   SubagentTemplateSchema,
   SubagentContextModeSchema,
   SubagentIsolationSchema,
@@ -160,11 +171,28 @@ import {
   SendMessageInputSchema,
   ManageSubagentsActionSchema,
   ManageSubagentsInputSchema,
+  ShellJobActionSchema,
+  ShellJobInputSchema,
+  WorkspaceSnapshotActionSchema,
+  WorkspaceSnapshotInputSchema,
   PublishToCollectionInputSchema,
   PublishBoardInputSchema,
+  TOOL_GROUPS,
+  MAIN_CORE_WORKSPACE_TOOL_NAMES,
+  MAIN_DEFERRED_MCP_TOOL_NAMES,
+  MAIN_EXCLUDED_SPECIALIST_TOOL_NAMES,
+  MAIN_BASE_TOOL_NAMES,
   RESEARCH_SUBAGENT_TOOL_NAMES,
+  WORKER_SUBAGENT_TOOL_NAMES,
+  BROWSER_SUBAGENT_TOOL_NAMES,
+  EMAIL_SUBAGENT_TOOL_NAMES,
+  SUBAGENT_TEMPLATE_TOOLS,
   SUBAGENT_FORBIDDEN_TOOL_NAMES,
-  UNIFIED_MAIN_WORKSPACE_TOOL_NAMES,
+  RUN_LANES,
+  RunLaneSchema,
+  SUBAGENT_LIFECYCLE_STATES,
+  SubagentLifecycleStateSchema,
+  SubagentInspectSummarySchema,
   SubagentRunMetadataSchema,
   SubagentRunSummarySchema,
   ThreadInboxKindSchema,
@@ -175,6 +203,9 @@ import {
   SHARED_WORKSPACE_ROOT_DIR,
   SHARED_WORKSPACE_LEGACY_TASKS_DIR,
   SHARED_WORKSPACE_SUBDIRS,
+  SHARED_WORKSPACE_GOALS_DIR,
+  SHARED_WORKSPACE_AGENTS_DIR,
+  SHARED_WORKSPACE_TOOL_OUTPUTS_REL,
   TOOL_OUTPUT_SPILL_MIN_BYTES,
   TOOL_OUTPUT_SPILL_DEFAULT_BYTES,
   TOOL_OUTPUT_SPILL_MAX_BYTES,
@@ -1088,6 +1119,19 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
         'tidy_memory',
         'propose_personality_edit',
         'manage_plugin',
+        'read',
+        'write',
+        'edit',
+        'glob',
+        'grep',
+        'shell',
+        'web_search',
+        'web_fetch',
+        'read_library',
+        'read_skill',
+        'inspect_image',
+        'mcp_list_tools',
+        'mcp_call',
       ].sort(),
     );
     for (const routineTool of [
@@ -1119,7 +1163,9 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
         'grep',
         'git',
         'github',
+        'workspace_snapshot',
         'shell',
+        'shell_job',
         'shell_job_start',
         'run_tests',
         'run_build',
@@ -1134,8 +1180,8 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
         'finish',
       ]),
     );
-    expect(mainTools).toHaveLength(23);
-    expect(workerTools).toHaveLength(37);
+    expect(mainTools).toHaveLength(36);
+    expect(workerTools).toHaveLength(39);
     for (const denied of [
       'spawn_subagent',
       'manage_subagents',
@@ -1251,7 +1297,10 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
       ['verifier', 'write'],
       ['verifier', 'shell'],
       ['verifier', 'web_fetch'],
-      ['main', 'write'],
+      ['main', 'browser'],
+      ['main', 'send_email'],
+      ['main', 'shell_job'],
+      ['main', 'workspace_snapshot'],
     ];
     for (const [role, tool] of denied) {
       let caught: unknown;
@@ -4217,14 +4266,14 @@ describe('@ailora/protocol ADR-0122 coherent presentation, multimodal CodeAct, s
     ).toBe(false);
   });
 
-  it('opens inspect_image to worker+verifier, registers local transcribe_audio, and sets 200-line/12KiB sandbox inline budget (Pillar B)', () => {
-    expect(toolsForProfileNames('main')).toHaveLength(23);
-    expect(toolsForProfileNames('worker')).toHaveLength(37);
+  it('opens inspect_image to main+worker+verifier, registers local transcribe_audio, and sets 200-line/12KiB sandbox inline budget (Pillar B)', () => {
+    expect(toolsForProfileNames('main')).toHaveLength(36);
+    expect(toolsForProfileNames('worker')).toHaveLength(39);
     expect(toolsForProfileNames('verifier')).toHaveLength(11);
 
     expect(isToolAllowedForRole('worker', 'inspect_image')).toBe(true);
     expect(isToolAllowedForRole('verifier', 'inspect_image')).toBe(true);
-    expect(isToolAllowedForRole('main', 'inspect_image')).toBe(false);
+    expect(isToolAllowedForRole('main', 'inspect_image')).toBe(true);
 
     expect(isToolAllowedForRole('worker', 'transcribe_audio')).toBe(true);
     expect(isToolAllowedForRole('verifier', 'transcribe_audio')).toBe(false);
@@ -4526,12 +4575,36 @@ describe('@ailora/protocol ADR-0122 coherent presentation, multimodal CodeAct, s
   });
 });
 
-describe('@ailora/protocol ADR-0123 Stage 0 contracts (unified loop, async inbox, subagents, shared workspace)', () => {
-  it('validates minimal 3-tool async subagent schemas, templates, context/isolation modes, and hard caps', () => {
+describe('@ailora/protocol ADR-0123 Stage 0.1 contracts (declarative tool groups, 4 specialist templates, 4-lane decoupling, shared workspace)', () => {
+  it('validates minimal 3-tool async subagent schemas, 4 built-in + custom templates, 4-lane constants, and consolidated tool schemas', () => {
     expect(MAX_SUBAGENT_DEPTH).toBe(1);
     expect(MAX_ACTIVE_SUBAGENTS).toBe(6);
+    expect(MAX_ACTIVE_CRON_SUBAGENTS).toBe(2);
+    expect(REMINDER_INBOX_PRIORITY).toBe(100);
+    expect(HEARTBEAT_WINDOW_MAX_DEFER_MS).toBe(5 * 60_000);
+    expect(HEARTBEAT_REFLECTION_MAX_DEFER_MS).toBe(30 * 60_000);
+    expect(MAIN_FIXED_PREFIX_TOKEN_BUDGET).toBe(6_000);
     expect(AGENT_MESSAGE_MAX_CONTENT_CHARS).toBe(32_000);
-    expect(SubagentTemplateSchema.options).toEqual(['research', 'worker']);
+
+    expect(BUILTIN_SUBAGENT_TEMPLATES).toEqual(['research', 'worker', 'browser', 'email']);
+    expect(BuiltinSubagentTemplateSchema.options).toEqual([
+      'research',
+      'worker',
+      'browser',
+      'email',
+    ]);
+    expect(isBuiltinSubagentTemplate('email')).toBe(true);
+    expect(isBuiltinSubagentTemplate('code-reviewer')).toBe(false);
+    expect(CustomSubagentTemplateSlugSchema.safeParse('code-reviewer_1').success).toBe(true);
+    expect(CustomSubagentTemplateSlugSchema.safeParse('verifier').success).toBe(false);
+    expect(CustomSubagentTemplateSlugSchema.safeParse('coordinator').success).toBe(false);
+    expect(CustomSubagentTemplateSlugSchema.safeParse('main').success).toBe(false);
+    expect(CustomSubagentTemplateSlugSchema.safeParse('Bad Slug').success).toBe(false);
+    expect(SubagentTemplateSchema.safeParse('browser').success).toBe(true);
+    expect(SubagentTemplateSchema.safeParse('email').success).toBe(true);
+    expect(SubagentTemplateSchema.safeParse('custom-analyst').success).toBe(true);
+    expect(SubagentTemplateSchema.safeParse('verifier').success).toBe(false);
+
     expect(SubagentContextModeSchema.options).toEqual(['fresh', 'fork']);
     expect(SubagentIsolationSchema.options).toEqual(['shared', 'git_worktree']);
     expect(AgentMessageRoleSchema.options).toEqual(['main', 'subagent']);
@@ -4544,11 +4617,25 @@ describe('@ailora/protocol ADR-0123 Stage 0 contracts (unified loop, async inbox
     ]);
     expect(ManageSubagentsActionSchema.options).toEqual([
       'list',
-      'status',
-      'cancel',
+      'inspect',
       'pause',
       'resume',
+      'stop',
     ]);
+    expect(RUN_LANES).toEqual(['interactive', 'cron']);
+    expect(RunLaneSchema.options).toEqual(['interactive', 'cron']);
+    expect(SUBAGENT_LIFECYCLE_STATES).toEqual([
+      'queued',
+      'running',
+      'paused',
+      'awaiting_approval',
+      'awaiting_user',
+      'interrupted',
+      'completed',
+      'failed',
+      'cancelled',
+    ]);
+    expect(SubagentLifecycleStateSchema.safeParse('interrupted').success).toBe(true);
 
     expect(SubagentNameSchema.safeParse('market-research_1').success).toBe(true);
     expect(SubagentNameSchema.safeParse('Bad Name').success).toBe(false);
@@ -4560,15 +4647,32 @@ describe('@ailora/protocol ADR-0123 Stage 0 contracts (unified loop, async inbox
     expect(parsedSpawn.template).toBe('worker');
     expect(parsedSpawn.context_mode).toBe('fresh');
     expect(parsedSpawn.isolation).toBe('shared');
-    expect(parsedSpawn.runtime_backend).toBe('builtin');
+    expect(parsedSpawn.runtime_backend).toBeUndefined();
 
     expect(
       SpawnSubagentInputSchema.safeParse({
-        goal: 'Analyze codebase',
-        template: 'research',
+        goal: 'Send weekly digest',
+        template: 'email',
+        expected_recipients: ['alice@example.com', 'bob@example.com'],
+        runtime_backend: 'builtin',
+      }).success,
+    ).toBe(true);
+    expect(
+      SpawnSubagentInputSchema.safeParse({
+        goal: 'Too many recipients',
+        template: 'email',
+        expected_recipients: Array.from({ length: 21 }, (_, idx) => `u${idx}@example.com`),
+      }).success,
+    ).toBe(false);
+    expect(
+      SpawnSubagentInputSchema.safeParse({
+        goal: 'Run ACP refactor',
+        template: 'custom-refactor',
         context_mode: 'fork',
         isolation: 'git_worktree',
-        workspace_cwd: 'runs/research-a1b2',
+        workspace_cwd: 'runs/refactor-a1b2',
+        runtime_backend: 'acp',
+        target_agent: 'codex',
       }).success,
     ).toBe(true);
     expect(
@@ -4597,7 +4701,75 @@ describe('@ailora/protocol ADR-0123 Stage 0 contracts (unified loop, async inbox
 
     const parsedManage = ManageSubagentsInputSchema.parse({});
     expect(parsedManage.action).toBe('list');
-    expect(parsedManage.include_terminal).toBe(false);
+    expect(parsedManage.include_recent).toBe(false);
+    expect(
+      ManageSubagentsInputSchema.safeParse({
+        action: 'stop',
+        run_id: 'run_sub_1',
+        reason: 'User changed direction',
+        include_recent: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      ManageSubagentsInputSchema.safeParse({
+        action: 'inspect',
+        subagent_name: 'market-research',
+      }).success,
+    ).toBe(true);
+    expect(
+      SubagentInspectSummarySchema.safeParse({
+        run_id: 'run_sub_1',
+        subagent_name: 'market-research',
+        template: 'research',
+        lane: 'interactive',
+        status: 'running',
+        steps_completed: 3,
+        max_rounds: 16,
+        elapsed_ms: 4200,
+        workspace_cwd: 'runs/market-research-a1b2',
+        written_files: ['runs/market-research-a1b2/notes.md'],
+        last_error: null,
+        updated_at: '2026-12-31T12:01:00.000Z',
+      }).success,
+    ).toBe(true);
+
+    // Consolidated shell_job and workspace_snapshot schemas.
+    expect(ShellJobActionSchema.options).toEqual(['start', 'poll', 'write', 'kill', 'list']);
+    expect(ShellJobInputSchema.safeParse({ action: 'start', command: 'npm run dev' }).success).toBe(
+      true,
+    );
+    expect(ShellJobInputSchema.safeParse({ action: 'list', active_only: true }).success).toBe(true);
+    expect(ShellJobInputSchema.safeParse({ action: 'poll' }).success).toBe(false);
+    expect(ShellJobInputSchema.safeParse({ action: 'write', job_id: 'j1' }).success).toBe(false);
+    expect(
+      ShellJobInputSchema.safeParse({ action: 'write', job_id: 'j1', input_text: 'y\n' }).success,
+    ).toBe(true);
+
+    expect(WorkspaceSnapshotActionSchema.options).toEqual(['save', 'restore', 'diff']);
+    expect(
+      WorkspaceSnapshotInputSchema.safeParse({ action: 'save', label: 'before-refactor' }).success,
+    ).toBe(true);
+    expect(WorkspaceSnapshotInputSchema.safeParse({ action: 'restore' }).success).toBe(false);
+    expect(
+      WorkspaceSnapshotInputSchema.safeParse({ action: 'diff', snapshot_id: 'snap_1' }).success,
+    ).toBe(true);
+
+    // Legacy fragmented tools marked deprecated while unified tools are active.
+    expect(getToolDefinition('shell_job')?.deprecated).toBeUndefined();
+    expect(getToolDefinition('workspace_snapshot')?.deprecated).toBeUndefined();
+    for (const legacy of [
+      'read_webpage',
+      'shell_job_start',
+      'shell_job_poll',
+      'shell_job_write',
+      'shell_job_kill',
+      'shell_job_list',
+      'workspace_checkpoint',
+      'workspace_restore',
+      'workspace_diff',
+    ]) {
+      expect(getToolDefinition(legacy)?.deprecated).toBe(true);
+    }
 
     const parsedMsg = AgentMessageSchema.parse({
       id: 'amsg_1',
@@ -4615,15 +4787,103 @@ describe('@ailora/protocol ADR-0123 Stage 0 contracts (unified loop, async inbox
     expect(parsedMsg.delivered_at).toBeNull();
   });
 
-  it('enforces research (read-only) vs worker subagent template toolsets and explicit publish boundary', () => {
+  it('enforces declarative TOOL_GROUPS, lean main toolset, 4 built-in specialist templates, custom template subtraction, and explicit publish boundary', () => {
+    // Lean main toolset: excludes specialist tools and mounts deferred MCP conditionally.
+    expect(Object.keys(TOOL_GROUPS)).toEqual(
+      expect.arrayContaining([
+        'core_hands',
+        'light_perception',
+        'main_recall',
+        'main_presentation',
+        'main_desk',
+        'main_memory',
+        'main_subagents',
+        'delivery_exits',
+        'deferred_mcp',
+      ]),
+    );
+    expect(MAIN_CORE_WORKSPACE_TOOL_NAMES).toEqual([
+      'read',
+      'write',
+      'edit',
+      'glob',
+      'grep',
+      'shell',
+      'web_search',
+      'web_fetch',
+      'read_library',
+      'read_skill',
+      'inspect_image',
+      'publish_to_collection',
+      'publish_board',
+    ]);
+    expect(MAIN_DEFERRED_MCP_TOOL_NAMES).toEqual(['mcp_list_tools', 'mcp_call']);
+    expect(MAIN_EXCLUDED_SPECIALIST_TOOL_NAMES).toEqual([
+      'browser',
+      'send_email',
+      'github',
+      'git',
+      'apply_patch',
+      'shell_job',
+      'run_tests',
+      'run_build',
+      'workspace_snapshot',
+      'transcribe_audio',
+      'save_skill',
+      'commit_goal_changes',
+      'update_plan',
+      'request_human_checkpoint',
+    ]);
+
+    const mainWithoutMcp = toolsForMainAgent({ hasEnabledMcpServers: false });
+    expect(mainWithoutMcp).toEqual([...MAIN_BASE_TOOL_NAMES]);
+    expect(mainWithoutMcp).not.toContain('mcp_list_tools');
+    expect(mainWithoutMcp).not.toContain('mcp_call');
+    expect(mainWithoutMcp).not.toContain('read_webpage');
+    for (const excluded of MAIN_EXCLUDED_SPECIALIST_TOOL_NAMES) {
+      expect(mainWithoutMcp).not.toContain(excluded);
+      expect(isToolAllowedForRole('main', excluded)).toBe(false);
+    }
+
+    const mainWithMcp = toolsForMainAgent({ hasEnabledMcpServers: true });
+    expect(mainWithMcp).toContain('mcp_list_tools');
+    expect(mainWithMcp).toContain('mcp_call');
+
+    const mainInboundEmail = toolsForMainAgent({
+      hasEnabledMcpServers: true,
+      inboundEmail: true,
+    });
+    for (const stripped of [
+      'present_setup_card',
+      'manage_watch',
+      'manage_plugin',
+      'update_preference',
+      'update_companion_name',
+      'tidy_memory',
+      'propose_personality_edit',
+      'mcp_list_tools',
+      'mcp_call',
+    ]) {
+      expect(mainInboundEmail).not.toContain(stripped);
+    }
+
+    // 4 built-in subagent specialist templates.
+    expect(SUBAGENT_TEMPLATE_TOOLS.research).toEqual(RESEARCH_SUBAGENT_TOOL_NAMES);
+    expect(SUBAGENT_TEMPLATE_TOOLS.worker).toEqual(WORKER_SUBAGENT_TOOL_NAMES);
+    expect(SUBAGENT_TEMPLATE_TOOLS.browser).toEqual(BROWSER_SUBAGENT_TOOL_NAMES);
+    expect(SUBAGENT_TEMPLATE_TOOLS.email).toEqual(EMAIL_SUBAGENT_TOOL_NAMES);
+
     const researchTools = toolsForSubagentTemplate('research');
     expect(researchTools).toEqual([...RESEARCH_SUBAGENT_TOOL_NAMES]);
+    expect(researchTools).toContain('mcp_call');
     expect(researchTools).toContain('send_message');
     for (const forbidden of [
       'write',
       'edit',
       'apply_patch',
       'shell',
+      'browser',
+      'send_email',
       'publish_to_collection',
       'publish_board',
       'spawn_subagent',
@@ -4637,16 +4897,86 @@ describe('@ailora/protocol ADR-0123 Stage 0 contracts (unified loop, async inbox
     }
 
     const workerTemplateTools = toolsForSubagentTemplate('worker');
-    expect(workerTemplateTools).toContain('send_message');
+    expect(workerTemplateTools).toEqual([...WORKER_SUBAGENT_TOOL_NAMES]);
+    expect(workerTemplateTools).toContain('shell_job');
+    expect(workerTemplateTools).toContain('workspace_snapshot');
     expect(workerTemplateTools).toContain('publish_to_collection');
     expect(workerTemplateTools).toContain('publish_board');
+    expect(workerTemplateTools).not.toContain('browser');
+    expect(workerTemplateTools).not.toContain('send_email');
     for (const forbidden of SUBAGENT_FORBIDDEN_TOOL_NAMES) {
       expect(isToolAllowedForSubagentTemplate('worker', forbidden)).toBe(false);
     }
-    expect(UNIFIED_MAIN_WORKSPACE_TOOL_NAMES).toContain('publish_to_collection');
-    expect(UNIFIED_MAIN_WORKSPACE_TOOL_NAMES).toContain('publish_board');
+
+    const browserTemplateTools = toolsForSubagentTemplate('browser');
+    expect(browserTemplateTools).toEqual([
+      'browser',
+      'inspect_image',
+      'read',
+      'write',
+      'web_fetch',
+      'publish_to_collection',
+      'update_plan',
+      'request_human_checkpoint',
+      'send_message',
+    ]);
+    expect(browserTemplateTools).not.toContain('shell');
+    expect(browserTemplateTools).not.toContain('send_email');
+
+    // Email specialist template strictly excludes shell, write, browser, mcp_call, mcp_list_tools!
+    const emailTemplateTools = toolsForSubagentTemplate('email');
+    expect(emailTemplateTools).toEqual([
+      'send_email',
+      'read',
+      'read_library',
+      'request_human_checkpoint',
+      'send_message',
+    ]);
+    for (const forbidden of [
+      'shell',
+      'shell_job',
+      'write',
+      'edit',
+      'apply_patch',
+      'browser',
+      'mcp_call',
+      'mcp_list_tools',
+      'git',
+      'github',
+      'spawn_subagent',
+      'present_media',
+    ]) {
+      expect(emailTemplateTools).not.toContain(forbidden);
+      expect(isToolAllowedForSubagentTemplate('email', forbidden)).toBe(false);
+    }
+
+    // Custom workspace template resolution ALWAYS subtracts SUBAGENT_FORBIDDEN_TOOL_NAMES.
+    const customResolved = resolveCustomSubagentTools('worker', [
+      'core_hands',
+      'browser_control',
+      'spawn_subagent',
+      'manage_subagents',
+      'present_media',
+      'update_preference',
+      'manage_plugin',
+    ]);
+    expect(customResolved).toContain('read');
+    expect(customResolved).toContain('browser');
+    expect(customResolved).toContain('send_message');
+    for (const forbidden of SUBAGENT_FORBIDDEN_TOOL_NAMES) {
+      expect(customResolved).not.toContain(forbidden);
+    }
+    expect(
+      toolsForSubagentTemplate('my-reviewer', {
+        baseTemplate: 'research',
+        denyTools: ['transcribe_audio'],
+      }),
+    ).not.toContain('transcribe_audio');
+
     expect(CANONICAL_SKILL_TOOL_NAMES.has('send_message')).toBe(true);
     expect(CANONICAL_SKILL_TOOL_NAMES.has('publish_board')).toBe(true);
+    expect(CANONICAL_SKILL_TOOL_NAMES.has('shell_job')).toBe(true);
+    expect(CANONICAL_SKILL_TOOL_NAMES.has('workspace_snapshot')).toBe(true);
 
     expect(
       PublishToCollectionInputSchema.safeParse({
@@ -4672,18 +5002,22 @@ describe('@ailora/protocol ADR-0123 Stage 0 contracts (unified loop, async inbox
     expect(ReadLibraryInputSchema.safeParse({ item_id: 'lib_1' }).success).toBe(true);
   });
 
-  it('validates shared workspace constants, ERR_FILE_CONFLICT (409), runs subagent metadata, async 202 inbox, and new WS frames', () => {
+  it('validates shared workspace subdirs (with goals/agents, NO duplicate skills), ERR_FILE_CONFLICT (409), runs lane/metadata, async 202 inbox, and new WS frames', () => {
     expect(SHARED_WORKSPACE_ROOT_DIR).toBe('workspace');
     expect(SHARED_WORKSPACE_LEGACY_TASKS_DIR).toBe('tasks');
-    expect(SHARED_WORKSPACE_SUBDIRS).toEqual({
-      skills: 'skills',
-      tools: 'tools',
-      projects: 'projects',
-      files: 'files',
-      runs: 'runs',
-      scratch: '.scratch',
-      toolOutputs: '.scratch/tool-outputs',
-    });
+    expect(SHARED_WORKSPACE_SUBDIRS).toEqual([
+      'tools',
+      'projects',
+      'files',
+      'goals',
+      'agents',
+      'runs',
+      '.scratch',
+    ]);
+    expect(SHARED_WORKSPACE_SUBDIRS as readonly string[]).not.toContain('skills');
+    expect(SHARED_WORKSPACE_GOALS_DIR).toBe('goals');
+    expect(SHARED_WORKSPACE_AGENTS_DIR).toBe('agents');
+    expect(SHARED_WORKSPACE_TOOL_OUTPUTS_REL).toBe('.scratch/tool-outputs');
     expect(TOOL_OUTPUT_SPILL_MIN_BYTES).toBe(8_192);
     expect(TOOL_OUTPUT_SPILL_DEFAULT_BYTES).toBe(12_288);
     expect(TOOL_OUTPUT_SPILL_MAX_BYTES).toBe(12_288);
@@ -4709,21 +5043,29 @@ describe('@ailora/protocol ADR-0123 Stage 0 contracts (unified loop, async inbox
       trace_id: 'tr_sub_1',
       thread_id: 'thread_main',
       session_key: 'ailora:web:thread_main',
-      title: 'Research pricing',
-      intent: 'Research SaaS pricing tiers',
+      title: 'Send daily digest',
+      intent: 'Send digest email to bound recipients',
       acceptance_criteria: [],
       mode: 'react',
       credential_scope: [],
       constraints: { max_rounds: 16, max_cost_usd: 1.0, timeout_ms: 120_000, durability: 'async' },
       input_refs: [],
-      template: 'research',
+      template: 'email',
+      lane: 'cron',
       context_mode: 'fresh',
-      workspace_cwd: 'runs/pricing-ab12',
+      workspace_cwd: 'runs/digest-ab12',
       isolation: 'shared',
-      subagent_name: 'pricing',
+      subagent_name: 'digest',
+      runtime_backend: 'builtin',
+      expected_recipients: ['owner@example.com'],
     });
-    expect(spawnCmd.template).toBe('research');
-    expect(SubagentRunMetadataSchema.parse({}).template).toBeNull();
+    expect(spawnCmd.template).toBe('email');
+    expect(spawnCmd.lane).toBe('cron');
+    expect(spawnCmd.expected_recipients).toEqual(['owner@example.com']);
+    expect(SubagentRunMetadataSchema.parse({})).toMatchObject({
+      template: null,
+      lane: 'interactive',
+    });
     expect(
       SubagentRunSummarySchema.safeParse({
         run_id: 'run_1',
@@ -4731,6 +5073,7 @@ describe('@ailora/protocol ADR-0123 Stage 0 contracts (unified loop, async inbox
         subagent_name: 'pricing',
         title: 'Research pricing',
         template: 'research',
+        lane: 'interactive',
         context_mode: 'fresh',
         isolation: 'shared',
         workspace_cwd: 'runs/pricing-ab12',
@@ -4813,9 +5156,11 @@ describe('@ailora/protocol ADR-0123 Stage 0 contracts (unified loop, async inbox
         thread_id: 'thread_main',
         run_id: 'run_1',
         subagent_name: 'pricing',
-        template: 'research',
-        status: 'running',
+        template: 'custom-analyst',
+        lane: 'cron',
+        status: 'failed',
         active_count: 1,
+        error_summary: 'Upstream rate limit exceeded',
         updated_at: '2026-12-31T12:02:00.000Z',
       }).success,
     ).toBe(true);
