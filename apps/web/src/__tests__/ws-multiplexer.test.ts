@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { EventLogEntry } from '@ailora/protocol';
+import {
+  WS_CLIENT_PING_INTERVAL_MS,
+  WS_CLIENT_PONG_TIMEOUT_MS,
+  type EventLogEntry,
+} from '@ailora/protocol';
 import { AiloraWsMultiplexer } from '../lib/ws-multiplexer.js';
 
 function event(seq: number): EventLogEntry {
@@ -17,6 +21,7 @@ function event(seq: number): EventLogEntry {
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
   readonly url: string;
+  readonly sent: string[] = [];
   readyState = 1;
   onopen: (() => void) | null = null;
   onmessage: ((evt: { data: string }) => void) | null = null;
@@ -26,6 +31,10 @@ class FakeWebSocket {
   constructor(url: string) {
     this.url = url;
     FakeWebSocket.instances.push(this);
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
   }
 
   close(): void {
@@ -190,5 +199,121 @@ describe('AiloraWsMultiplexer cursor gap recovery', () => {
     expect(progressStates).toEqual(['checking', 'needs_attention']);
     expect(presenceStates).toEqual([]);
     mux.disconnect();
+  });
+
+  it('sends periodic client pings and reconnects when pong times out (ADR-0122)', async () => {
+    vi.useFakeTimers();
+    try {
+      let ticketNum = 0;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/ws-ticket') {
+          ticketNum += 1;
+          return jsonResponse({ ticket: `ticket-hb-${ticketNum}` });
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('WebSocket', FakeWebSocket);
+      vi.stubGlobal('SharedWorker', undefined);
+
+      const statuses: string[] = [];
+      const mux = new AiloraWsMultiplexer({
+        onStatus: (st) => statuses.push(st),
+        onEvent: () => undefined,
+        onPresence: () => undefined,
+        onStreamUpdate: () => undefined,
+        onCursorExpired: () => undefined,
+        onAuthRequired: () => undefined,
+      });
+
+      mux.connect(0);
+      await vi.advanceTimersByTimeAsync(0);
+      const firstSocket = FakeWebSocket.instances[0]!;
+      expect(firstSocket).toBeDefined();
+      firstSocket.onopen?.();
+
+      // Advance to first heartbeat interval -> client sends `{ type: 'ping', ts }`.
+      await vi.advanceTimersByTimeAsync(WS_CLIENT_PING_INTERVAL_MS);
+      expect(firstSocket.sent.length).toBe(1);
+      const ping1 = JSON.parse(firstSocket.sent[0]!) as { type: string; ts: number };
+      expect(ping1.type).toBe('ping');
+      expect(typeof ping1.ts).toBe('number');
+
+      // Replying with `{ kind: 'pong', ts }` keeps the socket healthy past timeout.
+      firstSocket.emitFrame({ kind: 'pong', ts: ping1.ts });
+      await vi.advanceTimersByTimeAsync(WS_CLIENT_PONG_TIMEOUT_MS + 1_000);
+      expect(FakeWebSocket.instances.length).toBe(1);
+
+      // Next heartbeat goes unanswered -> socket force-closes & reconnects cleanly.
+      await vi.advanceTimersByTimeAsync(WS_CLIENT_PING_INTERVAL_MS);
+      expect(firstSocket.sent.length).toBe(2);
+      await vi.advanceTimersByTimeAsync(WS_CLIENT_PONG_TIMEOUT_MS);
+      expect(firstSocket.readyState).toBe(3);
+      expect(FakeWebSocket.instances.length).toBe(2);
+      expect(FakeWebSocket.instances[1]!.url).toContain('ticket=ticket-hb-2');
+      expect(statuses).toContain('connected');
+      mux.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('probes open socket via checkConnection() and passes chat.delta close reason to onStreamUpdate', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/ws-ticket') return jsonResponse({ ticket: 'ticket-probe' });
+        throw new Error(`Unexpected fetch ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('WebSocket', FakeWebSocket);
+      vi.stubGlobal('SharedWorker', undefined);
+
+      const streamEvents: Array<{ status: string; reason?: string | undefined }> = [];
+      const mux = new AiloraWsMultiplexer({
+        onStatus: () => undefined,
+        onEvent: () => undefined,
+        onPresence: () => undefined,
+        onStreamUpdate: (stream, meta) => {
+          streamEvents.push({ status: stream.status, reason: meta?.reason });
+        },
+        onCursorExpired: () => undefined,
+        onAuthRequired: () => undefined,
+      });
+
+      mux.connect(0);
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = FakeWebSocket.instances[0]!;
+      ws.onopen?.();
+
+      // Superseded terminal frame closes deterministically even if earlier chunks were missed.
+      ws.emitFrame({
+        kind: 'chat.delta',
+        stream_id: 'str_old',
+        thread_id: 'thread_main',
+        chunk_seq: 4,
+        text: '',
+        done: true,
+        reason: 'superseded',
+      });
+      expect(streamEvents).toEqual([{ status: 'stopped', reason: 'superseded' }]);
+
+      // Foreground checkConnection() sends an immediate ping probe and reconnects if unanswered.
+      mux.checkConnection();
+      expect(ws.sent.length).toBe(1);
+      expect(JSON.parse(ws.sent[0]!).type).toBe('ping');
+      await vi.advanceTimersByTimeAsync(WS_CLIENT_PONG_TIMEOUT_MS);
+      expect(FakeWebSocket.instances.length).toBe(2);
+
+      // reconnectNow() immediately replaces the socket without waiting for exponential backoff.
+      mux.reconnectNow();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(FakeWebSocket.instances.length).toBe(3);
+      mux.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

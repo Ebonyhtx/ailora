@@ -139,11 +139,11 @@ export function InlineStreamFileCard({
 
   if (kind === 'image' && rawSrc) {
     return (
-      <div className="inline-flex flex-col gap-1">
+      <div className="inline-flex flex-col gap-1 min-w-0 max-w-full overflow-hidden">
         <button
           type="button"
           onClick={() => onOpenImageLightbox(rawSrc, title)}
-          className="border-0 bg-transparent p-0 cursor-pointer rounded-2xl overflow-hidden block shadow-card"
+          className="border-0 bg-transparent p-0 cursor-pointer rounded-2xl overflow-hidden block max-w-full shadow-card"
         >
           <img
             src={rawSrc}
@@ -152,7 +152,7 @@ export function InlineStreamFileCard({
             height={210}
             loading="lazy"
             decoding="async"
-            className="w-auto h-auto max-h-60 max-w-[280px] object-contain rounded-2xl block"
+            className="w-auto h-auto max-h-60 max-w-[min(280px,100%)] object-contain rounded-2xl block"
           />
         </button>
       </div>
@@ -161,20 +161,22 @@ export function InlineStreamFileCard({
 
   if (kind === 'video' && rawSrc) {
     return (
-      <figure className="content-block-figure max-w-[360px]">
+      <figure className="content-block-figure w-full min-w-0 max-w-[min(360px,100%)] overflow-hidden">
         <video
           controls
           preload="metadata"
           src={rawSrc}
-          className="w-full max-h-64 rounded-2xl bg-black/5 block"
+          className="w-full max-w-full max-h-64 rounded-2xl bg-black/5 block"
         />
-        <figcaption className="mt-1 flex items-center justify-between gap-2 text-xs text-[var(--ailora-text-muted)]">
-          <span className="truncate">{title}</span>
+        <figcaption className="mt-1 flex items-center justify-between gap-2 min-w-0 max-w-full overflow-hidden text-xs text-[var(--ailora-text-muted)]">
+          <span className="block min-w-0 flex-1 truncate" title={title}>
+            {title}
+          </span>
           {libraryItemId && onOpenAttachment ? (
             <button
               type="button"
               onClick={() => onOpenAttachment(libraryItemId)}
-              className="border-0 bg-transparent p-0 text-xs cursor-pointer underline"
+              className="shrink-0 whitespace-nowrap border-0 bg-transparent p-0 text-xs cursor-pointer underline"
               style={{ color: 'var(--ailora-accent-seal)' }}
             >
               {copy.chat.fileOpen}
@@ -187,14 +189,16 @@ export function InlineStreamFileCard({
 
   if (kind === 'audio' && rawSrc) {
     return (
-      <div className="content-block-card max-w-[340px]">
-        <div className="flex items-center justify-between gap-2 text-xs font-medium mb-1.5 text-[var(--ailora-text-secondary)]">
-          <span className="inline-flex items-center gap-1.5 min-w-0">
-            <Volume2 size={16} aria-hidden="true" />
-            <span className="truncate">{title}</span>
+      <div className="content-block-card w-full min-w-0 max-w-[min(340px,100%)] overflow-hidden">
+        <div className="flex items-center justify-between gap-2 min-w-0 max-w-full overflow-hidden text-xs font-medium mb-1.5 text-[var(--ailora-text-secondary)]">
+          <span className="inline-flex items-center gap-1.5 min-w-0 flex-1 max-w-full overflow-hidden">
+            <Volume2 size={16} className="shrink-0" aria-hidden="true" />
+            <span className="block min-w-0 flex-1 truncate" title={title}>
+              {title}
+            </span>
           </span>
         </div>
-        <audio controls src={rawSrc} className="w-full h-9" />
+        <audio controls src={rawSrc} className="w-full max-w-full h-9" />
       </div>
     );
   }
@@ -234,7 +238,9 @@ export function InlineStreamFileCard({
         aria-label={`${copy.chat.openItemAriaPrefix}${title}`}
       >
         <span className="deliverable-doc-body">
-          <span className="deliverable-doc-title">{displayTitle}</span>
+          <span className="deliverable-doc-title" title={displayTitle}>
+            {displayTitle}
+          </span>
           {excerptLine ? (
             <span className="deliverable-doc-excerpt">{excerptLine}</span>
           ) : (
@@ -249,19 +255,21 @@ export function InlineStreamFileCard({
         </span>
         <span className="deliverable-doc-foot">
           <span className="deliverable-doc-badge">{extBadge}</span>
-          <span className="deliverable-doc-name">{title}</span>
+          <span className="deliverable-doc-name" title={title}>
+            {title}
+          </span>
         </span>
       </button>
     );
   }
 
   return (
-    <div className="w-full max-w-[460px] space-y-2">
+    <div className="w-full min-w-0 max-w-[min(460px,100%)] overflow-hidden space-y-2">
       <div className="content-block-file-pill justify-between">
         <button
           type="button"
           onClick={openItemFull}
-          className="flex items-center gap-2.5 min-w-0 flex-1 border-0 bg-transparent p-0 text-left cursor-pointer"
+          className="flex items-center gap-2.5 min-w-0 max-w-full flex-1 overflow-hidden border-0 bg-transparent p-0 text-left cursor-pointer"
         >
           <span
             className="w-8 h-8 rounded-xl shrink-0 inline-flex items-center justify-center"
@@ -277,11 +285,14 @@ export function InlineStreamFileCard({
           >
             <IconComp size={16} aria-hidden="true" />
           </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-xs font-medium truncate text-[var(--ailora-text-primary)]">
+          <span className="min-w-0 max-w-full flex-1 overflow-hidden">
+            <span
+              className="block min-w-0 max-w-full text-xs font-medium truncate text-[var(--ailora-text-primary)]"
+              title={title}
+            >
               {title}
             </span>
-            <span className="block text-xs truncate text-[var(--ailora-text-muted)]">
+            <span className="block min-w-0 max-w-full text-xs truncate text-[var(--ailora-text-muted)]">
               {[extBadge, summary].filter(Boolean).join(' · ')}
             </span>
           </span>

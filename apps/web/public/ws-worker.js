@@ -5,6 +5,9 @@ let currentSinceSeq = 0;
 let reconnectTimer = null;
 let attempt = 0;
 let heartbeatTimer = null;
+let pongTimer = null;
+const PING_INTERVAL_MS = 25_000;
+const PONG_TIMEOUT_MS = 10_000;
 
 function broadcast(payload) {
   for (const port of ports) {
@@ -24,6 +27,37 @@ function clearTimers() {
   if (heartbeatTimer !== null) {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
+  }
+  if (pongTimer !== null) {
+    clearTimeout(pongTimer);
+    pongTimer = null;
+  }
+}
+
+function sendPing(targetSocket) {
+  if (!targetSocket || socket !== targetSocket || targetSocket.readyState !== WebSocket.OPEN) {
+    return;
+  }
+  try {
+    targetSocket.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+  } catch {
+    try {
+      targetSocket.close();
+    } catch {
+      // Ignore already-closed sockets
+    }
+    return;
+  }
+  if (pongTimer === null) {
+    pongTimer = setTimeout(() => {
+      pongTimer = null;
+      if (socket !== targetSocket) return;
+      try {
+        targetSocket.close();
+      } catch {
+        // Ignore already-closed sockets
+      }
+    }, PONG_TIMEOUT_MS);
   }
 }
 
@@ -96,18 +130,17 @@ async function openConnection() {
   socket.onopen = () => {
     attempt = 0;
     broadcast({ type: 'ws_status', status: 'connected' });
+    const liveSocket = socket;
     heartbeatTimer = setInterval(() => {
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        try {
-          socket.send(JSON.stringify({ type: 'ping' }));
-        } catch {
-          // Wait for close handler
-        }
-      }
-    }, 25_000);
+      sendPing(liveSocket);
+    }, PING_INTERVAL_MS);
   };
 
   socket.onmessage = (event) => {
+    if (pongTimer !== null) {
+      clearTimeout(pongTimer);
+      pongTimer = null;
+    }
     try {
       const frame = JSON.parse(String(event.data));
       if (frame && frame.kind === 'event' && frame.event && typeof frame.event.seq === 'number') {
@@ -164,6 +197,39 @@ self.onconnect = (event) => {
     }
     if (data.type === 'set_since_seq' && typeof data.sinceSeq === 'number') {
       currentSinceSeq = Math.max(0, data.sinceSeq);
+      return;
+    }
+    if (data.type === 'check_connection') {
+      if (typeof data.sinceSeq === 'number' && data.sinceSeq > currentSinceSeq) {
+        currentSinceSeq = data.sinceSeq;
+      }
+      desiredConnected = true;
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        attempt = 0;
+        clearTimers();
+        void openConnection();
+      } else {
+        sendPing(socket);
+      }
+      return;
+    }
+    if (data.type === 'reconnect') {
+      if (typeof data.sinceSeq === 'number' && data.sinceSeq > currentSinceSeq) {
+        currentSinceSeq = data.sinceSeq;
+      }
+      desiredConnected = true;
+      attempt = 0;
+      clearTimers();
+      if (socket) {
+        const prev = socket;
+        socket = null;
+        try {
+          prev.close();
+        } catch {
+          // Ignore close errors
+        }
+      }
+      void openConnection();
       return;
     }
     if (data.type === 'disconnect') {

@@ -12,6 +12,7 @@ import {
   AiloraError,
   BrowserBridgeClientFrameSchema,
   BrowserBridgeHelloSchema,
+  WsClientFrameSchema,
   safeJsonParse,
   type AgentProfileCard,
   type BrowserBridgeServerFrame,
@@ -853,9 +854,13 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         onMessage(evt, ws) {
           const raw = typeof evt.data === 'string' ? evt.data : String(evt.data);
           try {
-            const msg = safeJsonParse<{ type?: string }>(raw);
+            const msg = safeJsonParse(raw, WsClientFrameSchema);
             if (msg.type === 'ping') {
-              ws.send(JSON.stringify({ kind: 'pong', ts: Date.now() }));
+              const replyTs =
+                typeof msg.ts === 'number' && Number.isInteger(msg.ts) && msg.ts > 0
+                  ? msg.ts
+                  : Date.now();
+              ws.send(JSON.stringify({ kind: 'pong', ts: replyTs }));
             }
           } catch {
             // Ignore malformed client heartbeats cleanly

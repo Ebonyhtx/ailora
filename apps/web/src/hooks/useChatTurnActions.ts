@@ -660,7 +660,7 @@ export function useChatTurnActions({
         return next;
       });
       if (!isOfflineNow) {
-        useStreamStore.getState().startThreadStream(targetThreadId);
+        useStreamStore.getState().setThreadStream(targetThreadId, '');
       }
 
       const attachmentRefs =
@@ -675,7 +675,11 @@ export function useChatTurnActions({
             m.id === optimistic.id ? { ...m, pending_sync: true, sync_status: 'pending' } : m,
           ),
         );
-        useStreamStore.getState().clearThreadStream(targetThreadId);
+        const remainingForThread =
+          (activeSendMutationsByThreadRef.current.get(targetThreadId)?.size ?? 0) - 1;
+        if (remainingForThread <= 0) {
+          useStreamStore.getState().clearThreadStream(targetThreadId);
+        }
         await outboxRef.current?.enqueue({
           client_mutation_id: mutationId,
           entity_type: 'message',
@@ -729,8 +733,11 @@ export function useChatTurnActions({
         }
         removePendingSendMirror(mutationId);
         activeSendMutationsByThreadRef.current.get(targetThreadId)?.delete(mutationId);
+        const hasOtherActiveSend =
+          (activeSendMutationsByThreadRef.current.get(targetThreadId)?.size ?? 0) > 0;
+        const wasSuperseded = outcome?.superseded === true || hasOtherActiveSend;
         await Promise.all([
-          loadMessagesForThread(targetThreadId, { clearStreamOnSettled: true }),
+          loadMessagesForThread(targetThreadId, { clearStreamOnSettled: !wasSuperseded }),
           queryClient.invalidateQueries({
             queryKey: queryKeys.threads.list(true),
             exact: true,
@@ -769,39 +776,86 @@ export function useChatTurnActions({
         ]);
       } catch (err) {
         const isNetworkFailure = !(err instanceof ApiRequestError) || err.status === 0;
+        const otherActiveSendsOnThread =
+          (activeSendMutationsByThreadRef.current.get(targetThreadId)?.size ?? 0) > 1;
+        const isSupersededOrCancelled =
+          err instanceof ApiRequestError && (err.code === 'ERR_CANCELLED' || err.status === 499);
         if (isNetworkFailure) {
           await enqueueOffline();
-        } else {
+        } else if (isSupersededOrCancelled || otherActiveSendsOnThread) {
+          // Lawfully superseded by a newer turn on this thread: keep the user's bubble intact
+          // and reconcile calmly with server history without clobbering the new stream or draft.
           removePendingSendMirror(mutationId);
-          const applyDraft = () => {
-            restoreLiveDraft({
-              text: raw,
-              attachments: [...attachmentsToSend],
-              refs: [...refsToSend],
-              quote: quoteToSend,
-            });
-          };
-          if (isInteractiveSend && isLiveComposerEmpty()) {
-            applyDraft();
-            showTransientNote(formatLocalizedError(err, locale));
-          } else if (isInteractiveSend) {
-            showTransientNote(formatLocalizedError(err, locale), {
-              label: copy.draftRestoredBtn,
-              onAction: () => {
-                applyDraft();
-                clearTransientNote();
-              },
-            });
-          } else {
-            if (previousTurnError) {
+          void loadMessagesForThread(targetThreadId, { clearStreamOnSettled: false });
+        } else {
+          // Check server state first before rolling back: if the server already persisted this
+          // user message before an upstream gateway/stream error, keep the persisted bubble.
+          let prefetchedAfterError:
+            | {
+                readonly items: MessageRecord[];
+                readonly next_cursor: string | null;
+                readonly active_stream?: ActiveStreamSnapshot | null | undefined;
+              }
+            | undefined;
+          let persistedOnServer = false;
+          if (
+            err instanceof ApiRequestError &&
+            (err.status >= 500 || err.status === 408 || err.status === 429)
+          ) {
+            try {
+              const latest = await ailoraApi.listMessages(targetThreadId);
+              prefetchedAfterError = latest;
+              persistedOnServer = latest.items.some((m) => m.client_mutation_id === mutationId);
+            } catch {
+              prefetchedAfterError = undefined;
+            }
+          }
+          removePendingSendMirror(mutationId);
+          if (persistedOnServer) {
+            if (!isInteractiveSend && previousTurnError) {
               setTurnErrorByThread((prev) =>
                 targetThreadId in prev ? prev : { ...prev, [targetThreadId]: previousTurnError },
               );
             }
             showTransientNote(formatLocalizedError(err, locale));
+            void loadMessagesForThread(targetThreadId, {
+              clearStreamOnSettled: true,
+              prefetched: prefetchedAfterError,
+            });
+          } else {
+            const applyDraft = () => {
+              restoreLiveDraft({
+                text: raw,
+                attachments: [...attachmentsToSend],
+                refs: [...refsToSend],
+                quote: quoteToSend,
+              });
+            };
+            if (isInteractiveSend && isLiveComposerEmpty()) {
+              applyDraft();
+              showTransientNote(formatLocalizedError(err, locale));
+            } else if (isInteractiveSend) {
+              showTransientNote(formatLocalizedError(err, locale), {
+                label: copy.draftRestoredBtn,
+                onAction: () => {
+                  applyDraft();
+                  clearTransientNote();
+                },
+              });
+            } else {
+              if (previousTurnError) {
+                setTurnErrorByThread((prev) =>
+                  targetThreadId in prev ? prev : { ...prev, [targetThreadId]: previousTurnError },
+                );
+              }
+              showTransientNote(formatLocalizedError(err, locale));
+            }
+            setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
+            void loadMessagesForThread(targetThreadId, {
+              clearStreamOnSettled: true,
+              ...(prefetchedAfterError ? { prefetched: prefetchedAfterError } : {}),
+            });
           }
-          setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
-          void loadMessagesForThread(targetThreadId, { clearStreamOnSettled: true });
         }
       } finally {
         const setForThread = activeSendMutationsByThreadRef.current.get(targetThreadId);

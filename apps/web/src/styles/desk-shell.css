@@ -1392,6 +1392,7 @@
     position: relative;
     display: flex;
     flex-direction: column;
+    min-width: 0;
     max-width: min(var(--ailora-layout-bubble-max), 90%);
   }
   .bubble-row[data-role='user'] .bubble-wrap {
@@ -1730,6 +1731,7 @@
   }
 
   .bubble-paper {
+    min-width: 0;
     max-width: min(var(--ailora-layout-bubble-max), 90%);
     padding: var(--ailora-space-12) var(--ailora-space-20);
     border-radius: var(--ailora-radius-card);
@@ -2481,7 +2483,8 @@
     display: flex;
     flex-direction: column;
     width: 100%;
-    max-width: 420px;
+    min-width: 0;
+    max-width: min(420px, 100%);
     min-height: 132px;
     padding: 0;
     border-radius: var(--ailora-radius-medium);
@@ -2504,14 +2507,22 @@
     flex-direction: column;
     gap: var(--ailora-space-6);
     flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
     min-height: 0;
+    overflow: hidden;
     padding: var(--ailora-space-12) var(--ailora-space-12) var(--ailora-space-10);
   }
   .deliverable-doc-title {
     display: -webkit-box;
     -webkit-line-clamp: 1;
     -webkit-box-orient: vertical;
+    min-width: 0;
+    max-width: 100%;
     overflow: hidden;
+    overflow-wrap: anywhere;
+    word-break: break-word;
     font-family: var(--ailora-font-serif);
     font-size: var(--ailora-text-sm);
     font-weight: 600;
@@ -2522,7 +2533,11 @@
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
+    min-width: 0;
+    max-width: 100%;
     overflow: hidden;
+    overflow-wrap: anywhere;
+    word-break: break-word;
     font-size: var(--ailora-text-xs);
     line-height: 1.55;
     color: var(--ailora-text-secondary);
@@ -2551,7 +2566,10 @@
     gap: var(--ailora-space-8);
     margin-top: auto;
     padding: var(--ailora-space-8) var(--ailora-space-12);
+    width: 100%;
     min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
     background: var(--ailora-surface-elevated);
     border-top: 1px solid var(--ailora-border-subtle);
     font-size: var(--ailora-text-xs);
@@ -2568,8 +2586,9 @@
     white-space: nowrap;
   }
   .deliverable-doc-name {
-    flex: 1 1 auto;
+    flex: 1 1 0%;
     min-width: 0;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

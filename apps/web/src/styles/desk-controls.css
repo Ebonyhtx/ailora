@@ -209,9 +209,17 @@
 
   .content-block-figure {
     margin: 0;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
   }
 
   .content-block-card {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
     padding: var(--ailora-space-12) var(--ailora-space-16);
     border-radius: var(--ailora-radius-medium);
     border: 1px solid var(--ailora-border-subtle);
@@ -420,6 +428,8 @@
   .content-block-file-pill {
     display: flex;
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     min-height: 44px;
     align-items: center;
     gap: var(--ailora-space-10);
@@ -427,6 +437,7 @@
     border-radius: var(--ailora-radius-medium);
     border: 1px solid var(--ailora-border-strong);
     background: var(--ailora-surface-elevated);
+    overflow: hidden;
     cursor: pointer;
     transition: transform var(--ailora-motion-fast, 160ms) ease-out;
   }

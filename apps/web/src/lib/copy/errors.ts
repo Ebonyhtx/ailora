@@ -46,6 +46,7 @@ export const ERRORS_ZH: ErrorsCopy = {
     ERR_LLM_UNCONFIGURED: '还没有配置可用的大模型',
     ERR_LLM_INVALID: '模型配置参数有误，请检查地址与模型名称',
     ERR_LLM_TIMEOUT: '模型响应超时，请稍后再试',
+    ERR_TURN_RESPONSE_INVALID: '这次回复没能整理成可用的内容，请再试一次',
     ERR_MODEL_CONFIG_CORRUPT: '模型配置已损坏，请从备份恢复或重新保存模型配置',
     ERR_VAULT_LOCKED: '安全箱暂未解锁，请先检查配置状态',
     ERR_VAULT_DECRYPT_FAILED: '口令不正确，或备份文件已损坏，请核对后再试',
@@ -98,6 +99,7 @@ export const ERRORS_EN: ErrorsCopy = {
     ERR_LLM_UNCONFIGURED: 'No active language model is configured yet.',
     ERR_LLM_INVALID: 'Invalid model endpoint or model identifier.',
     ERR_LLM_TIMEOUT: 'Model request timed out.',
+    ERR_TURN_RESPONSE_INVALID: 'That reply could not be completed cleanly. Please try again.',
     ERR_MODEL_CONFIG_CORRUPT:
       'The model configuration is corrupt. Restore a backup or save a new configuration.',
     ERR_VAULT_LOCKED: 'Credential vault is currently locked.',

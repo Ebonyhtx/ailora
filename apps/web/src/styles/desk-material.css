@@ -392,6 +392,18 @@
   }
 
   /* ---------------------------------------------------------------- Composer dock */
+  .composer-stop-btn {
+    border: 1px solid var(--ailora-border-subtle);
+    background: var(--ailora-surface-subtle);
+    color: var(--ailora-text-primary);
+    transition:
+      transform var(--ailora-motion-fast, 160ms) ease-out,
+      opacity var(--ailora-motion-fast, 160ms) ease-out;
+  }
+  .composer-stop-btn:hover {
+    background: var(--ailora-surface-elevated);
+    border-color: var(--ailora-border-strong);
+  }
   .composer-send-btn {
     transition:
       transform var(--ailora-motion-fast, 160ms) ease-out,

@@ -17,7 +17,7 @@ import type {
   SystemNotice,
   TurnErrorState,
 } from '@ailora/protocol';
-import { ailoraApi } from '../lib/api.js';
+import { ailoraApi, ApiRequestError } from '../lib/api.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {
   CharacterAvatarConfig,
@@ -145,6 +145,8 @@ export function useWsSyncBridge({
   const [threadAlertsById, setThreadAlertsById] = useState<Record<string, ThreadAlertEntry>>({});
   const wsHasConnectedRef = useRef(false);
   const lastWsFrameAtRef = useRef<number>(Date.now());
+  const activeStreamIdByThreadRef = useRef<Map<string, string>>(new Map());
+  const lastResumeSyncAtRef = useRef<number>(0);
 
   const dismissThreadAlert = useCallback((targetThreadId: string) => {
     setThreadAlertsById((prev) => {
@@ -154,22 +156,6 @@ export function useWsSyncBridge({
       return next;
     });
   }, []);
-
-  useEffect(() => {
-    const onOnline = () => {
-      setIsOnline(true);
-      void flushOutbox();
-    };
-    const onOffline = () => {
-      setIsOnline(false);
-    };
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
-    return () => {
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
-    };
-  }, [flushOutbox]);
 
   useEffect(() => {
     if (wsStatus === 'connected') {
@@ -551,9 +537,26 @@ export function useWsSyncBridge({
           return { ...prev, [activity.run_id]: activity };
         });
       },
-      onStreamUpdate: (stream) => {
+      onStreamUpdate: (stream, meta) => {
         lastWsFrameAtRef.current = Date.now();
         if (stream.status !== 'streaming') {
+          const trackedStreamId = activeStreamIdByThreadRef.current.get(stream.threadId);
+          if (trackedStreamId && trackedStreamId !== stream.streamId) {
+            return;
+          }
+          if (meta?.reason === 'superseded') {
+            if (stream.threadId === activeThreadIdRef.current) {
+              invalidator.schedule(
+                `messages:${stream.threadId}`,
+                () => {
+                  void loadMessagesForThread(stream.threadId, { clearStreamOnSettled: false });
+                },
+                16,
+              );
+            }
+            return;
+          }
+          activeStreamIdByThreadRef.current.delete(stream.threadId);
           if (stream.threadId === activeThreadIdRef.current) {
             invalidator.schedule(
               `messages:${stream.threadId}`,
@@ -567,11 +570,16 @@ export function useWsSyncBridge({
           }
           return;
         }
+        activeStreamIdByThreadRef.current.set(stream.threadId, stream.streamId);
         useStreamStore.getState().setThreadStream(stream.threadId, stream.text);
       },
-      onTurnError: ({ threadId, error }) => {
+      onTurnError: ({ threadId, streamId, error }) => {
         lastWsFrameAtRef.current = Date.now();
-        useStreamStore.getState().clearThreadStream(threadId);
+        const trackedStreamId = activeStreamIdByThreadRef.current.get(threadId);
+        if (!trackedStreamId || trackedStreamId === streamId) {
+          activeStreamIdByThreadRef.current.delete(threadId);
+          useStreamStore.getState().clearThreadStream(threadId);
+        }
         setTurnErrorByThread((prev) => ({ ...prev, [threadId]: error }));
         if (threadId === activeThreadIdRef.current && !showDialoguePaneRef.current) {
           showTransientNote(
@@ -639,6 +647,108 @@ export function useWsSyncBridge({
     sinceSeqRef,
     wsMuxRef,
   ]);
+
+  const triggerResumeSync = useCallback(
+    (mode: 'visibility' | 'pageshow' | 'online') => {
+      if (!deskHydrated || (authStatus !== 'paired' && authStatus !== 'onboarding_model')) {
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
+      const now = Date.now();
+      if (mode !== 'online' && now - lastResumeSyncAtRef.current < 300) {
+        return;
+      }
+      lastResumeSyncAtRef.current = now;
+
+      const mux = wsMuxRef.current;
+      if (mux) {
+        if (mode === 'online') {
+          mux.reconnectNow();
+        } else {
+          mux.checkConnection();
+        }
+      }
+
+      void ailoraApi
+        .getSyncEvents(sinceSeqRef.current)
+        .then((res) => {
+          if (typeof res.next_seq === 'number' && Number.isFinite(res.next_seq)) {
+            sinceSeqRef.current = Math.max(sinceSeqRef.current, res.next_seq);
+            wsMuxRef.current?.updateSinceSeq(sinceSeqRef.current);
+          }
+          for (const evt of res.items) {
+            handleSyncEvent(evt);
+          }
+        })
+        .catch((err: unknown) => {
+          if (
+            err instanceof ApiRequestError &&
+            (err.status === 410 || err.code === 'ERR_SYNC_CURSOR_EXPIRED')
+          ) {
+            void hydrateDeskData();
+          }
+        });
+
+      // Immediately refresh active thread messages + `active_stream` snapshot so any reply
+      // emitted while the tab or mobile PWA was locked/backgrounded appears right away.
+      void loadMessagesForThread(activeThreadIdRef.current);
+      void flushOutbox();
+
+      if (hasActiveRun || inspectingActiveRun) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.runs.list(),
+          exact: true,
+          refetchType: 'active',
+        });
+      }
+    },
+    [
+      activeThreadIdRef,
+      authStatus,
+      deskHydrated,
+      flushOutbox,
+      handleSyncEvent,
+      hasActiveRun,
+      hydrateDeskData,
+      inspectingActiveRun,
+      loadMessagesForThread,
+      queryClient,
+      sinceSeqRef,
+      wsMuxRef,
+    ],
+  );
+
+  // Foreground resume & network recovery hooks (ADR-0122): self-heal half-open mobile WS
+  // connections and catch up missed events, thread messages, and active streams immediately.
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      triggerResumeSync('online');
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerResumeSync('visibility');
+      }
+    };
+    const onPageShow = () => {
+      triggerResumeSync('pageshow');
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, [triggerResumeSync]);
 
   // Degraded 2s HTTP fallback poller ONLY when WS is not connected. When WS is connected,
   // stop high-frequency 2s polling; keep only a low-frequency quiet-socket safety net (>= 20s)

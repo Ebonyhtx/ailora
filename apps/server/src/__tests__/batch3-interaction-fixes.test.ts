@@ -402,8 +402,8 @@ describe('Batch-3 3D Target 3: sanitized, bounded real error messages in ActionR
   });
 });
 
-describe('Batch-3 3D Target 4: empty-reply rescue preserves tool prefix cache & Anthropic thinking compatibility', () => {
-  it('preserves identical tool schemas and sets toolChoice=none on non-Anthropic-thinking routes', async () => {
+describe('Batch-3 3D Target 4 (amended by ADR-0122): clean tool-less rescue on non-Anthropic routes & Anthropic thinking compatibility', () => {
+  it('omits ghost tools and toolChoice on non-Anthropic (openai_chat) rescue routes per ADR-0122 Deletion Ledger #5', async () => {
     const h = createRouterHarness({
       route: { provider: 'openai', modelId: 'gpt-4o-mini' },
       streams: [
@@ -437,8 +437,8 @@ describe('Batch-3 3D Target 4: empty-reply rescue preserves tool prefix cache & 
         (rescueCall['tools'] as Array<{ name: string }> | undefined) ?? []
       ).map((t) => t.name);
       expect(primaryToolNames.length).toBeGreaterThan(0);
-      expect(rescueToolNames).toEqual(primaryToolNames);
-      expect(rescueCall['toolChoice']).toEqual({ type: 'none' });
+      expect(rescueToolNames).toEqual([]);
+      expect(rescueCall['toolChoice']).not.toEqual({ type: 'none' });
     } finally {
       h.cleanup();
     }

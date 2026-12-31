@@ -528,14 +528,16 @@ export const ailoraApi = {
     userMessage: MessageRecord;
     replyMessage?: MessageRecord | undefined;
     run?: RunRecord | undefined;
+    streamId?: string | undefined;
     notice?: SystemNotice | undefined;
     error?: TurnErrorState | undefined;
+    superseded?: boolean | undefined;
+    stopped?: boolean | undefined;
   }> {
     const body = JSON.stringify(input);
     return requestJson(`/api/threads/${encodeURIComponent(threadId)}/messages`, {
       method: 'POST',
       body,
-      ...(body.length < 32_768 ? { keepalive: true } : {}),
     });
   },
 

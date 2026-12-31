@@ -1398,8 +1398,9 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       const primaryRequest = ctx.streamRequests[0] as Record<string, unknown>;
       const followUpRequest = ctx.streamRequests[2] as Record<string, unknown>;
       expect(primaryRequest['tools']).toBeDefined();
-      expect(followUpRequest['tools']).toEqual(primaryRequest['tools']);
-      expect(followUpRequest['toolChoice']).toEqual({ type: 'none' });
+      // ADR-0122 Deletion Ledger #5: non-Anthropic rescue synthesis omits ghost tools and toolChoice:'none'.
+      expect((followUpRequest['tools'] as unknown[] | undefined) ?? []).toHaveLength(0);
+      expect(followUpRequest['toolChoice']).not.toEqual({ type: 'none' });
       expect(JSON.stringify(followUpRequest)).toContain('<turn_followup>');
       expect(JSON.stringify(followUpRequest)).toContain('tool=update_preference');
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };

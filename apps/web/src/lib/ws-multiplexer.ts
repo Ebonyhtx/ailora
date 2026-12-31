@@ -1,16 +1,29 @@
 import { ResumableStreamAssembler, SyncCursorTracker, type StreamSnapshot } from './core/index.js';
 import {
+  WS_CLIENT_PING_INTERVAL_MS,
+  WS_CLIENT_PONG_TIMEOUT_MS,
   WsServerFrameSchema,
+  type ChatStreamCloseReason,
   type EventLogEntry,
   type PresenceState,
   type ProgressState,
   type RunLiveActivity,
   type SystemNotice,
   type TurnErrorState,
+  type WsClientFrame,
   type WsServerFrame,
 } from '@ailora/protocol';
 
 export type WsConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
+
+export interface WsStreamUpdateMeta {
+  readonly reason?: ChatStreamCloseReason | undefined;
+}
+
+export interface WsMuxOptions {
+  readonly pingIntervalMs?: number | undefined;
+  readonly pongTimeoutMs?: number | undefined;
+}
 
 export interface WsMuxCallbacks {
   onStatus(status: WsConnectionStatus): void;
@@ -18,7 +31,7 @@ export interface WsMuxCallbacks {
   onPresence(state: PresenceState): void;
   onProgress?(state: ProgressState): void;
   onRunActivity?(activity: RunLiveActivity): void;
-  onStreamUpdate(stream: StreamSnapshot): void;
+  onStreamUpdate(stream: StreamSnapshot, meta?: WsStreamUpdateMeta): void;
   onTurnError?(event: {
     readonly threadId: string;
     readonly streamId: string;
@@ -31,25 +44,33 @@ export interface WsMuxCallbacks {
 
 /**
  * Multi-tab WebSocket multiplexer backed by `SharedWorker('/ws-worker.js')` when available,
- * falling back cleanly to a single-tab direct ticketed WebSocket.
+ * falling back cleanly to a single-tab direct ticketed WebSocket with application-level
+ * ping/pong liveness detection and foreground resume probing (ADR-0122).
  */
 export class AiloraWsMultiplexer {
   readonly cursor = new SyncCursorTracker(0);
   readonly streams = new ResumableStreamAssembler();
 
   private readonly callbacks: WsMuxCallbacks;
+  private readonly pingIntervalMs: number;
+  private readonly pongTimeoutMs: number;
   private worker: SharedWorker | null = null;
   private workerPort: MessagePort | null = null;
   private workerFallbackTimer: number | null = null;
   private directSocket: WebSocket | null = null;
   private directReconnectTimer: number | null = null;
+  private directPingTimer: number | null = null;
+  private directPongTimer: number | null = null;
+  private directConnecting = false;
   private directStopped = false;
   private directAttempt = 0;
   private gapRecovery: Promise<void> | null = null;
   private gapTargetSeq = 0;
 
-  constructor(callbacks: WsMuxCallbacks) {
+  constructor(callbacks: WsMuxCallbacks, options?: WsMuxOptions) {
     this.callbacks = callbacks;
+    this.pingIntervalMs = options?.pingIntervalMs ?? WS_CLIENT_PING_INTERVAL_MS;
+    this.pongTimeoutMs = options?.pongTimeoutMs ?? WS_CLIENT_PONG_TIMEOUT_MS;
   }
 
   connect(sinceSeq: number): void {
@@ -117,7 +138,9 @@ export class AiloraWsMultiplexer {
 
   disconnect(): void {
     this.directStopped = true;
+    this.directConnecting = false;
     this.clearWorkerFallbackTimer();
+    this.clearDirectHeartbeatTimers();
     if (this.workerPort) {
       try {
         this.workerPort.postMessage({ type: 'detach' });
@@ -133,10 +156,62 @@ export class AiloraWsMultiplexer {
       this.directReconnectTimer = null;
     }
     if (this.directSocket) {
-      this.directSocket.close();
+      const closing = this.directSocket;
       this.directSocket = null;
+      try {
+        closing.close();
+      } catch {
+        // Ignore already-closed sockets
+      }
     }
     this.callbacks.onStatus('disconnected');
+  }
+
+  /**
+   * Probes an open socket immediately (arming the pong liveness watchdog) or reconnects right
+   * away if the socket is closed/half-open. Designed for `visibilitychange` / `pageshow` resume.
+   */
+  checkConnection(): void {
+    if (this.directStopped) return;
+    if (this.workerPort) {
+      try {
+        this.workerPort.postMessage({
+          type: 'check_connection',
+          sinceSeq: this.cursor.currentSeq,
+        });
+      } catch {
+        this.fallbackToDirectSocket();
+      }
+      return;
+    }
+    const ws = this.directSocket;
+    if (!ws || ws.readyState !== 1) {
+      if (!this.directConnecting) {
+        this.reconnectNow();
+      }
+      return;
+    }
+    this.sendDirectPing(ws);
+  }
+
+  /**
+   * Forces an immediate zero-backoff reconnect (e.g. after `online` recovery or user action).
+   */
+  reconnectNow(): void {
+    if (this.directStopped) return;
+    this.directAttempt = 0;
+    if (this.workerPort) {
+      try {
+        this.workerPort.postMessage({
+          type: 'reconnect',
+          sinceSeq: this.cursor.currentSeq,
+        });
+      } catch {
+        this.fallbackToDirectSocket();
+      }
+      return;
+    }
+    this.forceReconnectDirectSocket();
   }
 
   private handleMuxEnvelope(raw: unknown): void {
@@ -199,14 +274,17 @@ export class AiloraWsMultiplexer {
     }
 
     if (frame.kind === 'chat.delta') {
-      const assembled = this.streams.push({
+      let assembled = this.streams.push({
         streamId: frame.stream_id,
         threadId: frame.thread_id,
         chunkSeq: frame.chunk_seq,
         text: frame.text,
         done: frame.done,
       });
-      this.callbacks.onStreamUpdate(assembled);
+      if (frame.done && assembled.status === 'streaming') {
+        assembled = this.streams.markStopped(frame.stream_id) ?? assembled;
+      }
+      this.callbacks.onStreamUpdate(assembled, frame.reason ? { reason: frame.reason } : undefined);
       return;
     }
 
@@ -290,8 +368,73 @@ export class AiloraWsMultiplexer {
     return this.gapRecovery;
   }
 
+  private clearDirectHeartbeatTimers(): void {
+    if (this.directPingTimer !== null) {
+      window.clearInterval(this.directPingTimer);
+      this.directPingTimer = null;
+    }
+    if (this.directPongTimer !== null) {
+      window.clearTimeout(this.directPongTimer);
+      this.directPongTimer = null;
+    }
+  }
+
+  private noteDirectSocketActivity(): void {
+    if (this.directPongTimer !== null) {
+      window.clearTimeout(this.directPongTimer);
+      this.directPongTimer = null;
+    }
+  }
+
+  private sendDirectPing(ws: WebSocket): void {
+    if (this.directStopped || this.directSocket !== ws || ws.readyState !== 1) return;
+    const pingFrame: WsClientFrame = { type: 'ping', ts: Date.now() };
+    try {
+      ws.send(JSON.stringify(pingFrame));
+    } catch {
+      this.forceReconnectDirectSocket();
+      return;
+    }
+    if (this.directPongTimer === null) {
+      this.directPongTimer = window.setTimeout(() => {
+        this.directPongTimer = null;
+        if (this.directStopped || this.directSocket !== ws) return;
+        this.forceReconnectDirectSocket();
+      }, this.pongTimeoutMs);
+    }
+  }
+
+  private startDirectHeartbeat(ws: WebSocket): void {
+    this.clearDirectHeartbeatTimers();
+    this.directPingTimer = window.setInterval(() => {
+      this.sendDirectPing(ws);
+    }, this.pingIntervalMs);
+  }
+
+  private forceReconnectDirectSocket(): void {
+    this.clearDirectHeartbeatTimers();
+    if (this.directReconnectTimer !== null) {
+      window.clearTimeout(this.directReconnectTimer);
+      this.directReconnectTimer = null;
+    }
+    const prev = this.directSocket;
+    this.directSocket = null;
+    this.directConnecting = false;
+    if (prev) {
+      try {
+        prev.close();
+      } catch {
+        // Ignore already-closed sockets
+      }
+    }
+    if (!this.directStopped) {
+      void this.openDirectSocket();
+    }
+  }
+
   private async openDirectSocket(): Promise<void> {
-    if (this.directStopped || typeof WebSocket !== 'function') return;
+    if (this.directStopped || this.directConnecting || typeof WebSocket !== 'function') return;
+    this.directConnecting = true;
     this.callbacks.onStatus('connecting');
 
     try {
@@ -301,27 +444,42 @@ export class AiloraWsMultiplexer {
         headers: { 'content-type': 'application/json' },
         body: '{}',
       });
+      if (this.directStopped) {
+        this.directConnecting = false;
+        return;
+      }
       if (res.status === 401 || res.status === 403) {
+        this.directConnecting = false;
         this.callbacks.onAuthRequired();
         this.callbacks.onStatus('disconnected');
         return;
       }
       if (!res.ok) {
+        this.directConnecting = false;
         this.scheduleDirectReconnect();
         return;
       }
       const data = (await res.json()) as { ticket?: string };
+      if (this.directStopped) {
+        this.directConnecting = false;
+        return;
+      }
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = `${proto}//${window.location.host}/ws?since_seq=${this.cursor.currentSeq}&ticket=${encodeURIComponent(data.ticket ?? '')}`;
       const ws = new WebSocket(url);
       this.directSocket = ws;
+      this.directConnecting = false;
 
       ws.onopen = () => {
+        if (this.directSocket !== ws || this.directStopped) return;
         this.directAttempt = 0;
+        this.startDirectHeartbeat(ws);
         this.callbacks.onStatus('connected');
       };
 
       ws.onmessage = (evt) => {
+        if (this.directSocket !== ws) return;
+        this.noteDirectSocketActivity();
         try {
           this.handleWsFrame(JSON.parse(String(evt.data)));
         } catch {
@@ -329,8 +487,21 @@ export class AiloraWsMultiplexer {
         }
       };
 
+      ws.onerror = () => {
+        if (this.directSocket !== ws) return;
+        if (ws.readyState === 1) {
+          try {
+            ws.close();
+          } catch {
+            // Ignore close errors
+          }
+        }
+      };
+
       ws.onclose = (evt) => {
+        if (this.directSocket !== ws) return;
         this.directSocket = null;
+        this.clearDirectHeartbeatTimers();
         if (evt.code === 4410) {
           this.callbacks.onCursorExpired();
         }
@@ -339,6 +510,7 @@ export class AiloraWsMultiplexer {
         }
       };
     } catch {
+      this.directConnecting = false;
       this.scheduleDirectReconnect();
     }
   }
