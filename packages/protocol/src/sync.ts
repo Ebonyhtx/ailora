@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { AgentMessageKindSchema, AgentMessageRoleSchema, SubagentTemplateSchema } from './agent.js';
+import { RunStatusSchema } from './runs.js';
 
 export const PresenceStateSchema = z.enum([
   'idle',
@@ -89,6 +91,10 @@ export const EventTypeSchema = z.enum([
   'approval.dismissed',
   'checkpoint.decided',
   'checkpoint.rejected',
+  'inbox.enqueued',
+  'inbox.updated',
+  'subagent.message',
+  'subagent.status',
 ]);
 
 export type EventType = z.infer<typeof EventTypeSchema>;
@@ -204,6 +210,64 @@ export const WsClientFrameSchema = z.discriminatedUnion('type', [
 ]);
 export type WsClientFrame = z.infer<typeof WsClientFrameSchema>;
 
+/** ADR-0123 Pillar E: Durable `thread_inbox` item kinds, statuses, and sender roles. */
+export const THREAD_INBOX_KINDS = ['user_message', 'subagent_message', 'routine_event'] as const;
+export const ThreadInboxKindSchema = z.enum(THREAD_INBOX_KINDS);
+export type ThreadInboxKind = z.infer<typeof ThreadInboxKindSchema>;
+
+export const THREAD_INBOX_STATUSES = ['pending', 'processing', 'processed', 'failed'] as const;
+export const ThreadInboxStatusSchema = z.enum(THREAD_INBOX_STATUSES);
+export type ThreadInboxStatus = z.infer<typeof ThreadInboxStatusSchema>;
+
+export const THREAD_INBOX_SENDER_ROLES = ['user', 'subagent', 'routine', 'system'] as const;
+export const ThreadInboxSenderRoleSchema = z.enum(THREAD_INBOX_SENDER_ROLES);
+export type ThreadInboxSenderRole = z.infer<typeof ThreadInboxSenderRoleSchema>;
+
+/** Canonical `thread_inbox` row contract (`0010_unified_agent_inbox_and_subagents.sql`). */
+export const ThreadInboxItemSchema = z
+  .object({
+    id: z.string().min(1).max(128),
+    thread_id: z.string().min(1).max(128),
+    kind: ThreadInboxKindSchema,
+    status: ThreadInboxStatusSchema,
+    sender_role: ThreadInboxSenderRoleSchema,
+    sender_id: z.string().min(1).max(128).nullable().default(null),
+    source_run_id: z.string().min(1).max(128).nullable().default(null),
+    source_message_id: z.string().min(1).max(128).nullable().default(null),
+    dedupe_key: z.string().min(1).max(200).nullable().default(null),
+    client_message_id: z.string().min(1).max(128).nullable().default(null),
+    payload: z.record(z.unknown()),
+    priority: z.number().int().default(0),
+    attempt_count: z.number().int().nonnegative().default(0),
+    claimed_by: z.string().min(1).max(128).nullable().default(null),
+    claimed_at: z.string().datetime({ offset: true }).nullable().default(null),
+    created_at: z.string().datetime({ offset: true }),
+    processed_at: z.string().datetime({ offset: true }).nullable().default(null),
+    error: z.string().nullable().default(null),
+  })
+  .strict();
+export type ThreadInboxItem = z.infer<typeof ThreadInboxItemSchema>;
+
+/**
+ * ADR-0123 Pillar E: Async `POST /api/threads/:id/messages` response contract.
+ * Fresh enqueue returns HTTP 202 Accepted (`deduplicated: false`); idempotent replay on
+ * `client_mutation_id` / `client_message_id` returns HTTP 200 OK (`deduplicated: true`).
+ */
+export const PostThreadMessageAcceptedSchema = z
+  .object({
+    accepted: z.literal(true),
+    deduplicated: z.boolean(),
+    thread_id: z.string().min(1).max(128),
+    message_id: z.string().min(1).max(128),
+    inbox_item_id: z.string().min(1).max(128),
+    inbox_status: ThreadInboxStatusSchema,
+    queued_ahead: z.number().int().nonnegative().default(0),
+    active_turn: z.boolean().default(false),
+    created_at: z.string().datetime({ offset: true }),
+  })
+  .strict();
+export type PostThreadMessageAccepted = z.infer<typeof PostThreadMessageAcceptedSchema>;
+
 /** ADR-0122: Explicit terminal close reason for a `chat.delta` (`done: true`) stream frame. */
 export const ChatStreamCloseReasonSchema = z.enum(['completed', 'stopped', 'superseded', 'error']);
 export type ChatStreamCloseReason = z.infer<typeof ChatStreamCloseReasonSchema>;
@@ -228,6 +292,43 @@ export const WsServerFrameSchema = z.discriminatedUnion('kind', [
     .object({
       kind: z.literal('run.activity'),
       activity: RunLiveActivitySchema,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('inbox.updated'),
+      thread_id: z.string().min(1).max(128),
+      inbox_item_id: z.string().min(1).max(128),
+      inbox_kind: ThreadInboxKindSchema,
+      status: ThreadInboxStatusSchema,
+      pending_count: z.number().int().nonnegative(),
+      updated_at: z.string().datetime({ offset: true }),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('subagent.message'),
+      thread_id: z.string().min(1).max(128),
+      run_id: z.string().min(1).max(128),
+      message_id: z.string().min(1).max(128),
+      subagent_name: z.string().min(1).max(64).nullable().optional(),
+      from_role: AgentMessageRoleSchema,
+      to_role: AgentMessageRoleSchema,
+      message_kind: AgentMessageKindSchema,
+      summary_preview: z.string().max(400).optional(),
+      created_at: z.string().datetime({ offset: true }),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('subagent.status'),
+      thread_id: z.string().min(1).max(128),
+      run_id: z.string().min(1).max(128),
+      subagent_name: z.string().min(1).max(64).nullable().optional(),
+      template: SubagentTemplateSchema.nullable().optional(),
+      status: RunStatusSchema,
+      active_count: z.number().int().nonnegative(),
+      updated_at: z.string().datetime({ offset: true }),
     })
     .strict(),
   z

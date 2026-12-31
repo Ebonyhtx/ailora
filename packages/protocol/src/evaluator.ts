@@ -1,11 +1,14 @@
 import { z } from 'zod';
 import { BrowserArtifactStepSchema } from './browser.js';
+import { ReadLibraryInputSchema } from './workspace.js';
 
 /**
- * ADR-0069 Phase 3 Clean-Room Evaluator contracts: elastic budget envelopes, fuse constants,
- * structured verdict submission and evidence-ledger shapes shared by protocol/server/tests.
+ * @deprecated ADR-0123 WS-A removes this file after deleting `apps/server/src/worker/evaluator/**`
+ * and `apps/server/src/orchestrator/acceptance/**`. Kept temporarily in Stage 0 so parallel
+ * Stage 1 worktrees compile cleanly until WS-A completes excision.
  */
 
+/** @deprecated ADR-0123 WS-A removes this file after deleting worker/evaluator & orchestrator/acceptance. */
 export const EVAL_BUDGET_TIERS = ['light', 'standard', 'deep'] as const;
 export const EvalBudgetTierSchema = z.enum(EVAL_BUDGET_TIERS);
 export type EvalBudgetTier = z.infer<typeof EvalBudgetTierSchema>;
@@ -165,11 +168,8 @@ export const ArtifactGrepInputSchema = z.object({
   max_hits: z.number().int().min(1).max(500).default(60),
 });
 
-export const ReadLibraryInputSchema = z.object({
-  item_id: z.string().min(1).max(128),
-  cursor: z.string().min(1).max(256).optional(),
-  max_chars: z.number().int().min(200).max(24_000).optional(),
-});
+// `ReadLibraryInputSchema` moved canonically to `./workspace.js` under ADR-0123 so WS-A can
+// delete `evaluator.ts` cleanly without removing `read_library`.
 
 const EvaluatorArgvSchema = z.array(z.string().min(1).max(2000)).min(1).max(64);
 
@@ -224,6 +224,7 @@ export const InspectImageInputSchema = z.object({
   checks: z.array(InspectImageCheckSchema).min(1).max(7).optional(),
 });
 
+/** @deprecated ADR-0123 WS-A removes this file after deleting worker/evaluator & orchestrator/acceptance. */
 export const EVALUATOR_TOOL_DESCRIPTIONS = {
   artifact_read:
     'Read frozen deliverable artifact or evaluator evidence/log files with optional line range. Read-only; paths are confined to the current evaluator artifact/evidence/scratch log roots.',
@@ -248,6 +249,7 @@ export const EVALUATOR_TOOL_DESCRIPTIONS = {
     'Terminal structured evaluator verdict. Every pass/needs_fix/reject must cite real evidence_ref values produced by this evaluator session; missing, forged, foreign or stale references are rejected by the runtime and never result in verified_pass. Criteria must exactly match the evaluation packet; submit criteria: [] when the packet has no objective criteria.',
 } as const;
 
+/** @deprecated ADR-0123 WS-A removes this file after deleting worker/evaluator & orchestrator/acceptance. */
 export const EVALUATOR_TOOL_INPUT_SCHEMAS = {
   artifact_read: ArtifactReadInputSchema,
   artifact_glob: ArtifactGlobInputSchema,

@@ -157,6 +157,8 @@ function verifySqliteDdl() {
     'interaction_cards',
     'autonomy_grants',
     'plugins',
+    'thread_inbox',
+    'agent_messages',
   ]) {
     if (!tables.includes(req)) throw new Error(`Missing SQLite table: ${req}`);
   }

@@ -3,6 +3,11 @@ import {
   type AgentToolProfile,
   AgentToolProfileSchema,
   DelegateWorkerInputSchema,
+  ManageSubagentsInputSchema,
+  SendMessageInputSchema,
+  SpawnSubagentInputSchema,
+  type SubagentTemplate,
+  SubagentTemplateSchema,
   type ToolMetadata,
   type ToolSideEffectScope,
 } from './agent.js';
@@ -18,7 +23,11 @@ import {
 import { ToolAppIconSpecSchema } from './manifests.js';
 import { SteerVerificationBriefSchema } from './verification.js';
 import { ManagePluginActionSchema, PluginNameSchema } from './plugins.js';
-import { GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS } from './workspace.js';
+import {
+  GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS,
+  READ_LIBRARY_TOOL_DESCRIPTION,
+  ReadLibraryInputSchema,
+} from './workspace.js';
 import {
   RECALL_EPISODES_MAX_OUTPUT_BYTES,
   RECALL_RUN_LOGS_MAX_OUTPUT_BYTES,
@@ -130,6 +139,7 @@ function conversationTool(input: {
   readonly side_effect_scope: ToolSideEffectScope;
   readonly max_output_bytes: number;
   readonly idempotency: ToolMetadata['idempotency'];
+  readonly deprecated?: boolean | undefined;
 }): RegistryToolDefinition {
   return defineTool({
     metadata: {
@@ -146,6 +156,7 @@ function conversationTool(input: {
     description: input.description,
     inputSchema: input.inputSchema,
     mutating: input.mutating,
+    ...(input.deprecated !== undefined ? { deprecated: input.deprecated } : {}),
   });
 }
 
@@ -161,6 +172,7 @@ function workerTool(input: {
   readonly idempotency?: ToolMetadata['idempotency'] | undefined;
   readonly approval?: RegistryApprovalPolicy | undefined;
   readonly profiles?: readonly AgentToolProfile[] | undefined;
+  readonly deprecated?: boolean | undefined;
 }): RegistryToolDefinition {
   return defineTool({
     metadata: {
@@ -178,8 +190,46 @@ function workerTool(input: {
     inputSchema: input.inputSchema,
     mutating: input.mutating,
     ...(input.approval !== undefined ? { approval: input.approval } : {}),
+    ...(input.deprecated !== undefined ? { deprecated: input.deprecated } : {}),
   });
 }
+
+/** ADR-0123 Pillar D: Explicit delivery boundary tool schema for publishing a workspace file into Collection. */
+export const PublishToCollectionInputSchema = z
+  .object({
+    path: z
+      .string()
+      .min(1)
+      .max(512)
+      .describe('Workspace-relative path of the finalized user deliverable file to publish.'),
+    title: z.string().min(1).max(160).optional(),
+    mime_type: z.string().min(3).max(120).optional(),
+    idempotency_key: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+export type PublishToCollectionInput = z.infer<typeof PublishToCollectionInputSchema>;
+
+/** ADR-0123 Pillar D: Explicit delivery boundary tool schema for verifying and publishing an interactive HTML app or bundle. */
+export const PublishBoardInputSchema = z
+  .object({
+    deliverable_key: z
+      .string()
+      .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/)
+      .optional(),
+    html_path: z.string().min(1).max(512).optional(),
+    bundle_dir: z.string().min(1).max(512).optional(),
+    title: z.string().min(1).max(60),
+    summary: z.string().max(300),
+    app_mode: z.enum(['static', 'interactive']).default('interactive'),
+    app_icon: ToolAppIconSpecSchema.optional(),
+    idempotency_key: z.string().min(1).max(128).optional(),
+  })
+  .strict()
+  .refine((value) => Number(Boolean(value.html_path)) + Number(Boolean(value.bundle_dir)) === 1, {
+    message:
+      'publish_board requires exactly one of html_path (micro_card) or bundle_dir (app_bundle)',
+  });
+export type PublishBoardInput = z.infer<typeof PublishBoardInputSchema>;
 
 const publishBoardTargetSchema = z
   .object({
@@ -268,6 +318,78 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     idempotency: 'optional',
   }),
 
+  spawn_subagent: conversationTool({
+    name: 'spawn_subagent',
+    description:
+      'Spawn an async subagent (`research` read-only or `worker` full workspace/shell/browser/MCP/media/publish; `fresh` or `fork` context; `shared` or `git_worktree` isolation). Max depth 1, max 6 active. ' +
+      formatAppDeliveryContractForMain(),
+    inputSchema: SpawnSubagentInputSchema,
+    execution: 'inline',
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'none',
+    max_output_bytes: 8_000,
+    idempotency: 'required',
+  }),
+
+  send_message: workerTool({
+    name: 'send_message',
+    description:
+      'Send a persistent bidirectional message between `main` and a subagent (`agent_messages`). Subagents use `to="main"` (`progress|question|done|error`) to wake the real Main Agent via `thread_inbox`; `main` uses `to=<run_id|name>` (`instruction`) to steer a subagent at its next step boundary.',
+    inputSchema: SendMessageInputSchema,
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'none',
+    idempotency: 'optional',
+    profiles: ['main', 'worker'],
+  }),
+
+  manage_subagents: conversationTool({
+    name: 'manage_subagents',
+    description: 'List, inspect status, pause, resume, or cancel async subagents.',
+    inputSchema: ManageSubagentsInputSchema,
+    execution: 'inline',
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'none',
+    max_output_bytes: 16_000,
+    idempotency: 'optional',
+  }),
+
+  publish_to_collection: workerTool({
+    name: 'publish_to_collection',
+    description:
+      'Explicitly publish a finalized workspace file into Collection (scratch files never auto-publish).',
+    inputSchema: PublishToCollectionInputSchema,
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    idempotency: 'required',
+    profiles: ['main', 'worker'],
+  }),
+
+  publish_board: workerTool({
+    name: 'publish_board',
+    description:
+      'Verify (`verifyInteractiveAppHtml` / `verifyBundle`) and explicitly publish a finalized single-file HTML app (`html_path`) or multi-file app bundle (`bundle_dir`) into Apps & Collection.',
+    inputSchema: PublishBoardInputSchema,
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    idempotency: 'required',
+    profiles: ['main', 'worker'],
+  }),
+
   delegate_worker: conversationTool({
     name: 'delegate_worker',
     description:
@@ -282,6 +404,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'none',
     max_output_bytes: 8_000,
     idempotency: 'required',
+    deprecated: true,
   }),
 
   steer_worker: conversationTool({
@@ -302,6 +425,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'none',
     max_output_bytes: 8_000,
     idempotency: 'optional',
+    deprecated: true,
   }),
 
   inspect_worker: conversationTool({
@@ -319,6 +443,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'none',
     max_output_bytes: 24_000,
     idempotency: 'optional',
+    deprecated: true,
   }),
 
   read_webpage: conversationTool({
@@ -573,8 +698,8 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   read_library: workerTool({
     name: 'read_library',
-    description: EVALUATOR_TOOL_DESCRIPTIONS.read_library,
-    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.read_library,
+    description: READ_LIBRARY_TOOL_DESCRIPTION,
+    inputSchema: ReadLibraryInputSchema,
     read_only: true,
     mutating: false,
     requires_approval: false,
@@ -762,10 +887,8 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   }),
 
   // ---------------------------------------------------------------------------
-  // Verifier/Clean-Room Evaluator profile (`durable`, ADR-0069 Phase 3): 8 generic
-  // read-only/inspect primitive families + terminal submit_verdict. No artifact writes,
-  // no network/egress, no payment, no user contact, no spawn, no approval.
-  // Schemas and descriptions are shared with the server evaluator runtime.
+  // @deprecated ADR-0123 WS-A removes these 9 verifier-only entries when deleting
+  // `packages/protocol/src/evaluator.ts`, `worker/evaluator/**`, and `orchestrator/acceptance/**`.
   // ---------------------------------------------------------------------------
   artifact_read: workerTool({
     name: 'artifact_read',
@@ -778,6 +901,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'workspace',
     idempotency: 'optional',
     profiles: ['verifier'],
+    deprecated: true,
   }),
 
   artifact_glob: workerTool({
@@ -791,6 +915,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'workspace',
     idempotency: 'optional',
     profiles: ['verifier'],
+    deprecated: true,
   }),
 
   artifact_grep: workerTool({
@@ -804,6 +929,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'workspace',
     idempotency: 'optional',
     profiles: ['verifier'],
+    deprecated: true,
   }),
 
   verify_exec: workerTool({
@@ -817,6 +943,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'workspace',
     idempotency: 'optional',
     profiles: ['verifier'],
+    deprecated: true,
   }),
 
   verify_job_start: workerTool({
@@ -830,6 +957,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'workspace',
     idempotency: 'optional',
     profiles: ['verifier'],
+    deprecated: true,
   }),
 
   verify_job_poll: workerTool({
@@ -843,6 +971,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'workspace',
     idempotency: 'optional',
     profiles: ['verifier'],
+    deprecated: true,
   }),
 
   verify_job_kill: workerTool({
@@ -856,6 +985,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'workspace',
     idempotency: 'optional',
     profiles: ['verifier'],
+    deprecated: true,
   }),
 
   verify_browser: workerTool({
@@ -869,6 +999,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'workspace',
     idempotency: 'optional',
     profiles: ['verifier'],
+    deprecated: true,
   }),
 
   inspect_image: workerTool({
@@ -910,6 +1041,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'none',
     idempotency: 'required',
     profiles: ['verifier'],
+    deprecated: true,
   }),
 
   // ---------------------------------------------------------------------------
@@ -1620,6 +1752,145 @@ export function assertToolAllowedForRole(role: AgentToolProfile, toolName: strin
           role: parsedRole.data,
           tool: toolName,
           allowed_profiles: definition.metadata.profile,
+        },
+      },
+    );
+  }
+}
+
+/**
+ * ADR-0123 Pillar C: Read-only tool set for the built-in `'research'` subagent template
+ * (paired with Linux `bwrap` read-only workspace mount `--ro-bind`).
+ */
+export const RESEARCH_SUBAGENT_TOOL_NAMES: readonly string[] = Object.freeze([
+  'read',
+  'glob',
+  'grep',
+  'read_library',
+  'read_skill',
+  'web_fetch',
+  'web_search',
+  'inspect_image',
+  'transcribe_audio',
+  'mcp_list_tools',
+  'send_message',
+]);
+
+/**
+ * ADR-0123 Pillar C: Tools strictly forbidden to ANY subagent template (`research` or `worker`),
+ * structurally enforcing `MAX_SUBAGENT_DEPTH = 1`, Sole Presentation Exit, and `main`-only
+ * memory/persona/desk writes.
+ */
+export const SUBAGENT_FORBIDDEN_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'spawn_subagent',
+  'manage_subagents',
+  'delegate_worker',
+  'steer_worker',
+  'inspect_worker',
+  'present_media',
+  'present_question',
+  'present_setup_card',
+  'update_preference',
+  'update_companion_name',
+  'tidy_memory',
+  'propose_personality_edit',
+  'manage_watch',
+  'manage_commitment',
+  'manage_plugin',
+  'manage_collection_trash',
+  'recall_messages',
+  'recall_episodes',
+  'recall_run_logs',
+]);
+
+/**
+ * ADR-0123 Pillar B: Workspace/execution tools mounted for the Main Agent on the unified
+ * `AgentLoop` alongside its presentation, memory, desk, and 3-tool subagent controls.
+ */
+export const UNIFIED_MAIN_WORKSPACE_TOOL_NAMES: readonly string[] = Object.freeze([
+  'read',
+  'write',
+  'edit',
+  'apply_patch',
+  'glob',
+  'grep',
+  'read_library',
+  'read_skill',
+  'save_skill',
+  'git',
+  'github',
+  'workspace_checkpoint',
+  'workspace_restore',
+  'workspace_diff',
+  'shell',
+  'shell_job_start',
+  'shell_job_poll',
+  'shell_job_write',
+  'shell_job_kill',
+  'shell_job_list',
+  'run_tests',
+  'run_build',
+  'web_fetch',
+  'web_search',
+  'browser',
+  'send_email',
+  'mcp_call',
+  'mcp_list_tools',
+  'inspect_image',
+  'transcribe_audio',
+  'update_plan',
+  'request_human_checkpoint',
+  'commit_goal_changes',
+  'publish_to_collection',
+  'publish_board',
+]);
+
+export function toolsForSubagentTemplate(template: SubagentTemplate): string[] {
+  const parsed = SubagentTemplateSchema.parse(template);
+  if (parsed === 'research') {
+    return [...RESEARCH_SUBAGENT_TOOL_NAMES];
+  }
+  return allToolDefinitions()
+    .filter(
+      (definition) =>
+        definition.metadata.profile.includes('worker') &&
+        !SUBAGENT_FORBIDDEN_TOOL_NAMES.has(definition.metadata.name),
+    )
+    .map((definition) => definition.metadata.name);
+}
+
+export function isToolAllowedForSubagentTemplate(
+  template: SubagentTemplate,
+  toolName: string,
+): boolean {
+  if (SUBAGENT_FORBIDDEN_TOOL_NAMES.has(toolName)) return false;
+  return toolsForSubagentTemplate(template).includes(toolName);
+}
+
+export function assertToolAllowedForSubagentTemplate(
+  template: SubagentTemplate,
+  toolName: string,
+): void {
+  const parsed = SubagentTemplateSchema.safeParse(template);
+  if (!parsed.success) {
+    throw new AiloraError('ERR_AUTH_FORBIDDEN', `Unknown subagent template`, {
+      details: { template, tool: toolName },
+    });
+  }
+  const definition = getToolDefinition(toolName);
+  if (!definition) {
+    throw new AiloraError('ERR_NOT_FOUND', `Unknown tool "${toolName}"`, {
+      details: { template: parsed.data, tool: toolName },
+    });
+  }
+  if (!isToolAllowedForSubagentTemplate(parsed.data, toolName)) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      `Tool "${toolName}" is not permitted for subagent template "${parsed.data}"`,
+      {
+        details: {
+          template: parsed.data,
+          tool: toolName,
         },
       },
     );

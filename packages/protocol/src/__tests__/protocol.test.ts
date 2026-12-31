@@ -140,9 +140,47 @@ import {
   WorkerAdapterKindSchema,
   assertSubagentDispatchAllowed,
   assertToolAllowedForRole,
+  assertToolAllowedForSubagentTemplate,
   isApprovalGrantActiveForRequest,
   isSubagentDispatchAllowed,
   isToolAllowedForRole,
+  isToolAllowedForSubagentTemplate,
+  toolsForSubagentTemplate,
+  MAX_ACTIVE_SUBAGENTS,
+  AGENT_MESSAGE_MAX_CONTENT_CHARS,
+  SubagentTemplateSchema,
+  SubagentContextModeSchema,
+  SubagentIsolationSchema,
+  SubagentNameSchema,
+  AgentMessageRoleSchema,
+  AgentMessageKindSchema,
+  AgentMessageDeliverableSchema,
+  AgentMessageSchema,
+  SpawnSubagentInputSchema,
+  SendMessageInputSchema,
+  ManageSubagentsActionSchema,
+  ManageSubagentsInputSchema,
+  PublishToCollectionInputSchema,
+  PublishBoardInputSchema,
+  RESEARCH_SUBAGENT_TOOL_NAMES,
+  SUBAGENT_FORBIDDEN_TOOL_NAMES,
+  UNIFIED_MAIN_WORKSPACE_TOOL_NAMES,
+  SubagentRunMetadataSchema,
+  SubagentRunSummarySchema,
+  ThreadInboxKindSchema,
+  ThreadInboxStatusSchema,
+  ThreadInboxSenderRoleSchema,
+  ThreadInboxItemSchema,
+  PostThreadMessageAcceptedSchema,
+  SHARED_WORKSPACE_ROOT_DIR,
+  SHARED_WORKSPACE_LEGACY_TASKS_DIR,
+  SHARED_WORKSPACE_SUBDIRS,
+  TOOL_OUTPUT_SPILL_MIN_BYTES,
+  TOOL_OUTPUT_SPILL_DEFAULT_BYTES,
+  TOOL_OUTPUT_SPILL_MAX_BYTES,
+  SOFT_DELEGATION_NUDGE_HEAVY_STEPS,
+  FileConflictDetailsSchema,
+  ReadLibraryInputSchema,
   isValidRunTransition,
   safeJsonParse,
   shouldEscalateIncident,
@@ -1030,6 +1068,11 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
         'present_question',
         'present_setup_card',
         'present_media',
+        'spawn_subagent',
+        'send_message',
+        'manage_subagents',
+        'publish_to_collection',
+        'publish_board',
         'delegate_worker',
         'steer_worker',
         'inspect_worker',
@@ -1091,10 +1134,11 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
         'finish',
       ]),
     );
-    expect(mainTools).toHaveLength(18);
-    expect(workerTools).toHaveLength(34);
+    expect(mainTools).toHaveLength(23);
+    expect(workerTools).toHaveLength(37);
     for (const denied of [
       'spawn_subagent',
+      'manage_subagents',
       'list_children',
       'wait_subagent',
       'collect_subagent',
@@ -1111,9 +1155,8 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
     ]) {
       expect(workerTools).not.toContain(denied);
     }
-    expect(allToolDefinitions().some((def) => def.metadata.name === 'spawn_subagent')).toBe(false);
+    expect(allToolDefinitions().some((def) => def.metadata.name === 'spawn_subagent')).toBe(true);
     for (const retired of [
-      'spawn_subagent',
       'list_children',
       'wait_subagent',
       'collect_subagent',
@@ -4175,8 +4218,8 @@ describe('@ailora/protocol ADR-0122 coherent presentation, multimodal CodeAct, s
   });
 
   it('opens inspect_image to worker+verifier, registers local transcribe_audio, and sets 200-line/12KiB sandbox inline budget (Pillar B)', () => {
-    expect(toolsForProfileNames('main')).toHaveLength(18);
-    expect(toolsForProfileNames('worker')).toHaveLength(34);
+    expect(toolsForProfileNames('main')).toHaveLength(23);
+    expect(toolsForProfileNames('worker')).toHaveLength(37);
     expect(toolsForProfileNames('verifier')).toHaveLength(11);
 
     expect(isToolAllowedForRole('worker', 'inspect_image')).toBe(true);
@@ -4480,5 +4523,301 @@ describe('@ailora/protocol ADR-0122 coherent presentation, multimodal CodeAct, s
     const err = new AiloraError('ERR_TURN_RESPONSE_INVALID', 'Empty invalid turn response');
     expect(err.retryable).toBe(true);
     expect(err.httpStatus).toBe(502);
+  });
+});
+
+describe('@ailora/protocol ADR-0123 Stage 0 contracts (unified loop, async inbox, subagents, shared workspace)', () => {
+  it('validates minimal 3-tool async subagent schemas, templates, context/isolation modes, and hard caps', () => {
+    expect(MAX_SUBAGENT_DEPTH).toBe(1);
+    expect(MAX_ACTIVE_SUBAGENTS).toBe(6);
+    expect(AGENT_MESSAGE_MAX_CONTENT_CHARS).toBe(32_000);
+    expect(SubagentTemplateSchema.options).toEqual(['research', 'worker']);
+    expect(SubagentContextModeSchema.options).toEqual(['fresh', 'fork']);
+    expect(SubagentIsolationSchema.options).toEqual(['shared', 'git_worktree']);
+    expect(AgentMessageRoleSchema.options).toEqual(['main', 'subagent']);
+    expect(AgentMessageKindSchema.options).toEqual([
+      'instruction',
+      'progress',
+      'question',
+      'done',
+      'error',
+    ]);
+    expect(ManageSubagentsActionSchema.options).toEqual([
+      'list',
+      'status',
+      'cancel',
+      'pause',
+      'resume',
+    ]);
+
+    expect(SubagentNameSchema.safeParse('market-research_1').success).toBe(true);
+    expect(SubagentNameSchema.safeParse('Bad Name').success).toBe(false);
+
+    const parsedSpawn = SpawnSubagentInputSchema.parse({
+      name: 'market-research',
+      goal: 'Compare top 3 competitors and write structured notes.',
+    });
+    expect(parsedSpawn.template).toBe('worker');
+    expect(parsedSpawn.context_mode).toBe('fresh');
+    expect(parsedSpawn.isolation).toBe('shared');
+    expect(parsedSpawn.runtime_backend).toBe('builtin');
+
+    expect(
+      SpawnSubagentInputSchema.safeParse({
+        goal: 'Analyze codebase',
+        template: 'research',
+        context_mode: 'fork',
+        isolation: 'git_worktree',
+        workspace_cwd: 'runs/research-a1b2',
+      }).success,
+    ).toBe(true);
+    expect(
+      SpawnSubagentInputSchema.safeParse({
+        goal: 'Invalid template',
+        template: 'verifier',
+      }).success,
+    ).toBe(false);
+
+    const parsedSend = SendMessageInputSchema.parse({
+      to: 'main',
+      kind: 'done',
+      content: 'Analysis complete.',
+      deliverables: [
+        {
+          kind: 'file',
+          path: 'runs/research-a1b2/report.md',
+          title: 'Competitor Report',
+        },
+      ],
+    });
+    expect(parsedSend.deliverables).toHaveLength(1);
+    expect(
+      AgentMessageDeliverableSchema.safeParse({ kind: 'board', board_id: 'brd_1' }).success,
+    ).toBe(true);
+
+    const parsedManage = ManageSubagentsInputSchema.parse({});
+    expect(parsedManage.action).toBe('list');
+    expect(parsedManage.include_terminal).toBe(false);
+
+    const parsedMsg = AgentMessageSchema.parse({
+      id: 'amsg_1',
+      thread_id: 'thread_main',
+      run_id: 'run_sub_1',
+      from_role: 'subagent',
+      from_agent_id: 'run_sub_1',
+      to_role: 'main',
+      to_agent_id: 'main',
+      kind: 'progress',
+      content: 'Finished step 2 of 4.',
+      created_at: '2026-12-31T12:00:00.000Z',
+    });
+    expect(parsedMsg.deliverables).toEqual([]);
+    expect(parsedMsg.delivered_at).toBeNull();
+  });
+
+  it('enforces research (read-only) vs worker subagent template toolsets and explicit publish boundary', () => {
+    const researchTools = toolsForSubagentTemplate('research');
+    expect(researchTools).toEqual([...RESEARCH_SUBAGENT_TOOL_NAMES]);
+    expect(researchTools).toContain('send_message');
+    for (const forbidden of [
+      'write',
+      'edit',
+      'apply_patch',
+      'shell',
+      'publish_to_collection',
+      'publish_board',
+      'spawn_subagent',
+      'present_media',
+      'update_preference',
+    ]) {
+      expect(isToolAllowedForSubagentTemplate('research', forbidden)).toBe(false);
+      expect(() => assertToolAllowedForSubagentTemplate('research', forbidden)).toThrowError(
+        AiloraError,
+      );
+    }
+
+    const workerTemplateTools = toolsForSubagentTemplate('worker');
+    expect(workerTemplateTools).toContain('send_message');
+    expect(workerTemplateTools).toContain('publish_to_collection');
+    expect(workerTemplateTools).toContain('publish_board');
+    for (const forbidden of SUBAGENT_FORBIDDEN_TOOL_NAMES) {
+      expect(isToolAllowedForSubagentTemplate('worker', forbidden)).toBe(false);
+    }
+    expect(UNIFIED_MAIN_WORKSPACE_TOOL_NAMES).toContain('publish_to_collection');
+    expect(UNIFIED_MAIN_WORKSPACE_TOOL_NAMES).toContain('publish_board');
+    expect(CANONICAL_SKILL_TOOL_NAMES.has('send_message')).toBe(true);
+    expect(CANONICAL_SKILL_TOOL_NAMES.has('publish_board')).toBe(true);
+
+    expect(
+      PublishToCollectionInputSchema.safeParse({
+        path: 'files/report.md',
+        title: 'Q4 Report',
+      }).success,
+    ).toBe(true);
+    expect(
+      PublishBoardInputSchema.safeParse({
+        html_path: 'projects/calc/index.html',
+        title: 'Calculator',
+        summary: 'Interactive calculator',
+      }).success,
+    ).toBe(true);
+    expect(
+      PublishBoardInputSchema.safeParse({
+        html_path: 'a.html',
+        bundle_dir: 'b',
+        title: 'Both invalid',
+        summary: 'Should fail',
+      }).success,
+    ).toBe(false);
+    expect(ReadLibraryInputSchema.safeParse({ item_id: 'lib_1' }).success).toBe(true);
+  });
+
+  it('validates shared workspace constants, ERR_FILE_CONFLICT (409), runs subagent metadata, async 202 inbox, and new WS frames', () => {
+    expect(SHARED_WORKSPACE_ROOT_DIR).toBe('workspace');
+    expect(SHARED_WORKSPACE_LEGACY_TASKS_DIR).toBe('tasks');
+    expect(SHARED_WORKSPACE_SUBDIRS).toEqual({
+      skills: 'skills',
+      tools: 'tools',
+      projects: 'projects',
+      files: 'files',
+      runs: 'runs',
+      scratch: '.scratch',
+      toolOutputs: '.scratch/tool-outputs',
+    });
+    expect(TOOL_OUTPUT_SPILL_MIN_BYTES).toBe(8_192);
+    expect(TOOL_OUTPUT_SPILL_DEFAULT_BYTES).toBe(12_288);
+    expect(TOOL_OUTPUT_SPILL_MAX_BYTES).toBe(12_288);
+    expect(SOFT_DELEGATION_NUDGE_HEAVY_STEPS).toBe(4);
+
+    expect(AiloraErrorCodeSchema.safeParse('ERR_FILE_CONFLICT').success).toBe(true);
+    const conflictErr = new AiloraError('ERR_FILE_CONFLICT', 'File changed concurrently');
+    expect(conflictErr.httpStatus).toBe(409);
+    expect(conflictErr.retryable).toBe(false);
+    expect(
+      FileConflictDetailsSchema.safeParse({
+        path: 'projects/app/index.ts',
+        expected_sha256: 'a'.repeat(64),
+        actual_sha256: 'b'.repeat(64),
+        actual_bytes: 512,
+        hint: 'Re-read file before editing.',
+      }).success,
+    ).toBe(true);
+
+    const spawnCmd = SpawnRunCommandSchema.parse({
+      schema_version: '1.0',
+      idempotency_key: 'ik_sub_1',
+      trace_id: 'tr_sub_1',
+      thread_id: 'thread_main',
+      session_key: 'ailora:web:thread_main',
+      title: 'Research pricing',
+      intent: 'Research SaaS pricing tiers',
+      acceptance_criteria: [],
+      mode: 'react',
+      credential_scope: [],
+      constraints: { max_rounds: 16, max_cost_usd: 1.0, timeout_ms: 120_000, durability: 'async' },
+      input_refs: [],
+      template: 'research',
+      context_mode: 'fresh',
+      workspace_cwd: 'runs/pricing-ab12',
+      isolation: 'shared',
+      subagent_name: 'pricing',
+    });
+    expect(spawnCmd.template).toBe('research');
+    expect(SubagentRunMetadataSchema.parse({}).template).toBeNull();
+    expect(
+      SubagentRunSummarySchema.safeParse({
+        run_id: 'run_1',
+        thread_id: 'thread_main',
+        subagent_name: 'pricing',
+        title: 'Research pricing',
+        template: 'research',
+        context_mode: 'fresh',
+        isolation: 'shared',
+        workspace_cwd: 'runs/pricing-ab12',
+        status: 'running',
+        current_round: 2,
+        max_rounds: 16,
+        created_at: '2026-12-31T12:00:00.000Z',
+        updated_at: '2026-12-31T12:01:00.000Z',
+      }).success,
+    ).toBe(true);
+
+    expect(ThreadInboxKindSchema.options).toEqual([
+      'user_message',
+      'subagent_message',
+      'routine_event',
+    ]);
+    expect(ThreadInboxStatusSchema.options).toEqual([
+      'pending',
+      'processing',
+      'processed',
+      'failed',
+    ]);
+    expect(ThreadInboxSenderRoleSchema.options).toEqual(['user', 'subagent', 'routine', 'system']);
+
+    const inboxItem = ThreadInboxItemSchema.parse({
+      id: 'ibx_1',
+      thread_id: 'thread_main',
+      kind: 'user_message',
+      status: 'pending',
+      sender_role: 'user',
+      payload: { text: 'Please check this too' },
+      created_at: '2026-12-31T12:00:00.000Z',
+    });
+    expect(inboxItem.priority).toBe(0);
+
+    const accepted = PostThreadMessageAcceptedSchema.parse({
+      accepted: true,
+      deduplicated: false,
+      thread_id: 'thread_main',
+      message_id: 'msg_1',
+      inbox_item_id: 'ibx_1',
+      inbox_status: 'pending',
+      queued_ahead: 1,
+      active_turn: true,
+      created_at: '2026-12-31T12:00:00.000Z',
+    });
+    expect(accepted.accepted).toBe(true);
+
+    for (const evt of ['inbox.enqueued', 'inbox.updated', 'subagent.message', 'subagent.status']) {
+      expect(EventTypeSchema.safeParse(evt).success).toBe(true);
+    }
+    expect(
+      WsServerFrameSchema.safeParse({
+        kind: 'inbox.updated',
+        thread_id: 'thread_main',
+        inbox_item_id: 'ibx_1',
+        inbox_kind: 'user_message',
+        status: 'pending',
+        pending_count: 1,
+        updated_at: '2026-12-31T12:00:00.000Z',
+      }).success,
+    ).toBe(true);
+    expect(
+      WsServerFrameSchema.safeParse({
+        kind: 'subagent.message',
+        thread_id: 'thread_main',
+        run_id: 'run_1',
+        message_id: 'amsg_1',
+        subagent_name: 'pricing',
+        from_role: 'subagent',
+        to_role: 'main',
+        message_kind: 'done',
+        summary_preview: 'Finished collecting 3 pricing tables.',
+        created_at: '2026-12-31T12:02:00.000Z',
+      }).success,
+    ).toBe(true);
+    expect(
+      WsServerFrameSchema.safeParse({
+        kind: 'subagent.status',
+        thread_id: 'thread_main',
+        run_id: 'run_1',
+        subagent_name: 'pricing',
+        template: 'research',
+        status: 'running',
+        active_count: 1,
+        updated_at: '2026-12-31T12:02:00.000Z',
+      }).success,
+    ).toBe(true);
   });
 });

@@ -32,6 +32,8 @@ export const CANONICAL_SKILL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'present_media',
   'read_library',
   'publish_to_collection',
+  'publish_board',
+  'send_message',
   'workspace_checkpoint',
   'workspace_restore',
   'workspace_diff',

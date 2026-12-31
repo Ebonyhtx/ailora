@@ -15,6 +15,7 @@ export * from './presentation.js';
 export * from './declarative-ui.js';
 export * from './agent.js';
 export * from './verification.js';
+// @deprecated ADR-0123 WS-A removes this export when deleting evaluator.ts after excising worker/evaluator & orchestrator/acceptance.
 export * from './evaluator.js';
 export * from './action-receipts.js';
 export * from './conduct.js';

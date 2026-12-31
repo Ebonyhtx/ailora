@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { SubagentRoleSchema } from './agent.js';
+import {
+  SubagentContextModeSchema,
+  SubagentIsolationSchema,
+  SubagentNameSchema,
+  SubagentRoleSchema,
+  SubagentTemplateSchema,
+} from './agent.js';
 import { HumanCheckpointRequestSchema } from './checkpoints.js';
 import { VerificationBriefSchema } from './verification.js';
 import { ApprovalActionDetailSchema } from './autonomy.js';
@@ -142,6 +148,16 @@ export const SpawnRunCommandSchema = z
     agent_role: SubagentRoleSchema.optional(),
     /** Parent Run when this Run is dispatched as a subagent; depth/edges are validated by run creation. */
     parent_run_id: z.string().min(1).max(80).optional(),
+    /** ADR-0123 Pillar C/D: Built-in subagent template (`'research' | 'worker'`). */
+    template: SubagentTemplateSchema.optional(),
+    /** ADR-0123 Pillar C: Context initialization mode (`'fresh' | 'fork'`). */
+    context_mode: SubagentContextModeSchema.optional(),
+    /** ADR-0123 Pillar D: Shared-workspace relative cwd (`runs/<slug>-<shortId>/` default). */
+    workspace_cwd: z.string().min(1).max(400).optional(),
+    /** ADR-0123 Pillar C/D: Concurrency isolation mode (`'shared' | 'git_worktree'`). */
+    isolation: SubagentIsolationSchema.optional(),
+    /** ADR-0123 Pillar C: Optional short lowercase slug for subagent identity. */
+    subagent_name: SubagentNameSchema.optional(),
     /** Structured ADR-0041 brief used by the server to derive and persist RouteDecision. */
     verification_brief: VerificationBriefSchema.optional(),
   })
@@ -304,3 +320,43 @@ export const StepExecutionResultSchema = z
   });
 
 export type StepExecutionResult = z.infer<typeof StepExecutionResultSchema>;
+
+/**
+ * ADR-0123 Pillar C/D: Nullable subagent metadata columns stored on `runs`
+ * (`0010_unified_agent_inbox_and_subagents.sql`). Legacy runs have all fields `null`.
+ */
+export const SubagentRunMetadataSchema = z
+  .object({
+    template: SubagentTemplateSchema.nullable().default(null),
+    context_mode: SubagentContextModeSchema.nullable().default(null),
+    workspace_cwd: z.string().min(1).max(400).nullable().default(null),
+    isolation: SubagentIsolationSchema.nullable().default(null),
+    subagent_name: z.string().min(1).max(64).nullable().default(null),
+  })
+  .strict();
+export type SubagentRunMetadata = z.infer<typeof SubagentRunMetadataSchema>;
+
+/**
+ * ADR-0123 Pillar E: Clean subagent status projection for APIs and UI chrome
+ * (zero obsolete `verifier`, `env_unavailable`, or `budget_checkpoint` labels).
+ */
+export const SubagentRunSummarySchema = z
+  .object({
+    run_id: z.string().min(1).max(128),
+    thread_id: z.string().min(1).max(128),
+    subagent_name: z.string().min(1).max(64).nullable().optional(),
+    title: z.string().min(1).max(160),
+    template: SubagentTemplateSchema.nullable().optional(),
+    context_mode: SubagentContextModeSchema.nullable().optional(),
+    isolation: SubagentIsolationSchema.nullable().optional(),
+    workspace_cwd: z.string().max(400).nullable().optional(),
+    status: RunStatusSchema,
+    current_round: z.number().int().nonnegative(),
+    max_rounds: z.number().int().positive(),
+    summary_md: z.string().nullable().optional(),
+    created_at: z.string().datetime({ offset: true }),
+    updated_at: z.string().datetime({ offset: true }),
+    completed_at: z.string().datetime({ offset: true }).nullable().optional(),
+  })
+  .strict();
+export type SubagentRunSummary = z.infer<typeof SubagentRunSummarySchema>;

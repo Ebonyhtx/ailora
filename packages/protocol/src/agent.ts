@@ -46,8 +46,170 @@ export type AgentToolProfile = AgentRole;
 export const SubagentRoleSchema = z.enum(['worker', 'verifier']);
 export type SubagentRole = z.infer<typeof SubagentRoleSchema>;
 
-/** Two-layer subagent cap (ADR-0040 amended by ADR-0047): main=0, main children=1; workers/verifiers cannot spawn. */
+/** Two-layer subagent cap (ADR-0040 amended by ADR-0047/0123): main=0, subagents=1; subagents cannot spawn. */
 export const MAX_SUBAGENT_DEPTH = 1;
+
+/** ADR-0123 Pillar C: Hard concurrency cap on active subagents per thread/runtime. */
+export const MAX_ACTIVE_SUBAGENTS = 6;
+
+/** ADR-0123 Pillar C: Max UTF-16 character length for persistent `agent_messages.content`. */
+export const AGENT_MESSAGE_MAX_CONTENT_CHARS = 32_000;
+
+/**
+ * ADR-0123 Pillar C: Built-in async subagent templates.
+ * - `'research'`: read-only tools + OS sandbox read-only workspace mount (`--ro-bind`).
+ * - `'worker'`: full workspace/shell/browser/MCP/media/publish tools; no `spawn_subagent`,
+ *   no presentation tools, no memory/persona writes.
+ */
+export const SUBAGENT_TEMPLATES = ['research', 'worker'] as const;
+export const SubagentTemplateSchema = z.enum(SUBAGENT_TEMPLATES);
+export type SubagentTemplate = z.infer<typeof SubagentTemplateSchema>;
+
+/** ADR-0123 Pillar C: Subagent context initialization mode (`'fresh'` default vs `'fork'`). */
+export const SUBAGENT_CONTEXT_MODES = ['fresh', 'fork'] as const;
+export const SubagentContextModeSchema = z.enum(SUBAGENT_CONTEXT_MODES);
+export type SubagentContextMode = z.infer<typeof SubagentContextModeSchema>;
+
+/** ADR-0123 Pillar C & D: Workspace concurrency isolation mode (`'shared'` default vs `'git_worktree'`). */
+export const SUBAGENT_ISOLATION_MODES = ['shared', 'git_worktree'] as const;
+export const SubagentIsolationSchema = z.enum(SUBAGENT_ISOLATION_MODES);
+export type SubagentIsolation = z.infer<typeof SubagentIsolationSchema>;
+
+/** Canonical lowercase slug for subagent identity and `workspace/runs/<slug>-<shortId>/` paths. */
+export const SubagentNameSchema = z
+  .string()
+  .regex(
+    /^[a-z0-9][a-z0-9_-]{0,47}$/,
+    'Subagent name must be 1-48 lowercase alphanumeric, hyphen, or underscore characters',
+  );
+export type SubagentName = z.infer<typeof SubagentNameSchema>;
+
+/** ADR-0123 Pillar C & E: Persistent bidirectional `agent_messages` party role. */
+export const AGENT_MESSAGE_ROLES = ['main', 'subagent'] as const;
+export const AgentMessageRoleSchema = z.enum(AGENT_MESSAGE_ROLES);
+export type AgentMessageRole = z.infer<typeof AgentMessageRoleSchema>;
+
+/** ADR-0123 Pillar C & E: Persistent bidirectional `agent_messages` message kind. */
+export const AGENT_MESSAGE_KINDS = [
+  'instruction',
+  'progress',
+  'question',
+  'done',
+  'error',
+] as const;
+export const AgentMessageKindSchema = z.enum(AGENT_MESSAGE_KINDS);
+export type AgentMessageKind = z.infer<typeof AgentMessageKindSchema>;
+
+/** Structured deliverable reference carried on `agent_messages.deliverables_json`. */
+export const AgentMessageDeliverableSchema = z
+  .object({
+    kind: z.enum(['file', 'board', 'media', 'library_item']),
+    title: z.string().min(1).max(200).optional(),
+    path: z.string().min(1).max(512).optional(),
+    library_item_id: z.string().min(1).max(128).optional(),
+    board_id: z.string().min(1).max(128).optional(),
+    mime_type: z.string().min(3).max(120).optional(),
+  })
+  .strict();
+export type AgentMessageDeliverable = z.infer<typeof AgentMessageDeliverableSchema>;
+
+/** Canonical persisted `agent_messages` row contract (`0010_unified_agent_inbox_and_subagents.sql`). */
+export const AgentMessageSchema = z
+  .object({
+    id: z.string().min(1).max(128),
+    thread_id: z.string().min(1).max(128),
+    run_id: z.string().min(1).max(128),
+    from_role: AgentMessageRoleSchema,
+    from_agent_id: z.string().min(1).max(128),
+    to_role: AgentMessageRoleSchema,
+    to_agent_id: z.string().min(1).max(128),
+    kind: AgentMessageKindSchema,
+    content: z.string().min(1).max(AGENT_MESSAGE_MAX_CONTENT_CHARS),
+    deliverables: z.array(AgentMessageDeliverableSchema).max(32).default([]),
+    metadata: z.record(z.unknown()).optional(),
+    created_at: z.string().datetime({ offset: true }),
+    delivered_at: z.string().datetime({ offset: true }).nullable().default(null),
+  })
+  .strict();
+export type AgentMessage = z.infer<typeof AgentMessageSchema>;
+
+/** ADR-0123 Pillar C: Minimal `spawn_subagent` (`main`-only) tool input contract. */
+export const SpawnSubagentInputSchema = z
+  .object({
+    name: SubagentNameSchema.optional().describe(
+      'Short lowercase slug identifying this subagent (used for default workspace/runs/<slug>-<shortId>/ directory).',
+    ),
+    goal: z
+      .string()
+      .min(1)
+      .max(8_000)
+      .describe('Self-contained task brief: objective, scope, and expected outcome.'),
+    template: SubagentTemplateSchema.default('worker').describe(
+      "'research' (read-only tools + read-only workspace mount) or 'worker' (full workspace/shell/browser/MCP/media/publish tools; no spawn, no user bubbles, no memory writes).",
+    ),
+    context_mode: SubagentContextModeSchema.default('fresh').describe(
+      "'fresh' (default, clean context from brief) or 'fork' (bounded read-only snapshot of recent thread context).",
+    ),
+    isolation: SubagentIsolationSchema.default('shared').describe(
+      "'shared' (default, shared workspace with runs/<slug>-<shortId>/ default cwd and SHA-256 optimistic locking) or 'git_worktree' (isolated Git worktree branch).",
+    ),
+    workspace_cwd: z
+      .string()
+      .min(1)
+      .max(400)
+      .optional()
+      .describe(
+        'Optional workspace-relative working directory (defaults to runs/<slug>-<shortId>/).',
+      ),
+    constraints: z.array(z.string().min(1).max(400)).max(12).optional(),
+    expected_recipients: z.array(z.string().min(3).max(254)).max(50).optional(),
+    expected_sites: z.array(z.string().min(1).max(253)).max(50).optional(),
+    runtime_backend: z.enum(['builtin', 'acp', 'a2a']).default('builtin'),
+    target_agent: z.string().min(1).max(120).optional(),
+    max_rounds: z.number().int().min(1).max(100).optional(),
+    max_cost_usd: z.number().min(0.01).max(25.0).optional(),
+    goal_id: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+export type SpawnSubagentInput = z.infer<typeof SpawnSubagentInputSchema>;
+
+/** ADR-0123 Pillar C: Persistent bidirectional `send_message` (`main <-> subagent`) tool input. */
+export const SendMessageInputSchema = z
+  .object({
+    to: z
+      .string()
+      .min(1)
+      .max(128)
+      .describe(
+        "Target recipient: 'main' (subagent reporting/waking real Main Agent via thread_inbox) or a subagent run_id / subagent_name (main sending follow-up instruction).",
+      ),
+    kind: AgentMessageKindSchema.default('instruction').describe(
+      "Message kind: 'instruction' (main->subagent), or 'progress' | 'question' | 'done' | 'error' (subagent->main).",
+    ),
+    content: z
+      .string()
+      .min(1)
+      .max(AGENT_MESSAGE_MAX_CONTENT_CHARS)
+      .describe('Structured message body, findings, question, or follow-up instruction.'),
+    deliverables: z.array(AgentMessageDeliverableSchema).max(32).optional(),
+  })
+  .strict();
+export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;
+
+/** ADR-0123 Pillar C: Minimal `manage_subagents` (`main`-only) lifecycle control tool input. */
+export const ManageSubagentsActionSchema = z.enum(['list', 'status', 'cancel', 'pause', 'resume']);
+export type ManageSubagentsAction = z.infer<typeof ManageSubagentsActionSchema>;
+
+export const ManageSubagentsInputSchema = z
+  .object({
+    action: ManageSubagentsActionSchema.default('list'),
+    run_id: z.string().min(1).max(128).optional(),
+    subagent_name: SubagentNameSchema.optional(),
+    instruction: z.string().min(1).max(4_000).optional(),
+    include_terminal: z.boolean().default(false),
+  })
+  .strict();
+export type ManageSubagentsInput = z.infer<typeof ManageSubagentsInputSchema>;
 
 /** Closed dispatch-edge matrix (ADR-0040 amended by ADR-0047). Any edge not listed is forbidden. */
 export const SUBAGENT_DISPATCH_MATRIX: Readonly<Record<AgentRole, readonly SubagentRole[]>> =
@@ -152,6 +314,9 @@ export const ProjectAppSpecSchema = z
 export type ProjectAppSpec = z.infer<typeof ProjectAppSpecSchema>;
 
 /**
+ * @deprecated ADR-0123: replaced by `SpawnSubagentInputSchema` (`spawn_subagent`). Kept in Stage 0
+ * so existing callers compile cleanly until Stage 1 WS-B removes legacy `delegate_worker`.
+ *
  * `delegate_worker` is a self-contained task brief. A Task never silently inherits the
  * whole conversation: goal + constraints + references + acceptance must stand on their own.
  * `project_apps[]` lets Turn fan out N independent app Tasks (one durable run + workspace

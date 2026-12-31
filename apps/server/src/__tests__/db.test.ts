@@ -26,6 +26,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0007',
         '0008',
         '0009',
+        '0010',
       ]);
 
       const second = runMigrations(db);
@@ -35,7 +36,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0009');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0010');
 
       const userStateColumns = (
         db.prepare('PRAGMA table_info(user_state)').all() as Array<{ name: string }>
@@ -615,6 +616,277 @@ describe('apps/server SQLite DB & migrations', () => {
       ).toThrow(/CHECK constraint failed/i);
 
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('applies pure-LF 0010_unified_agent_inbox_and_subagents.sql with STRICT thread_inbox, agent_messages, runs metadata, and historical verifier compatibility', () => {
+    const migrationSql = readFileSync(
+      join(process.cwd(), 'src/db/migrations/0010_unified_agent_inbox_and_subagents.sql'),
+    );
+    expect(migrationSql.includes(0x0d)).toBe(false);
+
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const now = '2026-12-31T12:00:00.000Z';
+
+      // Historical verifier and coordinator runs remain 100% readable/valid with nullable new columns.
+      db.prepare(
+        `INSERT INTO runs (
+           id, thread_id, idempotency_key, trace_id, title, mode, status, agent_role, created_at, updated_at
+         ) VALUES ('run_hist_verifier', 'thread_main', 'ik_hv', 'tr_hv', 'Legacy Verifier', 'react', 'completed', 'verifier', ?, ?)`,
+      ).run(now, now);
+      const histRow = db
+        .prepare(
+          `SELECT agent_role, template, context_mode, workspace_cwd, isolation, subagent_name
+           FROM runs WHERE id = 'run_hist_verifier'`,
+        )
+        .get() as Record<string, unknown>;
+      expect(histRow).toEqual({
+        agent_role: 'verifier',
+        template: null,
+        context_mode: null,
+        workspace_cwd: null,
+        isolation: null,
+        subagent_name: null,
+      });
+
+      // Subagent runs accept valid ADR-0123 metadata and reject invalid CHECK values.
+      db.prepare(
+        `INSERT INTO runs (
+           id, thread_id, idempotency_key, trace_id, title, mode, status, agent_role,
+           template, context_mode, workspace_cwd, isolation, subagent_name, created_at, updated_at
+         ) VALUES (
+           'run_sub_1', 'thread_main', 'ik_sub_1', 'tr_sub_1', 'Research Task', 'react', 'running', 'worker',
+           'research', 'fork', 'runs/research-a1b2', 'shared', 'market-research', ?, ?
+         )`,
+      ).run(now, now);
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO runs (
+               id, thread_id, idempotency_key, trace_id, title, mode, status, template, created_at, updated_at
+             ) VALUES ('run_bad_tpl', 'thread_main', 'ik_bt', 'tr_bt', 'Bad', 'react', 'running', 'bogus', ?, ?)`,
+          )
+          .run(now, now),
+      ).toThrow(/CHECK constraint failed/i);
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO runs (
+               id, thread_id, idempotency_key, trace_id, title, mode, status, context_mode, created_at, updated_at
+             ) VALUES ('run_bad_ctx', 'thread_main', 'ik_bc', 'tr_bc', 'Bad', 'react', 'running', 'clone', ?, ?)`,
+          )
+          .run(now, now),
+      ).toThrow(/CHECK constraint failed/i);
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO runs (
+               id, thread_id, idempotency_key, trace_id, title, mode, status, isolation, created_at, updated_at
+             ) VALUES ('run_bad_iso', 'thread_main', 'ik_bi', 'tr_bi', 'Bad', 'react', 'running', 'docker', ?, ?)`,
+          )
+          .run(now, now),
+      ).toThrow(/CHECK constraint failed/i);
+
+      // STRICT thread_inbox enforces CHECK constraints and partial unique dedupe/client_message_id indexes.
+      const insertInbox = db.prepare(
+        `INSERT INTO thread_inbox (
+           id, thread_id, kind, status, sender_role, sender_id, source_run_id,
+           dedupe_key, client_message_id, payload_json, created_at
+         ) VALUES (?, 'thread_main', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      expect(() =>
+        insertInbox.run(
+          'ibx_1',
+          'user_message',
+          'pending',
+          'user',
+          null,
+          null,
+          'dedupe_1',
+          'cmid_1',
+          '{"text":"hello"}',
+          now,
+        ),
+      ).not.toThrow();
+      // Duplicate dedupe_key in same thread rejected.
+      expect(() =>
+        insertInbox.run(
+          'ibx_dup_dedupe',
+          'user_message',
+          'pending',
+          'user',
+          null,
+          null,
+          'dedupe_1',
+          null,
+          '{}',
+          now,
+        ),
+      ).toThrow(/UNIQUE constraint failed/i);
+      // Duplicate client_message_id in same thread rejected.
+      expect(() =>
+        insertInbox.run(
+          'ibx_dup_cmid',
+          'user_message',
+          'pending',
+          'user',
+          null,
+          null,
+          null,
+          'cmid_1',
+          '{}',
+          now,
+        ),
+      ).toThrow(/UNIQUE constraint failed/i);
+      // Multiple NULL dedupe_key / client_message_id rows are allowed.
+      expect(() =>
+        insertInbox.run(
+          'ibx_2',
+          'subagent_message',
+          'processing',
+          'subagent',
+          'run_sub_1',
+          'run_sub_1',
+          null,
+          null,
+          '{"kind":"progress"}',
+          now,
+        ),
+      ).not.toThrow();
+      expect(() =>
+        insertInbox.run(
+          'ibx_3',
+          'routine_event',
+          'processed',
+          'routine',
+          'rtn_1',
+          null,
+          null,
+          null,
+          '{"no_reply":true}',
+          now,
+        ),
+      ).not.toThrow();
+      // Invalid kind / status / JSON rejected.
+      expect(() =>
+        insertInbox.run(
+          'ibx_bad_kind',
+          'bogus',
+          'pending',
+          'user',
+          null,
+          null,
+          null,
+          null,
+          '{}',
+          now,
+        ),
+      ).toThrow(/CHECK constraint failed/i);
+      expect(() =>
+        insertInbox.run(
+          'ibx_bad_status',
+          'user_message',
+          'cancelled',
+          'user',
+          null,
+          null,
+          null,
+          null,
+          '{}',
+          now,
+        ),
+      ).toThrow(/CHECK constraint failed/i);
+      expect(() =>
+        insertInbox.run(
+          'ibx_bad_json',
+          'user_message',
+          'pending',
+          'user',
+          null,
+          null,
+          null,
+          null,
+          '{not-json',
+          now,
+        ),
+      ).toThrow(/CHECK constraint failed/i);
+
+      // STRICT agent_messages enforces bidirectional roles, kinds, valid JSON, and CASCADE on run delete.
+      const insertAgentMsg = db.prepare(
+        `INSERT INTO agent_messages (
+           id, thread_id, run_id, from_role, from_agent_id, to_role, to_agent_id,
+           kind, content, deliverables_json, created_at
+         ) VALUES (?, 'thread_main', 'run_sub_1', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      expect(() =>
+        insertAgentMsg.run(
+          'amsg_1',
+          'main',
+          'main',
+          'subagent',
+          'run_sub_1',
+          'instruction',
+          'Focus on Q4 metrics.',
+          '[]',
+          now,
+        ),
+      ).not.toThrow();
+      expect(() =>
+        insertAgentMsg.run(
+          'amsg_2',
+          'subagent',
+          'run_sub_1',
+          'main',
+          'main',
+          'done',
+          'Completed research.',
+          '[{"kind":"file","path":"runs/research-a1b2/summary.md"}]',
+          now,
+        ),
+      ).not.toThrow();
+      expect(() =>
+        insertAgentMsg.run(
+          'amsg_bad_kind',
+          'subagent',
+          'run_sub_1',
+          'main',
+          'main',
+          'bogus',
+          'x',
+          '[]',
+          now,
+        ),
+      ).toThrow(/CHECK constraint failed/i);
+      expect(() =>
+        insertAgentMsg.run(
+          'amsg_bad_role',
+          'verifier',
+          'run_sub_1',
+          'main',
+          'main',
+          'done',
+          'x',
+          '[]',
+          now,
+        ),
+      ).toThrow(/CHECK constraint failed/i);
+
+      // Deleting the subagent run cascades agent_messages and nulls thread_inbox.source_run_id.
+      db.prepare(`DELETE FROM runs WHERE id = 'run_sub_1'`).run();
+      expect(
+        db.prepare(`SELECT COUNT(*) AS cnt FROM agent_messages WHERE run_id = 'run_sub_1'`).get(),
+      ).toEqual({ cnt: 0 });
+      expect(db.prepare(`SELECT source_run_id FROM thread_inbox WHERE id = 'ibx_2'`).get()).toEqual(
+        { source_run_id: null },
+      );
+
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      const integrity = db.prepare('PRAGMA integrity_check').all() as Array<Record<string, string>>;
+      expect(integrity.map((row) => Object.values(row)[0])).toEqual(['ok']);
     } finally {
       db.close();
     }
