@@ -26,6 +26,16 @@ export interface ActionReceiptLedgerOptions {
 }
 
 const TOOL_EFFECT_KINDS: Readonly<Record<string, ActionReceiptEffectKind>> = {
+  memory: 'preference_updated',
+  manage_schedules: 'commitment_set',
+  manage_goals: 'watch_updated',
+  spawn_subagent: 'task_delegated',
+  send_message: 'other',
+  manage_subagents: 'other',
+  manage_plugins: 'other',
+  present: 'other',
+  publish: 'other',
+  // Legacy aliases retained for historical replay compatibility
   update_preference: 'preference_updated',
   update_companion_name: 'companion_renamed',
   tidy_memory: 'memory_tidied',
@@ -37,6 +47,16 @@ const TOOL_EFFECT_KINDS: Readonly<Record<string, ActionReceiptEffectKind>> = {
 };
 
 const OK_SAFE_KEYS: Readonly<Record<string, string>> = {
+  memory: 'memory_updated',
+  manage_schedules: 'commitment_set',
+  manage_goals: 'watch_updated',
+  spawn_subagent: 'task_delegated',
+  send_message: 'task_updated',
+  manage_subagents: 'task_updated',
+  manage_plugins: 'plugin_pending',
+  present: 'media_presented',
+  publish: 'deliverable_published',
+  // Legacy aliases
   update_preference: 'preference_saved',
   update_companion_name: 'companion_renamed',
   tidy_memory: 'memory_tidied',
@@ -53,6 +73,8 @@ const OK_SAFE_KEYS: Readonly<Record<string, string>> = {
 };
 
 const AWAITING_SAFE_KEYS: Readonly<Record<string, string>> = {
+  memory: 'personality_pending',
+  manage_schedules: 'commitment_pending',
   propose_personality_edit: 'personality_pending',
   manage_commitment: 'commitment_pending',
 };
@@ -108,24 +130,41 @@ function deriveTargetRef(
     return typeof value === 'string' && value.trim() ? value.trim() : undefined;
   };
   switch (toolName) {
+    case 'memory':
+      return (
+        stringField('proposal_id') ??
+        stringField('doc_key') ??
+        stringField('key') ??
+        stringField('display_name')
+      );
     case 'update_preference':
       return stringField('key');
     case 'update_companion_name':
       return stringField('display_name');
     case 'propose_personality_edit':
       return stringField('proposal_id') ?? stringField('doc_key');
+    case 'manage_schedules':
     case 'manage_commitment':
       return stringField('routine_id') ?? stringField('title') ?? stringField('goal_id');
+    case 'manage_goals':
     case 'manage_watch':
       return stringField('goal_id') ?? stringField('routine_id') ?? stringField('title');
+    case 'manage_plugins':
     case 'manage_plugin':
       return stringField('plugin_name') ?? stringField('card_id');
+    case 'spawn_subagent':
     case 'delegate_worker':
       return deriveRunId(result);
+    case 'send_message':
+    case 'manage_subagents':
     case 'steer_worker':
       return stringField('run_id');
+    case 'publish':
+      return stringField('board_id') ?? stringField('library_item_id') ?? stringField('path');
     case 'manage_collection_trash':
       return stringField('id') ?? stringField('item_id') ?? stringField('title');
+    case 'present':
+      return stringField('card_id') ?? stringField('title');
     case 'present_question':
     case 'present_setup_card':
       return stringField('card_id');
@@ -158,13 +197,19 @@ export function isNoEffectToolCall(toolName: string, input: unknown): boolean {
   if (toolName === 'manage_collection_trash') {
     return obj?.['action'] !== 'restore';
   }
+  if (toolName === 'memory') {
+    return obj?.['action'] === 'tidy' && obj?.['dry_run'] === true;
+  }
   if (toolName === 'tidy_memory') {
     return obj?.['dry_run'] === true;
   }
-  if (toolName === 'manage_plugin') {
+  if (toolName === 'manage_plugins' || toolName === 'manage_plugin') {
     return (
       obj?.['action'] === 'list' || obj?.['action'] === 'inspect' || obj?.['action'] === 'audit'
     );
+  }
+  if (toolName === 'manage_subagents') {
+    return obj?.['action'] === 'list' || obj?.['action'] === 'inspect';
   }
   return false;
 }
@@ -195,7 +240,14 @@ export class ActionReceiptLedger {
     if (isNoEffectToolCall(params.toolName, params.input)) return null;
     const result = asRecord(params.result);
     const status = classifyToolResult(params.result, params.error);
-    const effectKind: ActionReceiptEffectKind = TOOL_EFFECT_KINDS[params.toolName] ?? 'other';
+    const effectKind: ActionReceiptEffectKind =
+      params.toolName === 'memory' && asRecord(params.input)?.['action'] === 'rename'
+        ? 'companion_renamed'
+        : params.toolName === 'memory' && asRecord(params.input)?.['action'] === 'tidy'
+          ? 'memory_tidied'
+          : params.toolName === 'memory' && asRecord(params.input)?.['action'] === 'edit_doc'
+            ? 'personality_proposed'
+            : (TOOL_EFFECT_KINDS[params.toolName] ?? 'other');
     const targetRef = deriveTargetRef(params.toolName, result);
     const runId = deriveRunId(result);
     const receipt = ActionReceiptSchema.parse({

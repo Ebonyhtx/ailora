@@ -25,6 +25,8 @@ import {
 } from '@ailora/protocol';
 import type { OutboundHttpGuard } from '../capabilities/outbound-guard.js';
 import { prepareSandboxWorkspaceDir, resolveSafeDataPath } from '../config/workspace-fs.js';
+import { insertAgentMessage } from '../db/agent-messages-store.js';
+import { enqueueInboxItem } from '../db/thread-inbox-store.js';
 import { appendAuditLog, withImmediateTxIfNeeded } from '../db/index.js';
 import { projectModelText } from '../llm/projection.js';
 import type {
@@ -1069,4 +1071,79 @@ export class A2aWorkerBackend implements WorkerRuntimeBackend {
     });
     return deliverables;
   }
+}
+
+/**
+ * ADR-0123: Routes an external A2A subagent result directly through STRICT `agent_messages`
+ * and `thread_inbox` (`subagent_message`) so the real Main Agent wakes with full context
+ * without any legacy acceptance pipeline.
+ */
+export function routeA2aResultToMainInbox(input: {
+  readonly db: DatabaseSync;
+  readonly spec: Pick<WorkerTaskSpec, 'runId' | 'threadId' | 'title'>;
+  readonly result: WorkerRunResult;
+  readonly subagentName?: string | undefined;
+  readonly nowIso?: string | undefined;
+}): { readonly agentMessageId: string; readonly inboxItemId: string } {
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  const kind =
+    input.result.status === 'completed'
+      ? 'done'
+      : input.result.status === 'interrupted'
+        ? 'question'
+        : 'error';
+  const content =
+    input.result.summary.trim() ||
+    input.result.errorMessage ||
+    `A2A subagent "${input.spec.title}" ended with status ${input.result.status}.`;
+  const deliverables = input.result.artifacts.slice(0, 32).map((art) => ({
+    kind: (art.isBoard ? 'board' : art.libraryItemId ? 'library_item' : 'file') as
+      | 'file'
+      | 'board'
+      | 'media'
+      | 'library_item',
+    title: art.title.slice(0, 200),
+    path: art.path.slice(0, 512),
+    ...(art.libraryItemId ? { library_item_id: art.libraryItemId } : {}),
+    ...(art.boardId ? { board_id: art.boardId } : {}),
+    ...(art.mimeType ? { mime_type: art.mimeType } : {}),
+  }));
+  const agentMsg = insertAgentMessage(input.db, {
+    threadId: input.spec.threadId,
+    runId: input.spec.runId,
+    fromRole: 'subagent',
+    fromAgentId: input.subagentName ?? input.spec.runId,
+    toRole: 'main',
+    toAgentId: 'main',
+    kind,
+    content,
+    deliverables,
+    metadata: {
+      runtime_backend: 'a2a',
+      status: input.result.status,
+      ...(input.result.errorCode ? { error_code: input.result.errorCode } : {}),
+    },
+    createdAt: nowIso,
+  });
+  const enqueued = enqueueInboxItem(input.db, {
+    threadId: input.spec.threadId,
+    kind: 'subagent_message',
+    senderRole: 'subagent',
+    senderId: input.subagentName ?? input.spec.runId,
+    sourceRunId: input.spec.runId,
+    dedupeKey: `a2a_result:${input.spec.runId}:${agentMsg.id}`,
+    payload: {
+      agent_message_id: agentMsg.id,
+      run_id: input.spec.runId,
+      subagent_name: input.subagentName ?? input.spec.runId,
+      runtime_backend: 'a2a',
+      kind,
+      content,
+      deliverables,
+      status: input.result.status,
+      ...(input.result.errorCode ? { error_code: input.result.errorCode } : {}),
+    },
+    nowIso,
+  });
+  return { agentMessageId: agentMsg.id, inboxItemId: enqueued.item.id };
 }

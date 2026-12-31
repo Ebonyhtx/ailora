@@ -1,5 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { wrapUntrustedToolResult } from '@ailora/protocol';
+import {
+  HEARTBEAT_REFLECTION_MAX_DEFER_MS,
+  HEARTBEAT_WINDOW_MAX_DEFER_MS,
+  wrapUntrustedToolResult,
+} from '@ailora/protocol';
 import { SYSTEM_META_KEYS, readSystemMeta, writeSystemMeta } from '../config/system-meta.js';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
@@ -18,6 +22,20 @@ export const HEARTBEAT_JUDGE_TIMEOUT_MS = 15_000;
 export const HEARTBEAT_SCHEDULER_POLL_MS = 60_000;
 
 /**
+ * Returns the UTC epoch timestamp until which a live main-thread stream should briefly yield
+ * (<= 60s), or `null` when no live main stream is active. Fixed heartbeat windows yield ONLY
+ * to live main streaming (never to background subagents) and cap deferral strictly at
+ * `HEARTBEAT_WINDOW_MAX_DEFER_MS` (5 min, ADR-0123 Lane 4).
+ */
+export function getLiveMainStreamDeferUntilMs(db: DatabaseSync, nowMs: number): number | null {
+  const liveStream = db
+    .prepare("SELECT stream_id FROM active_streams WHERE status = 'streaming' LIMIT 1")
+    .get() as { stream_id: string } | undefined;
+  if (liveStream) return nowMs + HEARTBEAT_STREAM_DEFER_MS;
+  return null;
+}
+
+/**
  * Returns the UTC epoch timestamp until which non-urgent proactive nudges should defer because
  * the user is actively engaged (live streaming response or non-email user message sent within
  * `activeWindowMs`), or `null` when idle. Used by both `runHeartbeatWake` and `nextHeartbeatDueMs`
@@ -28,10 +46,8 @@ export function getActiveEngagementDeferUntilMs(
   nowMs: number,
   activeWindowMs = HEARTBEAT_ACTIVE_USER_DEFER_MS,
 ): number | null {
-  const liveStream = db
-    .prepare("SELECT stream_id FROM active_streams WHERE status = 'streaming' LIMIT 1")
-    .get() as { stream_id: string } | undefined;
-  if (liveStream) return nowMs + HEARTBEAT_STREAM_DEFER_MS;
+  const streamDefer = getLiveMainStreamDeferUntilMs(db, nowMs);
+  if (streamDefer !== null) return streamDefer;
 
   const cutoffIso = new Date(nowMs - activeWindowMs).toISOString();
   const recentUserMsg = db
@@ -220,7 +236,8 @@ export interface HeartbeatWakeResult {
   readonly model_cost_usd: number;
 }
 
-export type HeartbeatGateway = Pick<ModelGateway, 'isTierReady' | 'generateText'>;
+export type HeartbeatGateway = Pick<ModelGateway, 'isTierReady' | 'generateText'> &
+  Partial<Pick<ModelGateway, 'isScenarioReady'>>;
 
 function emptyState(): HeartbeatState {
   return {
@@ -435,23 +452,18 @@ function getUserState(db: DatabaseSync): { readonly timezone: string; readonly l
 }
 
 /**
- * Finds the latest user activity that could start a quiet reflection window. Active root runs
- * postpone reflection; once the user message/run activity settles, a quiet period of 15 minutes
- * schedules one reflection each time the activity timestamp changes.
+ * Finds the latest user activity that could start a quiet reflection window.
+ * ADR-0123 Lane 4 fix (`heartbeat.ts:442` starvation fix):
+ * - `paused` and `awaiting_user` subagents NEVER block or starve quiet reflection.
+ * - Only actively executing (`queued`/`running`) runs postpone reflection, AND deferral is
+ *   strictly bounded by `HEARTBEAT_REFLECTION_MAX_DEFER_MS` (30 min) so long-running tasks
+ *   can never permanently starve Lane 4 reflection.
  */
 function findReflectionActivity(
   db: DatabaseSync,
   state: HeartbeatState,
+  nowMs?: number | undefined,
 ): HeartbeatReflectionTrigger | null {
-  const active = db
-    .prepare(
-      `SELECT COUNT(*) AS cnt FROM runs
-       WHERE parent_run_id IS NULL AND agent_role <> 'verifier'
-         AND status IN ('queued', 'running', 'paused')`,
-    )
-    .get() as { cnt: number } | undefined;
-  if ((active?.cnt ?? 0) > 0) return null;
-
   const latestUser = db
     .prepare(
       `SELECT created_at FROM messages
@@ -476,11 +488,35 @@ function findReflectionActivity(
   const activityIso = new Date(latestMs).toISOString();
   const key = `reflection:${activityIso}`;
   if (state.last_reflection_key === key) return null;
+  const baseDueAtMs = latestMs + HEARTBEAT_QUIET_REFLECTION_MS;
+  const maxDeferredDueAtMs = baseDueAtMs + HEARTBEAT_REFLECTION_MAX_DEFER_MS;
+
+  const active = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM runs
+       WHERE parent_run_id IS NULL AND agent_role <> 'verifier'
+         AND status IN ('queued', 'running')`,
+    )
+    .get() as { cnt: number } | undefined;
+  if ((active?.cnt ?? 0) > 0) {
+    // Bounded deferral: if we have already reached the 30-minute deferral ceiling, allow
+    // reflection to fire immediately rather than starving indefinitely.
+    if (nowMs !== undefined && nowMs >= maxDeferredDueAtMs) {
+      return {
+        key,
+        activityMs: latestMs,
+        activityIso,
+        dueAtMs: maxDeferredDueAtMs,
+      };
+    }
+    return null;
+  }
+
   return {
     key,
     activityMs: latestMs,
     activityIso,
-    dueAtMs: latestMs + HEARTBEAT_QUIET_REFLECTION_MS,
+    dueAtMs: baseDueAtMs,
   };
 }
 
@@ -564,17 +600,28 @@ export function nextHeartbeatDueMs(db: DatabaseSync, nowMs: number): number {
   }
   const user = getUserState(db);
   candidates.push(nextHeartbeatWindowAtMs(nowMs, user.timezone));
-  const reflection = findReflectionActivity(db, state);
+  const reflection = findReflectionActivity(db, state, nowMs);
   if (reflection) candidates.push(reflection.dueAtMs);
   const earliest = Math.min(...candidates);
   if (!Number.isFinite(earliest)) return nowMs + 60 * 60 * 1000;
   let nextDue = Math.max(nowMs + 1, earliest);
   // Prevent 1 ms hot-spin when a due event/window/reflection is deferred during active user
-  // engagement; explicit pending approvals/checkpoints stay exempt and wake promptly.
+  // engagement; explicit pending approvals/checkpoints stay exempt and wake promptly, and
+  // deferral never extends past the Lane 4 bounded ceilings (5m window / 30m reflection).
   if (earliest <= nowMs) {
-    const deferUntil = getActiveEngagementDeferUntilMs(db, nowMs);
+    const dueWindow = findDueHeartbeatWindow(nowMs, user.timezone, state.last_window_key);
+    const windowMaxReached =
+      dueWindow !== null && nowMs - dueWindow.dueAtMs >= HEARTBEAT_WINDOW_MAX_DEFER_MS;
+    const reflectionMaxReached =
+      reflection !== null && nowMs - reflection.dueAtMs >= HEARTBEAT_REFLECTION_MAX_DEFER_MS;
+    const deferUntil =
+      dueWindow !== null
+        ? getLiveMainStreamDeferUntilMs(db, nowMs)
+        : getActiveEngagementDeferUntilMs(db, nowMs);
     if (
       deferUntil !== null &&
+      !windowMaxReached &&
+      !reflectionMaxReached &&
       !hasUnhandledPendingApprovalOrCheckpoint(db, state, nowMs, new Date(nowMs).toISOString())
     ) {
       nextDue = Math.max(nextDue, deferUntil);
@@ -946,7 +993,7 @@ export async function runHeartbeatWake(input: {
   const dueEvents = state.pending_events
     .filter((event) => (Date.parse(event.available_at) || 0) <= nowMs)
     .sort((a, b) => a.available_at.localeCompare(b.available_at));
-  const reflectionActivity = findReflectionActivity(input.db, state);
+  const reflectionActivity = findReflectionActivity(input.db, state, nowMs);
   const dueReflection =
     reflectionActivity && reflectionActivity.dueAtMs <= nowMs ? reflectionActivity : null;
   const dueWindow =
@@ -1180,7 +1227,23 @@ export async function runHeartbeatWake(input: {
   if (!uiPrefs.proactive_reminders_enabled) {
     return finishSilent('proactive_preferences');
   }
-  if (isUserActivelyEngaged(input.db, nowMs)) {
+  // ADR-0123 Lane 4 bounded deferral:
+  // - Fixed windows (09:00/13:00/20:00) NEVER defer for subagents, yield briefly ONLY for live
+  //   main streaming, and cap deferral strictly at HEARTBEAT_WINDOW_MAX_DEFER_MS (5 min).
+  // - Quiet reflection / event nudges yield while user is actively engaged, capped at
+  //   HEARTBEAT_REFLECTION_MAX_DEFER_MS (30 min).
+  const shouldDeferForEngagement = (() => {
+    if (trigger === 'window' && dueWindow) {
+      if (nowMs - dueWindow.dueAtMs >= HEARTBEAT_WINDOW_MAX_DEFER_MS) return false;
+      return getLiveMainStreamDeferUntilMs(input.db, nowMs) !== null;
+    }
+    if (trigger === 'reflection' && dueReflection) {
+      if (nowMs - dueReflection.dueAtMs >= HEARTBEAT_REFLECTION_MAX_DEFER_MS) return false;
+      return isUserActivelyEngaged(input.db, nowMs);
+    }
+    return isUserActivelyEngaged(input.db, nowMs);
+  })();
+  if (shouldDeferForEngagement) {
     return {
       skipped: true,
       reason: 'user_actively_engaged',
@@ -1200,7 +1263,11 @@ export async function runHeartbeatWake(input: {
       return finishSilent('event_cooldown');
     }
   }
-  if (!input.gateway.isTierReady('fast_cheap')) return finishSilent('model_unavailable');
+  const stewardReady =
+    typeof input.gateway.isScenarioReady === 'function'
+      ? input.gateway.isScenarioReady('steward')
+      : input.gateway.isTierReady('fast_cheap');
+  if (!stewardReady) return finishSilent('model_unavailable');
 
   const preferenceList = input.dataDir ? readProactivePreferences(input.dataDir, 3000) : '';
   const recentConversation = trigger === 'reflection' ? collectRecentConversation(input.db) : [];

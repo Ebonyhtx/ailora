@@ -1,9 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
-  assertSubagentDispatchAllowed,
+  MAX_ACTIVE_CRON_SUBAGENTS,
+  MAX_ACTIVE_SUBAGENTS,
+  RunLaneSchema,
   SubagentRoleSchema,
+  assertSubagentDispatchAllowed,
   type AgentRole,
+  type RunLane,
   type SubagentRole,
 } from '@ailora/protocol';
 
@@ -92,4 +96,92 @@ export function resolveRunDispatch(
     child_role: childRole,
   });
   return { parentRole, parentDepth, childRole, childDepth };
+}
+
+/**
+ * ADR-0123 Lane 2 vs Lane 3 concurrency cap lookup:
+ * - `'interactive'` lane: `MAX_ACTIVE_SUBAGENTS = 6`
+ * - `'cron'` lane: reserved `MAX_ACTIVE_CRON_SUBAGENTS = 2` (NEVER competes with interactive 6!)
+ */
+export function maxActiveSubagentsForLane(lane: RunLane): number {
+  return lane === 'cron' ? MAX_ACTIVE_CRON_SUBAGENTS : MAX_ACTIVE_SUBAGENTS;
+}
+
+/**
+ * Counts currently active subagents in the requested lane using `idx_runs_lane_active`.
+ * Paused, completed, failed, cancelled, and historical `verifier` runs do not consume active slots.
+ */
+export function countActiveSubagentsByLane(
+  db: DatabaseSync,
+  lane: RunLane,
+  threadId?: string | undefined,
+): number {
+  const parsedLane = RunLaneSchema.parse(lane);
+  if (threadId) {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM runs
+         WHERE lane = ?
+           AND thread_id = ?
+           AND agent_role <> 'verifier'
+           AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')`,
+      )
+      .get(parsedLane, threadId) as { cnt: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM runs
+       WHERE lane = ?
+         AND agent_role <> 'verifier'
+         AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')`,
+    )
+    .get(parsedLane) as { cnt: number } | undefined;
+  return Number(row?.cnt ?? 0);
+}
+
+/**
+ * Enforces the atomic lane concurrency ceiling (must be called inside `BEGIN IMMEDIATE` before
+ * inserting or resuming a subagent run).
+ */
+export function assertSubagentLaneCapacity(
+  db: DatabaseSync,
+  lane: RunLane,
+  options?: { readonly excludeRunId?: string | undefined; readonly maxActiveOverride?: number | undefined },
+): { readonly activeCount: number; readonly maxActive: number } {
+  const parsedLane = RunLaneSchema.parse(lane);
+  const maxActive = options?.maxActiveOverride ?? maxActiveSubagentsForLane(parsedLane);
+  const row = options?.excludeRunId
+    ? (db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM runs
+           WHERE lane = ?
+             AND id <> ?
+             AND agent_role <> 'verifier'
+             AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')`,
+        )
+        .get(parsedLane, options.excludeRunId) as { cnt: number } | undefined)
+    : (db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM runs
+           WHERE lane = ?
+             AND agent_role <> 'verifier'
+             AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')`,
+        )
+        .get(parsedLane) as { cnt: number } | undefined);
+  const activeCount = Number(row?.cnt ?? 0);
+  if (activeCount >= maxActive) {
+    throw new AiloraError(
+      'ERR_CONFLICT',
+      `Subagent lane "${parsedLane}" reached concurrency cap (${activeCount}/${maxActive})`,
+      {
+        details: {
+          lane: parsedLane,
+          active_count: activeCount,
+          max_active: maxActive,
+        },
+      },
+    );
+  }
+  return { activeCount, maxActive };
 }

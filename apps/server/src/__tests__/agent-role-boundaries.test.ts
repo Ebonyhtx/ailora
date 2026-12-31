@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,13 +6,17 @@ import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import {
   AiloraError,
-  SANDBOX_DEPENDENT_WORKER_TOOLS,
-  toolsForProfileNames,
+  SUBAGENT_FORBIDDEN_TOOL_NAMES,
+  assertToolAllowedForRole,
+  toolsForMainAgent,
+  toolsForSubagentTemplate,
 } from '@ailora/protocol';
-import { ApprovalGate } from '../approval/index.js';
+import { listAgentMessagesByRun } from '../db/agent-messages-store.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
+import { listThreadInbox } from '../db/thread-inbox-store.js';
 import { ModelGateway } from '../llm/index.js';
-import { RunWorker, RunStore } from '../orchestrator/index.js';
+import { MainAgentLoopFacade, SubagentRuntime } from '../orchestrator/agent-loop-runtime.js';
+import { RunStore, RunWorker } from '../orchestrator/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 
 type MockResponse = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
@@ -65,14 +69,6 @@ function callToolNames(options: unknown): string[] {
   return [];
 }
 
-function callPromptText(options: unknown): string {
-  return JSON.stringify(
-    (options as { prompt?: unknown; system?: unknown }).prompt ??
-      (options as { system?: unknown }).system ??
-      '',
-  );
-}
-
 function createGateway(
   db: DatabaseSync,
   vault: SealedVault,
@@ -101,13 +97,16 @@ function createGateway(
 }
 
 /**
- * Deterministic runtime E2E harness for ADR-0040/0047/0123 role boundaries:
- * main → worker (depth 1), retired verifier/coordinator rows staying read-only/fail-closed,
- * and zero direct user bubbles/cards from subagents.
+ * Deterministic runtime E2E harness for ADR-0040/0047/0123 two-layer roles:
+ * `main` (depth 0, Sole Presentation Exit) -> async subagents (depth 1) sharing one unified
+ * `AgentLoop` engine with strict role/template toolsets and historical `verifier`/`coordinator`
+ * read-only compatibility.
  */
-describe('ADR-0040/0047/0123 role boundaries — worker isolation and retired legacy roles', () => {
-  it('runs main→worker end-to-end with role-filtered worker tools, no verifier spawn, and zero subagent bubbles/cards', async () => {
+describe('ADR-0123 two-layer roles — unified AgentLoop, template boundaries & Sole Presentation Exit', () => {
+  it('runs main -> async subagent end-to-end with template-filtered tools and zero direct subagent bubbles/cards', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ailora-role-e2e-'));
+    const workspaceRoot = join(dir, 'workspace');
+    mkdirSync(workspaceRoot, { recursive: true });
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
@@ -115,93 +114,100 @@ describe('ADR-0040/0047/0123 role boundaries — worker isolation and retired le
       vault.create('role-e2e-master-key-1234');
       vault.setSecret('cred://openai', 'sk-role-e2e');
 
-      const captured: Array<{ role: 'worker'; options: unknown }> = [];
-      let workerCalls = 0;
+      const capturedToolsByCall: string[][] = [];
+      const wokeThreads: string[] = [];
+      let callCount = 0;
+
       const gateway = createGateway(
         db,
         vault,
         async (rawOptions) => {
-          const options = rawOptions as Parameters<typeof callPromptText>[0];
-          const promptText = callPromptText(options);
-          if (promptText.includes('Ailora Built-in General Worker')) {
-            captured.push({ role: 'worker', options });
-            workerCalls += 1;
-            if (workerCalls === 1) {
-              return toolCallResponse(
-                'write',
-                { path: 'report.md', content: '# 报告\n\n这是一份完成的报告。' },
-                'tc_worker_write',
-              );
-            }
+          callCount += 1;
+          capturedToolsByCall.push(callToolNames(rawOptions));
+          if (callCount === 1) {
             return toolCallResponse(
-              'finish',
-              { summary: '报告已准备好。', deliverable_paths: ['report.md'] },
-              'tc_worker_finish',
+              'send_message',
+              {
+                to: 'main',
+                kind: 'done',
+                content: '调研已完成，关键发现已整理完毕。',
+              },
+              'tc_sub_done',
             );
           }
-          return textResponse('unexpected role');
+          return textResponse('Done.');
         },
         'role-scripted-model',
       );
 
       const store = new RunStore(db);
-      const workerRun = store.spawnRun({
-        schema_version: '1.0',
-        idempotency_key: 'role_e2e_worker',
-        trace_id: 'tr_role_e2e',
-        thread_id: 'thread_main',
-        session_key: 'ailora:web:thread_main',
-        title: '写一份报告',
-        intent: '整理一份报告',
-        acceptance_criteria: ['内容完整'],
-        mode: 'react',
-        credential_scope: [],
-        constraints: { max_rounds: 8, max_cost_usd: 1.0, timeout_ms: 120_000, durability: 'async' },
-        input_refs: [],
-        agent_role: 'worker',
-      }).run;
-      expect(workerRun.agent_role).toBe('worker');
-
-      const worker = new RunWorker(db, store, gateway, undefined, {
+      const runtime = new SubagentRuntime({
+        db,
+        runStore: store,
+        gateway,
         dataDir: dir,
+        workspaceRoot,
+        sandboxAvailable: true,
+        onWakeThreadInbox: (threadId) => wokeThreads.push(threadId),
       });
-      await worker.drainQueuedRuns(3);
 
-      const workerAfter = store.getRunById(workerRun.id);
-      expect(workerAfter?.status).toBe('completed');
-      const verifierRuns = db
-        .prepare("SELECT id FROM runs WHERE agent_role = 'verifier'")
-        .all() as Array<{ id: string }>;
-      expect(verifierRuns).toHaveLength(0);
+      const spawned = await runtime.spawnSubagent(
+        {
+          goal: '只读核查仓库目录并汇报发现',
+          template: 'research',
+          name: 'scout-1',
+          context_mode: 'fresh',
+          isolation: 'shared',
+        },
+        {
+          threadId: 'thread_main',
+          traceId: 'tr_role_e2e',
+          lane: 'interactive',
+        },
+      );
+      expect(spawned.ok).toBe(true);
+      expect(spawned.run_id).toBeTruthy();
 
-      const workerMessages = db
+      await runtime.waitForSubagent(spawned.run_id!);
+
+      const after = store.getRunById(spawned.run_id!);
+      expect(after?.status).toBe('completed');
+      expect(after?.template).toBe('research');
+      expect(after?.lane).toBe('interactive');
+
+      // Sole Presentation Exit: subagent NEVER writes user-visible bubbles or interaction cards directly.
+      const subagentMessages = db
         .prepare('SELECT id FROM messages WHERE run_id = ?')
-        .all(workerRun.id) as Array<{ id: string }>;
-      expect(workerMessages).toHaveLength(0);
-      const workerCards = db
+        .all(spawned.run_id!) as Array<{ id: string }>;
+      expect(subagentMessages).toHaveLength(0);
+      const subagentCards = db
         .prepare('SELECT id FROM interaction_cards WHERE run_id = ?')
-        .all(workerRun.id) as Array<{ id: string }>;
-      expect(workerCards).toHaveLength(0);
+        .all(spawned.run_id!) as Array<{ id: string }>;
+      expect(subagentCards).toHaveLength(0);
 
-      const handoff = db
-        .prepare('SELECT id, structured_json FROM subagent_handoffs WHERE run_id = ?')
-        .get(workerRun.id) as { id: string; structured_json: string } | undefined;
-      expect(handoff).toBeDefined();
+      // Instead, findings land privately in `agent_messages` + `thread_inbox` to wake `main`.
+      const agentMsgs = listAgentMessagesByRun(db, spawned.run_id!);
+      expect(agentMsgs.some((m) => m.from_role === 'subagent' && m.kind === 'done')).toBe(true);
+      const inboxItems = listThreadInbox(db, 'thread_main', { statuses: ['pending'] });
+      expect(inboxItems.some((item) => item.kind === 'subagent_message')).toBe(true);
+      expect(wokeThreads).toContain('thread_main');
 
-      // Role-filtered tool schemas sent to the provider.
-      const workerCapture = captured.find((c) => c.role === 'worker');
-      expect(workerCapture).toBeTruthy();
-      const workerTools = callToolNames(workerCapture!.options);
-      const expectedWorkerTools = toolsForProfileNames('worker')
-        .filter((name) => name !== 'commit_goal_changes')
-        .filter((name) => !(SANDBOX_DEPENDENT_WORKER_TOOLS as readonly string[]).includes(name))
-        .sort();
-      expect(workerTools).toEqual(expectedWorkerTools);
-      expect(workerTools).not.toContain('shell');
-      expect(workerTools).not.toContain('package_install');
-      expect(workerTools).not.toContain('spawn_subagent');
-      expect(workerTools).not.toContain('present_media');
-      expect(workerTools).not.toContain('present_question');
+      // Exact template-filtered toolset sent to provider (7 tools for `research` without MCP).
+      expect(capturedToolsByCall.length).toBeGreaterThanOrEqual(1);
+      const researchTools = capturedToolsByCall[0]!;
+      expect(researchTools).toEqual(
+        toolsForSubagentTemplate('research', {
+          hasEnabledMcpServers: false,
+          sandboxAvailable: true,
+        }).sort(),
+      );
+      expect(researchTools).toHaveLength(7);
+      for (const forbidden of SUBAGENT_FORBIDDEN_TOOL_NAMES) {
+        expect(researchTools).not.toContain(forbidden);
+      }
+      expect(researchTools).not.toContain('write');
+      expect(researchTools).not.toContain('edit');
+      expect(researchTools).not.toContain('shell');
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -332,144 +338,89 @@ describe('ADR-0040/0047/0123 role boundaries — worker isolation and retired le
           terminal: true,
         }),
       );
-      expect(childSopProgress.some((event) => event.state === 'needs_attention')).toBe(false);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it('fails closed on legacy child worker approval interruption without cards, bubbles, or approval rows', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'ailora-child-approval-'));
+  it('enforces exact main (19/20) vs specialist subagent tool boundaries and forbids subagent -> subagent messaging', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-role-tools-'));
+    const workspaceRoot = join(dir, 'workspace');
+    mkdirSync(workspaceRoot, { recursive: true });
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
-      withImmediateTx(db, () => {
-        const nowIso = new Date().toISOString();
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(
-          JSON.stringify({
-            web_fetch: 'ask',
-            external_message: 'always_ask',
-            payment_and_delete: 'always_once',
-          }),
-          nowIso,
-        );
-      });
       const vault = new SealedVault(join(dir, 'vault.enc'), new SecretRedactor());
-      vault.create('child-approval-master-key-1234');
-      vault.setSecret('cred://openai', 'sk-child-approval');
-      let workerCalls = 0;
-      const gateway = createGateway(
-        db,
-        vault,
-        async (rawOptions) => {
-          const options = rawOptions as Parameters<typeof callPromptText>[0];
-          const promptText = callPromptText(options);
-          if (!promptText.includes('Ailora Built-in General Worker')) {
-            return textResponse('unexpected role');
-          }
-          workerCalls += 1;
-          if (workerCalls === 1) {
-            return toolCallResponse(
-              'web_fetch',
-              { url: 'https://example.com/approval-child', max_chars: 500 },
-              'tc_child_web_fetch',
-            );
-          }
-          return textResponse('读取请求已挂起，等待确认。');
-        },
-        'child-approval-scripted',
-      );
-      const store = new RunStore(db);
-      const progressEvents: Array<{
-        runId: string;
-        state: string;
-        reason: string;
-        isRoot?: boolean | undefined;
-        terminal?: boolean | undefined;
-      }> = [];
-      const worker = new RunWorker(db, store, gateway, undefined, {
-        dataDir: dir,
-        approvalGate: new ApprovalGate(db),
-        onProgress: (event) => {
-          progressEvents.push({
-            runId: event.runId,
-            state: event.state,
-            reason: event.reason,
-            ...(event.isRoot !== undefined ? { isRoot: event.isRoot } : {}),
-            ...(event.terminal !== undefined ? { terminal: event.terminal } : {}),
-          });
-        },
-      });
-      const base = (key: string) => ({
-        schema_version: '1.0' as const,
-        idempotency_key: key,
-        trace_id: `tr_${key}`,
-        thread_id: 'thread_main',
-        session_key: 'ailora:web:thread_main',
-        title: key,
-        intent: 'Child approval boundary check',
-        acceptance_criteria: [],
-        mode: 'react' as const,
-        credential_scope: [],
-        constraints: {
-          max_rounds: 4,
-          max_cost_usd: 0.5,
-          timeout_ms: 60_000,
-          durability: 'async' as const,
-        },
-        input_refs: [],
-      });
-      const parent = store.spawnRun({
-        ...base('child-approval-parent'),
-        agent_role: 'worker',
-      }).run;
-      store.transitionRun(parent.id, 'running');
-      store.transitionRun(parent.id, 'completed');
-      const child = store.spawnRun({
-        ...base('child-approval-worker'),
-        agent_role: 'worker',
-      }).run;
-      // Simulate a legacy child row (new two-layer dispatches cannot create children).
-      db.prepare("UPDATE runs SET parent_run_id = ?, worker_role = 'subagent' WHERE id = ?").run(
-        parent.id,
-        child.id,
-      );
-      expect(store.getRunById(child.id)?.worker_role).toBe('subagent');
+      vault.create('role-tools-master-key-1234');
+      vault.setSecret('cred://openai', 'sk-role-tools');
 
-      await worker.drainQueuedRuns(1);
-      expect(workerCalls).toBeGreaterThanOrEqual(1);
-      const after = store.getRunById(child.id);
-      expect(after?.status).toBe('failed');
-      expect(after?.summary_md ?? '').toContain('等你确认');
-      const countFor = (table: 'messages' | 'interaction_cards' | 'approvals') =>
-        (
-          db.prepare(`SELECT COUNT(*) AS cnt FROM ${table} WHERE run_id = ?`).get(child.id) as {
-            cnt: number;
-          }
-        ).cnt;
-      expect(countFor('messages')).toBe(0);
-      expect(countFor('interaction_cards')).toBe(0);
-      expect(countFor('approvals')).toBe(0);
-      const childProgress = progressEvents.filter((event) => event.runId === child.id);
-      expect(childProgress).toContainEqual(
-        expect.objectContaining({
-          state: 'idle',
-          reason: 'child_failed',
-          isRoot: false,
-        }),
+      const gateway = createGateway(db, vault, async () => textResponse('ok'), 'role-tools-model');
+      const store = new RunStore(db);
+      const facade = new MainAgentLoopFacade({
+        db,
+        runStore: store,
+        gateway,
+        dataDir: dir,
+        workspaceRoot,
+        sandboxAvailable: true,
+      });
+
+      const mainToolSet = facade.assembleMainToolSet({
+        threadId: 'thread_main',
+        traceId: 'tr_main_tools',
+        companionTools: {},
+        hasEnabledMcpServers: false,
+        sandboxAvailable: true,
+      });
+      expect(Object.keys(mainToolSet).sort()).toEqual(
+        toolsForMainAgent({ hasEnabledMcpServers: false, sandboxAvailable: true }).sort(),
       );
-      expect(childProgress.some((event) => event.state === 'needs_attention')).toBe(false);
+      expect(Object.keys(mainToolSet)).toHaveLength(19);
+      expect(mainToolSet['browser']).toBeUndefined();
+      expect(mainToolSet['send_email']).toBeUndefined();
+      expect(mainToolSet['request_human_checkpoint']).toBeUndefined();
+
+      // Role assertions reject cross-role escalation.
+      expect(() => assertToolAllowedForRole('worker', 'spawn_subagent')).toThrowError(AiloraError);
+      expect(() => assertToolAllowedForRole('worker', 'present')).toThrowError(AiloraError);
+      expect(() => assertToolAllowedForRole('worker', 'memory')).toThrowError(AiloraError);
+      expect(() => assertToolAllowedForRole('main', 'browser')).toThrowError(AiloraError);
+      expect(() => assertToolAllowedForRole('main', 'send_email')).toThrowError(AiloraError);
+
+      // Subagent sending to another subagent (instead of 'main') fails closed.
+      const subTools = facade.subagentRuntime.assembleSubagentTools({
+        runId: 'run_sub_1',
+        threadId: 'thread_main',
+        subagentName: 'worker-1',
+        template: 'worker',
+        baseTemplate: 'worker',
+        allowedToolNames: toolsForSubagentTemplate('worker', {
+          hasEnabledMcpServers: false,
+          sandboxAvailable: true,
+        }),
+        workspaceCwd: '.',
+        sandboxAvailable: true,
+        inboundEmail: false,
+        apiProtocol: 'openai_chat',
+        modelCapabilities: { vision: false, pdf: false, audio: false, video: false },
+        traceId: 'tr_cross',
+        abortSignal: new AbortController().signal,
+        onPendingVisualObservation: () => undefined,
+      });
+      const crossSend = (await subTools['send_message']!.execute!(
+        { to: 'worker-2', kind: 'progress', content: 'ping peer' },
+        { toolCallId: 'tc_cross', messages: [] } as never,
+      )) as { ok: boolean; error_code?: string };
+      expect(crossSend.ok).toBe(false);
+      expect(crossSend.error_code).toBe('ERR_AUTH_FORBIDDEN');
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it('rejects nested worker dispatch, retired coordinator creation and depth >1 through the real RunStore', () => {
+  it('rejects nested worker dispatch, retired coordinator creation, depth >1, and resuming legacy verifier/coordinator rows through RunStore', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
@@ -493,6 +444,7 @@ describe('ADR-0040/0047/0123 role boundaries — worker isolation and retired le
         },
         input_refs: [],
       });
+
       const workerRoot = store.spawnRun(base('e2e_worker_root')).run;
       let workerDispatchError: AiloraError | null = null;
       try {
@@ -522,6 +474,15 @@ describe('ADR-0040/0047/0123 role boundaries — worker isolation and retired le
       }
       expect(verifierDispatchError?.code).toBe('ERR_AUTH_FORBIDDEN');
 
+      // Historical `verifier` rows remain read-only and cannot be resumed as subagents.
+      let resumeVerifierError: AiloraError | null = null;
+      try {
+        store.reopenSubagentRunForResume(verifierRoot.id);
+      } catch (err) {
+        if (err instanceof AiloraError) resumeVerifierError = err;
+      }
+      expect(resumeVerifierError?.code).toBe('ERR_AUTH_FORBIDDEN');
+
       let retiredCoordinatorError: AiloraError | null = null;
       try {
         store.spawnRun({
@@ -533,7 +494,7 @@ describe('ADR-0040/0047/0123 role boundaries — worker isolation and retired le
       }
       expect(retiredCoordinatorError?.code).toBe('ERR_VALIDATION');
 
-      // A legacy coordinator parent row plus a nested legacy chain: no child dispatch is allowed.
+      // Historical `coordinator` rows remain read-only: no child dispatch and no resume.
       const legacyCoordinatorId = 'e2e_legacy_coord_root';
       withImmediateTx(db, () => {
         db.prepare(
@@ -554,6 +515,14 @@ describe('ADR-0040/0047/0123 role boundaries — worker isolation and retired le
         if (err instanceof AiloraError) legacyChildError = err;
       }
       expect(legacyChildError?.code).toBe('ERR_AUTH_FORBIDDEN');
+
+      let resumeCoordError: AiloraError | null = null;
+      try {
+        store.reopenSubagentRunForResume(legacyCoordinatorId);
+      } catch (err) {
+        if (err instanceof AiloraError) resumeCoordError = err;
+      }
+      expect(resumeCoordError?.code).toBe('ERR_AUTH_FORBIDDEN');
     } finally {
       db.close();
     }

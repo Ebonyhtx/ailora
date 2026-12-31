@@ -1,7 +1,6 @@
 import {
   canonicalizeReasoningLevel,
   isOffReasoningLevel,
-  resolveEconomyLevel,
   resolveReasoningBudgetTokens,
   type ExplicitReasoningLevel,
 } from '@ailora/model-option-map';
@@ -39,10 +38,6 @@ export interface ResolvedModelBinding {
 
 export type ScenarioReasoningMap =
   { readonly [K in ModelScenario]?: ReasoningEffort | undefined } | undefined;
-
-function isLightweightScenario(scenario: ModelScenario): boolean {
-  return scenario === 'quick' || scenario === 'watch' || scenario === 'steward';
-}
 
 function inferredMetaFor(candidate: ModelRouteCandidate) {
   return inferModelCapabilities(candidate);
@@ -152,30 +147,10 @@ export function resolveBindingForCandidate(
     });
   }
 
-  if (scenario !== null && isLightweightScenario(scenario)) {
-    // `default`/unset for the lightweight tier means auto economy: the first declared public
-    // level, or no adjustment for a model that declares none.
-    const economy = resolveEconomyLevel(declaredLevels);
-    if (economy === undefined) {
-      return buildBinding({
-        candidate,
-        scenario,
-        level: 'default',
-        declaredLevels,
-        modelMaxOutputTokens,
-        source: 'none',
-      });
-    }
-    return buildBinding({
-      candidate,
-      scenario,
-      level: economy,
-      declaredLevels,
-      modelMaxOutputTokens,
-      source: 'economy',
-    });
-  }
-
+  // ADR-0123 Pillar B: 100% user-authoritative model & `reasoning_effort` honesty —
+  // zero silent lightweight/economy downgrade. Every scenario (dialogue, creation, steward,
+  // watch, quick) honors the user's explicit scenario reasoning or the configured model's
+  // own `reasoningEffort` setting.
   const modelDefault = candidate.reasoningEffort;
   if (modelDefault !== undefined && modelDefault !== 'default') {
     const canonical = canonicalizeReasoningLevel(modelDefault, declaredLevels);

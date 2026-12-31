@@ -321,7 +321,12 @@ export class ThreadCompactor {
     // onto a `role === 'user'` boundary so `(user, ailora, card)` turn groups stay atomic
     // and never leave orphaned leading `ailora`/`card` messages (ADR-0116 C3).
     const ledgerBefore = this.ledgerForBudget(input.threadId, assessmentOptions);
-    const gatewayReady = Boolean(this.gateway) && this.gateway?.isTierReady('fast_cheap') === true;
+    const gatewayReady = Boolean(
+      this.gateway &&
+        (typeof this.gateway.isScenarioReady === 'function'
+          ? this.gateway.isScenarioReady('steward')
+          : this.gateway.isTierReady('fast_cheap')),
+    );
     const estimateEpisodeTokens = (span: readonly CompactionMessageRow[]): number => {
       if (gatewayReady) {
         let spanTokens = 0;

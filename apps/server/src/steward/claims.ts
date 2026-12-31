@@ -66,9 +66,43 @@ export interface TurnClaimExtractionInput {
   readonly messageId: string;
   readonly userText: string;
   readonly recentContextText?: string | undefined;
+  /** ADR-0123: structural origin channel; `inbound_email` is strictly excluded from claim extraction. */
+  readonly originChannel?: string | undefined;
+  /** ADR-0123: skip raw tool outputs from durable memory extraction. */
+  readonly isToolOutput?: boolean | undefined;
   readonly nowIso?: string | undefined;
   readonly onExtracted?:
     ((result: { readonly extractedClaims: readonly ClaimRow[] }) => void) | undefined;
+}
+
+const CLAIM_EXTRACTION_MAX_RAW_CHARS = 4_000;
+
+function isRawToolOutputOrUntrustedDump(text: string): boolean {
+  if (text.length > CLAIM_EXTRACTION_MAX_RAW_CHARS) return true;
+  if (
+    text.includes('<observation_stub') ||
+    text.includes('<tool_observation_stub') ||
+    text.includes('<untrusted_workspace_file') ||
+    text.includes('<external_data trust="untrusted"') ||
+    text.includes('<visual_observation')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isMessageInboundEmailTainted(db: DatabaseSync, messageId: string): boolean {
+  if (!messageId) return false;
+  try {
+    const row = db
+      .prepare('SELECT content_json FROM messages WHERE id = ?')
+      .get(messageId) as { content_json?: string } | undefined;
+    if (!row?.content_json) return false;
+    const parsed = safeJsonParse<Record<string, unknown>>(row.content_json);
+    return Boolean(parsed?.['email_source'] && typeof parsed['email_source'] === 'object');
+  } catch {
+    return false;
+  }
 }
 
 interface PendingThreadExtraction {
@@ -760,12 +794,25 @@ export class MemorySteward {
     readonly messageId: string;
     readonly userText: string;
     readonly recentContextText?: string | undefined;
+    readonly originChannel?: string | undefined;
+    readonly isToolOutput?: boolean | undefined;
     readonly nowIso?: string | undefined;
   }): Promise<{
     readonly extractedClaims: readonly ClaimRow[];
   }> {
     const nowIso = input.nowIso ?? new Date().toISOString();
     const trimmed = input.userText.trim();
+
+    // ADR-0123 fail-closed taint & tool-dump filter: inbound_email turns and raw large tool
+    // outputs MUST NEVER enter durable Steward claims.
+    if (
+      input.originChannel === 'inbound_email' ||
+      input.isToolOutput === true ||
+      isMessageInboundEmailTainted(this.db, input.messageId) ||
+      isRawToolOutputOrUntrustedDump(trimmed)
+    ) {
+      return { extractedClaims: [] };
+    }
 
     const isLowSignalTurn =
       trimmed.startsWith('/') ||
@@ -894,6 +941,10 @@ export class MemorySteward {
       this.disposed ||
       !this.gateway ||
       isMemoryPaused(this.db) ||
+      input.originChannel === 'inbound_email' ||
+      input.isToolOutput === true ||
+      isMessageInboundEmailTainted(this.db, input.messageId) ||
+      isRawToolOutputOrUntrustedDump(trimmed) ||
       trimmed.startsWith('/') ||
       !meetsSemanticMinLength(trimmed, { minCjkChars: 3, minLatinChars: 8 })
     ) {
@@ -1011,12 +1062,19 @@ export class MemorySteward {
   private async processBatchedTurnsAsync(
     turns: readonly TurnClaimExtractionInput[],
   ): Promise<{ readonly extractedClaims: readonly ClaimRow[] }> {
-    if (this.disposed || !this.gateway || isMemoryPaused(this.db) || turns.length === 0) {
+    const safeTurns = turns.filter(
+      (t) =>
+        t.originChannel !== 'inbound_email' &&
+        t.isToolOutput !== true &&
+        !isMessageInboundEmailTainted(this.db, t.messageId) &&
+        !isRawToolOutputOrUntrustedDump(t.userText.trim()),
+    );
+    if (this.disposed || !this.gateway || isMemoryPaused(this.db) || safeTurns.length === 0) {
       return { extractedClaims: [] };
     }
-    const lastTurn = turns[turns.length - 1]!;
+    const lastTurn = safeTurns[safeTurns.length - 1]!;
     const nowIso = lastTurn.nowIso ?? new Date().toISOString();
-    const renderedTurns = turns.map((turn, idx) => `[Turn ${idx}] ${turn.userText}`).join('\n\n');
+    const renderedTurns = safeTurns.map((turn, idx) => `[Turn ${idx}] ${turn.userText}`).join('\n\n');
     const contextHeader = lastTurn.recentContextText?.trim()
       ? `Recent context (read-only disambiguation):\n${lastTurn.recentContextText.trim()}\n\n`
       : '';
@@ -1094,13 +1152,13 @@ export class MemorySteward {
         typeof item.turn_index === 'number' &&
         Number.isInteger(item.turn_index) &&
         item.turn_index >= 0 &&
-        item.turn_index < turns.length
-          ? turns[item.turn_index]
+        item.turn_index < safeTurns.length
+          ? safeTurns[item.turn_index]
           : undefined;
       const matchedTurn =
         indexedTurn && indexedTurn.userText.includes(item.source_quote)
           ? indexedTurn
-          : turns.find((t) => t.userText.includes(item.source_quote));
+          : safeTurns.find((t) => t.userText.includes(item.source_quote));
       if (!matchedTurn) continue;
 
       const normalizedTier: ClaimTier = item.tier === 'core' ? 'core' : 'archival';

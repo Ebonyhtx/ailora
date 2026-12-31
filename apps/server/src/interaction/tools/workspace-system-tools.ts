@@ -2,17 +2,19 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { tool, type ToolSet } from 'ai';
-import { z } from 'zod';
 import type { ContentBlock, DirectMcpProposal, InteractionQuestion } from '@ailora/protocol';
 import {
   AiloraError,
   ContentBlockSchema,
+  EmailSetupPrefillSchema,
   InteractionQuestionSchema,
-  ManagePluginActionSchema,
   ManagePluginInputSchema,
+  ManagePluginsToolInputSchema,
   PluginNameSchema,
-  PresentMediaBlockSchema,
+  PresentInputSchema,
   TOOL_REGISTRY,
+  normalizeBoundOwnerEmails,
+  normalizeEmailAddress,
   wrapUntrustedExternalContent,
 } from '@ailora/protocol';
 import { getThemeColors } from '@ailora/design-tokens';
@@ -25,6 +27,7 @@ import {
 } from '../../db/index.js';
 import { resolveSafeDataPath } from '../library-fs.js';
 import { resolveAvatarAssetManifest } from '../self-handbook.js';
+import { cleanModelText } from '../tool-helpers.js';
 import {
   LIBRARY_BLOCK_COLUMNS,
   buildLibraryItemBlock,
@@ -49,9 +52,8 @@ export function createWorkspaceSystemTools(
   ctx: InteractionToolsContext,
   turnCardState: TurnCardState,
 ): {
-  readonly manage_plugin: ToolSet[string];
-  readonly present_question: ToolSet[string];
-  readonly present_media: ToolSet[string];
+  readonly manage_plugins?: ToolSet[string];
+  readonly present: ToolSet[string];
 } {
   const pluginService = (): PluginService =>
     new PluginService(ctx.db, ctx.dataDir ?? join(tmpdir(), 'ailora-interaction-plugins'));
@@ -305,7 +307,7 @@ export function createWorkspaceSystemTools(
       });
     });
     ctx.onToolExecuted?.({
-      name: 'manage_plugin',
+      name: 'manage_plugins',
       summary: input.summary,
       ok: true,
       meta: { pending: true, card_id: cardId, card_kind: input.cardKind },
@@ -314,54 +316,47 @@ export function createWorkspaceSystemTools(
     return { cardId, msgId };
   };
 
-  return {
-    manage_plugin: tool({
-      description: TOOL_REGISTRY['manage_plugin']!.description,
-      inputSchema: z.object({
-        action: ManagePluginActionSchema,
-        plugin_name: PluginNameSchema.optional(),
-        component_type: z.enum(['skill', 'mcp']).optional(),
-        component_key: z.string().min(1).max(120).optional(),
-        enabled: z.boolean().optional(),
-        source: z.record(z.unknown()).optional(),
-        skill_source: z.record(z.unknown()).optional(),
-        direct_mcp: z.record(z.unknown()).optional(),
-      }),
-      execute: async (rawInput) => {
-        const parsedInput = ManagePluginInputSchema.safeParse(rawInput);
-        if (!parsedInput.success) {
-          return {
-            ok: false,
-            status: 'validation_error',
-            errors: parsedInput.error.issues.map(
-              (issue) => `${issue.path.join('.') || 'input'}: ${issue.message}`,
-            ),
-          };
-        }
-        const {
-          action,
-          plugin_name,
-          component_type,
-          component_key,
-          enabled,
-          source,
-          skill_source,
-          direct_mcp,
-        } = parsedInput.data;
-        const svc = pluginService();
-        const validationError = (...errors: string[]) => ({
-          ok: false,
-          status: 'validation_error',
-          errors,
-        });
-        const denied = (...errors: string[]) => ({
-          ok: false,
-          status: 'denied',
-          errors,
-        });
-        const auditSummary = (summary: string, ok = true) => {
-          ctx.onToolExecuted?.({ name: 'manage_plugin', summary, ok });
-        };
+  const managePlugins =
+    ctx.originChannel === 'inbound_email'
+      ? undefined
+      : tool({
+          description: TOOL_REGISTRY['manage_plugins']!.description,
+          inputSchema: ManagePluginsToolInputSchema,
+          execute: async (rawInput) => {
+            const parsedInput = ManagePluginInputSchema.safeParse(rawInput);
+            if (!parsedInput.success) {
+              return {
+                ok: false,
+                status: 'validation_error',
+                errors: parsedInput.error.issues.map(
+                  (issue) => `${issue.path.join('.') || 'input'}: ${issue.message}`,
+                ),
+              };
+            }
+            const {
+              action,
+              plugin_name,
+              component_type,
+              component_key,
+              enabled,
+              source,
+              skill_source,
+              direct_mcp,
+            } = parsedInput.data;
+            const svc = pluginService();
+            const validationError = (...errors: string[]) => ({
+              ok: false,
+              status: 'validation_error',
+              errors,
+            });
+            const denied = (...errors: string[]) => ({
+              ok: false,
+              status: 'denied',
+              errors,
+            });
+            const auditSummary = (summary: string, ok = true) => {
+              ctx.onToolExecuted?.({ name: 'manage_plugins', summary, ok });
+            };
 
         try {
           if (ctx.originChannel === 'inbound_email' && action !== 'list' && action !== 'inspect') {
@@ -1058,12 +1053,16 @@ export function createWorkspaceSystemTools(
             };
           }
 
-          return validationError(`Unsupported manage_plugin action "${String(action)}".`);
+          return validationError(`Unsupported manage_plugins action "${String(action)}".`);
         } catch (error) {
           const rawMessage = error instanceof Error ? error.message : 'Plugin operation failed';
-          const message = wrapUntrustedExternalContent('plugin://manage_plugin#error', rawMessage, {
-            maxContentChars: 2000,
-          });
+          const message = wrapUntrustedExternalContent(
+            'plugin://manage_plugins#error',
+            rawMessage,
+            {
+              maxContentChars: 2000,
+            },
+          );
           if (error instanceof AiloraError && error.code === 'ERR_APPROVAL_DENIED') {
             return denied(message);
           }
@@ -1072,233 +1071,431 @@ export function createWorkspaceSystemTools(
           return validationError(message);
         }
       },
-    }),
+    });
 
-    present_question: tool({
-      description: TOOL_REGISTRY['present_question']!.description,
-      inputSchema: z.object({
-        card_kind: z.enum(['question', 'form', 'theme']).default('question'),
-        title: z.string().min(1).max(120).optional(),
-        questions: z.array(InteractionQuestionSchema).min(1).max(4).optional(),
-        prompt: z.string().max(300).optional(),
-        options: z
-          .array(
-            z.object({
-              id: z.string().min(1).max(80),
-              label: z.string().min(1).max(160),
-              meta: z.string().max(200).optional(),
-            }),
-          )
-          .max(12)
-          .optional(),
-      }),
-      execute: async ({ card_kind, title, questions, prompt, options }) => {
-        if (turnCardState.emittedQuestionCardInTurn) {
+  return {
+    ...(managePlugins ? { manage_plugins: managePlugins } : {}),
+
+    present: tool({
+      description: TOOL_REGISTRY['present']!.description,
+      inputSchema: PresentInputSchema,
+      execute: async (rawInput) => {
+        const parsedInput = PresentInputSchema.safeParse(rawInput);
+        if (!parsedInput.success) {
           return {
             ok: false,
-            deduplicated: true,
-            note: `A structured card ("${turnCardState.lastQuestionTitle}") is already shown in chat this turn and is visible to the user now. Do not call present_question again for the same decision and never tell the user the card failed or did not load; reply briefly referencing the existing card.`,
+            error_code: 'ERR_VALIDATION',
+            error: parsedInput.error.issues[0]?.message ?? 'Invalid present tool input.',
+          };
+        }
+        const input = parsedInput.data;
+
+        if (input.kind === 'setup') {
+          if (ctx.originChannel === 'inbound_email') {
+            return {
+              ok: false,
+              error_code: 'ERR_POLICY_DENIED',
+              error: 'Inbound email turns cannot open interactive setup cards.',
+            };
+          }
+          if (turnCardState.emittedQuestionCardInTurn) {
+            return {
+              ok: false,
+              deduplicated: true,
+              note: `A structured card ("${turnCardState.lastQuestionTitle}") is already shown in chat this turn and is visible to the user now. Do not call present(kind="setup") again in the same turn; reply briefly referencing the existing card.`,
+            };
+          }
+          const setupKind = input.setup_kind!;
+          const msgId = `msg_${randomUUID()}`;
+          const cardId = `crd_${randomUUID().slice(0, 12)}`;
+          const nowIso = new Date().toISOString();
+          const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+          const cleanTitle = cleanModelText(input.title)?.trim() || undefined;
+          const cleanNote = cleanModelText(input.note)?.trim() || undefined;
+          const displayTitle = cleanTitle ?? '';
+          let contentPayload: Record<string, unknown>;
+
+          if (setupKind === 'email_setup') {
+            const parsedPrefill = input.email_prefill
+              ? EmailSetupPrefillSchema.safeParse(input.email_prefill)
+              : undefined;
+            const emailPrefill = parsedPrefill?.success ? parsedPrefill.data : undefined;
+            const provider = emailPrefill?.provider ?? 'resend';
+            const rawAddress = cleanModelText(emailPrefill?.address)?.trim();
+            const cleanAddress = rawAddress
+              ? (normalizeEmailAddress(rawAddress) ?? undefined)
+              : undefined;
+            const cleanDisplayName =
+              cleanModelText(emailPrefill?.display_name)?.trim() || undefined;
+            const cleanBoundOwners = emailPrefill?.bound_owner_emails
+              ? normalizeBoundOwnerEmails(emailPrefill.bound_owner_emails)
+              : undefined;
+            const hasBoundOwners = Boolean(cleanBoundOwners && cleanBoundOwners.length > 0);
+            const inboundEnabled =
+              provider === 'smtp'
+                ? false
+                : hasBoundOwners
+                  ? true
+                  : (emailPrefill?.inbound_enabled ?? true);
+            const sanitizedEmailPrefill: Record<string, unknown> = {
+              provider,
+              inbound_enabled: inboundEnabled,
+              ...(cleanAddress ? { address: cleanAddress } : {}),
+              ...(cleanDisplayName ? { display_name: cleanDisplayName } : {}),
+              ...(cleanBoundOwners && cleanBoundOwners.length > 0
+                ? { bound_owner_emails: cleanBoundOwners }
+                : {}),
+            };
+            contentPayload = {
+              id: msgId,
+              card_id: cardId,
+              kind: 'email_setup',
+              card_kind: 'email_setup',
+              ...(cleanTitle ? { title: cleanTitle } : {}),
+              ...(cleanNote ? { prompt: cleanNote } : {}),
+              setup_email: sanitizedEmailPrefill,
+              blocks_presence: false,
+              status: 'pending',
+              expires_at: expiresAt,
+              created_at: nowIso,
+            };
+          } else {
+            const sanitizedAgentPrefill: Record<string, unknown> = {
+              ...(input.agent_id ? { agent_id: input.agent_id } : {}),
+            };
+            contentPayload = {
+              id: msgId,
+              card_id: cardId,
+              kind: 'external_agent_setup',
+              card_kind: 'external_agent_setup',
+              ...(cleanTitle ? { title: cleanTitle } : {}),
+              ...(cleanNote ? { prompt: cleanNote } : {}),
+              setup_external_agent: sanitizedAgentPrefill,
+              blocks_presence: false,
+              status: 'pending',
+              expires_at: expiresAt,
+              created_at: nowIso,
+            };
+          }
+
+          const normalizedQuestions: InteractionQuestion[] = cleanNote
+            ? [{ id: setupKind, prompt: cleanNote, kind: 'text', required: false }]
+            : [];
+          const deferredCard: DeferredTurnCard = {
+            cardId,
+            msgId,
+            cardKind: setupKind,
+            displayTitle,
+            normalizedQuestions,
+            contentPayload,
+            expiresAt,
+          };
+
+          if (ctx.deferCardPersistence && ctx.onDeferredCard) {
+            ctx.onDeferredCard(deferredCard);
+            turnCardState.emittedQuestionCardInTurn = true;
+            turnCardState.lastQuestionKind = 'setup_card';
+            turnCardState.lastQuestionTitle = cleanTitle || setupKind;
+            ctx.onToolExecuted?.({
+              name: 'present',
+              summary: cleanTitle || setupKind,
+              ok: true,
+              meta: { kind: 'setup', setup_kind: setupKind },
+            });
+            return {
+              ok: true,
+              kind: 'setup',
+              card_id: cardId,
+              message_id: msgId,
+              setup_kind: setupKind,
+              note: 'Interactive setup card is now shown in chat. Reply briefly and invite the user to finish entering credentials or signing in inside the card; never ask them to paste API keys or secrets in chat text.',
+            };
+          }
+
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare(
+                `INSERT INTO interaction_cards (
+                     id, thread_id, message_id, run_id, approval_id, card_kind, title,
+                     questions_json, status, blocks_presence, expires_at, created_at, updated_at
+                   ) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, 'pending', 0, ?, ?, ?)`,
+              )
+              .run(
+                cardId,
+                ctx.threadId,
+                msgId,
+                setupKind,
+                displayTitle,
+                JSON.stringify(normalizedQuestions),
+                expiresAt,
+                nowIso,
+                nowIso,
+              );
+            ctx.db
+              .prepare(
+                `INSERT INTO messages (
+                     id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
+                   ) VALUES (?, ?, 'card', ?, NULL, NULL, 1, ?)`,
+              )
+              .run(msgId, ctx.threadId, JSON.stringify(contentPayload), nowIso);
+            appendEventLog(ctx.db, {
+              eventType: 'card.updated',
+              entityType: 'card',
+              entityId: cardId,
+              payload: {
+                card_id: cardId,
+                message_id: msgId,
+                thread_id: ctx.threadId,
+                status: 'pending',
+              },
+              createdAt: nowIso,
+            });
+            appendEventLog(ctx.db, {
+              eventType: 'message.created',
+              entityType: 'message',
+              entityId: msgId,
+              payload: {
+                message_id: msgId,
+                thread_id: ctx.threadId,
+                role: 'card',
+                content: contentPayload,
+              },
+              createdAt: nowIso,
+            });
+          });
+
+          turnCardState.emittedQuestionCardInTurn = true;
+          turnCardState.lastQuestionKind = 'setup_card';
+          turnCardState.lastQuestionTitle = cleanTitle || setupKind;
+          ctx.onToolExecuted?.({
+            name: 'present',
+            summary: cleanTitle || setupKind,
+            ok: true,
+            meta: { kind: 'setup', setup_kind: setupKind },
+          });
+          ctx.flushEvents();
+          return {
+            ok: true,
+            kind: 'setup',
+            card_id: cardId,
+            message_id: msgId,
+            setup_kind: setupKind,
+            note: 'Interactive setup card is now shown in chat. Reply briefly and invite the user to finish entering credentials or signing in inside the card; never ask them to paste API keys or secrets in chat text.',
           };
         }
 
-        let normalizedQuestions: InteractionQuestion[];
-        if (questions && questions.length > 0) {
-          normalizedQuestions = questions.map((q) => {
-            if (q.kind === 'theme' && (!q.options || q.options.length < 2)) {
-              return {
-                ...q,
+        if (input.kind === 'question') {
+          const card_kind = input.card_kind ?? 'question';
+          const title = input.title;
+          const prompt = input.prompt;
+          const questions = input.questions?.map((q) => InteractionQuestionSchema.parse(q));
+          const options = input.options?.map((o) => ({
+            id: String(o['id']),
+            label: String(o['label']),
+            ...(typeof o['meta'] === 'string' ? { meta: o['meta'] } : {}),
+          }));
+          if (turnCardState.emittedQuestionCardInTurn) {
+            return {
+              ok: false,
+              deduplicated: true,
+              note: `A structured card ("${turnCardState.lastQuestionTitle}") is already shown in chat this turn and is visible to the user now. Do not call present(kind="question") again for the same decision and never tell the user the card failed or did not load; reply briefly referencing the existing card.`,
+            };
+          }
+
+          let normalizedQuestions: InteractionQuestion[];
+          if (questions && questions.length > 0) {
+            normalizedQuestions = questions.map((q) => {
+              if (q.kind === 'theme' && (!q.options || q.options.length < 2)) {
+                return {
+                  ...q,
+                  options: BUNDLED_THEME_OPTIONS.map((t) => ({
+                    id: t.id,
+                    label: t.label,
+                    preview_color: t.preview_color,
+                  })),
+                };
+              }
+              return q;
+            });
+          } else if (card_kind === 'theme') {
+            normalizedQuestions = [
+              {
+                id: 'q_theme',
+                prompt: prompt?.trim() || title?.trim() || '挑一张喜欢的素笺底色',
+                kind: 'theme',
+                required: true,
                 options: BUNDLED_THEME_OPTIONS.map((t) => ({
                   id: t.id,
                   label: t.label,
                   preview_color: t.preview_color,
                 })),
+              },
+            ];
+          } else {
+            if (!options || options.length < 2) {
+              return {
+                ok: false,
+                error:
+                  'Rejected: choice questions MUST include at least 2 concrete options (or omit present and ask directly in prose).',
               };
             }
-            return q;
+            normalizedQuestions = [
+              {
+                id: 'q1',
+                prompt: prompt?.trim() || title?.trim() || '选一个方向',
+                kind: 'single_select',
+                required: true,
+                options,
+              },
+            ];
+          }
+
+          for (const q of normalizedQuestions) {
+            if (
+              (q.kind === 'single_select' || q.kind === 'multi_select' || q.kind === 'theme') &&
+              (!q.options || q.options.length < 2)
+            ) {
+              return {
+                ok: false,
+                error: `Rejected: question "${q.id}" requires at least 2 concrete options.`,
+              };
+            }
+          }
+
+          const msgId = `msg_${randomUUID()}`;
+          const cardId = `crd_${randomUUID().slice(0, 12)}`;
+          const nowIso = new Date().toISOString();
+          const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+          const displayTitle = title?.trim() || normalizedQuestions[0]?.prompt || '轻声确认';
+          const firstQ = normalizedQuestions[0]!;
+
+          const contentPayload = {
+            id: msgId,
+            card_id: cardId,
+            kind:
+              card_kind === 'theme'
+                ? 'theme'
+                : normalizedQuestions.length === 1 && firstQ.kind === 'multi_select'
+                  ? 'multi'
+                  : normalizedQuestions.length === 1 && firstQ.kind === 'single_select'
+                    ? 'choice'
+                    : 'form',
+            card_kind,
+            title: displayTitle,
+            prompt: firstQ.prompt,
+            ...(firstQ.options ? { options: firstQ.options } : {}),
+            questions: normalizedQuestions,
+            blocks_presence: false,
+            status: 'pending',
+            expires_at: expiresAt,
+          };
+
+          const deferredCard: DeferredTurnCard = {
+            cardId,
+            msgId,
+            cardKind: card_kind,
+            displayTitle,
+            normalizedQuestions,
+            contentPayload,
+            expiresAt,
+          };
+
+          if (ctx.deferCardPersistence && ctx.onDeferredCard) {
+            ctx.onDeferredCard(deferredCard);
+            turnCardState.emittedQuestionCardInTurn = true;
+            turnCardState.lastQuestionKind = 'question';
+            turnCardState.lastQuestionTitle = displayTitle;
+            ctx.onToolExecuted?.({
+              name: 'present',
+              summary: `轻声确认：${displayTitle}`,
+              ok: true,
+              meta: { kind: 'question', card_kind },
+            });
+            return {
+              ok: true,
+              kind: 'question',
+              card_id: cardId,
+              message_id: msgId,
+              question_count: normalizedQuestions.length,
+            };
+          }
+
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare(
+                `INSERT INTO interaction_cards (
+                   id, thread_id, message_id, run_id, approval_id, card_kind, title,
+                   questions_json, status, blocks_presence, expires_at, created_at, updated_at
+                 ) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, 'pending', 0, ?, ?, ?)`,
+              )
+              .run(
+                cardId,
+                ctx.threadId,
+                msgId,
+                card_kind,
+                displayTitle,
+                JSON.stringify(normalizedQuestions),
+                expiresAt,
+                nowIso,
+                nowIso,
+              );
+
+            ctx.db
+              .prepare(
+                `INSERT INTO messages (
+                   id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
+                 ) VALUES (?, ?, 'card', ?, NULL, NULL, 1, ?)`,
+              )
+              .run(msgId, ctx.threadId, JSON.stringify(contentPayload), nowIso);
+
+            appendEventLog(ctx.db, {
+              eventType: 'card.updated',
+              entityType: 'card',
+              entityId: cardId,
+              payload: {
+                card_id: cardId,
+                message_id: msgId,
+                thread_id: ctx.threadId,
+                status: 'pending',
+              },
+              createdAt: nowIso,
+            });
+            appendEventLog(ctx.db, {
+              eventType: 'message.created',
+              entityType: 'message',
+              entityId: msgId,
+              payload: {
+                message_id: msgId,
+                thread_id: ctx.threadId,
+                role: 'card',
+                content: contentPayload,
+              },
+              createdAt: nowIso,
+            });
           });
-        } else if (card_kind === 'theme') {
-          normalizedQuestions = [
-            {
-              id: 'q_theme',
-              prompt: prompt?.trim() || title?.trim() || '挑一张喜欢的素笺底色',
-              kind: 'theme',
-              required: true,
-              options: BUNDLED_THEME_OPTIONS.map((t) => ({
-                id: t.id,
-                label: t.label,
-                preview_color: t.preview_color,
-              })),
-            },
-          ];
-        } else {
-          if (!options || options.length < 2) {
-            return {
-              ok: false,
-              error:
-                'Rejected: choice questions MUST include at least 2 concrete options (or omit present_question and ask directly in prose).',
-            };
-          }
-          normalizedQuestions = [
-            {
-              id: 'q1',
-              prompt: prompt?.trim() || title?.trim() || '选一个方向',
-              kind: 'single_select',
-              required: true,
-              options,
-            },
-          ];
-        }
 
-        for (const q of normalizedQuestions) {
-          if (
-            (q.kind === 'single_select' || q.kind === 'multi_select' || q.kind === 'theme') &&
-            (!q.options || q.options.length < 2)
-          ) {
-            return {
-              ok: false,
-              error: `Rejected: question "${q.id}" requires at least 2 concrete options.`,
-            };
-          }
-        }
-
-        const msgId = `msg_${randomUUID()}`;
-        const cardId = `crd_${randomUUID().slice(0, 12)}`;
-        const nowIso = new Date().toISOString();
-        const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-        const displayTitle = title?.trim() || normalizedQuestions[0]?.prompt || '轻声确认';
-        const firstQ = normalizedQuestions[0]!;
-
-        const contentPayload = {
-          id: msgId,
-          card_id: cardId,
-          kind:
-            card_kind === 'theme'
-              ? 'theme'
-              : normalizedQuestions.length === 1 && firstQ.kind === 'multi_select'
-                ? 'multi'
-                : normalizedQuestions.length === 1 && firstQ.kind === 'single_select'
-                  ? 'choice'
-                  : 'form',
-          card_kind,
-          title: displayTitle,
-          prompt: firstQ.prompt,
-          ...(firstQ.options ? { options: firstQ.options } : {}),
-          questions: normalizedQuestions,
-          blocks_presence: false,
-          status: 'pending',
-          expires_at: expiresAt,
-        };
-
-        const deferredCard: DeferredTurnCard = {
-          cardId,
-          msgId,
-          cardKind: card_kind,
-          displayTitle,
-          normalizedQuestions,
-          contentPayload,
-          expiresAt,
-        };
-
-        if (ctx.deferCardPersistence && ctx.onDeferredCard) {
-          ctx.onDeferredCard(deferredCard);
           turnCardState.emittedQuestionCardInTurn = true;
           turnCardState.lastQuestionKind = 'question';
           turnCardState.lastQuestionTitle = displayTitle;
           ctx.onToolExecuted?.({
-            name: 'present_question',
+            name: 'present',
             summary: `轻声确认：${displayTitle}`,
             ok: true,
+            meta: { kind: 'question', card_kind },
           });
+          ctx.flushEvents();
           return {
             ok: true,
+            kind: 'question',
             card_id: cardId,
             message_id: msgId,
             question_count: normalizedQuestions.length,
           };
         }
 
-        withImmediateTx(ctx.db, () => {
-          ctx.db
-            .prepare(
-              `INSERT INTO interaction_cards (
-                 id, thread_id, message_id, run_id, approval_id, card_kind, title,
-                 questions_json, status, blocks_presence, expires_at, created_at, updated_at
-               ) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, 'pending', 0, ?, ?, ?)`,
-            )
-            .run(
-              cardId,
-              ctx.threadId,
-              msgId,
-              card_kind,
-              displayTitle,
-              JSON.stringify(normalizedQuestions),
-              expiresAt,
-              nowIso,
-              nowIso,
-            );
-
-          ctx.db
-            .prepare(
-              `INSERT INTO messages (
-                 id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at
-               ) VALUES (?, ?, 'card', ?, NULL, NULL, 1, ?)`,
-            )
-            .run(msgId, ctx.threadId, JSON.stringify(contentPayload), nowIso);
-
-          appendEventLog(ctx.db, {
-            eventType: 'card.updated',
-            entityType: 'card',
-            entityId: cardId,
-            payload: {
-              card_id: cardId,
-              message_id: msgId,
-              thread_id: ctx.threadId,
-              status: 'pending',
-            },
-            createdAt: nowIso,
-          });
-          appendEventLog(ctx.db, {
-            eventType: 'message.created',
-            entityType: 'message',
-            entityId: msgId,
-            payload: {
-              message_id: msgId,
-              thread_id: ctx.threadId,
-              role: 'card',
-              content: contentPayload,
-            },
-            createdAt: nowIso,
-          });
-        });
-
-        turnCardState.emittedQuestionCardInTurn = true;
-        turnCardState.lastQuestionKind = 'question';
-        turnCardState.lastQuestionTitle = displayTitle;
-        ctx.onToolExecuted?.({
-          name: 'present_question',
-          summary: `轻声确认：${displayTitle}`,
-          ok: true,
-        });
-        ctx.flushEvents();
-        return {
-          ok: true,
-          card_id: cardId,
-          message_id: msgId,
-          question_count: normalizedQuestions.length,
-        };
-      },
-    }),
-
-    present_media: tool({
-      description: TOOL_REGISTRY['present_media']!.description,
-      inputSchema: z.object({
-        title: z.string().max(160).optional(),
-        blocks: z.array(PresentMediaBlockSchema).min(1).max(12).optional(),
-        library_item_ids: z.array(z.string().min(1).max(128)).min(1).max(12).optional(),
-        asset_ids: z.array(z.string().min(1).max(128)).min(1).max(12).optional(),
-        asset_paths: z.array(z.string().min(1).max(300)).min(1).max(12).optional(),
-      }),
-      execute: async ({ title, blocks, library_item_ids, asset_ids, asset_paths }) => {
+        // kind === 'media'
+        const { title, blocks, library_item_ids, asset_ids, asset_paths } = input;
         const manifest = resolveAvatarAssetManifest(ctx.db);
         const stateByKey = new Map(manifest.states.map((entry) => [entry.state, entry]));
         const pathEntries = new Map<
@@ -1593,10 +1790,10 @@ export function createWorkspaceSystemTools(
           return {
             ok: false,
             error: appBundleFileBlocked
-              ? 'present_media rejected the whole call because an app bundle contains multiple files or backend dependencies and cannot be exported as a single runnable HTML file. Nothing was emitted; show the app with an explicit board_preview block instead of a file block.'
+              ? 'present(kind="media") rejected the whole call because an app bundle contains multiple files or backend dependencies and cannot be exported as a single runnable HTML file. Nothing was emitted; show the app with an explicit board_preview block instead of a file block.'
               : involvesUnknownAsset
                 ? 'Some asset references could not be presented; nothing was emitted. Use only the available manifest asset IDs or paths.'
-                : 'present_media rejected the whole call because some items were invalid; nothing was emitted. Fix the listed issues and retry.',
+                : 'present(kind="media") rejected the whole call because some items were invalid; nothing was emitted. Fix the listed issues and retry.',
             issues,
             rendered_count: 0,
             ...(involvesUnknownAsset
@@ -1607,7 +1804,7 @@ export function createWorkspaceSystemTools(
                     ...manifest.extraAssetIds,
                   ],
                   available_asset_paths: [...pathEntries.keys()].slice(0, 24),
-                  hint: 'For your avatar call present_media({ asset_ids: ["avatar:all"] }); choose asset IDs or paths from available_asset_ids/available_asset_paths.',
+                  hint: 'For your avatar call present({ kind: "media", asset_ids: ["avatar:all"] }); choose asset IDs or paths from available_asset_ids/available_asset_paths.',
                 }
               : appBundleFileBlocked
                 ? {
@@ -1637,7 +1834,7 @@ export function createWorkspaceSystemTools(
             ],
             available_asset_paths: [...pathEntries.keys()].slice(0, 24),
             recent_library_items: recent,
-            hint: 'For your avatar call present_media({ asset_ids: ["avatar:all"] }). For unambiguous Collection media/documents pass library_item_ids[]; for a single-file HTML app send an explicit file block with its library_item_id or show the app with an explicit board_preview block; multi-file or backend-dependent apps can only be shown with board_preview.',
+            hint: 'For your avatar call present({ kind: "media", asset_ids: ["avatar:all"] }). For unambiguous Collection media/documents pass library_item_ids[]; for a single-file HTML app send an explicit file block with its library_item_id or show the app with an explicit board_preview block; multi-file or backend-dependent apps can only be shown with board_preview.',
           };
         }
 
@@ -1652,12 +1849,14 @@ export function createWorkspaceSystemTools(
         }
         ctx.onBlocksEmitted?.(rendered);
         ctx.onToolExecuted?.({
-          name: 'present_media',
+          name: 'present',
           summary: `呈递内容 (${rendered.length})`,
           ok: true,
+          meta: { kind: 'media', rendered_count: rendered.length },
         });
         return {
           ok: true,
+          kind: 'media',
           rendered_count: rendered.length,
           block_types: rendered.map((block) => block.type),
           ...(issues.length > 0 ? { issues } : {}),

@@ -737,7 +737,12 @@ export async function buildEpisodeFromBlock(input: {
   const chunks = chunkBlockEntries(nonEmpty);
   const chunkSections: EpisodeSections[] = [];
   let allModel = chunks.length > 0;
-  const gatewayReady = Boolean(input.gateway) && input.gateway?.isTierReady('fast_cheap') === true;
+  const gatewayReady = Boolean(
+    input.gateway &&
+      (typeof input.gateway.isScenarioReady === 'function'
+        ? input.gateway.isScenarioReady('steward')
+        : input.gateway.isTierReady('fast_cheap')),
+  );
 
   for (const chunk of chunks) {
     const fallbackEntries: EpisodeBlockMessage[] = chunk.map((entry, idx) => ({

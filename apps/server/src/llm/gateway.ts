@@ -1,5 +1,9 @@
 import type { EmbeddingModel, LanguageModel } from 'ai';
-import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
+import {
+  AiloraError,
+  CredentialHandleSchema,
+  type ModelModalCapabilities,
+} from '@ailora/protocol';
 
 import { appendAuditLog } from '../db/index.js';
 import {
@@ -297,6 +301,56 @@ export class ModelGateway {
       : undefined;
     const handle = linked?.credentialHandle ?? media.credentialHandle;
     return this.options.vault.listHandles().includes(handle);
+  }
+
+  /**
+   * Projects the active scenario route's runtime multimodal capabilities (`{ vision, pdf, audio, video }`)
+   * strictly from `llm/catalog.ts` (`InferredModelMeta.capabilities`) — zero hardcoded model names.
+   */
+  getModelModalCapabilities(
+    scenario: ModelScenario = 'dialogue',
+    fallbackTier: Exclude<ModelTier, 'embedding'> = 'balanced',
+  ): ModelModalCapabilities {
+    const { inferred } = this.getPrimaryRouteMeta(scenario, fallbackTier);
+    return {
+      vision: Boolean(inferred.capabilities.vision),
+      pdf: Boolean(inferred.capabilities.pdf),
+      audio: Boolean(inferred.capabilities.audio),
+      video: Boolean(inferred.capabilities.video),
+    };
+  }
+
+  /**
+   * Finds a user-configured, ready chat route declaring `vision: true` (zero hardcoded model
+   * names, zero silent cloud fallback). Returns `null` when no configured model supports vision.
+   */
+  findConfiguredVisionRoute(): {
+    readonly tier: Exclude<ModelTier, 'embedding'>;
+    readonly scenario: ModelScenario;
+    readonly route: ModelRouteCandidate;
+  } | null {
+    if (this.modelConfigError) return null;
+    if (!this.options.resolveLanguageModel && !this.options.vault.isUnlocked) return null;
+    const checks: ReadonlyArray<{
+      readonly tier: Exclude<ModelTier, 'embedding'>;
+      readonly scenario: ModelScenario;
+    }> = [
+      { tier: 'balanced', scenario: 'dialogue' },
+      { tier: 'deep', scenario: 'creation' },
+      { tier: 'fast_cheap', scenario: 'quick' },
+    ];
+    for (const entry of checks) {
+      try {
+        for (const binding of this.getBindingsForScenario(entry.scenario, entry.tier)) {
+          if (inferModelCapabilities(binding.candidate).capabilities.vision) {
+            return { tier: entry.tier, scenario: entry.scenario, route: binding.candidate };
+          }
+        }
+      } catch {
+        // Try next configured tier cleanly.
+      }
+    }
+    return null;
   }
 
   getPrimaryRouteMeta(

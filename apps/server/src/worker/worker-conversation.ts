@@ -1,6 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ModelMessage } from 'ai';
 import { AiloraError, type SubagentRole } from '@ailora/protocol';
+import {
+  maskOldVisualObservations,
+  type MaskableModelMessage,
+} from '../config/context-masking.js';
 import { withImmediateTx } from '../db/index.js';
 import { completeMissingToolResults } from '../llm/index.js';
 import type { WorkerTaskSpec } from './adapter.js';
@@ -91,6 +95,12 @@ export function compactPersistentMessages(
 
   const total = systemTokens + estimateMessagesTokens(messages);
   if (total <= triggerTokens || messages.length <= 2) return;
+  // ADR-0123: strip raw pixels from old temporary visual observations before folding turns.
+  const visualClean = maskOldVisualObservations(
+    messages as unknown as readonly MaskableModelMessage[],
+    { keepTrailingCount: 0 },
+  ) as unknown as ModelMessage[];
+  messages.splice(0, messages.length, ...visualClean);
   // Group each assistant message with all immediately following tool-result messages so a
   // fold boundary can never leave an orphan `tool` message after the compaction note.
   const units: Array<{ readonly start: number; readonly end: number; readonly tokens: number }> =
@@ -543,4 +553,127 @@ export function resolveTransientRoundRecoveryDelayMs(params: {
   if (!canAutoResume) return null;
   const backoffSchedule = transientRecoveryBackoffMs ?? DEFAULT_TRANSIENT_RECOVERY_BACKOFF_MS;
   return backoffSchedule[transientRoundRecoveries] ?? 5_000;
+}
+
+// =============================================================================
+// ADR-0123 Seamless Subagent Resume (`worker_conversation_v1`)
+// =============================================================================
+
+export interface PersistedSubagentConversationV1 {
+  readonly template: string;
+  readonly workspaceCwd: string;
+  readonly messages: ModelMessage[];
+  readonly stepIndex: number;
+  readonly updatedAt: string;
+}
+
+/**
+ * Persists a subagent's `AgentLoop` trajectory under `run_context.worker_conversation_v1`
+ * after masking old temporary visual pixels so paused/awaiting_user/interrupted/failed/completed
+ * subagents resume seamlessly with full prior context and workspace cwd.
+ */
+export function saveSubagentConversationV1(
+  db: DatabaseSync,
+  input: {
+    readonly runId: string;
+    readonly template: string;
+    readonly workspaceCwd: string;
+    readonly messages: readonly ModelMessage[];
+    readonly stepIndex: number;
+    readonly nowIso?: string | undefined;
+  },
+): void {
+  if (input.messages.length === 0) return;
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  let toPersist = maskOldVisualObservations(
+    input.messages as unknown as readonly MaskableModelMessage[],
+    { keepTrailingCount: 0 },
+  ) as unknown as ModelMessage[];
+
+  const serialize = (msgs: readonly ModelMessage[]): string =>
+    JSON.stringify({
+      version: 1,
+      mode: 'subagent_v1',
+      template: input.template,
+      workspace_cwd: input.workspaceCwd,
+      persisted_step_index: input.stepIndex,
+      updated_at: nowIso,
+      messages: msgs,
+    });
+
+  let payload = serialize(toPersist);
+  if (payload.length > MAX_PERSISTED_CONVERSATION_CHARS) {
+    for (const [triggerTok, targetTok] of [
+      [120_000, 60_000],
+      [60_000, 24_000],
+      [20_000, 8_000],
+      [1, 1],
+    ] as const) {
+      if (payload.length <= MAX_PERSISTED_CONVERSATION_CHARS) break;
+      compactPersistentMessages(toPersist, '', triggerTok, targetTok);
+      payload = serialize(toPersist);
+    }
+  }
+  if (payload.length > MAX_PERSISTED_CONVERSATION_CHARS) {
+    const perMessageCap = Math.max(
+      4_000,
+      Math.floor((MAX_PERSISTED_CONVERSATION_CHARS - 8_000) / Math.max(1, toPersist.length)),
+    );
+    toPersist = toPersist.map((m) => clipOversizedMessageForStorage(m, perMessageCap));
+    payload = serialize(toPersist);
+  }
+  if (payload.length > MAX_PERSISTED_CONVERSATION_CHARS) return;
+
+  withImmediateTx(db, () => {
+    db.prepare(
+      `INSERT INTO run_context (run_id, key, value_json, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    ).run(input.runId, WORKER_CONVERSATION_CONTEXT_KEY, payload, nowIso);
+  });
+}
+
+/**
+ * Loads a persisted subagent `worker_conversation_v1` trajectory for seamless resume, repairing
+ * any interrupted assistant tool-call gaps via `completeMissingToolResults`.
+ */
+export function loadSubagentConversationV1(
+  db: DatabaseSync,
+  runId: string,
+): PersistedSubagentConversationV1 | null {
+  try {
+    const row = db
+      .prepare('SELECT value_json, updated_at FROM run_context WHERE run_id = ? AND key = ?')
+      .get(runId, WORKER_CONVERSATION_CONTEXT_KEY) as
+      | { value_json: string; updated_at: string }
+      | undefined;
+    if (!row || row.value_json.length > MAX_PERSISTED_CONVERSATION_CHARS) return null;
+    const parsed = JSON.parse(row.value_json) as Record<string, unknown>;
+    if (parsed['version'] !== 1) return null;
+    const rawMessages = parsed['messages'];
+    if (!Array.isArray(rawMessages) || rawMessages.length === 0) return null;
+    if (!rawMessages.every(isResumableModelMessage)) return null;
+    const template = typeof parsed['template'] === 'string' ? parsed['template'] : 'worker';
+    const workspaceCwd =
+      typeof parsed['workspace_cwd'] === 'string'
+        ? parsed['workspace_cwd']
+        : typeof parsed['workspace_subdir'] === 'string'
+          ? parsed['workspace_subdir']
+          : '';
+    const stepIndex =
+      typeof parsed['persisted_step_index'] === 'number' &&
+      Number.isFinite(parsed['persisted_step_index'])
+        ? Math.trunc(parsed['persisted_step_index'])
+        : 0;
+    return {
+      template,
+      workspaceCwd,
+      messages: completeMissingToolResults(rawMessages as ModelMessage[]),
+      stepIndex,
+      updatedAt:
+        typeof parsed['updated_at'] === 'string' ? parsed['updated_at'] : row.updated_at,
+    };
+  } catch {
+    return null;
+  }
 }

@@ -2021,11 +2021,14 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
         },
       });
 
+      // ADR-0123 Pillar B: 100% user-selected model & reasoning_effort honesty (zero silent economy downgrade).
       expect(gateway.getPrimaryRouteMeta('dialogue').route?.reasoningEffort).toBe('high');
       expect(gateway.getPrimaryRouteMeta('steward', 'fast_cheap').route?.reasoningEffort).toBe(
-        'off',
+        'high',
       );
-      expect(gateway.getPrimaryRouteMeta('quick', 'fast_cheap').route?.reasoningEffort).toBe('off');
+      expect(gateway.getPrimaryRouteMeta('quick', 'fast_cheap').route?.reasoningEffort).toBe(
+        'high',
+      );
       expect(gateway.hasMediaGenerationReady()).toBe(true);
 
       // Explicit per-tier scenarioReasoning overrides model default effort across all scenarios
@@ -3869,7 +3872,7 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
     }
   });
 
-  it('applies explicit dialogue/creation/lightweight tiers and unified lightweight auto-economy', async () => {
+  it('applies explicit per-scenario reasoning levels without silent economy downgrade (ADR-0123)', async () => {
     const h = await setupGateway(
       makeConfig({
         scenarioReasoning: {
@@ -3904,13 +3907,13 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
           (section?.['thinking'] as { type?: string } | undefined)?.type
         );
       });
-      // ADR-0116 K5: `quick` is decoupled from `watch`/`steward`; unset watch/steward resolve economy (`disabled`).
-      expect(efforts).toEqual(['low', 'max', 'high', 'disabled', 'disabled']);
+      // ADR-0123: zero silent economy downgrade — unset watch/steward honor prof_light's configured 'default' (provider default, never forced to 'disabled').
+      expect(efforts).toEqual(['low', 'max', 'high', undefined, undefined]);
 
-      // Explicit `quick: 'default'` means auto economy while `watch`/`steward` follow their own explicit config.
+      // Explicit `disabled` still disables reasoning when user explicitly opts in, while `'default'` honors the model default.
       await h.gateway.updateProvidersV2Config({
         ...h.gateway.getProvidersV2Config(),
-        scenarioReasoning: { quick: 'default', watch: 'low', steward: 'low' },
+        scenarioReasoning: { quick: 'disabled', watch: 'low', steward: 'default' },
       });
       h.calls.length = 0;
       for (const scenario of ['quick', 'watch', 'steward'] as const) {
@@ -3928,14 +3931,12 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
       expect(h.calls[1]?.providerOptions).toEqual({
         ailoraCompatible: { thinking: { type: 'enabled' }, reasoning_effort: 'low' },
       });
-      expect(h.calls[2]?.providerOptions).toEqual({
-        ailoraCompatible: { thinking: { type: 'enabled' }, reasoning_effort: 'low' },
-      });
+      expect(h.calls[2]?.providerOptions).toBeUndefined();
 
-      // Setting `watch: 'high'` does NOT leak into `quick` (ADR-0116 K5).
+      // Setting `watch: 'low'` does NOT leak into `quick` (unset `quick` honors prof_light's configured 'default').
       await h.gateway.updateProvidersV2Config({
         ...h.gateway.getProvidersV2Config(),
-        scenarioReasoning: { watch: 'high' },
+        scenarioReasoning: { watch: 'low' },
       });
       h.calls.length = 0;
       await h.gateway.generateText({
@@ -3945,9 +3946,7 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
         traceId: 'tr_legacy_watch',
         prompt: 'hi',
       });
-      expect(h.calls[0]?.providerOptions).toEqual({
-        ailoraCompatible: { thinking: { type: 'disabled' } },
-      });
+      expect(h.calls[0]?.providerOptions).toBeUndefined();
     } finally {
       await h.cleanup();
     }

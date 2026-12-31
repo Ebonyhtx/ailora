@@ -4,11 +4,27 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { ModelMessage } from 'ai';
 import { defangUntrustedMarkup, wrapUntrustedWorkspaceFile } from '@ailora/protocol';
 import { projectModelText, type ModelGateway, type ModelScenario } from '../llm/index.js';
+import {
+  assertPairedToolMessagesIntegrity,
+  compactPairedModelMessages,
+  maskModelTrajectoryObservations,
+  maskOldVisualObservations,
+  spillOversizedToolOutput,
+} from '../config/context-masking.js';
 import { readRunContextJson, writeRunContextJson } from './run-state.js';
 
+export {
+  assertPairedToolMessagesIntegrity,
+  compactPairedModelMessages,
+  maskModelTrajectoryObservations,
+  maskOldVisualObservations,
+  spillOversizedToolOutput,
+};
+
 export const DEFAULT_WORKER_CONTEXT_WINDOW = 128_000;
-export const WORKER_COMPACTION_TRIGGER_RATIO = 0.7;
-export const WORKER_COMPACTION_TARGET_RATIO = 0.45;
+export const WORKER_COMPACTION_ASYNC_SOFT_RATIO = 0.6;
+export const WORKER_COMPACTION_TRIGGER_RATIO = 0.75;
+export const WORKER_COMPACTION_TARGET_RATIO = 0.4;
 
 export interface WorkerCompactionThresholds {
   readonly contextWindow: number;

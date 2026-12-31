@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { ModelMessage, ToolSet } from 'ai';
 import type {
   AgentProfileCard,
   ContentBlock,
@@ -10,6 +11,7 @@ import type {
   RunStore,
   RuntimeProgressEvent,
 } from '../../orchestrator/index.js';
+import type { SubagentRuntimePort } from '../../orchestrator/subagent-tools.js';
 import type { IdentityAndMarkdownProjector } from '../../steward/index.js';
 import type { CapabilityBridge, FetchRemoteSkillSourceFn } from '../workspace-tools.js';
 
@@ -80,6 +82,12 @@ export interface InteractionToolsContext {
     (() => Promise<readonly AgentProfileCard[]> | readonly AgentProfileCard[]) | undefined;
   /** Read-only check for whether non-whitespace visible prose was emitted before a tool step in this turn. */
   readonly hasEmittedVisibleTextBeforeTool?: (() => boolean) | undefined;
+  /** ADR-0123: Optional async subagent runtime backing `spawn_subagent`/`send_message`/`manage_subagents`. */
+  readonly subagentRuntime?: SubagentRuntimePort | undefined;
+  /** ADR-0123: Optional main workspace tools (`read`/`write`/`edit`/`glob`/`grep`/`shell`/`web_search`/`read_skill`/`publish`/`mcp`). */
+  readonly mainWorkspaceTools?: ToolSet | undefined;
+  /** ADR-0123: Optional main-thread message snapshot provider for `spawn_subagent(context_mode="fork")`. */
+  readonly getMainMessages?: (() => readonly ModelMessage[]) | undefined;
 }
 
 export interface TurnCardState {

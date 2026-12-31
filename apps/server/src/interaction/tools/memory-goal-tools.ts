@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { tool, type ToolSet } from 'ai';
-import { z } from 'zod';
 import type { AgentProfileCard } from '@ailora/protocol';
 import {
-  MAX_USER_REQUEST_CHARS,
-  PlainEmailAddressSchema,
-  RECALL_EPISODES_MAX_OUTPUT_BYTES,
-  RecallEpisodesInputSchema,
+  ManageGoalsInputSchema,
+  ManageSchedulesInputSchema,
+  RECALL_MAX_OUTPUT_BYTES,
+  RecallInputSchema,
   TOOL_REGISTRY,
   clipUntrustedText,
   normalizeEmailRecipientList,
@@ -29,7 +28,7 @@ import {
 } from '../../steward/index.js';
 import { cleanModelText, latestUserMessageText } from '../tool-helpers.js';
 import { MAX_RECALL_MESSAGE_CHARS, recallMessages } from '../message-recall.js';
-import { redactRunLogText } from '../run-log-recall.js';
+import { recallRunLogs, redactRunLogText, type RecalledRunLog } from '../run-log-recall.js';
 import { resolveDelegateRuntimeSelection } from './delegate-runtime.js';
 import { resolveUserTimezone, type InteractionToolsContext, type TurnCardState } from './shared.js';
 
@@ -99,27 +98,16 @@ export function createMemoryGoalTools(
   ctx: InteractionToolsContext,
   turnCardState: TurnCardState,
 ): {
-  readonly recall_messages: ToolSet[string];
-  readonly recall_episodes: ToolSet[string];
-  readonly manage_watch?: ToolSet[string];
-  readonly manage_commitment: ToolSet[string];
+  readonly recall: ToolSet[string];
+  readonly manage_goals?: ToolSet[string];
+  readonly manage_schedules: ToolSet[string];
 } {
-  const manageWatch =
+  const manageGoals =
     ctx.originChannel === 'inbound_email'
       ? undefined
       : tool({
-          description: TOOL_REGISTRY['manage_watch']!.description,
-          inputSchema: z.object({
-            action: z
-              .enum(['create', 'add_subgoal', 'update', 'complete', 'reopen'])
-              .default('create'),
-            kind: z.enum(['goal', 'tracker']).optional(),
-            goal_id: z.string().min(1).optional(),
-            parent_id: z.string().min(1).optional(),
-            routine_id: z.string().min(1).optional(),
-            title: z.string().min(1).max(160).optional(),
-            subtitle: z.string().max(300).nullable().optional(),
-          }),
+          description: TOOL_REGISTRY['manage_goals']!.description,
+          inputSchema: ManageGoalsInputSchema,
           execute: async ({ action, kind, goal_id, parent_id, routine_id, title, subtitle }) => {
             if (ctx.originChannel === 'inbound_email') {
               return {
@@ -286,7 +274,7 @@ export function createMemoryGoalTools(
                 });
               });
               ctx.onToolExecuted?.({
-                name: 'manage_watch',
+                name: 'manage_goals',
                 summary: `${resolvedParent ? '添入子关注' : '收入关注'}：${cleanTitle}`,
                 ok: true,
               });
@@ -382,7 +370,7 @@ export function createMemoryGoalTools(
               }
             });
             ctx.onToolExecuted?.({
-              name: 'manage_watch',
+              name: 'manage_goals',
               summary: `${action === 'complete' ? '完成关注' : '更新关注'}：${cleanedTitle || target.title}`,
               ok: true,
             });
@@ -400,152 +388,206 @@ export function createMemoryGoalTools(
         });
 
   return {
-    recall_messages: tool({
-      description: TOOL_REGISTRY['recall_messages']!.description,
-      inputSchema: z.object({
-        query: z.string().min(1).max(200).optional(),
-        message_id: z.string().min(1).max(128).optional(),
-        after: z.string().datetime({ offset: true }).optional(),
-        before: z.string().datetime({ offset: true }).optional(),
-        limit: z.number().int().min(1).max(12).default(6),
-        scope: z.enum(['thread', 'all']).default('thread'),
-      }),
-      execute: async ({ query, message_id, after, before, limit, scope }) => {
-        const timeZone = resolveUserTimezone(ctx.db);
-        const messages = recallMessages({
-          db: ctx.db,
-          threadId: ctx.threadId,
-          timeZone,
-          ...(query ? { query } : {}),
-          ...(message_id ? { messageId: message_id } : {}),
-          ...(after ? { after } : {}),
-          ...(before ? { before } : {}),
-          limit,
-          scope,
-          ...(message_id ? { maxTextChars: MAX_RECALL_MESSAGE_CHARS } : {}),
-        });
-        return { ok: true, time_zone: timeZone, count: messages.length, messages };
-      },
-    }),
-
-    recall_episodes: tool({
-      description: TOOL_REGISTRY['recall_episodes']!.description,
-      inputSchema: RecallEpisodesInputSchema,
+    recall: tool({
+      description: TOOL_REGISTRY['recall']!.description,
+      inputSchema: RecallInputSchema,
       execute: async (rawInput) => {
-        const parsed = RecallEpisodesInputSchema.safeParse(rawInput);
+        const parsed = RecallInputSchema.safeParse(rawInput);
         if (!parsed.success) {
           return {
             ok: false,
             error_code: 'ERR_VALIDATION',
-            error: 'Invalid recall_episodes parameters',
+            error: parsed.error.issues[0]?.message ?? 'Invalid recall parameters',
             retryable: false,
-            count: 0,
-            has_more: false,
-            next_before_seq: null,
-            output_truncated: false,
-            episodes: [],
           };
         }
-        if (parsed.data.scope === 'all' && parsed.data.before_seq !== undefined) {
+        const {
+          scope,
+          query,
+          message_id,
+          run_id,
+          status,
+          after,
+          before,
+          before_seq,
+          limit,
+          thread_scope,
+        } = parsed.data;
+        if (scope === 'episodes' && thread_scope === 'all' && before_seq !== undefined) {
           return {
             ok: false,
             error_code: 'ERR_VALIDATION',
-            error: 'before_seq is only supported with scope="thread"',
+            error: 'before_seq is only supported with thread_scope="thread"',
             retryable: false,
-            count: 0,
-            has_more: false,
-            next_before_seq: null,
-            output_truncated: false,
-            episodes: [],
           };
         }
-        try {
-          const scope = parsed.data.scope;
-          const queryResult = queryThreadEpisodes({
-            db: ctx.db,
-            threadId: ctx.threadId,
-            ...(parsed.data.query ? { query: parsed.data.query } : {}),
-            ...(scope === 'thread' && parsed.data.before_seq !== undefined
-              ? { beforeSeq: parsed.data.before_seq }
-              : {}),
-            limit: parsed.data.limit,
-            scope,
-          });
-          let hasMore = queryResult.hasMore;
-          let outputTruncated = false;
-          const episodes: RecalledEpisodeEntry[] = [];
-          const computeNextBeforeSeq = (): number | null => {
-            if (scope !== 'thread' || !hasMore) return null;
-            const last = episodes[episodes.length - 1];
-            return last && last.seq > 0 ? last.seq : null;
-          };
-          const makeResult = () => ({
-            ok: true as const,
-            count: episodes.length,
-            has_more: hasMore,
-            next_before_seq: computeNextBeforeSeq(),
-            output_truncated: outputTruncated,
-            episodes: [...episodes],
-          });
 
-          for (const ep of queryResult.episodes) {
-            const entry = buildRecalledEpisodeEntry(ep);
-            const previousCount = episodes.length;
-            episodes.push(entry);
-            while (
-              episodes.length > 0 &&
-              Buffer.byteLength(JSON.stringify(makeResult()), 'utf8') >
-                RECALL_EPISODES_MAX_OUTPUT_BYTES
-            ) {
-              episodes.pop();
-              hasMore = true;
-              outputTruncated = true;
+        const timeZone = resolveUserTimezone(ctx.db);
+        const includeMessages = scope === 'messages' || scope === 'all';
+        const includeEpisodes = scope === 'episodes' || scope === 'all';
+        const includeRuns = scope === 'runs' || scope === 'all';
+
+        const messages = includeMessages
+          ? [
+              ...recallMessages({
+                db: ctx.db,
+                threadId: ctx.threadId,
+                timeZone,
+                ...(query ? { query } : {}),
+                ...(message_id ? { messageId: message_id } : {}),
+                ...(after ? { after } : {}),
+                ...(before ? { before } : {}),
+                limit,
+                scope: thread_scope,
+                ...(message_id ? { maxTextChars: MAX_RECALL_MESSAGE_CHARS } : {}),
+              }),
+            ]
+          : [];
+
+        const episodes: RecalledEpisodeEntry[] = [];
+        let episodesHasMore = false;
+        if (includeEpisodes) {
+          try {
+            const epResult = queryThreadEpisodes({
+              db: ctx.db,
+              threadId: ctx.threadId,
+              ...(query ? { query } : {}),
+              ...(thread_scope === 'thread' && before_seq !== undefined
+                ? { beforeSeq: before_seq }
+                : {}),
+              limit: Math.min(limit, 6),
+              scope: thread_scope,
+            });
+            episodesHasMore = epResult.hasMore;
+            for (const ep of epResult.episodes) {
+              episodes.push(buildRecalledEpisodeEntry(ep));
             }
-            if (episodes.length === previousCount) break;
+          } catch {
+            if (scope === 'episodes') {
+              return {
+                ok: false,
+                error_code: 'ERR_RECALL_EPISODES',
+                error: 'Episode recall unavailable',
+                retryable: true,
+              };
+            }
           }
-
-          return makeResult();
-        } catch {
-          return {
-            ok: false,
-            error_code: 'ERR_RECALL_EPISODES',
-            error: 'Episode recall unavailable',
-            retryable: true,
-            count: 0,
-            has_more: false,
-            next_before_seq: null,
-            output_truncated: false,
-            episodes: [],
-          };
         }
+
+        let logs: RecalledRunLog[] = [];
+        let runsHasMore = false;
+        if (includeRuns) {
+          try {
+            const runResult = recallRunLogs({
+              db: ctx.db,
+              threadId: ctx.threadId,
+              ...(run_id ? { runId: run_id } : {}),
+              ...(query ? { query } : {}),
+              ...(status ? { status } : {}),
+              ...(after ? { after } : {}),
+              ...(before ? { before } : {}),
+              limit: Math.min(limit, 8),
+              scope: thread_scope,
+            });
+            runsHasMore = runResult.has_more;
+            logs = [...runResult.logs];
+            // Preserve hidden `workspace` thread isolation when scanning across all threads.
+            if (thread_scope === 'all' && logs.length > 0) {
+              const workspaceRunIds = new Set<string>();
+              try {
+                const wsRows = ctx.db
+                  .prepare("SELECT id FROM runs WHERE thread_id = 'workspace'")
+                  .all() as Array<{ id: string }>;
+                for (const r of wsRows) workspaceRunIds.add(r.id);
+              } catch {
+                // ignore
+              }
+              if (workspaceRunIds.size > 0) {
+                logs = logs.filter((entry) => !workspaceRunIds.has(entry.run_id));
+              }
+            }
+          } catch {
+            if (scope === 'runs') {
+              return {
+                ok: false,
+                error_code: 'ERR_RECALL_RUN_LOGS',
+                error: 'Run log recall unavailable',
+                retryable: true,
+              };
+            }
+          }
+        }
+
+        let outputTruncated = false;
+        let hasMore = episodesHasMore || runsHasMore;
+        const computeNextBeforeSeq = (): number | null => {
+          if (!includeEpisodes || thread_scope !== 'thread' || !episodesHasMore) return null;
+          const last = episodes[episodes.length - 1];
+          return last && last.seq > 0 ? last.seq : null;
+        };
+        const makeResult = () => ({
+          ok: true as const,
+          scope,
+          thread_scope,
+          time_zone: timeZone,
+          count:
+            (includeMessages ? messages.length : 0) +
+            (includeEpisodes ? episodes.length : 0) +
+            (includeRuns ? logs.length : 0),
+          has_more: hasMore,
+          output_truncated: outputTruncated,
+          ...(includeMessages ? { messages: [...messages] } : {}),
+          ...(includeEpisodes
+            ? { episodes: [...episodes], next_before_seq: computeNextBeforeSeq() }
+            : {}),
+          ...(includeRuns ? { logs: [...logs] } : {}),
+        });
+
+        while (Buffer.byteLength(JSON.stringify(makeResult()), 'utf8') > RECALL_MAX_OUTPUT_BYTES) {
+          const candidates: Array<{ key: 'logs' | 'episodes' | 'messages'; size: number }> = [];
+          if (logs.length > 0) {
+            candidates.push({
+              key: 'logs',
+              size: Buffer.byteLength(JSON.stringify(logs[logs.length - 1]), 'utf8'),
+            });
+          }
+          if (episodes.length > 0) {
+            candidates.push({
+              key: 'episodes',
+              size: Buffer.byteLength(JSON.stringify(episodes[episodes.length - 1]), 'utf8'),
+            });
+          }
+          if (messages.length > 0) {
+            candidates.push({
+              key: 'messages',
+              size: Buffer.byteLength(JSON.stringify(messages[messages.length - 1]), 'utf8'),
+            });
+          }
+          if (candidates.length === 0) break;
+          candidates.sort((a, b) => b.size - a.size);
+          const drop = candidates[0]!.key;
+          if (drop === 'logs') {
+            logs.pop();
+            runsHasMore = true;
+          } else if (drop === 'episodes') {
+            episodes.pop();
+            episodesHasMore = true;
+          } else {
+            messages.pop();
+          }
+          hasMore = true;
+          outputTruncated = true;
+        }
+
+        return makeResult();
       },
     }),
 
-    ...(manageWatch ? { manage_watch: manageWatch } : {}),
+    ...(manageGoals ? { manage_goals: manageGoals } : {}),
 
-    manage_commitment: tool({
-      description: TOOL_REGISTRY['manage_commitment']!.description,
-      inputSchema: z.object({
-        action: z
-          .enum(['create_once', 'create_recurring', 'pause', 'resume'])
-          .default('create_once'),
-        kind: z.enum(['reminder', 'agent']).default('reminder'),
-        permission_mode: z.enum(['auto', 'ask']).default('auto'),
-        runtime_backend: z.enum(['builtin', 'acp', 'a2a']).optional(),
-        target_agent: z.string().min(1).max(160).optional(),
-        title: z.string().min(1).max(100).optional(),
-        reminder_text: z.string().max(MAX_USER_REQUEST_CHARS).optional(),
-        delay_minutes: z.number().min(0.25).max(10_080).optional(),
-        run_at_iso: z.string().datetime({ offset: true }).optional(),
-        cron_expr: z.string().min(3).max(64).optional(),
-        goal_id: z.string().min(1).optional(),
-        routine_id: z.string().min(1).optional(),
-        track_in_watch: z.boolean().optional(),
-        goal_title: z.string().min(1).max(160).optional(),
-        goal_subtitle: z.string().max(300).nullable().optional(),
-        expected_recipients: z.array(PlainEmailAddressSchema).max(50).optional(),
-        expected_sites: z.array(z.string().min(1).max(253)).max(20).optional(),
-      }),
+    manage_schedules: tool({
+      description: TOOL_REGISTRY['manage_schedules']!.description,
+      inputSchema: ManageSchedulesInputSchema,
       execute: async ({
         action = 'create_once',
         kind = 'reminder',
@@ -962,7 +1004,7 @@ export function createMemoryGoalTools(
             });
           });
           ctx.onToolExecuted?.({
-            name: 'manage_commitment',
+            name: 'manage_schedules',
             summary: `待确认约定：${cleanTitle}`,
             ok: true,
             meta: {
@@ -991,7 +1033,7 @@ export function createMemoryGoalTools(
             pending_goal: willCreatePendingGoal
               ? { title: resolvedGoalTitle, subtitle: resolvedGoalSubtitle }
               : null,
-            note: 'A confirmation card is already shown in chat and visible to the user, waiting for them to allow automatic runs or ask first before the schedule and its Watch goal are created. Do not call present_question or present_media for this same decision; reply briefly that the card is in chat and wait for the user to choose on it. Never claim the card failed or did not load.',
+            note: 'A confirmation card is already shown in chat and visible to the user, waiting for them to allow automatic runs or ask first before the schedule and its Watch goal are created. Do not call present for this same decision; reply briefly that the card is in chat and wait for the user to choose on it. Never claim the card failed or did not load.',
           };
         };
 
@@ -1043,7 +1085,7 @@ export function createMemoryGoalTools(
           const created = createdResult.routine;
 
           ctx.onToolExecuted?.({
-            name: 'manage_commitment',
+            name: 'manage_schedules',
             summary: `立下定时约定：${cleanTitle}`,
             ok: true,
             meta: { one_shot: true, goal_id: createdResult.goalId },
@@ -1119,7 +1161,7 @@ export function createMemoryGoalTools(
         const created = createdResult.routine;
 
         ctx.onToolExecuted?.({
-          name: 'manage_commitment',
+          name: 'manage_schedules',
           summary: `立下周期约定：${cleanTitle}`,
           ok: true,
           meta: {

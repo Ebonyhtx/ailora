@@ -4,13 +4,18 @@ import {
   AiloraError,
   SpawnRunCommandSchema,
   StepExecutionResultSchema,
+  SubagentInspectSummarySchema,
   deriveRouteDecision,
   isValidRunTransition,
   safeJsonParse,
   shouldEscalateIncident,
+  type RunLane,
   type RunStatus,
   type SpawnRunCommand,
   type StepExecutionResult,
+  type SubagentContextMode,
+  type SubagentInspectSummary,
+  type SubagentIsolation,
 } from '@ailora/protocol';
 import { cancelPendingCheckpointsForRun } from '../approval/index.js';
 import { resolveRunDispatch } from './agent-roles.js';
@@ -64,6 +69,12 @@ export interface RunRow {
   readonly plan_version?: number | undefined;
   readonly acceptance_status?: string | undefined;
   readonly brief_version?: number | undefined;
+  readonly template?: string | null | undefined;
+  readonly lane?: RunLane | undefined;
+  readonly context_mode?: SubagentContextMode | null | undefined;
+  readonly workspace_cwd?: string | null | undefined;
+  readonly isolation?: SubagentIsolation | null | undefined;
+  readonly subagent_name?: string | null | undefined;
   readonly created_at: string;
   readonly updated_at: string;
   readonly completed_at: string | null;
@@ -210,8 +221,10 @@ export class RunStore {
              parent_run_id, agent_role, verification_route, route_rule_id, route_artifact_kind,
              route_criterion_check_ids_json, route_reason_codes_json, route_mapping_version,
              verification_brief_json, route_human_checkpoint_required,
-             route_human_checkpoint_reasons_json, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             route_human_checkpoint_reasons_json,
+             template, lane, context_mode, workspace_cwd, isolation, subagent_name,
+             created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -241,6 +254,12 @@ export class RunStore {
           JSON.stringify(brief),
           routeDecision.human_checkpoint_required ? 1 : 0,
           JSON.stringify(routeDecision.human_checkpoint_reasons),
+          cmd.template ?? null,
+          cmd.lane ?? 'interactive',
+          cmd.context_mode ?? null,
+          cmd.workspace_cwd ?? null,
+          cmd.isolation ?? null,
+          cmd.subagent_name ?? null,
           nowIso,
           nowIso,
         );
@@ -315,6 +334,125 @@ export class RunStore {
       });
 
       return { run: this.requireRun(id), created: true };
+    });
+  }
+
+  /**
+   * ADR-0123 seamless subagent resume: atomically transitions a `paused`, `awaiting_user`,
+   * `interrupted`, `failed`, or recent `completed` subagent run back to `running` inside
+   * `BEGIN IMMEDIATE` so persisted `worker_conversation_v1` and `workspace_cwd` are reused.
+   * Historical `verifier`/`coordinator` rows remain strictly read-only and are rejected.
+   */
+  reopenSubagentRunForResume(
+    runId: string,
+    options?: {
+      readonly reason?: string | undefined;
+      readonly nowIso?: string | undefined;
+    },
+  ): RunRow {
+    const nowIso = options?.nowIso ?? new Date().toISOString();
+    return withImmediateTxIfNeeded(this.db, () => {
+      const current = this.requireRun(runId);
+      if (current.agent_role === 'verifier' || current.agent_role === 'coordinator') {
+        throw new AiloraError(
+          'ERR_AUTH_FORBIDDEN',
+          `Legacy "${current.agent_role}" run "${runId}" is read-only and cannot be resumed`,
+        );
+      }
+      const resumableStatuses: ReadonlySet<RunStatus> = new Set([
+        'paused',
+        'awaiting_user',
+        'interrupted',
+        'failed',
+        'completed',
+      ]);
+      if (!resumableStatuses.has(current.status)) {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          `Subagent run "${runId}" in status "${current.status}" cannot be resumed`,
+        );
+      }
+      this.db
+        .prepare(
+          `UPDATE runs
+           SET status = 'running', completed_at = NULL, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(nowIso, runId);
+      appendEventLog(this.db, {
+        eventType: 'run.updated',
+        entityType: 'run',
+        entityId: runId,
+        payload: {
+          run_id: runId,
+          status: 'running',
+          resumed_from: current.status,
+          ...(options?.reason ? { reason: options.reason } : {}),
+        },
+        createdAt: nowIso,
+      });
+      appendAuditLog(this.db, {
+        actor: 'system:orchestrator',
+        plane: 'orchestrator',
+        action: 'run.status.resumed',
+        targetRef: runId,
+        metadata: {
+          from: current.status,
+          to: 'running',
+          reason: options?.reason ?? 'subagent_resume',
+        },
+        timestamp: nowIso,
+      });
+      return this.requireRun(runId);
+    });
+  }
+
+  /**
+   * Projects a structured `SubagentInspectSummary` for `manage_subagents(action='inspect')`.
+   */
+  getSubagentInspectSummary(runId: string, nowMs = Date.now()): SubagentInspectSummary {
+    const run = this.requireRun(runId);
+    const stepRow = this.db
+      .prepare('SELECT COUNT(*) AS cnt FROM run_steps WHERE run_id = ?')
+      .get(runId) as { cnt: number } | undefined;
+    const stepsCompleted = Math.max(Number(stepRow?.cnt ?? 0), run.current_round);
+    const createdMs = Date.parse(run.created_at);
+    const endMs = run.completed_at ? Date.parse(run.completed_at) : nowMs;
+    const elapsedMs =
+      Number.isFinite(createdMs) && Number.isFinite(endMs)
+        ? Math.max(0, Math.round(endMs - createdMs))
+        : 0;
+    const artifactRows = this.db
+      .prepare(
+        `SELECT storage_path, title FROM library_items
+         WHERE source_run_id = ? AND deleted_at IS NULL
+         ORDER BY created_at ASC LIMIT 50`,
+      )
+      .all(runId) as Array<{ storage_path: string; title: string }>;
+    const writtenFiles = artifactRows.map((row) => row.storage_path || row.title).slice(0, 50);
+    const lastErrorRow = this.db
+      .prepare(
+        `SELECT content FROM agent_messages
+         WHERE run_id = ? AND kind = 'error'
+         ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(runId) as { content: string } | undefined;
+    const lifecycleStatus =
+      run.status === 'escalated' ? 'failed' : run.status;
+
+    return SubagentInspectSummarySchema.parse({
+      run_id: run.id,
+      ...(run.subagent_name ? { subagent_name: run.subagent_name } : {}),
+      ...(run.template ? { template: run.template } : {}),
+      lane: run.lane ?? 'interactive',
+      status: lifecycleStatus,
+      steps_completed: stepsCompleted,
+      elapsed_ms: elapsedMs,
+      written_files: writtenFiles,
+      last_error: lastErrorRow?.content ? lastErrorRow.content.slice(0, 1000) : null,
+      ...(run.workspace_cwd ? { workspace_cwd: run.workspace_cwd } : {}),
+      created_at: run.created_at,
+      updated_at: run.updated_at,
     });
   }
 

@@ -1,0 +1,246 @@
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import {
+  AiloraError,
+  BuiltinSubagentTemplateSchema,
+  CustomSubagentTemplateSlugSchema,
+  SHARED_WORKSPACE_AGENTS_DIR,
+  TOOL_GROUPS,
+  resolveCustomSubagentTools,
+  toolsForSubagentTemplate,
+  type BuiltinSubagentTemplate,
+  type CustomSubagentToolConfig,
+  type SubagentToolsetOptions,
+  type ToolGroupName,
+} from '@ailora/protocol';
+
+const MAX_CUSTOM_TEMPLATE_FILE_BYTES = 32 * 1024;
+const MAX_CUSTOM_TEMPLATE_BODY_CHARS = 3_200;
+
+export interface LoadedCustomSubagentTemplate {
+  readonly slug: string;
+  readonly name: string;
+  readonly description: string;
+  readonly baseTemplate: BuiltinSubagentTemplate;
+  readonly toolConfig: CustomSubagentToolConfig;
+  readonly resolvedTools: readonly string[];
+  readonly bodyMd: string;
+  readonly filePath: string;
+}
+
+interface ParsedFrontmatter {
+  readonly fields: Record<string, string | string[]>;
+  readonly body: string;
+}
+
+function unquoteScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function parseInlineArray(raw: string): string[] {
+  const inner = raw.trim().slice(1, -1).trim();
+  if (!inner) return [];
+  return inner
+    .split(',')
+    .map((item) => unquoteScalar(item))
+    .filter((item) => item.length > 0);
+}
+
+/**
+ * Zero-dependency YAML frontmatter parser for `<dataDir>/workspace/agents/<slug>.md`.
+ * Supports scalar strings, inline `[a, b]` arrays, and block `- item` string arrays.
+ */
+export function parseAgentTemplateMarkdown(rawMarkdown: string): ParsedFrontmatter {
+  const normalized = rawMarkdown.replace(/\r\n/g, '\n');
+  const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(normalized);
+  if (!match) {
+    return { fields: {}, body: normalized.trim() };
+  }
+  const yamlBlock = match[1] ?? '';
+  const body = (match[2] ?? '').trim();
+  const fields: Record<string, string | string[]> = {};
+  const lines = yamlBlock.split('\n');
+  let activeArrayKey: string | null = null;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (trimmed.startsWith('- ') && activeArrayKey) {
+      const item = unquoteScalar(trimmed.slice(2));
+      if (item) {
+        const existing = fields[activeArrayKey];
+        if (Array.isArray(existing)) {
+          existing.push(item);
+        } else {
+          fields[activeArrayKey] = [item];
+        }
+      }
+      continue;
+    }
+    activeArrayKey = null;
+    const colon = trimmed.indexOf(':');
+    if (colon <= 0) continue;
+    const key = trimmed.slice(0, colon).trim().toLowerCase();
+    const rawVal = trimmed.slice(colon + 1).trim();
+    if (!rawVal) {
+      fields[key] = [];
+      activeArrayKey = key;
+    } else if (rawVal.startsWith('[') && rawVal.endsWith(']')) {
+      fields[key] = parseInlineArray(rawVal);
+    } else {
+      fields[key] = unquoteScalar(rawVal);
+    }
+  }
+  return { fields, body };
+}
+
+function asStringArray(value: string | string[] | undefined): string[] {
+  if (!value) return [];
+  if (Array.isArray(value)) return value.map((v) => v.trim()).filter(Boolean);
+  return value
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean);
+}
+
+function isKnownToolGroup(name: string): name is ToolGroupName {
+  return Object.prototype.hasOwnProperty.call(TOOL_GROUPS, name);
+}
+
+export function resolveWorkspaceAgentsDir(workspaceRoot: string): string {
+  return join(resolve(workspaceRoot), SHARED_WORKSPACE_AGENTS_DIR);
+}
+
+/**
+ * Loads and validates a custom workspace subagent template from `<workspaceRoot>/agents/<slug>.md`,
+ * strictly enforcing `CustomSubagentTemplateSlugSchema`, rejecting symlinks/traversal, and
+ * resolving effective tools via `resolveCustomSubagentTools` (always subtracting
+ * `SUBAGENT_FORBIDDEN_TOOL_NAMES` and guaranteeing `send_message`).
+ */
+export function loadCustomSubagentTemplate(
+  workspaceRoot: string,
+  slug: string,
+  options?: Omit<SubagentToolsetOptions, 'customConfig'> | undefined,
+): LoadedCustomSubagentTemplate | null {
+  const parsedSlug = CustomSubagentTemplateSlugSchema.safeParse(slug);
+  if (!parsedSlug.success) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      parsedSlug.error.issues[0]?.message ?? `Invalid custom subagent template slug "${slug}"`,
+    );
+  }
+  const cleanSlug = parsedSlug.data;
+  const agentsDir = resolveWorkspaceAgentsDir(workspaceRoot);
+  if (!existsSync(agentsDir)) return null;
+  const dirStat = lstatSync(agentsDir);
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+
+  const filePath = join(agentsDir, `${cleanSlug}.md`);
+  if (!existsSync(filePath)) return null;
+  const fileStat = lstatSync(filePath);
+  if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      `Custom subagent template "${cleanSlug}.md" cannot be a symlink or directory`,
+    );
+  }
+  if (fileStat.size > MAX_CUSTOM_TEMPLATE_FILE_BYTES) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Custom subagent template "${cleanSlug}.md" exceeds ${MAX_CUSTOM_TEMPLATE_FILE_BYTES} bytes`,
+    );
+  }
+
+  const agentsReal = realpathSync(agentsDir);
+  const fileReal = realpathSync(filePath);
+  const rel = relative(agentsReal, fileReal);
+  if (rel.startsWith('..') || isAbsolute(rel)) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      `Custom subagent template "${cleanSlug}.md" escapes workspace/agents/`,
+    );
+  }
+
+  const raw = readFileSync(fileReal, 'utf8');
+  const { fields, body } = parseAgentTemplateMarkdown(raw);
+  const rawBase =
+    typeof fields['base_template'] === 'string' ? fields['base_template'].trim() : 'worker';
+  const baseParsed = BuiltinSubagentTemplateSchema.safeParse(rawBase);
+  const baseTemplate: BuiltinSubagentTemplate = baseParsed.success ? baseParsed.data : 'worker';
+
+  const requestedTools = asStringArray(fields['tools']);
+  const requestedGroups = asStringArray(fields['tool_groups']).filter(isKnownToolGroup);
+  const denyTools = asStringArray(fields['deny_tools']);
+
+  const toolConfig: CustomSubagentToolConfig = {
+    baseTemplate,
+    ...(requestedTools.length > 0 ? { tools: requestedTools } : {}),
+    ...(requestedGroups.length > 0 ? { toolGroups: requestedGroups } : {}),
+    ...(denyTools.length > 0 ? { denyTools } : {}),
+  };
+
+  // Validate subtraction via protocol authority, then apply runtime flags (MCP / inboundEmail / sandbox)
+  resolveCustomSubagentTools(baseTemplate, toolConfig);
+  const resolvedTools = toolsForSubagentTemplate(cleanSlug, {
+    ...options,
+    customConfig: toolConfig,
+  });
+
+  const name =
+    typeof fields['name'] === 'string' && fields['name'].trim()
+      ? fields['name'].trim().slice(0, 80)
+      : cleanSlug;
+  const description =
+    typeof fields['description'] === 'string' && fields['description'].trim()
+      ? fields['description'].trim().slice(0, 240)
+      : `Custom ${baseTemplate} subagent template (${cleanSlug}).`;
+
+  return {
+    slug: cleanSlug,
+    name,
+    description,
+    baseTemplate,
+    toolConfig,
+    resolvedTools,
+    bodyMd: body.slice(0, MAX_CUSTOM_TEMPLATE_BODY_CHARS),
+    filePath: fileReal,
+  };
+}
+
+/**
+ * Lists valid custom workspace subagent templates under `<workspaceRoot>/agents/*.md`.
+ */
+export function listCustomSubagentTemplates(
+  workspaceRoot: string,
+  options?: Omit<SubagentToolsetOptions, 'customConfig'> | undefined,
+): readonly LoadedCustomSubagentTemplate[] {
+  const agentsDir = resolveWorkspaceAgentsDir(workspaceRoot);
+  if (!existsSync(agentsDir)) return [];
+  try {
+    const dirStat = lstatSync(agentsDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return [];
+    const entries = readdirSync(agentsDir, { withFileTypes: true });
+    const out: LoadedCustomSubagentTemplate[] = [];
+    for (const entry of entries) {
+      if (!entry.name.endsWith('.md')) continue;
+      const slug = entry.name.slice(0, -3);
+      if (!CustomSubagentTemplateSlugSchema.safeParse(slug).success) continue;
+      try {
+        const loaded = loadCustomSubagentTemplate(workspaceRoot, slug, options);
+        if (loaded) out.push(loaded);
+      } catch {
+        // Ignore malformed/unsafe custom template files cleanly.
+      }
+    }
+    return out.sort((a, b) => a.slug.localeCompare(b.slug));
+  } catch {
+    return [];
+  }
+}
