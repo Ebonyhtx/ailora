@@ -359,6 +359,61 @@ export function registerPublicEmailWebhookRoutes(
         Boolean(email.forwardedContent),
       );
       const mutationId = `inbound_email:${row.id}:${targetThreadId}`;
+      const handleWebhookRouteFailure = (errorCode: string, turnErrorAudited?: boolean): void => {
+        const rollbackIso = new Date().toISOString();
+        const result = withImmediateTx(deps.db, () => {
+          const persistedMsg = deps.db
+            .prepare('SELECT id FROM messages WHERE client_mutation_id = ? LIMIT 1')
+            .get(mutationId) as { id?: string } | undefined;
+          if (persistedMsg?.id) {
+            // The email turn already landed in the branch (e.g. model unavailable or user
+            // stopped/interrupted the initial reply stream); keep the live branch linked instead
+            // of rolling it back so reply threading stays intact.
+            inboundStore.setRoutedTarget(row.id, targetThreadId, persistedMsg.id, targetThreadId);
+            return { rolledBack: false, preservedMessageId: persistedMsg.id };
+          }
+          const rolled = inboundStore.rollbackBranchRoute(row.id, undefined, targetThreadId);
+          if (rolled && routePlan.createdFresh) {
+            cleanupOrphanedEmailBranch(deps, targetThreadId, rollbackIso);
+          }
+          return { rolledBack: rolled, preservedMessageId: null };
+        });
+        if (result.rolledBack) {
+          appendAuditLog(deps.db, {
+            actor: `webhook:${email.provider}`,
+            plane: 'interaction',
+            action: 'email.inbound.route_failed',
+            targetRef: row.id,
+            metadata: {
+              account_id: account.id,
+              error_code: errorCode,
+            },
+          });
+          deps.attentionGate.evaluateAndEnqueue({
+            kind: 'digest',
+            refId: row.id,
+            title: buildInboundDigestTitle('owner_verified', email.fromAddress, email.subject),
+            urgency: 0.5,
+            actionability: 0.5,
+            preferredSurface: 'digest',
+            dedupeKey: `inbound_email:${row.id}`,
+          });
+        } else if (turnErrorAudited && result.preservedMessageId) {
+          appendAuditLog(deps.db, {
+            actor: `webhook:${email.provider}`,
+            plane: 'interaction',
+            action: 'email.inbound.turn_failed',
+            targetRef: row.id,
+            metadata: {
+              account_id: account.id,
+              thread_id: targetThreadId,
+              message_id: result.preservedMessageId,
+              error_code: errorCode,
+            },
+          });
+        }
+        deps.wsHub.flushPendingEvents();
+      };
       const routePromise = deps.router
         .handleUserTurn({
           threadId: targetThreadId,
@@ -367,6 +422,13 @@ export function registerPublicEmailWebhookRoutes(
           clientMutationId: mutationId,
         })
         .then((outcome) => {
+          // ADR-0089: turn failures resolve with `kind === 'turn_error'` instead of rejecting.
+          // Route through the same failure handler as `.catch()` so unpersisted turns roll back
+          // while persisted owner emails preserve branch threading and audit `turn_failed`.
+          if (outcome.kind === 'turn_error') {
+            handleWebhookRouteFailure(outcome.error?.code ?? 'turn_error', true);
+            return;
+          }
           inboundStore.setRoutedTarget(
             row.id,
             targetThreadId,
@@ -376,45 +438,7 @@ export function registerPublicEmailWebhookRoutes(
           deps.wsHub.flushPendingEvents();
         })
         .catch((err) => {
-          const rollbackIso = new Date().toISOString();
-          const rolledBack = withImmediateTx(deps.db, () => {
-            const persistedMsg = deps.db
-              .prepare('SELECT id FROM messages WHERE client_mutation_id = ? LIMIT 1')
-              .get(mutationId) as { id?: string } | undefined;
-            if (persistedMsg?.id) {
-              // The email turn already landed in the branch (e.g. user stopped/interrupted the
-              // initial reply stream); keep the live branch linked instead of rolling it back.
-              inboundStore.setRoutedTarget(row.id, targetThreadId, persistedMsg.id, targetThreadId);
-              return false;
-            }
-            const rolled = inboundStore.rollbackBranchRoute(row.id, undefined, targetThreadId);
-            if (rolled && routePlan.createdFresh) {
-              cleanupOrphanedEmailBranch(deps, targetThreadId, rollbackIso);
-            }
-            return rolled;
-          });
-          if (rolledBack) {
-            appendAuditLog(deps.db, {
-              actor: `webhook:${email.provider}`,
-              plane: 'interaction',
-              action: 'email.inbound.route_failed',
-              targetRef: row.id,
-              metadata: {
-                account_id: account.id,
-                error_code: err instanceof AiloraError ? err.code : 'unknown',
-              },
-            });
-            deps.attentionGate.evaluateAndEnqueue({
-              kind: 'digest',
-              refId: row.id,
-              title: buildInboundDigestTitle('owner_verified', email.fromAddress, email.subject),
-              urgency: 0.5,
-              actionability: 0.5,
-              preferredSurface: 'digest',
-              dedupeKey: `inbound_email:${row.id}`,
-            });
-          }
-          deps.wsHub.flushPendingEvents();
+          handleWebhookRouteFailure(err instanceof AiloraError ? err.code : 'unknown');
         });
       deps.onInboundEmailRouted?.(routePromise);
     } else if (disposition === 'digest_only') {
@@ -645,6 +669,59 @@ export function registerEmailAccountRoutes(app: Hono<HonoEnv>, deps: Interaction
       storedRow.forwarded_excerpt.trim().length > 0,
     );
     const mutationId = `inbound_email:${storedRow.id}:${resolution.threadId}`;
+    const handleOpenBranchFailure = (errorCode: string, turnErrorAudited?: boolean): void => {
+      const rollbackIso = new Date().toISOString();
+      const result = withImmediateTx(deps.db, () => {
+        const persistedMsg = deps.db
+          .prepare('SELECT id FROM messages WHERE client_mutation_id = ? LIMIT 1')
+          .get(mutationId) as { id?: string } | undefined;
+        if (persistedMsg?.id) {
+          // The email turn already persisted in the branch (e.g. model unavailable or user
+          // stopped/sent a follow-up while streaming); preserve the live branch link.
+          inboundStore.setRoutedTarget(
+            storedRow.id,
+            resolution.threadId,
+            persistedMsg.id,
+            resolution.threadId,
+          );
+          return { rolledBack: false, preservedMessageId: persistedMsg.id };
+        }
+        const rolled = inboundStore.rollbackBranchRoute(
+          storedRow.id,
+          resolution.prior,
+          resolution.threadId,
+        );
+        if (rolled) {
+          cleanupOrphanedEmailBranch(deps, resolution.threadId, rollbackIso);
+        }
+        return { rolledBack: rolled, preservedMessageId: null };
+      });
+      if (result.rolledBack) {
+        appendAuditLog(deps.db, {
+          actor: c.get('session')?.deviceId ?? 'user',
+          plane: 'interaction',
+          action: 'email.inbound.branch_turn_failed',
+          targetRef: storedRow.id,
+          metadata: {
+            thread_id: resolution.threadId,
+            error_code: errorCode,
+          },
+        });
+      } else if (turnErrorAudited && result.preservedMessageId) {
+        appendAuditLog(deps.db, {
+          actor: c.get('session')?.deviceId ?? 'user',
+          plane: 'interaction',
+          action: 'email.inbound.turn_failed',
+          targetRef: storedRow.id,
+          metadata: {
+            thread_id: resolution.threadId,
+            message_id: result.preservedMessageId,
+            error_code: errorCode,
+          },
+        });
+      }
+      deps.wsHub.flushPendingEvents();
+    };
     const routePromise = deps.router
       .handleUserTurn({
         threadId: resolution.threadId,
@@ -653,6 +730,10 @@ export function registerEmailAccountRoutes(app: Hono<HonoEnv>, deps: Interaction
         clientMutationId: mutationId,
       })
       .then((outcome) => {
+        if (outcome.kind === 'turn_error') {
+          handleOpenBranchFailure(outcome.error?.code ?? 'turn_error', true);
+          return;
+        }
         inboundStore.setRoutedTarget(
           storedRow.id,
           resolution.threadId,
@@ -662,45 +743,7 @@ export function registerEmailAccountRoutes(app: Hono<HonoEnv>, deps: Interaction
         deps.wsHub.flushPendingEvents();
       })
       .catch((err) => {
-        const rollbackIso = new Date().toISOString();
-        const rolledBack = withImmediateTx(deps.db, () => {
-          const persistedMsg = deps.db
-            .prepare('SELECT id FROM messages WHERE client_mutation_id = ? LIMIT 1')
-            .get(mutationId) as { id?: string } | undefined;
-          if (persistedMsg?.id) {
-            // The email turn already persisted in the branch (e.g. user stopped or sent a
-            // follow-up while the first reply was streaming); preserve the live branch link.
-            inboundStore.setRoutedTarget(
-              storedRow.id,
-              resolution.threadId,
-              persistedMsg.id,
-              resolution.threadId,
-            );
-            return false;
-          }
-          const rolled = inboundStore.rollbackBranchRoute(
-            storedRow.id,
-            resolution.prior,
-            resolution.threadId,
-          );
-          if (rolled) {
-            cleanupOrphanedEmailBranch(deps, resolution.threadId, rollbackIso);
-          }
-          return rolled;
-        });
-        if (rolledBack) {
-          appendAuditLog(deps.db, {
-            actor: c.get('session')?.deviceId ?? 'user',
-            plane: 'interaction',
-            action: 'email.inbound.branch_turn_failed',
-            targetRef: storedRow.id,
-            metadata: {
-              thread_id: resolution.threadId,
-              error_code: err instanceof AiloraError ? err.code : 'unknown',
-            },
-          });
-        }
-        deps.wsHub.flushPendingEvents();
+        handleOpenBranchFailure(err instanceof AiloraError ? err.code : 'unknown');
       });
     deps.onInboundEmailRouted?.(routePromise);
     return c.json({ ok: true, thread_id: resolution.threadId, created: true }, 201);

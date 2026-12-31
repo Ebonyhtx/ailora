@@ -447,11 +447,12 @@ export class AttentionGate {
       params.push(filter.dedupeKey);
     }
     if (filter.refId) {
-      clauses.push('ref_id = ?');
-      params.push(filter.refId);
       if (filter.kind) {
-        clauses.push('kind = ?');
-        params.push(filter.kind);
+        clauses.push('(ref_id = ? AND kind = ?)');
+        params.push(filter.refId, filter.kind);
+      } else {
+        clauses.push('ref_id = ?');
+        params.push(filter.refId);
       }
     }
     if (clauses.length === 0) return 0;
@@ -600,15 +601,29 @@ export class AttentionGate {
   private loadProtectedAttentionIds(): Set<string> {
     const rows = this.db
       .prepare(
-        `SELECT id FROM attention_queue WHERE kind = 'approval'
-         UNION
-         SELECT aq.id FROM attention_queue aq
+        `SELECT aq.id FROM attention_queue aq
            JOIN approvals a ON a.status = 'pending'
-            AND (aq.ref_id = a.id OR aq.ref_id = a.run_id OR aq.ref_id = a.card_message_id)
+            AND (
+              aq.ref_id = a.id
+              OR aq.ref_id = a.run_id
+              OR aq.ref_id = a.card_message_id
+              OR (a.checkpoint_id IS NOT NULL AND aq.ref_id = a.checkpoint_id)
+              OR aq.dedupe_key = ('heartbeat:approval:' || a.id)
+            )
          UNION
          SELECT aq.id FROM attention_queue aq
            JOIN human_checkpoints h ON h.status = 'pending'
-            AND (aq.ref_id = h.id OR aq.ref_id = h.run_id OR aq.ref_id = h.card_message_id)
+            AND (
+              aq.ref_id = h.id
+              OR aq.ref_id = h.run_id
+              OR aq.ref_id = h.card_message_id
+              OR (h.linked_approval_id IS NOT NULL AND aq.ref_id = h.linked_approval_id)
+              OR aq.dedupe_key = ('heartbeat:checkpoint:' || h.id)
+            )
+         UNION
+         SELECT aq.id FROM attention_queue aq
+           JOIN interaction_cards ic ON ic.status = 'pending'
+            AND (aq.ref_id = ic.id OR aq.ref_id = ic.message_id)
          UNION
          SELECT aq.id FROM attention_queue aq
            JOIN messages m ON m.id IN (

@@ -1369,7 +1369,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         traceId: 'tr_trivial',
         threadId: 'thread_main',
         messageId: 'm_triv',
-        userText: '先不设提醒',
+        userText: '好的',
       });
       expect(trivialRes.extractedClaims).toHaveLength(0);
       expect(llmCalledForTrivial).toBe(false);

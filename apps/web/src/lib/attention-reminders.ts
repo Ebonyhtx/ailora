@@ -35,7 +35,7 @@ export function buildReminderEntries(
   );
   const pendingRefs = new Set(
     pendingRequests.flatMap((request) =>
-      [request.approval_id, request.checkpoint_id, request.message_id].filter(
+      [request.approval_id, request.checkpoint_id, request.message_id, request.run_id].filter(
         (value): value is string => typeof value === 'string' && value.length > 0,
       ),
     ),

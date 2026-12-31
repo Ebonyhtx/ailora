@@ -9,7 +9,11 @@ import {
 } from '../../db/index.js';
 import { projectModelText, type ModelGateway } from '../../llm/index.js';
 import type { WorkerSteerMessage } from '../../worker/index.js';
-import { presentSopOutcome, type AcceptancePresentationCallback } from '../acceptance/index.js';
+import {
+  presentSopOutcome,
+  retirePendingHandoffsForRun,
+  type AcceptancePresentationCallback,
+} from '../acceptance/index.js';
 import type { RunRow, RunStore } from '../checkpointer.js';
 import { getRunSpentUsd, sha256Hex } from './resume-helpers.js';
 
@@ -317,7 +321,48 @@ export async function executeBuiltInSop(
         return;
       }
       if (presented.errorState) {
+        const errorCode = presented.errorState.code;
+        withImmediateTx(ctx.db, () => {
+          ctx.db
+            .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
+            .run('', nowIso, currentRun.id);
+        });
+        ctx.store.completeStep(
+          reservation.step.id,
+          {
+            step_id: step.stepId,
+            attempt: 1,
+            status: 'failed',
+            summary: `Reminder delivery failed (${errorCode}): ${currentRun.title}`.slice(0, 500),
+            outputs: {
+              delivered: false,
+              error_code: errorCode,
+              retryable: presented.errorState.retryable,
+            },
+            artifacts: [],
+            error: {
+              code: errorCode,
+              retryable: presented.errorState.retryable,
+              message: `Reminder presentation failed (${errorCode})`,
+            },
+          },
+          { nextStep: null },
+        );
+        ctx.store.transitionRun(currentRun.id, 'failed', {
+          checkpointState: {
+            completed_steps: [],
+            failed_step: step.stepId,
+            error_code: errorCode,
+            contextByStep: {},
+          },
+          nextStep: null,
+          reason: errorCode,
+          acceptanceStatus: 'failed',
+        });
+        retirePendingHandoffsForRun(ctx.db, currentRun.id, nowIso, 'archive');
         ctx.emitRunProgress(currentRun, 'needs_attention', 'presentation_unavailable');
+        ctx.onEventsFlushed?.();
+        return;
       }
       if (presented.deliverToChat) {
         ctx.postRunReplyToThread(

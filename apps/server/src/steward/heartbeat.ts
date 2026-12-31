@@ -23,7 +23,7 @@ export const HEARTBEAT_EVENT_COOLDOWN_MS = 30 * 60 * 1000;
 export const HEARTBEAT_CANDIDATE_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 export const HEARTBEAT_ACTIVE_USER_DEFER_MS = 60_000;
 export const HEARTBEAT_STREAM_DEFER_MS = 15_000;
-export const HEARTBEAT_JUDGE_TIMEOUT_MS = 4_000;
+export const HEARTBEAT_JUDGE_TIMEOUT_MS = 15_000;
 export const HEARTBEAT_SCHEDULER_POLL_MS = 60_000;
 
 /**
@@ -921,11 +921,14 @@ function attentionKindForCandidate(candidate: HeartbeatCandidate): AttentionKind
   }
 }
 
-function parseJudgeOutput(
+export function parseJudgeOutput(
   raw: string,
 ): { readonly decision: 'notify' | 'digest' | 'silent'; readonly reason: string } | null {
-  const text = raw.trim();
-  if (!text || text.startsWith('```')) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const fenceMatch = /^```(?:json)?[ \t]*\r?\n?([\s\S]*?)\r?\n?```$/i.exec(trimmed);
+  const text = fenceMatch ? (fenceMatch[1] ?? '').trim() : trimmed;
+  if (!text) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError, WORKER_ADAPTER_LABELS, safeJsonParse } from '@ailora/protocol';
 import {
+  appendAuditLog,
   appendEventLog,
   ensureWorkspaceThread,
   withImmediateTx,
@@ -34,6 +35,31 @@ export interface RoutineTickOutcome {
   readonly skippedMisfire: boolean;
   readonly nextRunAt: string;
   readonly errorCode?: string | undefined;
+  readonly errorMessage?: string | undefined;
+}
+
+export interface RoutineSchedulerLogger {
+  warn(fields: Record<string, unknown>, message: string): void;
+  error?(fields: Record<string, unknown>, message: string): void;
+}
+
+export interface RoutineSchedulerAttentionGate {
+  evaluateAndEnqueue(input: {
+    readonly kind: 'run_alert';
+    readonly refId: string;
+    readonly title: string;
+    readonly urgency: number;
+    readonly actionability: number;
+    readonly requiresExplicitApproval?: boolean | undefined;
+    readonly userRequested?: boolean | undefined;
+    readonly dedupeKey?: string | null | undefined;
+    readonly nowIso?: string | undefined;
+  }): { readonly id: string };
+}
+
+export interface RoutineSchedulerOptions {
+  readonly logger?: RoutineSchedulerLogger | undefined;
+  readonly attentionGate?: RoutineSchedulerAttentionGate | undefined;
 }
 
 /**
@@ -43,6 +69,7 @@ export class RoutineScheduler {
   constructor(
     private readonly db: DatabaseSync,
     private readonly store: RunStore,
+    private readonly options?: RoutineSchedulerOptions | undefined,
   ) {}
 
   registerRoutine(input: RegisterRoutineInput): RoutineRow {
@@ -151,22 +178,15 @@ export class RoutineScheduler {
              SET enabled = ?, next_run_at = ?, last_run_at = ?, last_status = ?
              WHERE id = ? AND next_run_at = ?`,
           )
-          .run(
-            isOneShot ? 0 : 1,
-            nextRunAt,
-            nowIso,
-            isOneShot ? 'completed' : 'dispatched',
-            routine.id,
-            routine.next_run_at,
-          );
-        if (res.changes === 1) {
+          .run(isOneShot ? 0 : 1, nextRunAt, nowIso, 'dispatched', routine.id, routine.next_run_at);
+        if (res.changes === 1 && !isOneShot) {
           appendEventLog(this.db, {
             eventType: 'routine.updated',
             entityType: 'routine',
             entityId: routine.id,
             payload: {
               routine_id: routine.id,
-              status: isOneShot ? 'completed' : 'dispatched',
+              status: 'dispatched',
             },
             createdAt: nowIso,
           });
@@ -187,13 +207,65 @@ export class RoutineScheduler {
           options.threadId,
         );
 
+        if (isOneShot) {
+          withImmediateTx(this.db, () => {
+            this.db
+              .prepare("UPDATE routines SET last_status = 'completed' WHERE id = ?")
+              .run(routine.id);
+            appendEventLog(this.db, {
+              eventType: 'routine.updated',
+              entityType: 'routine',
+              entityId: routine.id,
+              payload: {
+                routine_id: routine.id,
+                status: 'completed',
+              },
+              createdAt: nowIso,
+            });
+          });
+        }
+
         outcomes.push({
           routineId: routine.id,
           spawnedRun: spawned,
           skippedMisfire: false,
           nextRunAt,
         });
-      } catch {
+      } catch (err) {
+        const errorCode = err instanceof AiloraError ? err.code : 'ERR_ROUTINE_DISPATCH_FAILED';
+        const errorMessage =
+          err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300);
+        const logFields: Record<string, unknown> = {
+          event: 'scheduler.routine_dispatch_failed',
+          routine_id: routine.id,
+          thread_id: routine.thread_id,
+          is_one_shot: isOneShot,
+          next_run_at: routine.next_run_at,
+          error_code: errorCode,
+          err_message: errorMessage,
+        };
+        if (this.options?.logger) {
+          const logFn = this.options.logger.error ?? this.options.logger.warn;
+          logFn.call(
+            this.options.logger,
+            { ...logFields, err },
+            'scheduler.routine_dispatch_failed',
+          );
+        } else {
+          try {
+            process.stderr.write(
+              `${JSON.stringify({ level: 'error', time: nowIso, ...logFields })}\n`,
+            );
+          } catch {
+            // Never let stderr write errors mask durable failure recording.
+          }
+        }
+        const safeTitle = routine.title.trim().slice(0, 72) || '定时事项';
+        const alertTitle =
+          cfg.kind === 'reminder'
+            ? `提醒未能按时发出：${safeTitle}`
+            : `约定未能按时启动：${safeTitle}`;
+        const dedupeKey = `routine_dispatch_failed:${routine.id}:${routine.next_run_at}`;
         withImmediateTx(this.db, () => {
           this.db
             .prepare('UPDATE routines SET last_status = ? WHERE id = ?')
@@ -202,9 +274,77 @@ export class RoutineScheduler {
             eventType: 'routine.updated',
             entityType: 'routine',
             entityId: routine.id,
-            payload: { routine_id: routine.id, status: 'dispatch_failed' },
+            payload: {
+              routine_id: routine.id,
+              status: 'dispatch_failed',
+              is_one_shot: isOneShot,
+              error_code: errorCode,
+              error_message: errorMessage,
+            },
             createdAt: nowIso,
           });
+          appendAuditLog(this.db, {
+            actor: 'system:scheduler',
+            plane: 'orchestrator',
+            action: 'routine.dispatch_failed',
+            targetRef: routine.id,
+            metadata: {
+              routine_id: routine.id,
+              thread_id: routine.thread_id,
+              is_one_shot: isOneShot,
+              next_run_at: routine.next_run_at,
+              error_code: errorCode,
+              error_message: errorMessage,
+            },
+            timestamp: nowIso,
+          });
+          if (this.options?.attentionGate) {
+            try {
+              this.options.attentionGate.evaluateAndEnqueue({
+                kind: 'run_alert',
+                refId: routine.id,
+                title: alertTitle,
+                urgency: 0.75,
+                actionability: 0.75,
+                requiresExplicitApproval: true,
+                userRequested: isOneShot,
+                dedupeKey,
+                nowIso,
+              });
+            } catch {
+              // Best-effort attention enqueue; routine status/event/audit remain persisted.
+            }
+          } else {
+            const existingAlert = this.db
+              .prepare(
+                'SELECT id FROM attention_queue WHERE dedupe_key = ? AND resolved_at IS NULL LIMIT 1',
+              )
+              .get(dedupeKey) as { id: string } | undefined;
+            if (!existingAlert) {
+              const attentionId = `att_${randomUUID()}`;
+              this.db
+                .prepare(
+                  `INSERT INTO attention_queue (
+                     id, kind, ref_id, title, urgency, actionability,
+                     surface_target, expires_at, created_at, dedupe_key, suppressed_reason, resolved_at
+                   ) VALUES (?, 'run_alert', ?, ?, 0.75, 0.75, 'capsule', NULL, ?, ?, NULL, NULL)`,
+                )
+                .run(attentionId, routine.id, alertTitle, nowIso, dedupeKey);
+              appendEventLog(this.db, {
+                eventType: 'capsule.updated',
+                entityType: 'attention',
+                entityId: attentionId,
+                payload: {
+                  attention_id: attentionId,
+                  kind: 'run_alert',
+                  surface_target: 'capsule',
+                  suppressed_reason: null,
+                  title: alertTitle,
+                },
+                createdAt: nowIso,
+              });
+            }
+          }
         });
         outcomes.push({
           routineId: routine.id,
@@ -212,6 +352,7 @@ export class RoutineScheduler {
           skippedMisfire: false,
           nextRunAt,
           errorCode: 'dispatch_failed',
+          errorMessage,
         });
       }
     }

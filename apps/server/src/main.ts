@@ -89,9 +89,11 @@ import {
   resolveVoiceContextHotwords,
   createTrashExpiryReminders,
   isLocalNightWindow,
+  localCalendarDateKey,
   localDreamDateKey,
   pruneStewardJobs,
   restoreDefaultCompanionAvatar,
+  runDailyArchivalSalienceDecay,
   runMemoryDreaming,
   type DreamRunResult,
   nextHeartbeatSchedulerDueMs,
@@ -424,7 +426,7 @@ export function startAiloraServer(
       }
     },
   });
-  const scheduler = new RoutineScheduler(db, runStore);
+  const scheduler = new RoutineScheduler(db, runStore, { logger, attentionGate });
 
   let runWorker: RunWorker | null = null;
   const quiesceRunSandboxJobs: QuiesceRunSandboxJobsFn = async (runIds) => {
@@ -1504,9 +1506,11 @@ export function startAiloraServer(
 
   const runStewardHourlyCycle = async () => {
     const nowIso = new Date().toISOString();
+    const nowMs = Date.parse(nowIso);
     const hourKey = nowIso.slice(0, 13);
     const userTz = resolveUserTimeZone(db);
     const localDate = localDreamDateKey(nowIso, userTz);
+    const localCalendarDate = localCalendarDateKey(nowIso, userTz);
     let report: unknown = null;
     let dream: unknown = null;
     let changed = false;
@@ -1519,15 +1523,45 @@ export function startAiloraServer(
           jobType: 'housekeeping',
           idempotencyKey: `housekeeping:${hourKey}`,
           leaseMs: 15 * 60 * 1000,
-          nowMs: Date.parse(nowIso),
+          nowMs,
         },
-        () => runNightlyHousekeeping({ db, dataDir: config.dataDir }),
+        () =>
+          runNightlyHousekeeping({
+            db,
+            dataDir: config.dataDir,
+            nowMs,
+            timeZone: userTz,
+            decayArchivalSalience: false,
+          }),
       );
       report = housekeepingJob.result ?? null;
       changed = changed || Boolean(report);
       housekeepingStageOk = true;
     } catch (err) {
       logger.warn({ err }, 'steward.housekeeping.stage_failed');
+    }
+
+    try {
+      // Decouple archival salience decay from hourly disk/stream cleanup: run at most once per
+      // user local calendar day via both job idempotency and persisted local-date marker.
+      const decayJob = await withStewardJob(
+        db,
+        {
+          jobType: 'archival_salience_decay',
+          idempotencyKey: `archival_salience_decay:${localCalendarDate}`,
+          leaseMs: 10 * 60 * 1000,
+          nowMs,
+        },
+        () =>
+          runDailyArchivalSalienceDecay({
+            db,
+            nowMs,
+            timeZone: userTz,
+          }),
+      );
+      changed = changed || Boolean(decayJob.result && decayJob.result.decayedClaims > 0);
+    } catch (err) {
+      logger.warn({ err }, 'steward.archival_decay.stage_failed');
     }
 
     try {

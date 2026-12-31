@@ -92,7 +92,9 @@ function computeDreamingInputHash(input: {
       topic: c.topic,
       tier: c.tier,
       text: c.text,
-      salience: c.salience,
+      // Hash promotion eligibility rather than raw salience so pure archival decay does not
+      // invalidate Dreaming's differential cache unless promotion or top-N sample order changes.
+      promotion_eligible: c.tier === 'archival' && c.salience >= 0.85,
       sensitivity: c.sensitivity,
       updated_at: c.updated_at,
     }));
@@ -104,7 +106,7 @@ function computeDreamingInputHash(input: {
   return createHash('sha256')
     .update(
       JSON.stringify({
-        schema: 'ailora.dream-input.v1',
+        schema: 'ailora.dream-input.v2',
         mode: input.mode,
         claims: canonicalClaims,
         reflection_sample_ids: sample.map((c) => c.id),

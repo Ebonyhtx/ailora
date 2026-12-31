@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
@@ -88,6 +89,97 @@ function approvalDetailFromContext(
 ): ApprovalActionDetail | undefined {
   const parsed = ApprovalActionDetailSchema.safeParse(parseApprovalActionContext(raw));
   return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * Resolves any open attention_queue rows linked to an approval once it reaches a terminal
+ * decision/expiry/revocation, executing inside the caller's SQLite transaction so no dangling
+ * unread reminder survives after the approval is handled.
+ */
+function resolveApprovalAttentionInTx(
+  db: DatabaseSync,
+  approvalId: string,
+  nowIso: string,
+  reason: string,
+): number {
+  const row = db
+    .prepare('SELECT id, run_id, card_message_id, checkpoint_id FROM approvals WHERE id = ?')
+    .get(approvalId) as
+    | {
+        id: string;
+        run_id: string | null;
+        card_message_id: string | null;
+        checkpoint_id: string | null;
+      }
+    | undefined;
+  if (!row) return 0;
+
+  const clauses: string[] = ['ref_id = ?', 'dedupe_key = ?'];
+  const params: string[] = [row.id, `heartbeat:approval:${row.id}`];
+
+  if (row.card_message_id) {
+    clauses.push('ref_id = ?');
+    params.push(row.card_message_id);
+
+    const cardMsg = db
+      .prepare('SELECT content_json FROM messages WHERE id = ?')
+      .get(row.card_message_id) as { content_json: string } | undefined;
+    if (cardMsg?.content_json) {
+      try {
+        const parsed = JSON.parse(cardMsg.content_json) as Record<string, unknown>;
+        if (typeof parsed['attention_id'] === 'string' && parsed['attention_id'].length > 0) {
+          clauses.push('id = ?');
+          params.push(parsed['attention_id']);
+        }
+      } catch {
+        // Ignore malformed card JSON.
+      }
+    }
+  }
+
+  if (row.checkpoint_id) {
+    const checkpointPending = db
+      .prepare(`SELECT 1 AS hit FROM human_checkpoints WHERE id = ? AND status = 'pending' LIMIT 1`)
+      .get(row.checkpoint_id) as { hit: number } | undefined;
+    if (!checkpointPending) {
+      clauses.push("(kind = 'approval' AND ref_id = ?)");
+      params.push(row.checkpoint_id);
+    }
+  }
+
+  if (row.run_id) {
+    const otherPending = db
+      .prepare(
+        `SELECT 1 AS hit FROM approvals WHERE run_id = ? AND status = 'pending' AND id <> ?
+         UNION ALL
+         SELECT 1 AS hit FROM human_checkpoints WHERE run_id = ? AND status = 'pending'
+         LIMIT 1`,
+      )
+      .get(row.run_id, row.id, row.run_id) as { hit: number } | undefined;
+    if (!otherPending) {
+      clauses.push("(kind = 'approval' AND ref_id = ?)");
+      params.push(row.run_id);
+    }
+  }
+
+  const res = db
+    .prepare(
+      `UPDATE attention_queue
+       SET resolved_at = ?, suppressed_reason = COALESCE(suppressed_reason, ?)
+       WHERE resolved_at IS NULL AND (${clauses.join(' OR ')})`,
+    )
+    .run(nowIso, reason, ...params);
+  const changed = Number(res.changes);
+  if (changed > 0) {
+    appendEventLog(db, {
+      eventType: 'capsule.updated',
+      entityType: 'attention',
+      entityId: row.id,
+      payload: { resolved: changed, reason, approval_id: row.id },
+      createdAt: nowIso,
+    });
+  }
+  return changed;
 }
 
 export function readRequestsPayload(deps: InteractionRouteDeps) {
@@ -977,11 +1069,21 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         Date.parse(before.expires_at) <= nowMs
       ) {
         // Commit expiry outside the outer transaction so expired status persists consistently with approve/deny.
-        deps.approvalGate.decideApproval(
-          approvalId,
-          { decision: 'deny', decided_by_device_id: actorDeviceId },
-          { nowMs },
-        );
+        try {
+          deps.approvalGate.decideApproval(
+            approvalId,
+            { decision: 'deny', decided_by_device_id: actorDeviceId },
+            { nowMs },
+          );
+        } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_EXPIRED') {
+            withImmediateTx(deps.db, () => {
+              resolveApprovalAttentionInTx(deps.db, approvalId, nowIso, 'expired');
+            });
+            deps.wsHub.flushPendingEvents();
+          }
+          throw err;
+        }
       }
       const txResult = withImmediateTx(deps.db, () => {
         const linkedRun = before.run_id ? deps.runStore.getRunById(before.run_id) : null;
@@ -1003,6 +1105,7 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
           },
           { nowMs: Date.parse(nowIso) },
         );
+        resolveApprovalAttentionInTx(deps.db, decided.id, nowIso, 'changes_requested');
         appendAuditLog(deps.db, {
           actor: actorDeviceId,
           plane: 'approval',
@@ -1070,53 +1173,65 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       return c.json(txResult.updated);
     }
 
-    const updated = deps.approvalGate.decideApproval(
-      approvalId,
-      {
-        decision: normalizedDecision,
-        ...(body.scope ? { scope: body.scope } : {}),
-        ...(body.remember_offer_id ? { remember_offer_id: body.remember_offer_id } : {}),
-        decided_by_device_id: actorDeviceId,
-      },
-      {
-        ...(legacyGrant ? { legacyGrant } : {}),
-        afterDecisionInTx: (record) => {
-          if (
-            record.status !== 'approved' ||
-            !pendingElicitationHandle ||
-            !pendingElicitationContent
-          ) {
-            return;
-          }
-          const handle = pendingElicitationHandle;
-          const decisionNowIso = new Date().toISOString();
-          onImmediateTxRollback(deps.db, () => {
-            try {
-              deps.gateway.deleteEphemeralSecret(handle);
-            } catch {
-              // best-effort rollback cleanup
-            }
-          });
-          deps.gateway.storeEphemeralSecret(handle, JSON.stringify(pendingElicitationContent));
-          deps.db
-            .prepare(
-              'UPDATE approval_elicitation_context SET content_handle = ?, updated_at = ? WHERE approval_id = ?',
-            )
-            .run(handle, decisionNowIso, approvalId);
-          appendAuditLog(deps.db, {
-            actor: actorDeviceId,
-            plane: 'approval',
-            action: 'approval.elicitation_content_stored',
-            targetRef: approvalId,
-            metadata: {
-              contentType: 'mcp_elicitation',
-              value_logged: false,
-            },
-            timestamp: decisionNowIso,
-          });
+    let updated: ReturnType<typeof deps.approvalGate.decideApproval>;
+    try {
+      updated = deps.approvalGate.decideApproval(
+        approvalId,
+        {
+          decision: normalizedDecision,
+          ...(body.scope ? { scope: body.scope } : {}),
+          ...(body.remember_offer_id ? { remember_offer_id: body.remember_offer_id } : {}),
+          decided_by_device_id: actorDeviceId,
         },
-      },
-    );
+        {
+          ...(legacyGrant ? { legacyGrant } : {}),
+          afterDecisionInTx: (record, meta) => {
+            resolveApprovalAttentionInTx(deps.db, record.id, meta.nowIso, record.status);
+            if (
+              record.status !== 'approved' ||
+              !pendingElicitationHandle ||
+              !pendingElicitationContent
+            ) {
+              return;
+            }
+            const handle = pendingElicitationHandle;
+            const decisionNowIso = meta.nowIso;
+            onImmediateTxRollback(deps.db, () => {
+              try {
+                deps.gateway.deleteEphemeralSecret(handle);
+              } catch {
+                // best-effort rollback cleanup
+              }
+            });
+            deps.gateway.storeEphemeralSecret(handle, JSON.stringify(pendingElicitationContent));
+            deps.db
+              .prepare(
+                'UPDATE approval_elicitation_context SET content_handle = ?, updated_at = ? WHERE approval_id = ?',
+              )
+              .run(handle, decisionNowIso, approvalId);
+            appendAuditLog(deps.db, {
+              actor: actorDeviceId,
+              plane: 'approval',
+              action: 'approval.elicitation_content_stored',
+              targetRef: approvalId,
+              metadata: {
+                contentType: 'mcp_elicitation',
+                value_logged: false,
+              },
+              timestamp: decisionNowIso,
+            });
+          },
+        },
+      );
+    } catch (err) {
+      if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_EXPIRED') {
+        withImmediateTx(deps.db, () => {
+          resolveApprovalAttentionInTx(deps.db, approvalId, new Date().toISOString(), 'expired');
+        });
+        deps.wsHub.flushPendingEvents();
+      }
+      throw err;
+    }
     if (
       updated.status === 'approved' &&
       updated.checkpoint_id &&
@@ -1195,17 +1310,25 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
 
   app.post('/api/approvals/:id/revoke', (c) => {
     const session = c.get('session');
-    const updated = deps.approvalGate.revokeApproval(
-      c.req.param('id'),
-      session?.deviceId ?? 'user',
-    );
-    cleanupElicitationSecretForApproval(
-      {
-        db: deps.db,
-        deleteSecret: (handle) => deps.gateway.deleteEphemeralSecret(handle),
-      },
-      updated.id,
-    );
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const updated = withImmediateTx(deps.db, () => {
+      const revoked = deps.approvalGate.revokeApproval(
+        c.req.param('id'),
+        session?.deviceId ?? 'user',
+        nowMs,
+      );
+      resolveApprovalAttentionInTx(deps.db, revoked.id, nowIso, 'revoked');
+      cleanupElicitationSecretForApproval(
+        {
+          db: deps.db,
+          deleteSecret: (handle) => deps.gateway.deleteEphemeralSecret(handle),
+        },
+        revoked.id,
+        nowIso,
+      );
+      return revoked;
+    });
     deps.wsHub.flushPendingEvents();
     return c.json(updated);
   });
@@ -1229,6 +1352,9 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
           actorDeviceId: session?.deviceId ?? 'user',
         },
       );
+      withImmediateTx(deps.db, () => {
+        resolveApprovalAttentionInTx(deps.db, cancelled.id, new Date().toISOString(), 'denied');
+      });
       const linkedRun = existing.run_id ? deps.runStore.getRunById(existing.run_id) : null;
       if (
         linkedRunBefore &&
@@ -1254,6 +1380,9 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         actorDeviceId: session?.deviceId ?? 'user',
       },
     );
+    withImmediateTx(deps.db, () => {
+      resolveApprovalAttentionInTx(deps.db, updated.id, new Date().toISOString(), 'dismissed');
+    });
     deps.wsHub.flushPendingEvents();
     return c.json(updated);
   });
@@ -1272,6 +1401,14 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         actorDeviceId: session?.deviceId ?? 'user',
       },
     );
+    withImmediateTx(deps.db, () => {
+      resolveApprovalAttentionInTx(
+        deps.db,
+        result.original_approval_id,
+        new Date().toISOString(),
+        'reissued',
+      );
+    });
     deps.onRunResumed?.();
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, ...result });

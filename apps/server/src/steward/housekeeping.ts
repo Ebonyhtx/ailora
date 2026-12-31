@@ -11,11 +11,147 @@ import {
   runWorkspaceMaintenance,
   withImmediateTx,
 } from '../db/index.js';
+import { readSystemMeta, writeSystemMeta } from '../config/system-meta.js';
 import type { ClaimRow } from './claims.js';
 import { defaultDiskUsedRatio, workspaceDatabasePaths } from './disk-metrics.js';
 import { pruneInvalidPinnedFacts } from './episodes.js';
+import { resolveUserTimeZone } from './projector.js';
 
 export type StatFsRatioFn = (path: string) => number;
+
+/** Persisted local calendar date (YYYY-MM-DD) of the last archival salience decay sweep. */
+export const LAST_ARCHIVAL_DECAY_DATE_META_KEY = 'last_archival_decay_date';
+
+const HOUSEKEEPING_CJK_RE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+const HOUSEKEEPING_PUNCT_SPACE_RE = /[\s，。！？、；：,.!?;:'"“”‘’（）()【】《》<>-]+/g;
+
+/** Returns the user's local calendar date key (`YYYY-MM-DD`) for once-per-day decay gating. */
+export function localCalendarDateKey(nowIso: string, timeZone?: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timeZone || 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date(nowIso));
+    const get = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((p) => p.type === type)?.value ?? '';
+    const year = get('year');
+    const month = get('month');
+    const day = get('day');
+    if (year && month && day) return `${year}-${month}-${day}`;
+  } catch {
+    // Fall back to UTC calendar date on invalid timeZone strings.
+  }
+  return new Date(nowIso).toISOString().slice(0, 10);
+}
+
+export interface ArchivalDecayResult {
+  readonly decayedClaims: number;
+  readonly skippedAlreadyRanToday: boolean;
+  readonly localDate: string;
+}
+
+function applyDailyArchivalSalienceDecayInTx(input: {
+  readonly db: DatabaseSync;
+  readonly nowIso: string;
+  readonly staleCutoffIso: string;
+  readonly localDate: string;
+}): { readonly decayedClaims: number; readonly skippedAlreadyRanToday: boolean } {
+  const lastDecayDate = readSystemMeta(input.db, LAST_ARCHIVAL_DECAY_DATE_META_KEY);
+  if (lastDecayDate === input.localDate) {
+    return { decayedClaims: 0, skippedAlreadyRanToday: true };
+  }
+  // Pure salience decay intentionally avoids bumping `updated_at` so Dreaming's input-hash
+  // cache stays stable when no claim content, tier, or promotion eligibility changed.
+  const decayedRes = input.db
+    .prepare(
+      `UPDATE claims
+       SET salience = MAX(0.05, ROUND(salience * 0.95, 4))
+       WHERE status = 'active' AND tier = 'archival' AND last_accessed_at < ?`,
+    )
+    .run(input.staleCutoffIso);
+  writeSystemMeta(input.db, LAST_ARCHIVAL_DECAY_DATE_META_KEY, input.localDate, input.nowIso);
+  return { decayedClaims: Number(decayedRes.changes), skippedAlreadyRanToday: false };
+}
+
+/**
+ * Decays stale `archival` claim salience (`* 0.95`, floor `0.05`) at most once per user local
+ * calendar day without touching `updated_at`.
+ */
+export function runDailyArchivalSalienceDecay(input: {
+  readonly db: DatabaseSync;
+  readonly nowMs?: number | undefined;
+  readonly taskTtlMs?: number | undefined;
+  readonly timeZone?: string | undefined;
+  readonly dryRun?: boolean | undefined;
+}): ArchivalDecayResult {
+  const nowMs = input.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const taskTtlMs = input.taskTtlMs ?? 7 * 24 * 60 * 60 * 1000;
+  const staleCutoffIso = new Date(nowMs - taskTtlMs).toISOString();
+  const userTz = input.timeZone ?? resolveUserTimeZone(input.db);
+  const localDate = localCalendarDateKey(nowIso, userTz);
+
+  if (input.dryRun === true) {
+    if (readSystemMeta(input.db, LAST_ARCHIVAL_DECAY_DATE_META_KEY) === localDate) {
+      return { decayedClaims: 0, skippedAlreadyRanToday: true, localDate };
+    }
+    const count = (
+      input.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM claims WHERE status = 'active' AND tier = 'archival' AND last_accessed_at < ?",
+        )
+        .get(staleCutoffIso) as { cnt: number }
+    ).cnt;
+    return { decayedClaims: count, skippedAlreadyRanToday: false, localDate };
+  }
+
+  const res = withImmediateTx(input.db, () => {
+    const applied = applyDailyArchivalSalienceDecayInTx({
+      db: input.db,
+      nowIso,
+      staleCutoffIso,
+      localDate,
+    });
+    if (!applied.skippedAlreadyRanToday) {
+      appendAuditLog(input.db, {
+        actor: 'system:housekeeper',
+        plane: 'steward',
+        action: 'steward.archival_salience_decay',
+        metadata: {
+          local_date: localDate,
+          decayed: applied.decayedClaims,
+        },
+        timestamp: nowIso,
+      });
+    }
+    return applied;
+  });
+
+  return { ...res, localDate };
+}
+
+function isProtectedUserOrMemoryDocClaim(db: DatabaseSync, claim: ClaimRow): boolean {
+  if (claim.source_uri === 'identity_docs/MEMORY.md') return true;
+  const userAuthored = db
+    .prepare("SELECT 1 AS ok FROM claim_versions WHERE claim_id = ? AND actor = 'user' LIMIT 1")
+    .get(claim.id) as { ok?: number } | undefined;
+  return Boolean(userAuthored);
+}
+
+function isEmptyOrTrivialNoiseClaim(clean: string): boolean {
+  const compact = clean.replace(HOUSEKEEPING_PUNCT_SPACE_RE, '');
+  if (compact.length === 0) return true;
+  const cjkMatches = compact.match(HOUSEKEEPING_CJK_RE);
+  if (cjkMatches && cjkMatches.length > 0) {
+    // Keep concise CJK memories ("住深圳", "不吃香菜", "对花生过敏", "养猫"); only prune
+    // single-character CJK fragments with no supporting text.
+    return compact.length < 2;
+  }
+  return compact.length < 4;
+}
 
 /** Cache root entries reserved for the opt-in sandbox package cache (ADR-0066/ADR-0068). */
 const RESERVED_CACHE_ENTRIES = new Set(['packages', 'package-cache']);
@@ -125,18 +261,31 @@ function normalizeDedupeText(text: string): string {
     .replace(/[\s，。！？、；：,.!?;:'"“”‘’（）()【】-]+/g, '');
 }
 
-function isNearDuplicateKey(a: string, b: string): boolean {
+export function isNearDuplicateKey(a: string, b: string): boolean {
   if (a === b) return true;
   const sepA = a.indexOf(':');
   const sepB = b.indexOf(':');
+  if (sepA >= 0 && sepB >= 0 && a.slice(0, sepA) !== b.slice(0, sepB)) return false;
   const x = sepA >= 0 ? a.slice(sepA + 1) : a;
   const y = sepB >= 0 ? b.slice(sepB + 1) : b;
   if (x.length < 12 || y.length < 12) return false;
   const longer = x.length >= y.length ? x : y;
   const shorter = x.length >= y.length ? y : x;
-  if (!longer.includes(shorter)) return false;
-  const remainder = longer.replace(shorter, '');
-  return normalizeDedupeText(remainder).length >= 4;
+  const matchIdx = longer.indexOf(shorter);
+  if (matchIdx < 0) return false;
+  const prefix = longer.slice(0, matchIdx);
+  const suffix = longer.slice(matchIdx + shorter.length);
+  // Never merge when `shorter` matches mid-word / mid-number (e.g. `fact#1` inside `fact#10`)
+  // or when the extra text introduces numeric qualifiers.
+  if (
+    (prefix.length > 0 && /[a-z0-9]$/i.test(prefix) && /^[a-z0-9]/i.test(shorter)) ||
+    (suffix.length > 0 && /[a-z0-9]$/i.test(shorter) && /^[a-z0-9]/i.test(suffix))
+  ) {
+    return false;
+  }
+  const remainder = normalizeDedupeText(prefix + suffix);
+  if (/\d/.test(remainder)) return false;
+  return remainder.length <= 4;
 }
 
 function getPendingCheckpointProtection(db: DatabaseSync): {
@@ -252,6 +401,13 @@ export function runNightlyHousekeeping(input: {
   readonly diskUsedRatioFn?: StatFsRatioFn | undefined;
   readonly dryRun?: boolean | undefined;
   readonly logsTtlMs?: number | undefined;
+  readonly timeZone?: string | undefined;
+  /**
+   * Whether to run the once-per-local-day archival salience decay sweep during this pass.
+   * Defaults to `true` for standalone callers; the hourly scheduler passes `false` and schedules
+   * daily decay separately via `runDailyArchivalSalienceDecay`.
+   */
+  readonly decayArchivalSalience?: boolean | undefined;
 }): HousekeepingReport {
   const nowMs = input.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -265,6 +421,9 @@ export function runNightlyHousekeeping(input: {
   const stuckStreamCutoffIso = new Date(nowMs - 10 * 60 * 1000).toISOString();
   const staleInviteCutoffIso = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
   const ratioFn = input.diskUsedRatioFn ?? defaultDiskUsedRatio;
+  const shouldDecayArchival = input.decayArchivalSalience !== false;
+  const userTz = input.timeZone ?? resolveUserTimeZone(input.db);
+  const localDate = localCalendarDateKey(nowIso, userTz);
 
   if (dryRun) {
     const activeRows = input.db
@@ -289,13 +448,17 @@ export function runNightlyHousekeeping(input: {
         )
         .get(nowIso) as { cnt: number }
     ).cnt;
-    const decayedClaims = (
-      input.db
-        .prepare(
-          "SELECT COUNT(*) AS cnt FROM claims WHERE status = 'active' AND tier = 'archival' AND last_accessed_at < ?",
-        )
-        .get(staleCutoffIso) as { cnt: number }
-    ).cnt;
+    const decayedClaims =
+      shouldDecayArchival &&
+      readSystemMeta(input.db, LAST_ARCHIVAL_DECAY_DATE_META_KEY) !== localDate
+        ? (
+            input.db
+              .prepare(
+                "SELECT COUNT(*) AS cnt FROM claims WHERE status = 'active' AND tier = 'archival' AND last_accessed_at < ?",
+              )
+              .get(staleCutoffIso) as { cnt: number }
+          ).cnt
+        : 0;
     const dryRunProtection = getPendingCheckpointProtection(input.db);
     const dryRunTrashItems = (
       input.db
@@ -419,13 +582,14 @@ export function runNightlyHousekeeping(input: {
       )
       .run(nowIso, nowIso);
 
-    const decayedRes = input.db
-      .prepare(
-        `UPDATE claims
-         SET salience = MAX(0.05, ROUND(salience * 0.95, 4)), updated_at = ?
-         WHERE status = 'active' AND tier = 'archival' AND last_accessed_at < ?`,
-      )
-      .run(nowIso, staleCutoffIso);
+    const decayedClaims = shouldDecayArchival
+      ? applyDailyArchivalSalienceDecayInTx({
+          db: input.db,
+          nowIso,
+          staleCutoffIso,
+          localDate,
+        }).decayedClaims
+      : 0;
 
     // Deduplicate identical active claims & supersede stale noise fragments
     const active = input.db
@@ -456,7 +620,10 @@ export function runNightlyHousekeeping(input: {
         continue;
       }
 
-      const isNoise = clean.length < 7 && c.topic !== 'person' && !/^用户/.test(clean);
+      const isNoise =
+        !isProtectedUserOrMemoryDocClaim(input.db, c) &&
+        c.topic !== 'person' &&
+        isEmptyOrTrivialNoiseClaim(clean);
       if (isNoise) {
         input.db
           .prepare(
@@ -620,7 +787,7 @@ export function runNightlyHousekeeping(input: {
       action: 'steward.nightly_housekeeping',
       metadata: {
         expired: Number(expiredRes.changes),
-        decayed: Number(decayedRes.changes),
+        decayed: decayedClaims,
         pruned_noise: prunedNoiseClaims,
         deduplicated: deduplicatedClaims,
         demoted_core: demotedCoreClaims,
@@ -634,7 +801,7 @@ export function runNightlyHousekeeping(input: {
 
     return {
       expiredClaims: Number(expiredRes.changes),
-      decayedClaims: Number(decayedRes.changes),
+      decayedClaims,
       prunedNoiseClaims,
       deduplicatedClaims,
       demotedCoreClaims,

@@ -1401,7 +1401,12 @@ export function loadTurnAgentContext(
   const declarativeAnswers = collectDeclarativeAnswersForPrompt(db, threadId);
   // ADR-0113: disable zero-hit FTS core-claim fallback so unrelated turns do not re-dump
   // core claims already injected in USER.md / MEMORY.md / <pinned_facts>.
-  const rawRecalledItems = steward.recallClaims({ query, limit: 6, allowFallback: false });
+  const rawRecalledItems = steward.recallClaims({
+    query,
+    limit: 6,
+    allowFallback: false,
+    queryMode: 'natural',
+  });
 
   const alignNote = baseline.alignment
     ? `\n\n## Alignment Notes (Inferred)\n${baseline.alignment}`

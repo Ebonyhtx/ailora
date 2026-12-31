@@ -770,88 +770,29 @@ export class IdentityAndMarkdownProjector {
   ): {
     readonly doc: IdentityDocRow;
     readonly reconciledClaims: number;
+    readonly supersededClaims: number;
     readonly undo_available: boolean;
     readonly diff_md: string;
   } {
     const clean = newContentMd.trim() + '\n';
     const nextDigest = sha256Hex(clean);
 
-    const { updatedDoc, previous, undoAvailable } = withImmediateTx(this.db, () => {
-      const existing = this.db
-        .prepare('SELECT * FROM identity_docs WHERE doc_key = ?')
-        .get(docKey) as IdentityDocRow | undefined;
-
-      let hadSnapshot = false;
-      if (existing) {
-        this.db
-          .prepare(
-            `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
-             VALUES (?, ?, ?, ?, 'user', 'identity_doc_edit', ?)`,
-          )
-          .run(
-            `snp_${randomUUID()}`,
-            `identity_docs/${docKey}`,
-            existing.sha256,
-            JSON.stringify(existing),
-            nowIso,
-          );
-        hadSnapshot = true;
-
-        this.db
-          .prepare(
-            `UPDATE identity_docs
-             SET content_md = ?, sha256 = ?, version = version + 1, last_edited_by = 'user', updated_at = ?
-             WHERE doc_key = ?`,
-          )
-          .run(clean, nextDigest, nowIso, docKey);
-      } else {
-        this.db
-          .prepare(
-            `INSERT INTO identity_docs (doc_key, content_md, sha256, version, last_edited_by, updated_at)
-             VALUES (?, ?, ?, 1, 'user', ?)`,
-          )
-          .run(docKey, clean, nextDigest, nowIso);
-      }
-
-      appendEventLog(this.db, {
-        eventType: 'identity.updated',
-        entityType: 'identity_doc',
-        entityId: docKey,
-        payload: { doc_key: docKey, sha256: nextDigest, actor: 'user' },
-        createdAt: nowIso,
-      });
-
-      appendAuditLog(this.db, {
-        actor: 'user',
-        plane: 'steward',
-        action: 'identity_doc.updated',
-        targetRef: docKey,
-        metadata: { sha256: nextDigest },
-        timestamp: nowIso,
-      });
-
-      const reloaded = this.db
-        .prepare('SELECT * FROM identity_docs WHERE doc_key = ?')
-        .get(docKey) as IdentityDocRow | undefined;
-      if (!reloaded) {
-        throw new AiloraError('ERR_TX_INVARIANT', 'Missing identity doc after save');
-      }
-      return { updatedDoc: reloaded, previous: existing, undoAvailable: hadSnapshot };
-    });
-
-    let reconciledClaims = 0;
-    if (docKey === 'MEMORY.md') {
-      const stripDatePrefix = (raw: string): string =>
-        raw.replace(/^\[\d{4}-\d{2}-\d{2}\]\s*/, '').trim();
-      const normalizeForMatch = (raw: string): string =>
-        stripDatePrefix(raw).replace(/\s+/g, ' ').trim().toLowerCase();
-
-      const parsedBullets: Array<{
+    const stripDatePrefix = (raw: string): string =>
+      raw.replace(/^\[\d{4}-\d{2}-\d{2}\]\s*/, '').trim();
+    const normalizeForMatch = (raw: string): string =>
+      stripDatePrefix(raw).replace(/\s+/g, ' ').trim().toLowerCase();
+    const parseMemoryBullets = (
+      md: string,
+    ): Array<{
+      readonly text: string;
+      readonly topic: 'fact' | 'preference' | 'rule';
+    }> => {
+      const bullets: Array<{
         readonly text: string;
         readonly topic: 'fact' | 'preference' | 'rule';
       }> = [];
       let currentTopic: 'fact' | 'preference' | 'rule' = 'fact';
-      for (const rawLine of clean.split(/\r?\n/)) {
+      for (const rawLine of md.split(/\r?\n/)) {
         const line = rawLine.trim();
         if (line.startsWith('## ')) {
           if (/偏好|习惯|preference/i.test(line)) currentTopic = 'preference';
@@ -867,11 +808,159 @@ export class IdentityAndMarkdownProjector {
           continue;
         }
         const stripped = stripDatePrefix(line.replace(/^[-*]\s+/, '').trim());
-        if (stripped.length >= 3) {
-          parsedBullets.push({ text: stripped, topic: currentTopic });
+        if (stripped.length >= 2) {
+          bullets.push({ text: stripped, topic: currentTopic });
         }
       }
+      return bullets;
+    };
 
+    const parsedBullets = docKey === 'MEMORY.md' ? parseMemoryBullets(clean) : [];
+    const nextBulletNorms = new Set(parsedBullets.map((b) => normalizeForMatch(b.text)));
+
+    const { updatedDoc, previous, undoAvailable, supersededClaims } = withImmediateTx(
+      this.db,
+      () => {
+        const existing = this.db
+          .prepare('SELECT * FROM identity_docs WHERE doc_key = ?')
+          .get(docKey) as IdentityDocRow | undefined;
+
+        let hadSnapshot = false;
+        if (existing) {
+          this.db
+            .prepare(
+              `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
+               VALUES (?, ?, ?, ?, 'user', 'identity_doc_edit', ?)`,
+            )
+            .run(
+              `snp_${randomUUID()}`,
+              `identity_docs/${docKey}`,
+              existing.sha256,
+              JSON.stringify(existing),
+              nowIso,
+            );
+          hadSnapshot = true;
+
+          this.db
+            .prepare(
+              `UPDATE identity_docs
+               SET content_md = ?, sha256 = ?, version = version + 1, last_edited_by = 'user', updated_at = ?
+               WHERE doc_key = ?`,
+            )
+            .run(clean, nextDigest, nowIso, docKey);
+        } else {
+          this.db
+            .prepare(
+              `INSERT INTO identity_docs (doc_key, content_md, sha256, version, last_edited_by, updated_at)
+               VALUES (?, ?, ?, 1, 'user', ?)`,
+            )
+            .run(docKey, clean, nextDigest, nowIso);
+        }
+
+        appendEventLog(this.db, {
+          eventType: 'identity.updated',
+          entityType: 'identity_doc',
+          entityId: docKey,
+          payload: { doc_key: docKey, sha256: nextDigest, actor: 'user' },
+          createdAt: nowIso,
+        });
+
+        appendAuditLog(this.db, {
+          actor: 'user',
+          plane: 'steward',
+          action: 'identity_doc.updated',
+          targetRef: docKey,
+          metadata: { sha256: nextDigest },
+          timestamp: nowIso,
+        });
+
+        let localSupersededClaims = 0;
+        if (docKey === 'MEMORY.md' && existing) {
+          const prevBullets = parseMemoryBullets(existing.content_md);
+          const removedNorms = new Set(
+            prevBullets
+              .map((b) => normalizeForMatch(b.text))
+              .filter((norm) => norm.length > 0 && !nextBulletNorms.has(norm)),
+          );
+          if (removedNorms.size > 0) {
+            const activeCoreClaims = this.db
+              .prepare("SELECT * FROM claims WHERE status = 'active' AND tier = 'core'")
+              .all() as unknown as ClaimRow[];
+            for (const claim of activeCoreClaims) {
+              if (!removedNorms.has(normalizeForMatch(claim.text))) continue;
+              const nextVersion = claim.version + 1;
+              this.db
+                .prepare(
+                  `UPDATE claims
+                   SET status = 'superseded',
+                       invalid_at = COALESCE(invalid_at, ?),
+                       version = ?,
+                       updated_at = ?
+                   WHERE id = ? AND status = 'active'`,
+                )
+                .run(nowIso, nextVersion, nowIso, claim.id);
+              const updatedClaim = this.db
+                .prepare('SELECT * FROM claims WHERE id = ?')
+                .get(claim.id) as ClaimRow | undefined;
+              if (updatedClaim) {
+                this.db
+                  .prepare(
+                    `INSERT INTO claim_versions (
+                       id, claim_id, version, parent_version, snapshot_json, diff_summary, actor, reason, created_at
+                     ) VALUES (?, ?, ?, ?, ?, 'Superseded via MEMORY.md edit', 'user', 'removed_from_MEMORY.md', ?)`,
+                  )
+                  .run(
+                    `clv_${randomUUID()}`,
+                    claim.id,
+                    nextVersion,
+                    claim.version,
+                    JSON.stringify(updatedClaim),
+                    nowIso,
+                  );
+                appendEventLog(this.db, {
+                  eventType: 'claim.updated',
+                  entityType: 'claim',
+                  entityId: claim.id,
+                  payload: {
+                    claim_id: claim.id,
+                    topic: updatedClaim.topic,
+                    tier: updatedClaim.tier,
+                    version: nextVersion,
+                    status: 'superseded',
+                  },
+                  createdAt: nowIso,
+                });
+                appendAuditLog(this.db, {
+                  actor: 'user',
+                  plane: 'steward',
+                  action: 'claim.superseded',
+                  targetRef: claim.id,
+                  metadata: { version: nextVersion, reason: 'removed_from_MEMORY.md' },
+                  timestamp: nowIso,
+                });
+                localSupersededClaims += 1;
+              }
+            }
+          }
+        }
+
+        const reloaded = this.db
+          .prepare('SELECT * FROM identity_docs WHERE doc_key = ?')
+          .get(docKey) as IdentityDocRow | undefined;
+        if (!reloaded) {
+          throw new AiloraError('ERR_TX_INVARIANT', 'Missing identity doc after save');
+        }
+        return {
+          updatedDoc: reloaded,
+          previous: existing,
+          undoAvailable: hadSnapshot,
+          supersededClaims: localSupersededClaims,
+        };
+      },
+    );
+
+    let reconciledClaims = 0;
+    if (docKey === 'MEMORY.md') {
       const existingCore = this.db
         .prepare("SELECT text FROM claims WHERE status = 'active' AND tier = 'core'")
         .all() as Array<{ text: string }>;
@@ -884,20 +973,66 @@ export class IdentityAndMarkdownProjector {
         if (g.subtitle) knownNorms.add(normalizeForMatch(`${g.title}（${g.subtitle}）`));
       }
 
+      // Check for previously core claims removed via MEMORY.md so one-click undo (or re-adding
+      // the bullet) cleanly restores/re-activates the original claim with lineage intact.
+      const restorableByNorm = new Map<string, ClaimRow>();
+      const supersededCore = this.db
+        .prepare(
+          `SELECT c.*
+           FROM claims c
+           WHERE c.status = 'superseded'
+             AND c.tier = 'core'
+             AND EXISTS (
+               SELECT 1 FROM claim_versions v
+               WHERE v.claim_id = c.id
+                 AND v.version = c.version
+                 AND v.reason = 'removed_from_MEMORY.md'
+             )
+           ORDER BY c.updated_at DESC, c.rowid DESC
+           LIMIT 200`,
+        )
+        .all() as unknown as ClaimRow[];
+      for (const row of supersededCore) {
+        const norm = normalizeForMatch(row.text);
+        if (norm && !restorableByNorm.has(norm)) {
+          restorableByNorm.set(norm, row);
+        }
+      }
+
       for (const bullet of parsedBullets) {
         const norm = normalizeForMatch(bullet.text);
         if (!norm || knownNorms.has(norm)) continue;
         knownNorms.add(norm);
-        this.steward.upsertClaim({
-          topic: bullet.topic,
-          tier: 'core',
-          text: bullet.text,
-          sourceQuote: bullet.text,
-          sourceUri: `identity_docs/${docKey}`,
-          actor: 'user',
-          reason: 'reconciled_from_MEMORY.md',
-          nowIso,
-        });
+        const restorable = restorableByNorm.get(norm);
+        if (restorable) {
+          this.steward.upsertClaim({
+            id: restorable.id,
+            topic: restorable.topic,
+            tier: 'core',
+            text: bullet.text,
+            salience: restorable.salience,
+            sensitivity: restorable.sensitivity,
+            sourceMessageId: restorable.source_message_id,
+            sourceQuote: restorable.source_quote,
+            sourceUri: restorable.source_uri ?? `identity_docs/${docKey}`,
+            validAt: restorable.valid_at,
+            invalidAt: null,
+            actor: 'user',
+            reason: 'restored_from_MEMORY.md',
+            nowIso,
+          });
+        } else {
+          this.steward.upsertClaim({
+            topic: bullet.topic,
+            tier: 'core',
+            text: bullet.text,
+            sourceQuote: bullet.text,
+            sourceUri: `identity_docs/${docKey}`,
+            actor: 'user',
+            reason: 'reconciled_from_MEMORY.md',
+            nowIso,
+          });
+        }
         reconciledClaims += 1;
       }
     }
@@ -905,6 +1040,7 @@ export class IdentityAndMarkdownProjector {
     return {
       doc: updatedDoc,
       reconciledClaims,
+      supersededClaims,
       undo_available: undoAvailable,
       diff_md: previous ? buildLineDiff(previous.content_md, clean) : '（新建手稿）',
     };

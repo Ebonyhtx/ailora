@@ -384,7 +384,7 @@ describe('ADR-0060 heartbeat steward', () => {
       expect(result.reason).toBe('model_timeout');
 
       resetHeartbeatState(db);
-      stub = stubGateway('```json\n{"decision":"notify"}\n```');
+      stub = stubGateway('Sure! {"decision":"notify"}');
       result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
       expect(result.reason).toBe('model_invalid_output');
 

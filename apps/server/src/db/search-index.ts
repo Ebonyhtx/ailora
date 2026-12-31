@@ -139,28 +139,110 @@ function buildQueryClause(token: string): string | null {
   return `{body_text} : "${bodyTokens.join(' ')}"`;
 }
 
+const ZH_WORD_SEGMENTER = new Intl.Segmenter('zh', { granularity: 'word' });
+const AUTO_SEGMENT_MIN_HAN_CHARS = 7;
+const NATURAL_SEGMENT_MIN_HAN_CHARS = 4;
+
+function countHanChars(token: string): number {
+  let count = 0;
+  for (const char of token) {
+    if (isHanChar(char)) count += 1;
+  }
+  return count;
+}
+
+function isSingleHanToken(token: string): boolean {
+  const chars = Array.from(token);
+  return chars.length === 1 && isHanChar(chars[0]!);
+}
+
+function segmentChineseSentenceToken(token: string): readonly string[] {
+  const segments: string[] = [];
+  for (const part of ZH_WORD_SEGMENTER.segment(token)) {
+    if (!part.isWordLike) continue;
+    const text = part.segment.trim();
+    if (!text) continue;
+    const chars = Array.from(text);
+    const hasNonHanWord = chars.some((ch) => isWordChar(ch));
+    if (hasNonHanWord) {
+      if (chars.length >= 2) {
+        segments.push(text);
+      }
+      continue;
+    }
+    if (chars.length >= 2) {
+      segments.push(text);
+    }
+  }
+  return segments;
+}
+
+export interface SearchFtsQueryOptions {
+  readonly maxTokens?: number | undefined;
+  /**
+   * `'auto'` (default) preserves ADR-0077 exact contiguous bigram phrase matching for short
+   * Chinese keywords (Han length <= 6, e.g. `京都三日`, `京都旅行手册`) while segmenting longer
+   * spaceless Chinese sentences (`Intl.Segmenter('zh', { granularity: 'word' })`).
+   * `'natural'` also segments shorter conversational Chinese sentences (Han length >= 4).
+   */
+  readonly mode?: 'auto' | 'natural' | undefined;
+}
+
 /**
- * Builds an FTS5 MATCH expression from a user query with the same whitespace-token OR
- * semantics as the legacy recall code, but with Han runs converted to bigram phrases.
+ * Builds an FTS5 MATCH expression from a user query with whitespace-token OR semantics:
+ * - Short Chinese keywords preserve ADR-0077 contiguous bigram phrase matching.
+ * - Longer spaceless natural Chinese sentences are segmented via `Intl.Segmenter('zh')` into
+ *   meaningful word-level bigram OR clauses so conversational queries recall archival memories.
  */
-export function buildSearchFtsQuery(
-  raw: string,
-  options?: { readonly maxTokens?: number | undefined },
-): string | null {
+export function buildSearchFtsQuery(raw: string, options?: SearchFtsQueryOptions): string | null {
   const maxTokens = Math.max(
     1,
     Math.min(16, Math.floor(options?.maxTokens ?? DEFAULT_MAX_QUERY_TOKENS)),
   );
-  const tokens = raw
+  const mode = options?.mode ?? 'auto';
+  const segmentMinHan =
+    mode === 'natural' ? NATURAL_SEGMENT_MIN_HAN_CHARS : AUTO_SEGMENT_MIN_HAN_CHARS;
+  const rawTokens = raw
     .replace(/[^\p{L}\p{N}_]+/gu, ' ')
     .trim()
     .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, maxTokens);
+    .filter(Boolean);
+
   const clauses: string[] = [];
-  for (const token of tokens) {
-    const clause = buildQueryClause(token);
-    if (clause) clauses.push(`(${clause})`);
+  const seenClauses = new Set<string>();
+  const deferredFallbackClauses: string[] = [];
+  const pushClause = (clause: string | null, target = clauses): void => {
+    if (!clause) return;
+    const wrapped = `(${clause})`;
+    if (seenClauses.has(wrapped)) return;
+    seenClauses.add(wrapped);
+    target.push(wrapped);
+  };
+
+  for (const token of rawTokens) {
+    if (clauses.length >= maxTokens) break;
+    const hanCount = countHanChars(token);
+    if (hanCount >= segmentMinHan) {
+      const segmented = segmentChineseSentenceToken(token);
+      if (segmented.length > 0) {
+        for (const piece of segmented) {
+          if (clauses.length >= maxTokens) break;
+          pushClause(buildQueryClause(piece));
+        }
+        continue;
+      }
+    }
+    if (mode === 'natural' && rawTokens.length > 1 && isSingleHanToken(token)) {
+      pushClause(buildQueryClause(token), deferredFallbackClauses);
+      continue;
+    }
+    pushClause(buildQueryClause(token));
+  }
+
+  if (clauses.length === 0 && deferredFallbackClauses.length > 0) {
+    for (const fallback of deferredFallbackClauses.slice(0, maxTokens)) {
+      clauses.push(fallback);
+    }
   }
   if (clauses.length === 0) return null;
   return clauses.join(' OR ');

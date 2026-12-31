@@ -80,6 +80,111 @@ function isRunWaitingForCheckpoint(
 }
 
 /**
+ * Resolves any open attention_queue rows linked to decided/cancelled human checkpoints inside
+ * the decision transaction so no dangling unread reminder remains once the checkpoint is handled.
+ */
+function resolveCheckpointAttentionInTx(
+  db: DatabaseSync,
+  input: {
+    readonly checkpoints: ReadonlyArray<{
+      readonly id: string;
+      readonly card_message_id: string | null;
+      readonly linked_approval_id: string | null;
+    }>;
+    readonly runId: string;
+    readonly linkedApprovalIds?: readonly string[] | undefined;
+  },
+  nowIso: string,
+  reason: string,
+): number {
+  const clauses: string[] = [];
+  const params: string[] = [];
+  const seenAttentionIds = new Set<string>();
+  const seenApprovalIds = new Set<string>(
+    (input.linkedApprovalIds ?? []).filter((id) => id.length > 0),
+  );
+
+  for (const cp of input.checkpoints) {
+    clauses.push('ref_id = ?', 'dedupe_key = ?');
+    params.push(cp.id, `heartbeat:checkpoint:${cp.id}`);
+    if (cp.linked_approval_id) {
+      seenApprovalIds.add(cp.linked_approval_id);
+    }
+    if (cp.card_message_id) {
+      clauses.push('ref_id = ?');
+      params.push(cp.card_message_id);
+      const cardMsg = db
+        .prepare('SELECT content_json FROM messages WHERE id = ?')
+        .get(cp.card_message_id) as { content_json: string } | undefined;
+      if (cardMsg?.content_json) {
+        try {
+          const parsed = JSON.parse(cardMsg.content_json) as Record<string, unknown>;
+          if (
+            typeof parsed['attention_id'] === 'string' &&
+            parsed['attention_id'].length > 0 &&
+            !seenAttentionIds.has(parsed['attention_id'])
+          ) {
+            seenAttentionIds.add(parsed['attention_id']);
+            clauses.push('id = ?');
+            params.push(parsed['attention_id']);
+          }
+        } catch {
+          // Ignore malformed card JSON.
+        }
+      }
+    }
+  }
+
+  for (const approvalId of seenApprovalIds) {
+    clauses.push('ref_id = ?', 'dedupe_key = ?');
+    params.push(approvalId, `heartbeat:approval:${approvalId}`);
+  }
+
+  const otherPendingCheckpoint = db
+    .prepare(
+      `SELECT 1 AS hit FROM human_checkpoints WHERE run_id = ? AND status = 'pending' LIMIT 1`,
+    )
+    .get(input.runId) as { hit: number } | undefined;
+  if (!otherPendingCheckpoint) {
+    clauses.push('dedupe_key = ?');
+    params.push(`heartbeat:awaiting_run:${input.runId}`);
+
+    const otherPendingApproval = db
+      .prepare(`SELECT 1 AS hit FROM approvals WHERE run_id = ? AND status = 'pending' LIMIT 1`)
+      .get(input.runId) as { hit: number } | undefined;
+    if (!otherPendingApproval) {
+      clauses.push("(kind = 'approval' AND ref_id = ?)");
+      params.push(input.runId);
+    }
+  }
+
+  if (clauses.length === 0) return 0;
+  const res = db
+    .prepare(
+      `UPDATE attention_queue
+       SET resolved_at = ?, suppressed_reason = COALESCE(suppressed_reason, ?)
+       WHERE resolved_at IS NULL AND (${clauses.join(' OR ')})`,
+    )
+    .run(nowIso, reason, ...params);
+  const changed = Number(res.changes);
+  if (changed > 0) {
+    appendEventLog(db, {
+      eventType: 'capsule.updated',
+      entityType: 'attention',
+      entityId: input.checkpoints[0]?.id ?? input.runId,
+      payload: {
+        resolved: changed,
+        reason,
+        checkpoint_id: input.checkpoints[0]?.id ?? null,
+        run_id: input.runId,
+      },
+      createdAt: nowIso,
+    });
+  }
+  return changed;
+}
+
+/**
  * Out-of-band human checkpoint decision (ADR-0050 §4.2): one authenticated transaction updates
  * the checkpoint row/card, performs the D12 merged payment binding when present, transitions
  * the run (resume or cancel), and emits audit/event records. Never parses chat or tool output.
@@ -195,6 +300,18 @@ export function decideHumanCheckpoint(
       timestamp: nowIso,
     });
 
+    const resolvedCheckpoints: Array<{
+      readonly id: string;
+      readonly card_message_id: string | null;
+      readonly linked_approval_id: string | null;
+    }> = [
+      {
+        id: updatedRow.id,
+        card_message_id: updatedRow.card_message_id,
+        linked_approval_id: updatedRow.linked_approval_id,
+      },
+    ];
+
     let updatedRun: RunRow;
     if (decision === 'rejected') {
       updatedRun = deps.runStore.transitionRun(run.id, 'cancelled', {
@@ -202,6 +319,17 @@ export function decideHumanCheckpoint(
         acceptanceStatus: 'not_applicable',
         nowIso,
       });
+      const siblingPending = deps.db
+        .prepare(
+          `SELECT id, card_message_id, linked_approval_id FROM human_checkpoints
+           WHERE run_id = ? AND status = 'pending'`,
+        )
+        .all(run.id) as Array<{
+        id: string;
+        card_message_id: string | null;
+        linked_approval_id: string | null;
+      }>;
+      resolvedCheckpoints.push(...siblingPending);
       checkpointStore.cancelPendingForRun(run.id, { reason: 'checkpoint_rejected', nowMs });
       appendEventLog(deps.db, {
         eventType: 'checkpoint.rejected',
@@ -263,6 +391,17 @@ export function decideHumanCheckpoint(
         createdAt: nowIso,
       });
     }
+
+    resolveCheckpointAttentionInTx(
+      deps.db,
+      {
+        checkpoints: resolvedCheckpoints,
+        runId: run.id,
+        ...(linkedApprovalId ? { linkedApprovalIds: [linkedApprovalId] } : {}),
+      },
+      nowIso,
+      decision,
+    );
 
     const checkpointRecord = checkpointStore.getById(updatedRow.id);
     if (!checkpointRecord) {

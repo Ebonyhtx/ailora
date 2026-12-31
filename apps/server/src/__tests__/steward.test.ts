@@ -465,8 +465,8 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       steward.upsertClaim({
         topic: 'fact',
         tier: 'core',
-        text: '先不设提醒',
-        sourceQuote: '先不设提醒',
+        text: '嗯',
+        sourceQuote: '嗯',
         salience: 0.9,
       });
       steward.upsertClaim({
@@ -507,7 +507,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(memRow.content_md).toContain('## 长期约定');
       expect(memRow.content_md).toContain('用户在杭州开发个人工具');
       expect(memRow.content_md).toContain('每日读书笔记');
-      expect(memRow.content_md).not.toContain('先不设提醒');
+      expect(memRow.content_md).not.toContain('嗯');
       // ADR-0116 C7: preference claims live in USER.md without duplicating into MEMORY.md.
       expect(userRow.content_md).toContain('喜欢素笺纸墨与柔和动画');
       expect(memRow.content_md).not.toContain('喜欢素笺纸墨与柔和动画');
@@ -591,8 +591,8 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
                       {
                         topic: 'rule',
                         tier: 'archival',
-                        text: '先不设提醒',
-                        source_quote: '先不设提醒',
+                        text: '好的',
+                        source_quote: '好的',
                       },
                       {
                         topic: 'preference',
@@ -626,8 +626,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         traceId: 'tr_6gate',
         threadId: 'thread_main',
         messageId: 'msg_sec_1',
-        userText:
-          '我习惯清晨喝一杯手冲美式咖啡，顺便记下密钥 sk-liveSecretToken9988776655，今天先不设提醒',
+        userText: '我习惯清晨喝一杯手冲美式咖啡，顺便记下密钥 sk-liveSecretToken9988776655，好的',
       });
       expect(ext.extractedClaims).toHaveLength(1);
       expect(ext.extractedClaims[0]?.text).toContain('手冲美式咖啡');

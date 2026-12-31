@@ -76,6 +76,58 @@ interface PendingThreadExtraction {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
+const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+const SEMANTIC_STRIP_RE = /[\s，。！？、；：,.!?;:'"“”‘’（）()【】《》<>-]+/g;
+
+/** Half-saturation constant for hyperbolic BM25 normalization (`score / (score + k)`). */
+export const DEFAULT_BM25_NORM_K = 4;
+
+/**
+ * Smooth, strictly monotonic BM25 score normalization into `[0, 1)`.
+ * Clamps non-positive / non-finite scores to `0` and preserves high discrimination across
+ * typical SQLite FTS5 `(-bm25())` ranges instead of saturating near `1.0`.
+ */
+export function normalizeBm25Score(rawRankScore: number, k = DEFAULT_BM25_NORM_K): number {
+  if (!Number.isFinite(rawRankScore) || rawRankScore <= 0) return 0;
+  const safeK = Number.isFinite(k) && k > 0 ? k : DEFAULT_BM25_NORM_K;
+  return rawRankScore / (rawRankScore + safeK);
+}
+
+/**
+ * Evaluates semantic minimum length distinguishing CJK from Latin scripts: CJK ideographs
+ * carry higher semantic density per character so concise facts ("住深圳", "不吃香菜",
+ * "对花生过敏") pass while empty/short Latin junk and 1-2 char acknowledgments stay filtered.
+ */
+function meetsSemanticMinLength(
+  text: string,
+  options: { readonly minCjkChars: number; readonly minLatinChars: number },
+): boolean {
+  const compact = text.replace(SEMANTIC_STRIP_RE, '');
+  if (compact.length === 0) return false;
+  const cjkMatches = compact.match(CJK_CHAR_RE);
+  const cjkCount = cjkMatches ? cjkMatches.length : 0;
+  if (cjkCount > 0) {
+    const nonCjkCount = compact.length - cjkCount;
+    return cjkCount + nonCjkCount * 0.5 >= options.minCjkChars;
+  }
+  return compact.length >= options.minLatinChars;
+}
+
+function isNearDuplicateExtractedClaim(existingText: string, candidateLowered: string): boolean {
+  const prev = existingText.trim().toLowerCase();
+  if (prev === candidateLowered) return true;
+  if (prev.length >= 12 && prev.includes(candidateLowered)) return true;
+  if (
+    prev.length >= 12 &&
+    candidateLowered.length >= 12 &&
+    candidateLowered.includes(prev) &&
+    candidateLowered.replace(prev, '').replace(SEMANTIC_STRIP_RE, '').length <= 4
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isMemoryPaused(db: DatabaseSync): boolean {
   const row = db.prepare('SELECT memory_paused FROM user_state WHERE id = 1').get() as
     { memory_paused: number } | undefined;
@@ -513,11 +565,18 @@ export class MemorySteward {
     readonly includePending?: boolean | undefined;
     /** When false, zero FTS hits return [] instead of re-dumping top salience core claims. */
     readonly allowFallback?: boolean | undefined;
+    /** Query segmentation mode: `'auto'` preserves exact short CJK keywords; `'natural'` segments conversational turns. */
+    readonly queryMode?: 'auto' | 'natural' | undefined;
+    /** Optional timestamp used when refreshing `last_accessed_at` on matched hits. */
+    readonly nowIso?: string | undefined;
   }): readonly RecalledClaim[] {
     const atIso = options.activeAtIso ?? new Date().toISOString();
     const limit = Math.min(50, Math.max(1, options.limit ?? 12));
     flushSearchIndex(this.db);
-    const ftsQuery = buildSearchFtsQuery(options.query, { maxTokens: 8 });
+    const ftsQuery = buildSearchFtsQuery(options.query, {
+      maxTokens: options.queryMode === 'natural' ? 12 : 8,
+      mode: options.queryMode ?? 'auto',
+    });
     const tierFilter = options.includePending ? '' : " AND c.tier != 'pending'";
     const tierFilterBare = options.includePending ? '' : " AND tier != 'pending'";
 
@@ -542,11 +601,12 @@ export class MemorySteward {
 
       for (const row of ftsRows) {
         if (options.topic && row.topic !== options.topic) continue;
-        const normalizedBm25 = Math.min(1, Math.max(0, 1 / (1 + Math.exp(-row.rank_score))));
+        const normalizedBm25 = normalizeBm25Score(row.rank_score);
         candidateMap.set(row.id, { claim: row, bm25Score: normalizedBm25 });
       }
     }
 
+    const matchedByFts = candidateMap.size > 0;
     if (candidateMap.size === 0 && options.allowFallback !== false) {
       const fallbackSql = options.topic
         ? `SELECT * FROM claims
@@ -585,7 +645,31 @@ export class MemorySteward {
       });
     }
 
-    return scored.sort((a, b) => b.score - a.score).slice(0, limit);
+    const results = scored.sort((a, b) => b.score - a.score).slice(0, limit);
+    if (matchedByFts && results.length > 0) {
+      const accessedAtIso = options.nowIso ?? new Date().toISOString();
+      const hitIds = results.map((entry) => entry.claim.id);
+      const placeholders = hitIds.map(() => '?').join(', ');
+      try {
+        this.db
+          .prepare(
+            `UPDATE claims
+             SET last_accessed_at = ?
+             WHERE id IN (${placeholders})
+               AND last_accessed_at < ?`,
+          )
+          .run(accessedAtIso, ...hitIds, accessedAtIso);
+        return results.map((entry) =>
+          entry.claim.last_accessed_at < accessedAtIso
+            ? { ...entry, claim: { ...entry.claim, last_accessed_at: accessedAtIso } }
+            : entry,
+        );
+      } catch {
+        // Ignore write failures on read-only DB connections or read-only transactions so recall
+        // stays non-blocking and never fails reads.
+      }
+    }
+    return results;
   }
 
   /**
@@ -683,7 +767,9 @@ export class MemorySteward {
     const nowIso = input.nowIso ?? new Date().toISOString();
     const trimmed = input.userText.trim();
 
-    const isLowSignalTurn = trimmed.length < 8 || trimmed.startsWith('/');
+    const isLowSignalTurn =
+      trimmed.startsWith('/') ||
+      !meetsSemanticMinLength(trimmed, { minCjkChars: 3, minLatinChars: 8 });
     if (this.disposed || !this.gateway || isMemoryPaused(this.db) || isLowSignalTurn) {
       return { extractedClaims: [] };
     }
@@ -751,9 +837,15 @@ export class MemorySteward {
       // Reject invalid replacement runes (\uFFFD) from corrupt upstream encodings
       if (cleanText.includes('\uFFFD') || normalizedQuote.includes('\uFFFD')) continue;
 
-      // Gate 1: Semantic length threshold (>=8, or >=4 for named persons)
-      const minLen = item.topic === 'person' ? 4 : 8;
-      if (cleanText.replace(/[\s，。！？,.!?]/g, '').length < minLen) continue;
+      // Gate 1: Semantic length threshold (CJK >= 3 chars or >= 2 for person; Latin >= 8 or >= 4 for person)
+      if (
+        !meetsSemanticMinLength(cleanText, {
+          minCjkChars: item.topic === 'person' ? 2 : 3,
+          minLatinChars: item.topic === 'person' ? 4 : 8,
+        })
+      ) {
+        continue;
+      }
 
       // Gate 2: Secret-redaction guard (never persist raw keys/tokens/handles into memory)
       if (SECRET_LEAK_RE.test(cleanText) || SECRET_LEAK_RE.test(normalizedQuote)) continue;
@@ -770,13 +862,9 @@ export class MemorySteward {
         .prepare("SELECT text FROM claims WHERE status = 'active' AND topic = ?")
         .all(item.topic) as Array<{ text: string }>;
       const lowered = cleanText.toLowerCase();
-      const isDuplicate = existingActive.some((row) => {
-        const prev = row.text.trim().toLowerCase();
-        return (
-          prev === lowered ||
-          (prev.length >= 12 && (prev.includes(lowered) || lowered.includes(prev)))
-        );
-      });
+      const isDuplicate = existingActive.some((row) =>
+        isNearDuplicateExtractedClaim(row.text, lowered),
+      );
       if (isDuplicate) continue;
 
       const created = this.upsertClaim({
@@ -806,8 +894,8 @@ export class MemorySteward {
       this.disposed ||
       !this.gateway ||
       isMemoryPaused(this.db) ||
-      trimmed.length < 8 ||
-      trimmed.startsWith('/')
+      trimmed.startsWith('/') ||
+      !meetsSemanticMinLength(trimmed, { minCjkChars: 3, minLatinChars: 8 })
     ) {
       return;
     }
@@ -991,8 +1079,14 @@ export class MemorySteward {
       const normalizedQuote = item.source_quote.trim();
       if (!normalizedQuote) continue;
       if (cleanText.includes('\uFFFD') || normalizedQuote.includes('\uFFFD')) continue;
-      const minLen = item.topic === 'person' ? 4 : 8;
-      if (cleanText.replace(/[\s，。！？,.!?]/g, '').length < minLen) continue;
+      if (
+        !meetsSemanticMinLength(cleanText, {
+          minCjkChars: item.topic === 'person' ? 2 : 3,
+          minLatinChars: item.topic === 'person' ? 4 : 8,
+        })
+      ) {
+        continue;
+      }
       if (SECRET_LEAK_RE.test(cleanText) || SECRET_LEAK_RE.test(normalizedQuote)) continue;
       if (!VALID_TOPICS.has(item.topic)) continue;
 
@@ -1014,13 +1108,9 @@ export class MemorySteward {
         .prepare("SELECT text FROM claims WHERE status = 'active' AND topic = ?")
         .all(item.topic) as Array<{ text: string }>;
       const lowered = cleanText.toLowerCase();
-      const isDuplicate = existingActive.some((row) => {
-        const prev = row.text.trim().toLowerCase();
-        return (
-          prev === lowered ||
-          (prev.length >= 12 && (prev.includes(lowered) || lowered.includes(prev)))
-        );
-      });
+      const isDuplicate = existingActive.some((row) =>
+        isNearDuplicateExtractedClaim(row.text, lowered),
+      );
       if (isDuplicate) continue;
 
       const created = this.upsertClaim({

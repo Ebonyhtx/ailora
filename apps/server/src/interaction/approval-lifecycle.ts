@@ -21,7 +21,7 @@ import {
   withImmediateTx,
   withImmediateTxIfNeeded,
 } from '../db/index.js';
-import { parseRunRecoveryState, type RunStore } from '../orchestrator/index.js';
+import { parseRunRecoveryState, type RunRow, type RunStore } from '../orchestrator/index.js';
 
 export interface ApprovalLifecycleDeps {
   readonly db: DatabaseSync;
@@ -71,6 +71,149 @@ export function cleanupElicitationSecretForApproval(
       });
     }
   });
+}
+
+function findVisibleDeliveryThread(
+  db: DatabaseSync,
+  candidate: string | null | undefined,
+): string | null {
+  if (!candidate) return null;
+  const row = db
+    .prepare(
+      "SELECT id FROM threads WHERE id = ? AND kind IN ('main','branch') AND archived_at IS NULL",
+    )
+    .get(candidate) as { id: string } | undefined;
+  return row?.id ?? null;
+}
+
+function readTaskMetaForRun(db: DatabaseSync, runId: string): Record<string, unknown> | null {
+  const row = db
+    .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+    .get(runId) as { value_json: string } | undefined;
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.value_json) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * ADR-0072: Goal/App workspace runs execute inside hidden `kind = 'workspace'` threads that are
+ * excluded from `GET /api/threads`. Before writing a reissued approval card, resolve workspace
+ * runs back to their user-visible delivery thread (task_meta.delivery_thread_id -> routine ->
+ * goal -> board source run -> checkpoint/original card -> main thread) so the card is visible
+ * and actionable in the UI.
+ */
+function resolveReissueCardThreadId(
+  db: DatabaseSync,
+  input: {
+    readonly run: RunRow;
+    readonly oldCardMessageId?: string | null | undefined;
+    readonly boundCheckpointId?: string | null | undefined;
+  },
+): string {
+  const runThread = db
+    .prepare('SELECT id, kind FROM threads WHERE id = ?')
+    .get(input.run.thread_id) as { id: string; kind: string } | undefined;
+  if (runThread && runThread.kind !== 'workspace') {
+    return runThread.id;
+  }
+
+  const taskMeta = readTaskMetaForRun(db, input.run.id);
+  const metaDelivery =
+    typeof taskMeta?.['delivery_thread_id'] === 'string'
+      ? findVisibleDeliveryThread(db, taskMeta['delivery_thread_id'])
+      : null;
+  if (metaDelivery) return metaDelivery;
+
+  const runLinks = db
+    .prepare('SELECT routine_id, goal_id FROM runs WHERE id = ?')
+    .get(input.run.id) as { routine_id: string | null; goal_id: string | null } | undefined;
+
+  const routineId =
+    runLinks?.routine_id ??
+    (typeof taskMeta?.['routine_id'] === 'string' ? taskMeta['routine_id'] : null);
+  if (routineId) {
+    const routine = db
+      .prepare('SELECT thread_id, config_json FROM routines WHERE id = ?')
+      .get(routineId) as { thread_id: string; config_json: string } | undefined;
+    if (routine) {
+      try {
+        const cfg = JSON.parse(routine.config_json) as Record<string, unknown>;
+        const cfgTarget =
+          typeof cfg['target_thread_id'] === 'string'
+            ? findVisibleDeliveryThread(db, cfg['target_thread_id'])
+            : null;
+        if (cfgTarget) return cfgTarget;
+      } catch {
+        // Ignore malformed routine config and fall back to routine.thread_id.
+      }
+      const routineThread = findVisibleDeliveryThread(db, routine.thread_id);
+      if (routineThread) return routineThread;
+    }
+  }
+
+  const goalId =
+    runLinks?.goal_id ?? (typeof taskMeta?.['goal_id'] === 'string' ? taskMeta['goal_id'] : null);
+  const goalRow = goalId
+    ? (db.prepare('SELECT thread_id FROM goals WHERE id = ?').get(goalId) as
+        { thread_id: string } | undefined)
+    : (db
+        .prepare('SELECT thread_id FROM goals WHERE workspace_thread_id = ? LIMIT 1')
+        .get(input.run.thread_id) as { thread_id: string } | undefined);
+  const goalThread = findVisibleDeliveryThread(db, goalRow?.thread_id);
+  if (goalThread) return goalThread;
+
+  const boardId = typeof taskMeta?.['board_id'] === 'string' ? taskMeta['board_id'] : null;
+  const boardRow = boardId
+    ? (db.prepare('SELECT source_run_id FROM boards WHERE id = ?').get(boardId) as
+        { source_run_id: string | null } | undefined)
+    : (db
+        .prepare('SELECT source_run_id FROM boards WHERE workspace_thread_id = ? LIMIT 1')
+        .get(input.run.thread_id) as { source_run_id: string | null } | undefined);
+  if (boardRow?.source_run_id) {
+    const sourceRun = db
+      .prepare('SELECT id, thread_id FROM runs WHERE id = ?')
+      .get(boardRow.source_run_id) as { id: string; thread_id: string } | undefined;
+    if (sourceRun) {
+      const directSourceThread = findVisibleDeliveryThread(db, sourceRun.thread_id);
+      if (directSourceThread) return directSourceThread;
+      const sourceMeta = readTaskMetaForRun(db, sourceRun.id);
+      const sourceMetaDelivery =
+        typeof sourceMeta?.['delivery_thread_id'] === 'string'
+          ? findVisibleDeliveryThread(db, sourceMeta['delivery_thread_id'])
+          : null;
+      if (sourceMetaDelivery) return sourceMetaDelivery;
+    }
+  }
+
+  if (input.boundCheckpointId) {
+    const cpRow = db
+      .prepare('SELECT thread_id FROM human_checkpoints WHERE id = ?')
+      .get(input.boundCheckpointId) as { thread_id: string } | undefined;
+    const cpThread = findVisibleDeliveryThread(db, cpRow?.thread_id);
+    if (cpThread) return cpThread;
+  }
+
+  if (input.oldCardMessageId) {
+    const oldMsgRow = db
+      .prepare('SELECT thread_id FROM messages WHERE id = ?')
+      .get(input.oldCardMessageId) as { thread_id: string } | undefined;
+    const oldMsgThread = findVisibleDeliveryThread(db, oldMsgRow?.thread_id);
+    if (oldMsgThread) return oldMsgThread;
+  }
+
+  const mainThread =
+    (db.prepare("SELECT id FROM threads WHERE id = 'thread_main' AND kind = 'main'").get() as
+      { id: string } | undefined) ??
+    (db
+      .prepare("SELECT id FROM threads WHERE kind = 'main' ORDER BY created_at ASC LIMIT 1")
+      .get() as { id: string } | undefined);
+  return mainThread?.id ?? 'thread_main';
 }
 
 function latestRunCheckpointState(db: DatabaseSync, runId: string): Record<string, unknown> | null {
@@ -513,8 +656,13 @@ export function reissueExpiredApproval(
           nowIso,
         );
     }
+    const cardThreadId = resolveReissueCardThreadId(deps.db, {
+      run,
+      oldCardMessageId: oldCardRowId,
+      boundCheckpointId,
+    });
     writeApprovalCardInTx(deps.db, {
-      threadId: run.thread_id,
+      threadId: cardThreadId,
       runId: run.id,
       cardMessageId,
       approvalId: newApproval.id,
