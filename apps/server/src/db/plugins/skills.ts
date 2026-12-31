@@ -1,11 +1,14 @@
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import {
   AiloraError,
   CANONICAL_SKILL_TOOL_NAMES,
   MAX_SKILL_EGRESS_DOMAINS,
+  SkillMountSchema,
   isValidEgressDomain,
   type PluginDetail,
+  type PluginPackageFormat,
+  type SkillMount,
 } from '@ailora/protocol';
 import {
   SKILL_SLUG_RE,
@@ -16,7 +19,11 @@ import {
   type DiscoveredSkillEntry,
   type SkillAccessScope,
 } from '../../config/builtin-skills.js';
-import { assertSafeRelativePluginPath, sha256Hex } from '../../config/plugin-format.js';
+import {
+  assertSafeRelativePluginPath,
+  computeDirectoryTreeSha256FromDisk,
+  sha256Hex,
+} from '../../config/plugin-format.js';
 import { appendAuditLog, withImmediateTxIfNeeded } from '../tx.js';
 import { recordRuntimeOutcome } from './components.js';
 import {
@@ -37,27 +44,61 @@ import type {
   SaveConversationSkillResult,
 } from './types.js';
 
+export function skillDirForComponent(
+  dataDir: string,
+  plugin: PluginRow,
+  row: ComponentRow,
+  config: Record<string, unknown>,
+): string | null {
+  if (plugin.source_type === 'builtin') return null;
+  try {
+    const root = pluginRoot(dataDir, plugin.name);
+    if (!existsSync(root) || lstatSync(root).isSymbolicLink()) return null;
+    const rootReal = realpathSync(root);
+    const skillRootRel =
+      typeof config['skill_root_rel'] === 'string' ? config['skill_root_rel'].trim() : null;
+    if (skillRootRel === '.' || row.source_path === 'SKILL.md') {
+      return rootReal;
+    }
+    const relDir = skillRootRel
+      ? assertSafeRelativePluginPath(skillRootRel)
+      : assertSafeRelativePluginPath(`skills/${String(config['skill_dir'] ?? row.component_key)}`);
+    const abs = resolve(rootReal, relDir);
+    if (abs !== rootReal && !abs.startsWith(rootReal + sep)) return null;
+    if (!existsSync(abs) || lstatSync(abs).isSymbolicLink()) return null;
+    const absReal = realpathSync(abs);
+    if (absReal !== rootReal && !absReal.startsWith(rootReal + sep)) return null;
+    return absReal;
+  } catch {
+    return null;
+  }
+}
+
 export function skillContentForComponent(
   dataDir: string,
   plugin: PluginRow,
   row: ComponentRow,
   config: Record<string, unknown>,
-): { readonly content: string; readonly filePath: string } | null {
+): {
+  readonly content: string;
+  readonly filePath: string;
+  readonly skillDir?: string | undefined;
+} | null {
   if (plugin.source_type === 'builtin') {
     const builtin = readSystemSkillFile(row.component_key);
     if (!builtin) return null;
     return { content: builtin.content, filePath: builtin.filePath };
   }
-  const root = pluginRoot(dataDir, plugin.name);
-  const skillDir = String(config['skill_dir'] ?? row.component_key);
-  const rel = `skills/${skillDir}/SKILL.md`;
+  const skillDirAbs = skillDirForComponent(dataDir, plugin, row, config);
+  if (!skillDirAbs) return null;
   try {
-    const clean = assertSafeRelativePluginPath(rel);
-    const abs = resolve(root, clean);
-    if (!abs.startsWith(resolve(root) + sep)) return null;
+    const abs = resolve(skillDirAbs, 'SKILL.md');
+    if (!abs.startsWith(skillDirAbs + sep)) return null;
     if (!existsSync(abs)) return null;
     if (lstatSync(abs).isSymbolicLink()) return null;
-    return { content: readFileSync(abs, 'utf8'), filePath: abs };
+    const real = realpathSync(abs);
+    if (!real.startsWith(skillDirAbs + sep)) return null;
+    return { content: readFileSync(real, 'utf8'), filePath: real, skillDir: skillDirAbs };
   } catch {
     return null;
   }
@@ -165,10 +206,111 @@ function resolveUsableSkillRows(
         );
         continue;
       }
+      const expectedTreeSha =
+        typeof config['tree_sha256'] === 'string' ? config['tree_sha256'].trim() : '';
+      if (/^[a-f0-9]{64}$/.test(expectedTreeSha) && file.skillDir) {
+        try {
+          const diskTree = computeDirectoryTreeSha256FromDisk(file.skillDir);
+          if (diskTree.sha256 !== expectedTreeSha) {
+            quarantineSkillComponent(
+              ctx,
+              plugin.name,
+              row,
+              'digest_mismatch',
+              nowIso,
+              'system:skill-load',
+            );
+            continue;
+          }
+        } catch {
+          quarantineSkillComponent(
+            ctx,
+            plugin.name,
+            row,
+            'digest_mismatch',
+            nowIso,
+            'system:skill-load',
+          );
+          continue;
+        }
+      }
     }
     out.push({ plugin, row, config });
   }
   return out;
+}
+
+function normalizeSkillMountName(raw: string): string | null {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')
+    .slice(0, 64)
+    .replace(/[^a-z0-9]+$/g, '');
+  if (!cleaned) return null;
+  if (/^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(cleaned) && !cleaned.includes('..')) {
+    return cleaned;
+  }
+  return null;
+}
+
+/**
+ * Resolves verified enabled non-builtin skills that should be mounted read-only under
+ * `/skills/<mount_name>` / `AILORA_SKILLS_DIR` across worker sandbox runs (ADR-0122).
+ */
+export function listEnabledSkillMounts(ctx: PluginStoreContext): readonly SkillMount[] {
+  ensureMigrated(ctx);
+  const rows = ctx.db
+    .prepare(
+      `SELECT c.plugin_name, c.component_key, c.config_json
+       FROM plugin_components c
+       JOIN plugins p ON p.name = c.plugin_name
+       WHERE c.component_type = 'skill'
+         AND p.source_type <> 'builtin'
+         AND p.enabled = 1
+         AND c.enabled = 1
+         AND c.status = 'ready'
+       ORDER BY p.name ASC, c.component_key ASC`,
+    )
+    .all() as Array<{ plugin_name: string; component_key: string; config_json: string }>;
+
+  const usedMountNames = new Set<string>();
+  const mounts: SkillMount[] = [];
+  for (const candidate of rows) {
+    if (mounts.length >= 32) break;
+    const resolved = resolveUsableSkillRows(ctx, candidate.component_key).find(
+      (item) => item.plugin.name === candidate.plugin_name,
+    );
+    if (!resolved) continue;
+    const cfg = resolved.config;
+    const isAgentSkillsDir =
+      cfg['package_format'] === 'agentskills_dir_v1' || resolved.row.source_path === 'SKILL.md';
+    const hasAssets =
+      cfg['has_scripts'] === true ||
+      cfg['has_references'] === true ||
+      cfg['has_assets'] === true ||
+      (Array.isArray(cfg['file_list']) && cfg['file_list'].length > 1);
+    if (!isAgentSkillsDir && !hasAssets) continue;
+
+    let mountName = normalizeSkillMountName(candidate.component_key);
+    if (!mountName || usedMountNames.has(mountName)) {
+      mountName = normalizeSkillMountName(`${candidate.plugin_name}_${candidate.component_key}`);
+    }
+    if (!mountName || usedMountNames.has(mountName)) continue;
+
+    const parsedMount = SkillMountSchema.safeParse({
+      plugin_name: candidate.plugin_name,
+      skill_key: candidate.component_key,
+      mount_name: mountName,
+      read_only: true,
+    });
+    if (!parsedMount.success) continue;
+    usedMountNames.add(mountName);
+    mounts.push(parsedMount.data);
+  }
+  return mounts;
 }
 
 export function discoverSkills(ctx: PluginStoreContext): readonly DiscoveredSkillEntry[] {
@@ -261,11 +403,37 @@ export function readSkill(ctx: PluginStoreContext, slugRaw: string): ReadSkillRe
         verified: found.row.vetting_status === 'verified',
         custom: true,
       };
+  const stringArray = (v: unknown): readonly string[] | undefined =>
+    Array.isArray(v)
+      ? v.filter((item): item is string => typeof item === 'string' && item.length > 0)
+      : undefined;
+  const scriptFiles = stringArray(found.config['script_files']);
+  const referenceFiles = stringArray(found.config['reference_files']);
+  const assetFiles = stringArray(found.config['asset_files']);
+  const packageFormat: PluginPackageFormat | undefined =
+    found.config['package_format'] === 'agentskills_dir_v1' || found.row.source_path === 'SKILL.md'
+      ? 'agentskills_dir_v1'
+      : isBuiltin
+        ? undefined
+        : 'agent_plugin_v1';
+  const hasMountableAssets =
+    !isBuiltin &&
+    (packageFormat === 'agentskills_dir_v1' ||
+      found.config['has_scripts'] === true ||
+      found.config['has_references'] === true ||
+      found.config['has_assets'] === true);
+  const mountName = hasMountableAssets ? (normalizeSkillMountName(slug) ?? undefined) : undefined;
+
   return {
     ok: true,
     entry,
     content: file.content,
     scope,
+    ...(mountName ? { mountName } : {}),
+    ...(packageFormat ? { packageFormat } : {}),
+    ...(scriptFiles && scriptFiles.length > 0 ? { scriptFiles } : {}),
+    ...(referenceFiles && referenceFiles.length > 0 ? { referenceFiles } : {}),
+    ...(assetFiles && assetFiles.length > 0 ? { assetFiles } : {}),
     ...(found.row.component_type === 'skill' && !isBuiltin
       ? {
           manifest: {

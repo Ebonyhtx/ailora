@@ -18,6 +18,8 @@ import {
   DEFAULT_SANDBOX_IMAGE,
   SANDBOX_APPROVAL_TOKEN_MAX_TTL_MS,
   SANDBOX_PROFILE_PRESETS,
+  SANDBOX_SKILLS_ENV_VAR,
+  SANDBOX_SKILLS_MOUNT_ROOT,
   isEgressEligibleHostname,
   normalizeEgressHostname,
   resolveBrokerExecRequest,
@@ -927,6 +929,9 @@ function buildSandboxContainerSpec(
     if (req.plugin_mount) {
       throw new AiloraError('ERR_VALIDATION', 'clean_room sandbox requests cannot mount plugins');
     }
+    if (req.skill_mounts && req.skill_mounts.length > 0) {
+      throw new AiloraError('ERR_VALIDATION', 'clean_room sandbox requests cannot mount skills');
+    }
     if (!req.mounts.artifact_subdir) {
       throw new AiloraError(
         'ERR_VALIDATION',
@@ -1180,6 +1185,102 @@ function buildSandboxContainerSpec(
       `AILORA_PLUGIN_DATA_QUOTA_MB=${quotaMb}`,
     );
     containerWorkdir = `/plugin-root${req.plugin_mount.cwd ? `/${req.plugin_mount.cwd.replace(/\\/g, '/')}` : ''}`;
+  }
+
+  // ADR-0122: Cross-run persistent read-only skill asset mounts under `/skills/<mount_name>:ro`.
+  if (req.skill_mounts && req.skill_mounts.length > 0) {
+    const pluginsMount = resolveContainedMountDir({
+      containerRoot: containerDir,
+      realContainerRoot,
+      hostRoot: hostDirClean,
+      relPath: 'workspace/plugins',
+      mustExist: true,
+      create: false,
+      label: 'Plugins',
+    });
+    const realPluginsRoot = realpathSync(pluginsMount.localDir);
+    const seenMountNames = new Set<string>();
+    for (const mount of req.skill_mounts) {
+      const mountName = mount.mount_name ?? mount.skill_key;
+      if (!/^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(mountName) || mountName.includes('..')) {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `Invalid skill mount name "${mountName}"`,
+        );
+      }
+      if (seenMountNames.has(mountName)) {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `Duplicate skill mount name "${mountName}"`,
+        );
+      }
+      const pluginDir = resolveContainedMountDir({
+        containerRoot: containerDir,
+        realContainerRoot,
+        hostRoot: hostDirClean,
+        relPath: `workspace/plugins/${mount.plugin_name}`,
+        mustExist: true,
+        create: false,
+        label: `Skill plugin "${mount.plugin_name}"`,
+      });
+      const realPluginDir = realpathSync(pluginDir.localDir);
+      if (realPluginDir !== realPluginsRoot && !realPluginDir.startsWith(realPluginsRoot + sep)) {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `Skill plugin "${mount.plugin_name}" escapes the plugins root`,
+        );
+      }
+      let resolvedSkillDir: ContainedDirResult | null = null;
+      const nestedRel = `workspace/plugins/${mount.plugin_name}/skills/${mount.skill_key}`;
+      const nestedCheck = inspectContainedDirPath(
+        containerDir,
+        nestedRel,
+        `Skill "${mount.plugin_name}/${mount.skill_key}"`,
+      );
+      if (nestedCheck.exists) {
+        resolvedSkillDir = resolveContainedMountDir({
+          containerRoot: containerDir,
+          realContainerRoot,
+          hostRoot: hostDirClean,
+          relPath: nestedRel,
+          mustExist: true,
+          create: false,
+          label: `Skill "${mount.plugin_name}/${mount.skill_key}"`,
+        });
+      } else {
+        const rootSkillMd = join(realPluginDir, 'SKILL.md');
+        if (existsSync(rootSkillMd)) {
+          const mdStat = lstatSync(rootSkillMd);
+          if (mdStat.isSymbolicLink() || !mdStat.isFile()) {
+            throw new AiloraError(
+              'ERR_SANDBOX_PATH_VIOLATION',
+              `Skill "${mount.plugin_name}" SKILL.md cannot be a symlink`,
+            );
+          }
+          resolvedSkillDir = pluginDir;
+        }
+      }
+      if (!resolvedSkillDir) {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `Skill "${mount.plugin_name}/${mount.skill_key}" is not mounted on the broker host`,
+        );
+      }
+      const realSkillDir = realpathSync(resolvedSkillDir.localDir);
+      if (realSkillDir !== realPluginsRoot && !realSkillDir.startsWith(realPluginsRoot + sep)) {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `Skill "${mount.plugin_name}/${mount.skill_key}" escapes the plugins root`,
+        );
+      }
+      assertDirectorySafe(realSkillDir, `Skill "${mount.plugin_name}/${mount.skill_key}"`);
+      seenMountNames.add(mountName);
+      volumeFlags.push(
+        '-v',
+        `${resolvedSkillDir.hostDir}:${SANDBOX_SKILLS_MOUNT_ROOT}/${mountName}:ro`,
+      );
+    }
+    envFlags.push('-e', `${SANDBOX_SKILLS_ENV_VAR}=${SANDBOX_SKILLS_MOUNT_ROOT}`);
   }
 
   const networkArgs: string[] = [];

@@ -200,11 +200,66 @@ describe('Phase 4 (ADR-0096): LocalWorkspaceExecClient, plain-title sanitization
     expect(existsSync(join(dir, `${artifactSubdir}-home`))).toBe(false);
     expect(existsSync(join(dir, `${artifactSubdir}-evidence`))).toBe(false);
 
-    // BLOCK-4: plugin_mount fails closed without Docker container isolation.
+    // ADR-0122: plugin_mount works securely in zero-Docker LocalWorkspaceExecClient with
+    // containment validation, isolated read-only plugin root view, and writable plugin-data dir.
+    const demoPluginDir = join(dir, 'workspace', 'plugins', 'demo');
+    mkdirSync(demoPluginDir, { recursive: true });
+    writeFileSync(join(demoPluginDir, 'plugin.json'), '{"name":"demo"}', 'utf8');
+    writeFileSync(join(demoPluginDir, 'helper.txt'), 'canonical-plugin-data', 'utf8');
+
+    const pluginMountRes = await client.execJob(
+      {
+        job_id: 'job_plugin_mount_ok',
+        run_id: runId,
+        image: 'ailora-sandbox:local',
+        command: [
+          process.execPath,
+          '-e',
+          [
+            'const fs = require("node:fs");',
+            'const path = require("node:path");',
+            'const root = process.env.AILORA_PLUGIN_ROOT;',
+            'const data = process.env.AILORA_PLUGIN_DATA;',
+            'const read = fs.readFileSync(path.join(root, "helper.txt"), "utf8");',
+            'let roBlocked = false;',
+            'try { fs.writeFileSync(path.join(root, "helper.txt"), "tampered"); } catch { roBlocked = true; }',
+            'fs.writeFileSync(path.join(data, "state.txt"), "persisted-ok");',
+            'console.log(JSON.stringify({ read, roBlocked, quota: process.env.AILORA_PLUGIN_DATA_QUOTA_MB }));',
+          ].join(' '),
+        ],
+        env_safe: {},
+        timeout_ms: 15_000,
+        workspace_subdir: wsSubdir,
+        network_profile: 'none',
+        plugin_mount: { name: 'demo', data_quota_mb: 16 },
+      },
+      {
+        use_case: 'worker_shell_exec',
+        risk_tier: 'low',
+        impact_summary: 'Plugin mount local read-only isolation test',
+        actor: 'test',
+      },
+    );
+    expect(pluginMountRes.exit_code).toBe(0);
+    const pluginOut = JSON.parse(pluginMountRes.stdout.trim()) as {
+      read: string;
+      roBlocked: boolean;
+      quota: string;
+    };
+    expect(pluginOut.read).toBe('canonical-plugin-data');
+    expect(pluginOut.roBlocked).toBe(true);
+    expect(pluginOut.quota).toBe('16');
+    // Canonical plugin snapshot on disk is untouched; plugin-data persisted.
+    expect(readFileSync(join(demoPluginDir, 'helper.txt'), 'utf8')).toBe('canonical-plugin-data');
+    expect(readFileSync(join(dir, 'workspace', 'plugin-data', 'demo', 'state.txt'), 'utf8')).toBe(
+      'persisted-ok',
+    );
+
+    // Missing plugin or clean_room + plugin_mount still fail closed.
     await expect(
       client.execJob(
         {
-          job_id: 'job_plugin_fail_closed',
+          job_id: 'job_plugin_missing',
           run_id: runId,
           image: 'ailora-sandbox:local',
           command: ['/bin/sh', '-c', 'echo hi'],
@@ -212,16 +267,40 @@ describe('Phase 4 (ADR-0096): LocalWorkspaceExecClient, plain-title sanitization
           timeout_ms: 10_000,
           workspace_subdir: wsSubdir,
           network_profile: 'none',
-          plugin_mount: { name: 'demo', data_quota_mb: 16 },
+          plugin_mount: { name: 'does-not-exist', data_quota_mb: 16 },
         },
         {
           use_case: 'worker_shell_exec',
           risk_tier: 'low',
-          impact_summary: 'Plugin mount unsupported test',
+          impact_summary: 'Missing plugin mount test',
           actor: 'test',
         },
       ),
-    ).rejects.toThrow(/plugin_mount/i);
+    ).rejects.toMatchObject({ code: 'ERR_SANDBOX_PATH_VIOLATION' });
+
+    await expect(
+      client.execJob(
+        {
+          job_id: 'job_plugin_clean_room_fail',
+          run_id: runId,
+          image: 'ailora-sandbox:local',
+          command: ['/bin/sh', '-c', 'echo hi'],
+          env_safe: {},
+          timeout_ms: 10_000,
+          workspace_subdir: wsSubdir,
+          mounts: { artifact_subdir: artifactSubdir },
+          network_profile: 'none',
+          clean_room: true,
+          plugin_mount: { name: 'demo', data_quota_mb: 16 },
+        },
+        {
+          use_case: 'worker_acceptance_check',
+          risk_tier: 'low',
+          impact_summary: 'Clean-room plugin mount rejection test',
+          actor: 'evaluator:clean-room',
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'ERR_VALIDATION' });
 
     // 4. Persistent job lifecycle (authorized receipt binding, duplicate conflict, poll -> kill, cancelAllJobs)
     const jobReceipt = client.authorizeSandboxAction({

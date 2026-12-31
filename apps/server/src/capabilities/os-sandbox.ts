@@ -14,12 +14,17 @@
  *   local-runner tokens, host-agent-tools) and scopes writes strictly to the task workspace dirs.
  */
 import { execFileSync } from 'node:child_process';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { SandboxManager, type SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime';
-import { AiloraError } from '@ailora/protocol';
+import { AiloraError, SANDBOX_SKILLS_MOUNT_ROOT } from '@ailora/protocol';
 import { resolveVaultSealKeyPath } from '../vault/index.js';
 
 export type OsSandboxMode = 'auto' | 'off' | 'required';
+
+export interface ReadOnlyBindMount {
+  readonly source: string;
+  readonly target: string;
+}
 
 export interface OsSandboxProbeResult {
   readonly mode: OsSandboxMode;
@@ -34,6 +39,9 @@ export interface OsSandboxWrapInput {
   readonly args: readonly string[];
   readonly dataDir: string;
   readonly allowWritePaths: readonly string[];
+  readonly allowReadPaths?: readonly string[] | undefined;
+  readonly readOnlyBinds?: readonly ReadOnlyBindMount[] | undefined;
+  readonly readOnlyBindTmpfsRoots?: readonly string[] | undefined;
   readonly networkProfile?: string | undefined;
   readonly abortSignal?: AbortSignal | undefined;
   readonly baseEnv?: NodeJS.ProcessEnv | undefined;
@@ -43,6 +51,7 @@ export interface OsSandboxWrapResult {
   readonly executable: string;
   readonly args: readonly string[];
   readonly sandboxed: boolean;
+  readonly appliedReadOnlyBinds: boolean;
   readonly reason: string;
   /** Releases per-command OS sandbox resources (e.g. Linux bwrap mount placeholders). */
   readonly cleanup: () => void;
@@ -58,6 +67,101 @@ export function parseOsSandboxMode(env: NodeJS.ProcessEnv = process.env): OsSand
 export function shellQuotePosix(arg: string): string {
   if (/^[a-zA-Z0-9_./:@%+=,-]+$/.test(arg)) return arg;
   return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+const VALID_SKILL_MOUNT_NAME_RE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
+
+function assertSafeBwrapBindTarget(target: string): void {
+  if (!target || target.includes('\0') || target.includes('..') || target.includes('\\')) {
+    throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', `Unsafe bwrap bind target "${target}"`);
+  }
+  if (target === '/plugin-root') return;
+  if (target.startsWith(`${SANDBOX_SKILLS_MOUNT_ROOT}/`)) {
+    const rest = target.slice(SANDBOX_SKILLS_MOUNT_ROOT.length + 1);
+    if (VALID_SKILL_MOUNT_NAME_RE.test(rest) && !rest.includes('..')) return;
+  }
+  throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', `Disallowed bwrap bind target "${target}"`);
+}
+
+/**
+ * Builds deterministic Linux `bwrap` arguments for read-only skill mounting under `/skills/<name>`
+ * (`--tmpfs /skills --ro-bind <source> /skills/<name>`).
+ */
+export function buildBwrapReadOnlySkillMountArgs(
+  mounts: ReadonlyArray<{ readonly source: string; readonly mountName: string }>,
+  mountRoot: string = SANDBOX_SKILLS_MOUNT_ROOT,
+): string[] {
+  if (mounts.length === 0) return [];
+  if (mountRoot !== SANDBOX_SKILLS_MOUNT_ROOT) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      `Unsupported skill mount root "${mountRoot}"`,
+    );
+  }
+  const args: string[] = ['--tmpfs', mountRoot];
+  const seen = new Set<string>();
+  for (const mount of mounts) {
+    if (!VALID_SKILL_MOUNT_NAME_RE.test(mount.mountName) || mount.mountName.includes('..')) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `Invalid skill mount name "${mount.mountName}"`,
+      );
+    }
+    if (seen.has(mount.mountName)) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `Duplicate skill mount name "${mount.mountName}"`,
+      );
+    }
+    if (!mount.source || mount.source.includes('\0') || !isAbsolute(mount.source)) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        'Skill bind source must be an absolute path',
+      );
+    }
+    seen.add(mount.mountName);
+    args.push('--ro-bind', mount.source, `${mountRoot}/${mount.mountName}`);
+  }
+  return args;
+}
+
+/**
+ * Injects validated read-only `--tmpfs`/`--ro-bind` flags into a `@anthropic-ai/sandbox-runtime`
+ * Linux `bwrap` command string right before `--dev /dev` so skill/plugin virtual roots are
+ * kernel-enforced read-only without weakening any deny rule.
+ */
+export function injectBwrapReadOnlyBinds(
+  wrappedCommand: string,
+  binds: readonly ReadOnlyBindMount[],
+  tmpfsRoots: readonly string[] = [],
+): { readonly command: string; readonly applied: boolean } {
+  if (binds.length === 0) {
+    return { command: wrappedCommand, applied: false };
+  }
+  const extraArgs: string[] = [];
+  for (const root of tmpfsRoots) {
+    if (root !== SANDBOX_SKILLS_MOUNT_ROOT) {
+      throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', `Unsupported bwrap tmpfs root "${root}"`);
+    }
+    extraArgs.push('--tmpfs', root);
+  }
+  for (const bind of binds) {
+    if (!bind.source || bind.source.includes('\0') || !isAbsolute(bind.source)) {
+      throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', 'Invalid bwrap read-only bind source');
+    }
+    assertSafeBwrapBindTarget(bind.target);
+    extraArgs.push('--ro-bind', bind.source, bind.target);
+  }
+  const marker = ' --dev /dev';
+  const idx = wrappedCommand.indexOf(marker);
+  if (idx === -1) {
+    return { command: wrappedCommand, applied: false };
+  }
+  const quoted = extraArgs.map(shellQuotePosix).join(' ');
+  return {
+    command: `${wrappedCommand.slice(0, idx)} ${quoted}${wrappedCommand.slice(idx)}`,
+    applied: true,
+  };
 }
 
 function defaultLinuxBwrapWorks(): boolean {
@@ -209,21 +313,32 @@ export async function probeOsSandboxSupport(
 export function buildOsSandboxRuntimeConfig(input: {
   readonly dataDir: string;
   readonly allowWritePaths: readonly string[];
+  readonly allowReadPaths?: readonly string[] | undefined;
   readonly networkProfile?: string | undefined;
   readonly baseEnv?: NodeJS.ProcessEnv | undefined;
   readonly platform?: NodeJS.Platform | undefined;
 }): Partial<SandboxRuntimeConfig> {
   const env = input.baseEnv ?? process.env;
   const resolvedDataDir = resolve(input.dataDir);
-  const literalPaths = new Set<string>([
+  const forbiddenSecretRoots = new Set<string>([
     join(resolvedDataDir, 'vault'),
     join(resolvedDataDir, 'home'),
     join(resolvedDataDir, 'local-runner'),
     join(resolvedDataDir, 'host-agent-tools'),
-    join(resolvedDataDir, 'data'),
-    join(resolvedDataDir, 'plugins'),
     join(resolvedDataDir, 'voice'),
     join(resolvedDataDir, 'external-workspaces'),
+    join(resolvedDataDir, 'ailora.db'),
+    join(resolvedDataDir, 'ailora.db-wal'),
+    join(resolvedDataDir, 'ailora.db-shm'),
+  ]);
+  const literalPaths = new Set<string>([
+    ...forbiddenSecretRoots,
+    join(resolvedDataDir, 'data'),
+    join(resolvedDataDir, 'plugins'),
+    join(resolvedDataDir, 'workspace', 'plugins'),
+    join(resolvedDataDir, 'workspace', 'plugin-data'),
+    join(resolvedDataDir, 'tasks'),
+    join(resolvedDataDir, 'cache'),
   ]);
 
   // Block Ailora's external Vault master-key (`seal.key`) and config dir (ADR-0049 / ADR-0115).
@@ -232,13 +347,17 @@ export function buildOsSandboxRuntimeConfig(input: {
     platform: input.platform ?? process.platform,
   });
   literalPaths.add(sealKeyPath);
+  forbiddenSecretRoots.add(sealKeyPath);
   const sealParent = dirname(sealKeyPath);
   if (basename(sealParent).toLowerCase() === 'ailora') {
     literalPaths.add(sealParent);
+    forbiddenSecretRoots.add(sealParent);
   }
   const xdgConfigHome = env['XDG_CONFIG_HOME']?.trim();
   if (xdgConfigHome) {
-    literalPaths.add(join(resolve(xdgConfigHome), 'ailora'));
+    const xdgAilora = join(resolve(xdgConfigHome), 'ailora');
+    literalPaths.add(xdgAilora);
+    forbiddenSecretRoots.add(xdgAilora);
   }
 
   const blockedInternalDirs = Array.from(literalPaths).map((path) => ({
@@ -250,6 +369,28 @@ export function buildOsSandboxRuntimeConfig(input: {
     new Set(input.allowWritePaths.map((p) => resolve(p)).filter(Boolean)),
   ).map((path) => ({ path, literal: true as const }));
 
+  const isUnderForbiddenSecret = (candidate: string): boolean => {
+    const norm = resolve(candidate);
+    for (const secretRoot of forbiddenSecretRoots) {
+      const rootNorm = resolve(secretRoot);
+      if (
+        norm === rootNorm ||
+        norm.startsWith(`${rootNorm}/`) ||
+        norm.startsWith(`${rootNorm}\\`)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const uniqueAllowRead = Array.from(
+    new Set(
+      (input.allowReadPaths ?? [])
+        .map((p) => resolve(p))
+        .filter((p) => Boolean(p) && !isUnderForbiddenSecret(p)),
+    ),
+  ).map((path) => ({ path, literal: true as const }));
+
   const denyRead = [
     ...blockedInternalDirs,
     '~/.config/ailora',
@@ -259,7 +400,7 @@ export function buildOsSandboxRuntimeConfig(input: {
     '~/.kube',
     '~/.config/gcloud',
   ];
-  const denyWrite = [...blockedInternalDirs, '~/.config/ailora'];
+  const denyWrite = [...blockedInternalDirs, ...uniqueAllowRead, '~/.config/ailora'];
 
   const offline = !input.networkProfile || input.networkProfile === 'none';
 
@@ -279,6 +420,7 @@ export function buildOsSandboxRuntimeConfig(input: {
       : {}),
     filesystem: {
       allowWrite: uniqueAllowWrite,
+      ...(uniqueAllowRead.length > 0 ? { allowRead: uniqueAllowRead } : {}),
       denyRead,
       denyWrite,
     },
@@ -307,6 +449,7 @@ export async function wrapSpawnSpecWithOsSandbox(
       executable: input.executable,
       args: input.args,
       sandboxed: false,
+      appliedReadOnlyBinds: false,
       reason: probe.reason,
       cleanup: NOOP_CLEANUP,
     };
@@ -315,23 +458,33 @@ export async function wrapSpawnSpecWithOsSandbox(
   const runtimeConfig = buildOsSandboxRuntimeConfig({
     dataDir: input.dataDir,
     allowWritePaths: input.allowWritePaths,
+    allowReadPaths: input.allowReadPaths,
     networkProfile: input.networkProfile,
     baseEnv: input.baseEnv,
   });
 
   const commandLine = [input.executable, ...input.args].map(shellQuotePosix).join(' ');
   try {
-    const wrapped = await SandboxManager.wrapWithSandbox(
+    const rawWrapped = await SandboxManager.wrapWithSandbox(
       commandLine,
       '/bin/sh',
       runtimeConfig,
       input.abortSignal,
     );
+    const bindResult =
+      probe.platform === 'linux' && input.readOnlyBinds && input.readOnlyBinds.length > 0
+        ? injectBwrapReadOnlyBinds(
+            rawWrapped,
+            input.readOnlyBinds,
+            input.readOnlyBindTmpfsRoots ?? [],
+          )
+        : { command: rawWrapped, applied: false };
     let cleaned = false;
     return {
       executable: '/bin/sh',
-      args: ['-c', wrapped],
+      args: ['-c', bindResult.command],
       sandboxed: true,
+      appliedReadOnlyBinds: bindResult.applied,
       reason: probe.reason,
       cleanup: () => {
         if (cleaned) return;
@@ -354,6 +507,7 @@ export async function wrapSpawnSpecWithOsSandbox(
       executable: input.executable,
       args: input.args,
       sandboxed: false,
+      appliedReadOnlyBinds: false,
       reason: `wrap_fallback:${err instanceof Error ? err.message : String(err)}`,
       cleanup: NOOP_CLEANUP,
     };

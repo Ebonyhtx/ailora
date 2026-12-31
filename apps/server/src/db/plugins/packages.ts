@@ -171,8 +171,17 @@ export function upsertParsedComponents(
             skill_sha256:
               comp.config['skill_sha256'] ??
               (() => {
-                const dir = String(comp.config['skill_dir'] ?? comp.componentKey);
-                const bytes = parsed.files.get(`skills/${dir}/SKILL.md`);
+                const rootRel =
+                  typeof comp.config['skill_root_rel'] === 'string'
+                    ? comp.config['skill_root_rel']
+                    : null;
+                const skillMdPath =
+                  rootRel === '.'
+                    ? 'SKILL.md'
+                    : rootRel
+                      ? `${rootRel}/SKILL.md`
+                      : `skills/${String(comp.config['skill_dir'] ?? comp.componentKey)}/SKILL.md`;
+                const bytes = parsed.files.get(skillMdPath);
                 return bytes ? sha256Hex(bytes) : undefined;
               })(),
           }
@@ -430,7 +439,11 @@ export function stageFiles(
   nowIso = new Date().toISOString(),
 ): PluginStagePreview {
   ctx.ensureSchema();
-  const parsed = parsePluginFiles(files, { archiveSha256: meta.archiveSha256 });
+  const parsed = parsePluginFiles(files, {
+    archiveSha256: meta.archiveSha256,
+    preferredSkillName: meta.preferredSkillName,
+    packageFormatHint: meta.packageFormatHint,
+  });
   if (parsed.manifest.name === BUILTIN_PLUGIN_NAME) {
     throw new AiloraError('ERR_VALIDATION', 'Built-in plugin name is reserved');
   }
@@ -450,11 +463,18 @@ export function stageFiles(
     writeFileSync(abs, bytes);
   }
   const archiveSha = meta.archiveSha256 ?? parsed.archiveSha256;
+  const fileList = [...files.keys()]
+    .filter((p) => p !== '.history' && !p.startsWith('.history/'))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const scriptFiles = fileList.filter((p) => p.startsWith('scripts/') || p.includes('/scripts/'));
   const stageMeta: StagedImportMeta = {
     ticket_id: ticketId,
     source_type: meta.sourceType,
     source_ref: meta.sourceRef,
     archive_sha256: archiveSha,
+    package_format: parsed.packageFormat,
+    ...(meta.preferredSkillName ? { preferred_skill_name: meta.preferredSkillName } : {}),
+    expected_manifest_sha256: parsed.manifestSha256,
     created_at: nowIso,
   };
   writeFileSync(join(stageDir, 'meta.json'), JSON.stringify(stageMeta, null, 2));
@@ -464,10 +484,13 @@ export function stageFiles(
     display_name: parsed.displayName,
     version: parsed.version,
     description: parsed.description,
+    package_format: parsed.packageFormat,
     source_type: meta.sourceType,
     source_ref: meta.sourceRef,
     archive_sha256: archiveSha,
     manifest_sha256: parsed.manifestSha256,
+    file_list: fileList,
+    script_files: scriptFiles,
     warnings: parsed.warnings,
     components: previewFromParsed(parsed),
     requires_confirmation: true,
@@ -484,6 +507,8 @@ export function stageArchive(
     sourceType: meta.sourceType,
     sourceRef: meta.sourceRef,
     archiveSha256: meta.archiveSha256 ?? archiveSha256,
+    preferredSkillName: meta.preferredSkillName,
+    packageFormatHint: meta.packageFormatHint,
   });
 }
 
@@ -491,12 +516,19 @@ export function stageDirectory(
   ctx: PluginStoreContext,
   directoryPath: string,
   sourceType: PluginSourceType = 'directory',
+  options?: {
+    readonly preferredSkillName?: string | undefined;
+    readonly packageFormatHint?: PluginSourceMeta['packageFormatHint'];
+    readonly sourceRef?: string | null | undefined;
+  },
 ): PluginStagePreview {
   const files = readPluginDirectoryToFiles(directoryPath);
   return stageFiles(ctx, files, {
     sourceType,
-    sourceRef: directoryPath,
+    sourceRef: options?.sourceRef ?? directoryPath,
     archiveSha256: undefined,
+    preferredSkillName: options?.preferredSkillName,
+    packageFormatHint: options?.packageFormatHint,
   });
 }
 
@@ -547,6 +579,11 @@ export function confirmStagedImport(
   decision: 'confirm' | 'cancel',
   actor: string,
   nowIso = new Date().toISOString(),
+  options?: {
+    readonly approveSkillsOnConfirm?: boolean | undefined;
+    readonly approvalId?: string | undefined;
+    readonly expectedManifestSha256?: string | undefined;
+  },
 ): ConfirmStagedImportResult {
   const { meta, files } = loadStagedImport(ctx.dataDir, ticketId);
   const stageDir = join(stagingRoot(ctx.dataDir), ticketId);
@@ -564,8 +601,19 @@ export function confirmStagedImport(
     });
     return { ok: true, cancelled: true, ticket_id: ticketId };
   }
-  const parsed = parsePluginFiles(files, { archiveSha256: meta.archive_sha256 });
-  const detail = commitPackage(
+  const parsed = parsePluginFiles(files, {
+    archiveSha256: meta.archive_sha256,
+    preferredSkillName: meta.preferred_skill_name,
+    packageFormatHint: meta.package_format,
+  });
+  const expectedSha = options?.expectedManifestSha256 ?? meta.expected_manifest_sha256;
+  if (expectedSha && parsed.manifestSha256 !== expectedSha) {
+    throw new AiloraError(
+      'ERR_SKILL_UNTRUSTED',
+      'Staged skill/plugin digest changed before confirmation; please re-stage and inspect again',
+    );
+  }
+  let detail: PluginDetail = commitPackage(
     ctx,
     parsed,
     {
@@ -576,6 +624,43 @@ export function confirmStagedImport(
     actor,
     nowIso,
   );
+  if (options?.approveSkillsOnConfirm) {
+    const skillApprovalId =
+      options.approvalId ?? `psa_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    withImmediateTxIfNeeded(ctx.db, () => {
+      for (const comp of detail.components) {
+        if (comp.component_type !== 'skill') continue;
+        if (comp.status === 'quarantined' || comp.status === 'invalid') continue;
+        if (comp.approval_state === 'pending' || comp.status === 'needs_approval') {
+          ctx.db
+            .prepare(
+              `UPDATE plugin_components
+               SET approval_state = 'approved', approved_digest = ?, approval_id = ?,
+                   approved_at = ?, enabled = 1, status = 'ready', error_json = '{}',
+                   updated_at = ?
+               WHERE plugin_name = ? AND component_type = 'skill' AND component_key = ?`,
+            )
+            .run(comp.digest, skillApprovalId, nowIso, nowIso, detail.name, comp.component_key);
+          appendAuditLog(ctx.db, {
+            actor,
+            plane: 'capabilities',
+            action: 'plugin.component.approved',
+            targetRef: `${detail.name}/${comp.component_key}`,
+            metadata: {
+              plugin_name: detail.name,
+              component_type: 'skill',
+              component_key: comp.component_key,
+              digest: comp.digest,
+              via_single_card_install: true,
+            },
+            timestamp: nowIso,
+          });
+        }
+      }
+      refreshPluginStatus(ctx.db, detail.name, nowIso);
+    });
+    detail = requirePlugin(ctx, detail.name);
+  }
   rmSync(stageDir, { recursive: true, force: true });
   return detail;
 }
@@ -588,7 +673,11 @@ export function installFiles(
   nowIso = new Date().toISOString(),
 ): PluginDetail {
   ctx.ensureSchema();
-  const parsed = parsePluginFiles(files, { archiveSha256: meta.archiveSha256 });
+  const parsed = parsePluginFiles(files, {
+    archiveSha256: meta.archiveSha256,
+    preferredSkillName: meta.preferredSkillName,
+    packageFormatHint: meta.packageFormatHint,
+  });
   return commitPackage(ctx, parsed, meta, actor, nowIso);
 }
 

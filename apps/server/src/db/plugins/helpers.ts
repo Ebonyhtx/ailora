@@ -11,6 +11,7 @@ import {
   type PluginComponentStatus,
   type PluginComponentType,
   type PluginDetail,
+  type PluginPackageFormat,
   type PluginSourceType,
   type PluginStatus,
 } from '@ailora/protocol';
@@ -385,11 +386,28 @@ export function mapPluginDetail(
   p: PluginRow,
   comps: readonly ComponentRow[],
 ): PluginDetail {
+  const mappedComponents = comps.map((comp) => {
+    const record = rowToComponent(comp);
+    const snapshotDir = record.previous_approved_digest
+      ? historySnapshotDir(dataDir, p.name, record.previous_approved_digest)
+      : null;
+    const rollbackAvailable = Boolean(snapshotDir && existsSync(snapshotDir));
+    return { ...record, rollback_available: rollbackAvailable };
+  });
+  const isAgentSkillsDir = mappedComponents.some(
+    (c) =>
+      c.component_type === 'skill' &&
+      (c.config['package_format'] === 'agentskills_dir_v1' || c.source_path === 'SKILL.md'),
+  );
+  const packageFormat: PluginPackageFormat = isAgentSkillsDir
+    ? 'agentskills_dir_v1'
+    : 'agent_plugin_v1';
   return {
     name: p.name,
     display_name: p.display_name,
     description: p.description,
     version: p.version,
+    package_format: packageFormat,
     source_type: p.source_type,
     source_ref: p.source_ref,
     archive_sha256: p.archive_sha256,
@@ -400,14 +418,7 @@ export function mapPluginDetail(
     installed_at: p.installed_at,
     updated_at: p.updated_at,
     built_in: p.source_type === 'builtin',
-    components: comps.map((comp) => {
-      const record = rowToComponent(comp);
-      const snapshotDir = record.previous_approved_digest
-        ? historySnapshotDir(dataDir, p.name, record.previous_approved_digest)
-        : null;
-      const rollbackAvailable = Boolean(snapshotDir && existsSync(snapshotDir));
-      return { ...record, rollback_available: rollbackAvailable };
-    }),
+    components: mappedComponents,
   };
 }
 

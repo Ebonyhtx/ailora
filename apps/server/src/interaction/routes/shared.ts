@@ -6,6 +6,7 @@ import { AiloraError, safeJsonParse, type RunLiveActivity } from '@ailora/protoc
 import type { ConnectorPolicyStore, PreapprovalStore } from '../../approval/index.js';
 import type { AuthenticatedSession } from '../auth.js';
 import type { CreateInteractionAppDeps } from '../app.js';
+import type { FetchRemoteSkillSourceFn } from '../workspace-tools.js';
 
 export const SESSION_COOKIE_NAME = 'ailora_session';
 export const HOST_SESSION_COOKIE_NAME = '__Host-ailora_session';
@@ -39,6 +40,7 @@ export type InteractionRouteDeps = CreateInteractionAppDeps & {
   readonly connectorPolicy: ConnectorPolicyStore;
   readonly preapprovalStore: PreapprovalStore;
   readonly getRunLiveActivity?: ((runId: string) => RunLiveActivity | null) | undefined;
+  readonly skillFetchSource?: FetchRemoteSkillSourceFn | undefined;
 };
 
 export function friendlyConnectorLabel(connector: string): string {

@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
 import {
   AiloraError,
+  DirectMcpProposalSchema,
   canonicalSpendFingerprint,
   type ApprovalRecord,
   type CheckpointSpend,
 } from '@ailora/protocol';
 import {
+  AutonomyGrantStore,
   CheckpointStore,
   parseApprovalActionContext,
   parseApprovalOffers,
@@ -15,6 +18,8 @@ import {
   type ApprovalGate,
 } from '../approval/index.js';
 import {
+  McpServerStore,
+  PluginService,
   appendAuditLog,
   appendEventLog,
   onImmediateTxCommit,
@@ -765,4 +770,490 @@ export function reissueExpiredApproval(
     cleanupElicitationSecretForApproval(deps, old.id, nowIso);
     return { approval: newApproval, original_approval_id: old.id };
   });
+}
+
+const PluginSetupCardParamsSchema = z.object({
+  operation: z.enum([
+    'install',
+    'install_skill',
+    'register_mcp',
+    'set_enabled',
+    'component_set_enabled',
+    'remove',
+  ]),
+  ticket_id: z.string().optional(),
+  plugin_name: z.string().optional(),
+  expected_manifest_sha256: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+  enabled: z.boolean().optional(),
+  component_type: z.enum(['skill', 'mcp', 'unsupported']).optional(),
+  component_key: z.string().optional(),
+  direct_mcp: DirectMcpProposalSchema.optional(),
+});
+
+const PluginComponentApprovalCardParamsSchema = z.object({
+  operation: z.literal('component_approval'),
+  approval_action: z.enum(['approve', 'revoke']),
+  plugin_name: z.string().min(1),
+  component_type: z.enum(['skill', 'mcp', 'unsupported']),
+  component_key: z.string().min(1),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  plugin_version: z.string().min(1).max(64).optional(),
+});
+
+export interface PluginSetupCardDecisionDeps {
+  readonly db: DatabaseSync;
+  readonly workspaceDataDir: string;
+  readonly deleteSecret?: ((handle: string) => void) | undefined;
+  readonly mcpClose?: ((serverId: string) => Promise<void>) | undefined;
+  readonly mcpTest?:
+    | ((serverId: string) => Promise<{
+        readonly ok: true;
+        readonly server_id: string;
+        readonly name: string;
+        readonly transport: string;
+        readonly latency_ms: number;
+        readonly runtime_status: {
+          readonly state: 'connected' | 'idle' | 'disconnected' | 'error';
+          readonly last_error?: string | undefined;
+          readonly tool_count?: number | undefined;
+          readonly last_used_at?: string | undefined;
+          readonly connected_at?: string | undefined;
+        };
+        readonly tools: ReadonlyArray<{ readonly name: string }>;
+      }>)
+    | undefined;
+  readonly flushEvents?: (() => void) | undefined;
+}
+
+export interface PluginSetupCardConnectionTestReport {
+  readonly tested: boolean;
+  readonly ok?: boolean | undefined;
+  readonly server_id?: string | undefined;
+  readonly state?: string | undefined;
+  readonly latency_ms?: number | undefined;
+  readonly tool_count?: number | undefined;
+  readonly error?: string | undefined;
+}
+
+export interface PluginSetupCardDecisionResult {
+  readonly ok: true;
+  readonly decision: 'confirm' | 'cancel';
+  readonly card_id: string;
+  readonly plugin_name: string | null;
+  readonly operation: string | null;
+  readonly applied?: boolean | undefined;
+  readonly cancelled?: boolean | undefined;
+  readonly result?: unknown;
+  readonly connection_test?: PluginSetupCardConnectionTestReport | undefined;
+}
+
+export function revokeAndCollectUpgradedPluginMcps(
+  db: DatabaseSync,
+  beforeMcps: readonly ReturnType<McpServerStore['listServers']>[number][],
+  pluginName: string,
+  actor: string,
+): string[] {
+  const afterById = new Map(
+    new McpServerStore(db)
+      .listServers()
+      .filter((srv) => srv.plugin_name === pluginName)
+      .map((srv) => [srv.id, srv] as const),
+  );
+  const grantStore = new AutonomyGrantStore(db);
+  const toClose: string[] = [];
+  for (const prev of beforeMcps) {
+    if (prev.plugin_name !== pluginName) continue;
+    const after = afterById.get(prev.id);
+    const removed = !after;
+    const changedSurface =
+      !after ||
+      after.manifest_sha256 !== prev.manifest_sha256 ||
+      after.approval_state !== 'approved';
+    if (removed || changedSurface || !after.enabled) {
+      toClose.push(prev.id);
+    }
+    if (removed || changedSurface) {
+      grantStore.revokeForMcpServer(prev.id, actor, Date.now(), 'plugin_upgraded');
+    }
+  }
+  return toClose;
+}
+
+/**
+ * Shared atomic out-of-band confirmation executor for `plugin_setup` (including ADR-0122
+ * `install_skill` and `register_mcp`) and `plugin_component_approval` cards. Invoked by both
+ * `POST /api/plugins/setup/:cardId/decide` and `POST /api/approvals/:id/decide`.
+ */
+export async function decidePluginSetupCard(
+  deps: PluginSetupCardDecisionDeps,
+  input: {
+    readonly cardId: string;
+    readonly decision: 'confirm' | 'cancel';
+    readonly actor: string;
+  },
+): Promise<PluginSetupCardDecisionResult> {
+  const { cardId, decision, actor } = input;
+  const svc = new PluginService(deps.db, deps.workspaceDataDir, {
+    ...(deps.deleteSecret ? { deleteSecret: deps.deleteSecret } : {}),
+  });
+
+  // Expiring a pending card is a durable state transition; commit it before throwing 409.
+  const preCard = deps.db
+    .prepare(
+      `SELECT id, status, expires_at, message_id FROM interaction_cards
+       WHERE id = ? AND card_kind IN ('plugin_setup', 'plugin_component_approval')`,
+    )
+    .get(cardId) as
+    { id: string; status: string; expires_at: string | null; message_id: string } | undefined;
+  if (
+    preCard &&
+    preCard.status === 'pending' &&
+    preCard.expires_at &&
+    Date.parse(preCard.expires_at) <= Date.now()
+  ) {
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      const update = deps.db
+        .prepare(
+          `UPDATE interaction_cards SET status = 'expired', resolved_at = ?, updated_at = ?
+           WHERE id = ? AND status = 'pending'`,
+        )
+        .run(nowIso, nowIso, preCard.id);
+      if (Number(update.changes) === 1) {
+        const msg = deps.db
+          .prepare("SELECT content_json FROM messages WHERE id = ? AND role = 'card'")
+          .get(preCard.message_id) as { content_json: string } | undefined;
+        if (msg) {
+          try {
+            const parsed = JSON.parse(msg.content_json) as Record<string, unknown>;
+            deps.db
+              .prepare('UPDATE messages SET content_json = ? WHERE id = ?')
+              .run(JSON.stringify({ ...parsed, status: 'expired' }), preCard.message_id);
+          } catch {
+            // Preserve malformed legacy card payloads.
+          }
+        }
+      }
+    });
+    throw new AiloraError('ERR_CONFLICT', 'This plugin card has expired');
+  }
+
+  let pluginName: string | null = null;
+  let operation: string | null = null;
+  let appliedDetail: unknown = null;
+  let createdDirectMcpServerId: string | null = null;
+  const mcpServerIdsToClose = new Set<string>();
+
+  withImmediateTx(deps.db, () => {
+    const card = deps.db
+      .prepare(
+        `SELECT id, thread_id, message_id, card_kind, questions_json, status, expires_at
+         FROM interaction_cards
+         WHERE id = ? AND card_kind IN ('plugin_setup', 'plugin_component_approval')`,
+      )
+      .get(cardId) as
+      | {
+          id: string;
+          thread_id: string;
+          message_id: string;
+          card_kind: string;
+          questions_json: string;
+          status: string;
+          expires_at: string | null;
+        }
+      | undefined;
+    if (!card) {
+      throw new AiloraError('ERR_NOT_FOUND', `Plugin card "${cardId}" not found`);
+    }
+    if (card.status !== 'pending') {
+      throw new AiloraError('ERR_CONFLICT', 'This plugin card was already decided');
+    }
+    if (card.expires_at && Date.parse(card.expires_at) <= Date.now()) {
+      throw new AiloraError('ERR_CONFLICT', 'This plugin card has expired');
+    }
+    let rawParams: unknown;
+    try {
+      rawParams = JSON.parse(card.questions_json);
+    } catch {
+      throw new AiloraError('ERR_VALIDATION', 'Malformed plugin card payload');
+    }
+    const nowIso = new Date().toISOString();
+    if (card.card_kind === 'plugin_setup') {
+      const parsed = PluginSetupCardParamsSchema.safeParse(rawParams);
+      if (!parsed.success) {
+        throw new AiloraError('ERR_VALIDATION', 'Invalid plugin setup card payload');
+      }
+      const params = parsed.data;
+      operation = params.operation;
+      pluginName = params.plugin_name ?? null;
+      if (decision === 'confirm') {
+        if (params.operation === 'install' || params.operation === 'install_skill') {
+          if (!params.ticket_id) {
+            throw new AiloraError('ERR_VALIDATION', 'Plugin install card is missing its ticket');
+          }
+          const beforeMcps = new McpServerStore(deps.db).listServers();
+          const installed = svc.confirmStagedImport(params.ticket_id, 'confirm', actor, nowIso, {
+            ...(params.operation === 'install_skill'
+              ? {
+                  approveSkillsOnConfirm: true,
+                  approvalId: card.id,
+                  expectedManifestSha256: params.expected_manifest_sha256,
+                }
+              : {}),
+          });
+          if ('cancelled' in installed) {
+            throw new AiloraError(
+              'ERR_INTERNAL',
+              'Plugin install confirmation cancelled unexpectedly',
+            );
+          }
+          for (const srvId of revokeAndCollectUpgradedPluginMcps(
+            deps.db,
+            beforeMcps,
+            installed.name,
+            actor,
+          )) {
+            mcpServerIdsToClose.add(srvId);
+          }
+          pluginName = installed.name;
+          appliedDetail = installed;
+        } else if (params.operation === 'register_mcp') {
+          if (!params.direct_mcp) {
+            throw new AiloraError(
+              'ERR_VALIDATION',
+              'Direct MCP registration card is missing its validated proposal payload',
+            );
+          }
+          const mcpStore = new McpServerStore(deps.db, deps.workspaceDataDir);
+          const created = mcpStore.registerDirectServerFromProposal(
+            params.direct_mcp,
+            actor,
+            nowIso,
+          );
+          pluginName = created.plugin_name;
+          createdDirectMcpServerId = created.id;
+          appliedDetail = created;
+        } else if (params.operation === 'set_enabled') {
+          if (!params.plugin_name || typeof params.enabled !== 'boolean') {
+            throw new AiloraError('ERR_VALIDATION', 'Plugin enable card is missing parameters');
+          }
+          if (!params.enabled) {
+            for (const srv of new McpServerStore(deps.db)
+              .listServers()
+              .filter((s) => s.plugin_name === params.plugin_name)) {
+              mcpServerIdsToClose.add(srv.id);
+            }
+          }
+          appliedDetail = svc.setPluginEnabled(params.plugin_name, params.enabled, actor, nowIso);
+        } else if (params.operation === 'component_set_enabled') {
+          if (
+            !params.plugin_name ||
+            !params.component_type ||
+            !params.component_key ||
+            typeof params.enabled !== 'boolean'
+          ) {
+            throw new AiloraError('ERR_VALIDATION', 'Component enable card is missing parameters');
+          }
+          if (!params.enabled && params.component_type === 'mcp') {
+            const foundMcp = new McpServerStore(deps.db).findServerRow(
+              `${params.plugin_name}:${params.component_key}`,
+            );
+            if (foundMcp) mcpServerIdsToClose.add(foundMcp.view.id);
+          }
+          appliedDetail = svc.setComponentEnabled(
+            params.plugin_name,
+            params.component_type,
+            params.component_key,
+            params.enabled,
+            actor,
+            nowIso,
+          );
+        } else if (params.operation === 'remove') {
+          if (!params.plugin_name) {
+            throw new AiloraError(
+              'ERR_VALIDATION',
+              'Plugin remove card is missing its plugin name',
+            );
+          }
+          const affectedMcps = new McpServerStore(deps.db)
+            .listServers()
+            .filter((s) => s.plugin_name === params.plugin_name);
+          const grantStore = new AutonomyGrantStore(deps.db);
+          for (const srv of affectedMcps) {
+            mcpServerIdsToClose.add(srv.id);
+            grantStore.revokeForMcpServer(srv.id, actor, Date.now(), 'plugin_removed');
+          }
+          svc.removePlugin(params.plugin_name, actor, nowIso, card.id);
+          appliedDetail = { removed: true, plugin_name: params.plugin_name };
+        }
+      } else if (
+        (params.operation === 'install' || params.operation === 'install_skill') &&
+        params.ticket_id
+      ) {
+        svc.confirmStagedImport(params.ticket_id, 'cancel', actor, nowIso);
+      } else if (params.operation === 'register_mcp') {
+        appendAuditLog(deps.db, {
+          actor,
+          plane: 'capabilities',
+          action: 'mcp.server.proposal_cancelled',
+          targetRef: params.plugin_name ?? card.id,
+          metadata: { card_id: card.id },
+          timestamp: nowIso,
+        });
+      }
+    } else {
+      const parsed = PluginComponentApprovalCardParamsSchema.safeParse(rawParams);
+      if (!parsed.success) {
+        throw new AiloraError('ERR_VALIDATION', 'Invalid plugin component approval card payload');
+      }
+      const params = parsed.data;
+      operation = params.operation;
+      pluginName = params.plugin_name;
+      if (decision === 'confirm') {
+        if (params.approval_action === 'approve') {
+          const currentPlugin = svc.getPlugin(params.plugin_name);
+          const currentComponent = currentPlugin?.components.find(
+            (item) =>
+              item.component_type === params.component_type &&
+              item.component_key === params.component_key,
+          );
+          if (
+            !currentComponent ||
+            currentComponent.digest !== params.digest ||
+            (params.plugin_version !== undefined &&
+              currentPlugin?.version !== params.plugin_version)
+          ) {
+            throw new AiloraError(
+              'ERR_CONFLICT',
+              'Plugin component changed since this approval card was created; request a new approval.',
+            );
+          }
+          appliedDetail = svc.approveComponent(
+            params.plugin_name,
+            params.component_type,
+            params.component_key,
+            actor,
+            card.id,
+            nowIso,
+          );
+        } else {
+          if (params.component_type === 'mcp') {
+            const foundMcp = new McpServerStore(deps.db).findServerRow(
+              `${params.plugin_name}:${params.component_key}`,
+            );
+            if (foundMcp) {
+              mcpServerIdsToClose.add(foundMcp.view.id);
+              new AutonomyGrantStore(deps.db).revokeForMcpServer(
+                foundMcp.view.id,
+                actor,
+                Date.now(),
+                'plugin_component_revoked',
+              );
+            }
+          }
+          appliedDetail = svc.revokeComponent(
+            params.plugin_name,
+            params.component_type,
+            params.component_key,
+            actor,
+            nowIso,
+          );
+        }
+      }
+    }
+
+    const nextStatus = decision === 'confirm' ? 'answered' : 'dismissed';
+    const cardUpdate = deps.db
+      .prepare(
+        `UPDATE interaction_cards
+         SET status = ?, answers_json = ?, resolved_at = ?, updated_at = ?
+         WHERE id = ? AND status = 'pending'`,
+      )
+      .run(nextStatus, JSON.stringify({ decision }), nowIso, nowIso, card.id);
+    if (cardUpdate.changes !== 1) {
+      throw new AiloraError('ERR_CONFLICT', 'This plugin card was already decided');
+    }
+    const msgRow = deps.db
+      .prepare("SELECT content_json FROM messages WHERE id = ? AND role = 'card'")
+      .get(card.message_id) as { content_json: string } | undefined;
+    if (msgRow) {
+      try {
+        const parsed = JSON.parse(msgRow.content_json) as Record<string, unknown>;
+        deps.db.prepare('UPDATE messages SET content_json = ? WHERE id = ?').run(
+          JSON.stringify({
+            ...parsed,
+            status: nextStatus,
+            decision,
+            decided_at: nowIso,
+            ...(pluginName ? { plugin_name: pluginName } : {}),
+          }),
+          card.message_id,
+        );
+      } catch {
+        // Leave malformed legacy card payloads untouched.
+      }
+    }
+    appendEventLog(deps.db, {
+      eventType: 'card.updated',
+      entityType: 'card',
+      entityId: card.id,
+      payload: {
+        card_id: card.id,
+        message_id: card.message_id,
+        thread_id: card.thread_id,
+        status: nextStatus,
+        decision,
+        ...(pluginName ? { plugin_name: pluginName } : {}),
+      },
+      createdAt: nowIso,
+    });
+  });
+
+  for (const srvId of mcpServerIdsToClose) {
+    await deps.mcpClose?.(srvId).catch(() => undefined);
+  }
+
+  let connectionTest: PluginSetupCardConnectionTestReport | undefined;
+  if (decision === 'confirm' && createdDirectMcpServerId) {
+    if (deps.mcpTest) {
+      try {
+        const tested = await deps.mcpTest(createdDirectMcpServerId);
+        connectionTest = {
+          tested: true,
+          ok: true,
+          server_id: tested.server_id,
+          state: tested.runtime_status.state,
+          latency_ms: tested.latency_ms,
+          tool_count: tested.tools.length,
+        };
+      } catch (err) {
+        connectionTest = {
+          tested: true,
+          ok: false,
+          server_id: createdDirectMcpServerId,
+          state: 'error',
+          error: err instanceof Error ? err.message : 'MCP connection test failed',
+        };
+      }
+    } else {
+      connectionTest = {
+        tested: false,
+        server_id: createdDirectMcpServerId,
+      };
+    }
+  }
+
+  deps.flushEvents?.();
+  return {
+    ok: true,
+    decision,
+    card_id: cardId,
+    plugin_name: pluginName,
+    operation,
+    ...(decision === 'confirm' ? { applied: true, result: appliedDetail } : { cancelled: true }),
+    ...(connectionTest ? { connection_test: connectionTest } : {}),
+  };
 }

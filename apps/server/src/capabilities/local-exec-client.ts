@@ -18,14 +18,23 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import {
   accessSync,
+  chmodSync,
+  closeSync,
   constants as fsConstants,
   existsSync,
+  fstatSync,
+  lstatSync,
   mkdirSync,
+  openSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
+  rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { cpus, totalmem } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, join, resolve, sep } from 'node:path';
 import {
   AiloraError,
   BrokerExecInputSchema,
@@ -37,6 +46,8 @@ import {
   BrokerJobStartInputSchema,
   BrokerJobStartResponseSchema,
   BrokerJobWriteResponseSchema,
+  SANDBOX_SKILLS_ENV_VAR,
+  SANDBOX_SKILLS_MOUNT_ROOT,
   SandboxUseCaseSchema,
   type BrokerExecInput,
   type BrokerExecResponse,
@@ -48,7 +59,9 @@ import {
   type BrokerJobStartResponse,
   type BrokerJobStatus,
   type BrokerJobWriteResponse,
+  type PluginMount,
   type RiskTier,
+  type SkillMount,
 } from '@ailora/protocol';
 import {
   ActionAuthorizer,
@@ -64,7 +77,11 @@ import {
   startLocalBrowserSsrfProxy,
   type BrowserSsrfProxyHandle,
 } from './browser-ssrf-proxy.js';
-import { probeOsSandboxSupport, wrapSpawnSpecWithOsSandbox } from './os-sandbox.js';
+import {
+  probeOsSandboxSupport,
+  wrapSpawnSpecWithOsSandbox,
+  type ReadOnlyBindMount,
+} from './os-sandbox.js';
 import type {
   ExecSandboxApprovalContext,
   SandboxAuthorizationReceipt,
@@ -359,12 +376,279 @@ function resolveDefaultCargoBuildJobs(baseEnv: NodeJS.ProcessEnv): string | unde
   return undefined;
 }
 
+const OPEN_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
+const SKILL_MOUNT_KEY_RE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
+const MAX_MATERIALIZED_SKILL_FILES = 2000;
+const MAX_MATERIALIZED_SKILL_BYTES = 100 * 1024 * 1024;
+
+interface ValidatedSkillMountHost {
+  readonly pluginName: string;
+  readonly skillKey: string;
+  readonly mountName: string;
+  readonly hostDir: string;
+}
+
+interface ResolvedLocalMounts {
+  readonly scratchAbs: string;
+  readonly artifactAbs?: string | undefined;
+  readonly evidenceAbs?: string | undefined;
+  readonly validatedSkills: readonly ValidatedSkillMountHost[];
+  readonly skillsViewAbs?: string | undefined;
+  readonly pluginRootHostAbs?: string | undefined;
+  readonly pluginRootViewAbs?: string | undefined;
+  readonly pluginWorkdirHostAbs?: string | undefined;
+  readonly pluginWorkdirViewAbs?: string | undefined;
+  readonly pluginDataAbs?: string | undefined;
+  readonly pluginDataQuotaMb?: number | undefined;
+  readonly cleanupViews: () => void;
+}
+
+function resolveContainedDirectory(
+  rootDir: string,
+  segments: readonly string[],
+  label: string,
+  options: { readonly create?: boolean | undefined } = {},
+): string {
+  const rootAbs = resolve(rootDir);
+  if (options.create && !existsSync(rootAbs)) {
+    mkdirSync(rootAbs, { recursive: true });
+  }
+  let rootStat;
+  try {
+    rootStat = lstatSync(rootAbs);
+  } catch {
+    throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', `${label} root does not exist`);
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      `${label} root cannot be a symlink or non-directory`,
+    );
+  }
+  const rootReal = realpathSync(rootAbs);
+  let cursor = rootReal;
+  for (const seg of segments) {
+    if (
+      !seg ||
+      seg === '.' ||
+      seg === '..' ||
+      seg.includes('/') ||
+      seg.includes('\\') ||
+      seg.includes('\0')
+    ) {
+      throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', `Unsafe ${label} path segment "${seg}"`);
+    }
+    cursor = join(cursor, seg);
+    let st;
+    try {
+      st = lstatSync(cursor);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT' && options.create) {
+        mkdirSync(cursor);
+        st = lstatSync(cursor);
+      } else {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `${label} path is missing or unreadable`,
+        );
+      }
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `${label} path cannot be or traverse a symbolic link`,
+      );
+    }
+    const real = realpathSync(cursor);
+    if (real !== rootReal && !real.startsWith(rootReal + sep)) {
+      throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', `${label} path escapes containment root`);
+    }
+    cursor = real;
+  }
+  return cursor;
+}
+
+function assertTreeNoSymlinksAndMeasure(
+  dirAbs: string,
+  label: string,
+  options: { readonly skipRootHistory?: boolean | undefined } = {},
+): number {
+  const rootReal = realpathSync(dirAbs);
+  let totalBytes = 0;
+  let totalFiles = 0;
+  const walk = (current: string, depth: number): void => {
+    const entries = readdirSync(current, { withFileTypes: true });
+    for (const ent of entries) {
+      if (depth === 0 && options.skipRootHistory && ent.name === '.history') continue;
+      if (ent.name === '.git') {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `${label} contains forbidden .git entry`,
+        );
+      }
+      const abs = join(current, ent.name);
+      const st = lstatSync(abs);
+      if (st.isSymbolicLink()) {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `${label} contains forbidden symlink "${ent.name}"`,
+        );
+      }
+      const real = realpathSync(abs);
+      if (real !== rootReal && !real.startsWith(rootReal + sep)) {
+        throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', `${label} entry escapes root`);
+      }
+      if (st.isDirectory()) {
+        walk(real, depth + 1);
+      } else if (st.isFile()) {
+        totalFiles += 1;
+        totalBytes += st.size;
+        if (
+          totalFiles > MAX_MATERIALIZED_SKILL_FILES ||
+          totalBytes > MAX_MATERIALIZED_SKILL_BYTES
+        ) {
+          throw new AiloraError(
+            'ERR_SANDBOX_PATH_VIOLATION',
+            `${label} exceeds mounted size/file ceiling`,
+          );
+        }
+      } else {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `${label} contains unsupported special file "${ent.name}"`,
+        );
+      }
+    }
+  };
+  walk(rootReal, 0);
+  return totalBytes;
+}
+
+function readRegularFileNoFollow(absPath: string): Buffer {
+  const fd = openSync(absPath, fsConstants.O_RDONLY | OPEN_NOFOLLOW);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        'Mounted skill entry is not a regular file',
+      );
+    }
+    return readFileSync(fd);
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // best-effort fd close
+    }
+  }
+}
+
+function lockDirectoryReadOnly(dirAbs: string): void {
+  const entries = readdirSync(dirAbs, { withFileTypes: true });
+  for (const ent of entries) {
+    const abs = join(dirAbs, ent.name);
+    const st = lstatSync(abs);
+    if (st.isSymbolicLink()) continue;
+    if (st.isDirectory()) {
+      lockDirectoryReadOnly(abs);
+    } else if (st.isFile()) {
+      try {
+        chmodSync(abs, 0o444);
+      } catch {
+        // best-effort read-only lock
+      }
+    }
+  }
+  try {
+    chmodSync(dirAbs, 0o555);
+  } catch {
+    // best-effort read-only lock
+  }
+}
+
+function unlockAndRemoveDirectory(dirAbs: string): void {
+  if (!existsSync(dirAbs)) return;
+  const unlock = (current: string): void => {
+    try {
+      chmodSync(current, 0o700);
+    } catch {
+      // ignore
+    }
+    let entries;
+    try {
+      entries = readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const abs = join(current, ent.name);
+      try {
+        const st = lstatSync(abs);
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) {
+          unlock(abs);
+        } else {
+          chmodSync(abs, 0o600);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  };
+  unlock(dirAbs);
+  try {
+    rmSync(dirAbs, { recursive: true, force: true });
+  } catch {
+    // best-effort cleanup
+  }
+}
+
+function materializeReadOnlyCopy(
+  srcDir: string,
+  dstDir: string,
+  options: { readonly skipRootHistory?: boolean | undefined } = {},
+): void {
+  mkdirSync(dstDir, { recursive: true });
+  const copyWalk = (currentSrc: string, currentDst: string, depth: number): void => {
+    const entries = readdirSync(currentSrc, { withFileTypes: true });
+    for (const ent of entries) {
+      if (depth === 0 && options.skipRootHistory && ent.name === '.history') continue;
+      if (ent.name === '.git') {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          'Mounted skill contains forbidden .git directory',
+        );
+      }
+      const srcAbs = join(currentSrc, ent.name);
+      const dstAbs = join(currentDst, ent.name);
+      const st = lstatSync(srcAbs);
+      if (st.isSymbolicLink()) {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `Mounted skill contains forbidden symlink "${ent.name}"`,
+        );
+      }
+      if (st.isDirectory()) {
+        mkdirSync(dstAbs, { recursive: true });
+        copyWalk(srcAbs, dstAbs, depth + 1);
+      } else if (st.isFile()) {
+        writeFileSync(dstAbs, readRegularFileNoFollow(srcAbs));
+      }
+    }
+  };
+  copyWalk(srcDir, dstDir, 0);
+}
+
 function mapContainerPathArg(
   arg: string,
   mounts: {
     readonly scratchAbs: string;
     readonly artifactAbs?: string | undefined;
     readonly evidenceAbs?: string | undefined;
+    readonly skillsViewAbs?: string | undefined;
+    readonly pluginRootViewAbs?: string | undefined;
+    readonly pluginDataAbs?: string | undefined;
   },
   usePosixStyle: boolean,
 ): string {
@@ -384,6 +668,9 @@ function mapContainerPathArg(
     mapPrefix('/evidence', mounts.evidenceAbs) ??
     mapPrefix('/artifact', mounts.artifactAbs) ??
     mapPrefix('/scratch', mounts.scratchAbs) ??
+    mapPrefix(SANDBOX_SKILLS_MOUNT_ROOT, mounts.skillsViewAbs) ??
+    mapPrefix('/plugin-root', mounts.pluginRootViewAbs) ??
+    mapPrefix('/plugin-data', mounts.pluginDataAbs) ??
     arg
   );
 }
@@ -623,14 +910,27 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
   }
 
   private assertLocalFeaturesSupported(input: {
-    readonly plugin_mount?: unknown;
+    readonly clean_room?: boolean | undefined;
+    readonly plugin_mount?: PluginMount | undefined;
+    readonly skill_mounts?: readonly SkillMount[] | undefined;
     readonly network_profile?: 'none' | 'build' | 'egress' | 'package' | undefined;
     readonly egress_allowlist?: readonly string[] | undefined;
   }): void {
-    if (input.plugin_mount) {
+    if (input.clean_room === true) {
+      if (input.plugin_mount) {
+        throw new AiloraError('ERR_VALIDATION', 'clean_room sandbox requests cannot mount plugins');
+      }
+      if (input.skill_mounts && input.skill_mounts.length > 0) {
+        throw new AiloraError('ERR_VALIDATION', 'clean_room sandbox requests cannot mount skills');
+      }
+    }
+    if (
+      input.plugin_mount &&
+      (input.network_profile === 'build' || input.network_profile === 'package')
+    ) {
       throw new AiloraError(
-        'ERR_SANDBOX_BROKER_UNAVAILABLE',
-        'plugin_mount requires container mount isolation (Docker sandbox-broker)',
+        'ERR_SANDBOX_PATH_VIOLATION',
+        'Plugin stdio execution cannot use the build or package network profile',
       );
     }
     const allowlist = input.egress_allowlist ?? [];
@@ -653,6 +953,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
   }
 
   private resolveMounts(input: {
+    readonly job_id: string;
     readonly workspace_subdir: string;
     readonly mounts?:
       | {
@@ -660,11 +961,9 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
           readonly evidence_subdir?: string | undefined;
         }
       | undefined;
-  }): {
-    readonly scratchAbs: string;
-    readonly artifactAbs?: string | undefined;
-    readonly evidenceAbs?: string | undefined;
-  } {
+    readonly plugin_mount?: PluginMount | undefined;
+    readonly skill_mounts?: readonly SkillMount[] | undefined;
+  }): ResolvedLocalMounts {
     const scratchAbs = prepareSandboxWorkspaceDir(this.dataDir, input.workspace_subdir);
     // Never call prepareSandboxWorkspaceDir on frozen artifact snapshots or evidence mounts:
     // resolve safely within dataDir without mutating permissions or creating sibling dirs.
@@ -676,7 +975,186 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       evidenceAbs = resolveSafeDataPath(this.dataDir, input.mounts.evidence_subdir).absPath;
       mkdirSync(evidenceAbs, { recursive: true });
     }
-    return { scratchAbs, artifactAbs, evidenceAbs };
+
+    const tempViewDirs: string[] = [];
+    const safeJobTag = input.job_id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'job';
+    const viewsBaseDir = join(this.dataDir, 'cache', 'local-exec-skills');
+    const cleanupViews = (): void => {
+      for (const dir of tempViewDirs) {
+        unlockAndRemoveDirectory(dir);
+      }
+    };
+
+    try {
+      const validatedSkills: ValidatedSkillMountHost[] = [];
+      let skillsViewAbs: string | undefined;
+      if (input.skill_mounts && input.skill_mounts.length > 0) {
+        const pluginsRootReal = resolveContainedDirectory(
+          this.dataDir,
+          ['workspace', 'plugins'],
+          'Plugins',
+        );
+        const seenMountNames = new Set<string>();
+        for (const mount of input.skill_mounts) {
+          const mountName = mount.mount_name ?? mount.skill_key;
+          if (!SKILL_MOUNT_KEY_RE.test(mountName) || mountName.includes('..')) {
+            throw new AiloraError(
+              'ERR_SANDBOX_PATH_VIOLATION',
+              `Invalid skill mount name "${mountName}"`,
+            );
+          }
+          if (seenMountNames.has(mountName)) {
+            throw new AiloraError(
+              'ERR_SANDBOX_PATH_VIOLATION',
+              `Duplicate skill mount name "${mountName}"`,
+            );
+          }
+          const pluginDirReal = resolveContainedDirectory(
+            pluginsRootReal,
+            [mount.plugin_name],
+            `Plugin "${mount.plugin_name}"`,
+          );
+          let skillDirReal: string | null = null;
+          const nestedCandidate = join(pluginDirReal, 'skills', mount.skill_key);
+          if (existsSync(nestedCandidate)) {
+            skillDirReal = resolveContainedDirectory(
+              pluginDirReal,
+              ['skills', mount.skill_key],
+              `Skill "${mount.plugin_name}/${mount.skill_key}"`,
+            );
+          } else {
+            const rootSkillMd = join(pluginDirReal, 'SKILL.md');
+            if (existsSync(rootSkillMd)) {
+              const mdStat = lstatSync(rootSkillMd);
+              if (mdStat.isSymbolicLink() || !mdStat.isFile()) {
+                throw new AiloraError(
+                  'ERR_SANDBOX_PATH_VIOLATION',
+                  `Skill "${mount.plugin_name}" SKILL.md cannot be a symlink`,
+                );
+              }
+              skillDirReal = pluginDirReal;
+            }
+          }
+          if (!skillDirReal) {
+            throw new AiloraError(
+              'ERR_SANDBOX_PATH_VIOLATION',
+              `Skill "${mount.plugin_name}/${mount.skill_key}" is missing under workspace/plugins`,
+            );
+          }
+          assertTreeNoSymlinksAndMeasure(
+            skillDirReal,
+            `Skill "${mount.plugin_name}/${mount.skill_key}"`,
+            { skipRootHistory: skillDirReal === pluginDirReal },
+          );
+          seenMountNames.add(mountName);
+          validatedSkills.push({
+            pluginName: mount.plugin_name,
+            skillKey: mount.skill_key,
+            mountName,
+            hostDir: skillDirReal,
+          });
+        }
+
+        // Materialize an isolated, strictly read-only skills root for non-bwrap hosts and fallback.
+        mkdirSync(viewsBaseDir, { recursive: true });
+        skillsViewAbs = join(viewsBaseDir, `${safeJobTag}-${Date.now().toString(36)}-skills`);
+        tempViewDirs.push(skillsViewAbs);
+        mkdirSync(skillsViewAbs, { recursive: true });
+        for (const item of validatedSkills) {
+          const targetDir = join(skillsViewAbs, item.mountName);
+          materializeReadOnlyCopy(item.hostDir, targetDir, { skipRootHistory: true });
+        }
+        lockDirectoryReadOnly(skillsViewAbs);
+      }
+
+      let pluginRootHostAbs: string | undefined;
+      let pluginRootViewAbs: string | undefined;
+      let pluginWorkdirHostAbs: string | undefined;
+      let pluginWorkdirViewAbs: string | undefined;
+      let pluginDataAbs: string | undefined;
+      let pluginDataQuotaMb: number | undefined;
+      if (input.plugin_mount) {
+        const pluginsRootReal = resolveContainedDirectory(
+          this.dataDir,
+          ['workspace', 'plugins'],
+          'Plugins',
+        );
+        pluginRootHostAbs = resolveContainedDirectory(
+          pluginsRootReal,
+          [input.plugin_mount.name],
+          `Plugin "${input.plugin_mount.name}"`,
+        );
+        assertTreeNoSymlinksAndMeasure(pluginRootHostAbs, `Plugin "${input.plugin_mount.name}"`, {
+          skipRootHistory: true,
+        });
+
+        const cwdSegments = input.plugin_mount.cwd
+          ? input.plugin_mount.cwd.replace(/\\/g, '/').split('/').filter(Boolean)
+          : [];
+        pluginWorkdirHostAbs =
+          cwdSegments.length > 0
+            ? resolveContainedDirectory(
+                pluginRootHostAbs,
+                cwdSegments,
+                `Plugin "${input.plugin_mount.name}" cwd`,
+              )
+            : pluginRootHostAbs;
+
+        const pluginDataRootReal = resolveContainedDirectory(
+          this.dataDir,
+          ['workspace', 'plugin-data'],
+          'Plugin data',
+          { create: true },
+        );
+        pluginDataAbs = resolveContainedDirectory(
+          pluginDataRootReal,
+          [input.plugin_mount.name],
+          `Plugin data "${input.plugin_mount.name}"`,
+          { create: true },
+        );
+        pluginDataQuotaMb = Math.min(
+          512,
+          Math.max(1, Math.trunc(input.plugin_mount.data_quota_mb ?? 64)),
+        );
+        const quotaBytes = pluginDataQuotaMb * 1024 * 1024;
+        const usedBytes = assertTreeNoSymlinksAndMeasure(
+          pluginDataAbs,
+          `Plugin data "${input.plugin_mount.name}"`,
+        );
+        if (usedBytes > quotaBytes) {
+          throw new AiloraError(
+            'ERR_SANDBOX_PATH_VIOLATION',
+            `Plugin data directory "${input.plugin_mount.name}" already exceeds its ${pluginDataQuotaMb} MB quota`,
+          );
+        }
+
+        mkdirSync(viewsBaseDir, { recursive: true });
+        pluginRootViewAbs = join(viewsBaseDir, `${safeJobTag}-${Date.now().toString(36)}-plugin`);
+        tempViewDirs.push(pluginRootViewAbs);
+        materializeReadOnlyCopy(pluginRootHostAbs, pluginRootViewAbs, { skipRootHistory: true });
+        lockDirectoryReadOnly(pluginRootViewAbs);
+        pluginWorkdirViewAbs =
+          cwdSegments.length > 0 ? join(pluginRootViewAbs, ...cwdSegments) : pluginRootViewAbs;
+      }
+
+      return {
+        scratchAbs,
+        artifactAbs,
+        evidenceAbs,
+        validatedSkills,
+        skillsViewAbs,
+        pluginRootHostAbs,
+        pluginRootViewAbs,
+        pluginWorkdirHostAbs,
+        pluginWorkdirViewAbs,
+        pluginDataAbs,
+        pluginDataQuotaMb,
+        cleanupViews,
+      };
+    } catch (err) {
+      cleanupViews();
+      throw err;
+    }
   }
 
   private pruneTerminalPersistentJobs(): void {
@@ -709,6 +1187,10 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
           readonly scratchAbs: string;
           readonly artifactAbs?: string | undefined;
           readonly evidenceAbs?: string | undefined;
+          readonly skillsViewAbs?: string | undefined;
+          readonly pluginRootViewAbs?: string | undefined;
+          readonly pluginDataAbs?: string | undefined;
+          readonly pluginDataQuotaMb?: number | undefined;
         }
       | undefined;
     readonly usePosixMountPaths: boolean;
@@ -838,6 +1320,18 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       if (input.mounts.evidenceAbs) {
         env['AILORA_EVIDENCE_DIR'] = fmt(input.mounts.evidenceAbs);
       }
+      if (input.mounts.skillsViewAbs) {
+        env[SANDBOX_SKILLS_ENV_VAR] = fmt(input.mounts.skillsViewAbs);
+      }
+      if (input.mounts.pluginRootViewAbs) {
+        env['AILORA_PLUGIN_ROOT'] = fmt(input.mounts.pluginRootViewAbs);
+      }
+      if (input.mounts.pluginDataAbs) {
+        env['AILORA_PLUGIN_DATA'] = fmt(input.mounts.pluginDataAbs);
+      }
+      if (input.mounts.pluginDataQuotaMb !== undefined) {
+        env['AILORA_PLUGIN_DATA_QUOTA_MB'] = String(input.mounts.pluginDataQuotaMb);
+      }
     }
 
     const wantsNetwork =
@@ -899,6 +1393,9 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       readonly scratchAbs: string;
       readonly artifactAbs?: string | undefined;
       readonly evidenceAbs?: string | undefined;
+      readonly skillsViewAbs?: string | undefined;
+      readonly pluginRootViewAbs?: string | undefined;
+      readonly pluginDataAbs?: string | undefined;
     },
   ): {
     readonly executable: string;
@@ -1049,8 +1546,10 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     this.activeOneShotCount += 1;
     let jobProxy: BrowserSsrfProxyHandle | null = null;
     let sandboxCleanup: (() => void) | null = null;
+    let mountsCleanup: (() => void) | null = null;
     try {
       const mounts = this.resolveMounts(input);
+      mountsCleanup = mounts.cleanupViews;
       const spawnSpec = this.resolveSpawnSpec(input.command, mounts);
       const built = await this.buildChildEnvironment({
         runId: input.run_id,
@@ -1071,6 +1570,23 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
       }
 
+      const readOnlyBinds: ReadOnlyBindMount[] = [
+        ...mounts.validatedSkills.map((s) => ({
+          source: s.hostDir,
+          target: `${SANDBOX_SKILLS_MOUNT_ROOT}/${s.mountName}`,
+        })),
+        ...(mounts.pluginRootHostAbs
+          ? [{ source: mounts.pluginRootHostAbs, target: '/plugin-root' }]
+          : []),
+      ];
+      const allowReadPaths = [
+        ...(mounts.artifactAbs ? [mounts.artifactAbs] : []),
+        ...(mounts.skillsViewAbs ? [mounts.skillsViewAbs] : []),
+        ...(mounts.pluginRootHostAbs ? [mounts.pluginRootHostAbs] : []),
+        ...(mounts.pluginRootViewAbs ? [mounts.pluginRootViewAbs] : []),
+        ...mounts.validatedSkills.map((s) => s.hostDir),
+      ];
+
       const startMs = this.now();
       const effectiveSpec = await wrapSpawnSpecWithOsSandbox({
         executable: spawnSpec.executable,
@@ -1079,14 +1595,34 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         allowWritePaths: [
           mounts.scratchAbs,
           ...(mounts.evidenceAbs ? [mounts.evidenceAbs] : []),
+          ...(mounts.pluginDataAbs ? [mounts.pluginDataAbs] : []),
           this.resolveRunHomeDir(input.run_id),
           this.cacheDir,
         ],
+        allowReadPaths,
+        ...(readOnlyBinds.length > 0 ? { readOnlyBinds } : {}),
+        ...(mounts.validatedSkills.length > 0
+          ? { readOnlyBindTmpfsRoots: [SANDBOX_SKILLS_MOUNT_ROOT] }
+          : {}),
         networkProfile: input.network_profile,
         abortSignal: signal,
         baseEnv: this.baseEnv,
       });
       sandboxCleanup = effectiveSpec.cleanup;
+      if (effectiveSpec.sandboxed && effectiveSpec.appliedReadOnlyBinds) {
+        if (mounts.validatedSkills.length > 0) {
+          built.env[SANDBOX_SKILLS_ENV_VAR] = SANDBOX_SKILLS_MOUNT_ROOT;
+        }
+        if (mounts.pluginRootHostAbs) {
+          built.env['AILORA_PLUGIN_ROOT'] = '/plugin-root';
+        }
+      }
+      const effectiveCwd =
+        mounts.pluginWorkdirViewAbs && mounts.pluginWorkdirHostAbs
+          ? effectiveSpec.sandboxed && effectiveSpec.appliedReadOnlyBinds
+            ? mounts.pluginWorkdirHostAbs
+            : mounts.pluginWorkdirViewAbs
+          : mounts.scratchAbs;
       // Re-check cancellation/shutdown AFTER async sandbox wrap before spawning a child.
       if (this.disposed || this.cancelEpoch !== epoch) {
         throw new AiloraError(
@@ -1099,7 +1635,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       }
       return await new Promise<BrokerExecResponse>((resolveExec, rejectExec) => {
         const child = spawn(effectiveSpec.executable, [...effectiveSpec.args], {
-          cwd: mounts.scratchAbs,
+          cwd: effectiveCwd,
           env: built.env,
           stdio: ['pipe', 'pipe', 'pipe'],
           detached: process.platform !== 'win32',
@@ -1207,6 +1743,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     } finally {
       this.activeOneShotCount = Math.max(0, this.activeOneShotCount - 1);
       sandboxCleanup?.();
+      mountsCleanup?.();
       if (jobProxy) {
         await jobProxy.close().catch(() => undefined);
       }
@@ -1338,8 +1875,10 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     this.pendingPersistentStarts += 1;
     let jobProxy: BrowserSsrfProxyHandle | null = null;
     let sandboxCleanup: (() => void) | null = null;
+    let mountsCleanup: (() => void) | null = null;
     try {
       const mounts = this.resolveMounts(input);
+      mountsCleanup = mounts.cleanupViews;
       const spawnSpec = this.resolveSpawnSpec(input.command, mounts);
       const built = await this.buildChildEnvironment({
         runId: input.run_id,
@@ -1363,6 +1902,23 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         throw new AiloraError('ERR_CONFLICT', `Local job "${input.job_id}" already exists`);
       }
 
+      const readOnlyBinds: ReadOnlyBindMount[] = [
+        ...mounts.validatedSkills.map((s) => ({
+          source: s.hostDir,
+          target: `${SANDBOX_SKILLS_MOUNT_ROOT}/${s.mountName}`,
+        })),
+        ...(mounts.pluginRootHostAbs
+          ? [{ source: mounts.pluginRootHostAbs, target: '/plugin-root' }]
+          : []),
+      ];
+      const allowReadPaths = [
+        ...(mounts.artifactAbs ? [mounts.artifactAbs] : []),
+        ...(mounts.skillsViewAbs ? [mounts.skillsViewAbs] : []),
+        ...(mounts.pluginRootHostAbs ? [mounts.pluginRootHostAbs] : []),
+        ...(mounts.pluginRootViewAbs ? [mounts.pluginRootViewAbs] : []),
+        ...mounts.validatedSkills.map((s) => s.hostDir),
+      ];
+
       const effectiveSpec = await wrapSpawnSpecWithOsSandbox({
         executable: spawnSpec.executable,
         args: spawnSpec.args,
@@ -1370,14 +1926,34 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         allowWritePaths: [
           mounts.scratchAbs,
           ...(mounts.evidenceAbs ? [mounts.evidenceAbs] : []),
+          ...(mounts.pluginDataAbs ? [mounts.pluginDataAbs] : []),
           this.resolveRunHomeDir(input.run_id),
           this.cacheDir,
         ],
+        allowReadPaths,
+        ...(readOnlyBinds.length > 0 ? { readOnlyBinds } : {}),
+        ...(mounts.validatedSkills.length > 0
+          ? { readOnlyBindTmpfsRoots: [SANDBOX_SKILLS_MOUNT_ROOT] }
+          : {}),
         networkProfile: input.network_profile,
         abortSignal: signal,
         baseEnv: this.baseEnv,
       });
       sandboxCleanup = effectiveSpec.cleanup;
+      if (effectiveSpec.sandboxed && effectiveSpec.appliedReadOnlyBinds) {
+        if (mounts.validatedSkills.length > 0) {
+          built.env[SANDBOX_SKILLS_ENV_VAR] = SANDBOX_SKILLS_MOUNT_ROOT;
+        }
+        if (mounts.pluginRootHostAbs) {
+          built.env['AILORA_PLUGIN_ROOT'] = '/plugin-root';
+        }
+      }
+      const effectiveCwd =
+        mounts.pluginWorkdirViewAbs && mounts.pluginWorkdirHostAbs
+          ? effectiveSpec.sandboxed && effectiveSpec.appliedReadOnlyBinds
+            ? mounts.pluginWorkdirHostAbs
+            : mounts.pluginWorkdirViewAbs
+          : mounts.scratchAbs;
       // Re-check cancellation/shutdown/duplicate ID AFTER async sandbox wrap before spawning.
       if (this.disposed || this.cancelEpoch !== epoch) {
         throw new AiloraError(
@@ -1393,7 +1969,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       }
 
       const child = spawn(effectiveSpec.executable, [...effectiveSpec.args], {
-        cwd: mounts.scratchAbs,
+        cwd: effectiveCwd,
         env: built.env,
         stdio: ['pipe', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
@@ -1408,8 +1984,14 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
 
       const ownedProxy = jobProxy;
       jobProxy = null;
-      const ownedCleanup = sandboxCleanup;
+      const ownedSandboxCleanup = sandboxCleanup;
       sandboxCleanup = null;
+      const ownedMountsCleanup = mountsCleanup;
+      mountsCleanup = null;
+      const ownedCleanup = () => {
+        ownedSandboxCleanup();
+        ownedMountsCleanup();
+      };
       const closeOwnedProxy = () => {
         if (ownedProxy) {
           void ownedProxy.close().catch(() => undefined);
@@ -1509,6 +2091,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     } finally {
       this.pendingPersistentStarts = Math.max(0, this.pendingPersistentStarts - 1);
       sandboxCleanup?.();
+      mountsCleanup?.();
       if (jobProxy) {
         await jobProxy.close().catch(() => undefined);
       }

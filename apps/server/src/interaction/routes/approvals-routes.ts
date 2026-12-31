@@ -42,6 +42,7 @@ import { applyTrashReminderDecision } from '../../steward/index.js';
 import {
   cancelPendingElicitationApproval,
   cleanupElicitationSecretForApproval,
+  decidePluginSetupCard,
   dismissExpiredApproval,
   reissueExpiredApproval,
 } from '../approval-lifecycle.js';
@@ -818,7 +819,24 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
             str(params['plugin_name']),
           source_type: str(msgContent['source_type']),
           source_ref: str(msgContent['source_ref']),
+          package_format: str(msgContent['package_format']),
           archive_sha256: str(msgContent['archive_sha256']),
+          manifest_sha256: str(msgContent['manifest_sha256']),
+          file_list: Array.isArray(msgContent['file_list'])
+            ? msgContent['file_list'].filter((v): v is string => typeof v === 'string')
+            : [],
+          script_files: Array.isArray(msgContent['script_files'])
+            ? msgContent['script_files'].filter((v): v is string => typeof v === 'string')
+            : [],
+          credential_handles: Array.isArray(msgContent['credential_handles'])
+            ? msgContent['credential_handles'].filter((v): v is string => typeof v === 'string')
+            : [],
+          direct_mcp:
+            msgContent['direct_mcp'] &&
+            typeof msgContent['direct_mcp'] === 'object' &&
+            !Array.isArray(msgContent['direct_mcp'])
+              ? (msgContent['direct_mcp'] as Record<string, unknown>)
+              : null,
           enabled: typeof msgContent['enabled'] === 'boolean' ? msgContent['enabled'] : null,
           component_type: str(msgContent['component_type']) || str(params['component_type']),
           component_key: str(msgContent['component_key']) || str(params['component_key']),
@@ -965,7 +983,63 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
     }
     const actorDeviceId = session?.deviceId ?? body.decided_by_device_id ?? 'user';
     const before = deps.approvalGate.getById(approvalId);
-    if (!before) throw new AiloraError('ERR_NOT_FOUND', `Approval "${approvalId}" not found`);
+    if (!before) {
+      // ADR-0122: Allow deciding single-card `plugin_setup` / `plugin_component_approval`
+      // proposals (e.g. `install_skill` and `register_mcp`) through `/api/approvals/:id/decide`
+      // in addition to `/api/plugins/setup/:cardId/decide`, reusing the exact same atomic executor.
+      const pluginCardRow = deps.db
+        .prepare(
+          `SELECT id FROM interaction_cards
+           WHERE id = ? AND card_kind IN ('plugin_setup', 'plugin_component_approval')`,
+        )
+        .get(approvalId) as { id: string } | undefined;
+      if (!pluginCardRow) {
+        throw new AiloraError('ERR_NOT_FOUND', `Approval "${approvalId}" not found`);
+      }
+      if (isChangesRequested) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'changes_requested is not supported for plugin/MCP setup confirmation cards',
+        );
+      }
+      if (body.elicitation_content !== undefined) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'elicitation_content is only valid for mcp_elicitation approvals',
+        );
+      }
+      if (
+        body.remember_offer_id ||
+        body.remember_scope ||
+        body.remember_for_routine ||
+        body.remember_browser_session
+      ) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'Remember options are not supported for plugin/MCP setup confirmation cards',
+        );
+      }
+      const decided = await decidePluginSetupCard(
+        {
+          db: deps.db,
+          workspaceDataDir: deps.workspaceDataDir,
+          deleteSecret: (handle) => deps.gateway.deleteEphemeralSecret(handle),
+          mcpClose: deps.mcpClose,
+          mcpTest: deps.mcpTest,
+          flushEvents: () => deps.wsHub.flushPendingEvents(),
+        },
+        {
+          cardId: pluginCardRow.id,
+          decision: normalizedDecision === 'approve' ? 'confirm' : 'cancel',
+          actor: actorDeviceId,
+        },
+      );
+      return c.json({
+        ...decided,
+        id: pluginCardRow.id,
+        status: decided.decision === 'confirm' ? 'approved' : 'denied',
+      });
+    }
     if (before.use_case === 'mcp_elicitation' && before.status !== 'pending') {
       // Never re-store or clean up one-time elicitation content after a decision exists.
       throw new AiloraError('ERR_CONFLICT', `Approval "${approvalId}" is already ${before.status}`);

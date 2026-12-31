@@ -15,6 +15,7 @@ import type { WorkerApprovalRequest } from '../adapter.js';
 import { resolveWorkerFile } from '../builtin-tool-utils.js';
 import { getWorkspaceVersion } from '../run-state.js';
 import { isSandboxJobNotFoundError, reconcileMissingSandboxJob } from '../sandbox-jobs.js';
+import { resolveEnabledSkillMountsForWorker } from '../skill-catalog.js';
 import { spillLargeToolOutput } from '../tool-contracts.js';
 import type { WorkerToolsContext } from './context.js';
 import {
@@ -46,6 +47,8 @@ export function createSandboxTools(toolsCtx: WorkerToolsContext): ToolSet {
     startStep,
     endStep,
   } = toolsCtx;
+
+  const resolveSkillMounts = () => resolveEnabledSkillMountsForWorker(ctx.dataDir, ctx.db);
 
   const runSandboxToolCommand = async (input: {
     readonly toolName: string;
@@ -82,6 +85,7 @@ export function createSandboxTools(toolsCtx: WorkerToolsContext): ToolSet {
     try {
       ensurePreMutationSnapshot();
       const useBuildProfile = input.sandboxProfile === 'build';
+      const skillMounts = resolveSkillMounts();
       const job = await ctx.sandboxClient.execJob(
         {
           job_id: `${input.toolName.slice(0, 8)}_${randomUUID().slice(0, 12)}`,
@@ -99,6 +103,7 @@ export function createSandboxTools(toolsCtx: WorkerToolsContext): ToolSet {
             ? { egress_allowlist: [...input.egress_allowlist] }
             : {}),
           ...(input.package_cache ? { package_cache: true } : {}),
+          ...(skillMounts.length > 0 ? { skill_mounts: [...skillMounts] } : {}),
         },
         {
           use_case: input.use_case,
@@ -367,6 +372,7 @@ export function createSandboxTools(toolsCtx: WorkerToolsContext): ToolSet {
           ensurePreMutationSnapshot();
           const appBuildProfile = spec.metadata?.['task_kind'] === 'interactive_app';
           const netOpts = resolveSandboxNetworkOptions();
+          const skillMounts = resolveSkillMounts();
           const job = await ctx.sandboxClient.execJob(
             {
               job_id: `job_${randomUUID().slice(0, 12)}`,
@@ -383,6 +389,7 @@ export function createSandboxTools(toolsCtx: WorkerToolsContext): ToolSet {
               ...(netOpts.egress_allowlist && netOpts.egress_allowlist.length > 0
                 ? { egress_allowlist: [...netOpts.egress_allowlist] }
                 : {}),
+              ...(skillMounts.length > 0 ? { skill_mounts: [...skillMounts] } : {}),
             },
             {
               use_case: 'worker_shell_exec',
@@ -645,6 +652,7 @@ export function createSandboxTools(toolsCtx: WorkerToolsContext): ToolSet {
           });
           startAttempted = true;
           const netOpts = resolveSandboxNetworkOptions();
+          const skillMounts = resolveSkillMounts();
           const started = await sandbox.startJobWithReceipt(
             {
               job_id: brokerJobId,
@@ -661,6 +669,7 @@ export function createSandboxTools(toolsCtx: WorkerToolsContext): ToolSet {
               ...(netOpts.egress_allowlist && netOpts.egress_allowlist.length > 0
                 ? { egress_allowlist: [...netOpts.egress_allowlist] }
                 : {}),
+              ...(skillMounts.length > 0 ? { skill_mounts: [...skillMounts] } : {}),
             },
             receipt,
             ctx.abortSignal,

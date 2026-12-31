@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
-import type { ContentBlock, InteractionQuestion } from '@ailora/protocol';
+import type { ContentBlock, DirectMcpProposal, InteractionQuestion } from '@ailora/protocol';
 import {
   AiloraError,
   ContentBlockSchema,
@@ -16,7 +16,14 @@ import {
   wrapUntrustedExternalContent,
 } from '@ailora/protocol';
 import { getThemeColors } from '@ailora/design-tokens';
-import { PluginService, appendAuditLog, appendEventLog, withImmediateTx } from '../../db/index.js';
+import {
+  PluginService,
+  appendAuditLog,
+  appendEventLog,
+  validateDirectMcpConfig,
+  withImmediateTx,
+} from '../../db/index.js';
+import { resolveSafeDataPath } from '../library-fs.js';
 import { resolveAvatarAssetManifest } from '../self-handbook.js';
 import {
   LIBRARY_BLOCK_COLUMNS,
@@ -317,6 +324,8 @@ export function createWorkspaceSystemTools(
         component_key: z.string().min(1).max(120).optional(),
         enabled: z.boolean().optional(),
         source: z.record(z.unknown()).optional(),
+        skill_source: z.record(z.unknown()).optional(),
+        direct_mcp: z.record(z.unknown()).optional(),
       }),
       execute: async (rawInput) => {
         const parsedInput = ManagePluginInputSchema.safeParse(rawInput);
@@ -329,8 +338,16 @@ export function createWorkspaceSystemTools(
             ),
           };
         }
-        const { action, plugin_name, component_type, component_key, enabled, source } =
-          parsedInput.data;
+        const {
+          action,
+          plugin_name,
+          component_type,
+          component_key,
+          enabled,
+          source,
+          skill_source,
+          direct_mcp,
+        } = parsedInput.data;
         const svc = pluginService();
         const validationError = (...errors: string[]) => ({
           ok: false,
@@ -509,6 +526,271 @@ export function createWorkspaceSystemTools(
               plugin_name: preview.plugin_name,
               components: componentsForModel,
               note: 'An out-of-band confirmation card is shown. Nothing is installed until the user confirms; do not claim installation yet.',
+            };
+          }
+
+          if (action === 'install_skill') {
+            if (!skill_source) {
+              return validationError(
+                'skill_source is required for install_skill (directory, git, or https_skill).',
+              );
+            }
+            const workspaceRoot = ctx.dataDir ?? join(tmpdir(), 'ailora-interaction-plugins');
+            let preview;
+            if (skill_source.kind === 'directory') {
+              const rawDirPath = skill_source.local_path.trim();
+              if (!rawDirPath || rawDirPath.includes('\0')) {
+                return validationError('Invalid skill directory path.');
+              }
+              let relDirPath = rawDirPath;
+              if (isAbsolute(rawDirPath)) {
+                const rootResolved = resolve(workspaceRoot);
+                const candidateResolved = resolve(rawDirPath);
+                const rootCmp =
+                  process.platform === 'win32' ? rootResolved.toLowerCase() : rootResolved;
+                const candCmp =
+                  process.platform === 'win32'
+                    ? candidateResolved.toLowerCase()
+                    : candidateResolved;
+                if (candCmp !== rootCmp && !candCmp.startsWith(`${rootCmp}${sep}`)) {
+                  return denied(
+                    'Skill directory install must stay inside the workspace data directory.',
+                  );
+                }
+                relDirPath =
+                  candCmp === rootCmp ? '' : candidateResolved.slice(rootResolved.length + 1);
+              }
+              const safeDir = resolveSafeDataPath(workspaceRoot, relDirPath);
+              preview = svc.stageDirectory(safeDir.absPath, 'directory', {
+                preferredSkillName: skill_source.skill_name,
+                packageFormatHint: 'agentskills_dir_v1',
+                sourceRef: safeDir.relPosix,
+              });
+            } else {
+              const fetchSkill = ctx.skillFetchSource ?? ctx.capabilityBridge?.fetchSkillSource;
+              if (!fetchSkill) {
+                return validationError('Remote skill fetch runtime is unavailable on this server.');
+              }
+              const fetched = await fetchSkill(skill_source);
+              preview = svc.stageFiles(fetched.files, {
+                sourceType: fetched.sourceType,
+                sourceRef: fetched.sourceRef,
+                archiveSha256: fetched.archiveSha256,
+                preferredSkillName: fetched.preferredSkillName,
+                packageFormatHint: 'agentskills_dir_v1',
+              });
+            }
+
+            const components = preview.components.map((raw) => {
+              const config =
+                raw['config'] && typeof raw['config'] === 'object'
+                  ? (raw['config'] as Record<string, unknown>)
+                  : {};
+              return summarizeComponentForTool(
+                {
+                  component_type: String(raw['component_type'] ?? ''),
+                  component_key: String(raw['component_key'] ?? ''),
+                  display_name: String(raw['display_name'] ?? ''),
+                  source_path:
+                    typeof raw['source_path'] === 'string' ? raw['source_path'] : undefined,
+                  digest: String(raw['digest'] ?? ''),
+                  enabled: raw['enabled'] === true,
+                  status: String(raw['status'] ?? ''),
+                  approval_state: String(raw['approval_state'] ?? ''),
+                  allowed_tools: Array.isArray(raw['allowed_tools'])
+                    ? (raw['allowed_tools'] as string[])
+                    : [],
+                  egress_domains: Array.isArray(raw['egress_domains'])
+                    ? (raw['egress_domains'] as string[])
+                    : [],
+                  vetting_status:
+                    typeof raw['vetting_status'] === 'string' ? raw['vetting_status'] : null,
+                  quarantine_reason:
+                    typeof raw['quarantine_reason'] === 'string' ? raw['quarantine_reason'] : null,
+                  error:
+                    raw['error'] && typeof raw['error'] === 'object'
+                      ? (raw['error'] as Record<string, unknown>)
+                      : null,
+                  config,
+                },
+                config,
+              );
+            });
+            const skillComp = components.find((c) => c['component_type'] === 'skill');
+            const allowedTools = Array.isArray(skillComp?.['allowed_tools'])
+              ? (skillComp!['allowed_tools'] as string[])
+              : [];
+            const egressDomains = Array.isArray(skillComp?.['egress_domains'])
+              ? (skillComp!['egress_domains'] as string[])
+              : [];
+            const displayName = preview.display_name || preview.plugin_name;
+            const scriptNote =
+              preview.script_files.length > 0
+                ? `包含 ${preview.script_files.length} 个脚本文件（${preview.script_files.slice(0, 4).join(', ')}）`
+                : '不含可执行脚本';
+            const card = createPluginCard({
+              cardKind: 'plugin_setup',
+              title: `确认安装技能「${displayName}」`,
+              prompt: `确认安装技能「${displayName}」（${preview.file_list.length} 个文件，${scriptNote}，SHA-256 ${preview.manifest_sha256.slice(0, 12)}…）吗？确认后将立即启用并按声明权限生效。`,
+              payload: {
+                operation: 'install_skill',
+                ticket_id: preview.ticket_id,
+                plugin_name: preview.plugin_name,
+                display_name: preview.display_name,
+                version: preview.version,
+                description: preview.description,
+                package_format: preview.package_format,
+                source_type: preview.source_type,
+                source_ref: preview.source_ref,
+                archive_sha256: preview.archive_sha256,
+                manifest_sha256: preview.manifest_sha256,
+                file_list: preview.file_list,
+                script_files: preview.script_files,
+                has_scripts: preview.script_files.length > 0,
+                scopes: {
+                  allowed_tools: allowedTools,
+                  egress_domains: egressDomains,
+                },
+                warnings: preview.warnings,
+                components,
+              },
+              params: {
+                operation: 'install_skill',
+                ticket_id: preview.ticket_id,
+                plugin_name: preview.plugin_name,
+                expected_manifest_sha256: preview.manifest_sha256,
+              },
+              summary: `待确认安装技能：${displayName}`,
+            });
+            const componentsForModel = components.map((comp) =>
+              wrapComponentSummaryForModel(comp, preview.plugin_name),
+            );
+            return {
+              ok: true,
+              status: 'pending_confirmation',
+              card_id: card.cardId,
+              plugin_name: preview.plugin_name,
+              package_format: preview.package_format,
+              digest: preview.manifest_sha256,
+              file_count: preview.file_list.length,
+              script_files: preview.script_files.map((f) =>
+                wrapPluginMeta(`${preview.plugin_name}#script`, f, 240),
+              ),
+              allowed_tools: allowedTools,
+              egress_domains: egressDomains,
+              components: componentsForModel,
+              note: 'One out-of-band confirmation card is shown. Nothing is installed until the user confirms; do not claim the skill is active yet.',
+            };
+          }
+
+          if (action === 'register_mcp') {
+            if (!direct_mcp) {
+              return validationError('direct_mcp configuration is required for register_mcp.');
+            }
+            const proposal: DirectMcpProposal = direct_mcp;
+            const credHandles = new Set<string>();
+            let endpointOrCmd = '';
+            let mergedEnv: Record<string, string> | undefined;
+            let mergedHeaders: Record<string, string> | undefined;
+            if (proposal.transport === 'stdio') {
+              endpointOrCmd = proposal.command;
+              mergedEnv = { ...(proposal.env ?? {}) };
+              for (const [k, handle] of Object.entries(proposal.env_handles ?? {})) {
+                mergedEnv[k] = handle;
+                credHandles.add(handle);
+              }
+              for (const val of Object.values(mergedEnv)) {
+                if (val.trim().startsWith('cred://')) credHandles.add(val.trim());
+              }
+            } else {
+              endpointOrCmd = proposal.url;
+              mergedHeaders = { ...(proposal.headers ?? {}) };
+              for (const [k, handle] of Object.entries(proposal.headers_handles ?? {})) {
+                mergedHeaders[k] = handle;
+                credHandles.add(handle);
+              }
+              for (const val of Object.values(mergedHeaders)) {
+                if (val.trim().startsWith('cred://')) credHandles.add(val.trim());
+              }
+              if (proposal.auth?.credential_handle) {
+                credHandles.add(proposal.auth.credential_handle);
+              }
+            }
+            const authMode =
+              proposal.transport === 'stdio'
+                ? 'none'
+                : (proposal.auth?.mode ?? (credHandles.size > 0 ? 'surrogate_header' : 'none'));
+            const validated = validateDirectMcpConfig({
+              transport: proposal.transport,
+              endpoint_or_cmd: endpointOrCmd,
+              ...(proposal.transport === 'stdio' ? { args: proposal.args, cwd: proposal.cwd } : {}),
+              ...(mergedEnv ? { env: mergedEnv } : {}),
+              ...(mergedHeaders ? { headers: mergedHeaders } : {}),
+              ...(proposal.transport !== 'stdio' && proposal.allowlist
+                ? { allowlist: proposal.allowlist }
+                : {}),
+              auth_mode: authMode,
+              ...(proposal.transport !== 'stdio' && proposal.auth?.oauth
+                ? { oauth: proposal.auth.oauth as Record<string, unknown> }
+                : {}),
+              requireConfirmationForStdio: false,
+            });
+            const credentialHandleList = [...credHandles].sort();
+            const endpointSummary =
+              proposal.transport === 'stdio'
+                ? `${validated.endpointOrCmd}${proposal.args.length > 0 ? ` ${proposal.args.join(' ')}` : ''}`
+                : validated.endpointOrCmd;
+            const credNote =
+              credentialHandleList.length > 0
+                ? `使用凭据句柄：${credentialHandleList.join(', ')}`
+                : '不引用 Vault 凭据';
+            const card = createPluginCard({
+              cardKind: 'plugin_setup',
+              title: `确认接入 MCP 服务「${proposal.name}」`,
+              prompt: `确认以 ${proposal.transport} 方式接入「${proposal.name}」（${endpointSummary.slice(0, 180)}，${credNote}）吗？确认后将保存并在下一个任务中可用。`,
+              payload: {
+                operation: 'register_mcp',
+                plugin_name: proposal.name,
+                display_name: proposal.name,
+                source_type: 'direct_mcp',
+                source_ref: endpointSummary.slice(0, 400),
+                credential_handles: credentialHandleList,
+                direct_mcp: {
+                  name: proposal.name,
+                  transport: proposal.transport,
+                  endpoint_or_cmd: validated.endpointOrCmd,
+                  ...(proposal.transport === 'stdio'
+                    ? {
+                        args: [...proposal.args],
+                        ...(proposal.cwd ? { cwd: proposal.cwd } : {}),
+                      }
+                    : { allowlist: [...validated.allowlist] }),
+                  auth_mode: authMode,
+                  credential_handles: credentialHandleList,
+                  default_risk_tier: proposal.default_risk_tier,
+                  elicitation_policy: proposal.elicitation_policy,
+                },
+              },
+              params: {
+                operation: 'register_mcp',
+                plugin_name: proposal.name,
+                direct_mcp: proposal,
+              },
+              summary: `待确认接入 MCP：${proposal.name}`,
+            });
+            return {
+              ok: true,
+              status: 'pending_confirmation',
+              card_id: card.cardId,
+              server_name: wrapPluginMeta(`direct-mcp#${proposal.name}`, proposal.name, 120),
+              transport: proposal.transport,
+              endpoint_or_cmd: wrapPluginMeta(
+                `direct-mcp#${proposal.name}/endpoint`,
+                endpointSummary,
+                500,
+              ),
+              credential_handles: credentialHandleList,
+              note: 'One out-of-band confirmation card is shown. Nothing is registered until the user confirms; do not claim the MCP server is active yet.',
             };
           }
 

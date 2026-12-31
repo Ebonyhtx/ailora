@@ -55,6 +55,7 @@ import {
   WebPushService,
   createOutboundHttpGuard,
 } from './capabilities/index.js';
+import { fetchRemoteSkillSource } from './capabilities/plugin-fetch.js';
 import { ModelGateway, type TierCatalog } from './llm/index.js';
 import {
   BrowserSessionManager,
@@ -1038,6 +1039,8 @@ export function startAiloraServer(
         };
       }
     },
+    fetchSkillSource: (source) =>
+      fetchRemoteSkillSource(source, { allowPrivateHosts: config.allowPrivateEgressHosts }),
     ...(sandboxClient
       ? {
           runSandboxCommand: async ({ command, timeoutSec = 20 }) => {

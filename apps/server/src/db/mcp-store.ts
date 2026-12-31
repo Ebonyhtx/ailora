@@ -3,12 +3,14 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
+  DirectMcpProposalSchema,
   DirectMcpServerCreateSchema,
   DirectMcpServerPatchSchema,
   PluginNameSchema,
   isSafeMcpEnvValue,
   isSafeMcpHeaderValue,
   isValidEgressDomain,
+  type DirectMcpProposal,
   type DirectMcpServerCreate,
   type DirectMcpServerPatch,
   type DirectMcpToolOverride,
@@ -569,6 +571,87 @@ export class McpServerStore {
     const created = this.findServerRow(serverId);
     if (!created) throw new AiloraError('ERR_INTERNAL', 'Direct MCP server was not created');
     return created.view;
+  }
+
+  /**
+   * Registers a direct MCP server from a validated `DirectMcpProposal` after out-of-band
+   * user confirmation (ADR-0122). Strictly rejects raw plaintext secrets and shell metachars.
+   */
+  registerDirectServerFromProposal(
+    rawProposal: DirectMcpProposal,
+    actor: string,
+    nowIso = new Date().toISOString(),
+  ): McpServerRowView {
+    const proposal = DirectMcpProposalSchema.parse(rawProposal);
+    const credHandles = new Set<string>();
+
+    if (proposal.transport === 'stdio') {
+      const mergedEnv: Record<string, string> = { ...(proposal.env ?? {}) };
+      for (const [key, handle] of Object.entries(proposal.env_handles ?? {})) {
+        mergedEnv[key] = handle;
+        credHandles.add(handle);
+      }
+      for (const value of Object.values(mergedEnv)) {
+        if (value.trim().startsWith('cred://')) credHandles.add(value.trim());
+      }
+      return this.createDirectServer(
+        {
+          name: proposal.name,
+          transport: 'stdio',
+          endpoint_or_cmd: proposal.command,
+          args: [...proposal.args],
+          ...(proposal.cwd ? { cwd: proposal.cwd } : {}),
+          ...(Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
+          auth_mode: 'none',
+          ...(credHandles.size > 0 ? { credential_handles: [...credHandles] } : {}),
+          default_risk_tier: proposal.default_risk_tier,
+          elicitation_policy: proposal.elicitation_policy,
+          confirmed: true,
+        },
+        actor,
+        nowIso,
+      );
+    }
+
+    const mergedHeaders: Record<string, string> = { ...(proposal.headers ?? {}) };
+    for (const [key, handle] of Object.entries(proposal.headers_handles ?? {})) {
+      mergedHeaders[key] = handle;
+      credHandles.add(handle);
+    }
+    for (const value of Object.values(mergedHeaders)) {
+      if (value.trim().startsWith('cred://')) credHandles.add(value.trim());
+    }
+    if (proposal.auth?.credential_handle) {
+      credHandles.add(proposal.auth.credential_handle);
+    }
+    const authMode = proposal.auth?.mode ?? (credHandles.size > 0 ? 'surrogate_header' : 'none');
+
+    return this.createDirectServer(
+      {
+        name: proposal.name,
+        transport: proposal.transport,
+        endpoint_or_cmd: proposal.url,
+        ...(Object.keys(mergedHeaders).length > 0 ? { headers: mergedHeaders } : {}),
+        ...(proposal.allowlist && proposal.allowlist.length > 0
+          ? { allowlist: [...proposal.allowlist] }
+          : {}),
+        auth_mode: authMode,
+        ...(proposal.auth?.oauth ? { oauth: proposal.auth.oauth } : {}),
+        ...(proposal.auth?.credential_handle
+          ? { credential_handle: proposal.auth.credential_handle }
+          : {}),
+        ...(credHandles.size > 0 ? { credential_handles: [...credHandles] } : {}),
+        ...(proposal.protocol_version ? { protocol_version: proposal.protocol_version } : {}),
+        ...(proposal.transport === 'streamable_http' && proposal.stateless !== undefined
+          ? { stateless: proposal.stateless }
+          : {}),
+        default_risk_tier: proposal.default_risk_tier,
+        elicitation_policy: proposal.elicitation_policy,
+        confirmed: true,
+      },
+      actor,
+      nowIso,
+    );
   }
 
   updateServer(

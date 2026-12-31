@@ -1,6 +1,10 @@
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
-import { wrapUntrustedExternalContent } from '@ailora/protocol';
+import {
+  SANDBOX_SKILLS_ENV_VAR,
+  SANDBOX_SKILLS_MOUNT_ROOT,
+  wrapUntrustedExternalContent,
+} from '@ailora/protocol';
 import { terminateActiveSandboxJobsForRun } from '../sandbox-jobs.js';
 import { readSkillForWorker, saveSkillForWorker } from '../skill-catalog.js';
 import type { WorkerToolsContext } from './context.js';
@@ -102,6 +106,46 @@ export function createSkillTools(toolsCtx: WorkerToolsContext): ToolSet {
           source: res.entry.source,
           content: safeContent,
           activated: activate !== false && Boolean(effectiveScope),
+          ...(res.mountName
+            ? {
+                mount_name: res.mountName,
+                sandbox_mount_path: `${SANDBOX_SKILLS_MOUNT_ROOT}/${res.mountName}`,
+                sandbox_skills_env_var: SANDBOX_SKILLS_ENV_VAR,
+              }
+            : {}),
+          ...(res.scriptFiles && res.scriptFiles.length > 0
+            ? {
+                scripts: res.scriptFiles.map((file) =>
+                  isCustomSkill
+                    ? wrapUntrustedExternalContent(`plugin-skill://${slug}#script`, file, {
+                        maxContentChars: 240,
+                      })
+                    : file,
+                ),
+              }
+            : {}),
+          ...(res.referenceFiles && res.referenceFiles.length > 0
+            ? {
+                references: res.referenceFiles.map((file) =>
+                  isCustomSkill
+                    ? wrapUntrustedExternalContent(`plugin-skill://${slug}#reference`, file, {
+                        maxContentChars: 240,
+                      })
+                    : file,
+                ),
+              }
+            : {}),
+          ...(res.assetFiles && res.assetFiles.length > 0
+            ? {
+                assets: res.assetFiles.map((file) =>
+                  isCustomSkill
+                    ? wrapUntrustedExternalContent(`plugin-skill://${slug}#asset`, file, {
+                        maxContentChars: 240,
+                      })
+                    : file,
+                ),
+              }
+            : {}),
           ...(effectiveScope
             ? {
                 scope: {

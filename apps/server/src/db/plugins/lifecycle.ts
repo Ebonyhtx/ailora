@@ -8,6 +8,7 @@ import {
 } from '@ailora/protocol';
 import { SKILL_SLUG_RE } from '../../config/builtin-skills.js';
 import {
+  computeDirectoryTreeSha256FromDisk,
   computeMcpComponentDigest,
   deriveMcpEntryId,
   mcpDigestInputFromConfig,
@@ -553,6 +554,22 @@ export function auditPlugins(
         quarantineSkillComponent(ctx, plugin.name, row, 'digest_mismatch', nowIso, actor);
         quarantined.push(`${row.plugin_name}/${row.component_key}`);
         continue;
+      }
+      const expectedTreeSha =
+        typeof config['tree_sha256'] === 'string' ? config['tree_sha256'].trim() : '';
+      if (/^[a-f0-9]{64}$/.test(expectedTreeSha) && file.skillDir) {
+        try {
+          const diskTree = computeDirectoryTreeSha256FromDisk(file.skillDir);
+          if (diskTree.sha256 !== expectedTreeSha) {
+            quarantineSkillComponent(ctx, plugin.name, row, 'digest_mismatch', nowIso, actor);
+            quarantined.push(`${row.plugin_name}/${row.component_key}`);
+            continue;
+          }
+        } catch {
+          quarantineSkillComponent(ctx, plugin.name, row, 'digest_mismatch', nowIso, actor);
+          quarantined.push(`${row.plugin_name}/${row.component_key}`);
+          continue;
+        }
       }
     } else if (row.component_type === 'mcp') {
       const config = parseJson<Record<string, unknown>>(row.config_json, {});

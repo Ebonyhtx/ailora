@@ -2701,4 +2701,132 @@ describe('ADR-0069 Phase 2 minor browser token validation', () => {
     await handle.kill();
     expect(killCalls).toEqual(['ailora-job-race']);
   });
+
+  it('mounts verified agentskills.io and agent-plugin skill_mounts read-only under /skills and binds HMAC', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-broker-skill-mounts-'));
+    try {
+      mkdirSync(join(dir, 'tasks', 'run_001'), { recursive: true });
+      // agentskills_dir_v1 layout (root SKILL.md + scripts/)
+      const rootSkillDir = join(dir, 'workspace', 'plugins', 'pdf-extract', 'scripts');
+      mkdirSync(rootSkillDir, { recursive: true });
+      writeFileSync(
+        join(dir, 'workspace', 'plugins', 'pdf-extract', 'SKILL.md'),
+        '---\nname: pdf-extract\ndescription: Extract PDFs\n---\nRun script.\n',
+      );
+      writeFileSync(join(rootSkillDir, 'extract.py'), 'print("ok")\n');
+      // agent_plugin_v1 nested layout (skills/<key>/SKILL.md)
+      const nestedSkillDir = join(
+        dir,
+        'workspace',
+        'plugins',
+        'suite-pack',
+        'skills',
+        'helper',
+        'scripts',
+      );
+      mkdirSync(nestedSkillDir, { recursive: true });
+      writeFileSync(
+        join(dir, 'workspace', 'plugins', 'suite-pack', 'skills', 'helper', 'SKILL.md'),
+        '---\nname: helper\ndescription: Helper\n---\nHelp.\n',
+      );
+      writeFileSync(join(nestedSkillDir, 'run.sh'), 'echo ok\n');
+
+      const skillMounts = [
+        {
+          plugin_name: 'pdf-extract',
+          skill_key: 'pdf-extract',
+          mount_name: 'pdf-extract',
+          read_only: true as const,
+        },
+        {
+          plugin_name: 'suite-pack',
+          skill_key: 'helper',
+          mount_name: 'helper',
+          read_only: true as const,
+        },
+      ];
+      const execReq = makeExecRequest({
+        overrides: { job_id: 'job_skills_ro', skill_mounts: skillMounts },
+      });
+      const built = buildHardenedDockerArgs(execReq, {
+        allowedImages: [DEFAULT_SANDBOX_IMAGE],
+        dataHostDir: dir,
+        dataContainerDir: dir,
+      });
+      const argsStr = built.dockerArgs.join(' ');
+      expect(argsStr).toContain(':/skills/pdf-extract:ro');
+      expect(argsStr).toContain(':/skills/helper:ro');
+      expect(built.dockerArgs).toContain('AILORA_SKILLS_DIR=/skills');
+
+      // Persistent job also mounts skill_mounts read-only.
+      const persistReq = makeJobStartRequest({
+        overrides: { job_id: 'job_persist_skills', skill_mounts: skillMounts },
+      });
+      const builtPersist = buildHardenedPersistentDockerArgs(persistReq, {
+        allowedImages: [DEFAULT_SANDBOX_IMAGE],
+        dataHostDir: dir,
+        dataContainerDir: dir,
+      });
+      expect(builtPersist.dockerArgs.join(' ')).toContain(':/skills/pdf-extract:ro');
+      expect(builtPersist.dockerArgs).toContain('AILORA_SKILLS_DIR=/skills');
+
+      // Tampering with skill_mounts breaks the signed HMAC approval envelope.
+      const tamperedReq = {
+        ...execReq,
+        skill_mounts: [skillMounts[0]!],
+      };
+      expect(() =>
+        verifyApprovalEnvelope(
+          BROKER_SECRET,
+          buildBrokerExecApprovalPayload(tamperedReq),
+          {
+            token: tamperedReq.approval_token,
+            expiresAtMs: tamperedReq.approval_expires_at_ms,
+          },
+          Date.now(),
+        ),
+      ).toThrow(/approval/i);
+
+      // Clean-room requests reject skill_mounts fail-closed.
+      mkdirSync(join(dir, 'artifacts', 'art_001'), { recursive: true });
+      const cleanRoomReq = makeExecRequest({
+        overrides: {
+          job_id: 'job_cleanroom_skills',
+          clean_room: true,
+          mounts: { artifact_subdir: 'artifacts/art_001' },
+          skill_mounts: [skillMounts[0]!],
+        },
+      });
+      expect(() =>
+        buildHardenedDockerArgs(cleanRoomReq, {
+          allowedImages: [DEFAULT_SANDBOX_IMAGE],
+          dataHostDir: dir,
+          dataContainerDir: dir,
+        }),
+      ).toThrow(/clean_room.*skills/i);
+
+      // Missing skill fails closed.
+      const missingSkillReq = makeExecRequest({
+        overrides: {
+          job_id: 'job_missing_skill',
+          skill_mounts: [
+            {
+              plugin_name: 'does-not-exist',
+              skill_key: 'missing',
+              read_only: true as const,
+            },
+          ],
+        },
+      });
+      expect(() =>
+        buildHardenedDockerArgs(missingSkillReq, {
+          allowedImages: [DEFAULT_SANDBOX_IMAGE],
+          dataHostDir: dir,
+          dataContainerDir: dir,
+        }),
+      ).toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -11,7 +11,7 @@ import type {
   RuntimeProgressEvent,
 } from '../../orchestrator/index.js';
 import type { IdentityAndMarkdownProjector } from '../../steward/index.js';
-import type { CapabilityBridge } from '../workspace-tools.js';
+import type { CapabilityBridge, FetchRemoteSkillSourceFn } from '../workspace-tools.js';
 
 export interface DeferredTurnCard {
   readonly cardId: string;
@@ -73,6 +73,7 @@ export interface InteractionToolsContext {
   readonly onDeskStateChanged?: (() => void) | undefined;
   readonly pluginFetchArchive?:
     ((input: { readonly url: string; readonly sha256: string }) => Promise<Buffer>) | undefined;
+  readonly skillFetchSource?: FetchRemoteSkillSourceFn | undefined;
   readonly projector?: IdentityAndMarkdownProjector | undefined;
   /** ADR-0071 thin AgentProfileCards for deterministic external runtime selection. */
   readonly runtimeProfiles?:

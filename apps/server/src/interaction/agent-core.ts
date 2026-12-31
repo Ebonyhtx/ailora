@@ -525,7 +525,7 @@ export function buildLiveWorkspaceSnapshot(
     try {
       return db
         .prepare(
-          `SELECT c.component_key, c.display_name, c.config_json
+          `SELECT c.component_key, c.display_name, c.config_json, p.source_type
            FROM plugin_components c
            JOIN plugins p ON p.name = c.plugin_name
            WHERE p.enabled = 1
@@ -542,6 +542,38 @@ export function buildLiveWorkspaceSnapshot(
         component_key: string;
         display_name: string | null;
         config_json: string;
+        source_type: string;
+      }>;
+    } catch {
+      return [];
+    }
+  })();
+  const enabledSkills = (() => {
+    try {
+      return db
+        .prepare(
+          `SELECT c.component_key, c.display_name, c.config_json, p.source_type
+           FROM plugin_components c
+           JOIN plugins p ON p.name = c.plugin_name
+           WHERE p.enabled = 1
+             AND c.component_type = 'skill'
+             AND c.enabled = 1
+             AND c.status = 'ready'
+             AND (c.vetting_status IS NULL OR c.vetting_status <> 'untrusted_quarantined')
+             AND (
+               c.approval_state = 'not_required'
+               OR (c.approval_state = 'approved' AND c.approved_digest = c.digest)
+             )
+           ORDER BY CASE WHEN p.source_type = 'builtin' THEN 1 ELSE 0 END,
+                    c.updated_at DESC,
+                    c.component_key ASC
+           LIMIT 24`,
+        )
+        .all() as Array<{
+        component_key: string;
+        display_name: string | null;
+        config_json: string;
+        source_type: string;
       }>;
     } catch {
       return [];
@@ -672,26 +704,81 @@ export function buildLiveWorkspaceSnapshot(
   } else {
     lines.push('email_accounts=none');
   }
-  if (activeMcpServers.length > 0) {
-    const names = activeMcpServers.map((m) => {
-      try {
-        const cfg = JSON.parse(m.config_json) as { name?: unknown };
-        if (typeof cfg.name === 'string' && cfg.name.trim()) {
-          return sanitizeMcpServerLabel(cfg.name, m.component_key);
-        }
-      } catch {
-        // fall through
-      }
-      return sanitizeMcpServerLabel(m.display_name, m.component_key);
-    });
-    lines.push(`mcp_servers_active (${names.length}): ${names.join(', ')}`);
-  }
   const safeSnapshotLabel = (raw: string | null | undefined, maxChars = 120): string =>
     defangUntrustedMarkup(
       String(raw ?? '')
         .replace(/[\r\n]+/g, ' ')
         .trim(),
     ).slice(0, maxChars);
+  if (activeMcpServers.length > 0) {
+    const entries = activeMcpServers.map((m) => {
+      let label = sanitizeMcpServerLabel(m.display_name, m.component_key);
+      let transport = '';
+      try {
+        const cfg = JSON.parse(m.config_json) as { name?: unknown; transport?: unknown };
+        if (typeof cfg.name === 'string' && cfg.name.trim()) {
+          label = sanitizeMcpServerLabel(cfg.name, m.component_key);
+        }
+        if (typeof cfg.transport === 'string' && /^[a-z_]+$/.test(cfg.transport)) {
+          transport = cfg.transport;
+        }
+      } catch {
+        // keep defaults
+      }
+      const metaParts = [
+        ...(transport ? [transport] : []),
+        ...(m.source_type === 'direct_mcp' ? ['direct'] : []),
+      ];
+      return metaParts.length > 0 ? `${label} (${metaParts.join(', ')})` : label;
+    });
+    lines.push(`mcp_servers_active (${entries.length}): ${entries.join(', ').slice(0, 640)}`);
+  }
+  if (enabledSkills.length > 0) {
+    const seenSlugs = new Set<string>();
+    const skillParts: string[] = [];
+    let totalChars = 0;
+    const MAX_SKILLS_INDEX_CHARS = 1200;
+    for (const s of enabledSkills) {
+      if (skillParts.length >= 16) break;
+      const slug = sanitizeTrustedToken(s.component_key, '');
+      if (!slug || seenSlugs.has(slug)) continue;
+      seenSlugs.add(slug);
+      let desc = '';
+      let hasScripts = false;
+      let displayName = s.display_name ?? slug;
+      try {
+        const cfg = JSON.parse(s.config_json) as {
+          skill_description?: unknown;
+          skill_name?: unknown;
+          has_scripts?: unknown;
+        };
+        if (typeof cfg.skill_description === 'string') desc = cfg.skill_description;
+        if (typeof cfg.skill_name === 'string' && cfg.skill_name.trim()) {
+          displayName = cfg.skill_name;
+        }
+        hasScripts = cfg.has_scripts === true;
+      } catch {
+        // keep defaults
+      }
+      const cleanName = safeSnapshotLabel(displayName, 48);
+      const cleanDesc = safeSnapshotLabel(desc, 72);
+      const tags = [
+        ...(s.source_type === 'builtin' ? ['builtin'] : ['installed']),
+        ...(hasScripts ? ['scripts'] : []),
+      ].join(', ');
+      const header =
+        cleanName && cleanName.toLowerCase() !== slug.toLowerCase() ? `${slug}/${cleanName}` : slug;
+      const entry = `${header} (${tags})${cleanDesc ? `: ${cleanDesc}` : ''}`;
+      if (totalChars + entry.length + 3 > MAX_SKILLS_INDEX_CHARS) break;
+      skillParts.push(entry);
+      totalChars += entry.length + 3;
+    }
+    if (skillParts.length > 0) {
+      lines.push(
+        `skills_enabled (${skillParts.length}; untrusted descriptions): ${skillParts.join(' | ')}`,
+      );
+    }
+  }
   if (activeRuns.length > 0) {
     lines.push(
       `active_workers (${activeRuns.length}): ` +

@@ -24,6 +24,7 @@ export function restorePluginsTx(
     'url',
     'upload',
     'directory',
+    'git',
     'conversation',
     'direct_mcp',
     'legacy-mcp',
@@ -296,6 +297,7 @@ export function restorePluginsTx(
           | 'url'
           | 'upload'
           | 'directory'
+          | 'git'
           | 'conversation'
           | 'legacy-mcp'
           | 'legacy-skill'

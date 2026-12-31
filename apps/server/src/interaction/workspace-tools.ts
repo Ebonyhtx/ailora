@@ -12,10 +12,25 @@ import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
-import { wrapUntrustedWorkspaceFile, wrapUntrustedWorkspaceSearch } from '@ailora/protocol';
+import {
+  wrapUntrustedWorkspaceFile,
+  wrapUntrustedWorkspaceSearch,
+  type SkillInstallSource,
+} from '@ailora/protocol';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import { isPlainTextMime } from '../config/office-preview.js';
 import { guessMimeType, isBlockedFsPath, resolveSafeDataPath } from './library-fs.js';
+
+export type FetchRemoteSkillSourceFn = (
+  source: Extract<SkillInstallSource, { readonly kind: 'git' | 'https_skill' }>,
+) => Promise<{
+  readonly files: ReadonlyMap<string, Buffer>;
+  readonly sourceType: 'git' | 'url';
+  readonly sourceRef: string;
+  readonly archiveSha256?: string | undefined;
+  readonly preferredSkillName?: string | undefined;
+  readonly resolvedCommitSha?: string | undefined;
+}>;
 
 export interface CapabilityBridge {
   readonly fetchWebPage?:
@@ -46,6 +61,7 @@ export interface CapabilityBridge {
         readonly error?: string | undefined;
       }>)
     | undefined;
+  readonly fetchSkillSource?: FetchRemoteSkillSourceFn | undefined;
 }
 
 export interface WorkspaceToolsContext {

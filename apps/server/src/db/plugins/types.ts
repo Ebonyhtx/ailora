@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type {
   PluginComponentType,
   PluginDetail,
+  PluginPackageFormat,
   PluginSourceType,
   SkillManifest,
 } from '@ailora/protocol';
@@ -79,10 +80,13 @@ export interface PluginStagePreview {
   readonly display_name: string;
   readonly version: string;
   readonly description: string;
+  readonly package_format: PluginPackageFormat;
   readonly source_type: PluginSourceType;
   readonly source_ref: string | null;
   readonly archive_sha256: string;
   readonly manifest_sha256: string;
+  readonly file_list: readonly string[];
+  readonly script_files: readonly string[];
   readonly warnings: readonly string[];
   readonly components: ReadonlyArray<Record<string, unknown>>;
   readonly requires_confirmation: true;
@@ -93,6 +97,9 @@ export interface StagedImportMeta {
   readonly source_type: PluginSourceType;
   readonly source_ref: string | null;
   readonly archive_sha256: string;
+  readonly package_format?: PluginPackageFormat | undefined;
+  readonly preferred_skill_name?: string | undefined;
+  readonly expected_manifest_sha256?: string | undefined;
   readonly created_at: string;
 }
 
@@ -113,6 +120,8 @@ export interface PluginSourceMeta {
   readonly sourceType: PluginSourceType;
   readonly sourceRef: string | null;
   readonly archiveSha256?: string | undefined;
+  readonly preferredSkillName?: string | undefined;
+  readonly packageFormatHint?: PluginPackageFormat | undefined;
 }
 
 export interface McpComponentLookupResult {
@@ -139,6 +148,11 @@ export interface ReadSkillResult {
   readonly content?: string | undefined;
   readonly scope?: SkillAccessScope | undefined;
   readonly manifest?: SkillManifest | undefined;
+  readonly mountName?: string | undefined;
+  readonly packageFormat?: PluginPackageFormat | undefined;
+  readonly scriptFiles?: readonly string[] | undefined;
+  readonly referenceFiles?: readonly string[] | undefined;
+  readonly assetFiles?: readonly string[] | undefined;
 }
 
 export interface SaveConversationSkillResult {

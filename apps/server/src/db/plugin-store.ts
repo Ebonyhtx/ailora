@@ -3,7 +3,9 @@ import {
   AiloraError,
   type PluginComponentType,
   type PluginDetail,
+  type PluginPackageFormat,
   type PluginSourceType,
+  type SkillMount,
 } from '@ailora/protocol';
 import type { DiscoveredSkillEntry, SkillAccessScope } from '../config/builtin-skills.js';
 import {
@@ -55,6 +57,7 @@ import {
 import {
   buildConversationSkillFiles,
   discoverSkills,
+  listEnabledSkillMounts,
   nextConversationPluginName,
   readSkill,
   recordSkillOutcome,
@@ -190,6 +193,8 @@ export class PluginService {
       readonly sourceType: PluginSourceType;
       readonly sourceRef: string | null;
       readonly archiveSha256?: string | undefined;
+      readonly preferredSkillName?: string | undefined;
+      readonly packageFormatHint?: PluginPackageFormat | undefined;
     },
     nowIso = new Date().toISOString(),
   ): PluginStagePreview {
@@ -202,6 +207,8 @@ export class PluginService {
       readonly sourceType: PluginSourceType;
       readonly sourceRef: string | null;
       readonly archiveSha256?: string | undefined;
+      readonly preferredSkillName?: string | undefined;
+      readonly packageFormatHint?: PluginPackageFormat | undefined;
     },
   ): PluginStagePreview {
     return stageArchive(this.ctx, zipBuffer, meta);
@@ -210,8 +217,13 @@ export class PluginService {
   stageDirectory(
     directoryPath: string,
     sourceType: PluginSourceType = 'directory',
+    options?: {
+      readonly preferredSkillName?: string | undefined;
+      readonly packageFormatHint?: PluginPackageFormat | undefined;
+      readonly sourceRef?: string | null | undefined;
+    },
   ): PluginStagePreview {
-    return stageDirectory(this.ctx, directoryPath, sourceType);
+    return stageDirectory(this.ctx, directoryPath, sourceType, options);
   }
 
   confirmStagedImport(
@@ -219,8 +231,13 @@ export class PluginService {
     decision: 'confirm' | 'cancel',
     actor: string,
     nowIso = new Date().toISOString(),
+    options?: {
+      readonly approveSkillsOnConfirm?: boolean | undefined;
+      readonly approvalId?: string | undefined;
+      readonly expectedManifestSha256?: string | undefined;
+    },
   ): ConfirmStagedImportResult {
-    return confirmStagedImport(this.ctx, ticketId, decision, actor, nowIso);
+    return confirmStagedImport(this.ctx, ticketId, decision, actor, nowIso, options);
   }
 
   installFiles(
@@ -229,6 +246,8 @@ export class PluginService {
       readonly sourceType: PluginSourceType;
       readonly sourceRef: string | null;
       readonly archiveSha256?: string | undefined;
+      readonly preferredSkillName?: string | undefined;
+      readonly packageFormatHint?: PluginPackageFormat | undefined;
     },
     actor: string,
     nowIso = new Date().toISOString(),
@@ -399,6 +418,10 @@ export class PluginService {
 
   discoverSkills(): readonly DiscoveredSkillEntry[] {
     return discoverSkills(this.ctx);
+  }
+
+  listEnabledSkillMounts(): readonly SkillMount[] {
+    return listEnabledSkillMounts(this.ctx);
   }
 
   readSkill(slugRaw: string): ReadSkillResult {

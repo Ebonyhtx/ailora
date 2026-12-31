@@ -1,6 +1,11 @@
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { wrapUntrustedExternalContent, type SkillManifest } from '@ailora/protocol';
+import {
+  wrapUntrustedExternalContent,
+  type PluginPackageFormat,
+  type SkillManifest,
+  type SkillMount,
+} from '@ailora/protocol';
 import {
   DEFAULT_SYSTEM_SKILL_ALLOWED_TOOLS,
   SKILL_SLUG_RE,
@@ -47,6 +52,11 @@ export interface SkillReadResult {
   readonly content?: string | undefined;
   readonly manifest?: SkillManifest | undefined;
   readonly scope?: SkillAccessScope | undefined;
+  readonly mountName?: string | undefined;
+  readonly packageFormat?: PluginPackageFormat | undefined;
+  readonly scriptFiles?: readonly string[] | undefined;
+  readonly referenceFiles?: readonly string[] | undefined;
+  readonly assetFiles?: readonly string[] | undefined;
 }
 
 export interface SaveSkillForWorkerInput {
@@ -101,6 +111,19 @@ export function discoverSkillCatalog(
     return new PluginService(db, dataDir).discoverSkills();
   } catch {
     return discoverSystemFallback();
+  }
+}
+
+/** Resolves enabled verified skill mounts for sandbox execution across runs (ADR-0122). */
+export function resolveEnabledSkillMountsForWorker(
+  dataDir: string,
+  db?: DatabaseSync | undefined,
+): readonly SkillMount[] {
+  if (!db) return [];
+  try {
+    return new PluginService(db, dataDir).listEnabledSkillMounts();
+  } catch {
+    return [];
   }
 }
 

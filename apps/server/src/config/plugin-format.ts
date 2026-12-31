@@ -13,22 +13,27 @@ import { join, posix, resolve, sep } from 'node:path';
 import { readZipArchive } from './zip.js';
 import {
   AGENT_PLUGIN_MCP_SCHEMA_URL,
+  AGENT_PLUGIN_SCHEMA_URL,
   AgentPluginManifestKnownKeys,
   AgentPluginManifestSchema,
   AgentPluginMcpFileSchema,
+  AgentSkillFrontmatterSchema,
   AiloraError,
   DEFAULT_PLUGIN_SKILL_ALLOWED_TOOLS,
   CANONICAL_SKILL_TOOL_NAMES,
   MAX_SKILL_EGRESS_DOMAINS,
   PLUGIN_NAME_PATTERN,
   PluginMcpServerConfigSchema,
+  PluginNameSchema,
   isValidEgressDomain,
   normalizeEgressDomain,
   type AgentPluginManifest,
+  type AgentSkillFrontmatter,
   type PluginApprovalState,
   type PluginComponentStatus,
   type PluginComponentType,
   type PluginMcpServerConfig,
+  type PluginPackageFormat,
   type PluginStatus,
 } from '@ailora/protocol';
 
@@ -57,6 +62,14 @@ export const PLUGIN_LIMITS = {
   maxManifestBytes: 256 * 1024,
 } as const;
 
+/** Structural safety ceilings for open-standard `agentskills.io` directory skills (ADR-0122). */
+export const SKILL_DIR_LIMITS = {
+  maxFiles: 256,
+  maxFileBytes: 10 * 1024 * 1024,
+  maxTotalBytes: 25 * 1024 * 1024,
+  maxSkillMdBytes: PLUGIN_LIMITS.maxSkillMdBytes,
+} as const;
+
 export interface ParsedPluginComponent {
   readonly componentType: PluginComponentType;
   readonly componentKey: string;
@@ -75,6 +88,7 @@ export interface ParsedPluginComponent {
 }
 
 export interface ParsedPluginPackage {
+  readonly packageFormat: PluginPackageFormat;
   readonly files: ReadonlyMap<string, Buffer>;
   readonly manifest: AgentPluginManifest;
   readonly manifestRaw: string;
@@ -89,7 +103,14 @@ export interface ParsedPluginPackage {
 
 export interface PluginArchiveSource {
   readonly sourceType:
-    'url' | 'upload' | 'directory' | 'conversation' | 'legacy-mcp' | 'legacy-skill' | 'legacy';
+    | 'url'
+    | 'upload'
+    | 'directory'
+    | 'git'
+    | 'conversation'
+    | 'legacy-mcp'
+    | 'legacy-skill'
+    | 'legacy';
   readonly sourceRef: string | null;
   readonly archiveSha256: string;
 }
@@ -195,6 +216,327 @@ export function parsePluginManifestRaw(raw: unknown): {
     .filter((key) => !AgentPluginManifestKnownKeys.has(key))
     .map((key) => `unknown_manifest_field:${key}`);
   return { manifest: parsed.data, warnings };
+}
+
+function unquoteYamlScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (typeof parsed === 'string') return parsed;
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).replace(/''/g, "'");
+  }
+  return trimmed;
+}
+
+function parseYamlInlineArray(raw: string): string[] | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return null;
+  const inner = trimmed.slice(1, -1).trim();
+  if (!inner) return [];
+  const items: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i]!;
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < inner.length) {
+        current += ch + inner[i + 1]!;
+        i += 1;
+        continue;
+      }
+      if (ch === quote) {
+        current += ch;
+        quote = null;
+        continue;
+      }
+      current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === ',') {
+      const val = unquoteYamlScalar(current);
+      if (val) items.push(val);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  const last = unquoteYamlScalar(current);
+  if (last) items.push(last);
+  return items;
+}
+
+function parseSimpleYamlFrontmatterBlock(yamlBlock: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const lines = yamlBlock.split(/\r?\n/);
+  let currentKey: string | null = null;
+  let currentMode: 'list' | 'map' | null = null;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (indent > 0 && currentKey) {
+      const listMatch = /^-\s+(.*)$/.exec(trimmed);
+      if (listMatch) {
+        if (currentMode !== 'list') {
+          out[currentKey] = [];
+          currentMode = 'list';
+        }
+        const val = unquoteYamlScalar(listMatch[1] ?? '');
+        if (val) (out[currentKey] as string[]).push(val);
+        continue;
+      }
+      const mapMatch = /^([a-zA-Z0-9_.-]+)\s*:\s*(.*)$/.exec(trimmed);
+      if (mapMatch?.[1]) {
+        if (currentMode !== 'map') {
+          out[currentKey] = {};
+          currentMode = 'map';
+        }
+        (out[currentKey] as Record<string, string>)[mapMatch[1]] = unquoteYamlScalar(
+          mapMatch[2] ?? '',
+        );
+        continue;
+      }
+    }
+    currentMode = null;
+    const topMatch = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(trimmed);
+    if (!topMatch?.[1]) {
+      currentKey = null;
+      continue;
+    }
+    const key = topMatch[1];
+    const rest = (topMatch[2] ?? '').trim();
+    currentKey = key;
+    if (!rest) {
+      continue;
+    }
+    const inlineArr = parseYamlInlineArray(rest);
+    if (inlineArr !== null) {
+      out[key] = inlineArr;
+      currentKey = null;
+      continue;
+    }
+    out[key] = unquoteYamlScalar(rest);
+    currentKey = null;
+  }
+  return out;
+}
+
+export interface ParsedAgentSkillFrontmatter {
+  readonly frontmatter: AgentSkillFrontmatter;
+  readonly name: string;
+  readonly description: string;
+  readonly version: string;
+  readonly license?: string | undefined;
+  readonly compatibility?: string | undefined;
+  readonly metadata?: Readonly<Record<string, string>> | undefined;
+  readonly allowedTools: readonly string[];
+  readonly egressDomains: readonly string[];
+  readonly hasExplicitScopes: boolean;
+}
+
+/**
+ * Strictly parses and validates an `agentskills.io` `SKILL.md` YAML frontmatter block
+ * against `AgentSkillFrontmatterSchema` (ADR-0122).
+ */
+export function parseAgentSkillFrontmatter(markdown: string): ParsedAgentSkillFrontmatter {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(markdown);
+  if (!match?.[1]) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'agentskills.io SKILL.md must begin with valid YAML frontmatter (--- ... ---)',
+    );
+  }
+  const rawObj = parseSimpleYamlFrontmatterBlock(match[1]);
+  const validated = AgentSkillFrontmatterSchema.safeParse(rawObj);
+  if (!validated.success) {
+    throw new AiloraError('ERR_VALIDATION', 'Invalid agentskills.io SKILL.md frontmatter', {
+      details: { issues: validated.error.issues.slice(0, 12) },
+    });
+  }
+  const fm = validated.data;
+  const rawAllowed = fm.allowed_tools ?? fm['allowed-tools'];
+  let allowedTools: string[] = [];
+  let hasExplicitTools = false;
+  if (rawAllowed !== undefined) {
+    hasExplicitTools = true;
+    if (typeof rawAllowed === 'string') {
+      allowedTools = rawAllowed
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    } else if (Array.isArray(rawAllowed)) {
+      allowedTools = rawAllowed.map((s) => s.trim()).filter(Boolean);
+    }
+  }
+  const rawEgress = fm.egress_domains ?? fm['egress-domains'];
+  const hasExplicitEgress = rawEgress !== undefined;
+  const egressDomains = (rawEgress ?? []).map(normalizeEgressDomain).filter(Boolean);
+  const rawVersion =
+    typeof rawObj['version'] === 'string' && rawObj['version'].trim()
+      ? rawObj['version'].trim()
+      : fm.metadata?.['version']?.trim() || '1.0.0';
+  const version = rawVersion.slice(0, 64);
+
+  return {
+    frontmatter: fm,
+    name: fm.name,
+    description: fm.description,
+    version,
+    ...(fm.license ? { license: fm.license } : {}),
+    ...(fm.compatibility ? { compatibility: fm.compatibility } : {}),
+    ...(fm.metadata ? { metadata: fm.metadata } : {}),
+    allowedTools: hasExplicitTools ? allowedTools : [...DEFAULT_PLUGIN_SKILL_ALLOWED_TOOLS],
+    egressDomains,
+    hasExplicitScopes: hasExplicitTools || hasExplicitEgress,
+  };
+}
+
+function compareCodePoint(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Computes a deterministic canonical directory-tree SHA-256 digest over sorted relative paths
+ * and each file's byte length + SHA-256 digest (ADR-0122).
+ */
+export function computeDirectoryTreeSha256(
+  files: ReadonlyMap<string, Buffer>,
+  prefix = '',
+): string {
+  const cleanPrefix = prefix ? `${prefix.replace(/\/+$/, '')}/` : '';
+  const entries: Array<{ readonly rel: string; readonly bytes: Buffer }> = [];
+  for (const [rawPath, bytes] of files.entries()) {
+    if (rawPath === '.history' || rawPath.startsWith('.history/')) continue;
+    if (cleanPrefix) {
+      if (!rawPath.startsWith(cleanPrefix)) continue;
+      entries.push({ rel: rawPath.slice(cleanPrefix.length), bytes });
+    } else {
+      entries.push({ rel: rawPath, bytes });
+    }
+  }
+  entries.sort((a, b) => compareCodePoint(a.rel, b.rel));
+  const hash = createHash('sha256');
+  hash.update('agentskills-dir-tree:v1\0');
+  for (const entry of entries) {
+    hash.update(entry.rel);
+    hash.update('\0');
+    hash.update(String(entry.bytes.length));
+    hash.update('\0');
+    hash.update(sha256Hex(entry.bytes));
+    hash.update('\n');
+  }
+  return hash.digest('hex');
+}
+
+/**
+ * Walks an on-disk skill directory with strict component-wise lstat/realpath containment
+ * (rejecting symlinks, `.git`, non-regular files, and size/file-count ceilings) and computes
+ * its canonical `agentskills-dir-tree:v1` SHA-256 digest.
+ */
+export function computeDirectoryTreeSha256FromDisk(rootDir: string): {
+  readonly sha256: string;
+  readonly files: readonly string[];
+  readonly totalBytes: number;
+} {
+  let rootStat;
+  try {
+    rootStat = lstatSync(rootDir);
+  } catch {
+    throw new AiloraError('ERR_SKILL_UNTRUSTED', 'Skill directory is missing or unreadable');
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new AiloraError('ERR_SKILL_UNTRUSTED', 'Skill directory cannot be a symbolic link');
+  }
+  const rootReal = realpathSync(rootDir);
+  const files = new Map<string, Buffer>();
+  let totalBytes = 0;
+  let fileCount = 0;
+  const walk = (absDir: string, relDir: string): void => {
+    const entries = readdirSync(absDir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (relDir === '' && ent.name === '.history') continue;
+      if (ent.name === '.git') {
+        throw new AiloraError(
+          'ERR_SKILL_UNTRUSTED',
+          'Skill directory contains forbidden .git metadata',
+        );
+      }
+      if (ent.name.includes('\0') || ent.name.includes('\\')) {
+        throw new AiloraError('ERR_SKILL_UNTRUSTED', `Unsafe skill entry name "${ent.name}"`);
+      }
+      const abs = join(absDir, ent.name);
+      const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+      const st = lstatSync(abs);
+      if (st.isSymbolicLink()) {
+        throw new AiloraError(
+          'ERR_SKILL_UNTRUSTED',
+          `Symlink blocked inside skill directory: "${rel}"`,
+        );
+      }
+      const real = realpathSync(abs);
+      if (real !== rootReal && !real.startsWith(rootReal + sep)) {
+        throw new AiloraError('ERR_SKILL_UNTRUSTED', `Skill entry escapes root: "${rel}"`);
+      }
+      if (st.isDirectory()) {
+        walk(real, rel);
+        continue;
+      }
+      if (!st.isFile()) {
+        throw new AiloraError(
+          'ERR_SKILL_UNTRUSTED',
+          `Unsupported entry type inside skill: "${rel}"`,
+        );
+      }
+      fileCount += 1;
+      if (fileCount > SKILL_DIR_LIMITS.maxFiles) {
+        throw new AiloraError('ERR_SKILL_UNTRUSTED', 'Skill directory exceeds file count limit');
+      }
+      if (st.size > SKILL_DIR_LIMITS.maxFileBytes) {
+        throw new AiloraError('ERR_SKILL_UNTRUSTED', `Skill file "${rel}" exceeds size limit`);
+      }
+      const remaining = SKILL_DIR_LIMITS.maxTotalBytes - totalBytes;
+      if (st.size > remaining) {
+        throw new AiloraError('ERR_SKILL_UNTRUSTED', 'Skill directory exceeds total size limit');
+      }
+      const bytes = readRegularPluginFileBytes(real, remaining, rel);
+      totalBytes += bytes.length;
+      files.set(assertSafeRelativePluginPath(rel), bytes);
+    }
+  };
+  walk(rootReal, '');
+  const sortedPaths = [...files.keys()].sort(compareCodePoint);
+  return {
+    sha256: computeDirectoryTreeSha256(files),
+    files: sortedPaths,
+    totalBytes,
+  };
+}
+
+function isForbiddenSkillPackageEntry(cleanPath: string): string | null {
+  const segments = cleanPath.split('/');
+  for (const seg of segments) {
+    const lower = seg.toLowerCase();
+    if (lower === '.git') return 'git_metadata_forbidden';
+    if (lower === '.ssh' || lower === '.gnupg' || lower === '.aws') {
+      return `sensitive_dir_forbidden:${seg}`;
+    }
+    if (lower === '.env' || lower.startsWith('.env.')) return `dotenv_forbidden:${seg}`;
+    if (lower.endsWith('.key') || lower.endsWith('.pem') || lower.endsWith('.enc')) {
+      return `secret_file_forbidden:${seg}`;
+    }
+  }
+  return null;
 }
 
 function parseSkillFrontmatter(
@@ -1127,13 +1469,205 @@ export function mergeRestoredMcpConfig(
 
 const UNSUPPORTED_TOP_LEVEL_DIRS = new Set(['hooks', 'commands', 'agents', 'automations']);
 
+function summarizeSkillDirectoryAssets(
+  files: ReadonlyMap<string, Buffer>,
+  prefix = '',
+): {
+  readonly fileList: readonly string[];
+  readonly scriptFiles: readonly string[];
+  readonly referenceFiles: readonly string[];
+  readonly assetFiles: readonly string[];
+} {
+  const cleanPrefix = prefix ? `${prefix.replace(/\/+$/, '')}/` : '';
+  const fileList: string[] = [];
+  for (const rawPath of files.keys()) {
+    if (rawPath === '.history' || rawPath.startsWith('.history/')) continue;
+    if (cleanPrefix) {
+      if (!rawPath.startsWith(cleanPrefix)) continue;
+      fileList.push(rawPath.slice(cleanPrefix.length));
+    } else {
+      fileList.push(rawPath);
+    }
+  }
+  fileList.sort(compareCodePoint);
+  return {
+    fileList,
+    scriptFiles: fileList.filter((p) => p.startsWith('scripts/')),
+    referenceFiles: fileList.filter((p) => p.startsWith('references/')),
+    assetFiles: fileList.filter((p) => p.startsWith('assets/')),
+  };
+}
+
+function parseAgentSkillsDirPackage(
+  files: ReadonlyMap<string, Buffer>,
+  options: {
+    readonly archiveSha256?: string | undefined;
+    readonly preferredSkillName?: string | undefined;
+  } = {},
+): ParsedPluginPackage {
+  const skillMdBytes = files.get('SKILL.md');
+  if (!skillMdBytes) {
+    throw new AiloraError('ERR_VALIDATION', 'agentskills.io directory package is missing SKILL.md');
+  }
+  if (skillMdBytes.length > SKILL_DIR_LIMITS.maxSkillMdBytes) {
+    throw new AiloraError('ERR_VALIDATION', 'SKILL.md exceeds size limit (128 KiB)');
+  }
+
+  let fileCount = 0;
+  let totalBytes = 0;
+  for (const [rawPath, bytes] of files.entries()) {
+    if (rawPath === '.history' || rawPath.startsWith('.history/')) continue;
+    const clean = assertSafeRelativePluginPath(rawPath);
+    const forbidden = isForbiddenSkillPackageEntry(clean);
+    if (forbidden) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Skill package contains forbidden entry "${clean}" (${forbidden})`,
+      );
+    }
+    fileCount += 1;
+    if (fileCount > SKILL_DIR_LIMITS.maxFiles) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Skill package exceeds file count ceiling (${SKILL_DIR_LIMITS.maxFiles})`,
+      );
+    }
+    if (bytes.length > SKILL_DIR_LIMITS.maxFileBytes) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Skill file "${clean}" exceeds single-file ceiling (${SKILL_DIR_LIMITS.maxFileBytes} bytes)`,
+      );
+    }
+    totalBytes += bytes.length;
+    if (totalBytes > SKILL_DIR_LIMITS.maxTotalBytes) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Skill package exceeds total size ceiling (${SKILL_DIR_LIMITS.maxTotalBytes} bytes)`,
+      );
+    }
+  }
+
+  const content = skillMdBytes.toString('utf8');
+  const parsedFm = parseAgentSkillFrontmatter(content);
+  const scopeCheck = validateScopeList(parsedFm.allowedTools, parsedFm.egressDomains);
+  if (!scopeCheck.ok) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Skill "${parsedFm.name}" has invalid or wildcard tool/egress scope (${scopeCheck.reason})`,
+    );
+  }
+  if (parsedFm.allowedTools.length === 0) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'Skill allowed_tools must contain at least one explicit canonical tool name',
+    );
+  }
+
+  const pluginName = options.preferredSkillName
+    ? PluginNameSchema.parse(options.preferredSkillName)
+    : sanitizePluginNameSeed(parsedFm.name, 'skill');
+  const rawSkillKey = sanitizeComponentKey(options.preferredSkillName ?? parsedFm.name, 'skill');
+  const skillKey =
+    rawSkillKey.length <= 48
+      ? rawSkillKey
+      : `${rawSkillKey.slice(0, 39).replace(/[-_]+$/g, '')}-${sha256Hex(rawSkillKey).slice(0, 8)}`;
+
+  const treeSha256 = computeDirectoryTreeSha256(files);
+  const digest = sha256Hex(`agentskills-dir:v1:${parsedFm.version}\0${treeSha256}`);
+  const assets = summarizeSkillDirectoryAssets(files);
+  const broaderScope =
+    parsedFm.allowedTools.some((tool) => !DEFAULT_PLUGIN_SKILL_ALLOWED_TOOLS.includes(tool)) ||
+    parsedFm.egressDomains.length > 0;
+  const manifest: AgentPluginManifest = AgentPluginManifestSchema.parse({
+    $schema: AGENT_PLUGIN_SCHEMA_URL,
+    name: pluginName,
+    version: parsedFm.version,
+    displayName: parsedFm.name.slice(0, 120),
+    description: parsedFm.description.slice(0, 4000),
+    ...(parsedFm.license ? { license: parsedFm.license.slice(0, 120) } : {}),
+  });
+
+  const component: ParsedPluginComponent = {
+    componentType: 'skill',
+    componentKey: skillKey,
+    sourcePath: 'SKILL.md',
+    displayName: parsedFm.name.slice(0, 160),
+    digest,
+    enabled: true,
+    status: broaderScope ? 'needs_approval' : 'ready',
+    config: {
+      package_format: 'agentskills_dir_v1',
+      skill_slug: skillKey,
+      skill_dir: '.',
+      skill_root_rel: '.',
+      skill_name: parsedFm.name,
+      skill_description: parsedFm.description,
+      skill_sha256: sha256Hex(content),
+      tree_sha256: treeSha256,
+      has_scripts: assets.scriptFiles.length > 0,
+      has_references: assets.referenceFiles.length > 0,
+      has_assets: assets.assetFiles.length > 0,
+      script_files: assets.scriptFiles,
+      reference_files: assets.referenceFiles,
+      asset_files: assets.assetFiles,
+      file_list: assets.fileList,
+      ...(parsedFm.license ? { license: parsedFm.license } : {}),
+      ...(parsedFm.compatibility ? { compatibility: parsedFm.compatibility } : {}),
+      broader_scope: broaderScope,
+    },
+    allowedTools: [...parsedFm.allowedTools],
+    egressDomains: [...parsedFm.egressDomains],
+    vettingStatus: 'verified',
+    quarantineReason: null,
+    approvalState: broaderScope ? 'pending' : 'not_required',
+    error: {},
+  };
+
+  return {
+    packageFormat: 'agentskills_dir_v1',
+    files,
+    manifest,
+    manifestRaw: content,
+    manifestSha256: treeSha256,
+    archiveSha256: options.archiveSha256 ?? treeSha256,
+    displayName: parsedFm.name.slice(0, 160),
+    description: parsedFm.description.slice(0, 4000),
+    version: parsedFm.version,
+    components: [component],
+    warnings: [],
+  };
+}
+
 export function parsePluginFiles(
   files: ReadonlyMap<string, Buffer>,
-  options: { readonly archiveSha256?: string | undefined } = {},
+  options: {
+    readonly archiveSha256?: string | undefined;
+    readonly preferredSkillName?: string | undefined;
+    readonly packageFormatHint?: PluginPackageFormat | undefined;
+  } = {},
 ): ParsedPluginPackage {
+  for (const rawPath of files.keys()) {
+    if (rawPath === '.history' || rawPath.startsWith('.history/')) continue;
+    const clean = assertSafeRelativePluginPath(rawPath);
+    if (clean === '.git' || clean.startsWith('.git/') || clean.includes('/.git/')) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Hidden .git metadata is forbidden inside plugin/skill packages: "${clean}"`,
+      );
+    }
+  }
   const manifestBytes = files.get('plugin.json');
   if (!manifestBytes) {
-    throw new AiloraError('ERR_VALIDATION', 'Plugin package is missing plugin.json');
+    if (files.has('SKILL.md')) {
+      return parseAgentSkillsDirPackage(files, {
+        archiveSha256: options.archiveSha256,
+        preferredSkillName: options.preferredSkillName,
+      });
+    }
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'Plugin package is missing plugin.json (or root SKILL.md for agentskills.io skills)',
+    );
   }
   if (manifestBytes.length > PLUGIN_LIMITS.maxManifestBytes) {
     throw new AiloraError('ERR_VALIDATION', 'plugin.json exceeds size limit');
@@ -1264,6 +1798,8 @@ export function parsePluginFiles(
       vettingStatus = 'untrusted_quarantined';
       quarantineReason = scopeCheck.reason ?? 'invalid_scope';
     }
+    const skillAssets = summarizeSkillDirectoryAssets(files, `skills/${dir}`);
+    const skillTreeSha256 = computeDirectoryTreeSha256(files, `skills/${dir}`);
     components.push({
       componentType: 'skill',
       componentKey: key,
@@ -1273,11 +1809,21 @@ export function parsePluginFiles(
       enabled: status !== 'quarantined',
       status,
       config: {
+        package_format: 'agent_plugin_v1',
         skill_slug: key,
         skill_dir: dir,
+        skill_root_rel: `skills/${dir}`,
         skill_name: frontmatter.name || dir,
         skill_description: frontmatter.description || '',
         skill_sha256: sha256Hex(content),
+        tree_sha256: skillTreeSha256,
+        has_scripts: skillAssets.scriptFiles.length > 0,
+        has_references: skillAssets.referenceFiles.length > 0,
+        has_assets: skillAssets.assetFiles.length > 0,
+        script_files: skillAssets.scriptFiles,
+        reference_files: skillAssets.referenceFiles,
+        asset_files: skillAssets.assetFiles,
+        file_list: skillAssets.fileList,
         broader_scope: broaderScope,
       },
       allowedTools,
@@ -1493,6 +2039,7 @@ export function parsePluginFiles(
     })();
 
   return {
+    packageFormat: 'agent_plugin_v1',
     files,
     manifest,
     manifestRaw,
@@ -1512,10 +2059,15 @@ function flattenZipRoot(
   const files = new Map<string, Buffer>();
   const paths = entries.map((entry) => entry.path);
   let rootPrefix = '';
-  if (!paths.includes('plugin.json')) {
-    const candidates = paths.filter((path) => /^[^/]+\/plugin\.json$/.test(path));
-    if (candidates.length === 1) {
-      rootPrefix = `${candidates[0]!.split('/')[0]!}/`;
+  if (!paths.includes('plugin.json') && !paths.includes('SKILL.md')) {
+    const manifestCandidates = paths.filter((path) => /^[^/]+\/plugin\.json$/.test(path));
+    if (manifestCandidates.length === 1) {
+      rootPrefix = `${manifestCandidates[0]!.split('/')[0]!}/`;
+    } else {
+      const skillCandidates = paths.filter((path) => /^[^/]+\/SKILL\.md$/.test(path));
+      if (skillCandidates.length === 1) {
+        rootPrefix = `${skillCandidates[0]!.split('/')[0]!}/`;
+      }
     }
   }
   for (const entry of entries) {
@@ -1532,6 +2084,12 @@ function flattenZipRoot(
     if (path === '.DS_Store' || path.startsWith('__MACOSX/')) continue;
     if (path === '.history' || path.startsWith('.history/')) continue;
     const clean = assertSafeRelativePluginPath(path);
+    if (clean === '.git' || clean.startsWith('.git/') || clean.includes('/.git/')) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Hidden .git metadata is forbidden inside plugin/skill archive: "${clean}"`,
+      );
+    }
     if (files.has(clean)) {
       throw new AiloraError('ERR_VALIDATION', `Duplicate plugin archive entry "${clean}"`);
     }
