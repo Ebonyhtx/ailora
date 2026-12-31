@@ -83,6 +83,28 @@ export const SYSTEM_SKILL_SCOPE_OVERRIDES: Readonly<Record<string, SystemSkillSc
     ],
     egress_domains: [],
   },
+  'media-understanding': {
+    allowed_tools: [
+      'read',
+      'write',
+      'edit',
+      'apply_patch',
+      'glob',
+      'grep',
+      'read_library',
+      'shell',
+      'shell_job_start',
+      'shell_job_poll',
+      'shell_job_write',
+      'shell_job_kill',
+      'shell_job_list',
+      'inspect_image',
+      'transcribe_audio',
+      'update_plan',
+      'finish',
+    ],
+    egress_domains: [],
+  },
 };
 
 export function resolveSystemSkillsRoots(): string[] {

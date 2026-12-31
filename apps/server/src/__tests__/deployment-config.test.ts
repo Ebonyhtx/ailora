@@ -372,8 +372,12 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
         avatarPath: string | null;
         scopeSlugs: string[];
       };
-      expect(result.slugs).toEqual(['companion-avatar', 'interactive-app']);
-      expect(result.scopeSlugs).toEqual(['companion-avatar', 'interactive-app']);
+      expect(result.slugs).toEqual(['companion-avatar', 'interactive-app', 'media-understanding']);
+      expect(result.scopeSlugs).toEqual([
+        'companion-avatar',
+        'interactive-app',
+        'media-understanding',
+      ]);
       expect(result.interactivePath).toBe(
         join(deployedDist, 'docs', 'skills', 'interactive-app', 'SKILL.md'),
       );

@@ -1,20 +1,23 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
+  WORKER_SANDBOX_INLINE_MAX_BYTES,
+  WORKER_SANDBOX_INLINE_MAX_LINES,
   getToolDefinition,
   type CheckpointSpend,
   type HumanCheckpointRequest,
 } from '@ailora/protocol';
+import type { AudioTranscriberLike } from '../../capabilities/index.js';
 import { withImmediateTx } from '../../db/index.js';
 import type { WorkerApprovalRequest, WorkerDeliverable } from '../adapter.js';
 import { resolveSkillAccessScope, type SkillAccessScope } from '../skill-catalog.js';
 
-// Arbitrary command output is streamed back into the worker's tool loop, where every new
-// tool-result token is an uncached provider-prefix tail. Keep compact command output inline
-// (up to 0.8 KiB / 80 lines) so workers stay within the prompt-cache ceiling while oversized
-// output still spills for targeted inspection; reading an existing spill file inherits the
-// same compact budget so targeted reads cannot re-inflate the uncached tail.
-export const WORKER_SANDBOX_OUTPUT_BUDGET = { maxLines: 80, maxBytes: 800 } as const;
+// ADR-0122: Manus-style dual-representation CodeAct shell output budget (200 lines / 12 KiB
+// inline; oversized output spills in full to `tasks/<run-id>/tool-outputs/*` for targeted `read`).
+export const WORKER_SANDBOX_OUTPUT_BUDGET = {
+  maxLines: WORKER_SANDBOX_INLINE_MAX_LINES,
+  maxBytes: WORKER_SANDBOX_INLINE_MAX_BYTES,
+} as const;
 
 /** Model-facing receipt path stays workspace-relative to keep tool results compact. */
 export function workerDisplayPath(relPosix: string, workspaceSubdir: string): string {
@@ -271,6 +274,7 @@ export function sandboxCapabilityFeedback(code: string): string {
 }
 
 export interface BuiltinWorkerToolsOptions {
+  readonly audioTranscriber?: AudioTranscriberLike | undefined;
   readonly onCapabilityBlocked?: (event: {
     readonly toolName: string;
     readonly code?: string | undefined;

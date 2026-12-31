@@ -1,4 +1,16 @@
 export {
+  LocalAudioTranscriber,
+  findInstalledLocalAsrModel,
+  resolveVoiceSidecarScriptPath,
+  type AudioTranscriberLike,
+  type InstalledLocalAsrModel,
+  type LocalAudioTranscriberOptions,
+  type LocalExecFileFn,
+  type LocalExecFileResult,
+  type LocalTranscribeAudioRequest,
+  type LocalTranscribeAudioResponse,
+} from './audio-transcriber.js';
+export {
   DEFAULT_DASHSCOPE_MODEL,
   DEFAULT_VOLCENGINE_RESOURCE_ID,
   VOICE_DASHSCOPE_CRED_HANDLE,

@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
-import { relative } from 'node:path';
+import { extname, relative } from 'node:path';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import {
@@ -34,7 +34,72 @@ import { bumpWorkspaceVersion, rememberLibraryRead, sha256Hex } from '../run-sta
 import { searchWorkspace } from '../search-engine.js';
 import { spillLargeToolOutput } from '../tool-contracts.js';
 import type { WorkerToolsContext } from './context.js';
-import { WORKER_SANDBOX_OUTPUT_BUDGET, workerDisplayPath } from './skill-scope.js';
+import { workerDisplayPath } from './skill-scope.js';
+
+const RASTER_IMAGE_EXT_MIME: Readonly<Record<string, string>> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
+  '.ico': 'image/x-icon',
+  '.tif': 'image/tiff',
+  '.tiff': 'image/tiff',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+};
+
+const AUDIO_EXT_MIME: Readonly<Record<string, string>> = {
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.opus': 'audio/opus',
+  '.flac': 'audio/flac',
+  '.aac': 'audio/aac',
+  '.wma': 'audio/x-ms-wma',
+  '.amr': 'audio/amr',
+};
+
+const VIDEO_EXT_MIME: Readonly<Record<string, string>> = {
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska',
+  '.webm': 'video/webm',
+  '.avi': 'video/x-msvideo',
+  '.m4v': 'video/x-m4v',
+  '.flv': 'video/x-flv',
+  '.wmv': 'video/x-ms-wmv',
+};
+
+function classifyBinaryMedia(
+  absPath: string,
+  guessedMime: string,
+): { readonly kind: 'image' | 'audio' | 'video' | 'pdf'; readonly mime: string } | null {
+  if (guessedMime === 'application/pdf') return { kind: 'pdf', mime: guessedMime };
+  const ext = extname(absPath).toLowerCase();
+  if (ext in RASTER_IMAGE_EXT_MIME) {
+    return { kind: 'image', mime: RASTER_IMAGE_EXT_MIME[ext]! };
+  }
+  if (guessedMime.startsWith('image/') && guessedMime !== 'image/svg+xml') {
+    return { kind: 'image', mime: guessedMime };
+  }
+  if (ext in AUDIO_EXT_MIME) {
+    return { kind: 'audio', mime: AUDIO_EXT_MIME[ext]! };
+  }
+  if (guessedMime.startsWith('audio/')) {
+    return { kind: 'audio', mime: guessedMime };
+  }
+  if (ext in VIDEO_EXT_MIME) {
+    return { kind: 'video', mime: VIDEO_EXT_MIME[ext]! };
+  }
+  if (guessedMime.startsWith('video/')) {
+    return { kind: 'video', mime: guessedMime };
+  }
+  return null;
+}
 
 export type FsToolName =
   'read' | 'read_library' | 'write' | 'edit' | 'apply_patch' | 'glob' | 'grep';
@@ -205,37 +270,82 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
           );
           return { ok: false, error: `File "${resolved.relPosix}" not found.` };
         }
+        const fileStat = statSync(resolved.absPath);
         const mime = guessMimeType(resolved.absPath);
-        const buf = readFileSync(resolved.absPath);
-        if (
-          mime.startsWith('image/') ||
-          mime.startsWith('video/') ||
-          mime.startsWith('audio/') ||
-          mime === 'application/pdf'
-        ) {
-          const mediaKind = mime === 'application/pdf' ? 'pdf' : 'media';
+        const mediaClass = classifyBinaryMedia(resolved.absPath, mime);
+        if (mediaClass) {
+          const displayPath = workerDisplayPath(resolved.relPosix, spec.workspaceSubdir);
           endStep(
             sid,
-            mediaKind === 'pdf' ? `查看文档 ${path}` : `查看媒体 ${path}`,
+            mediaClass.kind === 'pdf' ? `查看文档 ${path}` : `查看媒体 ${path}`,
             'worker.read',
             true,
-            `已查看${mediaKind === 'pdf' ? 'PDF 文档' : '媒体文件'} \`${resolved.relPosix}\`（${mime}，${buf.byteLength} 字节）。`,
-            { path, mime },
+            `已查看${mediaClass.kind === 'pdf' ? 'PDF 文档' : '媒体文件'} \`${resolved.relPosix}\`（${mediaClass.mime}，${fileStat.size} 字节）。`,
+            { path, mime: mediaClass.mime, media_kind: mediaClass.kind },
             { path },
           );
+          if (mediaClass.kind === 'pdf') {
+            return {
+              ok: true,
+              path: resolved.relPosix,
+              workspace_path: displayPath,
+              mime_type: mediaClass.mime,
+              bytes: fileStat.size,
+              binary: true,
+              document_kind: 'pdf',
+              note: 'PDF content is not UTF-8 text; inspect metadata only, do not decode bytes as text.',
+            };
+          }
+          if (mediaClass.kind === 'image') {
+            return {
+              ok: true,
+              path: resolved.relPosix,
+              workspace_path: displayPath,
+              mime_type: mediaClass.mime,
+              bytes: fileStat.size,
+              binary: true,
+              media_kind: 'image',
+              suggested_tool: 'inspect_image',
+              next_steps: [
+                `Call inspect_image({ path: "${displayPath}", question: "..." }) to view the image, read OCR text, slides, charts, or screenshots.`,
+              ],
+              note: `Binary image (${mediaClass.mime}, ${fileStat.size} bytes). Use inspect_image({ path: "${displayPath}", question?: "..." }) to inspect visual contents instead of reading raw bytes.`,
+            };
+          }
+          if (mediaClass.kind === 'audio') {
+            return {
+              ok: true,
+              path: resolved.relPosix,
+              workspace_path: displayPath,
+              mime_type: mediaClass.mime,
+              bytes: fileStat.size,
+              binary: true,
+              media_kind: 'audio',
+              suggested_tool: 'transcribe_audio',
+              next_steps: [
+                `Call transcribe_audio({ path: "${displayPath}" }) for local timestamped speech transcription (pass output_path for long recordings).`,
+              ],
+              note: `Binary audio (${mediaClass.mime}, ${fileStat.size} bytes). Use transcribe_audio({ path: "${displayPath}" }) to transcribe spoken audio locally instead of reading raw bytes.`,
+            };
+          }
           return {
             ok: true,
             path: resolved.relPosix,
-            mime_type: mime,
-            bytes: buf.byteLength,
+            workspace_path: displayPath,
+            mime_type: mediaClass.mime,
+            bytes: fileStat.size,
             binary: true,
-            ...(mediaKind === 'pdf' ? { document_kind: 'pdf' } : {}),
-            note:
-              mediaKind === 'pdf'
-                ? 'PDF content is not UTF-8 text; inspect metadata only, do not decode bytes as text.'
-                : 'Media content is binary; inspect metadata only.',
+            media_kind: 'video',
+            suggested_tool: 'transcribe_audio',
+            suggested_tools: ['transcribe_audio', 'shell', 'inspect_image'],
+            next_steps: [
+              `Call transcribe_audio({ path: "${displayPath}" }) to transcribe the spoken audio track locally with timestamps.`,
+              `Use shell with ffprobe/ffmpeg to extract sampled keyframes or a contact sheet from "${displayPath}", then call inspect_image({ path: "<extracted_frame.jpg>" }) to read visuals, slides, or on-screen subtitles.`,
+            ],
+            note: `Binary video (${mediaClass.mime}, ${fileStat.size} bytes). Use transcribe_audio({ path: "${displayPath}" }) for spoken audio and shell (ffmpeg) + inspect_image for visual keyframes or subtitles.`,
           };
         }
+        const buf = readFileSync(resolved.absPath);
         const rawText = buf.toString('utf8');
         const hash = sha256Hex(rawText);
         state.readHashes.set(resolved.relPosix, hash);
@@ -299,9 +409,6 @@ export function createFsTools(toolsCtx: WorkerToolsContext): FsToolsSet {
           runId: spec.runId,
           toolName: 'read',
           content: sliced,
-          budget: resolved.relPosix.startsWith('tool-outputs/')
-            ? WORKER_SANDBOX_OUTPUT_BUDGET
-            : undefined,
         });
         const readText = budgeted.text;
         endStep(

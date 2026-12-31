@@ -318,11 +318,21 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
-  it('keeps the default worker shell/spill-read preview within the compact cache-tail budget', () => {
+  it('keeps the default worker shell/spill-read preview within the ADR-0122 dual-representation budget', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ailora-spill-budget-'));
     try {
-      expect(WORKER_SANDBOX_OUTPUT_BUDGET).toEqual({ maxLines: 80, maxBytes: 800 });
-      const lines = Array.from({ length: 120 }, (_, index) => `line-${index + 1}`);
+      expect(WORKER_SANDBOX_OUTPUT_BUDGET).toEqual({ maxLines: 200, maxBytes: 12_288 });
+      const inlineLines = Array.from({ length: 120 }, (_, index) => `line-${index + 1}`);
+      const inline = spillLargeToolOutput({
+        dataDir: dir,
+        runId: 'run_s1',
+        toolName: 'shell',
+        content: inlineLines.join('\n'),
+        budget: WORKER_SANDBOX_OUTPUT_BUDGET,
+      });
+      expect(inline.spilled).toBe(false);
+
+      const lines = Array.from({ length: 260 }, (_, index) => `line-${index + 1}`);
       const bounded = spillLargeToolOutput({
         dataDir: dir,
         runId: 'run_s1',
@@ -331,10 +341,10 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         budget: WORKER_SANDBOX_OUTPUT_BUDGET,
       });
       expect(bounded.spilled).toBe(true);
-      expect(Buffer.byteLength(bounded.text, 'utf8')).toBeLessThanOrEqual(800);
-      expect(bounded.text).toContain('inspect only to debug a failed check');
+      expect(Buffer.byteLength(bounded.text, 'utf8')).toBeLessThanOrEqual(12_288);
+      expect(bounded.text).toContain('output truncated');
       expect(bounded.text).toContain('line-1');
-      expect(bounded.text).toContain('line-120');
+      expect(bounded.text).toContain('line-260');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -648,10 +658,14 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         },
       );
 
+      expect(toolsForProfileNames('worker')).toHaveLength(34);
       expect(Object.keys(tools).sort()).toEqual(
         toolsForProfileNames('worker')
           .filter((name) => name !== 'commit_goal_changes')
           .sort(),
+      );
+      expect(Object.keys(tools)).toEqual(
+        expect.arrayContaining(['inspect_image', 'transcribe_audio']),
       );
       expect(Object.keys(tools)).not.toContain('spawn_subagent');
       expect(Object.keys(tools)).not.toContain('wait_subagent');

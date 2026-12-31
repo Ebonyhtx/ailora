@@ -1,3 +1,4 @@
+import type { AudioTranscriberLike } from '../capabilities/index.js';
 import { BuiltinGeneralWorkerAdapter } from './builtin-agent.js';
 import type {
   WorkerAdapter,
@@ -6,6 +7,12 @@ import type {
   WorkerTaskSpec,
 } from './adapter.js';
 import { createBuiltinCapabilityCard, type WorkerRuntimeBackend } from './runtime.js';
+import { registerWorkerAudioTranscriber } from './tools/media-tools.js';
+
+export interface BuiltinWorkerBackendOptions {
+  readonly dataDir?: string | undefined;
+  readonly audioTranscriber?: AudioTranscriberLike | undefined;
+}
 
 /**
  * ADR-0071 `BuiltinWorkerBackend`: wraps the existing built-in general worker with an
@@ -16,7 +23,14 @@ export class BuiltinWorkerBackend implements WorkerRuntimeBackend {
   readonly runtimeKind = 'builtin' as const;
   readonly label = 'Ailora Built-in Worker';
 
-  constructor(private readonly inner: WorkerAdapter = new BuiltinGeneralWorkerAdapter()) {}
+  constructor(
+    private readonly inner: WorkerAdapter = new BuiltinGeneralWorkerAdapter(),
+    options?: BuiltinWorkerBackendOptions,
+  ) {
+    if (options?.dataDir && options.audioTranscriber) {
+      registerWorkerAudioTranscriber(options.dataDir, options.audioTranscriber);
+    }
+  }
 
   isAvailable(): boolean {
     return this.inner.isAvailable();

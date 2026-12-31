@@ -13,6 +13,7 @@ Zero network listeners, zero audio-to-disk persistence, zero silent cloud fallba
 from __future__ import annotations
 
 from array import array
+import argparse
 import base64
 import json
 import math
@@ -21,6 +22,7 @@ import re
 import struct
 import sys
 import traceback
+import wave
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -29,7 +31,10 @@ RMS_SILENCE_GATE = 0.0025
 MIN_TAIL_SAMPLES = SAMPLE_RATE // 6
 MIN_FRESH_DUPLICATE_SAMPLES = SAMPLE_RATE // 3
 MAX_OFFLINE_RECOGNIZER_CACHE = 1
+MAX_OFFLINE_SUBCHUNK_SECONDS = 28
 _DEDUPE_PUNCT_RE = re.compile(r"[\s，。！？、；：\"\"''（）《》【】,.!?;:'\"()\[\]-]+")
+_SENSEVOICE_TAG_RE = re.compile(r"<\|[^|]+\|>")
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 
 
 def emit(payload: Dict[str, Any]) -> None:
@@ -465,6 +470,207 @@ class VoiceEngine:
         emit({"event": "session.ended", "session_id": session_id, "reason": "cancelled"})
 
 
+def _clean_asr_text(raw: str) -> str:
+    return _SENSEVOICE_TAG_RE.sub("", raw or "").strip()
+
+
+def _join_chunk_texts(parts: List[str]) -> str:
+    out = ""
+    for part in parts:
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        if not out:
+            out = cleaned
+            continue
+        if _CJK_CHAR_RE.search(out[-1]) and _CJK_CHAR_RE.search(cleaned[0]):
+            out += cleaned
+        else:
+            out += " " + cleaned
+    return out
+
+
+def transcribe_wav_file(
+    models_dir: Path,
+    wav_path: Path,
+    language: str = "auto",
+    segment_seconds: int = 60,
+    max_duration_seconds: int = 1800,
+) -> Dict[str, Any]:
+    """
+    Offline local WAV transcription for worker `transcribe_audio` (ADR-0122).
+    Expects 16 kHz mono 16-bit PCM WAV extracted by local `ffmpeg`.
+    Prefers SenseVoiceSmall offline recognizer and falls back to Paraformer-zh-streaming
+    if only Paraformer weights are installed. Zero network/cloud calls.
+    """
+    if not wav_path.is_file():
+        return {"ok": False, "error_code": "ERR_NOT_FOUND", "error": f"WAV file not found: {wav_path}"}
+
+    sv_dir = models_dir / "sensevoice-small"
+    sv_model = sv_dir / "model.int8.onnx"
+    sv_tok = sv_dir / "tokens.txt"
+    has_sv = sv_model.is_file() and sv_tok.is_file()
+
+    pf_dir = models_dir / "paraformer-zh-streaming"
+    pf_enc = pf_dir / "encoder.int8.onnx"
+    pf_dec = pf_dir / "decoder.int8.onnx"
+    pf_tok = pf_dir / "tokens.txt"
+    has_pf = pf_enc.is_file() and pf_dec.is_file() and pf_tok.is_file()
+
+    if not has_sv and not has_pf:
+        return {
+            "ok": False,
+            "error_code": "asr_models_missing",
+            "error": "No local sherpa-onnx ASR models found in models directory",
+        }
+
+    import sherpa_onnx  # type: ignore
+
+    norm_lang = normalize_sensevoice_lang(language)
+    cpu_cnt = os.cpu_count() or 2
+    num_threads = max(1, min(3, cpu_cnt))
+
+    with wave.open(str(wav_path), "rb") as wf:
+        channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        sample_rate = wf.getframerate()
+        total_frames = wf.getnframes()
+        if channels != 1 or sampwidth != 2 or sample_rate != SAMPLE_RATE:
+            return {
+                "ok": False,
+                "error_code": "ERR_VALIDATION",
+                "error": (
+                    f"Expected 16000 Hz mono 16-bit PCM WAV, got "
+                    f"{sample_rate} Hz, {channels} ch, {sampwidth * 8}-bit"
+                ),
+            }
+
+        seg_sec = max(5, min(300, int(segment_seconds)))
+        max_dur_sec = max(10, min(3600, int(max_duration_seconds)))
+        max_frames = min(total_frames, max_dur_sec * sample_rate)
+        seg_frames = seg_sec * sample_rate
+        sv_subchunk_frames = MAX_OFFLINE_SUBCHUNK_SECONDS * sample_rate
+
+        model_name: str
+        offline_rec: Any = None
+        online_rec: Any = None
+        if has_sv:
+            model_name = "sensevoice-small"
+            offline_rec = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                model=str(sv_model),
+                tokens=str(sv_tok),
+                num_threads=num_threads,
+                use_itn=True,
+                language=norm_lang,
+            )
+        else:
+            model_name = "paraformer-zh-streaming"
+            online_rec = sherpa_onnx.OnlineRecognizer.from_paraformer(
+                tokens=str(pf_tok),
+                encoder=str(pf_enc),
+                decoder=str(pf_dec),
+                num_threads=max(1, min(2, cpu_cnt)),
+                sample_rate=sample_rate,
+                feature_dim=80,
+                enable_endpoint_detection=False,
+            )
+
+        segments: List[Dict[str, Any]] = []
+        detected_lang: Optional[str] = None
+        offset = 0
+        while offset < max_frames:
+            end_frame = min(max_frames, offset + seg_frames)
+            raw_pcm = wf.readframes(end_frame - offset)
+            samples = decode_pcm16_to_floats(raw_pcm)
+            if len(samples) >= sample_rate // 10 and compute_pcm_rms(samples) >= RMS_SILENCE_GATE:
+                seg_text = ""
+                if offline_rec is not None:
+                    sub_texts: List[str] = []
+                    sub_pos = 0
+                    while sub_pos < len(samples):
+                        sub_samples = samples[sub_pos : sub_pos + sv_subchunk_frames]
+                        sub_pos += sv_subchunk_frames
+                        if (
+                            len(sub_samples) < sample_rate // 10
+                            or compute_pcm_rms(sub_samples) < RMS_SILENCE_GATE
+                        ):
+                            continue
+                        off_stream = offline_rec.create_stream()
+                        off_stream.accept_waveform(sample_rate, sub_samples)
+                        offline_rec.decode_stream(off_stream)
+                        res = getattr(off_stream, "result", None)
+                        piece = _clean_asr_text(str(getattr(res, "text", "") or ""))
+                        if piece:
+                            sub_texts.append(piece)
+                        if detected_lang is None:
+                            raw_lang = (
+                                str(getattr(res, "lang", "") or "")
+                                .strip()
+                                .lstrip("<|")
+                                .rstrip("|>")
+                                .strip()
+                                .lower()
+                            )
+                            if raw_lang and raw_lang != "auto":
+                                detected_lang = raw_lang
+                    seg_text = _join_chunk_texts(sub_texts)
+                elif online_rec is not None:
+                    stream = online_rec.create_stream()
+                    step = sample_rate // 2
+                    for pos in range(0, len(samples), step):
+                        stream.accept_waveform(sample_rate, samples[pos : pos + step])
+                        while online_rec.is_ready(stream):
+                            online_rec.decode_stream(stream)
+                    stream.input_finished()
+                    while online_rec.is_ready(stream):
+                        online_rec.decode_stream(stream)
+                    seg_text = _clean_asr_text(str(online_rec.get_result(stream) or ""))
+                if seg_text:
+                    segments.append(
+                        {
+                            "start_sec": round(offset / float(sample_rate), 2),
+                            "end_sec": round(end_frame / float(sample_rate), 2),
+                            "text": seg_text,
+                        }
+                    )
+            offset = end_frame
+
+        effective_lang = norm_lang if norm_lang != "auto" else (detected_lang or "auto")
+        return {
+            "ok": True,
+            "model": model_name,
+            "language": effective_lang,
+            "duration_sec": round(max_frames / float(sample_rate), 2),
+            "segments": segments,
+        }
+
+
+def _run_transcribe_wav_cli(argv: List[str]) -> int:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--transcribe-wav", required=True)
+    parser.add_argument("--models-dir", default=os.environ.get("AILORA_VOICE_MODELS_DIR", ""))
+    parser.add_argument("--language", default="auto")
+    parser.add_argument("--segment-seconds", type=int, default=60)
+    parser.add_argument("--max-duration-seconds", type=int, default=1800)
+    args = parser.parse_args(argv)
+    if not args.models_dir:
+        emit({"ok": False, "error_code": "asr_models_missing", "error": "Missing --models-dir"})
+        return 2
+    try:
+        result = transcribe_wav_file(
+            models_dir=Path(args.models_dir),
+            wav_path=Path(args.transcribe_wav),
+            language=args.language,
+            segment_seconds=args.segment_seconds,
+            max_duration_seconds=args.max_duration_seconds,
+        )
+        emit(result)
+        return 0 if result.get("ok") else 1
+    except Exception as exc:
+        emit({"ok": False, "error_code": "ERR_INTERNAL", "error": str(exc)})
+        return 1
+
+
 def main() -> int:
     # Ensure UTF-8 NDJSON stdio on Windows regardless of legacy cp1252/gbk console codepages (ADR-0096).
     try:
@@ -476,6 +682,9 @@ def main() -> int:
             sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
+
+    if "--transcribe-wav" in sys.argv[1:]:
+        return _run_transcribe_wav_cli(sys.argv[1:])
 
     models_dir_raw = os.environ.get("AILORA_VOICE_MODELS_DIR") or (
         sys.argv[1] if len(sys.argv) > 1 else ""

@@ -1,5 +1,6 @@
 import { AiloraError, HumanCheckpointRequestSchema, type CheckpointSpend } from '@ailora/protocol';
 import { ActionAuthorizer, type PermissionDetail } from '../../approval/index.js';
+import type { AudioTranscriberLike } from '../../capabilities/index.js';
 import { appendAuditLog } from '../../db/index.js';
 import type { WorkerApprovalRequest, WorkerExecutionContext, WorkerTaskSpec } from '../adapter.js';
 import {
@@ -24,6 +25,7 @@ export interface WorkerToolsContext {
   readonly ctx: WorkerExecutionContext;
   readonly workspaceDir: string;
   readonly state: WorkerToolsSessionState;
+  readonly audioTranscriber?: AudioTranscriberLike | undefined;
   readonly authorizer: ActionAuthorizer;
   readonly repairIdempotencyKey: string;
   readonly ensurePreMutationSnapshot: () => void;
@@ -121,8 +123,9 @@ export function createWorkerToolsContext(input: {
   readonly ctx: WorkerExecutionContext;
   readonly workspaceDir: string;
   readonly state: WorkerToolsSessionState;
+  readonly audioTranscriber?: AudioTranscriberLike | undefined;
 }): WorkerToolsContext {
-  const { spec, ctx, workspaceDir, state } = input;
+  const { spec, ctx, workspaceDir, state, audioTranscriber } = input;
 
   const ensurePreMutationSnapshot = (): void => {
     try {
@@ -575,6 +578,7 @@ export function createWorkerToolsContext(input: {
     ctx,
     workspaceDir,
     state,
+    ...(audioTranscriber ? { audioTranscriber } : {}),
     authorizer,
     repairIdempotencyKey,
     ensurePreMutationSnapshot,

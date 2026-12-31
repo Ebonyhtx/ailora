@@ -42,6 +42,7 @@ import {
   fetchPluginArchiveFromUrl,
   GitHubConnector,
   HostHttpConnector,
+  LocalAudioTranscriber,
   LocalPlaywrightBrowserDriver,
   LocalWorkspaceExecClient,
   McpRuntimeManager,
@@ -720,8 +721,26 @@ export function startAiloraServer(
     redactor,
     allowPrivateHosts: config.allowPrivateEgressHosts,
   });
+  const localAudioTranscriber = new LocalAudioTranscriber({
+    dataDir: config.dataDir,
+    pythonBin: config.voicePythonBin,
+    isVoiceEnabled: () => {
+      const raw = readSystemMeta(db, SYSTEM_META_KEYS.voiceConfig);
+      if (!raw) return DEFAULT_VOICE_CONFIG.enabled;
+      try {
+        return VoiceConfigSchema.parse(JSON.parse(raw)).enabled;
+      } catch {
+        return DEFAULT_VOICE_CONFIG.enabled;
+      }
+    },
+  });
   const workerRuntimeRegistry = new WorkerRuntimeRegistry();
-  workerRuntimeRegistry.register(new BuiltinWorkerBackend());
+  workerRuntimeRegistry.register(
+    new BuiltinWorkerBackend(undefined, {
+      dataDir: config.dataDir,
+      audioTranscriber: localAudioTranscriber,
+    }),
+  );
   if (config.runnerEnabled) {
     workerRuntimeRegistry.register(new AcpWorkerBackend({ registry: runnerRegistry }));
   }

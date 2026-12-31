@@ -31,6 +31,7 @@ import { createDeliveryTools } from './tools/delivery-tools.js';
 import { createExternalTools } from './tools/external-tools.js';
 import { createFsTools } from './tools/fs-tools.js';
 import { createMcpTools } from './tools/mcp-tools.js';
+import { createMediaTools } from './tools/media-tools.js';
 import { createSandboxTools } from './tools/sandbox-tools.js';
 import {
   SANDBOX_TOOLS_BLOCKED_ON_SCOPE_CLEANUP_FAILURE,
@@ -183,8 +184,15 @@ export function createBuiltinWorkerTools(
     return { tools: guardedEvaluator as ToolSet, state, evaluator: evaluatorRuntime };
   }
 
-  const toolsCtx = createWorkerToolsContext({ spec, ctx, workspaceDir, state });
+  const toolsCtx = createWorkerToolsContext({
+    spec,
+    ctx,
+    workspaceDir,
+    state,
+    ...(options?.audioTranscriber ? { audioTranscriber: options.audioTranscriber } : {}),
+  });
   const fsTools = createFsTools(toolsCtx);
+  const mediaTools = createMediaTools(toolsCtx);
   const skillTools = createSkillTools(toolsCtx);
   const vcsTools = createVcsTools(toolsCtx);
   const sandboxTools = createSandboxTools(toolsCtx);
@@ -195,6 +203,7 @@ export function createBuiltinWorkerTools(
   const tools: ToolSet = {
     read: fsTools.read,
     read_library: fsTools.read_library,
+    ...mediaTools,
     ...skillTools,
     write: fsTools.write,
     edit: fsTools.edit,
