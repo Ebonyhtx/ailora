@@ -271,7 +271,7 @@ export interface CopyBundle {
   readonly whisperCreateApp: string;
   readonly composerPlaceholder: string;
   readonly composerSend: string;
-  readonly composerSendInterrupt: string;
+  readonly composerSendQueue: string;
   readonly composerStop: string;
   readonly composerAttach: string;
   readonly composerAttachChat: string;
@@ -820,7 +820,7 @@ const ZH: CopyBundle = {
   whisperCreateApp: '我要创建一个应用关于 ',
   composerPlaceholder: '写点什么，或交代一件事…',
   composerSend: '寄出',
-  composerSendInterrupt: '打断并寄出',
+  composerSendQueue: '继续寄出',
   composerStop: '停笔',
   composerAttach: '添加附件',
   composerAttachChat: '发送图片或文件',
@@ -1447,7 +1447,7 @@ const EN: CopyBundle = {
   whisperCreateApp: 'Create an app about ',
   composerPlaceholder: 'Write something, or leave a gentle note…',
   composerSend: 'Send',
-  composerSendInterrupt: 'Send & interrupt',
+  composerSendQueue: 'Send follow-up',
   composerStop: 'Stop',
   composerAttach: 'Attach file',
   composerAttachChat: 'Attach image or file',

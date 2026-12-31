@@ -626,7 +626,7 @@ function renderChat() {
       state.threadProgress.state !== 'done',
     );
   chatStopBtn.hidden = !showStop;
-  chatSendBtn.hidden = showStop;
+  chatSendBtn.hidden = false;
   updateSendButtonState();
 
   const hasContent = state.messages.length > 0 || isStreaming;
@@ -778,7 +778,9 @@ async function sendChatText(rawText) {
     text,
     threadId: targetThreadId,
   };
-  state.streaming = { streamId: null, text: '' };
+  if (!state.streaming || state.streaming.done === true) {
+    state.streaming = { streamId: null, text: '', done: false };
+  }
   renderChat();
 
   try {
@@ -887,7 +889,13 @@ function handleRuntimeBroadcast(message) {
       state.activeThreadId = message.thread_id;
     }
     state.hasLoadedCompanion = true;
-    state.messages = Array.isArray(message.messages) ? message.messages : [];
+    const serverMessages = Array.isArray(message.messages) ? message.messages : [];
+    const serverIds = new Set(serverMessages.map((m) => m.id));
+    const pendingLocals = Object.values(state.pendingSendsByRequestId)
+      .filter((entry) => entry.threadId === state.activeThreadId)
+      .map((entry) => state.messages.find((m) => m.id === entry.localMsgId))
+      .filter((m) => Boolean(m) && !serverIds.has(m.id));
+    state.messages = [...serverMessages, ...pendingLocals];
     state.pendingApprovals = Array.isArray(message.pending_approvals)
       ? message.pending_approvals
       : [];
@@ -899,7 +907,7 @@ function handleRuntimeBroadcast(message) {
     }
     state.threadProgress = message.progress || null;
     applyUiPrefs({ theme: message.theme, locale: message.locale });
-    if (state.streaming && state.streaming.done) {
+    if (state.streaming && state.streaming.done === true) {
       state.streaming = null;
     }
     renderThreadSwitcher();
@@ -910,11 +918,22 @@ function handleRuntimeBroadcast(message) {
   }
 
   if (message.type === 'bridge_chat_ack') {
-    if (typeof message.request_id === 'string' && message.request_id) {
-      delete state.pendingSendsByRequestId[message.request_id];
-    }
-    if (state.streaming) {
-      state.streaming.done = true;
+    // ADR-0123 Pillar E: `bridge_chat_ack` acknowledges async 202 enqueue ONLY.
+    // Never mark `state.streaming.done = true` here — stream completion is signaled
+    // strictly by `chat.delta(done: true)` / `chat.error` / `system.notice`.
+    const reqId = typeof message.request_id === 'string' ? message.request_id : '';
+    const pendingEntry = reqId ? state.pendingSendsByRequestId[reqId] : null;
+    if (pendingEntry) {
+      delete state.pendingSendsByRequestId[reqId];
+      if (typeof message.user_message_id === 'string' && message.user_message_id) {
+        const confirmedId = message.user_message_id;
+        const alreadyPresent = state.messages.some((m) => m.id === confirmedId);
+        state.messages = alreadyPresent
+          ? state.messages.filter((m) => m.id !== pendingEntry.localMsgId)
+          : state.messages.map((m) =>
+              m.id === pendingEntry.localMsgId ? { ...m, id: confirmedId } : m,
+            );
+      }
     }
     scheduleChatSync(80);
     renderChat();
@@ -1009,6 +1028,16 @@ function handleRuntimeBroadcast(message) {
           : { state: nextState, label: state.threadProgress?.label || copy().working };
       renderActivity();
       renderChat();
+      return;
+    }
+    if (frame.kind === 'inbox.updated') {
+      if (frame.status === 'processed' && (!state.streaming || state.streaming.done === true)) {
+        scheduleChatSync(120);
+      }
+      return;
+    }
+    if (frame.kind === 'subagent.status' || frame.kind === 'subagent.message') {
+      scheduleChatSync(180);
       return;
     }
     if (frame.kind === 'event' && frame.event) {

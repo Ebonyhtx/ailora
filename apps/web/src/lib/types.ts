@@ -590,6 +590,30 @@ export interface RunFootprintProjection {
   readonly legacy_steps: readonly ProjectedEvidence[];
 }
 
+export interface AgentMessageDeliverableRecord {
+  readonly kind: 'file' | 'board' | 'media' | 'library_item';
+  readonly title?: string | undefined;
+  readonly path?: string | undefined;
+  readonly library_item_id?: string | undefined;
+  readonly board_id?: string | undefined;
+  readonly mime_type?: string | undefined;
+}
+
+export interface AgentMessageRecord {
+  readonly id: string;
+  readonly thread_id: string;
+  readonly run_id: string;
+  readonly from_role: 'main' | 'subagent';
+  readonly from_agent_id: string;
+  readonly to_role: 'main' | 'subagent';
+  readonly to_agent_id: string;
+  readonly kind: 'instruction' | 'progress' | 'question' | 'done' | 'error';
+  readonly content: string;
+  readonly deliverables?: readonly AgentMessageDeliverableRecord[] | undefined;
+  readonly created_at: string;
+  readonly delivered_at?: string | null | undefined;
+}
+
 export interface RunRecord {
   readonly id: string;
   readonly thread_id: string;
@@ -606,6 +630,17 @@ export interface RunRecord {
   readonly worker_id?: string | null | undefined;
   readonly worker_label?: string | null | undefined;
   readonly worker_role?: string | null | undefined;
+  /** Historical read-only role column (`'worker'` or retired `'verifier'`/`'coordinator'`). */
+  readonly agent_role?: string | null | undefined;
+  /** ADR-0123: Built-in specialist template (`research`/`worker`/`browser`/`email`) or custom slug. */
+  readonly template?: string | null | undefined;
+  /** ADR-0123 Lane 2/3: Dedicated execution lane (`'interactive'` vs reserved `'cron'`). */
+  readonly lane?: 'interactive' | 'cron' | undefined;
+  readonly context_mode?: 'fresh' | 'fork' | null | undefined;
+  readonly workspace_cwd?: string | null | undefined;
+  readonly isolation?: 'shared' | 'git_worktree' | null | undefined;
+  readonly subagent_name?: string | null | undefined;
+  readonly error_summary?: string | null | undefined;
   readonly plan_version?: number | undefined;
   readonly acceptance_status?: string | undefined;
   readonly brief_version?: number | undefined;
@@ -724,6 +759,7 @@ export interface RunDetailPayload {
   readonly pending_checkpoint?: HumanCheckpointRecord | null | undefined;
   readonly approvals?: readonly RunApprovalSummary[] | undefined;
   readonly permission_summary?: RunPermissionSummary | undefined;
+  readonly agent_messages?: readonly AgentMessageRecord[] | undefined;
   readonly watch_findings?: readonly WatchFindingRecord[] | undefined;
   readonly watch_signals?:
     | readonly {
@@ -1802,6 +1838,7 @@ export interface UsagePlaneBreakdownItem {
 }
 
 export interface UsageLayerBreakdownItem {
+  /** `'verifier'` is retained strictly for read-only historical `model_usage` DB rows. */
   readonly layer: 'main' | 'worker' | 'verifier' | 'steward';
   readonly calls: number;
   readonly input_tokens: number;

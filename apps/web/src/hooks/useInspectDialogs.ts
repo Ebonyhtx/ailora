@@ -51,8 +51,6 @@ export interface UseInspectDialogsResult {
   readonly inspectRunLoading: boolean;
   readonly inspectRunError: string | null;
   readonly inspectingActiveRun: boolean;
-  readonly pendingBudgetResumeInstruction: string | undefined;
-  readonly setPendingBudgetResumeInstruction: (instruction: string | undefined) => void;
   readonly openInspectRun: (runId: string) => void;
   readonly closeInspectRun: () => void;
   readonly retryInspectRun: () => void;
@@ -63,7 +61,6 @@ export interface UseInspectDialogsResult {
     input?: {
       readonly mode?: 'resume' | 'redo' | undefined;
       readonly instruction?: string | undefined;
-      readonly additional_budget_usd?: number | undefined;
     },
   ) => Promise<void>;
   readonly handleSteerRun: (runId: string, instruction: string) => Promise<void>;
@@ -152,9 +149,6 @@ export function useInspectDialogs({
   const [inspectRunId, setInspectRunId] = useState<string | null>(null);
   const inspectRunIdRef = useRef<string | null>(null);
   inspectRunIdRef.current = inspectRunId;
-  const [pendingBudgetResumeInstruction, setPendingBudgetResumeInstruction] = useState<
-    string | undefined
-  >(undefined);
   const [inspectRoutineId, setInspectRoutineId] = useState<string | null>(null);
   const inspectRoutineIdRef = useRef<string | null>(null);
   inspectRoutineIdRef.current = inspectRoutineId;
@@ -239,7 +233,6 @@ export function useInspectDialogs({
     void queryClient.cancelQueries({ queryKey: queryKeys.runs.details() });
     queryClient.removeQueries({ queryKey: queryKeys.runs.details() });
     setInspectRunId(null);
-    setPendingBudgetResumeInstruction(undefined);
   }, [invalidator, queryClient]);
 
   const retryInspectRun = useCallback(() => {
@@ -346,7 +339,6 @@ export function useInspectDialogs({
     queryClient.removeQueries({ queryKey: queryKeys.requests.details() });
     queryClient.removeQueries({ queryKey: queryKeys.browser.sessionDetails() });
     setInspectRunId(null);
-    setPendingBudgetResumeInstruction(undefined);
     setInspectRoutineId(null);
     setInspectRequestId(null);
     setInspectBrowserSessionId(null);
@@ -408,7 +400,6 @@ export function useInspectDialogs({
       input?: {
         readonly mode?: 'resume' | 'redo' | undefined;
         readonly instruction?: string | undefined;
-        readonly additional_budget_usd?: number | undefined;
       },
     ) => {
       const res = await ailoraApi.resumeRun(runId, input);
@@ -425,7 +416,6 @@ export function useInspectDialogs({
           refetchType: 'active',
         });
       }
-      setPendingBudgetResumeInstruction(undefined);
       await queryClient.invalidateQueries({
         queryKey: queryKeys.runs.list(),
         exact: true,
@@ -742,8 +732,6 @@ export function useInspectDialogs({
     inspectRunLoading,
     inspectRunError,
     inspectingActiveRun,
-    pendingBudgetResumeInstruction,
-    setPendingBudgetResumeInstruction,
     openInspectRun,
     closeInspectRun,
     retryInspectRun,

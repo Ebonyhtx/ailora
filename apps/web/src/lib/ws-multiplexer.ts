@@ -25,12 +25,19 @@ export interface WsMuxOptions {
   readonly pongTimeoutMs?: number | undefined;
 }
 
+export type WsInboxUpdatedFrame = Extract<WsServerFrame, { kind: 'inbox.updated' }>;
+export type WsSubagentStatusFrame = Extract<WsServerFrame, { kind: 'subagent.status' }>;
+export type WsSubagentMessageFrame = Extract<WsServerFrame, { kind: 'subagent.message' }>;
+
 export interface WsMuxCallbacks {
   onStatus(status: WsConnectionStatus): void;
   onEvent(event: EventLogEntry): void;
   onPresence(state: PresenceState): void;
   onProgress?(state: ProgressState): void;
   onRunActivity?(activity: RunLiveActivity): void;
+  onInboxUpdated?(frame: WsInboxUpdatedFrame): void;
+  onSubagentStatus?(frame: WsSubagentStatusFrame): void;
+  onSubagentMessage?(frame: WsSubagentMessageFrame): void;
   onStreamUpdate(stream: StreamSnapshot, meta?: WsStreamUpdateMeta): void;
   onTurnError?(event: {
     readonly threadId: string;
@@ -270,6 +277,21 @@ export class AiloraWsMultiplexer {
 
     if (frame.kind === 'run.activity') {
       this.callbacks.onRunActivity?.(frame.activity);
+      return;
+    }
+
+    if (frame.kind === 'inbox.updated') {
+      this.callbacks.onInboxUpdated?.(frame);
+      return;
+    }
+
+    if (frame.kind === 'subagent.status') {
+      this.callbacks.onSubagentStatus?.(frame);
+      return;
+    }
+
+    if (frame.kind === 'subagent.message') {
+      this.callbacks.onSubagentMessage?.(frame);
       return;
     }
 

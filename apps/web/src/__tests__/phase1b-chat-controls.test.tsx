@@ -418,16 +418,18 @@ describe('Phase 1B Chat Recovery, Run Controls, Approval Revision & Backup UX (A
     fireEvent.click(screen.getByRole('button', { name: copy.footprint.steerSendBtn }));
     await waitFor(() => expect(onSteerRun).toHaveBeenCalledWith('run_ctrl_1', '优先对比 Q4 营收'));
 
-    // 2. Budget-paused run -> Budget extension + Resume
+    // 2. Historical paused run (even with legacy paused_reason) -> calm standard Resume without retired budget panel
     rerender(
       <FootprintDetailDialog
         open
         detail={makeRunDetail({
-          id: 'run_ctrl_budget',
+          id: 'run_ctrl_paused',
           status: 'paused',
           paused_reason: 'budget_checkpoint',
-          max_cost_usd: 1.0,
-          spent_cost_usd: 0.98,
+          template: 'research',
+          lane: 'cron',
+          subagent_name: 'nightly-digest',
+          error_summary: 'Upstream source temporarily unavailable',
         })}
         displayName="Ailora"
         copy={copy}
@@ -441,19 +443,27 @@ describe('Phase 1B Chat Recovery, Run Controls, Approval Revision & Backup UX (A
       />,
     );
 
-    const budgetPanel = screen.getByTestId('footprint-budget-panel');
-    expect(budgetPanel.textContent).toContain('$0.98');
-    expect(budgetPanel.textContent).toContain('$1.00');
-    fireEvent.click(within(budgetPanel).getByRole('button', { name: '+$5' }));
-    fireEvent.click(screen.getByTestId('footprint-budget-extend-btn'));
+    expect(screen.queryByTestId('footprint-budget-panel')).toBeNull();
+    expect(screen.getByTestId('footprint-template-badge').textContent).toBe(
+      copy.footprint.templateLabels.research,
+    );
+    expect(screen.getByTestId('footprint-lane-badge').textContent).toBe(
+      copy.footprint.laneLabels.cron,
+    );
+    expect(screen.getByTestId('footprint-error-summary').textContent).toContain(
+      'Upstream source temporarily unavailable',
+    );
+    const resumeInput = screen.getByLabelText(copy.footprint.resumeInstructionLabel);
+    fireEvent.change(resumeInput, { target: { value: '先整理第一部分' } });
+    fireEvent.click(screen.getByTestId('footprint-resume-btn'));
     await waitFor(() =>
-      expect(onResumeRun).toHaveBeenCalledWith('run_ctrl_budget', {
+      expect(onResumeRun).toHaveBeenCalledWith('run_ctrl_paused', {
         mode: 'resume',
-        additional_budget_usd: 5,
+        instruction: '先整理第一部分',
       }),
     );
 
-    // 3. ActiveRunsBoard distinguishes budget-paused badge from interrupted
+    // 3. ActiveRunsBoard renders calm paused badge + template/lane tags without retired budget copy
     cleanup();
     render(
       <ActiveRunsBoard
@@ -462,6 +472,8 @@ describe('Phase 1B Chat Recovery, Run Controls, Approval Revision & Backup UX (A
             id: 'run_paused_badge',
             status: 'paused',
             paused_reason: 'budget_checkpoint',
+            template: 'email',
+            lane: 'interactive',
           }),
         ]}
         requests={[]}
@@ -471,14 +483,21 @@ describe('Phase 1B Chat Recovery, Run Controls, Approval Revision & Backup UX (A
         onInspectRun={vi.fn()}
       />,
     );
-    expect(screen.getByTestId('active-run-paused').textContent).toBe(
-      copy.footprint.budgetPausedBadge,
+    expect(screen.getByTestId('active-run-stopped-here').textContent).toBe(
+      copy.common.activeStoppedHere,
+    );
+    expect(screen.queryByTestId('active-run-paused')).toBeNull();
+    expect(screen.getByTestId('active-run-template').textContent).toBe(
+      copy.footprint.templateLabels.email,
+    );
+    expect(screen.getByTestId('active-run-lane').textContent).toBe(
+      copy.footprint.laneLabels.interactive,
     );
     // Paused run without summary must NOT show misleading "还在准备第一步。" copy
     expect(document.body.textContent).not.toContain(copy.common.activeNoStepSummary);
-    expect(document.body.textContent).toContain(copy.footprint.budgetPausedTitle);
+    expect(document.body.textContent).toContain(copy.footprint.pausedSummary);
 
-    // 4. Budget input rejects invalid decimals, hides Redo when pending checkpoint exists, and localizes API errors
+    // 4. Hides Redo when pending checkpoint exists, renders custom template + agent_messages trace
     cleanup();
     const onFailingPause = vi.fn(async () => {
       throw new ApiRequestError('ERR_CONFLICT', 'Raw English server conflict', 409);
@@ -486,13 +505,42 @@ describe('Phase 1B Chat Recovery, Run Controls, Approval Revision & Backup UX (A
     const { rerender: rerenderEdge } = render(
       <FootprintDetailDialog
         open
-        detail={makeRunDetail({
-          id: 'run_budget_edge',
-          status: 'paused',
-          paused_reason: 'budget_checkpoint',
-          max_cost_usd: 1.0,
-          spent_cost_usd: 1.0,
-        })}
+        detail={{
+          ...makeRunDetail({
+            id: 'run_custom_agent',
+            status: 'paused',
+            template: 'custom-analyst',
+            lane: 'interactive',
+            subagent_name: 'analyst-1',
+          }),
+          agent_messages: [
+            {
+              id: 'amsg_1',
+              thread_id: 'thread_main',
+              run_id: 'run_custom_agent',
+              from_role: 'main',
+              from_agent_id: 'main',
+              to_role: 'subagent',
+              to_agent_id: 'analyst-1',
+              kind: 'instruction',
+              content: '请核对 Q4 销售数据',
+              created_at: '2026-12-26T00:01:00.000Z',
+            },
+            {
+              id: 'amsg_2',
+              thread_id: 'thread_main',
+              run_id: 'run_custom_agent',
+              from_role: 'subagent',
+              from_agent_id: 'analyst-1',
+              to_role: 'main',
+              to_agent_id: 'main',
+              kind: 'done',
+              content: '已整理完成并写入报告',
+              deliverables: [{ kind: 'file', title: 'q4-summary.md', path: 'files/q4-summary.md' }],
+              created_at: '2026-12-26T00:02:00.000Z',
+            },
+          ],
+        }}
         displayName="Ailora"
         copy={copy}
         locale="zh-CN"
@@ -501,25 +549,17 @@ describe('Phase 1B Chat Recovery, Run Controls, Approval Revision & Backup UX (A
         onStopRun={vi.fn()}
         onPauseRun={onFailingPause}
         onResumeRun={onResumeRun}
-        initialResumeInstruction="先整理第一部分"
       />,
     );
     // Summary fallback must NOT say "这件事已经按约定收尾妥当。"
     expect(document.body.textContent).not.toContain(copy.footprint.finishedSummary);
-    const budgetInput = screen.getByLabelText(copy.footprint.budgetAddLabel);
-    fireEvent.change(budgetInput, { target: { value: '1abc' } });
-    fireEvent.click(screen.getByTestId('footprint-budget-extend-btn'));
-    expect(screen.getByRole('alert').textContent).toBe(copy.footprint.budgetInvalidAmount);
-
-    fireEvent.change(budgetInput, { target: { value: '2.5' } });
-    fireEvent.click(screen.getByTestId('footprint-budget-extend-btn'));
-    await waitFor(() =>
-      expect(onResumeRun).toHaveBeenLastCalledWith('run_budget_edge', {
-        mode: 'resume',
-        additional_budget_usd: 2.5,
-        instruction: '先整理第一部分',
-      }),
+    expect(screen.getByTestId('footprint-template-badge').textContent).toBe(
+      copy.footprint.templateCustomLabel('custom-analyst'),
     );
+    const traceSection = screen.getByTestId('footprint-agent-messages');
+    expect(traceSection.textContent).toContain('请核对 Q4 销售数据');
+    expect(traceSection.textContent).toContain('已整理完成并写入报告');
+    expect(traceSection.textContent).toContain('q4-summary.md');
 
     // Interrupted run WITH pending checkpoint hides both Resume and Redo
     rerenderEdge(
@@ -985,18 +1025,15 @@ describe('Phase 1B Chat Recovery, Run Controls, Approval Revision & Backup UX (A
     fireEvent.keyDown(composer, { key: 'Enter' });
     await waitFor(() => expect(controlCalls).toContainEqual({ url: '/api/runs/run_live_1/pause' }));
 
-    // Now run_live_1 is budget_checkpoint paused -> /resume <arg> opens FootprintDetailDialog with <arg> preserved!
+    // Now run_live_1 is paused -> /resume <arg> directly resumes with the provided instruction
     fireEvent.change(composer, { target: { value: '/resume 只看前两条' } });
     fireEvent.keyDown(composer, { key: 'Enter' });
-    const budgetDialog = await screen.findByTestId('footprint-budget-panel');
-    expect(
-      (
-        within(budgetDialog).getByLabelText(
-          copy.footprint.resumeInstructionLabel,
-        ) as HTMLInputElement
-      ).value,
-    ).toBe('只看前两条');
-    fireEvent.click(screen.getByRole('button', { name: copy.closeLabel }));
+    await waitFor(() =>
+      expect(controlCalls).toContainEqual({
+        url: '/api/runs/run_live_1/resume',
+        body: { mode: 'resume', instruction: '只看前两条' },
+      }),
+    );
 
     // 3. Offline enqueue + discard removes bubble immediately even when GET /messages rejects offline
     postMode = 'offline';

@@ -97,7 +97,31 @@ describe('ADR-0116 E4: Live run activity UI & resolved liveness handling', () =>
         }),
         FOOTPRINT_ZH,
       ),
-    ).toBe('正在核验成品');
+    ).toBe('正在检查成品');
+
+    expect(
+      formatRunLiveActivity(
+        makeActivity({
+          phase: 'executing_tool',
+          tool_name: 'spawn_subagent',
+          streamed_bytes: 0,
+          elapsed_ms: 0,
+        }),
+        FOOTPRINT_ZH,
+      ),
+    ).toBe('正在与子代理协作');
+
+    expect(
+      formatRunLiveActivity(
+        makeActivity({
+          phase: 'executing_tool',
+          tool_name: 'shell_job',
+          streamed_bytes: 0,
+          elapsed_ms: 0,
+        }),
+        FOOTPRINT_ZH,
+      ),
+    ).toBe('正在运行构建与检查');
 
     const unknownToolLabel = formatRunLiveActivity(
       makeActivity({
@@ -235,7 +259,7 @@ describe('ADR-0116 E4: Live run activity UI & resolved liveness handling', () =>
       />,
     );
     expect(screen.getByTestId('footprint-live-activity').textContent).toContain(
-      '正在核验页面交互 · 0:08',
+      '正在检查页面交互 · 0:08',
     );
     expect(screen.getByTestId('footprint-live-activity').textContent).not.toContain(
       'verify_browser',

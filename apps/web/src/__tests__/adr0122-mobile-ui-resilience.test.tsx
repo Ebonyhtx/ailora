@@ -152,21 +152,26 @@ describe('ADR-0122 Workstream D: mobile transport, streaming composer, supersede
       );
     }
 
-    // Empty while streaming: Stop visible, Send hidden
+    // Empty while streaming: discreet secondary Stop visible (>=44px icon-btn), Send hidden until typed
     const view = render(<Harness value="" streaming={true} />);
     const soloStop = screen.getByRole('button', { name: copy.composerStop });
     expect(soloStop.getAttribute('data-streaming-stop')).toBe('true');
     expect(soloStop.className).toContain('icon-btn');
+    expect(soloStop.className).toContain('composer-stop-btn');
+    expect(soloStop.className).not.toContain('icon-btn-seal');
     expect(screen.queryByRole('button', { name: copy.composerSend })).toBeNull();
 
-    // Non-empty text while streaming: BOTH Stop and Send/Interrupt visible and functional
+    // Non-empty text while streaming: textarea stays enabled, BOTH discreet Stop and primary Send/Queue visible
     view.rerender(<Harness value="请直接给三条结论" streaming={true} />);
+    const textarea = view.container.querySelector('#ailoraComposer') as HTMLTextAreaElement;
+    expect(textarea.disabled).toBe(false);
     const stopBtn = screen.getByRole('button', { name: copy.composerStop });
     const sendBtn = screen.getByRole('button', { name: copy.composerSend });
     expect(stopBtn.getAttribute('data-streaming-stop')).toBe('true');
     expect(stopBtn.className).toContain('icon-btn');
     expect(stopBtn.className).toContain('composer-stop-btn');
-    expect(sendBtn.getAttribute('data-streaming-interrupt')).toBe('true');
+    expect(sendBtn.getAttribute('data-streaming-queue')).toBe('true');
+    expect(sendBtn.getAttribute('data-streaming-interrupt')).toBeNull();
     expect(sendBtn.className).toContain('icon-btn');
     expect(sendBtn.className).toContain('composer-send-btn');
 
@@ -373,7 +378,6 @@ describe('ADR-0122 Workstream D: mobile transport, streaming composer, supersede
         setActiveBoardId: vi.fn(),
         setSelectedLibraryItemId: vi.fn(),
         setReceiptMessageId: vi.fn(),
-        setPendingBudgetResumeInstruction: vi.fn(),
         composerIslandRef,
         composerDraftRef,
         runComposerOp: vi.fn(),
@@ -636,5 +640,189 @@ describe('ADR-0122 Workstream D: mobile transport, streaming composer, supersede
       window.dispatchEvent(new Event('online'));
     });
     await waitFor(() => expect(FakeMobileWs.instances.length).toBeGreaterThanOrEqual(2));
+
+    // 4. ADR-0123 WS frames: inbox.updated, subagent.status (with lane & error_summary), subagent.message
+    const ws2 = FakeMobileWs.instances[1]!;
+    act(() => {
+      ws2.onopen?.();
+      ws2.emitFrame({
+        kind: 'inbox.updated',
+        thread_id: 'thread_main',
+        inbox_item_id: 'inb_1',
+        inbox_kind: 'user_message',
+        status: 'pending',
+        pending_count: 2,
+        updated_at: '2026-12-31T10:00:00.000Z',
+      });
+      ws2.emitFrame({
+        kind: 'subagent.status',
+        thread_id: 'thread_main',
+        run_id: 'run_sub_1',
+        subagent_name: 'research-bot',
+        template: 'research',
+        lane: 'cron',
+        status: 'failed',
+        active_count: 0,
+        error_summary: 'Rate limit hit',
+        updated_at: '2026-12-31T10:00:01.000Z',
+      });
+      ws2.emitFrame({
+        kind: 'subagent.message',
+        thread_id: 'thread_main',
+        run_id: 'run_sub_1',
+        message_id: 'amsg_1',
+        subagent_name: 'research-bot',
+        from_role: 'subagent',
+        to_role: 'main',
+        message_kind: 'error',
+        summary_preview: 'Rate limit hit',
+        created_at: '2026-12-31T10:00:01.000Z',
+      });
+    });
+  });
+
+  it('handles HTTP 202 Accepted and 200 dedupe cleanly for rapid consecutive messages without clearing active stream text', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const persisted: MessageRecord[] = [];
+    let callNum = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/threads/thread_main/messages') && method === 'GET') {
+        return jsonResponse({
+          items: [...persisted],
+          next_cursor: null,
+          active_stream: {
+            stream_id: 'str_live_async',
+            text: '正在为你整理第一段…',
+            started_at: '2026-12-31T10:00:00.000Z',
+          },
+        });
+      }
+      if (url === '/api/threads/thread_main/messages' && method === 'POST') {
+        callNum += 1;
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          text: string;
+          client_mutation_id: string;
+        };
+        const msgId = `msg_202_${callNum}`;
+        persisted.push({
+          id: msgId,
+          thread_id: 'thread_main',
+          role: 'user',
+          content_json: JSON.stringify({ text: body.text }),
+          client_mutation_id: body.client_mutation_id,
+          run_id: null,
+          unread: 0,
+          created_at: '2026-12-31T10:00:01.000Z',
+        });
+        return jsonResponse(
+          {
+            accepted: true,
+            deduplicated: false,
+            thread_id: 'thread_main',
+            message_id: msgId,
+            inbox_item_id: `inb_202_${callNum}`,
+            inbox_status: 'pending',
+            queued_ahead: callNum - 1,
+            active_turn: true,
+            created_at: '2026-12-31T10:00:01.000Z',
+          },
+          202,
+        );
+      }
+      return jsonResponse({ items: [] });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // Pre-seed live stream text on thread_main to prove 202 follow-ups NEVER clear active stream!
+    useStreamStore.getState().setThreadStream('thread_main', '正在为你整理第一段…');
+
+    let submitFn!: (text: string) => Promise<void>;
+    function Async202Harness() {
+      const [, setPresence] = useState<PresenceState>('working');
+      const threadMsgs = useThreadMessages(setPresence);
+      const invalidator = useRef(createCoalescedInvalidator(queryClient)).current;
+      const composerIslandRef = useRef(null);
+      const composerDraftRef = useRef({ text: '', attachments: [], refs: [], quote: null });
+      const actions = useChatTurnActions({
+        authStatus: 'paired',
+        deskHydrated: true,
+        copy: getCopy('zh-CN'),
+        locale: 'zh-CN',
+        threads: [],
+        runs: [],
+        requests: [],
+        workspaceView: 'dialogue',
+        splitDocked: false,
+        invalidator,
+        ...threadMsgs,
+        setPresence,
+        setWorkspaceView: vi.fn(),
+        setSplitDocked: vi.fn(),
+        setCompanionPanelOpen: vi.fn(),
+        setCompanionTab: vi.fn(),
+        setActiveBoardId: vi.fn(),
+        setSelectedLibraryItemId: vi.fn(),
+        setReceiptMessageId: vi.fn(),
+        composerIslandRef,
+        composerDraftRef,
+        runComposerOp: vi.fn(),
+        seedComposerIdempotent: vi.fn(),
+        handleSelectThread: vi.fn(),
+        openInspectRun: vi.fn(),
+        handlePauseRun: vi.fn(async () => undefined),
+        handleResumeRun: vi.fn(async () => undefined),
+        handleSteerRun: vi.fn(async () => undefined),
+        refreshOpenDetailSurfaces: vi.fn(async () => undefined),
+        getActiveRequestId: () => null,
+        switchOpenRequestIfMatching: vi.fn(),
+        handleSelectTheme: vi.fn(),
+        handleBrowserSessionAction: vi.fn(async () => undefined),
+        refreshMailbox: vi.fn(async () => undefined),
+        handleRefreshHostAgents: vi.fn(async () => undefined),
+        showTransientNote: vi.fn(),
+        clearTransientNote: vi.fn(),
+      });
+
+      submitFn = (text: string) =>
+        actions.handleSubmitComposerDraft(
+          { text, attachments: [], refs: [], quote: null },
+          {
+            isComposerEmpty: () => true,
+            clearDraft: vi.fn(),
+            clearTextOnly: vi.fn(),
+            restoreDraft: vi.fn(),
+            restoreTextOnly: vi.fn(),
+            focus: vi.fn(),
+          },
+        );
+
+      return (
+        <ul>
+          {threadMsgs.messages.map((m) => (
+            <li key={m.id} data-id={m.id}>
+              {(JSON.parse(m.content_json) as { text?: string }).text}
+            </li>
+          ))}
+        </ul>
+      );
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Async202Harness />
+      </QueryClientProvider>,
+    );
+
+    await act(async () => {
+      await Promise.all([submitFn('急事补充一'), submitFn('急事补充二')]);
+    });
+
+    expect(screen.getAllByText('急事补充一')).toHaveLength(1);
+    expect(screen.getAllByText('急事补充二')).toHaveLength(1);
+    // Active stream text MUST still be preserved after 202 Accepted responses!
+    expect(useStreamStore.getState().byThread['thread_main']).toBe('正在为你整理第一段…');
   });
 });

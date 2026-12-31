@@ -6,7 +6,6 @@ import {
   type DeclarativeAnswerRecord,
 } from '@ailora/protocol';
 import {
-  AnimatedBadgeAlert as AlertCircle,
   AnimatedExternalLink as ExternalLink,
   AnimatedVolume as Volume2,
 } from '../motion/icons/index.js';
@@ -238,18 +237,7 @@ export function ContentBlockRenderer({
         />
       );
       return (
-        <div
-          className="delivery-group"
-          data-group-id={block.group_id}
-          data-total={allItems.length}
-          data-acceptance-status={block.acceptance_status}
-        >
-          {block.acceptance_status === 'env_unavailable' ? (
-            <div className="delivery-group-pending" role="note">
-              <AlertCircle size={14} aria-hidden="true" />
-              <span>{copy.chat.pendingCheckBadge}</span>
-            </div>
-          ) : null}
+        <div className="delivery-group" data-group-id={block.group_id} data-total={allItems.length}>
           {previewGroups.map((group, groupIdx) => (
             <section
               key={`${group.label || 'root'}-${groupIdx}`}

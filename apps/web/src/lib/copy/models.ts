@@ -262,7 +262,7 @@ export interface ModelsCopy {
   readonly usageBreakdownTitle: string;
   readonly usageLayerMain: string;
   readonly usageLayerWorker: string;
-  readonly usageLayerVerifier: string;
+  readonly usageLayerHistorical: string;
   readonly usageLayerSteward: string;
   readonly usageCallsSuffix: string;
   readonly usageByModel: string;
@@ -614,8 +614,8 @@ export const MODELS_ZH: ModelsCopy = {
   usageTooltipEstimate: '估算',
   usageBreakdownTitle: '各处耗费分布',
   usageLayerMain: '主对话',
-  usageLayerWorker: '执行代理',
-  usageLayerVerifier: '核验代理',
+  usageLayerWorker: '子代理',
+  usageLayerHistorical: '历史记录',
   usageLayerSteward: '后台管家',
   usageCallsSuffix: ' 次',
   usageByModel: '按模型明细',
@@ -982,8 +982,8 @@ export const MODELS_EN: ModelsCopy = {
   usageTooltipEstimate: 'Estimate',
   usageBreakdownTitle: 'Breakdown by Role',
   usageLayerMain: 'Main',
-  usageLayerWorker: 'Worker',
-  usageLayerVerifier: 'Verifier',
+  usageLayerWorker: 'Subagents',
+  usageLayerHistorical: 'Historical',
   usageLayerSteward: 'Steward',
   usageCallsSuffix: ' calls',
   usageByModel: 'By Model',

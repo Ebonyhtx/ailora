@@ -83,6 +83,8 @@ export interface FootprintCopy {
     readonly executingBuild: string;
     readonly executingSearch: string;
     readonly executingExternal: string;
+    readonly executingSubagent: string;
+    readonly writingSubagent: string;
     readonly executingFinish: string;
     readonly verifying: string;
     readonly verifyingBrowser: string;
@@ -166,12 +168,29 @@ export interface FootprintCopy {
   readonly steerSentToast: string;
   readonly resumeInstructionLabel: string;
   readonly resumeInstructionPlaceholder: string;
-  readonly budgetPausedBadge: string;
-  readonly budgetPausedTitle: string;
-  readonly budgetSpentTemplate: (spent: string, cap: string) => string;
-  readonly budgetAddLabel: string;
-  readonly budgetExtendAndResumeBtn: string;
-  readonly budgetInvalidAmount: string;
+  readonly templateLabels: {
+    readonly research: string;
+    readonly worker: string;
+    readonly browser: string;
+    readonly email: string;
+  };
+  readonly templateCustomLabel: (slug: string) => string;
+  readonly laneLabels: {
+    readonly interactive: string;
+    readonly cron: string;
+  };
+  readonly errorSummaryHeading: string;
+  readonly agentMessagesHeading: (count: number) => string;
+  readonly agentMessagesAria: string;
+  readonly agentMessageRoleMain: string;
+  readonly agentMessageRoleSubagent: string;
+  readonly agentMessageKind: {
+    readonly instruction: string;
+    readonly progress: string;
+    readonly question: string;
+    readonly done: string;
+    readonly error: string;
+  };
   readonly runControlPausedToast: string;
   readonly runControlResumedToast: string;
   readonly runControlRedoneToast: string;
@@ -258,16 +277,18 @@ export const FOOTPRINT_ZH: FootprintCopy = {
     executingBuild: '正在运行构建与检查',
     executingSearch: '正在查阅公开资料',
     executingExternal: '正在与外部服务交互',
+    writingSubagent: '正在安排协作',
+    executingSubagent: '正在与子代理协作',
     executingFinish: '正在收尾并保存成果',
-    verifying: '正在核验成品',
-    verifyingBrowser: '正在核验页面交互',
-    verifyingExec: '正在运行独立核验',
+    verifying: '正在检查成品',
+    verifyingBrowser: '正在检查页面交互',
+    verifyingExec: '正在运行检查',
   },
   stallGentleHint: '这一步思考耗时稍久，你可以点上方「补充方向」调整要求，或点「停笔」先停下来。',
   findingLiveness: '运行暂时没有新进展',
   findingProgress: '出现重复步骤',
   findingCost: '费用接近预算上限',
-  findingAcceptance: '验收未通过',
+  findingAcceptance: '需要你复核结果',
   recordsHeading: (count) => `过程记录（${count}）`,
   noStepRecords: '这一步还没有留下详细记录。',
   contextEpisodesExpand: '展开对话上下文片段',
@@ -338,12 +359,29 @@ export const FOOTPRINT_ZH: FootprintCopy = {
   steerSentToast: '已把新要求递给正在进行的任务。',
   resumeInstructionLabel: '附一句新要求（可选）',
   resumeInstructionPlaceholder: '不填则按原来的安排继续或重做…',
-  budgetPausedBadge: '预算已达上限',
-  budgetPausedTitle: '已达到本次花费上限，已为你暂停',
-  budgetSpentTemplate: (spent, cap) => `已花费 ${spent} / 上限 ${cap}`,
-  budgetAddLabel: '追加预算（美元）',
-  budgetExtendAndResumeBtn: '追加预算并继续',
-  budgetInvalidAmount: '请输入 0.01 到 1000 之间的追加金额。',
+  templateLabels: {
+    research: '查阅',
+    worker: '执行',
+    browser: '浏览',
+    email: '邮件',
+  },
+  templateCustomLabel: (slug) => `自定义 · ${slug}`,
+  laneLabels: {
+    interactive: '对话协作',
+    cron: '定时队列',
+  },
+  errorSummaryHeading: '出错说明',
+  agentMessagesHeading: (count) => `协作往来（${count}）`,
+  agentMessagesAria: '主对话与子代理往来记录',
+  agentMessageRoleMain: '主对话',
+  agentMessageRoleSubagent: '子代理',
+  agentMessageKind: {
+    instruction: '交代',
+    progress: '进展',
+    question: '询问',
+    done: '完成',
+    error: '异常',
+  },
   runControlPausedToast: '已暂停任务。',
   runControlResumedToast: '已继续任务。',
   runControlRedoneToast: '已开始重新执行这项任务。',
@@ -430,17 +468,19 @@ export const FOOTPRINT_EN: FootprintCopy = {
     executingBuild: 'Running build & checks',
     executingSearch: 'Checking web sources',
     executingExternal: 'Calling connected service',
+    writingSubagent: 'Preparing collaboration',
+    executingSubagent: 'Coordinating with subagent',
     executingFinish: 'Saving deliverables',
-    verifying: 'Verifying deliverable',
-    verifyingBrowser: 'Verifying interface',
-    verifyingExec: 'Running verification',
+    verifying: 'Checking deliverable',
+    verifyingBrowser: 'Checking interface',
+    verifyingExec: 'Running checks',
   },
   stallGentleHint:
     'This step is taking longer than usual. Use Steer above to adjust direction, or Stop to cancel.',
   findingLiveness: 'Run appears stalled',
   findingProgress: 'Repeated steps detected',
   findingCost: 'Cost is near the budget',
-  findingAcceptance: 'Acceptance check failed',
+  findingAcceptance: 'Needs your review',
   recordsHeading: (count) => `Records (${count})`,
   noStepRecords: 'No detailed records for this step yet.',
   contextEpisodesExpand: 'Show conversation context episodes',
@@ -512,12 +552,29 @@ export const FOOTPRINT_EN: FootprintCopy = {
   steerSentToast: 'Updated direction sent to the active task.',
   resumeInstructionLabel: 'Optional guidance',
   resumeInstructionPlaceholder: 'Leave empty to continue or redo with the original brief...',
-  budgetPausedBadge: 'Budget cap reached',
-  budgetPausedTitle: 'Paused after reaching the task budget cap',
-  budgetSpentTemplate: (spent, cap) => `Spent ${spent} of ${cap} cap`,
-  budgetAddLabel: 'Add budget (USD)',
-  budgetExtendAndResumeBtn: 'Add budget & resume',
-  budgetInvalidAmount: 'Enter an additional amount between 0.01 and 1000.',
+  templateLabels: {
+    research: 'Research',
+    worker: 'Worker',
+    browser: 'Browser',
+    email: 'Email',
+  },
+  templateCustomLabel: (slug) => `Custom · ${slug}`,
+  laneLabels: {
+    interactive: 'Interactive',
+    cron: 'Scheduled',
+  },
+  errorSummaryHeading: 'Error summary',
+  agentMessagesHeading: (count) => `Collaboration trace (${count})`,
+  agentMessagesAria: 'Main and subagent messages',
+  agentMessageRoleMain: 'Main',
+  agentMessageRoleSubagent: 'Subagent',
+  agentMessageKind: {
+    instruction: 'Instruction',
+    progress: 'Progress',
+    question: 'Question',
+    done: 'Done',
+    error: 'Error',
+  },
   runControlPausedToast: 'Task paused.',
   runControlResumedToast: 'Task resumed.',
   runControlRedoneToast: 'Started a fresh redo for this task.',
@@ -532,48 +589,76 @@ type LiveActivityToolCategory =
   | 'build'
   | 'search'
   | 'external'
+  | 'subagent'
   | 'finish'
   | 'verify_browser'
   | 'verify_exec';
 
 const LIVE_ACTIVITY_TOOL_CATEGORY: Readonly<Record<string, LiveActivityToolCategory>> = {
+  // ADR-0123 Stage 0.1 + 0.2 consolidated tool names
+  read: 'read',
+  recall: 'read',
+  glob: 'read',
+  grep: 'read',
+  inspect_image: 'read',
   write: 'file',
   edit: 'file',
   apply_patch: 'file',
-  publish_to_collection: 'file',
+  memory: 'file',
+  publish: 'finish',
+  present: 'finish',
+  publish_to_collection: 'finish',
+  publish_board: 'finish',
   commit_goal_changes: 'file',
-  read: 'read',
-  glob: 'read',
-  grep: 'read',
-  read_library: 'read',
-  read_skill: 'read',
-  artifact_read: 'read',
-  artifact_glob: 'read',
-  artifact_grep: 'read',
-  inspect_image: 'read',
   browser: 'browser',
-  verify_browser: 'verify_browser',
   shell: 'build',
-  shell_job_start: 'build',
-  shell_job_poll: 'build',
-  shell_job_kill: 'build',
+  shell_job: 'build',
+  workspace_snapshot: 'build',
   run_tests: 'build',
   run_build: 'build',
   git: 'build',
+  web_fetch: 'search',
+  web_search: 'search',
+  send_email: 'external',
+  github: 'external',
+  mcp: 'external',
+  mcp_call: 'external',
+  mcp_list_tools: 'external',
+  manage_goals: 'external',
+  manage_schedules: 'external',
+  manage_plugins: 'external',
+  spawn_subagent: 'subagent',
+  send_message: 'subagent',
+  manage_subagents: 'subagent',
+  // Historical read-only fallbacks for persisted legacy DB tool logs
+  read_library: 'read',
+  read_skill: 'read',
+  read_webpage: 'search',
+  recall_messages: 'read',
+  recall_episodes: 'read',
+  recall_run_logs: 'read',
+  present_media: 'finish',
+  present_question: 'finish',
+  present_setup_card: 'finish',
+  manage_plugin: 'external',
+  manage_watch: 'external',
+  manage_commitment: 'external',
+  shell_job_start: 'build',
+  shell_job_poll: 'build',
+  shell_job_write: 'build',
+  shell_job_kill: 'build',
+  shell_job_list: 'build',
   workspace_checkpoint: 'build',
   workspace_restore: 'build',
   workspace_diff: 'build',
+  artifact_read: 'read',
+  artifact_glob: 'read',
+  artifact_grep: 'read',
+  verify_browser: 'verify_browser',
   verify_exec: 'verify_exec',
   verify_job_start: 'verify_exec',
   verify_job_poll: 'verify_exec',
   verify_job_kill: 'verify_exec',
-  web_fetch: 'search',
-  web_search: 'search',
-  read_webpage: 'search',
-  send_email: 'external',
-  github: 'external',
-  mcp_call: 'external',
-  mcp_list_tools: 'external',
   finish: 'finish',
   submit_verdict: 'finish',
 };
@@ -641,6 +726,9 @@ export function formatRunLiveActivity(activity: RunLiveActivity, copy: Footprint
       case 'search':
         label = phrases.writingSearch;
         break;
+      case 'subagent':
+        label = phrases.writingSubagent;
+        break;
       case 'finish':
         label = phrases.writingFinish;
         break;
@@ -677,6 +765,9 @@ export function formatRunLiveActivity(activity: RunLiveActivity, copy: Footprint
         break;
       case 'external':
         label = phrases.executingExternal;
+        break;
+      case 'subagent':
+        label = phrases.executingSubagent;
         break;
       case 'finish':
         label = phrases.executingFinish;

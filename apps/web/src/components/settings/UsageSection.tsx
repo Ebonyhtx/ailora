@@ -245,7 +245,9 @@ export function UsageSection({
 
   const totals = usageBreakdown?.totals;
   const daily = usageBreakdown?.daily ?? [];
-  const layers = usageBreakdown?.by_layer ?? [];
+  const layers = (usageBreakdown?.by_layer ?? []).filter(
+    (item) => item.layer !== 'verifier' || item.calls > 0,
+  );
   const catalogUpdatedAt = formatCatalogDate(totals?.pricing_catalog_updated_at, locale);
   const unpricedCalls = totals?.unpriced_calls ?? 0;
   const unpricedTokens = totals?.unpriced_tokens ?? 0;
@@ -871,7 +873,7 @@ export function UsageSection({
                     const label = {
                       main: copy.models.usageLayerMain,
                       worker: copy.models.usageLayerWorker,
-                      verifier: copy.models.usageLayerVerifier,
+                      verifier: copy.models.usageLayerHistorical,
                       steward: copy.models.usageLayerSteward,
                     }[item.layer];
                     return (

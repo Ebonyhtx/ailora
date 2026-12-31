@@ -61,12 +61,10 @@ export interface FootprintDetailDialogProps {
         input?: {
           readonly mode?: 'resume' | 'redo' | undefined;
           readonly instruction?: string | undefined;
-          readonly additional_budget_usd?: number | undefined;
         },
       ) => Promise<void>)
     | undefined;
   readonly onSteerRun?: ((runId: string, instruction: string) => Promise<void>) | undefined;
-  readonly initialResumeInstruction?: string | undefined;
   readonly onOpenLibraryItem?: ((libraryItemId: string) => void) | undefined;
   readonly onOpenBoard?: ((boardId: string) => void) | undefined;
   readonly onDecideCheckpoint?:
@@ -78,6 +76,21 @@ export interface FootprintDetailDialogProps {
 }
 
 type PlanStepVisualStatus = ProjectedPlanStep['status'];
+
+function formatTemplateLabel(template: string, copy: CopyBundle): string {
+  switch (template) {
+    case 'research':
+      return copy.footprint.templateLabels.research;
+    case 'worker':
+      return copy.footprint.templateLabels.worker;
+    case 'browser':
+      return copy.footprint.templateLabels.browser;
+    case 'email':
+      return copy.footprint.templateLabels.email;
+    default:
+      return copy.footprint.templateCustomLabel(template);
+  }
+}
 
 function cleanEvidenceDetail(detail: string): string {
   return detail.replace(/\/tasks\/run_[^/\s`)]+\//g, '');
@@ -301,7 +314,6 @@ export function FootprintDetailDialog({
   onPauseRun,
   onResumeRun,
   onSteerRun,
-  initialResumeInstruction,
   onOpenLibraryItem,
   onOpenBoard,
   onDecideCheckpoint,
@@ -326,14 +338,9 @@ export function FootprintDetailDialog({
   const [controlError, setControlError] = useState<string | null>(null);
   const [steerOpen, setSteerOpen] = useState(false);
   const [steerDraft, setSteerDraft] = useState('');
-  const [resumeInstruction, setResumeInstruction] = useState(() => initialResumeInstruction ?? '');
-  const [budgetAddDraft, setBudgetAddDraft] = useState('1');
-  const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [resumeInstruction, setResumeInstruction] = useState('');
   const steerInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const budgetInputRef = useRef<HTMLInputElement | null>(null);
   const steerInputId = useId();
-  const budgetInputId = useId();
-  const budgetErrorId = useId();
   const resumeInstructionId = useId();
   const effectiveNowMs = nowMs ?? Date.now();
   const runCheckpointDecision = async (
@@ -385,10 +392,8 @@ export function FootprintDetailDialog({
     setControlError(null);
     setSteerOpen(false);
     setSteerDraft('');
-    setResumeInstruction(initialResumeInstruction ?? '');
-    setBudgetAddDraft('1');
-    setBudgetError(null);
-  }, [run?.id, initialResumeInstruction]);
+    setResumeInstruction('');
+  }, [run?.id]);
   const toggleContextEpisodes = () => {
     if (episodesOpen) {
       setEpisodesOpen(false);
@@ -537,14 +542,10 @@ export function FootprintDetailDialog({
   const canSteerRun = Boolean(
     run && (run.status === 'running' || run.status === 'queued') && onSteerRun,
   );
-  const isBudgetPaused = Boolean(
-    run && run.status === 'paused' && run.paused_reason === 'budget_checkpoint',
-  );
   const canResumeRun = Boolean(
     run &&
     onResumeRun &&
-    ((run.status === 'paused' && !isBudgetPaused) ||
-      (run.status === 'interrupted' && !pendingCheckpointForRun)),
+    (run.status === 'paused' || (run.status === 'interrupted' && !pendingCheckpointForRun)),
   );
   const canRedoRun = Boolean(
     run &&
@@ -553,6 +554,10 @@ export function FootprintDetailDialog({
     (run.status === 'interrupted' || run.status === 'failed'),
   );
   const canStopRun = Boolean(isActive || run?.status === 'paused');
+  const templateLabel = run?.template ? formatTemplateLabel(run.template, copy) : null;
+  const laneLabel = run?.lane ? copy.footprint.laneLabels[run.lane] : null;
+  const errorSummary = (run?.error_summary ?? '').trim();
+  const agentMessages = detail?.agent_messages ?? [];
 
   const executeRunControl = async (action: () => Promise<void>) => {
     if (controlBusy) return;
@@ -578,28 +583,6 @@ export function FootprintDetailDialog({
       await onSteerRun(run.id, trimmed);
       setSteerDraft('');
       setSteerOpen(false);
-    });
-  };
-
-  const handleBudgetExtendResume = async () => {
-    if (!run || !onResumeRun) return;
-    const trimmedBudget = budgetAddDraft.trim();
-    const amount = /^\d+(?:\.\d{1,2})?$/.test(trimmedBudget)
-      ? Number.parseFloat(trimmedBudget)
-      : Number.NaN;
-    if (!Number.isFinite(amount) || amount < 0.01 || amount > 1000) {
-      setBudgetError(copy.footprint.budgetInvalidAmount);
-      budgetInputRef.current?.focus();
-      return;
-    }
-    setBudgetError(null);
-    await executeRunControl(async () => {
-      await onResumeRun(run.id, {
-        mode: 'resume',
-        additional_budget_usd: Number(amount.toFixed(2)),
-        ...(resumeInstruction.trim() ? { instruction: resumeInstruction.trim() } : {}),
-      });
-      setResumeInstruction('');
     });
   };
 
@@ -884,6 +867,29 @@ export function FootprintDetailDialog({
                   <Badge variant="secondary">
                     {copy.footprint.planProgress(footprint.plan.done, footprint.plan.total)}
                   </Badge>
+                ) : null}
+                {templateLabel ? (
+                  <Badge
+                    variant="secondary"
+                    data-testid="footprint-template-badge"
+                    data-template={run.template ?? undefined}
+                  >
+                    {templateLabel}
+                  </Badge>
+                ) : null}
+                {laneLabel ? (
+                  <Badge variant="outline" data-testid="footprint-lane-badge" data-lane={run.lane}>
+                    {laneLabel}
+                  </Badge>
+                ) : null}
+                {run.subagent_name ? (
+                  <span
+                    className="text-xs ailora-mono truncate max-w-[180px]"
+                    data-testid="footprint-subagent-name"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    @{run.subagent_name}
+                  </span>
                 ) : null}
                 {briefVersion > 1 || briefPending ? (
                   <Badge
@@ -1514,123 +1520,31 @@ export function FootprintDetailDialog({
                 </form>
               ) : null}
 
-              {isBudgetPaused && onResumeRun ? (
-                <form
-                  data-testid="footprint-budget-panel"
-                  className="rounded-2xl p-4 space-y-3 text-xs"
+              {errorSummary ? (
+                <div
+                  data-testid="footprint-error-summary"
+                  role="alert"
+                  className="rounded-2xl p-3.5 space-y-1 text-xs"
                   style={{
-                    background: 'var(--ailora-surface-subtle)',
-                    border: '1px solid var(--ailora-border-strong)',
-                  }}
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleBudgetExtendResume();
+                    background:
+                      'color-mix(in srgb, var(--ailora-accent-danger) 8%, var(--ailora-surface-elevated))',
+                    border:
+                      '1px solid color-mix(in srgb, var(--ailora-accent-danger) 28%, var(--ailora-border-subtle))',
+                    color: 'var(--ailora-text-primary)',
                   }}
                 >
-                  <div className="space-y-1">
-                    <div className="font-medium" style={{ color: 'var(--ailora-accent-amber)' }}>
-                      {copy.footprint.budgetPausedTitle}
-                    </div>
-                    {typeof run.spent_cost_usd === 'number' ||
-                    typeof run.max_cost_usd === 'number' ? (
-                      <div style={{ color: 'var(--ailora-text-secondary)' }}>
-                        {copy.footprint.budgetSpentTemplate(
-                          `$${(run.spent_cost_usd ?? 0).toFixed(2)}`,
-                          typeof run.max_cost_usd === 'number'
-                            ? `$${run.max_cost_usd.toFixed(2)}`
-                            : '—',
-                        )}
-                      </div>
-                    ) : null}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {['0.5', '1', '5'].map((preset) => {
-                      const activePreset = budgetAddDraft.trim() === preset;
-                      return (
-                        <button
-                          key={preset}
-                          type="button"
-                          aria-pressed={activePreset}
-                          onClick={() => {
-                            setBudgetAddDraft(preset);
-                            setBudgetError(null);
-                          }}
-                          className="ailora-hit rounded-full px-3 py-1 text-xs border cursor-pointer"
-                          style={{
-                            borderColor: activePreset
-                              ? 'var(--ailora-accent-seal)'
-                              : 'var(--ailora-border-subtle)',
-                            background: activePreset
-                              ? 'color-mix(in srgb, var(--ailora-accent-seal) 10%, var(--ailora-surface-paper))'
-                              : 'var(--ailora-surface-paper)',
-                            color: 'var(--ailora-text-primary)',
-                            fontWeight: activePreset ? 600 : 400,
-                          }}
-                        >
-                          +${preset}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor={budgetInputId} className="block font-medium">
-                      {copy.footprint.budgetAddLabel}
-                    </label>
-                    <input
-                      ref={budgetInputRef}
-                      id={budgetInputId}
-                      type="text"
-                      inputMode="decimal"
-                      value={budgetAddDraft}
-                      aria-invalid={budgetError ? 'true' : 'false'}
-                      aria-describedby={budgetError ? budgetErrorId : undefined}
-                      onChange={(e) => {
-                        setBudgetAddDraft(e.target.value);
-                        if (budgetError) setBudgetError(null);
-                      }}
-                      className="ailora-field w-36 px-3 py-2 text-xs tabular-nums"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor={resumeInstructionId} className="block font-medium">
-                      {copy.footprint.resumeInstructionLabel}
-                    </label>
-                    <input
-                      id={resumeInstructionId}
-                      type="text"
-                      maxLength={2000}
-                      value={resumeInstruction}
-                      placeholder={copy.footprint.resumeInstructionPlaceholder}
-                      onChange={(e) => setResumeInstruction(e.target.value)}
-                      className="ailora-field w-full px-3 py-2 text-xs"
-                    />
-                  </div>
-                  {budgetError ? (
-                    <div
-                      id={budgetErrorId}
-                      role="alert"
-                      style={{ color: 'var(--ailora-accent-danger)' }}
-                    >
-                      {budgetError}
-                    </div>
-                  ) : null}
-                  <button
-                    type="submit"
-                    disabled={controlBusy}
-                    data-testid="footprint-budget-extend-btn"
-                    className="ailora-btn disabled:opacity-50"
-                    style={{
-                      background: 'var(--ailora-accent-seal)',
-                      borderColor: 'var(--ailora-accent-seal)',
-                      color: 'var(--ailora-accent-seal-ink)',
-                    }}
+                  <div
+                    className="font-medium flex items-center gap-1.5"
+                    style={{ color: 'var(--ailora-accent-danger)' }}
                   >
-                    {copy.footprint.budgetExtendAndResumeBtn}
-                  </button>
-                </form>
+                    <AlertCircle size={14} aria-hidden="true" />
+                    <span>{copy.footprint.errorSummaryHeading}</span>
+                  </div>
+                  <p className="m-0 leading-relaxed break-words">{errorSummary}</p>
+                </div>
               ) : null}
 
-              {(canResumeRun || canRedoRun) && !isBudgetPaused ? (
+              {canResumeRun || canRedoRun ? (
                 <div
                   className="rounded-2xl p-3 space-y-1.5 text-xs"
                   style={{
@@ -1659,6 +1573,95 @@ export function FootprintDetailDialog({
               >
                 {renderLiteraryMarkdown(rightMarkdown)}
               </div>
+
+              {selectedKey === 'summary' && agentMessages.length > 0 ? (
+                <section
+                  aria-label={copy.footprint.agentMessagesAria}
+                  data-testid="footprint-agent-messages"
+                  className="rounded-2xl p-3.5 space-y-2.5"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                  }}
+                >
+                  <div
+                    className="text-xs font-medium"
+                    style={{ color: 'var(--ailora-text-secondary)' }}
+                  >
+                    {copy.footprint.agentMessagesHeading(agentMessages.length)}
+                  </div>
+                  <ul className="space-y-2 list-none p-0 m-0">
+                    {agentMessages.map((msg) => {
+                      const fromLabel =
+                        msg.from_role === 'main'
+                          ? copy.footprint.agentMessageRoleMain
+                          : run.subagent_name || copy.footprint.agentMessageRoleSubagent;
+                      const toLabel =
+                        msg.to_role === 'main'
+                          ? copy.footprint.agentMessageRoleMain
+                          : run.subagent_name || copy.footprint.agentMessageRoleSubagent;
+                      const kindLabel = copy.footprint.agentMessageKind[msg.kind];
+                      return (
+                        <li
+                          key={msg.id}
+                          data-testid="footprint-agent-message-item"
+                          data-kind={msg.kind}
+                          className="rounded-xl p-2.5 space-y-1.5 text-xs"
+                          style={{
+                            background: 'var(--ailora-surface-paper)',
+                            border: '1px solid var(--ailora-border-subtle)',
+                          }}
+                        >
+                          <div
+                            className="flex flex-wrap items-center justify-between gap-2"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="font-medium truncate"
+                                style={{ color: 'var(--ailora-text-primary)' }}
+                              >
+                                {fromLabel} → {toLabel}
+                              </span>
+                              <Badge variant={msg.kind === 'error' ? 'destructive' : 'secondary'}>
+                                {kindLabel}
+                              </Badge>
+                            </span>
+                            <time dateTime={msg.created_at} className="shrink-0">
+                              {formatDeskDate(msg.created_at, locale, timezone)}
+                            </time>
+                          </div>
+                          <div
+                            className="ailora-serif text-xs leading-relaxed break-words"
+                            style={{ color: 'var(--ailora-text-primary)' }}
+                          >
+                            {renderLiteraryMarkdown(msg.content)}
+                          </div>
+                          {msg.deliverables && msg.deliverables.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5 pt-0.5">
+                              {msg.deliverables.map((deliv, idx) => (
+                                <span
+                                  key={`${msg.id}-deliv-${idx}`}
+                                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs"
+                                  style={{
+                                    background: 'var(--ailora-surface-subtle)',
+                                    color: 'var(--ailora-text-secondary)',
+                                  }}
+                                >
+                                  <FileText size={12} aria-hidden="true" />
+                                  <span className="truncate max-w-[200px]">
+                                    {deliv.title || deliv.path || deliv.kind}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              ) : null}
 
               {selectedKey === 'summary' && permissionSummaryParts.length > 0 ? (
                 <section

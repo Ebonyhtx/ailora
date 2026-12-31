@@ -23,10 +23,15 @@ import type {
   CharacterAvatarConfig,
   PresetAvatarId,
   RoutineDetailPayload,
+  RunRecord,
   UiPrefs,
   UserStateRecord,
 } from '../lib/types.js';
-import { AiloraWsMultiplexer, type WsConnectionStatus } from '../lib/ws-multiplexer.js';
+import {
+  AiloraWsMultiplexer,
+  type WsConnectionStatus,
+  type WsSubagentStatusFrame,
+} from '../lib/ws-multiplexer.js';
 import {
   authorizationsQueryOptions,
   mcpServersListQueryOptions,
@@ -93,6 +98,8 @@ export interface UseWsSyncBridgeResult {
   readonly isOnline: boolean;
   readonly connectionNotice: ConnectionNotice | null;
   readonly threadAlertsById: Readonly<Record<string, ThreadAlertEntry>>;
+  readonly pendingInboxCountByThread: Readonly<Record<string, number>>;
+  readonly subagentStatusByRunId: Readonly<Record<string, WsSubagentStatusFrame>>;
   readonly dismissThreadAlert: (threadId: string) => void;
   readonly handleReconnectWs: () => void;
 }
@@ -143,6 +150,12 @@ export function useWsSyncBridge({
   );
   const [wsDegraded, setWsDegraded] = useState(false);
   const [threadAlertsById, setThreadAlertsById] = useState<Record<string, ThreadAlertEntry>>({});
+  const [pendingInboxCountByThread, setPendingInboxCountByThread] = useState<
+    Record<string, number>
+  >({});
+  const [subagentStatusByRunId, setSubagentStatusByRunId] = useState<
+    Record<string, WsSubagentStatusFrame>
+  >({});
   const wsHasConnectedRef = useRef(false);
   const lastWsFrameAtRef = useRef<number>(Date.now());
   const activeStreamIdByThreadRef = useRef<Map<string, string>>(new Map());
@@ -239,6 +252,52 @@ export function useWsSyncBridge({
           invalidator.schedule('messages:active', () => {
             void loadMessagesForThread(activeThreadIdRef.current);
           });
+        }
+      } else if (t === 'inbox.enqueued' || t === 'inbox.updated') {
+        const eventThreadId =
+          typeof evt.payload['thread_id'] === 'string' ? evt.payload['thread_id'] : undefined;
+        const pendingCount = evt.payload['pending_count'];
+        if (eventThreadId && typeof pendingCount === 'number' && Number.isFinite(pendingCount)) {
+          setPendingInboxCountByThread((prev) => ({
+            ...prev,
+            [eventThreadId]: Math.max(0, Math.trunc(pendingCount)),
+          }));
+        }
+        if (
+          t === 'inbox.updated' &&
+          evt.payload['status'] === 'processed' &&
+          (!eventThreadId || eventThreadId === activeThreadIdRef.current)
+        ) {
+          invalidator.schedule('messages:active', () => {
+            void loadMessagesForThread(activeThreadIdRef.current);
+          });
+        }
+      } else if (t === 'subagent.status' || t === 'subagent.message') {
+        const eventRunId =
+          typeof evt.payload['run_id'] === 'string' ? evt.payload['run_id'] : evt.entity_id;
+        if (t === 'subagent.status' && typeof evt.payload['status'] === 'string') {
+          if (evt.payload['status'] !== 'running' && eventRunId) {
+            setLiveActivityByRunId((prev) => {
+              if (!(eventRunId in prev)) return prev;
+              const next = { ...prev };
+              delete next[eventRunId];
+              return next;
+            });
+          }
+        }
+        invalidator.scheduleInvalidate('runs', queryKeys.runs.list());
+        if (eventRunId) {
+          const activeRunQuery = queryClient.getQueryCache().find({
+            queryKey: queryKeys.runs.detail(eventRunId),
+            exact: true,
+            type: 'active',
+          });
+          if (activeRunQuery) {
+            invalidator.scheduleInvalidate(
+              `runDetail:${eventRunId}`,
+              queryKeys.runs.detail(eventRunId),
+            );
+          }
         }
       } else if (t === 'run.updated' || t === 'run.step.updated') {
         if (t === 'run.updated') {
@@ -537,23 +596,94 @@ export function useWsSyncBridge({
           return { ...prev, [activity.run_id]: activity };
         });
       },
-      onStreamUpdate: (stream, meta) => {
+      onInboxUpdated: (frame) => {
+        lastWsFrameAtRef.current = Date.now();
+        setPendingInboxCountByThread((prev) => ({
+          ...prev,
+          [frame.thread_id]: frame.pending_count,
+        }));
+        if (frame.status === 'processed' && frame.thread_id === activeThreadIdRef.current) {
+          invalidator.schedule(
+            `messages:${frame.thread_id}`,
+            () => {
+              void loadMessagesForThread(frame.thread_id, { clearStreamOnSettled: false });
+            },
+            32,
+          );
+        }
+      },
+      onSubagentStatus: (frame) => {
+        lastWsFrameAtRef.current = Date.now();
+        setSubagentStatusByRunId((prev) => ({
+          ...prev,
+          [frame.run_id]: frame,
+        }));
+        if (frame.status !== 'running') {
+          setLiveActivityByRunId((prev) => {
+            if (!(frame.run_id in prev)) return prev;
+            const next = { ...prev };
+            delete next[frame.run_id];
+            return next;
+          });
+        }
+        queryClient.setQueryData<{ readonly items: readonly RunRecord[] } | undefined>(
+          queryKeys.runs.list(),
+          (prev) => {
+            if (!prev) return prev;
+            let matched = false;
+            const nextItems = prev.items.map((run) => {
+              if (run.id !== frame.run_id) return run;
+              matched = true;
+              return {
+                ...run,
+                status: frame.status,
+                ...(frame.subagent_name !== undefined
+                  ? { subagent_name: frame.subagent_name }
+                  : {}),
+                ...(frame.template !== undefined ? { template: frame.template } : {}),
+                ...(frame.lane !== undefined ? { lane: frame.lane } : {}),
+                ...(frame.error_summary !== undefined
+                  ? { error_summary: frame.error_summary }
+                  : {}),
+                updated_at: frame.updated_at,
+              };
+            });
+            return matched ? { ...prev, items: nextItems } : prev;
+          },
+        );
+        invalidator.scheduleInvalidate('runs', queryKeys.runs.list());
+        const activeRunQuery = queryClient.getQueryCache().find({
+          queryKey: queryKeys.runs.detail(frame.run_id),
+          exact: true,
+          type: 'active',
+        });
+        if (activeRunQuery) {
+          invalidator.scheduleInvalidate(
+            `runDetail:${frame.run_id}`,
+            queryKeys.runs.detail(frame.run_id),
+          );
+        }
+      },
+      onSubagentMessage: (frame) => {
+        lastWsFrameAtRef.current = Date.now();
+        invalidator.scheduleInvalidate('runs', queryKeys.runs.list());
+        const activeRunQuery = queryClient.getQueryCache().find({
+          queryKey: queryKeys.runs.detail(frame.run_id),
+          exact: true,
+          type: 'active',
+        });
+        if (activeRunQuery) {
+          invalidator.scheduleInvalidate(
+            `runDetail:${frame.run_id}`,
+            queryKeys.runs.detail(frame.run_id),
+          );
+        }
+      },
+      onStreamUpdate: (stream) => {
         lastWsFrameAtRef.current = Date.now();
         if (stream.status !== 'streaming') {
           const trackedStreamId = activeStreamIdByThreadRef.current.get(stream.threadId);
           if (trackedStreamId && trackedStreamId !== stream.streamId) {
-            return;
-          }
-          if (meta?.reason === 'superseded') {
-            if (stream.threadId === activeThreadIdRef.current) {
-              invalidator.schedule(
-                `messages:${stream.threadId}`,
-                () => {
-                  void loadMessagesForThread(stream.threadId, { clearStreamOnSettled: false });
-                },
-                16,
-              );
-            }
             return;
           }
           activeStreamIdByThreadRef.current.delete(stream.threadId);
@@ -849,6 +979,8 @@ export function useWsSyncBridge({
     isOnline,
     connectionNotice,
     threadAlertsById,
+    pendingInboxCountByThread,
+    subagentStatusByRunId,
     dismissThreadAlert,
     handleReconnectWs,
   };

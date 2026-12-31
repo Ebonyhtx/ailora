@@ -19,7 +19,24 @@ export interface ActiveRunsBoardProps {
   readonly nowMs?: number | undefined;
 }
 
+function formatTemplateLabel(template: string, copy: CopyBundle): string {
+  switch (template) {
+    case 'research':
+      return copy.footprint.templateLabels.research;
+    case 'worker':
+      return copy.footprint.templateLabels.worker;
+    case 'browser':
+      return copy.footprint.templateLabels.browser;
+    case 'email':
+      return copy.footprint.templateLabels.email;
+    default:
+      return copy.footprint.templateCustomLabel(template);
+  }
+}
+
 function subtitleForRun(run: RunRecord, copy: CopyBundle): string {
+  const errSummary = (run.error_summary || '').trim();
+  if (errSummary) return errSummary.slice(0, 96);
   const raw = (run.summary_md || run.active_step_name || '')
     .replace(/[#*`>_~[\]]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -31,9 +48,7 @@ function subtitleForRun(run: RunRecord, copy: CopyBundle): string {
   }
   if (raw) return raw.slice(0, 96);
   if (run.status === 'paused') {
-    return run.paused_reason === 'budget_checkpoint'
-      ? copy.footprint.budgetPausedTitle
-      : copy.footprint.pausedSummary;
+    return copy.footprint.pausedSummary;
   }
   if (run.status === 'interrupted') {
     return copy.footprint.interruptedSummary;
@@ -74,8 +89,11 @@ export function ActiveRunsBoard({
       waiting && pending ? formatLongPendingHint(pending.created_at, currentNow, locale) : null;
     const hasExpiredApproval =
       waiting && pendingRequests.length === 0 && expiredWaitingRequests.length > 0;
-    const isBudgetPaused = run.status === 'paused' && run.paused_reason === 'budget_checkpoint';
-    const stopped = !isBudgetPaused && (run.status === 'interrupted' || stuck);
+    const stopped = run.status === 'interrupted' || stuck;
+    const templateLabel = run.template ? formatTemplateLabel(run.template, copy) : null;
+    const laneLabel = run.lane ? copy.footprint.laneLabels[run.lane] : null;
+    const showLaneTag = Boolean(laneLabel && (run.lane === 'cron' || Boolean(run.template)));
+    const errorSummary = (run.error_summary || '').trim();
     const kind = waiting
       ? 'waiting'
       : stuck
@@ -104,15 +122,6 @@ export function ActiveRunsBoard({
         <span className="active-run-badge" data-waiting="true">
           {copy.common.activeWaitingForYou}
         </span>
-      ) : isBudgetPaused ? (
-        <span
-          className="active-run-badge"
-          data-paused="true"
-          data-budget-paused="true"
-          data-testid="active-run-paused"
-        >
-          {copy.footprint.budgetPausedBadge}
-        </span>
       ) : stopped ? (
         <span
           className="active-run-badge"
@@ -131,8 +140,37 @@ export function ActiveRunsBoard({
         </span>
       ) : null,
       meta:
-        urgent || longPendingHint || hasExpiredApproval || pendingRequests.length > 1 ? (
+        templateLabel ||
+        showLaneTag ||
+        errorSummary ||
+        urgent ||
+        longPendingHint ||
+        hasExpiredApproval ||
+        pendingRequests.length > 1 ? (
           <>
+            {templateLabel ? (
+              <span
+                className="active-run-badge"
+                data-template={run.template ?? undefined}
+                data-testid="active-run-template"
+              >
+                {templateLabel}
+              </span>
+            ) : null}
+            {showLaneTag && laneLabel ? (
+              <span className="active-run-badge" data-lane={run.lane} data-testid="active-run-lane">
+                {laneLabel}
+              </span>
+            ) : null}
+            {errorSummary ? (
+              <span
+                className="truncate max-w-full"
+                data-testid="active-run-error-summary"
+                style={{ color: 'var(--ailora-accent-danger)' }}
+              >
+                {errorSummary}
+              </span>
+            ) : null}
             {pendingRequests.length > 1 ? (
               <span data-testid="active-run-waiting">
                 {copy.common.activeMoreItemsTemplate.replace(

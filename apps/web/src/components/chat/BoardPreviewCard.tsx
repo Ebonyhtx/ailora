@@ -3,10 +3,7 @@ import { QueryClientContext, useQuery, type QueryClient } from '@tanstack/react-
 import type { ThemeId } from '@ailora/design-tokens';
 import { MICRO_CARD_SANDBOX } from '@ailora/protocol';
 import { CardBody, CardContainer, CardItem } from '../aceternity/3d-card.js';
-import {
-  AnimatedBadgeAlert as AlertCircle,
-  AnimatedExternalLink as ExternalLink,
-} from '../motion/icons/index.js';
+import { AnimatedExternalLink as ExternalLink } from '../motion/icons/index.js';
 import { SandboxedHtmlFrame } from '../SandboxedHtmlFrame.js';
 import { ailoraApi } from '../../lib/api.js';
 import { buildSandboxedBoardDocument } from '../../lib/board-bridge.js';
@@ -122,7 +119,6 @@ export function BoardPreviewCard({ block, locale, onOpenBoard }: BoardPreviewCar
     fetchedPreview && fetchedPreview.libId === resolvedLibId ? fetchedPreview.html : null;
   const previewHtml = !isBundle ? inlineConfigHtml || fetchedPreviewHtml : null;
 
-  const pendingCheck = block.acceptance_status === 'env_unavailable';
   const previewSrcDoc =
     inView && previewHtml
       ? buildSandboxedBoardDocument(
@@ -145,7 +141,7 @@ export function BoardPreviewCard({ block, locale, onOpenBoard }: BoardPreviewCar
           className="deliverable-doc-card board-preview-card"
           role="button"
           tabIndex={0}
-          aria-label={`${copy.chat.openApp} ${block.title}${pendingCheck ? ` · ${copy.chat.pendingCheckBadge}` : ''}`}
+          aria-label={`${copy.chat.openApp} ${block.title}`}
           onClick={() => onOpenBoard?.(block.board_id)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' || event.key === ' ') {
@@ -185,26 +181,6 @@ export function BoardPreviewCard({ block, locale, onOpenBoard }: BoardPreviewCar
             )}
           </span>
         </div>
-        {pendingCheck ? (
-          <CardItem
-            translateZ={36}
-            className="pointer-events-none"
-            style={{ position: 'absolute', left: 10, top: 10, zIndex: 10 }}
-          >
-            <span
-              className="board-preview-pending"
-              style={{
-                margin: 0,
-                borderRadius: 999,
-                background: 'color-mix(in srgb, var(--ailora-surface-elevated) 92%, transparent)',
-                backdropFilter: 'blur(8px)',
-              }}
-            >
-              <AlertCircle size={13} aria-hidden="true" />
-              <span>{copy.chat.pendingCheckBadge}</span>
-            </span>
-          </CardItem>
-        ) : null}
         <CardItem translateZ={48} className="board-preview-open-pill" aria-hidden="true">
           <span>{copy.chat.openApp}</span>
           <ExternalLink size={13} className="shrink-0" />

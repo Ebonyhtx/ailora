@@ -466,6 +466,49 @@ export class BrowserExtensionBridge {
     return this.isActiveConnection(tokenId, undefined, nowMs);
   }
 
+  /**
+   * Sends a schema-valid async `chat_ack` frame acknowledging `202` message enqueue ONLY.
+   * Under ADR-0123 Pillar E, `chat_ack` never signals stream/turn completion; completion is
+   * delivered strictly via `chat_event` carrying `chat.delta(done: true)` / `chat.error` /
+   * `system.notice`.
+   */
+  sendChatAcceptedAck(
+    tokenId: string,
+    input: {
+      readonly threadId: string;
+      readonly requestId?: string | undefined;
+      readonly userMessageId?: string | undefined;
+    },
+    expectedConnection?: unknown,
+  ): boolean {
+    if (!this.isActiveConnection(tokenId, expectedConnection)) return false;
+    const connection = this.connections.get(tokenId);
+    if (!connection) return false;
+    connection.send({
+      type: 'chat_ack',
+      thread_id: input.threadId,
+      ...(input.requestId ? { request_id: input.requestId } : {}),
+      ...(input.userMessageId ? { user_message_id: input.userMessageId } : {}),
+    });
+    return true;
+  }
+
+  /** Sends a live `chat_event` frame (e.g. `chat.delta`, `chat.error`, `inbox.updated`, `subagent.status`). */
+  sendChatEvent(
+    tokenId: string,
+    frame: Record<string, unknown>,
+    expectedConnection?: unknown,
+  ): boolean {
+    if (!this.isActiveConnection(tokenId, expectedConnection)) return false;
+    const connection = this.connections.get(tokenId);
+    if (!connection) return false;
+    connection.send({
+      type: 'chat_event',
+      frame,
+    });
+    return true;
+  }
+
   handleClientFrame(tokenId: string, rawFrame: unknown, expectedConnection?: unknown): void {
     if (!this.isActiveConnection(tokenId, expectedConnection)) return;
     const parsed = BrowserBridgeClientFrameSchema.safeParse(rawFrame);

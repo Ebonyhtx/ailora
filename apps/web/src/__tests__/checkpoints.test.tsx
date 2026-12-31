@@ -1082,6 +1082,73 @@ describe('ADR-0049 active runs board', () => {
     expect(within(history).getByText('已结束的待检应用')).toBeTruthy();
   });
 
+  it('displays all 4 built-in subagent templates, custom templates, lane badges, and error_summary in ActiveRunsBoard', () => {
+    const copy = getCopy('zh-CN');
+    const runs: RunRecord[] = [
+      runRecord({
+        id: 'run_tpl_research',
+        status: 'running',
+        title: '资料调研',
+        template: 'research',
+        lane: 'interactive',
+      }),
+      runRecord({
+        id: 'run_tpl_worker',
+        status: 'running',
+        title: '工程构建',
+        template: 'worker',
+        lane: 'interactive',
+      }),
+      runRecord({
+        id: 'run_tpl_browser',
+        status: 'running',
+        title: '网页操作',
+        template: 'browser',
+        lane: 'interactive',
+      }),
+      runRecord({
+        id: 'run_tpl_email',
+        status: 'running',
+        title: '邮件草拟',
+        template: 'email',
+        lane: 'cron',
+      }),
+      runRecord({
+        id: 'run_tpl_custom',
+        status: 'paused',
+        title: '自定义复盘',
+        template: 'weekly-reviewer',
+        lane: 'cron',
+        error_summary: 'Source API timed out',
+      }),
+    ];
+    render(
+      <ActiveRunsBoard
+        runs={runs}
+        requests={[]}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        onInspectRun={vi.fn()}
+        nowMs={NOW}
+      />,
+    );
+    const templates = screen.getAllByTestId('active-run-template').map((el) => el.textContent);
+    expect(templates).toEqual(
+      expect.arrayContaining([
+        copy.footprint.templateLabels.research,
+        copy.footprint.templateLabels.worker,
+        copy.footprint.templateLabels.browser,
+        copy.footprint.templateLabels.email,
+        copy.footprint.templateCustomLabel('weekly-reviewer'),
+      ]),
+    );
+    const lanes = screen.getAllByTestId('active-run-lane').map((el) => el.textContent);
+    expect(lanes).toContain(copy.footprint.laneLabels.interactive);
+    expect(lanes).toContain(copy.footprint.laneLabels.cron);
+    expect(screen.getByTestId('active-run-error-summary').textContent).toBe('Source API timed out');
+  });
+
   it('lets the user dismiss a settled needs_attention prompt from the companion header', async () => {
     const onDismissAttention = vi.fn().mockRejectedValueOnce(new Error('network down'));
     render(

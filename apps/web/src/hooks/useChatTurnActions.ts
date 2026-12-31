@@ -98,7 +98,6 @@ export interface UseChatTurnActionsOptions {
   readonly setActiveBoardId: Dispatch<SetStateAction<string | null>>;
   readonly setSelectedLibraryItemId: Dispatch<SetStateAction<string | null>>;
   readonly setReceiptMessageId: Dispatch<SetStateAction<string | null>>;
-  readonly setPendingBudgetResumeInstruction: (instruction: string | undefined) => void;
   readonly composerIslandRef: MutableRefObject<ComposerHandle | null>;
   readonly composerDraftRef: MutableRefObject<ComposerDraft>;
   readonly runComposerOp: (op: (handle: ComposerHandle) => void) => void;
@@ -107,14 +106,13 @@ export interface UseChatTurnActionsOptions {
     options?: { readonly skipViewSwitch?: boolean },
   ) => void;
   readonly handleSelectThread: (threadId: string) => void;
-  readonly openInspectRun: (runId: string) => void;
+  readonly openInspectRun?: ((runId: string) => void) | undefined;
   readonly handlePauseRun: (runId: string) => Promise<void>;
   readonly handleResumeRun: (
     runId: string,
     input?: {
       readonly mode?: 'resume' | 'redo' | undefined;
       readonly instruction?: string | undefined;
-      readonly additional_budget_usd?: number | undefined;
     },
   ) => Promise<void>;
   readonly handleSteerRun: (runId: string, instruction: string) => Promise<void>;
@@ -328,14 +326,17 @@ export function useThreadMessages(
         }
 
         setMessages((prev) => {
+          const seenIds = new Set(res.items.map((m) => m.id));
           const seenMuts = new Set(confirmedMuts);
           for (const e of extras) {
+            seenIds.add(e.id);
             if (e.client_mutation_id) seenMuts.add(e.client_mutation_id);
           }
           const survivingLocals = prev.filter(
             (m) =>
               m.id.startsWith('local_') &&
               m.thread_id === threadId &&
+              !seenIds.has(m.id) &&
               (!m.client_mutation_id || !seenMuts.has(m.client_mutation_id)),
           );
           return [...res.items, ...extras, ...survivingLocals];
@@ -438,13 +439,11 @@ export function useChatTurnActions({
   setActiveBoardId,
   setSelectedLibraryItemId,
   setReceiptMessageId,
-  setPendingBudgetResumeInstruction,
   composerIslandRef,
   composerDraftRef,
   runComposerOp,
   seedComposerIdempotent,
   handleSelectThread,
-  openInspectRun,
   handlePauseRun,
   handleResumeRun,
   handleSteerRun,
@@ -587,15 +586,10 @@ export function useChatTurnActions({
           } else if (cmd === 'steer') {
             await handleSteerRun(targetRun.id, arg);
           } else if (cmd === 'resume') {
-            if (targetRun.status === 'paused' && targetRun.paused_reason === 'budget_checkpoint') {
-              setPendingBudgetResumeInstruction(arg || undefined);
-              openInspectRun(targetRun.id);
-            } else {
-              await handleResumeRun(targetRun.id, {
-                mode: 'resume',
-                ...(arg ? { instruction: arg } : {}),
-              });
-            }
+            await handleResumeRun(targetRun.id, {
+              mode: 'resume',
+              ...(arg ? { instruction: arg } : {}),
+            });
           } else if (cmd === 'redo') {
             await handleResumeRun(targetRun.id, {
               mode: 'redo',
@@ -659,7 +653,7 @@ export function useChatTurnActions({
         delete next[targetThreadId];
         return next;
       });
-      if (!isOfflineNow) {
+      if (!isOfflineNow && !(targetThreadId in useStreamStore.getState().byThread)) {
         useStreamStore.getState().setThreadStream(targetThreadId, '');
       }
 
@@ -708,6 +702,7 @@ export function useChatTurnActions({
         created_at: optimistic.created_at,
       });
 
+      let asyncAccepted = false;
       try {
         if (isOfflineNow) {
           await enqueueOffline();
@@ -720,6 +715,40 @@ export function useChatTurnActions({
           ...(quoteToSend ? { quote: quoteToSend } : {}),
           client_mutation_id: mutationId,
         });
+        if (outcome && 'accepted' in outcome && outcome.accepted === true) {
+          asyncAccepted = true;
+          const confirmedId = outcome.message_id;
+          setMessages((prev) => {
+            const alreadyPresent = prev.some((m) => m.id === confirmedId);
+            if (alreadyPresent) {
+              return prev.filter((m) => m.id !== optimistic.id);
+            }
+            return prev.map((m) =>
+              m.id === optimistic.id
+                ? {
+                    ...m,
+                    id: confirmedId,
+                    created_at: outcome.created_at || m.created_at,
+                    pending_sync: false,
+                    sync_status: undefined,
+                    sync_error: undefined,
+                  }
+                : m,
+            );
+          });
+          removePendingSendMirror(mutationId);
+          activeSendMutationsByThreadRef.current.get(targetThreadId)?.delete(mutationId);
+          await Promise.all([
+            loadMessagesForThread(targetThreadId, { clearStreamOnSettled: false }),
+            queryClient.invalidateQueries({
+              queryKey: queryKeys.threads.list(true),
+              exact: true,
+              refetchType: 'active',
+            }),
+          ]);
+          return;
+        }
+
         if (outcome?.error) {
           setTurnErrorByThread((prev) => ({ ...prev, [targetThreadId]: outcome.error! }));
         }
@@ -860,7 +889,7 @@ export function useChatTurnActions({
       } finally {
         const setForThread = activeSendMutationsByThreadRef.current.get(targetThreadId);
         setForThread?.delete(mutationId);
-        if (!setForThread || setForThread.size === 0) {
+        if (!asyncAccepted && (!setForThread || setForThread.size === 0)) {
           useStreamStore.getState().clearThreadStream(targetThreadId);
         }
         activeSendsRef.current = Math.max(0, activeSendsRef.current - 1);
@@ -879,12 +908,10 @@ export function useChatTurnActions({
       handleSteerRun,
       loadMessagesForThread,
       locale,
-      openInspectRun,
       outboxRef,
       queryClient,
       runs,
       setMessages,
-      setPendingBudgetResumeInstruction,
       setTurnErrorByThread,
       showTransientNote,
     ],

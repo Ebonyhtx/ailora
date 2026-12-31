@@ -2,10 +2,17 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
   safeJsonParse,
+  type AgentMessageKind,
+  type AgentMessageRole,
   type EventLogEntry,
   type PresenceState,
   type ProgressState,
+  type RunLane,
   type RunLiveActivity,
+  type RunStatus,
+  type SubagentTemplate,
+  type ThreadInboxKind,
+  type ThreadInboxStatus,
   type WsServerFrame,
 } from '@ailora/protocol';
 
@@ -181,6 +188,83 @@ export class RealtimeWsHub {
     this.broadcastFrame({
       kind: 'run.activity',
       activity,
+    });
+  }
+
+  emitInboxUpdated(input: {
+    readonly threadId: string;
+    readonly inboxItemId: string;
+    readonly inboxKind: ThreadInboxKind;
+    readonly status: ThreadInboxStatus;
+    readonly pendingCount: number;
+    readonly updatedAt?: string | undefined;
+  }): void {
+    this.broadcastFrame({
+      kind: 'inbox.updated',
+      thread_id: input.threadId,
+      inbox_item_id: input.inboxItemId,
+      inbox_kind: input.inboxKind,
+      status: input.status,
+      pending_count: Math.max(0, Math.trunc(input.pendingCount)),
+      updated_at: input.updatedAt ?? new Date().toISOString(),
+    });
+  }
+
+  emitSubagentStatus(input: {
+    readonly threadId: string;
+    readonly runId: string;
+    readonly subagentName?: string | null | undefined;
+    readonly template?: SubagentTemplate | null | undefined;
+    readonly lane?: RunLane | undefined;
+    readonly status: RunStatus;
+    readonly activeCount: number;
+    readonly errorSummary?: string | undefined;
+    readonly updatedAt?: string | undefined;
+  }): void {
+    const errorSummary =
+      typeof input.errorSummary === 'string' && input.errorSummary.trim().length > 0
+        ? input.errorSummary.trim().slice(0, 400)
+        : undefined;
+    this.broadcastFrame({
+      kind: 'subagent.status',
+      thread_id: input.threadId,
+      run_id: input.runId,
+      ...(input.subagentName !== undefined ? { subagent_name: input.subagentName } : {}),
+      ...(input.template !== undefined ? { template: input.template } : {}),
+      ...(input.lane !== undefined ? { lane: input.lane } : {}),
+      status: input.status,
+      active_count: Math.max(0, Math.trunc(input.activeCount)),
+      ...(errorSummary !== undefined ? { error_summary: errorSummary } : {}),
+      updated_at: input.updatedAt ?? new Date().toISOString(),
+    });
+  }
+
+  emitSubagentMessage(input: {
+    readonly threadId: string;
+    readonly runId: string;
+    readonly messageId: string;
+    readonly subagentName?: string | null | undefined;
+    readonly fromRole: AgentMessageRole;
+    readonly toRole: AgentMessageRole;
+    readonly messageKind: AgentMessageKind;
+    readonly summaryPreview?: string | undefined;
+    readonly createdAt?: string | undefined;
+  }): void {
+    const summaryPreview =
+      typeof input.summaryPreview === 'string' && input.summaryPreview.trim().length > 0
+        ? input.summaryPreview.trim().slice(0, 400)
+        : undefined;
+    this.broadcastFrame({
+      kind: 'subagent.message',
+      thread_id: input.threadId,
+      run_id: input.runId,
+      message_id: input.messageId,
+      ...(input.subagentName !== undefined ? { subagent_name: input.subagentName } : {}),
+      from_role: input.fromRole,
+      to_role: input.toRole,
+      message_kind: input.messageKind,
+      ...(summaryPreview !== undefined ? { summary_preview: summaryPreview } : {}),
+      created_at: input.createdAt ?? new Date().toISOString(),
     });
   }
 

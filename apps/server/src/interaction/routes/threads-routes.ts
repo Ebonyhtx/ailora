@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
@@ -9,15 +10,23 @@ import {
   DeclarativeUiComponentSchema,
   DeliveryIntentSchema,
   MAX_USER_REQUEST_CHARS,
+  PostThreadMessageAcceptedSchema,
   safeJsonParse,
+  stripInlineMarkdownForPlainTitle,
   toolsForProfileNames,
   validateDeclarativeAnswer,
+  type PostThreadMessageAccepted,
 } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../../db/index.js';
+import {
+  countPendingByThread,
+  findInboxItemByClientMessageId,
+} from '../../db/thread-inbox-store.js';
 import { reassignThreadOwnedGoalsAndRoutines } from '../../orchestrator/index.js';
 import { buildThreadContextStatus } from '../../steward/index.js';
 import { estimateThreadBaseBudgetParts } from '../agent-core.js';
 import { serializeMainToolDefinitionsForBudget } from '../tool-budget.js';
+import { resolveTurnControl } from '../turn-control.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 const CreateThreadSchema = z
@@ -63,6 +72,106 @@ const PostMessageSchema = z
     delivery_intent: DeliveryIntentSchema.optional(),
   })
   .strict();
+
+interface ResolvedAttachmentMeta {
+  readonly library_item_id: string;
+  readonly title: string;
+  readonly mime_type: string;
+  readonly artifact_kind: string;
+  readonly bytes: number;
+}
+
+function resolveAttachmentMetaList(
+  db: DatabaseSync,
+  attachments: readonly { readonly library_item_id: string }[] | undefined,
+): ResolvedAttachmentMeta[] {
+  if (!attachments || attachments.length === 0) return [];
+  const results: ResolvedAttachmentMeta[] = [];
+  for (const ref of attachments) {
+    const row = db
+      .prepare(
+        'SELECT id, title, mime_type, artifact_kind, bytes FROM library_items WHERE id = ? AND deleted_at IS NULL',
+      )
+      .get(ref.library_item_id) as
+      | { id: string; title: string; mime_type: string; artifact_kind: string; bytes: number }
+      | undefined;
+    if (!row) continue;
+    results.push({
+      library_item_id: row.id,
+      title: row.title,
+      mime_type: row.mime_type,
+      artifact_kind: row.artifact_kind,
+      bytes: row.bytes,
+    });
+  }
+  return results;
+}
+
+function deriveConciseBranchTitle(seedText: string): string {
+  const clean = stripInlineMarkdownForPlainTitle(
+    seedText
+      .replace(/^(?:我想让你帮我关注[:：\s]*|请帮我|帮我|Ailora[，,\s]*)/i, '')
+      .replace(/[\r\n]+/g, ' '),
+  );
+  if (!clean) return '新对话';
+  return clean.length > 14 ? `${clean.slice(0, 14)}…` : clean;
+}
+
+function isPlaceholderBranchTitle(title: string): boolean {
+  const t = title.trim();
+  return (
+    t.length === 0 || t === '新支线' || t === '新对话' || t === 'New Branch' || t === 'Untitled'
+  );
+}
+
+function dismissPendingNonBlockingCardsInTx(
+  db: DatabaseSync,
+  threadId: string,
+  nowIso: string,
+): void {
+  const pendingCards = db
+    .prepare(
+      `SELECT id, message_id FROM interaction_cards
+       WHERE thread_id = ? AND status = 'pending' AND blocks_presence = 0`,
+    )
+    .all(threadId) as Array<{ id: string; message_id: string }>;
+
+  for (const card of pendingCards) {
+    db.prepare(
+      `UPDATE interaction_cards
+       SET status = 'dismissed', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
+       WHERE id = ?`,
+    ).run(nowIso, nowIso, card.id);
+    const msgRow = db
+      .prepare('SELECT content_json FROM messages WHERE id = ?')
+      .get(card.message_id) as { content_json: string } | undefined;
+    if (msgRow) {
+      try {
+        const obj = JSON.parse(msgRow.content_json) as Record<string, unknown>;
+        obj['status'] = 'dismissed';
+        obj['resolved_at'] = nowIso;
+        db.prepare('UPDATE messages SET content_json = ? WHERE id = ?').run(
+          JSON.stringify(obj),
+          card.message_id,
+        );
+      } catch {
+        // Ignore malformed card JSON.
+      }
+    }
+    appendEventLog(db, {
+      eventType: 'card.updated',
+      entityType: 'card',
+      entityId: card.id,
+      payload: {
+        card_id: card.id,
+        message_id: card.message_id,
+        thread_id: threadId,
+        status: 'dismissed',
+      },
+      createdAt: nowIso,
+    });
+  }
+}
 
 export function readThreadsPayload(
   deps: InteractionRouteDeps,
@@ -206,7 +315,7 @@ export function registerThreadsRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     return c.json(deps.db.prepare('SELECT * FROM threads WHERE id = ?').get(id));
   });
 
-  app.delete('/api/threads/:id', (c) => {
+  app.delete('/api/threads/:id', async (c) => {
     const id = c.req.param('id');
     const row = deps.db.prepare('SELECT kind FROM threads WHERE id = ?').get(id) as
       { kind: string } | undefined;
@@ -219,6 +328,13 @@ export function registerThreadsRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
         'ERR_CONFLICT',
         'Workspace threads cannot be deleted directly; delete the owning Goal or App instead',
       );
+    }
+    deps.router.stopThreadGeneration(id);
+    const inboxStop = deps.inboxCoordinator
+      ? await deps.inboxCoordinator.stopThread(id, { cascade: true, reason: 'thread_deleted' })
+      : null;
+    if (!inboxStop?.cascaded && deps.onCascadeStopThread) {
+      await deps.onCascadeStopThread(id, 'thread_deleted');
     }
     withImmediateTx(deps.db, () => {
       const nowIso = new Date().toISOString();
@@ -386,23 +502,278 @@ export function registerThreadsRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
   });
 
   app.post('/api/threads/:id/messages', async (c) => {
+    const threadId = c.req.param('id');
     const body = await parseJsonRequest(c, PostMessageSchema);
-    const outcome = await deps.router.handleUserTurn({
-      threadId: c.req.param('id'),
-      text: body.text,
-      attachments: body.attachments,
-      refs: body.refs,
-      quote: body.quote,
-      clientMutationId: body.client_mutation_id,
-      traceId: c.get('traceId'),
-      forceDurableRun: body.force_durable_run,
-      deliveryIntent: body.delivery_intent,
-    });
-    return c.json(outcome, outcome.deduplicated ? 200 : 201);
+    const inboxCoordinator = deps.inboxCoordinator;
+
+    if (!inboxCoordinator) {
+      const outcome = await deps.router.handleUserTurn({
+        threadId,
+        text: body.text,
+        attachments: body.attachments,
+        refs: body.refs,
+        quote: body.quote,
+        clientMutationId: body.client_mutation_id,
+        traceId: c.get('traceId'),
+        forceDurableRun: body.force_durable_run,
+        deliveryIntent: body.delivery_intent,
+      });
+      return c.json(outcome, outcome.deduplicated ? 200 : 201);
+    }
+
+    const cleanText = body.text.trim();
+    const resolvedAttachments = resolveAttachmentMetaList(deps.db, body.attachments);
+    const resolvedRefs = Array.isArray(body.refs) ? body.refs.slice(0, 12) : [];
+    if (!cleanText && resolvedAttachments.length === 0 && resolvedRefs.length === 0) {
+      throw new AiloraError('ERR_VALIDATION', 'Message text, reference, or attachment is required');
+    }
+
+    const threadRow = deps.db
+      .prepare('SELECT id, kind, title FROM threads WHERE id = ?')
+      .get(threadId) as { id: string; kind: string; title: string } | undefined;
+    if (!threadRow) {
+      throw new AiloraError('ERR_NOT_FOUND', `Thread "${threadId}" not found`);
+    }
+
+    const nowIso = new Date().toISOString();
+    const control = resolveTurnControl(cleanText);
+    if (control.kind === 'stop' && resolvedAttachments.length === 0 && resolvedRefs.length === 0) {
+      const persisted = withImmediateTx(deps.db, () => {
+        if (body.client_mutation_id) {
+          const existing = deps.db
+            .prepare('SELECT * FROM messages WHERE client_mutation_id = ?')
+            .get(body.client_mutation_id) as Record<string, unknown> | undefined;
+          if (existing) {
+            return { deduplicated: true, userMessage: existing };
+          }
+        }
+        const userMsgId = `msg_${randomUUID()}`;
+        const contentObj: Record<string, unknown> = { text: cleanText };
+        deps.db
+          .prepare(
+            `INSERT INTO messages (
+               id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at,
+               cited_claim_ids_json
+             ) VALUES (?, ?, 'user', ?, ?, NULL, 0, ?, '[]')`,
+          )
+          .run(
+            userMsgId,
+            threadId,
+            JSON.stringify(contentObj),
+            body.client_mutation_id ?? null,
+            nowIso,
+          );
+        deps.db.prepare('UPDATE threads SET updated_at = ? WHERE id = ?').run(nowIso, threadId);
+        appendEventLog(deps.db, {
+          eventType: 'message.created',
+          entityType: 'message',
+          entityId: userMsgId,
+          payload: {
+            message_id: userMsgId,
+            thread_id: threadId,
+            role: 'user',
+            content: contentObj,
+          },
+          createdAt: nowIso,
+        });
+        const created = deps.db
+          .prepare('SELECT * FROM messages WHERE id = ?')
+          .get(userMsgId) as Record<string, unknown>;
+        return { deduplicated: false, userMessage: created };
+      });
+      if (persisted.deduplicated) {
+        return c.json(
+          {
+            deduplicated: true,
+            kind: 'system_notice' as const,
+            userMessage: persisted.userMessage,
+            notice: { notice: 'turn_stopped' as const },
+          },
+          200,
+        );
+      }
+      const inboxStop = await inboxCoordinator.stopThread(threadId, {
+        cascade: true,
+        reason: 'user_stopped',
+      });
+      const routerStop = deps.router.stopThreadGeneration(threadId, nowIso);
+      let cascaded = inboxStop.cascaded;
+      if (!cascaded && deps.onCascadeStopThread) {
+        await deps.onCascadeStopThread(threadId, 'user_stopped');
+        cascaded = true;
+      }
+      const noticeCode =
+        inboxStop.stopped || routerStop.stopped
+          ? ('turn_stopped' as const)
+          : cascaded
+            ? ('run_stopped' as const)
+            : ('no_active_turn' as const);
+      deps.wsHub.emitPresence('idle', nowIso);
+      deps.wsHub.broadcastFrame({
+        kind: 'system.notice',
+        thread_id: threadId,
+        notice: noticeCode,
+      });
+      deps.wsHub.flushPendingEvents();
+      return c.json(
+        {
+          deduplicated: false,
+          kind: 'system_notice' as const,
+          userMessage: persisted.userMessage,
+          notice: { notice: noticeCode },
+          stopped: inboxStop.stopped || routerStop.stopped,
+        },
+        200,
+      );
+    }
+
+    const result = withImmediateTx(
+      deps.db,
+      (): { readonly status: 200 | 202; readonly payload: PostThreadMessageAccepted } => {
+        if (body.client_mutation_id) {
+          const existingMsg = deps.db
+            .prepare('SELECT id, thread_id, created_at FROM messages WHERE client_mutation_id = ?')
+            .get(body.client_mutation_id) as
+            { id: string; thread_id: string; created_at: string } | undefined;
+          const existingInbox = findInboxItemByClientMessageId(
+            deps.db,
+            threadId,
+            body.client_mutation_id,
+          );
+          if (existingMsg || existingInbox) {
+            const payload = PostThreadMessageAcceptedSchema.parse({
+              accepted: true,
+              deduplicated: true,
+              thread_id: threadId,
+              message_id: existingMsg?.id ?? existingInbox?.source_message_id ?? existingInbox!.id,
+              inbox_item_id: existingInbox?.id ?? existingMsg!.id,
+              inbox_status: existingInbox?.status ?? 'processed',
+              queued_ahead: countPendingByThread(deps.db, threadId),
+              active_turn: inboxCoordinator.isThreadActive(threadId),
+              created_at: existingMsg?.created_at ?? existingInbox!.created_at,
+            });
+            return { status: 200, payload };
+          }
+        }
+
+        const userMsgId = `msg_${randomUUID()}`;
+        const contentObj: Record<string, unknown> = {
+          text: cleanText,
+          ...(body.quote ? { quote: body.quote } : {}),
+          ...(resolvedAttachments.length > 0 ? { attachments: resolvedAttachments } : {}),
+          ...(resolvedRefs.length > 0 ? { refs: resolvedRefs } : {}),
+        };
+        deps.db
+          .prepare(
+            `INSERT INTO messages (
+               id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at,
+               cited_claim_ids_json
+             ) VALUES (?, ?, 'user', ?, ?, NULL, 0, ?, '[]')`,
+          )
+          .run(
+            userMsgId,
+            threadId,
+            JSON.stringify(contentObj),
+            body.client_mutation_id ?? null,
+            nowIso,
+          );
+        deps.db.prepare('UPDATE threads SET updated_at = ? WHERE id = ?').run(nowIso, threadId);
+
+        if (threadRow.kind === 'branch' && isPlaceholderBranchTitle(threadRow.title)) {
+          const fallbackTitleSeed =
+            cleanText ||
+            [
+              ...resolvedRefs.map((r) => `[${r.title}]`),
+              ...resolvedAttachments.map((a) => `[${a.title}]`),
+            ].join(' ');
+          const quickTitle = deriveConciseBranchTitle(fallbackTitleSeed);
+          deps.db
+            .prepare('UPDATE threads SET title = ?, updated_at = ? WHERE id = ?')
+            .run(quickTitle, nowIso, threadId);
+          appendEventLog(deps.db, {
+            eventType: 'settings.updated',
+            entityType: 'thread',
+            entityId: threadId,
+            payload: { thread_id: threadId, title: quickTitle },
+            createdAt: nowIso,
+          });
+        }
+
+        dismissPendingNonBlockingCardsInTx(deps.db, threadId, nowIso);
+
+        appendEventLog(deps.db, {
+          eventType: 'message.created',
+          entityType: 'message',
+          entityId: userMsgId,
+          payload: {
+            message_id: userMsgId,
+            thread_id: threadId,
+            role: 'user',
+            content: contentObj,
+          },
+          createdAt: nowIso,
+        });
+
+        const enqueued = inboxCoordinator.enqueue({
+          threadId,
+          kind: 'user_message',
+          senderRole: 'user',
+          sourceMessageId: userMsgId,
+          clientMessageId: body.client_mutation_id,
+          priority: 0,
+          payload: {
+            text: cleanText,
+            ...(resolvedAttachments.length > 0 ? { attachments: resolvedAttachments } : {}),
+            ...(resolvedRefs.length > 0 ? { refs: resolvedRefs } : {}),
+            ...(body.quote ? { quote: body.quote } : {}),
+            ...(body.delivery_intent ? { delivery_intent: body.delivery_intent } : {}),
+            trace_id: c.get('traceId'),
+          },
+          nowIso,
+        });
+
+        const payload = PostThreadMessageAcceptedSchema.parse({
+          accepted: true,
+          deduplicated: enqueued.deduplicated,
+          thread_id: threadId,
+          message_id: userMsgId,
+          inbox_item_id: enqueued.item.id,
+          inbox_status: enqueued.item.status,
+          queued_ahead: enqueued.queuedAhead,
+          active_turn: enqueued.activeTurn,
+          created_at: nowIso,
+        });
+        return { status: enqueued.deduplicated ? 200 : 202, payload };
+      },
+    );
+
+    return c.json(result.payload, result.status);
   });
 
-  app.post('/api/threads/:id/stop', (c) => {
-    return c.json(deps.router.stopThreadGeneration(c.req.param('id')));
+  app.post('/api/threads/:id/stop', async (c) => {
+    const threadId = c.req.param('id');
+    const nowIso = new Date().toISOString();
+    const inboxStop = deps.inboxCoordinator
+      ? await deps.inboxCoordinator.stopThread(threadId, {
+          cascade: true,
+          reason: 'user_stopped',
+        })
+      : null;
+    const routerStop = deps.router.stopThreadGeneration(threadId, nowIso);
+    let cascaded = inboxStop?.cascaded ?? false;
+    if (!cascaded && deps.onCascadeStopThread) {
+      await deps.onCascadeStopThread(threadId, 'user_stopped');
+      cascaded = true;
+    }
+    const stopped = Boolean(inboxStop?.stopped || routerStop.stopped);
+    if (stopped) {
+      deps.wsHub.emitPresence('idle', nowIso);
+    }
+    return c.json({
+      stopped,
+      streamId: routerStop.streamId,
+      cascaded,
+    });
   });
 
   app.post('/api/messages/:id/declarative-blocks/:blockId/answer', async (c) => {

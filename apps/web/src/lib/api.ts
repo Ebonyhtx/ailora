@@ -7,6 +7,7 @@ import {
   type DeliveryIntent,
   type EventLogEntry,
   type OutboxMutation,
+  type PostThreadMessageAccepted,
   type ProgressState,
   type RunLiveActivity,
   type SystemNotice,
@@ -189,6 +190,22 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
 
   return parsed as T;
 }
+
+export type PostThreadMessageResponse =
+  | PostThreadMessageAccepted
+  | {
+      readonly accepted?: false | undefined;
+      readonly deduplicated: boolean;
+      readonly kind: 'durable_run' | 'direct_reply' | 'system_notice' | 'turn_error';
+      readonly userMessage: MessageRecord;
+      readonly replyMessage?: MessageRecord | undefined;
+      readonly run?: RunRecord | undefined;
+      readonly streamId?: string | undefined;
+      readonly notice?: SystemNotice | undefined;
+      readonly error?: TurnErrorState | undefined;
+      readonly superseded?: boolean | undefined;
+      readonly stopped?: boolean | undefined;
+    };
 
 export type DeskBootstrapPayload =
   | {
@@ -522,18 +539,7 @@ export const ailoraApi = {
       force_durable_run?: boolean | undefined;
       delivery_intent?: DeliveryIntent | undefined;
     },
-  ): Promise<{
-    deduplicated: boolean;
-    kind: 'durable_run' | 'direct_reply' | 'system_notice' | 'turn_error';
-    userMessage: MessageRecord;
-    replyMessage?: MessageRecord | undefined;
-    run?: RunRecord | undefined;
-    streamId?: string | undefined;
-    notice?: SystemNotice | undefined;
-    error?: TurnErrorState | undefined;
-    superseded?: boolean | undefined;
-    stopped?: boolean | undefined;
-  }> {
+  ): Promise<PostThreadMessageResponse> {
     const body = JSON.stringify(input);
     return requestJson(`/api/threads/${encodeURIComponent(threadId)}/messages`, {
       method: 'POST',
@@ -988,7 +994,6 @@ export const ailoraApi = {
     input?: {
       readonly mode?: 'resume' | 'redo' | undefined;
       readonly instruction?: string | undefined;
-      readonly additional_budget_usd?: number | undefined;
     },
   ): Promise<{
     readonly ok: boolean;

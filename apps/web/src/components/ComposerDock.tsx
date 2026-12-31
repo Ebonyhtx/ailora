@@ -1049,31 +1049,23 @@ export function ComposerDock({
               <Tooltip label={copy.composerStop}>
                 <button
                   type="button"
-                  className={
-                    canSend
-                      ? 'icon-btn composer-stop-btn shrink-0'
-                      : 'icon-btn icon-btn-seal composer-send-btn shrink-0'
-                  }
+                  className="icon-btn composer-stop-btn shrink-0"
                   aria-label={copy.composerStop}
                   data-streaming-stop="true"
                   onClick={onStop}
-                  onPointerMove={!canSend ? sendMagnet.onPointerMove : undefined}
-                  onPointerLeave={!canSend ? sendMagnet.onPointerLeave : undefined}
                 >
-                  <span className={!canSend ? 'composer-send-magnet' : undefined}>
-                    <Stop size={15} fill="currentColor" aria-hidden="true" />
-                  </span>
+                  <Stop size={15} fill="currentColor" aria-hidden="true" />
                 </button>
               </Tooltip>
             ) : null}
 
             {canSend ? (
-              <Tooltip label={streaming ? copy.composerSendInterrupt : copy.composerSend}>
+              <Tooltip label={streaming ? copy.composerSendQueue : copy.composerSend}>
                 <button
                   type="button"
                   className="icon-btn icon-btn-seal composer-send-btn shrink-0"
                   aria-label={copy.composerSend}
-                  data-streaming-interrupt={streaming ? 'true' : undefined}
+                  data-streaming-queue={streaming ? 'true' : undefined}
                   onClick={onSend}
                   onPointerMove={sendMagnet.onPointerMove}
                   onPointerLeave={sendMagnet.onPointerLeave}

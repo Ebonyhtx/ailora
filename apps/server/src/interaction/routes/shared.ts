@@ -6,6 +6,7 @@ import { AiloraError, safeJsonParse, type RunLiveActivity } from '@ailora/protoc
 import type { ConnectorPolicyStore, PreapprovalStore } from '../../approval/index.js';
 import type { AuthenticatedSession } from '../auth.js';
 import type { CreateInteractionAppDeps } from '../app.js';
+import type { ThreadCascadeStopHook, ThreadInboxCoordinator } from '../thread-inbox-coordinator.js';
 import type { FetchRemoteSkillSourceFn } from '../workspace-tools.js';
 
 export const SESSION_COOKIE_NAME = 'ailora_session';
@@ -41,6 +42,10 @@ export type InteractionRouteDeps = CreateInteractionAppDeps & {
   readonly preapprovalStore: PreapprovalStore;
   readonly getRunLiveActivity?: ((runId: string) => RunLiveActivity | null) | undefined;
   readonly skillFetchSource?: FetchRemoteSkillSourceFn | undefined;
+  /** Optional ADR-0123 Lane 1 async inbox coordinator (wired by Integrator in `app.ts`). */
+  readonly inboxCoordinator?: ThreadInboxCoordinator | undefined;
+  /** Optional ADR-0123 thread cascade-stop cleanup hook (invoked on explicit stop or thread delete). */
+  readonly onCascadeStopThread?: ThreadCascadeStopHook | undefined;
 };
 
 export function friendlyConnectorLabel(connector: string): string {

@@ -223,7 +223,6 @@ function AppShell() {
     setActiveBoardId: nav.setActiveBoardId,
     setSelectedLibraryItemId: nav.setSelectedLibraryItemId,
     setReceiptMessageId: modals.setReceiptMessageId,
-    setPendingBudgetResumeInstruction: inspect.setPendingBudgetResumeInstruction,
     composerIslandRef: nav.composerIslandRef,
     composerDraftRef: nav.composerDraftRef,
     runComposerOp: nav.runComposerOp,
@@ -1223,7 +1222,6 @@ function AppShell() {
               onPauseRun={inspect.handlePauseRun}
               onResumeRun={inspect.handleResumeRun}
               onSteerRun={inspect.handleSteerRun}
-              initialResumeInstruction={inspect.pendingBudgetResumeInstruction}
               onOpenLibraryItem={(libraryItemId) => {
                 inspect.closeInspectRun();
                 nav.openLibraryItemOrBoard(libraryItemId);

@@ -5237,7 +5237,7 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     expect(onOpenBoard).toHaveBeenCalledWith('brd_planner');
   });
 
-  it('labels env_unavailable board previews and delivery groups with an honest pending-check badge', async () => {
+  it('renders historical env_unavailable board previews and delivery groups gracefully without retired pending-check badges', async () => {
     vi.spyOn(ailoraApi, 'getLibraryRawText').mockResolvedValue(
       '<html><body><main>Pending App</main></body></html>',
     );
@@ -5247,7 +5247,7 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
       thread_id: 'thread_main',
       role: 'ailora' as const,
       content_json: JSON.stringify({
-        text: '应用已经存好，自动检查还没跑完。',
+        text: '应用已经存好。',
         blocks: [
           {
             type: 'board_preview',
@@ -5288,13 +5288,11 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     );
     const card = rendered.container.querySelector('.board-preview-card') as HTMLElement;
     const cardShell = rendered.container.querySelector('.board-preview-3d-shell') as HTMLElement;
-    expect(card.getAttribute('aria-label')).toContain('未完成自动检查');
-    expect(cardShell.querySelector('.board-preview-pending')?.textContent).toContain(
-      '未完成自动检查',
-    );
+    expect(card.getAttribute('aria-label')).toBe(`${copy.chat.openApp} 素笺三篇`);
+    expect(cardShell.querySelector('.board-preview-pending')).toBeNull();
     const group = rendered.container.querySelector('.delivery-group') as HTMLElement;
-    expect(group.getAttribute('data-acceptance-status')).toBe('env_unavailable');
-    expect(group.querySelector('.delivery-group-pending')?.textContent).toContain('未完成自动检查');
+    expect(group.getAttribute('data-acceptance-status')).toBeNull();
+    expect(group.querySelector('.delivery-group-pending')).toBeNull();
   });
 
   it('injects the board bridge bootstrap before user head scripts', () => {
@@ -6324,7 +6322,8 @@ describe('ADR-0037 UI guardrails — scope-grant slip, watch acceptance label, a
       />,
     );
     const footprintDialog = footprint.container.querySelector('dialog') as HTMLDialogElement;
-    expect(within(footprintDialog).getByText('验收未通过')).toBeTruthy();
+    expect(within(footprintDialog).getByText('需要你复核结果')).toBeTruthy();
+    expect(within(footprintDialog).queryByText('验收未通过')).toBeNull();
     expect(within(footprintDialog).queryByText('等待确认时间较长')).toBeNull();
     cleanup();
 
