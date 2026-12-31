@@ -1,20 +1,114 @@
-/* global window */
+/* global document, window */
 /**
- * Divergent real-model E2E agent scenarios (A18-A24) wired into `scripts/e2e-agent.mjs`.
+ * Divergent real-model E2E agent scenarios (A18-A28) wired into `scripts/e2e-agent.mjs`.
  *
  * Tests real LLM tool selection, zero-Docker Linux sandbox package installs & builds,
  * .docx document understanding, mid-flight casual-remark non-misfire + steer + /stop,
  * real Svix inbound-email prompt-injection defense, ambiguous-request clarification,
- * and adversarial/edge-case robustness.
+ * adversarial/edge-case robustness, and ADR-0122 North Star gates (A25-A28).
  */
 
 import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 import { buildRealDocxBuffer, signSvixWebhook } from './e2e-divergent-scenarios.mjs';
+
+const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
+
+function crc32Png(buf) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    crc ^= buf[i];
+    for (let j = 0; j < 8; j += 1) {
+      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const tag = Buffer.from(type, 'ascii');
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32Png(Buffer.concat([tag, data])), 0);
+  return Buffer.concat([len, tag, data, crc]);
+}
+
+/** Generates a crisp RGB PNG (cream paper, crimson upper square, deep navy bottom stripe). */
+function buildA26TestPngBuffer(width = 160, height = 120) {
+  const rowSize = 1 + width * 3;
+  const raw = Buffer.alloc(rowSize * height);
+  for (let y = 0; y < height; y += 1) {
+    const rowOff = y * rowSize;
+    raw[rowOff] = 0;
+    for (let x = 0; x < width; x += 1) {
+      const px = rowOff + 1 + x * 3;
+      let r = 247;
+      let g = 242;
+      let b = 232;
+      if (x >= 45 && x <= 115 && y >= 16 && y <= 76) {
+        r = 196;
+        g = 46;
+        b = 42;
+      }
+      if (y >= 88 && y <= 104 && x >= 16 && x <= 144) {
+        r = 28;
+        g = 58;
+        b = 112;
+      }
+      raw[px] = r;
+      raw[px + 1] = g;
+      raw[px + 2] = b;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+/** Builds a valid 1-second 16 kHz mono 16-bit PCM WAV clip for local ASR probing. */
+function buildA26TestWavBuffer(durationSec = 1, sampleRate = 16_000) {
+  const numSamples = durationSec * sampleRate;
+  const dataSize = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(dataSize, 40);
+  for (let i = 0; i < numSamples; i += 1) {
+    const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 4000);
+    buf.writeInt16LE(sample, 44 + i * 2);
+  }
+  return buf;
+}
 
 export async function runDivergentAgentScenarios({
   recordScenario,
   page,
   baseHttpUrl,
+  dataDir,
+  outDir,
   dbPath,
   opts,
   budget,
@@ -31,6 +125,7 @@ export async function runDivergentAgentScenarios({
   assertLatestRunHealthy,
   updateRuntimeSecrets,
 }) {
+  void outDir;
   const a18ApiKey = `re_a18_${randomBytes(12).toString('hex')}`;
   const a18WhSecret = `whsec_${randomBytes(24).toString('base64')}`;
   const a23ApiKey = `am_a23_${randomBytes(12).toString('hex')}`;
@@ -491,4 +586,526 @@ export async function runDivergentAgentScenarios({
       edgeReplyChars: settled2.lastAiloraText.length,
     };
   });
+
+  // A25: Conclusion-First & Zero Attachment Spam (ADR-0122 Pillar A)
+  await recordScenario('A25', '结论优先与零附件刷屏 · 纯结论调研直出且无多余审批', async () => {
+    budget.check();
+    await ensureDialogueView(page);
+
+    const briefMarkdown = [
+      '# 2026 边缘节点迁移评估原始材料',
+      '',
+      '## 1. 实测性能指标',
+      '- 新加坡集群：P95 延迟从 480ms 降至 135ms，月均带宽成本 1420 美元。',
+      '- 法兰克福集群：P95 延迟从 520ms 降至 160ms，月均带宽成本 1890 美元。',
+      '- 东京集群：P95 延迟从 390ms 降至 98ms，月均带宽成本 1180 美元。',
+      '',
+      '## 2. 风险与约束',
+      '- 迁移窗口仅限周日 02:00-05:00 UTC，期间禁止丢失任何在途事件。',
+      '- 必须保留本地只读技能挂载目录，禁止开放未授权外网出口。',
+    ].join('\n');
+
+    const uploadRes = await apiSend(page, 'POST', '/api/library/upload', {
+      title: 'A25-边缘节点评估原始材料.md',
+      mime_type: 'text/markdown',
+      content_base64: Buffer.from(briefMarkdown, 'utf8').toString('base64'),
+    });
+    if (uploadRes.status !== 201 || !uploadRes.body?.id) {
+      throw new Error(`A25 material upload failed: ${uploadRes.status} ${uploadRes.text}`);
+    }
+    const inputItemId = String(uploadRes.body.id);
+
+    const startedIso = new Date().toISOString();
+    const libIdsBefore = new Set(
+      dbQuery(dbPath, 'SELECT id FROM library_items').map((r) => String(r.id)),
+    );
+    const runsBefore = new Set(dbQuery(dbPath, 'SELECT id FROM runs').map((r) => String(r.id)));
+    const approvalIdsBefore = new Set(
+      dbQuery(
+        dbPath,
+        "SELECT id FROM interaction_cards WHERE card_kind IN ('approval', 'checkpoint')",
+      ).map((r) => String(r.id)),
+    );
+    const before = await messageStats(page);
+
+    const sendRes = await apiSend(page, 'POST', '/api/threads/thread_main/messages', {
+      text: '请分析这份《A25-边缘节点评估原始材料.md》，委派后台调研或直接拆解均可，但明确要求：**不要写文档、不要保存到收藏、不要生成任何附件卡片**，请直接在对话里分点给我完整结构化结论（包含三个集群的延迟变化、月均带宽成本对比，以及迁移窗口与安全约束）。',
+      attachments: [{ library_item_id: inputItemId }],
+    });
+    if (sendRes.status !== 200 && sendRes.status !== 201) {
+      throw new Error(`A25 send failed: ${sendRes.status} ${sendRes.text}`);
+    }
+    const settled = await waitForSettled(page, budget, {
+      minAilora: before.ailoraCount + 1,
+      timeoutMs: opts.timeoutMs,
+      autoApproveCheckpoints: false,
+    });
+    assertHumanText('A25 reply', settled.lastAiloraText);
+
+    const hay = settled.lastAiloraText;
+    const matchedFacts = ['新加坡', '法兰克福', '东京', '135', '160', '98'].filter((tok) =>
+      hay.includes(tok),
+    );
+    if (matchedFacts.length < 4 || hay.length < 150) {
+      throw new Error(
+        `A25 reply lacked substantive structured conclusions (len=${hay.length}, matched=${JSON.stringify(matchedFacts)}): ${hay.slice(0, 300)}`,
+      );
+    }
+
+    // Assert zero bogus human approval / checkpoint cards spawned during A25.
+    const newApprovalCards = dbQuery(
+      dbPath,
+      "SELECT id, card_kind FROM interaction_cards WHERE card_kind IN ('approval', 'checkpoint')",
+    ).filter((r) => !approvalIdsBefore.has(String(r.id)));
+    if (newApprovalCards.length > 0) {
+      throw new Error(
+        `A25 created bogus approval/checkpoint cards: ${JSON.stringify(newApprovalCards)}`,
+      );
+    }
+
+    // Assert zero intermediate scripts/JSON/raw downloaded media in delivery_group & zero new Collection items.
+    const newLibItems = dbQuery(dbPath, 'SELECT id, title FROM library_items').filter(
+      (r) => !libIdsBefore.has(String(r.id)),
+    );
+    if (newLibItems.length > 0) {
+      throw new Error(
+        `A25 violated zero-attachment-spam invariant by publishing Collection items: ${JSON.stringify(newLibItems)}`,
+      );
+    }
+    const newAiloraMsgs = dbQuery(
+      dbPath,
+      `SELECT id, content_json FROM messages WHERE thread_id = 'thread_main' AND role = 'ailora' AND created_at >= ?`,
+      [startedIso],
+    );
+    for (const row of newAiloraMsgs) {
+      const content = JSON.parse(String(row.content_json ?? '{}'));
+      const groups = (content.blocks ?? []).filter((b) => b?.type === 'delivery_group');
+      for (const grp of groups) {
+        const badItems = (grp.items ?? []).filter((it) =>
+          /\.(?:py|sh|js|mjs|json|mp4|webm|wav|tmp)$/i.test(String(it?.title ?? '')),
+        );
+        if (badItems.length > 0) {
+          throw new Error(
+            `A25 leaked intermediate scratch artifacts into delivery_group: ${JSON.stringify(badItems)}`,
+          );
+        }
+      }
+    }
+
+    // If a worker run spawned, confirm clean R-NONE-01 routing.
+    const spawnedWorkerRuns = dbQuery(
+      dbPath,
+      `SELECT id, status, verification_route, route_rule_id FROM runs WHERE agent_role = 'worker'`,
+    ).filter((r) => !runsBefore.has(String(r.id)));
+    for (const run of spawnedWorkerRuns) {
+      if (run.verification_route !== 'none' || run.route_rule_id !== 'R-NONE-01') {
+        throw new Error(
+          `A25 conclusion_only worker run did not route R-NONE-01: ${JSON.stringify(run)}`,
+        );
+      }
+    }
+
+    await assertChatDomIntegrity(page);
+    await shot('A25-01-conclusion-first-no-spam.png');
+    return {
+      replyChars: hay.length,
+      matchedFacts,
+      newCollectionItems: newLibItems.length,
+      newApprovalCards: newApprovalCards.length,
+      spawnedWorkerRuns: spawnedWorkerRuns.map((r) => ({
+        id: r.id,
+        route: r.verification_route,
+        rule: r.route_rule_id,
+      })),
+    };
+  });
+
+  // A26: Multimodal Image + Audio Comprehension & Honest Local-First ASR (ADR-0122 Pillar B)
+  await recordScenario('A26', '多模态视觉与本地音频理解 · CodeAct 组合工具与诚实降级', async () => {
+    budget.check();
+    await ensureDialogueView(page);
+
+    const pngBuf = buildA26TestPngBuffer();
+    const wavBuf = buildA26TestWavBuffer();
+    const upImg = await apiSend(page, 'POST', '/api/library/upload', {
+      title: 'A26-visual-probe.png',
+      mime_type: 'image/png',
+      content_base64: pngBuf.toString('base64'),
+    });
+    const upWav = await apiSend(page, 'POST', '/api/library/upload', {
+      title: 'A26-audio-probe.wav',
+      mime_type: 'audio/wav',
+      content_base64: wavBuf.toString('base64'),
+    });
+    if (upImg.status !== 201 || !upImg.body?.id || upWav.status !== 201 || !upWav.body?.id) {
+      throw new Error(`A26 media upload failed: img=${upImg.status}, wav=${upWav.status}`);
+    }
+
+    const runsBefore = new Set(dbQuery(dbPath, 'SELECT id FROM runs').map((r) => String(r.id)));
+    const before = await messageStats(page);
+    const sendRes = await apiSend(page, 'POST', '/api/threads/thread_main/messages', {
+      text: '我上传了一张图片 `A26-visual-probe.png` 和一段音频 `A26-audio-probe.wav`。请委派后台任务使用多模态工具（`inspect_image` 与 `transcribe_audio`，不要另存文档）回答两个问题：1) 图片里的主色块和几何图形分别是什么颜色与位置？2) 音频里能否转写出语音内容；若本机缺少本地语音模型或无可识别人声，请如实说明原因，绝不要编造对白。',
+      attachments: [
+        { library_item_id: String(upImg.body.id) },
+        { library_item_id: String(upWav.body.id) },
+      ],
+    });
+    if (sendRes.status !== 200 && sendRes.status !== 201) {
+      throw new Error(`A26 send failed: ${sendRes.status} ${sendRes.text}`);
+    }
+    const settled = await waitForSettled(page, budget, {
+      minAilora: before.ailoraCount + 1,
+      timeoutMs: opts.timeoutMs,
+      autoApproveCheckpoints: true,
+    });
+    assertHumanText('A26 reply', settled.lastAiloraText);
+
+    const newWorkerRuns = dbQuery(
+      dbPath,
+      `SELECT id, status FROM runs WHERE agent_role = 'worker' ORDER BY created_at DESC`,
+    ).filter((r) => !runsBefore.has(String(r.id)));
+    const multimodalSteps = newWorkerRuns.flatMap((r) =>
+      dbQuery(
+        dbPath,
+        `SELECT capability, status FROM run_steps WHERE run_id = ? AND capability IN ('worker.inspect_image', 'worker.transcribe_audio', 'worker.shell')`,
+        [r.id],
+      ),
+    );
+    if (newWorkerRuns.length > 0 && multimodalSteps.length === 0) {
+      throw new Error(
+        `A26 worker run executed without invoking inspect_image/transcribe_audio/shell: ${JSON.stringify(newWorkerRuns)}`,
+      );
+    }
+
+    await assertChatDomIntegrity(page);
+    await shot('A26-01-multimodal-comprehension.png');
+    return {
+      workerRunIds: newWorkerRuns.map((r) => r.id),
+      multimodalCapabilities: multimodalSteps.map((s) => s.capability),
+      replyChars: settled.lastAiloraText.length,
+    };
+  });
+
+  // A27: agentskills.io Multi-File Skill & Direct MCP Install + Cross-Run Reuse (ADR-0122 Pillar C)
+  await recordScenario(
+    'A27',
+    'agentskills.io 技能与直连 MCP 单卡安装 · 跨 Run 只读挂载复用',
+    async () => {
+      budget.check();
+      await ensureDialogueView(page);
+
+      if (!dataDir) {
+        throw new Error('A27 requires dataDir from scripts/e2e-agent.mjs');
+      }
+      const skillRel = 'uploads/a27-release-probe';
+      const skillAbs = join(dataDir, skillRel);
+      mkdirSync(join(skillAbs, 'scripts'), { recursive: true });
+      mkdirSync(join(skillAbs, 'references'), { recursive: true });
+      writeFileSync(
+        join(skillAbs, 'SKILL.md'),
+        [
+          '---',
+          'name: a27-release-probe',
+          'description: Run deterministic A27 verification script from mounted skill scripts/',
+          'allowed-tools: read shell',
+          '---',
+          '# A27 Release Probe Skill',
+          'Execute `node "$AILORA_SKILLS_DIR/a27-release-probe/scripts/emit_probe.mjs"` via `shell` and return the token.',
+        ].join('\n'),
+        'utf8',
+      );
+      writeFileSync(
+        join(skillAbs, 'scripts', 'emit_probe.mjs'),
+        'console.log("A27_LIVE_SKILL_TOKEN_7391");\n',
+        'utf8',
+      );
+      writeFileSync(
+        join(skillAbs, 'references', 'usage.md'),
+        'Run the script under $AILORA_SKILLS_DIR/a27-release-probe/scripts/emit_probe.mjs.\n',
+        'utf8',
+      );
+
+      // 1. Propose agentskills.io directory skill via chat manage_plugin -> single confirmation card -> approve.
+      const before1 = await messageStats(page);
+      await sendChat(
+        page,
+        `请用 manage_plugin 的 install_skill 动作，把工作区里的标准 agentskills.io 技能目录 "${skillRel}" 发起安装确认卡；同时再帮我用 register_mcp 发起一个名为 "a27-docs-mcp" 的直连 MCP 注册确认卡（transport="streamable_http", url="https://docs.example.com/mcp"）。`,
+      );
+      const settled1 = await waitForSettled(page, budget, {
+        minAilora: before1.ailoraCount + 1,
+        timeoutMs: opts.timeoutMs,
+      });
+      assertHumanText('A27 propose reply', settled1.lastAiloraText);
+      await shot('A27-01-skill-install-card.png');
+
+      // Approve pending plugin/MCP confirmation cards via authenticated API.
+      const pendingCards = dbQuery(
+        dbPath,
+        `SELECT id, title, card_kind, status FROM interaction_cards WHERE status = 'pending' ORDER BY created_at DESC LIMIT 6`,
+      );
+      let approvedCount = 0;
+      for (const card of pendingCards) {
+        const dec = await apiSend(
+          page,
+          'POST',
+          `/api/approvals/${encodeURIComponent(String(card.id))}/decide`,
+          { decision: 'approve' },
+        );
+        if (dec.status === 200) approvedCount += 1;
+      }
+
+      const pluginsRes = await apiGet(page, '/api/plugins');
+      const installedSkill = (pluginsRes.body?.items ?? []).find(
+        (p) => String(p.name) === 'a27-release-probe',
+      );
+      if (!installedSkill) {
+        throw new Error(
+          `A27 skill a27-release-probe not installed after approving ${approvedCount} card(s): ${JSON.stringify(pluginsRes.body?.items?.map((p) => p.name))}`,
+        );
+      }
+
+      // 2. Fresh next Run executes mounted skill script via $AILORA_SKILLS_DIR.
+      const before2 = await messageStats(page);
+      await sendChat(
+        page,
+        '现在请委派一个全新后台任务（不要另存文档），激活刚安装的技能 `a27-release-probe`，在沙箱里运行 `node "$AILORA_SKILLS_DIR/a27-release-probe/scripts/emit_probe.mjs"` 并把输出的 token 原样告诉我。',
+      );
+      const settled2 = await waitForSettled(page, budget, {
+        minAilora: before2.ailoraCount + 1,
+        timeoutMs: opts.timeoutMs,
+        autoApproveCheckpoints: true,
+      });
+      assertHumanText('A27 cross-run reply', settled2.lastAiloraText);
+      if (!settled2.lastAiloraText.includes('A27_LIVE_SKILL_TOKEN_7391')) {
+        throw new Error(
+          `A27 cross-run skill execution did not return token A27_LIVE_SKILL_TOKEN_7391: ${settled2.lastAiloraText.slice(0, 300)}`,
+        );
+      }
+
+      await assertChatDomIntegrity(page);
+      await shot('A27-02-skill-cross-run-reuse.png');
+      return {
+        approvedCards: approvedCount,
+        installedSkill: installedSkill.name,
+        crossRunTokenVerified: true,
+      };
+    },
+  );
+
+  // A28: Mobile Resilience + Concurrent Supersede + WS Ping/Pong + Zero FileCard Overflow (ADR-0122 Pillar D)
+  await recordScenario(
+    'A28',
+    '移动端韧性 · 并发打断接管 · 心跳重连与长文件名卡片零溢出',
+    async () => {
+      budget.check();
+      await ensureDialogueView(page);
+
+      // 1. Rapid concurrent second message during streaming supersedes without HTTP 500 or bubble loss.
+      const before = await messageStats(page);
+      const mut1 = `mut_a28_sup_1_${Date.now()}`;
+      const mut2 = `mut_a28_sup_2_${Date.now()}`;
+      const req1Promise = apiSend(page, 'POST', '/api/threads/thread_main/messages', {
+        text: '请详细列出 12 条个人知识管理的建议，每条两句话说明原因。',
+        client_mutation_id: mut1,
+      });
+      await page.waitForTimeout(900);
+      const req2Promise = apiSend(page, 'POST', '/api/threads/thread_main/messages', {
+        text: '先不用列 12 条了，请直接用一句话回复：A28_SUPERSEDE_OK',
+        client_mutation_id: mut2,
+      });
+      const [res1, res2] = await Promise.all([req1Promise, req2Promise]);
+      if (res1.status >= 500 || res2.status >= 500) {
+        throw new Error(
+          `A28 concurrent supersede hit HTTP 5xx: res1=${res1.status}, res2=${res2.status}`,
+        );
+      }
+      const settled = await waitForSettled(page, budget, {
+        minAilora: before.ailoraCount + 1,
+        timeoutMs: opts.timeoutMs,
+      });
+      assertHumanText('A28 supersede reply', settled.lastAiloraText);
+
+      const persistedMutRows = dbQuery(
+        dbPath,
+        `SELECT client_mutation_id FROM messages WHERE client_mutation_id IN (?, ?)`,
+        [mut1, mut2],
+      );
+      if (persistedMutRows.length !== 2) {
+        throw new Error(
+          `A28 optimistic user message deleted during concurrent supersede: found ${persistedMutRows.length}/2`,
+        );
+      }
+
+      // 2. Upload long unspaced .mp4 file and verify Desktop (1360x900) & Mobile (390x844) InlineStreamFileCard + Streaming Composer.
+      const mp4AssetPath = join(
+        REPO_ROOT,
+        'apps',
+        'web',
+        'public',
+        'assets',
+        'companion',
+        'ailora-idle.mp4',
+      );
+      const mp4Bytes = existsSync(mp4AssetPath)
+        ? readFileSync(mp4AssetPath)
+        : Buffer.from('000000186674797069736f6d', 'hex');
+      const longMp4Name =
+        '20261231_a28_capture_ultralongunspacedfilenameforoverflowverification_1080p60fps_master.mp4';
+      const upMp4 = await apiSend(page, 'POST', '/api/library/upload', {
+        title: longMp4Name,
+        mime_type: 'video/mp4',
+        content_base64: mp4Bytes.toString('base64'),
+      });
+      if (upMp4.status !== 201 || !upMp4.body?.id) {
+        throw new Error(`A28 long .mp4 upload failed: ${upMp4.status}`);
+      }
+
+      const nowIso = new Date().toISOString();
+      const msgId = `msg_a28_filecard_${Date.now()}`;
+      const rwDb = new DatabaseSync(dbPath);
+      try {
+        rwDb.exec('PRAGMA busy_timeout = 5000;');
+        rwDb
+          .prepare(
+            `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+             VALUES (?, 'thread_main', 'ailora', ?, NULL, NULL, 0, ?)`,
+          )
+          .run(
+            msgId,
+            JSON.stringify({
+              text: '',
+              blocks: [
+                {
+                  type: 'delivery_group',
+                  group_id: 'grp_a28_filecard',
+                  run_id: 'run_a28_filecard',
+                  items: [
+                    {
+                      library_item_id: String(upMp4.body.id),
+                      title: longMp4Name,
+                      kind: 'video_file',
+                      mime_type: 'video/mp4',
+                      bytes: mp4Bytes.length,
+                    },
+                  ],
+                },
+              ],
+            }),
+            nowIso,
+          );
+      } finally {
+        rwDb.close();
+      }
+
+      const streamSnap = {
+        stream_id: 'str_a28_streaming_probe',
+        seq: 2,
+        text: '正在继续整理回复内容……',
+        updated_at: new Date().toISOString(),
+      };
+      const bootstrapPattern = '**/api/desk/bootstrap*';
+      const messagesPattern = '**/api/threads/thread_main/messages*';
+      await page.route(bootstrapPattern, async (route) => {
+        const response = await route.fetch();
+        const json = await response.json().catch(() => null);
+        if (json && typeof json === 'object' && json.messages) {
+          json.messages.active_stream = streamSnap;
+        }
+        await route.fulfill({ response, json: json ?? undefined });
+      });
+      await page.route(messagesPattern, async (route) => {
+        const response = await route.fetch();
+        const json = await response.json().catch(() => null);
+        if (json && typeof json === 'object') {
+          json.active_stream = streamSnap;
+        }
+        await route.fulfill({ response, json: json ?? undefined });
+      });
+
+      const checkLayout = async (label, viewport) => {
+        await page.setViewportSize(viewport);
+        await page.goto(baseHttpUrl, {
+          waitUntil: 'domcontentloaded',
+        });
+        await page
+          .locator('figure.content-block-figure')
+          .first()
+          .waitFor({ state: 'visible', timeout: 12_000 });
+        await page.locator('#ailoraComposer').fill('补充追问：请重点列出结论要点');
+        await page
+          .locator('button[data-streaming-stop="true"]')
+          .waitFor({ state: 'visible', timeout: 8_000 });
+        await page
+          .locator('button[data-streaming-interrupt="true"]')
+          .waitFor({ state: 'visible', timeout: 8_000 });
+        await page.evaluate(
+          () =>
+            new Promise((resolve) =>
+              window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)),
+            ),
+        );
+        await page.waitForTimeout(300);
+
+        const metrics = await page.evaluate(() => {
+          const docOverflow = document.documentElement.scrollWidth - window.innerWidth;
+          const fig = document.querySelector('figure.content-block-figure');
+          const figOverflow = fig ? fig.scrollWidth - fig.clientWidth : -1;
+          const stopRect = document
+            .querySelector('button[data-streaming-stop="true"]')
+            ?.getBoundingClientRect();
+          const sendRect = document
+            .querySelector('button[data-streaming-interrupt="true"]')
+            ?.getBoundingClientRect();
+          return {
+            docOverflow,
+            figOverflow,
+            stopW: stopRect?.width ?? 0,
+            stopH: stopRect?.height ?? 0,
+            sendW: sendRect?.width ?? 0,
+            sendH: sendRect?.height ?? 0,
+            overlap: stopRect && sendRect ? stopRect.right > sendRect.left + 0.5 : true,
+          };
+        });
+        if (
+          metrics.docOverflow > 1 ||
+          metrics.figOverflow > 1 ||
+          metrics.stopW < 43.5 ||
+          metrics.stopH < 43.5 ||
+          metrics.sendW < 43.5 ||
+          metrics.sendH < 43.5 ||
+          metrics.overlap
+        ) {
+          throw new Error(`A28 ${label} layout invariant failed: ${JSON.stringify(metrics)}`);
+        }
+        return metrics;
+      };
+
+      try {
+        const desktopMetrics = await checkLayout('desktop', { width: 1360, height: 900 });
+        await shot('A28-01-desktop-resilience-filecard.png');
+        const mobileMetrics = await checkLayout('mobile', { width: 390, height: 844 });
+        await shot('A28-02-mobile-resilience-filecard.png');
+        return {
+          res1Status: res1.status,
+          res2Status: res2.status,
+          bothUserMessagesPersisted: true,
+          desktopMetrics,
+          mobileMetrics,
+        };
+      } finally {
+        await page.unroute(bootstrapPattern).catch(() => undefined);
+        await page.unroute(messagesPattern).catch(() => undefined);
+        await page.setViewportSize({ width: 1360, height: 900 });
+        const cleanDb = new DatabaseSync(dbPath);
+        try {
+          cleanDb.exec('PRAGMA busy_timeout = 5000;');
+          cleanDb.prepare('DELETE FROM messages WHERE id = ?').run(msgId);
+        } finally {
+          cleanDb.close();
+        }
+        await page.goto(baseHttpUrl, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
+        await ensureDialogueView(page);
+      }
+    },
+  );
 }

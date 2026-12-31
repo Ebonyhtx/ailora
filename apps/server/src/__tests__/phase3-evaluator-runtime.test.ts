@@ -16,6 +16,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { deflateSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  EVALUATOR_TOOL_DESCRIPTIONS,
+  EVALUATOR_TOOL_INPUT_SCHEMAS,
   EvalBudgetTierSchema,
   EvaluatorBudgetStateSchema,
   EVAL_BUDGETS,
@@ -3440,7 +3442,7 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
     }
   });
 
-  it('keeps protocol registry and evaluator provider tool definitions identical', () => {
+  it('keeps protocol registry and evaluator provider tool definitions aligned (with ADR-0122 verifier-narrowed inspect_image)', () => {
     const runtimeTools = createEvaluatorTools({} as EvaluatorSession);
     const runtimeText = serializeToolDefinitionsForBudget(runtimeTools);
     const registryTools = Object.fromEntries(
@@ -3448,7 +3450,15 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
         .filter((definition) => definition.metadata.profile.includes('verifier'))
         .map((definition) => [
           definition.metadata.name,
-          { description: definition.description, inputSchema: definition.inputSchema },
+          // ADR-0122 opens TOOL_REGISTRY.inspect_image to ['worker', 'verifier'] with a
+          // unified union schema, while verifier intentionally retains its tighter
+          // objective-defect-only EVALUATOR_TOOL_* contract.
+          definition.metadata.name === 'inspect_image'
+            ? {
+                description: EVALUATOR_TOOL_DESCRIPTIONS.inspect_image,
+                inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.inspect_image,
+              }
+            : { description: definition.description, inputSchema: definition.inputSchema },
         ]),
     );
     expect(serializeToolDefinitionsForBudget(registryTools)).toBe(runtimeText);

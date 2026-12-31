@@ -393,6 +393,7 @@
 
   /* ---------------------------------------------------------------- Composer dock */
   .composer-stop-btn {
+    margin-inline-end: var(--ailora-space-2);
     border: 1px solid var(--ailora-border-subtle);
     background: var(--ailora-surface-subtle);
     color: var(--ailora-text-primary);

@@ -253,14 +253,16 @@ describe('ADR-0122 Workstream D: mobile transport, streaming composer, supersede
     );
     const shellCss = readFileSync(resolve(process.cwd(), 'src/styles/desk-shell.css'), 'utf8');
     expect(controlsCss).toMatch(
-      /\.content-block-figure\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s,
+      /\.content-block-figure\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s,
     );
     expect(controlsCss).toMatch(
-      /\.content-block-card\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s,
+      /\.content-block-card\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s,
     );
     expect(controlsCss).toMatch(
       /\.content-block-file-pill\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s,
     );
+    expect(shellCss).toMatch(/\.delivery-group-grid\s*\{[^}]*align-items:\s*start;/s);
+    expect(shellCss).toMatch(/\.delivery-group-grid\s*>\s*\*\s*\{[^}]*flex-direction:\s*column;/s);
     expect(shellCss).toMatch(
       /\.deliverable-doc-card\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*min\(420px,\s*100%\);/s,
     );

@@ -5221,11 +5221,13 @@ async function main() {
       };
     });
 
-    // Divergent real-model user scenarios (A18-A24)
+    // Divergent real-model user scenarios (A18-A28)
     await runDivergentAgentScenarios({
       recordScenario,
       page,
       baseHttpUrl,
+      dataDir,
+      outDir: opts.outDir,
       dbPath,
       opts,
       budget,

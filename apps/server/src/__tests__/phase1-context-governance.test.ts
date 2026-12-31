@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { TOOL_REGISTRY } from '@ailora/protocol';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import {
   MAX_CONTEXT_EPISODES,
@@ -172,6 +173,7 @@ describe('ADR-0070 Tier 2 baseline thread_episodes & pinned facts invariants', (
         '0006',
         '0007',
         '0008',
+        '0009',
       ]);
       expect(runMigrations(db)).toEqual([]);
 
@@ -1185,7 +1187,7 @@ describe('ADR-0070 review fixes: shared ledger, hysteresis, scheduler', () => {
       const registryDefinitionsText = serializeMainToolDefinitionsForBudget();
       expect(registryDefinitionsText).toBe(toolDefinitionsText);
       expect(registryDefinitionsText).toContain('"recall_messages"');
-      expect(registryDefinitionsText).toContain('Read-only recall of earlier dialogue messages');
+      expect(registryDefinitionsText).toContain(TOOL_REGISTRY.recall_messages!.description);
       expect(registryDefinitionsText).toContain('"message_id"');
 
       const contextWindow = 16_384;

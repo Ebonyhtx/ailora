@@ -161,7 +161,7 @@ export function InlineStreamFileCard({
 
   if (kind === 'video' && rawSrc) {
     return (
-      <figure className="content-block-figure w-full min-w-0 max-w-[min(360px,100%)] overflow-hidden">
+      <figure className="content-block-figure flex flex-col w-full min-w-0 max-w-[min(360px,100%)] overflow-hidden">
         <video
           controls
           preload="metadata"
@@ -296,6 +296,14 @@ export function InlineStreamFileCard({
               {[extBadge, summary].filter(Boolean).join(' · ')}
             </span>
           </span>
+          {(libraryItemId && onOpenAttachment) || rawSrc ? (
+            <span
+              className="shrink-0 whitespace-nowrap text-xs font-medium"
+              style={{ color: 'var(--ailora-accent-seal)' }}
+            >
+              {copy.chat.fileOpen}
+            </span>
+          ) : null}
         </button>
       </div>
     </div>

@@ -1570,14 +1570,15 @@
   .delivery-group-grid {
     display: grid;
     grid-template-columns: 1fr;
+    align-items: start;
     gap: var(--ailora-space-10);
     width: 100%;
   }
   .delivery-group-grid > * {
     display: flex;
+    flex-direction: column;
     min-width: 0;
     max-width: none;
-    height: 100%;
   }
   .delivery-group-grid .deliverable-doc-card {
     width: 100%;

@@ -1,17 +1,22 @@
 /* global document, window */
 /**
- * Divergent real-user E2E scenarios (S14-S21) wired into `scripts/e2e-live.mjs`.
+ * Divergent real-user E2E scenarios (S14-S22) wired into `scripts/e2e-live.mjs`.
  *
  * Exercises real server routes, real SQLite persistence, real Vault encryption,
  * real Svix webhook verification, real WebSocket multi-tab sync, server restart
  * startup recovery, backup secret stripping, device pairing/revocation, locale
- * switching, and adversarial input safety — with zero API mocks.
+ * switching, adversarial input safety, and ADR-0122 file-card overflow + streaming
+ * composer desktop/mobile visual contracts — with zero API mocks.
  */
 
 import { createHmac, randomBytes } from 'node:crypto';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
+
+const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 function crc32Bytes(buf) {
   let crc = 0xffffffff;
@@ -1244,6 +1249,350 @@ export async function runDivergentLiveScenarios({
     await ensureDialogueView(page);
     return { branchId, xssExecuted: false, branchCleaned: true };
   });
+
+  // S22: ADR-0122 InlineStreamFileCard Long Unspaced .mp4 Overflow & Streaming Composer Stop/Send Coexistence (Desktop 1360x900 + Mobile 390x844)
+  await recordScenario(
+    'S22',
+    'ADR-0122 Long Unspaced File Card & Streaming Composer Coexistence (Desktop + Mobile)',
+    async () => {
+      const mp4AssetPath = join(
+        REPO_ROOT,
+        'apps',
+        'web',
+        'public',
+        'assets',
+        'companion',
+        'ailora-idle.mp4',
+      );
+      const mp4Bytes = existsSync(mp4AssetPath)
+        ? readFileSync(mp4AssetPath)
+        : Buffer.from('000000186674797069736f6d', 'hex');
+      const longMp4Name =
+        '20261231_ailora_multimodal_capture_ultralongunspacedfilenameforoverflowverification_1080p60fps_master.mp4';
+      const longXlsxName =
+        '20261231_quarterly_metrics_ultralongunspacedfilenameforoverflowverification_final_export.xlsx';
+
+      const uploadMp4 = await page.evaluate(
+        async ({ title, b64 }) => {
+          const res = await fetch('/api/library/upload', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ title, mime_type: 'video/mp4', content_base64: b64 }),
+          });
+          return { status: res.status, body: await res.json().catch(() => null) };
+        },
+        { title: longMp4Name, b64: mp4Bytes.toString('base64') },
+      );
+      if (uploadMp4.status !== 201 || !uploadMp4.body?.id) {
+        throw new Error(`S22 .mp4 upload failed: ${JSON.stringify(uploadMp4)}`);
+      }
+      const mp4ItemId = String(uploadMp4.body.id);
+
+      const uploadXlsx = await page.evaluate(
+        async ({ title, b64 }) => {
+          const res = await fetch('/api/library/upload', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              title,
+              mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              content_base64: b64,
+            }),
+          });
+          return { status: res.status, body: await res.json().catch(() => null) };
+        },
+        {
+          title: longXlsxName,
+          b64: buildStoredZipBuffer([
+            { name: '[Content_Types].xml', data: '<Types/>' },
+            { name: 'xl/workbook.xml', data: '<workbook/>' },
+          ]).toString('base64'),
+        },
+      );
+      if (uploadXlsx.status !== 201 || !uploadXlsx.body?.id) {
+        throw new Error(`S22 .xlsx upload failed: ${JSON.stringify(uploadXlsx)}`);
+      }
+      const xlsxItemId = String(uploadXlsx.body.id);
+
+      // Seed a realistic user ask + delivery_group assistant bubble containing both long unspaced files
+      // directly on thread_main (and clean them up in finally) so reload opens straight into the view.
+      const s22MsgIds = ['msg_s22_user', 'msg_s22_prose', 'msg_s22_delivery'];
+      const db = new DatabaseSync(dbPath);
+      try {
+        db.exec('PRAGMA busy_timeout = 5000;');
+        const t1 = new Date(Date.now() - 4000).toISOString();
+        const t2 = new Date(Date.now() - 2000).toISOString();
+        const t3 = new Date(Date.now() - 1000).toISOString();
+        db.prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+           VALUES (?, 'thread_main', 'user', ?, NULL, NULL, 0, ?)`,
+        ).run(
+          s22MsgIds[0],
+          JSON.stringify({
+            text: '请把刚才导出的长文件名演示视频与季度指标表发给我，并在对话中继续整理要点。',
+          }),
+          t1,
+        );
+        db.prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+           VALUES (?, 'thread_main', 'ailora', ?, NULL, NULL, 0, ?)`,
+        ).run(
+          s22MsgIds[1],
+          JSON.stringify({
+            text: '已经把成品演示视频和季度数据表整理好了，完整结论要点正在下方持续补充。',
+          }),
+          t2,
+        );
+        db.prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+           VALUES (?, 'thread_main', 'ailora', ?, NULL, NULL, 0, ?)`,
+        ).run(
+          s22MsgIds[2],
+          JSON.stringify({
+            text: '',
+            blocks: [
+              {
+                type: 'delivery_group',
+                group_id: 'grp_s22_overflow_check',
+                run_id: 'run_s22_overflow_check',
+                items: [
+                  {
+                    library_item_id: mp4ItemId,
+                    title: longMp4Name,
+                    kind: 'video_file',
+                    mime_type: 'video/mp4',
+                    bytes: mp4Bytes.length,
+                  },
+                  {
+                    library_item_id: xlsxItemId,
+                    title: longXlsxName,
+                    kind: 'spreadsheet',
+                    mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    bytes: 4096,
+                  },
+                ],
+              },
+            ],
+          }),
+          t3,
+        );
+      } finally {
+        db.close();
+      }
+
+      // Attach a live active_stream snapshot on both desk bootstrap and thread messages so React
+      // hydrates real streaming state (`isStreamingActiveThread = true`) via production code paths.
+      const streamSnap = {
+        stream_id: 'str_s22_streaming_probe',
+        seq: 3,
+        text: '正在整理完整分析结论：1) 核心延迟下降 75%；2) 移动端断网重连后自动补齐遗漏消息……',
+        updated_at: new Date().toISOString(),
+      };
+      const bootstrapPattern = '**/api/desk/bootstrap*';
+      const messagesPattern = '**/api/threads/thread_main/messages*';
+      await page.route(bootstrapPattern, async (route) => {
+        const response = await route.fetch();
+        const json = await response.json().catch(() => null);
+        if (json && typeof json === 'object' && json.messages) {
+          json.messages.active_stream = streamSnap;
+        }
+        await route.fulfill({ response, json: json ?? undefined });
+      });
+      await page.route(messagesPattern, async (route) => {
+        const response = await route.fetch();
+        const json = await response.json().catch(() => null);
+        if (json && typeof json === 'object') {
+          json.active_stream = streamSnap;
+        }
+        await route.fulfill({ response, json: json ?? undefined });
+      });
+
+      const inspectViewport = async (label, viewport, screenshotName) => {
+        await page.setViewportSize(viewport);
+        await page.goto(baseHttpUrl, {
+          waitUntil: 'domcontentloaded',
+        });
+        await page
+          .locator('figure.content-block-figure')
+          .first()
+          .waitFor({ state: 'visible', timeout: 12_000 });
+        await page
+          .locator('.content-block-file-pill')
+          .first()
+          .waitFor({ state: 'visible', timeout: 12_000 });
+        const composer = page.locator('#ailoraComposer');
+        await composer.waitFor({ state: 'visible', timeout: 10_000 });
+        await composer.fill('补充一句：优先列出核心结论和异常项');
+
+        const stopBtn = page.locator('button[data-streaming-stop="true"]');
+        const sendBtn = page.locator('button[data-streaming-interrupt="true"]');
+        await stopBtn.waitFor({ state: 'visible', timeout: 10_000 });
+        await sendBtn.waitFor({ state: 'visible', timeout: 10_000 });
+        await page.evaluate(
+          () =>
+            new Promise((resolve) =>
+              window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)),
+            ),
+        );
+        await page.waitForTimeout(300);
+
+        await assertNoHorizontalOverflow(page, `S22 ${label}`);
+        const metrics = await page.evaluate(() => {
+          const docScrollW = document.documentElement.scrollWidth;
+          const innerW = window.innerWidth;
+          const videoCard = document.querySelector('figure.content-block-figure');
+          const videoEl = videoCard?.querySelector('video') ?? null;
+          const captionEl = videoCard?.querySelector('figcaption') ?? null;
+          const captionTextEl = captionEl?.querySelector('span') ?? null;
+          const pillCard = document.querySelector('.content-block-file-pill');
+          const pillWrap = pillCard?.parentElement ?? null;
+          const composerPill = document.querySelector('.composer-pill');
+          const stopEl = document.querySelector('button[data-streaming-stop="true"]');
+          const sendEl = document.querySelector('button[data-streaming-interrupt="true"]');
+          const videoRect = videoCard?.getBoundingClientRect();
+          const videoElRect = videoEl?.getBoundingClientRect();
+          const captionRect = captionEl?.getBoundingClientRect();
+          const captionTextRect = captionTextEl?.getBoundingClientRect();
+          const pillRect = pillCard?.getBoundingClientRect();
+          const composerRect = composerPill?.getBoundingClientRect();
+          const stopRect = stopEl?.getBoundingClientRect();
+          const sendRect = sendEl?.getBoundingClientRect();
+          const sendCs = sendEl ? window.getComputedStyle(sendEl) : null;
+          return {
+            docScrollW,
+            innerW,
+            videoScrollW: videoCard?.scrollWidth ?? -1,
+            videoClientW: videoCard?.clientWidth ?? -1,
+            videoRight: videoRect ? Math.round(videoRect.right) : -1,
+            captionBelowVideo:
+              videoElRect && captionRect ? captionRect.top >= videoElRect.bottom - 1 : false,
+            captionTextW: captionTextRect ? Math.round(captionTextRect.width) : 0,
+            captionVisibleInCard:
+              videoRect && captionRect
+                ? captionRect.width > 40 &&
+                  captionRect.height > 10 &&
+                  captionRect.right <= videoRect.right + 1 &&
+                  captionRect.bottom <= videoRect.bottom + 1
+                : false,
+            pillScrollW: pillCard?.scrollWidth ?? -1,
+            pillClientW: pillCard?.clientWidth ?? -1,
+            pillH: pillRect ? Math.round(pillRect.height) : -1,
+            pillWrapScrollW: pillWrap?.scrollWidth ?? -1,
+            pillWrapClientW: pillWrap?.clientWidth ?? -1,
+            pillRight: pillRect ? Math.round(pillRect.right) : -1,
+            stopW: stopRect ? Number(stopRect.width.toFixed(1)) : 0,
+            stopH: stopRect ? Number(stopRect.height.toFixed(1)) : 0,
+            sendW: sendRect ? Number(sendRect.width.toFixed(1)) : 0,
+            sendH: sendRect ? Number(sendRect.height.toFixed(1)) : 0,
+            stopSendGap:
+              stopRect && sendRect ? Number((sendRect.left - stopRect.right).toFixed(1)) : -1,
+            sendOpacity: Number(sendCs?.opacity ?? 0),
+            buttonsOverlap: stopRect && sendRect ? stopRect.right > sendRect.left + 0.5 : true,
+            buttonsOutsideComposer:
+              composerRect && stopRect && sendRect
+                ? stopRect.left < composerRect.left - 1 || sendRect.right > composerRect.right + 1
+                : true,
+            buttonsOutsideViewport: sendRect ? sendRect.right > innerW + 1 : true,
+          };
+        });
+
+        if (metrics.docScrollW > metrics.innerW + 1) {
+          throw new Error(`S22 ${label} document horizontal overflow: ${JSON.stringify(metrics)}`);
+        }
+        if (metrics.videoScrollW > metrics.videoClientW + 1) {
+          throw new Error(
+            `S22 ${label} InlineStreamFileCard (video) horizontal overflow: ${JSON.stringify(metrics)}`,
+          );
+        }
+        if (
+          !metrics.captionBelowVideo ||
+          !metrics.captionVisibleInCard ||
+          metrics.captionTextW < 80
+        ) {
+          throw new Error(
+            `S22 ${label} InlineStreamFileCard (video) figcaption clipped or side-by-side instead of stacked: ${JSON.stringify(metrics)}`,
+          );
+        }
+        if (
+          metrics.pillScrollW > metrics.pillClientW + 1 ||
+          metrics.pillWrapScrollW > metrics.pillWrapClientW + 1 ||
+          metrics.pillH > 96
+        ) {
+          throw new Error(
+            `S22 ${label} InlineStreamFileCard (file pill) overflow or vertical stretch: ${JSON.stringify(metrics)}`,
+          );
+        }
+        if (
+          metrics.stopW < 43.5 ||
+          metrics.stopH < 43.5 ||
+          metrics.sendW < 43.5 ||
+          metrics.sendH < 43.5 ||
+          metrics.sendOpacity < 0.95 ||
+          metrics.stopSendGap < 4
+        ) {
+          throw new Error(
+            `S22 ${label} streaming ComposerDock buttons smaller than 44x44px or cramped: ${JSON.stringify(metrics)}`,
+          );
+        }
+        if (
+          metrics.buttonsOverlap ||
+          metrics.buttonsOutsideComposer ||
+          metrics.buttonsOutsideViewport
+        ) {
+          throw new Error(
+            `S22 ${label} streaming ComposerDock Stop/Send buttons overlap or clip: ${JSON.stringify(metrics)}`,
+          );
+        }
+
+        await page.screenshot({ path: join(screenshotsDir, screenshotName) });
+        return metrics;
+      };
+
+      try {
+        const desktop = await inspectViewport(
+          'desktop-1360x900',
+          { width: 1360, height: 900 },
+          'S22-01-desktop-filecard-streaming-composer.png',
+        );
+        const mobile = await inspectViewport(
+          'mobile-390x844',
+          { width: 390, height: 844 },
+          'S22-02-mobile-filecard-streaming-composer.png',
+        );
+        return { desktop, mobile };
+      } finally {
+        await page.unroute(bootstrapPattern).catch(() => undefined);
+        await page.unroute(messagesPattern).catch(() => undefined);
+        await page.setViewportSize({ width: 1360, height: 900 });
+        const cleanDb = new DatabaseSync(dbPath);
+        try {
+          cleanDb.exec('PRAGMA busy_timeout = 5000;');
+          for (const id of s22MsgIds) {
+            cleanDb.prepare('DELETE FROM messages WHERE id = ?').run(id);
+          }
+        } finally {
+          cleanDb.close();
+        }
+        await page
+          .evaluate(
+            async ({ ids }) => {
+              for (const id of ids) {
+                await fetch(`/api/library/${encodeURIComponent(id)}?permanent=1`, {
+                  method: 'DELETE',
+                  credentials: 'include',
+                }).catch(() => undefined);
+              }
+            },
+            { ids: [mp4ItemId, xlsxItemId] },
+          )
+          .catch(() => undefined);
+        await page.goto(baseHttpUrl, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
+        await ensureDialogueView(page);
+      }
+    },
+  );
 
   // Unused browser parameter reserved for future cross-profile tests
   void browser;

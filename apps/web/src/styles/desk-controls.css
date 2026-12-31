@@ -208,6 +208,8 @@
   }
 
   .content-block-figure {
+    display: flex;
+    flex-direction: column;
     margin: 0;
     width: 100%;
     min-width: 0;
@@ -216,6 +218,8 @@
   }
 
   .content-block-card {
+    display: flex;
+    flex-direction: column;
     width: 100%;
     min-width: 0;
     max-width: 100%;

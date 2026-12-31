@@ -332,6 +332,7 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
       expect(builtin.components.map((c) => c.component_key).sort()).toEqual([
         'companion-avatar',
         'interactive-app',
+        'media-understanding',
       ]);
       const builtinSkill = builtin.components.find((c) => c.component_type === 'skill')!;
       expect(() =>

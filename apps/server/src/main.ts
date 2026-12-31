@@ -40,6 +40,7 @@ import {
   EmailConnector,
   createDurableMcpElicitationDecider,
   fetchPluginArchiveFromUrl,
+  fetchRemoteSkillSource,
   GitHubConnector,
   HostHttpConnector,
   LocalAudioTranscriber,
@@ -55,7 +56,6 @@ import {
   WebPushService,
   createOutboundHttpGuard,
 } from './capabilities/index.js';
-import { fetchRemoteSkillSource } from './capabilities/plugin-fetch.js';
 import { ModelGateway, type TierCatalog } from './llm/index.js';
 import {
   BrowserSessionManager,
