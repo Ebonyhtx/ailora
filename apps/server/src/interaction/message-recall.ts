@@ -74,6 +74,10 @@ export function recallMessages(input: RecallMessagesInput): RecalledMessage[] {
   if (!scopeAll) {
     where.push('thread_id = ?');
     params.push(input.threadId);
+  } else {
+    where.push(
+      "NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = messages.thread_id AND t.kind = 'workspace')",
+    );
   }
 
   if (input.messageId) {
@@ -102,7 +106,8 @@ export function recallMessages(input: RecallMessagesInput): RecalledMessage[] {
             .replace(/^role /, 'm.role ')
             .replace(/^thread_id /, 'm.thread_id ')
             .replace(/^id /, 'm.id ')
-            .replace(/^created_at /, 'm.created_at '),
+            .replace(/^created_at /, 'm.created_at ')
+            .replace(/messages\.thread_id/g, 'm.thread_id'),
         ),
         'messages_search_fts MATCH ?',
       ];

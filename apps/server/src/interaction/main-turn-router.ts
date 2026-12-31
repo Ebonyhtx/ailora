@@ -1205,6 +1205,7 @@ export class MainTurnRouter {
       replyText.slice(currentStepReplyStartLen).trim().length > 0;
 
     const facade = this.resolveMainLoopFacade();
+    let latestMainMessagesSnapshot: readonly ModelMessage[] = [];
     const companionTools = wrapToolsWithActionReceipts(
       toolsForProfile(
         createInteractionAgentTools({
@@ -1227,6 +1228,7 @@ export class MainTurnRouter {
             ? { quiesceRunSandboxJobs: this.quiesceRunSandboxJobs }
             : {}),
           subagentRuntime: this.subagentRuntime ?? facade.subagentRuntime,
+          getMainMessages: () => latestMainMessagesSnapshot,
           onProgress: (event) => this.progress?.note(event),
           deferCardPersistence: true,
           onDeferredCard: (card) => {
@@ -1460,6 +1462,7 @@ export class MainTurnRouter {
           { details: { reason: 'context_overflow' } },
         );
       }
+      latestMainMessagesSnapshot = context.modelMessages;
 
       const systemBlocks = [
         { text: context.promptParts.immutablePrefix, cacheControl: true },

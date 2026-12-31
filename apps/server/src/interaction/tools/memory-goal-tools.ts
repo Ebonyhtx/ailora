@@ -511,7 +511,11 @@ export function createMemoryGoalTools(
               const workspaceRunIds = new Set<string>();
               try {
                 const wsRows = ctx.db
-                  .prepare("SELECT id FROM runs WHERE thread_id = 'workspace'")
+                  .prepare(
+                    `SELECT r.id FROM runs r
+                     JOIN threads t ON t.id = r.thread_id
+                     WHERE t.kind = 'workspace'`,
+                  )
                   .all() as Array<{ id: string }>;
                 for (const r of wsRows) workspaceRunIds.add(r.id);
               } catch {

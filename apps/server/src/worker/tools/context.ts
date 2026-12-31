@@ -127,7 +127,21 @@ export function createWorkerToolsContext(input: {
 }): WorkerToolsContext {
   const { spec, ctx, workspaceDir, state, audioTranscriber } = input;
 
+  // Main Agent turns execute workspace tools (`write`, `edit`, `shell`, `publish`) directly on the
+  // unified `AgentLoop` with a synthetic `main_<threadId>` runId that has no row in `runs`. Skip
+  // FK-constrained `run_context` / `workspace_snapshots` persistence for synthetic main runIds and
+  // retain read hashes & tool idempotency cleanly in memory for the active turn.
+  const hasPersistedRunRow = (() => {
+    try {
+      return Boolean(ctx.db.prepare('SELECT 1 FROM runs WHERE id = ?').get(spec.runId));
+    } catch {
+      return false;
+    }
+  })();
+  const inMemoryIdempotency = new Map<string, Record<string, unknown>>();
+
   const ensurePreMutationSnapshot = (): void => {
+    if (!hasPersistedRunRow) return;
     try {
       if (findPreMutationSnapshot(ctx.db, spec.runId)) return;
       createWorkspaceSnapshot({
@@ -463,6 +477,7 @@ export function createWorkerToolsContext(input: {
   };
 
   const persistReadHashes = (): void => {
+    if (!hasPersistedRunRow) return;
     saveReadHashes(ctx.db, spec.runId, state.readHashes);
   };
 
@@ -508,6 +523,11 @@ export function createWorkerToolsContext(input: {
     key: string,
     stillValid: (cached: Record<string, unknown>) => boolean = () => true,
   ): Record<string, unknown> | null => {
+    if (!hasPersistedRunRow) {
+      const mem = inMemoryIdempotency.get(key);
+      if (!mem || !stillValid(mem)) return null;
+      return { ...mem, idempotent_replay: true };
+    }
     const lookup = lookupToolIdempotency(ctx.db, spec.runId, key);
     if (!lookup.hit || !lookup.result || typeof lookup.result !== 'object') return null;
     const cached = lookup.result as Record<string, unknown>;
@@ -520,6 +540,10 @@ export function createWorkerToolsContext(input: {
     toolName: string,
     result: Record<string, unknown>,
   ): void => {
+    if (!hasPersistedRunRow) {
+      inMemoryIdempotency.set(key, result);
+      return;
+    }
     rememberToolIdempotency(ctx.db, spec.runId, key, toolName, result);
   };
 

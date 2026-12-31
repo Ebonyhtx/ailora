@@ -43,6 +43,18 @@ export function formatApprovalCardDestination(useCase: string, destination: stri
   return formatApprovalDestinationLabel(useCase, destination, 'zh');
 }
 
+function resolveExistingRunId(
+  db: DatabaseSync,
+  candidate: string | null | undefined,
+): string | null {
+  if (!candidate) return null;
+  try {
+    return db.prepare('SELECT 1 FROM runs WHERE id = ?').get(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createSqliteFallbackDeskBridge(
   db: DatabaseSync,
   dataDir: string,
@@ -185,7 +197,7 @@ export function createSqliteFallbackDeskBridge(
               .get(input.entryLibraryItemId) as { id: string; storage_path: string } | undefined)
           : undefined;
       let libId = reusableLib?.id ?? existing?.entry_library_item_id ?? `lib_${randomUUID()}`;
-      const resolvedSourceRunId = input.runId ?? existing?.source_run_id;
+      const resolvedSourceRunId = resolveExistingRunId(db, input.runId ?? existing?.source_run_id);
       const resolvedDeliverableKey = existing?.deliverable_key || deliverableKey;
       // Merge into the existing config without reading or rewriting legacy `state`: unknown
       // fields, declared `actions`, and any frozen legacy archive values (including overflow
@@ -542,7 +554,7 @@ export function createSqliteFallbackDeskBridge(
            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           libId,
-          input.runId ?? null,
+          resolveExistingRunId(db, input.runId),
           input.title,
           input.artifactKind,
           input.mimeType,

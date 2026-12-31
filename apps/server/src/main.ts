@@ -1279,8 +1279,14 @@ export function startAiloraServer(
     gateway,
     dataDir: config.dataDir,
     workspaceRoot: sharedWorkspace.rootAbs,
-    sandboxAvailable: sandboxStatusProbe.snapshot.sandbox_ready,
-    sandboxMode: sandboxStatusProbe.snapshot.execution_mode,
+    // Read live sandbox probe status on every subagent/main tool assembly so async
+    // startup probes completing after boot enable `shell`/`shell_job` immediately.
+    get sandboxAvailable() {
+      return sandboxStatusProbe.snapshot.sandbox_ready;
+    },
+    get sandboxMode() {
+      return sandboxStatusProbe.snapshot.execution_mode;
+    },
     workspaceToolsFactory,
     mcpExecutor,
     createWorktree: async ({ runId, workspaceRoot, branchSlug }) => {

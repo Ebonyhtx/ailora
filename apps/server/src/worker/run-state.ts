@@ -70,12 +70,23 @@ export function readRunContextJson<T>(db: DatabaseSync, runId: string, key: stri
   }
 }
 
+function hasPersistedRunRow(db: DatabaseSync, runId: string): boolean {
+  try {
+    return Boolean(db.prepare('SELECT 1 FROM runs WHERE id = ?').get(runId));
+  } catch {
+    return false;
+  }
+}
+
 export function writeRunContextJson(
   db: DatabaseSync,
   runId: string,
   key: string,
   value: unknown,
 ): void {
+  // Synthetic Main-turn IDs (e.g. `main_<threadId>`) have no row in `runs`; skip FK-bound
+  // `run_context` persistence cleanly instead of failing with `FOREIGN KEY constraint failed`.
+  if (!hasPersistedRunRow(db, runId)) return;
   const nowIso = new Date().toISOString();
   withImmediateTx(db, () => {
     db.prepare(
@@ -300,6 +311,7 @@ export function rememberToolIdempotency(
   tool: string,
   result: unknown,
 ): void {
+  if (!hasPersistedRunRow(db, runId)) return;
   let serialized: string;
   try {
     serialized = JSON.stringify({ tool, result: shrinkForCache(result) });

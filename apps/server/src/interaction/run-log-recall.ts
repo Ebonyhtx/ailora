@@ -328,6 +328,10 @@ export function recallRunLogs(input: RecallRunLogsOptions): RecallRunLogsResult 
   if (!scopeAll) {
     clauses.push('r.thread_id = ?');
     params.push(input.threadId);
+  } else {
+    clauses.push(
+      "NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = r.thread_id AND t.kind = 'workspace')",
+    );
   }
   if (input.runId) {
     clauses.push('rs.run_id = ?');
