@@ -67,18 +67,33 @@ export const HEARTBEAT_WINDOW_MAX_DEFER_MS = 5 * 60_000;
 /** ADR-0123 Lane 4: Maximum deferral ceiling for Steward quiet reflection (30 min). */
 export const HEARTBEAT_REFLECTION_MAX_DEFER_MS = 30 * 60_000;
 
-/** ADR-0123 Revision 1: Fixed prefix token budget (`sysTok + toolsTok`) for lean `main` turns. */
-export const MAIN_FIXED_PREFIX_TOKEN_BUDGET = 6_000;
+/** ADR-0123 Stage 0.2: Fixed prefix token budget (`sysTok + toolsTok`) for lean 19/20-tool `main` turns. */
+export const MAIN_FIXED_PREFIX_TOKEN_BUDGET = 5_000;
+
+/**
+ * ADR-0123 Stage 0.2: Upper token ceiling for lean subagent system templates (target ~600-1,000 tokens).
+ * Subagent prefixes strictly exclude `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`, and `<self_manifest>`.
+ */
+export const SUBAGENT_PREFIX_TARGET_MAX_TOKENS = 1_200;
+
+/** ADR-0123 Stage 0.2: Maximum recent main-thread messages copied into a `context_mode: 'fork'` subagent snapshot. */
+export const SUBAGENT_FORK_MAX_MESSAGES = 16;
+
+/** ADR-0123 Stage 0.2: Maximum token budget for a `context_mode: 'fork'` subagent history snapshot. */
+export const SUBAGENT_FORK_MAX_TOKENS = 24_000;
+
+/** ADR-0123 Stage 0.2: Maximum byte size (10 MiB) for native PDF attachment pass-through in unified `read`. */
+export const READ_NATIVE_PDF_MAX_BYTES = 10 * 1024 * 1024;
 
 /** ADR-0123 Pillar C: Max UTF-16 character length for persistent `agent_messages.content`. */
 export const AGENT_MESSAGE_MAX_CONTENT_CHARS = 32_000;
 
 /**
- * ADR-0123 Revision 1: Four built-in async subagent specialist templates:
- * - `'research'`: read-only tools + `mcp_call` (`readOnlyHint && !destructiveHint`) + OS sandbox `--ro-bind`.
- * - `'worker'`: full engineering/workspace/shell/git/MCP/media/publish tools; no `browser`/`send_email`/spawn/presentation/memory writes.
- * - `'browser'`: browser automation + screenshot inspection + file/fetch/collection delivery.
- * - `'email'`: least-privilege email sending (`send_email`, `read`, `read_library`, `request_human_checkpoint`, `send_message`); strictly NO `shell`, `write`, `browser`, `mcp_call`, or `mcp_list_tools`.
+ * ADR-0123 Stage 0.2: Four built-in async subagent specialist templates:
+ * - `'research'`: 7 core read-only tools + conditional `mcp` (`readOnlyHint && !destructiveHint`) + OS sandbox `--ro-bind`.
+ * - `'worker'`: 22 core engineering/workspace/shell/git/publish tools + conditional `mcp`; no `browser`/`send_email`/spawn/presentation/memory/recall.
+ * - `'browser'`: 8 tools — browser automation + unified `read`/`write`/`web_fetch`/`publish`/coordination.
+ * - `'email'`: 4 least-privilege tools (`send_email`, `read`, `request_human_checkpoint`, `send_message`); strictly NO `shell`, `write`, `edit`, `apply_patch`, `browser`, or `mcp`.
  */
 export const BUILTIN_SUBAGENT_TEMPLATES = ['research', 'worker', 'browser', 'email'] as const;
 export const BuiltinSubagentTemplateSchema = z.enum(BUILTIN_SUBAGENT_TEMPLATES);
@@ -191,33 +206,177 @@ export type AgentMessage = z.infer<typeof AgentMessageSchema>;
 /** ADR-0123 Pillar C: Minimal `spawn_subagent` (`main`-only) tool input contract. */
 export const SpawnSubagentInputSchema = z
   .object({
-    name: SubagentNameSchema.optional(),
-    goal: z.string().min(1).max(8_000),
-    template: SubagentTemplateSchema.default('worker'),
+    name: z.string().optional(),
+    goal: z.string(),
+    template: z.string().default('worker'),
     context_mode: SubagentContextModeSchema.default('fresh'),
     isolation: SubagentIsolationSchema.default('shared'),
-    workspace_cwd: z.string().min(1).max(400).optional(),
-    constraints: z.array(z.string().min(1).max(400)).max(12).optional(),
-    expected_recipients: z.array(z.string().min(1).max(254)).max(20).optional(),
-    expected_sites: z.array(z.string().min(1).max(253)).max(50).optional(),
+    workspace_cwd: z.string().optional(),
+    constraints: z.array(z.string()).optional(),
+    expected_recipients: z.array(z.string()).optional(),
+    expected_sites: z.array(z.string()).optional(),
     runtime_backend: z.enum(['builtin', 'acp', 'a2a']).optional(),
-    target_agent: z.string().min(1).max(120).optional(),
-    max_rounds: z.number().int().min(1).max(100).optional(),
-    max_cost_usd: z.number().min(0.01).max(25.0).optional(),
-    goal_id: z.string().min(1).max(128).optional(),
+    target_agent: z.string().optional(),
+    max_rounds: z.number().int().optional(),
+    max_cost_usd: z.number().optional(),
+    goal_id: z.string().optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.name !== undefined && !SubagentNameSchema.safeParse(val.name).success) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['name'],
+        message: 'Invalid subagent name slug',
+      });
+    }
+    if (val.goal.length < 1 || val.goal.length > 8_000) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['goal'],
+        message: 'goal must be 1-8000 chars',
+      });
+    }
+    if (!SubagentTemplateSchema.safeParse(val.template).success) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['template'],
+        message: 'Invalid subagent template',
+      });
+    }
+    if (
+      val.workspace_cwd !== undefined &&
+      (val.workspace_cwd.length < 1 || val.workspace_cwd.length > 400)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['workspace_cwd'],
+        message: 'workspace_cwd must be 1-400 chars',
+      });
+    }
+    if (
+      val.constraints !== undefined &&
+      (val.constraints.length > 12 || val.constraints.some((c) => c.length < 1 || c.length > 400))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['constraints'],
+        message: 'constraints allows up to 12 items of 1-400 chars',
+      });
+    }
+    if (
+      val.expected_recipients !== undefined &&
+      (val.expected_recipients.length > 20 ||
+        val.expected_recipients.some((r) => r.length < 1 || r.length > 254))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['expected_recipients'],
+        message: 'expected_recipients allows up to 20 items of 1-254 chars',
+      });
+    }
+    if (
+      val.expected_sites !== undefined &&
+      (val.expected_sites.length > 50 ||
+        val.expected_sites.some((s) => s.length < 1 || s.length > 253))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['expected_sites'],
+        message: 'expected_sites allows up to 50 items of 1-253 chars',
+      });
+    }
+    if (
+      val.target_agent !== undefined &&
+      (val.target_agent.length < 1 || val.target_agent.length > 120)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['target_agent'],
+        message: 'target_agent must be 1-120 chars',
+      });
+    }
+    if (val.max_rounds !== undefined && (val.max_rounds < 1 || val.max_rounds > 100)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['max_rounds'],
+        message: 'max_rounds must be 1-100',
+      });
+    }
+    if (val.max_cost_usd !== undefined && (val.max_cost_usd < 0.01 || val.max_cost_usd > 25.0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['max_cost_usd'],
+        message: 'max_cost_usd must be 0.01-25.0',
+      });
+    }
+    if (val.goal_id !== undefined && (val.goal_id.length < 1 || val.goal_id.length > 128)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['goal_id'],
+        message: 'goal_id must be 1-128 chars',
+      });
+    }
+  });
 export type SpawnSubagentInput = z.infer<typeof SpawnSubagentInputSchema>;
 
 /** ADR-0123 Pillar C: Persistent bidirectional `send_message` (`main <-> subagent`) tool input. */
 export const SendMessageInputSchema = z
   .object({
-    to: z.string().min(1).max(128),
+    to: z.string(),
     kind: AgentMessageKindSchema.default('instruction'),
-    content: z.string().min(1).max(AGENT_MESSAGE_MAX_CONTENT_CHARS),
-    deliverables: z.array(AgentMessageDeliverableSchema).max(32).optional(),
+    content: z.string(),
+    deliverables: z
+      .array(
+        z
+          .object({
+            kind: z.enum(['file', 'board', 'media', 'library_item']),
+            title: z.string().optional(),
+            path: z.string().optional(),
+            library_item_id: z.string().optional(),
+            board_id: z.string().optional(),
+            mime_type: z.string().optional(),
+          })
+          .strict(),
+      )
+      .optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.to.length < 1 || val.to.length > 128) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['to'],
+        message: 'to must be 1-128 chars',
+      });
+    }
+    if (val.content.length < 1 || val.content.length > AGENT_MESSAGE_MAX_CONTENT_CHARS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['content'],
+        message: `content must be 1-${AGENT_MESSAGE_MAX_CONTENT_CHARS} chars`,
+      });
+    }
+    if (val.deliverables !== undefined) {
+      if (val.deliverables.length > 32) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['deliverables'],
+          message: 'deliverables allows at most 32 items',
+        });
+      }
+      for (let i = 0; i < val.deliverables.length; i++) {
+        const res = AgentMessageDeliverableSchema.safeParse(val.deliverables[i]);
+        if (!res.success) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['deliverables', i],
+            message: res.error.issues[0]?.message ?? 'Invalid deliverable item',
+          });
+        }
+      }
+    }
+  });
 export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;
 
 /** ADR-0123 Pillar C / Revision 1: Minimal `manage_subagents` (`main`-only) lifecycle control tool input. */
@@ -227,13 +386,49 @@ export type ManageSubagentsAction = z.infer<typeof ManageSubagentsActionSchema>;
 export const ManageSubagentsInputSchema = z
   .object({
     action: ManageSubagentsActionSchema.default('list'),
-    run_id: z.string().min(1).max(128).optional(),
-    subagent_name: SubagentNameSchema.optional(),
-    instruction: z.string().min(1).max(4_000).optional(),
-    reason: z.string().min(1).max(1_000).optional(),
+    run_id: z.string().optional(),
+    subagent_name: z.string().optional(),
+    instruction: z.string().optional(),
+    reason: z.string().optional(),
     include_recent: z.boolean().default(false),
   })
-  .strict();
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.run_id !== undefined && (val.run_id.length < 1 || val.run_id.length > 128)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['run_id'],
+        message: 'run_id 1-128 chars',
+      });
+    }
+    if (
+      val.subagent_name !== undefined &&
+      !SubagentNameSchema.safeParse(val.subagent_name).success
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['subagent_name'],
+        message: 'Invalid subagent_name slug',
+      });
+    }
+    if (
+      val.instruction !== undefined &&
+      (val.instruction.length < 1 || val.instruction.length > 4_000)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['instruction'],
+        message: 'instruction 1-4000 chars',
+      });
+    }
+    if (val.reason !== undefined && (val.reason.length < 1 || val.reason.length > 1_000)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['reason'],
+        message: 'reason 1-1000 chars',
+      });
+    }
+  });
 export type ManageSubagentsInput = z.infer<typeof ManageSubagentsInputSchema>;
 
 /** Closed dispatch-edge matrix (ADR-0040 amended by ADR-0047). Any edge not listed is forbidden. */
@@ -317,6 +512,109 @@ export type InlineMemoryDocument = (typeof INLINE_MEMORY_DOCUMENTS)[number];
 
 export const PERSONALITY_PROPOSAL_DOCUMENTS = ['IDENTITY.md', 'SOUL.md', 'USER.md'] as const;
 export type PersonalityProposalDocument = (typeof PERSONALITY_PROPOSAL_DOCUMENTS)[number];
+
+/** ADR-0123 Stage 0.2: Consolidated `memory` tool actions replacing 4 separate inline memory tools. */
+export const MEMORY_TOOL_ACTIONS = ['set_preference', 'rename', 'edit_doc', 'tidy'] as const;
+export const MemoryToolActionSchema = z.enum(MEMORY_TOOL_ACTIONS);
+export type MemoryToolAction = z.infer<typeof MemoryToolActionSchema>;
+
+/**
+ * ADR-0123 Stage 0.2: Unified `memory` tool contract consolidating `update_preference`,
+ * `update_companion_name`, `propose_personality_edit`, and `tidy_memory`.
+ * Preserves the 4 standing persona/user docs (`IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md`),
+ * `PROACTIVE_PREFERENCES.md` isolation (via `set_preference` only), `auto_approve_personality_edits`,
+ * and out-of-band `proposal` approval cards.
+ */
+export const MemoryToolInputSchema = z
+  .object({
+    action: MemoryToolActionSchema,
+    key: z.string().optional(),
+    value: z.string().optional(),
+    note: z.string().optional(),
+    display_name: z.string().optional(),
+    doc_key: z.enum(IDENTITY_DOC_KEYS).optional(),
+    content_md: z.string().optional(),
+    reason: z.string().optional(),
+    dry_run: z.boolean().optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.key !== undefined && (val.key.length < 1 || val.key.length > 80)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['key'],
+        message: 'key must be 1-80 chars',
+      });
+    }
+    if (val.value !== undefined && (val.value.length < 1 || val.value.length > 2000)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['value'],
+        message: 'value must be 1-2000 chars',
+      });
+    }
+    if (val.note !== undefined && val.note.length > 500) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['note'], message: 'note max 500 chars' });
+    }
+    if (
+      val.display_name !== undefined &&
+      (val.display_name.length < 1 || val.display_name.length > 40)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['display_name'],
+        message: 'display_name must be 1-40 chars',
+      });
+    }
+    if (
+      val.content_md !== undefined &&
+      (val.content_md.length < 1 || val.content_md.length > 20_000)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['content_md'],
+        message: 'content_md must be 1-20000 chars',
+      });
+    }
+    if (val.reason !== undefined && val.reason.length > 1000) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['reason'],
+        message: 'reason max 1000 chars',
+      });
+    }
+    if (val.action === 'set_preference') {
+      if (!val.key) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['key'],
+          message: 'key is required when action is "set_preference"',
+        });
+      }
+      if (!val.value) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['value'],
+          message: 'value is required when action is "set_preference"',
+        });
+      }
+    }
+    if (val.action === 'rename' && !val.display_name) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['display_name'],
+        message: 'display_name is required when action is "rename"',
+      });
+    }
+    if (val.action === 'edit_doc' && !val.content_md) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['content_md'],
+        message: 'content_md is required when action is "edit_doc"',
+      });
+    }
+  });
+export type MemoryToolInput = z.infer<typeof MemoryToolInputSchema>;
 
 export const DelegateDeliverableSchema = z
   .object({

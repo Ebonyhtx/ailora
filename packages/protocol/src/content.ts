@@ -256,6 +256,10 @@ export const SetupExternalAgentIdSchema = z.enum([
 ]);
 export type SetupExternalAgentId = z.infer<typeof SetupExternalAgentIdSchema>;
 
+/**
+ * @deprecated ADR-0123 Stage 0.2: superseded by `PresentInputSchema` (`present` with `kind: 'setup'`).
+ * Kept temporarily for `apps/server/src/interaction/tools/collection-email-tools.ts` until Stage 1 WS-B.
+ */
 export const PresentSetupCardInputSchema = z
   .object({
     setup_kind: z.enum(['email_setup', 'external_agent_setup']),

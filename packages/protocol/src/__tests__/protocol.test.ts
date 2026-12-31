@@ -95,7 +95,25 @@ import {
   SubmitVerdictSchema,
   InspectImageCheckSchema,
   InspectImageFindingSchema,
-  InspectImageToolInputSchema,
+  ModelModalCapabilitiesSchema,
+  ReadModalitySchema,
+  ReadInputSchema,
+  READ_LIBRARY_URI_PREFIX,
+  SHARED_WORKSPACE_MEDIA_SCRATCH_REL,
+  RecallScopeSchema,
+  RecallThreadScopeSchema,
+  RecallInputSchema,
+  MemoryToolActionSchema,
+  MemoryToolInputSchema,
+  PresentKindSchema,
+  PresentInputSchema,
+  PublishKindSchema,
+  PublishInputSchema,
+  McpToolActionSchema,
+  McpToolInputSchema,
+  ManageGoalsInputSchema,
+  ManageSchedulesInputSchema,
+  ManagePluginsToolInputSchema,
   WorkerInspectImageInputSchema,
   TranscribeAudioInputSchema,
   TranscribeAudioResultSchema,
@@ -155,6 +173,10 @@ import {
   HEARTBEAT_WINDOW_MAX_DEFER_MS,
   HEARTBEAT_REFLECTION_MAX_DEFER_MS,
   MAIN_FIXED_PREFIX_TOKEN_BUDGET,
+  SUBAGENT_PREFIX_TARGET_MAX_TOKENS,
+  SUBAGENT_FORK_MAX_MESSAGES,
+  SUBAGENT_FORK_MAX_TOKENS,
+  READ_NATIVE_PDF_MAX_BYTES,
   AGENT_MESSAGE_MAX_CONTENT_CHARS,
   BUILTIN_SUBAGENT_TEMPLATES,
   BuiltinSubagentTemplateSchema,
@@ -175,8 +197,6 @@ import {
   ShellJobInputSchema,
   WorkspaceSnapshotActionSchema,
   WorkspaceSnapshotInputSchema,
-  PublishToCollectionInputSchema,
-  PublishBoardInputSchema,
   TOOL_GROUPS,
   MAIN_CORE_WORKSPACE_TOOL_NAMES,
   MAIN_DEFERRED_MCP_TOOL_NAMES,
@@ -1089,36 +1109,13 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
     }
   });
 
-  it('splits the unified tool registry into closed role profiles', () => {
+  it('splits the unified tool registry into closed role profiles with zero dual-registration (ADR-0123 Stage 0.2)', () => {
     const mainTools = toolsForProfileNames('main').sort();
     const workerTools = toolsForProfileNames('worker').sort();
     const verifierTools = toolsForProfileNames('verifier').sort();
 
     expect(mainTools).toEqual(
       [
-        'present_question',
-        'present_setup_card',
-        'present_media',
-        'spawn_subagent',
-        'send_message',
-        'manage_subagents',
-        'publish_to_collection',
-        'publish_board',
-        'delegate_worker',
-        'steer_worker',
-        'inspect_worker',
-        'read_webpage',
-        'recall_messages',
-        'recall_episodes',
-        'recall_run_logs',
-        'manage_collection_trash',
-        'manage_watch',
-        'manage_commitment',
-        'update_preference',
-        'update_companion_name',
-        'tidy_memory',
-        'propose_personality_edit',
-        'manage_plugin',
         'read',
         'write',
         'edit',
@@ -1127,22 +1124,32 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
         'shell',
         'web_search',
         'web_fetch',
-        'read_library',
         'read_skill',
-        'inspect_image',
-        'mcp_list_tools',
-        'mcp_call',
+        'recall',
+        'memory',
+        'present',
+        'publish',
+        'manage_goals',
+        'manage_schedules',
+        'manage_plugins',
+        'spawn_subagent',
+        'send_message',
+        'manage_subagents',
+        'mcp',
       ].sort(),
     );
-    for (const routineTool of [
-      'manage_commitment',
-      'manage_watch',
-      'update_preference',
-      'update_companion_name',
-      'tidy_memory',
-      'propose_personality_edit',
+    expect(mainTools).toHaveLength(20);
+    for (const mainOnly of [
+      'recall',
+      'memory',
+      'present',
+      'manage_goals',
+      'manage_schedules',
+      'manage_plugins',
+      'spawn_subagent',
+      'manage_subagents',
     ]) {
-      expect(workerTools).not.toContain(routineTool);
+      expect(workerTools).not.toContain(mainOnly);
     }
     expect(
       Object.values(chatToolMetadata()).every(
@@ -1151,11 +1158,8 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
     ).toBe(true);
 
     expect(workerTools).toEqual(
-      expect.arrayContaining([
+      [
         'read',
-        'read_library',
-        'read_skill',
-        'save_skill',
         'write',
         'edit',
         'apply_patch',
@@ -1164,135 +1168,102 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
         'git',
         'github',
         'workspace_snapshot',
+        'commit_goal_changes',
         'shell',
         'shell_job',
-        'shell_job_start',
         'run_tests',
         'run_build',
         'web_fetch',
         'web_search',
+        'read_skill',
+        'save_skill',
         'browser',
-        'mcp_call',
-        'mcp_list_tools',
-        'inspect_image',
-        'transcribe_audio',
+        'send_email',
+        'mcp',
+        'publish',
         'update_plan',
-        'finish',
-      ]),
+        'request_human_checkpoint',
+        'send_message',
+      ].sort(),
     );
-    expect(mainTools).toHaveLength(36);
-    expect(workerTools).toHaveLength(39);
-    for (const denied of [
-      'spawn_subagent',
-      'manage_subagents',
-      'list_children',
-      'wait_subagent',
-      'collect_subagent',
-      'steer_subagent',
-      'cancel_subagent',
-      'ask_user',
-      'present_media',
-      'present_question',
-      'present_setup_card',
-      'update_preference',
-      'update_companion_name',
-      'tidy_memory',
-      'propose_personality_edit',
-    ]) {
-      expect(workerTools).not.toContain(denied);
-    }
-    expect(allToolDefinitions().some((def) => def.metadata.name === 'spawn_subagent')).toBe(true);
+    expect(workerTools).toHaveLength(25);
+    expect(verifierTools).toEqual([]);
+    expect(allToolDefinitions()).toHaveLength(33);
+    expect(allToolDefinitions().every((def) => !def.deprecated)).toBe(true);
+
     for (const retired of [
       'list_children',
       'wait_subagent',
       'collect_subagent',
       'steer_subagent',
       'cancel_subagent',
+      'delegate_worker',
+      'steer_worker',
+      'inspect_worker',
+      'read_webpage',
+      'inspect_image',
+      'transcribe_audio',
+      'read_library',
+      'recall_messages',
+      'recall_episodes',
+      'recall_run_logs',
+      'update_preference',
+      'update_companion_name',
+      'tidy_memory',
+      'propose_personality_edit',
+      'present_media',
+      'present_question',
+      'present_setup_card',
+      'publish_to_collection',
+      'publish_board',
+      'mcp_list_tools',
+      'mcp_call',
+      'manage_watch',
+      'manage_commitment',
+      'manage_plugin',
+      'manage_collection_trash',
+      'shell_job_start',
+      'shell_job_poll',
+      'shell_job_write',
+      'shell_job_kill',
+      'shell_job_list',
+      'workspace_checkpoint',
+      'workspace_restore',
+      'workspace_diff',
+      'finish',
+      'artifact_read',
+      'artifact_glob',
+      'artifact_grep',
+      'verify_exec',
+      'verify_job_start',
+      'verify_job_poll',
+      'verify_job_kill',
+      'verify_browser',
+      'submit_verdict',
     ]) {
       expect(getToolDefinition(retired)).toBeUndefined();
     }
-    expect(verifierTools).toEqual([
-      'artifact_glob',
-      'artifact_grep',
-      'artifact_read',
-      'inspect_image',
-      'read_library',
-      'submit_verdict',
-      'verify_browser',
-      'verify_exec',
-      'verify_job_kill',
-      'verify_job_poll',
-      'verify_job_start',
-    ]);
-    expect(verifierTools).toHaveLength(11);
-    for (const denied of [
-      'read',
-      'glob',
-      'grep',
-      'write',
-      'shell',
-      'web_fetch',
-      'delegate_worker',
-      'present_media',
-    ]) {
-      expect(verifierTools).not.toContain(denied);
-    }
-    const inspectDef = getToolDefinition('inspect_image')!.inputSchema;
-    expect(
-      inspectDef.safeParse({
-        source: { artifact_path: 'image.png' },
-        checks: ['blank', 'error_text'],
-      }).success,
-    ).toBe(true);
-    expect(
-      inspectDef.safeParse({
-        source: { artifact_path: 'image.png' },
-        checks: ['aesthetic'],
-      }).success,
-    ).toBe(false);
-    const verdictDef = getToolDefinition('submit_verdict')!.inputSchema;
-    expect(
-      verdictDef.safeParse({
-        verdict: 'pass',
-        summary: 'all criteria passed',
-        criteria: [{ criterion: 'looks clear', status: 'satisfied', evidence_refs: ['ev_1'] }],
-        evidence_refs: ['ev_1'],
-      }).success,
-    ).toBe(true);
-    // Empty criteria is schema-valid for packets without objective criteria; runtime verdict
-    // validation still rejects evidence-free passes and invented criteria.
-    expect(
-      verdictDef.safeParse({
-        verdict: 'pass',
-        summary: 'no criteria',
-        criteria: [],
-        evidence_refs: [],
-      }).success,
-    ).toBe(true);
-    expect(workerTools).not.toContain('git_status');
-    expect(workerTools).not.toContain('git_diff');
-    const finishSchema = getToolDefinition('finish')!.inputSchema as unknown as {
-      shape: Record<string, unknown>;
-    };
-    expect(Object.keys(finishSchema.shape)).not.toContain('wait_for_children');
-    expect(Object.keys(finishSchema.shape)).not.toContain('publish_board');
-    expect(Object.keys(finishSchema.shape)).toEqual(
-      expect.arrayContaining(['summary', 'deliverable_paths', 'publish_boards']),
+
+    const shellJobDef = getToolDefinition('shell_job')!.inputSchema;
+    expect(shellJobDef.safeParse({ action: 'start', command: 'x', ttl_sec: 600 }).success).toBe(
+      true,
     );
-    const shellStart = getToolDefinition('shell_job_start')!.inputSchema;
-    expect(shellStart.safeParse({ command: 'x', ttl_sec: 600 }).success).toBe(true);
-    expect(shellStart.safeParse({ command: 'x', ttl_sec: 601 }).success).toBe(false);
+    expect(shellJobDef.safeParse({ action: 'start', command: 'x', ttl_sec: 601 }).success).toBe(
+      false,
+    );
   });
 
   it('authorizes every tool call against the caller role with a structured protocol error', () => {
-    expect(isToolAllowedForRole('main', 'present_media')).toBe(true);
-    expect(isToolAllowedForRole('verifier', 'artifact_read')).toBe(true);
+    expect(isToolAllowedForRole('main', 'present')).toBe(true);
+    expect(isToolAllowedForRole('main', 'read')).toBe(true);
     expect(isToolAllowedForRole('verifier', 'read')).toBe(false);
-    expect(isToolAllowedForRole('worker', 'present_media')).toBe(false);
+    expect(isToolAllowedForRole('worker', 'present')).toBe(false);
     expect(isToolAllowedForRole('worker', 'spawn_subagent')).toBe(false);
 
     const denied: Array<[Parameters<typeof assertToolAllowedForRole>[0], string]> = [
-      ['worker', 'present_media'],
+      ['worker', 'present'],
+      ['worker', 'memory'],
+      ['worker', 'recall'],
       ['verifier', 'read'],
       ['verifier', 'write'],
       ['verifier', 'shell'],
@@ -1326,8 +1297,8 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
       /Unknown tool/,
     );
     expect(() => assertToolAllowedForRole('worker', 'ask_user')).toThrowError(/Unknown tool/);
-    expect(() => assertToolAllowedForRole('main', 'present_media')).not.toThrow();
-    expect(() => assertToolAllowedForRole('verifier', 'artifact_grep')).not.toThrow();
+    expect(() => assertToolAllowedForRole('main', 'present')).not.toThrow();
+    expect(() => assertToolAllowedForRole('worker', 'browser')).not.toThrow();
   });
 
   it('accepts only worker dispatch in delegate_worker and rejects retired coordinator roles', () => {
@@ -2144,14 +2115,15 @@ describe('ADR-0041 §7 action receipts & structured direct-turn response', () =>
     expect(tool).toContain('&lt;/external_data &gt;');
   });
 
-  it('exposes steer_worker redo and interrupted semantics in the tool registry', () => {
-    const def = getToolDefinition('steer_worker');
+  it('exposes manage_subagents lifecycle actions in the converged tool registry', () => {
+    const def = getToolDefinition('manage_subagents');
     expect(def).toBeDefined();
-    expect(def!.description).toContain('redo');
-    expect(def!.description).toContain('interrupted');
-    expect(def!.inputSchema.safeParse({ action: 'redo' }).success).toBe(true);
-    expect(def!.inputSchema.safeParse({ action: 'steer', run_id: 'run_1' }).success).toBe(true);
+    expect(def!.description).toContain('pause');
+    expect(def!.description).toContain('resume');
+    expect(def!.inputSchema.safeParse({ action: 'inspect', run_id: 'run_1' }).success).toBe(true);
+    expect(def!.inputSchema.safeParse({ action: 'resume', run_id: 'run_1' }).success).toBe(true);
     expect(def!.inputSchema.safeParse({ action: 'bogus' }).success).toBe(false);
+    expect(getToolDefinition('steer_worker')).toBeUndefined();
   });
 });
 
@@ -3310,61 +3282,51 @@ describe('@ailora/protocol ADR-0069 Phase 3 evaluator, carrier floor & plugin sc
       ).toBe(false);
     });
 
-    it('keeps app_icon in the unified finish.publish_boards registry schema', () => {
-      const finish = TOOL_REGISTRY['finish'];
-      expect(finish).toBeDefined();
-      const valid = finish!.inputSchema.safeParse({
-        summary: '应用已经做好。',
-        publish_boards: [
-          {
-            deliverable_key: 'icon-app',
-            html_path: 'index.html',
-            title: '图标应用',
-            summary: '可交互应用。',
-            app_mode: 'interactive',
-            app_icon: { glyph: 'scroll', tone: 'ochre', finish: 'paper' },
-          },
-        ],
+    it('keeps app_icon validation in the converged publish(kind="app") registry schema', () => {
+      const pub = TOOL_REGISTRY['publish'];
+      expect(pub).toBeDefined();
+      const valid = pub!.inputSchema.safeParse({
+        kind: 'app',
+        deliverable_key: 'icon-app',
+        html_path: 'index.html',
+        title: '图标应用',
+        summary: '可交互应用。',
+        app_mode: 'interactive',
+        app_icon: { glyph: 'scroll', tone: 'ochre', finish: 'paper' },
       });
       expect(valid.success).toBe(true);
       if (valid.success) {
-        expect(valid.data.publish_boards?.[0]?.app_icon).toEqual({
+        expect(valid.data.app_icon).toEqual({
           glyph: 'scroll',
           tone: 'ochre',
           finish: 'paper',
         });
       }
-      const compactSlug = finish!.inputSchema.safeParse({
-        summary: '应用已经做好。',
-        publish_boards: [
-          {
-            deliverable_key: 'icon-app',
-            html_path: 'index.html',
-            title: '图标应用',
-            summary: '可交互应用。',
-            app_icon: { glyph: 'unknown_slug', tone: 'ochre', finish: 'paper' },
-          },
-        ],
+      const compactSlug = pub!.inputSchema.safeParse({
+        kind: 'app',
+        deliverable_key: 'icon-app',
+        html_path: 'index.html',
+        title: '图标应用',
+        summary: '可交互应用。',
+        app_icon: { glyph: 'unknown_slug', tone: 'ochre', finish: 'paper' },
       });
       expect(compactSlug.success).toBe(true);
       if (compactSlug.success) {
-        expect(normalizeAppIconSpec(compactSlug.data.publish_boards![0]!.app_icon!)).toEqual({
+        expect(
+          normalizeAppIconSpec(ToolAppIconSpecSchema.parse(compactSlug.data.app_icon)),
+        ).toEqual({
           glyph: 'spark',
           tone: 'ochre',
           finish: 'paper',
         });
       }
-      const invalidTone = finish!.inputSchema.safeParse({
-        summary: '应用已经做好。',
-        publish_boards: [
-          {
-            deliverable_key: 'icon-app',
-            html_path: 'index.html',
-            title: '图标应用',
-            summary: '可交互应用。',
-            app_icon: { glyph: 'scroll', tone: 'neon', finish: 'paper' },
-          },
-        ],
+      const invalidTone = pub!.inputSchema.safeParse({
+        kind: 'app',
+        deliverable_key: 'icon-app',
+        html_path: 'index.html',
+        title: '图标应用',
+        summary: '可交互应用。',
+        app_icon: { glyph: 'scroll', tone: 'neon', finish: 'paper' },
       });
       expect(invalidTone.success).toBe(false);
     });
@@ -4079,51 +4041,20 @@ describe('@ailora/protocol ADR-0116 contract tightening, source_code, compact ic
       asset_id: 'lib_icon_01',
     });
 
-    // TOOL_REGISTRY.finish uses compact ToolAppIconSpecSchema
-    const finishDef = getToolDefinition('finish');
-    expect(finishDef).toBeDefined();
+    // TOOL_REGISTRY.publish validates compact ToolAppIconSpecSchema
+    const publishDef = getToolDefinition('publish');
+    expect(publishDef).toBeDefined();
     expect(
-      finishDef!.inputSchema.safeParse({
-        summary: '专注计时器已准备好。',
-        publish_boards: [
-          {
-            html_path: 'apps/timer/index.html',
-            title: '专注计时器',
-            summary: '离线番茄钟',
-            app_icon: { glyph: 'focus-timer' },
-          },
-        ],
+      publishDef!.inputSchema.safeParse({
+        kind: 'app',
+        html_path: 'apps/timer/index.html',
+        title: '专注计时器',
+        summary: '离线番茄钟',
+        app_icon: { glyph: 'focus-timer' },
       }).success,
     ).toBe(true);
-
-    // TOOL_REGISTRY.steer_worker validates verification_brief strictly with SteerVerificationBriefSchema
-    const steerDef = getToolDefinition('steer_worker');
-    expect(steerDef).toBeDefined();
-    expect(
-      steerDef!.inputSchema.safeParse({
-        action: 'steer',
-        run_id: 'run_1',
-        verification_brief: {
-          deliverable_count: 1,
-          artifact_kind: 'markdown_document',
-          style_notes: ['简洁流畅'],
-        },
-      }).success,
-    ).toBe(true);
-    expect(
-      steerDef!.inputSchema.safeParse({
-        action: 'steer',
-        run_id: 'run_1',
-        verification_brief: { check_criteria: [{ check_id: 'doc.non_empty' }] },
-      }).success,
-    ).toBe(false);
-    expect(
-      steerDef!.inputSchema.safeParse({
-        action: 'steer',
-        run_id: 'run_1',
-        verification_brief: { bogus_field: true },
-      }).success,
-    ).toBe(false);
+    expect(getToolDefinition('finish')).toBeUndefined();
+    expect(getToolDefinition('steer_worker')).toBeUndefined();
   });
 
   it('validates read-only RunLiveActivitySchema & run.activity WS frame while rejecting prose fields', () => {
@@ -4251,67 +4182,37 @@ describe('@ailora/protocol ADR-0122 coherent presentation, multimodal CodeAct, s
         internal_findings: 'x'.repeat(SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS + 1),
       }).success,
     ).toBe(false);
-
-    const finishDef = getToolDefinition('finish')!;
-    expect(
-      finishDef.inputSchema.safeParse({
-        summary: 'a'.repeat(5_000),
-        internal_findings: 'b'.repeat(8_000),
-      }).success,
-    ).toBe(true);
-    expect(
-      finishDef.inputSchema.safeParse({
-        summary: 'a'.repeat(WORKER_FINISH_SUMMARY_MAX_CHARS + 1),
-      }).success,
-    ).toBe(false);
+    expect(WORKER_FINISH_SUMMARY_MAX_CHARS).toBe(24_000);
+    expect(WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS).toBe(24_000);
   });
 
-  it('opens inspect_image to main+worker+verifier, registers local transcribe_audio, and sets 200-line/12KiB sandbox inline budget (Pillar B)', () => {
-    expect(toolsForProfileNames('main')).toHaveLength(36);
-    expect(toolsForProfileNames('worker')).toHaveLength(39);
-    expect(toolsForProfileNames('verifier')).toHaveLength(11);
+  it('consolidates multimodal read into main+worker, keeps local ASR bounds, and sets 200-line/12KiB sandbox inline budget', () => {
+    expect(toolsForProfileNames('main')).toHaveLength(20);
+    expect(toolsForProfileNames('worker')).toHaveLength(25);
+    expect(toolsForProfileNames('verifier')).toHaveLength(0);
 
-    expect(isToolAllowedForRole('worker', 'inspect_image')).toBe(true);
-    expect(isToolAllowedForRole('verifier', 'inspect_image')).toBe(true);
-    expect(isToolAllowedForRole('main', 'inspect_image')).toBe(true);
+    expect(isToolAllowedForRole('main', 'read')).toBe(true);
+    expect(isToolAllowedForRole('worker', 'read')).toBe(true);
+    expect(isToolAllowedForRole('verifier', 'read')).toBe(false);
+    expect(getToolDefinition('inspect_image')).toBeUndefined();
+    expect(getToolDefinition('transcribe_audio')).toBeUndefined();
+    expect(getToolDefinition('read_library')).toBeUndefined();
 
-    expect(isToolAllowedForRole('worker', 'transcribe_audio')).toBe(true);
-    expect(isToolAllowedForRole('verifier', 'transcribe_audio')).toBe(false);
-    expect(isToolAllowedForRole('main', 'transcribe_audio')).toBe(false);
-
-    expect(CANONICAL_SKILL_TOOL_NAMES.has('inspect_image')).toBe(true);
-    expect(CANONICAL_SKILL_TOOL_NAMES.has('transcribe_audio')).toBe(true);
+    expect(CANONICAL_SKILL_TOOL_NAMES.has('read')).toBe(true);
+    expect(CANONICAL_SKILL_TOOL_NAMES.has('mcp')).toBe(true);
+    expect(CANONICAL_SKILL_TOOL_NAMES.has('publish')).toBe(true);
 
     expect(WORKER_SANDBOX_INLINE_MAX_LINES).toBe(200);
     expect(WORKER_SANDBOX_INLINE_MAX_BYTES).toBe(12_288);
     expect(WORKER_SANDBOX_INLINE_BUDGET).toEqual({ max_lines: 200, max_bytes: 12_288 });
 
-    // Worker image input succeeds cleanly while verifier objective-only defect strictness stays intact.
+    // Legacy standalone schemas remain parseable while deprecated until Stage 1 WS-B removes media-tools.ts callers.
     expect(
       WorkerInspectImageInputSchema.safeParse({
         path: 'frames/keyframe_01.jpg',
         question: 'Read the chart axes and visible title text.',
       }).success,
     ).toBe(true);
-    expect(
-      InspectImageToolInputSchema.safeParse({
-        path: 'frames/keyframe_01.jpg',
-        question: 'OCR slide text',
-      }).success,
-    ).toBe(true);
-    expect(
-      InspectImageToolInputSchema.safeParse({
-        source: { artifact_path: 'screenshot.png' },
-        checks: ['blank', 'layout_overflow'],
-      }).success,
-    ).toBe(true);
-    expect(
-      InspectImageToolInputSchema.safeParse({
-        source: { artifact_path: 'screenshot.png' },
-        checks: ['aesthetic'],
-      }).success,
-    ).toBe(false);
-    expect(InspectImageToolInputSchema.safeParse({}).success).toBe(false);
 
     const transcribeParsed = TranscribeAudioInputSchema.parse({
       path: 'media/clip.mp4',
@@ -4575,15 +4476,19 @@ describe('@ailora/protocol ADR-0122 coherent presentation, multimodal CodeAct, s
   });
 });
 
-describe('@ailora/protocol ADR-0123 Stage 0.1 contracts (declarative tool groups, 4 specialist templates, 4-lane decoupling, shared workspace)', () => {
-  it('validates minimal 3-tool async subagent schemas, 4 built-in + custom templates, 4-lane constants, and consolidated tool schemas', () => {
+describe('@ailora/protocol ADR-0123 Stage 0.2 deep convergence contracts (adaptive multimodal read, 19/20-tool main, 5k prefix budget, 4 specialist templates, context bounds)', () => {
+  it('validates Stage 0.2 constants, minimal 3-tool async subagent schemas, 4 built-in + custom templates, and consolidated tool schemas', () => {
     expect(MAX_SUBAGENT_DEPTH).toBe(1);
     expect(MAX_ACTIVE_SUBAGENTS).toBe(6);
     expect(MAX_ACTIVE_CRON_SUBAGENTS).toBe(2);
     expect(REMINDER_INBOX_PRIORITY).toBe(100);
     expect(HEARTBEAT_WINDOW_MAX_DEFER_MS).toBe(5 * 60_000);
     expect(HEARTBEAT_REFLECTION_MAX_DEFER_MS).toBe(30 * 60_000);
-    expect(MAIN_FIXED_PREFIX_TOKEN_BUDGET).toBe(6_000);
+    expect(MAIN_FIXED_PREFIX_TOKEN_BUDGET).toBe(5_000);
+    expect(SUBAGENT_PREFIX_TARGET_MAX_TOKENS).toBe(1_200);
+    expect(SUBAGENT_FORK_MAX_MESSAGES).toBe(16);
+    expect(SUBAGENT_FORK_MAX_TOKENS).toBe(24_000);
+    expect(READ_NATIVE_PDF_MAX_BYTES).toBe(10 * 1024 * 1024);
     expect(AGENT_MESSAGE_MAX_CONTENT_CHARS).toBe(32_000);
 
     expect(BUILTIN_SUBAGENT_TEMPLATES).toEqual(['research', 'worker', 'browser', 'email']);
@@ -4754,11 +4659,44 @@ describe('@ailora/protocol ADR-0123 Stage 0.1 contracts (declarative tool groups
       WorkspaceSnapshotInputSchema.safeParse({ action: 'diff', snapshot_id: 'snap_1' }).success,
     ).toBe(true);
 
-    // Legacy fragmented tools marked deprecated while unified tools are active.
+    // Zero dual-registration: legacy fragmented tools are absent from TOOL_REGISTRY while unified tools are active.
     expect(getToolDefinition('shell_job')?.deprecated).toBeUndefined();
     expect(getToolDefinition('workspace_snapshot')?.deprecated).toBeUndefined();
+    expect(getToolDefinition('read')?.deprecated).toBeUndefined();
+    expect(getToolDefinition('recall')?.deprecated).toBeUndefined();
+    expect(getToolDefinition('memory')?.deprecated).toBeUndefined();
+    expect(getToolDefinition('present')?.deprecated).toBeUndefined();
+    expect(getToolDefinition('publish')?.deprecated).toBeUndefined();
+    expect(getToolDefinition('mcp')?.deprecated).toBeUndefined();
+    expect(getToolDefinition('manage_goals')?.deprecated).toBeUndefined();
+    expect(getToolDefinition('manage_schedules')?.deprecated).toBeUndefined();
+    expect(getToolDefinition('manage_plugins')?.deprecated).toBeUndefined();
     for (const legacy of [
       'read_webpage',
+      'inspect_image',
+      'transcribe_audio',
+      'read_library',
+      'recall_messages',
+      'recall_episodes',
+      'recall_run_logs',
+      'update_preference',
+      'update_companion_name',
+      'tidy_memory',
+      'propose_personality_edit',
+      'present_media',
+      'present_question',
+      'present_setup_card',
+      'publish_to_collection',
+      'publish_board',
+      'mcp_list_tools',
+      'mcp_call',
+      'manage_watch',
+      'manage_commitment',
+      'manage_plugin',
+      'manage_collection_trash',
+      'delegate_worker',
+      'steer_worker',
+      'inspect_worker',
       'shell_job_start',
       'shell_job_poll',
       'shell_job_write',
@@ -4767,8 +4705,9 @@ describe('@ailora/protocol ADR-0123 Stage 0.1 contracts (declarative tool groups
       'workspace_checkpoint',
       'workspace_restore',
       'workspace_diff',
+      'finish',
     ]) {
-      expect(getToolDefinition(legacy)?.deprecated).toBe(true);
+      expect(getToolDefinition(legacy)).toBeUndefined();
     }
 
     const parsedMsg = AgentMessageSchema.parse({
@@ -4787,18 +4726,235 @@ describe('@ailora/protocol ADR-0123 Stage 0.1 contracts (declarative tool groups
     expect(parsedMsg.delivered_at).toBeNull();
   });
 
-  it('enforces declarative TOOL_GROUPS, lean main toolset, 4 built-in specialist templates, custom template subtraction, and explicit publish boundary', () => {
-    // Lean main toolset: excludes specialist tools and mounts deferred MCP conditionally.
+  it('validates adaptive multimodal unified read, ModelModalCapabilitiesSchema, and converged recall/memory/present/publish/mcp/desk schemas', () => {
+    expect(READ_LIBRARY_URI_PREFIX).toBe('library://');
+    expect(SHARED_WORKSPACE_MEDIA_SCRATCH_REL).toBe('.scratch/media');
+    expect(ReadModalitySchema.options).toEqual(['text', 'pdf', 'image', 'audio', 'video']);
+    expect(
+      ModelModalCapabilitiesSchema.safeParse({
+        vision: true,
+        pdf: true,
+        audio: false,
+        video: false,
+      }).success,
+    ).toBe(true);
+    expect(
+      ModelModalCapabilitiesSchema.safeParse({
+        vision: true,
+        pdf: true,
+        audio: false,
+        video: false,
+        extra: true,
+      }).success,
+    ).toBe(false);
+
+    // Unified adaptive `read` input schema
+    expect(
+      ReadInputSchema.safeParse({ path: 'projects/app/index.ts', start_line: 1, end_line: 80 })
+        .success,
+    ).toBe(true);
+    expect(ReadInputSchema.safeParse({ path: 'library://lib_item_1', pages: '1-10' }).success).toBe(
+      true,
+    );
+    expect(ReadInputSchema.safeParse({ path: 'files/report.pdf', pages: '1,3-5,10' }).success).toBe(
+      true,
+    );
+    expect(
+      ReadInputSchema.safeParse({ path: 'files/lecture.mp4', start_sec: 30, end_sec: 120 }).success,
+    ).toBe(true);
+    expect(
+      ReadInputSchema.safeParse({ path: 'files/chart.png', question: 'What is Q4 revenue?' })
+        .success,
+    ).toBe(true);
+    expect(ReadInputSchema.safeParse({ path: 'a.txt', start_line: 10, end_line: 5 }).success).toBe(
+      false,
+    );
+    expect(ReadInputSchema.safeParse({ path: 'a.mp4', start_sec: 60, end_sec: 60 }).success).toBe(
+      false,
+    );
+    expect(ReadInputSchema.safeParse({ path: 'a.pdf', pages: 'bad-range' }).success).toBe(false);
+    expect(ReadInputSchema.safeParse({ path: 'bad\0path.txt' }).success).toBe(false);
+
+    // Unified `recall` schema
+    expect(RecallScopeSchema.options).toEqual(['messages', 'episodes', 'runs', 'all']);
+    expect(RecallThreadScopeSchema.options).toEqual(['thread', 'all']);
+    const defaultRecall = RecallInputSchema.parse({});
+    expect(defaultRecall).toEqual({ scope: 'all', limit: 6, thread_scope: 'thread' });
+    expect(
+      RecallInputSchema.safeParse({
+        scope: 'runs',
+        run_id: 'run_sub_1',
+        status: 'failed',
+        limit: 8,
+        thread_scope: 'all',
+      }).success,
+    ).toBe(true);
+    expect(RecallInputSchema.safeParse({ scope: 'runs', limit: 99 }).success).toBe(false);
+
+    // Unified `memory` schema
+    expect(MemoryToolActionSchema.options).toEqual([
+      'set_preference',
+      'rename',
+      'edit_doc',
+      'tidy',
+    ]);
+    expect(
+      MemoryToolInputSchema.safeParse({
+        action: 'set_preference',
+        key: 'quiet_hours',
+        value: '23:00-08:00',
+      }).success,
+    ).toBe(true);
+    expect(
+      MemoryToolInputSchema.safeParse({ action: 'set_preference', key: 'only_key' }).success,
+    ).toBe(false);
+    expect(
+      MemoryToolInputSchema.safeParse({ action: 'rename', display_name: '小岚' }).success,
+    ).toBe(true);
+    expect(MemoryToolInputSchema.safeParse({ action: 'rename' }).success).toBe(false);
+    expect(
+      MemoryToolInputSchema.safeParse({
+        action: 'edit_doc',
+        doc_key: 'SOUL.md',
+        content_md: '# Soul\nWarm and concise.',
+        reason: 'User asked for calmer tone',
+      }).success,
+    ).toBe(true);
+    expect(
+      MemoryToolInputSchema.safeParse({
+        action: 'edit_doc',
+        doc_key: 'PROACTIVE_PREFERENCES.md',
+        content_md: 'forbidden direct edit',
+      }).success,
+    ).toBe(false);
+    expect(MemoryToolInputSchema.safeParse({ action: 'tidy', dry_run: true }).success).toBe(true);
+
+    // Unified `present` schema (media + declarative v1.1 widgets, question slip, zero-secret setup)
+    expect(PresentKindSchema.options).toEqual(['media', 'question', 'setup']);
+    expect(
+      PresentInputSchema.safeParse({
+        kind: 'media',
+        library_item_ids: ['lib_1'],
+        blocks: [
+          { type: 'slider', id: 's1', schema_version: '1.1', title: 'Budget', min: 0, max: 100 },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(PresentInputSchema.safeParse({ kind: 'media' }).success).toBe(false);
+    expect(
+      PresentInputSchema.safeParse({
+        kind: 'question',
+        title: 'Choose direction',
+        questions: [
+          {
+            id: 'q1',
+            prompt: 'Which layout?',
+            kind: 'single_select',
+            options: [
+              { id: 'a', label: 'Compact' },
+              { id: 'b', label: 'Editorial' },
+            ],
+          },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      PresentInputSchema.safeParse({
+        kind: 'setup',
+        setup_kind: 'email_setup',
+        email_prefill: { provider: 'resend', address: 'me@example.com', inbound_enabled: true },
+      }).success,
+    ).toBe(true);
+    // Reject secret fields and smtp inbound_enabled
+    expect(
+      PresentInputSchema.safeParse({
+        kind: 'setup',
+        setup_kind: 'email_setup',
+        email_prefill: { provider: 'resend', auth_code: 're_secret_123' },
+      }).success,
+    ).toBe(false);
+    expect(
+      PresentInputSchema.safeParse({
+        kind: 'setup',
+        setup_kind: 'email_setup',
+        email_prefill: { provider: 'smtp', inbound_enabled: true },
+      }).success,
+    ).toBe(false);
+    expect(
+      PresentInputSchema.safeParse({
+        kind: 'media',
+        library_item_ids: ['lib_1'],
+        setup_kind: 'email_setup',
+      }).success,
+    ).toBe(false);
+
+    // Unified `publish` schema
+    expect(PublishKindSchema.options).toEqual(['file', 'app']);
+    expect(
+      PublishInputSchema.safeParse({
+        kind: 'file',
+        path: 'files/report.md',
+        title: 'Q4 Report',
+      }).success,
+    ).toBe(true);
+    expect(PublishInputSchema.safeParse({ kind: 'file' }).success).toBe(false);
+    expect(
+      PublishInputSchema.safeParse({
+        kind: 'app',
+        html_path: 'projects/calc/index.html',
+        title: 'Calculator',
+        summary: 'Interactive calculator',
+      }).success,
+    ).toBe(true);
+    expect(
+      PublishInputSchema.safeParse({
+        kind: 'app',
+        bundle_dir: 'projects/dashboard/dist',
+        title: 'Dashboard',
+        summary: 'Interactive dashboard bundle',
+      }).success,
+    ).toBe(true);
+    expect(
+      PublishInputSchema.safeParse({
+        kind: 'app',
+        html_path: 'a.html',
+        bundle_dir: 'b',
+        title: 'Both invalid',
+        summary: 'Should fail',
+      }).success,
+    ).toBe(false);
+
+    // Unified `mcp` schema
+    expect(McpToolActionSchema.options).toEqual(['list', 'call']);
+    expect(McpToolInputSchema.safeParse({ action: 'list' }).success).toBe(true);
+    expect(McpToolInputSchema.safeParse({ action: 'list', server: 'github' }).success).toBe(true);
+    expect(
+      McpToolInputSchema.safeParse({
+        action: 'call',
+        server: 'github',
+        tool: 'get_issue',
+        args: { number: 42 },
+      }).success,
+    ).toBe(true);
+    expect(McpToolInputSchema.safeParse({ action: 'call', server: 'github' }).success).toBe(false);
+
+    // Semantic desk tool schemas
+    expect(ManageGoalsInputSchema.parse({}).action).toBe('create');
+    expect(ManageSchedulesInputSchema.parse({}).action).toBe('create_once');
+    expect(ManagePluginsToolInputSchema.safeParse({ action: 'list' }).success).toBe(true);
+  });
+
+  it('enforces exact converged tool counts (main 19/20, research 7/8, worker 22/23, browser 8, email 4), zero dual-registration, and SUBAGENT_FORBIDDEN_TOOL_NAMES', () => {
     expect(Object.keys(TOOL_GROUPS)).toEqual(
       expect.arrayContaining([
         'core_hands',
         'light_perception',
         'main_recall',
-        'main_presentation',
-        'main_desk',
         'main_memory',
-        'main_subagents',
+        'main_presentation',
         'delivery_exits',
+        'main_desk',
+        'main_subagents',
         'deferred_mcp',
       ]),
     );
@@ -4811,13 +4967,32 @@ describe('@ailora/protocol ADR-0123 Stage 0.1 contracts (declarative tool groups
       'shell',
       'web_search',
       'web_fetch',
-      'read_library',
       'read_skill',
-      'inspect_image',
-      'publish_to_collection',
-      'publish_board',
+      'publish',
     ]);
-    expect(MAIN_DEFERRED_MCP_TOOL_NAMES).toEqual(['mcp_list_tools', 'mcp_call']);
+    expect(MAIN_BASE_TOOL_NAMES).toEqual([
+      'read',
+      'write',
+      'edit',
+      'glob',
+      'grep',
+      'shell',
+      'web_search',
+      'web_fetch',
+      'read_skill',
+      'recall',
+      'memory',
+      'present',
+      'publish',
+      'manage_goals',
+      'manage_schedules',
+      'manage_plugins',
+      'spawn_subagent',
+      'send_message',
+      'manage_subagents',
+    ]);
+    expect(MAIN_BASE_TOOL_NAMES).toHaveLength(19);
+    expect(MAIN_DEFERRED_MCP_TOOL_NAMES).toEqual(['mcp']);
     expect(MAIN_EXCLUDED_SPECIALIST_TOOL_NAMES).toEqual([
       'browser',
       'send_email',
@@ -4828,7 +5003,6 @@ describe('@ailora/protocol ADR-0123 Stage 0.1 contracts (declarative tool groups
       'run_tests',
       'run_build',
       'workspace_snapshot',
-      'transcribe_audio',
       'save_skill',
       'commit_goal_changes',
       'update_plan',
@@ -4837,46 +5011,67 @@ describe('@ailora/protocol ADR-0123 Stage 0.1 contracts (declarative tool groups
 
     const mainWithoutMcp = toolsForMainAgent({ hasEnabledMcpServers: false });
     expect(mainWithoutMcp).toEqual([...MAIN_BASE_TOOL_NAMES]);
-    expect(mainWithoutMcp).not.toContain('mcp_list_tools');
-    expect(mainWithoutMcp).not.toContain('mcp_call');
-    expect(mainWithoutMcp).not.toContain('read_webpage');
+    expect(mainWithoutMcp).toHaveLength(19);
+    expect(mainWithoutMcp).not.toContain('mcp');
+    expect(mainWithoutMcp).not.toContain('manage_collection_trash');
     for (const excluded of MAIN_EXCLUDED_SPECIALIST_TOOL_NAMES) {
       expect(mainWithoutMcp).not.toContain(excluded);
       expect(isToolAllowedForRole('main', excluded)).toBe(false);
     }
 
     const mainWithMcp = toolsForMainAgent({ hasEnabledMcpServers: true });
-    expect(mainWithMcp).toContain('mcp_list_tools');
-    expect(mainWithMcp).toContain('mcp_call');
+    expect(mainWithMcp).toHaveLength(20);
+    expect(mainWithMcp).toContain('mcp');
+
+    const mainNoSandbox = toolsForMainAgent({
+      hasEnabledMcpServers: false,
+      sandboxAvailable: false,
+    });
+    expect(mainNoSandbox).toHaveLength(18);
+    expect(mainNoSandbox).not.toContain('shell');
 
     const mainInboundEmail = toolsForMainAgent({
       hasEnabledMcpServers: true,
       inboundEmail: true,
     });
-    for (const stripped of [
-      'present_setup_card',
-      'manage_watch',
-      'manage_plugin',
-      'update_preference',
-      'update_companion_name',
-      'tidy_memory',
-      'propose_personality_edit',
-      'mcp_list_tools',
-      'mcp_call',
-    ]) {
+    for (const stripped of ['memory', 'manage_goals', 'manage_plugins', 'mcp']) {
       expect(mainInboundEmail).not.toContain(stripped);
     }
+    expect(mainInboundEmail).toContain('present');
 
-    // 4 built-in subagent specialist templates.
+    // 4 built-in subagent specialist templates (exact converged counts).
     expect(SUBAGENT_TEMPLATE_TOOLS.research).toEqual(RESEARCH_SUBAGENT_TOOL_NAMES);
     expect(SUBAGENT_TEMPLATE_TOOLS.worker).toEqual(WORKER_SUBAGENT_TOOL_NAMES);
     expect(SUBAGENT_TEMPLATE_TOOLS.browser).toEqual(BROWSER_SUBAGENT_TOOL_NAMES);
     expect(SUBAGENT_TEMPLATE_TOOLS.email).toEqual(EMAIL_SUBAGENT_TOOL_NAMES);
 
-    const researchTools = toolsForSubagentTemplate('research');
-    expect(researchTools).toEqual([...RESEARCH_SUBAGENT_TOOL_NAMES]);
-    expect(researchTools).toContain('mcp_call');
-    expect(researchTools).toContain('send_message');
+    const researchNoMcp = toolsForSubagentTemplate('research', { hasEnabledMcpServers: false });
+    expect(researchNoMcp).toEqual([
+      'read',
+      'glob',
+      'grep',
+      'web_search',
+      'web_fetch',
+      'read_skill',
+      'send_message',
+    ]);
+    expect(researchNoMcp).toHaveLength(7);
+
+    const researchWithMcp = toolsForSubagentTemplate('research', { hasEnabledMcpServers: true });
+    expect(researchWithMcp).toEqual([
+      'read',
+      'glob',
+      'grep',
+      'web_search',
+      'web_fetch',
+      'read_skill',
+      'mcp',
+      'send_message',
+    ]);
+    expect(researchWithMcp).toHaveLength(8);
+    expect(
+      toolsForSubagentTemplate('research', { hasEnabledMcpServers: true, inboundEmail: true }),
+    ).toHaveLength(7);
     for (const forbidden of [
       'write',
       'edit',
@@ -4884,54 +5079,69 @@ describe('@ailora/protocol ADR-0123 Stage 0.1 contracts (declarative tool groups
       'shell',
       'browser',
       'send_email',
-      'publish_to_collection',
-      'publish_board',
+      'publish',
       'spawn_subagent',
-      'present_media',
-      'update_preference',
+      'present',
+      'memory',
+      'recall',
     ]) {
-      expect(isToolAllowedForSubagentTemplate('research', forbidden)).toBe(false);
-      expect(() => assertToolAllowedForSubagentTemplate('research', forbidden)).toThrowError(
-        AiloraError,
-      );
+      expect(
+        isToolAllowedForSubagentTemplate('research', forbidden, { hasEnabledMcpServers: true }),
+      ).toBe(false);
+      expect(() =>
+        assertToolAllowedForSubagentTemplate('research', forbidden, { hasEnabledMcpServers: true }),
+      ).toThrowError(AiloraError);
     }
 
-    const workerTemplateTools = toolsForSubagentTemplate('worker');
-    expect(workerTemplateTools).toEqual([...WORKER_SUBAGENT_TOOL_NAMES]);
-    expect(workerTemplateTools).toContain('shell_job');
-    expect(workerTemplateTools).toContain('workspace_snapshot');
-    expect(workerTemplateTools).toContain('publish_to_collection');
-    expect(workerTemplateTools).toContain('publish_board');
-    expect(workerTemplateTools).not.toContain('browser');
-    expect(workerTemplateTools).not.toContain('send_email');
+    const workerNoMcp = toolsForSubagentTemplate('worker', { hasEnabledMcpServers: false });
+    expect(workerNoMcp).toHaveLength(22);
+    expect(workerNoMcp).not.toContain('mcp');
+    const workerWithMcp = toolsForSubagentTemplate('worker', { hasEnabledMcpServers: true });
+    expect(workerWithMcp).toEqual([...WORKER_SUBAGENT_TOOL_NAMES]);
+    expect(workerWithMcp).toHaveLength(23);
+    expect(workerWithMcp).toContain('shell_job');
+    expect(workerWithMcp).toContain('workspace_snapshot');
+    expect(workerWithMcp).toContain('publish');
+    expect(workerWithMcp).toContain('mcp');
+    expect(workerWithMcp).not.toContain('browser');
+    expect(workerWithMcp).not.toContain('send_email');
     for (const forbidden of SUBAGENT_FORBIDDEN_TOOL_NAMES) {
-      expect(isToolAllowedForSubagentTemplate('worker', forbidden)).toBe(false);
+      expect(
+        isToolAllowedForSubagentTemplate('worker', forbidden, { hasEnabledMcpServers: true }),
+      ).toBe(false);
     }
 
-    const browserTemplateTools = toolsForSubagentTemplate('browser');
+    const browserTemplateTools = toolsForSubagentTemplate('browser', {
+      hasEnabledMcpServers: true,
+    });
     expect(browserTemplateTools).toEqual([
       'browser',
-      'inspect_image',
       'read',
       'write',
       'web_fetch',
-      'publish_to_collection',
+      'publish',
       'update_plan',
       'request_human_checkpoint',
       'send_message',
     ]);
+    expect(browserTemplateTools).toHaveLength(8);
+    expect(toolsForSubagentTemplate('browser', { hasEnabledMcpServers: false })).toHaveLength(8);
     expect(browserTemplateTools).not.toContain('shell');
     expect(browserTemplateTools).not.toContain('send_email');
+    expect(browserTemplateTools).not.toContain('mcp');
 
-    // Email specialist template strictly excludes shell, write, browser, mcp_call, mcp_list_tools!
-    const emailTemplateTools = toolsForSubagentTemplate('email');
+    // Email specialist template is ALWAYS 4 tools and strictly least-privilege!
+    const emailTemplateTools = toolsForSubagentTemplate('email', {
+      hasEnabledMcpServers: true,
+      sandboxAvailable: true,
+    });
     expect(emailTemplateTools).toEqual([
       'send_email',
       'read',
-      'read_library',
       'request_human_checkpoint',
       'send_message',
     ]);
+    expect(emailTemplateTools).toHaveLength(4);
     for (const forbidden of [
       'shell',
       'shell_job',
@@ -4939,23 +5149,33 @@ describe('@ailora/protocol ADR-0123 Stage 0.1 contracts (declarative tool groups
       'edit',
       'apply_patch',
       'browser',
-      'mcp_call',
-      'mcp_list_tools',
+      'mcp',
       'git',
       'github',
+      'publish',
       'spawn_subagent',
-      'present_media',
+      'present',
+      'memory',
+      'recall',
     ]) {
       expect(emailTemplateTools).not.toContain(forbidden);
-      expect(isToolAllowedForSubagentTemplate('email', forbidden)).toBe(false);
+      expect(
+        isToolAllowedForSubagentTemplate('email', forbidden, { hasEnabledMcpServers: true }),
+      ).toBe(false);
     }
 
-    // Custom workspace template resolution ALWAYS subtracts SUBAGENT_FORBIDDEN_TOOL_NAMES.
+    // Custom workspace template resolution ALWAYS subtracts SUBAGENT_FORBIDDEN_TOOL_NAMES (active & legacy aliases).
     const customResolved = resolveCustomSubagentTools('worker', [
       'core_hands',
       'browser_control',
       'spawn_subagent',
       'manage_subagents',
+      'present',
+      'memory',
+      'recall',
+      'manage_goals',
+      'manage_schedules',
+      'manage_plugins',
       'present_media',
       'update_preference',
       'manage_plugin',
@@ -4968,37 +5188,19 @@ describe('@ailora/protocol ADR-0123 Stage 0.1 contracts (declarative tool groups
     }
     expect(
       toolsForSubagentTemplate('my-reviewer', {
-        baseTemplate: 'research',
-        denyTools: ['transcribe_audio'],
+        hasEnabledMcpServers: true,
+        customConfig: {
+          baseTemplate: 'research',
+          denyTools: ['web_search'],
+        },
       }),
-    ).not.toContain('transcribe_audio');
+    ).not.toContain('web_search');
 
     expect(CANONICAL_SKILL_TOOL_NAMES.has('send_message')).toBe(true);
-    expect(CANONICAL_SKILL_TOOL_NAMES.has('publish_board')).toBe(true);
+    expect(CANONICAL_SKILL_TOOL_NAMES.has('publish')).toBe(true);
+    expect(CANONICAL_SKILL_TOOL_NAMES.has('mcp')).toBe(true);
     expect(CANONICAL_SKILL_TOOL_NAMES.has('shell_job')).toBe(true);
     expect(CANONICAL_SKILL_TOOL_NAMES.has('workspace_snapshot')).toBe(true);
-
-    expect(
-      PublishToCollectionInputSchema.safeParse({
-        path: 'files/report.md',
-        title: 'Q4 Report',
-      }).success,
-    ).toBe(true);
-    expect(
-      PublishBoardInputSchema.safeParse({
-        html_path: 'projects/calc/index.html',
-        title: 'Calculator',
-        summary: 'Interactive calculator',
-      }).success,
-    ).toBe(true);
-    expect(
-      PublishBoardInputSchema.safeParse({
-        html_path: 'a.html',
-        bundle_dir: 'b',
-        title: 'Both invalid',
-        summary: 'Should fail',
-      }).success,
-    ).toBe(false);
     expect(ReadLibraryInputSchema.safeParse({ item_id: 'lib_1' }).success).toBe(true);
   });
 

@@ -1,12 +1,34 @@
 import { z } from 'zod';
-import { InspectImageInputSchema } from './evaluator.js';
 
 /**
- * ADR-0122 Worker multimodal tool contracts (`inspect_image` for worker comprehension/OCR/keyframes
- * alongside strict verifier defect inspection, plus local-first `transcribe_audio` backed by host
- * `ffmpeg` + `sherpa-onnx` with zero silent cloud fallback).
+ * ADR-0123 Stage 0.2: Runtime multimodal capability vector projected from
+ * `apps/server/src/llm/catalog.ts` (`InferredModelMeta.capabilities`) into `<workspace_snapshot>`
+ * and adaptive `read` 5-modality dispatch. Zero hardcoded model names.
+ */
+export const ModelModalCapabilitiesSchema = z
+  .object({
+    vision: z.boolean(),
+    pdf: z.boolean(),
+    audio: z.boolean(),
+    video: z.boolean(),
+  })
+  .strict();
+export type ModelModalCapabilities = z.infer<typeof ModelModalCapabilitiesSchema>;
+
+/** ADR-0123 Stage 0.2: Five adaptive modalities handled by the single unified `read` tool. */
+export const READ_MODALITIES = ['text', 'pdf', 'image', 'audio', 'video'] as const;
+export const ReadModalitySchema = z.enum(READ_MODALITIES);
+export type ReadModality = z.infer<typeof ReadModalitySchema>;
+
+/**
+ * Local-first audio transcription runtime bounds (`ffmpeg` + `<dataDir>/voice/venv` `sherpa-onnx`
+ * with zero silent cloud fallback), backing adaptive `read` for audio/video files.
+ * Legacy standalone `inspect_image` / `transcribe_audio` tool input schemas below are `@deprecated`
+ * and kept temporarily only for `apps/server/src/worker/tools/media-tools.ts` until Stage 1 WS-B
+ * migrates it to unified `read`.
  */
 
+/** @deprecated ADR-0123 Stage 0.2: kept for `worker/tools/media-tools.ts` until WS-B migration to unified `read`. */
 export const WORKER_INSPECT_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 
 export const TRANSCRIBE_AUDIO_MIN_SEGMENT_SECONDS = 5;
@@ -20,8 +42,8 @@ export const TRANSCRIBE_AUDIO_MAX_DURATION_SECONDS = 3600;
 export const TRANSCRIBE_AUDIO_MAX_INLINE_CHARS = 12_000;
 
 /**
- * Worker-profile `inspect_image` input contract: workspace-relative image comprehension,
- * OCR, chart/slide reading, and video keyframe inspection.
+ * @deprecated ADR-0123 Stage 0.2: replaced by unified `ReadInputSchema` (`read`). Kept only for
+ * `apps/server/src/worker/tools/media-tools.ts` until Stage 1 WS-B removes legacy `inspect_image`.
  */
 export const WorkerInspectImageInputSchema = z
   .object({
@@ -38,21 +60,16 @@ export const WorkerInspectImageInputSchema = z
       .describe('Optional specific question, OCR extraction target, or detail focus.'),
   })
   .strict();
+/** @deprecated ADR-0123 Stage 0.2: replaced by `ReadInput`. */
 export type WorkerInspectImageInput = z.infer<typeof WorkerInspectImageInputSchema>;
-
-/**
- * Unified registry schema for `TOOL_REGISTRY.inspect_image`:
- * - `verifier` calls supply `{ source: { artifact_path | evidence_ref }, checks? }` (objective defects only).
- * - `worker` calls supply `{ path, question? }` (workspace image comprehension / OCR / keyframes).
- */
-export const InspectImageToolInputSchema = z.union([
-  InspectImageInputSchema.strict(),
-  WorkerInspectImageInputSchema,
-]);
-export type InspectImageToolInput = z.infer<typeof InspectImageToolInputSchema>;
 
 export const TRANSCRIBE_AUDIO_LANGUAGE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{1,15}$/;
 
+/**
+ * @deprecated ADR-0123 Stage 0.2: replaced by unified `ReadInputSchema` (`read` with
+ * `start_sec`/`end_sec`). Kept only for `apps/server/src/worker/tools/media-tools.ts` until
+ * Stage 1 WS-B removes legacy `transcribe_audio`.
+ */
 export const TranscribeAudioInputSchema = z
   .object({
     path: z.string().min(1).max(512).describe('Workspace-relative path to an audio or video file.'),

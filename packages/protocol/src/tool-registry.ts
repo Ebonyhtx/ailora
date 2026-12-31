@@ -3,9 +3,9 @@ import {
   type AgentToolProfile,
   AgentToolProfileSchema,
   type BuiltinSubagentTemplate,
-  DelegateWorkerInputSchema,
   isBuiltinSubagentTemplate,
   ManageSubagentsInputSchema,
+  MemoryToolInputSchema,
   SendMessageInputSchema,
   SpawnSubagentInputSchema,
   type SubagentTemplate,
@@ -14,38 +14,22 @@ import {
   type ToolSideEffectScope,
 } from './agent.js';
 import { CheckpointKindSchema } from './checkpoints.js';
-import { EVALUATOR_TOOL_DESCRIPTIONS, EVALUATOR_TOOL_INPUT_SCHEMAS } from './evaluator.js';
-import { AiloraError } from './errors.js';
-import { MAX_USER_REQUEST_CHARS } from './runs.js';
-import {
-  InteractionQuestionSchema,
-  PresentMediaBlockSchema,
-  PresentSetupCardInputSchema,
-} from './content.js';
-import { ToolAppIconSpecSchema } from './manifests.js';
-import { SteerVerificationBriefSchema } from './verification.js';
-import { ManagePluginActionSchema, PluginNameSchema } from './plugins.js';
-import {
-  GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS,
-  READ_LIBRARY_TOOL_DESCRIPTION,
-  ReadLibraryInputSchema,
-} from './workspace.js';
-import {
-  RECALL_EPISODES_MAX_OUTPUT_BYTES,
-  RECALL_RUN_LOGS_MAX_OUTPUT_BYTES,
-  RecallEpisodesInputSchema,
-  RecallRunLogsInputSchema,
-} from './recall.js';
 import { EmailSendInputSchema, PlainEmailAddressSchema } from './email.js';
-import { formatAppDeliveryContractForMain } from './board-html.js';
+import { AiloraError } from './errors.js';
+import { ManagePluginActionSchema, PluginNameSchema } from './plugins.js';
+import { PresentInputSchema, PublishInputSchema } from './presentation.js';
+import { RECALL_MAX_OUTPUT_BYTES, RecallInputSchema } from './recall.js';
+import { MAX_USER_REQUEST_CHARS } from './runs.js';
 import { WorkerRuntimeKindSchema } from './worker-runtime.js';
-import { InspectImageToolInputSchema, TranscribeAudioInputSchema } from './media.js';
+import { GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS, ReadInputSchema } from './workspace.js';
 
 /**
- * Unified tool registry (`docs/adr/0034-toolchain-hardening-unified-registry-and-long-horizon-runtime.md`
- * section 5, role profiles frozen by ADR-0040): the single source of truth for every tool's
- * schema, description, metadata, approval policy, result budget and role profile
- * (`main` / `worker` / `verifier`).
+ * Unified tool registry (`docs/adr/0034`, `docs/adr/0040`, converged by `docs/adr/0123` Stage 0.2):
+ * the single source of truth for every active LLM-visible tool's schema, description, metadata,
+ * approval policy, result budget, role profile (`main` / `worker`), and specialist template.
+ *
+ * ZERO dual-registration: only the 33 converged active tools exist here (19 main base + 1 deferred
+ * `mcp` = 20 max on `main`; 13 worker-only specialist tools; 0 retired `verifier` tools).
  */
 
 export interface RegistryApprovalPolicy {
@@ -88,7 +72,7 @@ export interface WorkerToolContract {
 
 const WORKER_MAX_OUTPUT_BYTES = 51_200;
 
-/** ADR-0122: Worker sandbox inline stdout/stderr budget (full output still spills to `tool-outputs/*`). */
+/** ADR-0122: Worker sandbox inline stdout/stderr budget (full output spills to `.scratch/tool-outputs/`). */
 export const WORKER_SANDBOX_INLINE_MAX_LINES = 200;
 export const WORKER_SANDBOX_INLINE_MAX_BYTES = 12_288;
 export const WORKER_SANDBOX_INLINE_BUDGET: RegistryResultBudget = Object.freeze({
@@ -96,8 +80,15 @@ export const WORKER_SANDBOX_INLINE_BUDGET: RegistryResultBudget = Object.freeze(
   max_bytes: WORKER_SANDBOX_INLINE_MAX_BYTES,
 });
 
-/** ADR-0122: Worker `finish` structured internal findings caps for main-thread presentation takeover. */
+/**
+ * @deprecated ADR-0123 Stage 0.2: subagents report completion via `send_message(kind='done')`.
+ * Kept temporarily for `apps/server/src/worker/tools/delivery-tools.ts` until Stage 1 WS-B deletes `finish`.
+ */
 export const WORKER_FINISH_SUMMARY_MAX_CHARS = 24_000;
+/**
+ * @deprecated ADR-0123 Stage 0.2: subagents report completion via `send_message(kind='done')`.
+ * Kept temporarily for `apps/server/src/worker/tools/delivery-tools.ts` until Stage 1 WS-B deletes `finish`.
+ */
 export const WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS = 24_000;
 
 const DEFAULT_RESULT_BUDGET: RegistryResultBudget = {
@@ -141,7 +132,6 @@ function conversationTool(input: {
   readonly side_effect_scope: ToolSideEffectScope;
   readonly max_output_bytes: number;
   readonly idempotency: ToolMetadata['idempotency'];
-  readonly deprecated?: boolean | undefined;
 }): RegistryToolDefinition {
   return defineTool({
     metadata: {
@@ -158,7 +148,6 @@ function conversationTool(input: {
     description: input.description,
     inputSchema: input.inputSchema,
     mutating: input.mutating,
-    ...(input.deprecated !== undefined ? { deprecated: input.deprecated } : {}),
   });
 }
 
@@ -174,7 +163,6 @@ function workerTool(input: {
   readonly idempotency?: ToolMetadata['idempotency'] | undefined;
   readonly approval?: RegistryApprovalPolicy | undefined;
   readonly profiles?: readonly AgentToolProfile[] | undefined;
-  readonly deprecated?: boolean | undefined;
 }): RegistryToolDefinition {
   return defineTool({
     metadata: {
@@ -192,9 +180,286 @@ function workerTool(input: {
     inputSchema: input.inputSchema,
     mutating: input.mutating,
     ...(input.approval !== undefined ? { approval: input.approval } : {}),
-    ...(input.deprecated !== undefined ? { deprecated: input.deprecated } : {}),
   });
 }
+
+/** ADR-0123 Stage 0.2: Unified MCP tool schema consolidating `mcp_list_tools` + `mcp_call`. */
+export const MCP_TOOL_ACTIONS = ['list', 'call'] as const;
+export const McpToolActionSchema = z.enum(MCP_TOOL_ACTIONS);
+export type McpToolAction = z.infer<typeof McpToolActionSchema>;
+
+export const McpToolInputSchema = z
+  .object({
+    action: McpToolActionSchema,
+    server: z.string().optional(),
+    tool: z.string().optional(),
+    args: z.record(z.unknown()).optional(),
+    approval_id: z.string().optional(),
+    idempotency_key: z.string().optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.server !== undefined && (val.server.length < 1 || val.server.length > 120)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['server'],
+        message: 'server 1-120 chars',
+      });
+    }
+    if (val.tool !== undefined && (val.tool.length < 1 || val.tool.length > 120)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tool'], message: 'tool 1-120 chars' });
+    }
+    if (
+      val.approval_id !== undefined &&
+      (val.approval_id.length < 1 || val.approval_id.length > 128)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['approval_id'],
+        message: 'approval_id 1-128 chars',
+      });
+    }
+    if (
+      val.idempotency_key !== undefined &&
+      (val.idempotency_key.length < 1 || val.idempotency_key.length > 128)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['idempotency_key'],
+        message: 'idempotency_key 1-128 chars',
+      });
+    }
+    if (val.action === 'call') {
+      if (!val.server) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['server'],
+          message: 'server is required when action is "call"',
+        });
+      }
+      if (!val.tool) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['tool'],
+          message: 'tool is required when action is "call"',
+        });
+      }
+    }
+  });
+export type McpToolInput = z.infer<typeof McpToolInputSchema>;
+
+const ISO_DATETIME_SCHEMA = z.string().datetime({ offset: true });
+
+/** ADR-0123 Stage 0.2: Semantic desk tool schema for `manage_goals` (renamed from `manage_watch`). */
+export const ManageGoalsInputSchema = z
+  .object({
+    action: z.enum(['create', 'add_subgoal', 'update', 'complete', 'reopen']).default('create'),
+    kind: z.enum(['goal', 'tracker']).optional(),
+    goal_id: z.string().optional(),
+    parent_id: z.string().optional(),
+    routine_id: z.string().optional(),
+    title: z.string().optional(),
+    subtitle: z.string().nullable().optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.goal_id !== undefined && val.goal_id.length < 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['goal_id'],
+        message: 'goal_id non-empty',
+      });
+    }
+    if (val.parent_id !== undefined && val.parent_id.length < 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['parent_id'],
+        message: 'parent_id non-empty',
+      });
+    }
+    if (val.routine_id !== undefined && val.routine_id.length < 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['routine_id'],
+        message: 'routine_id non-empty',
+      });
+    }
+    if (val.title !== undefined && (val.title.length < 1 || val.title.length > 160)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['title'], message: 'title 1-160 chars' });
+    }
+    if (val.subtitle !== undefined && val.subtitle !== null && val.subtitle.length > 300) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['subtitle'],
+        message: 'subtitle max 300 chars',
+      });
+    }
+  });
+export type ManageGoalsInput = z.infer<typeof ManageGoalsInputSchema>;
+
+/** ADR-0123 Stage 0.2: Semantic desk tool schema for `manage_schedules` (renamed from `manage_commitment`). */
+export const ManageSchedulesInputSchema = z
+  .object({
+    action: z.enum(['create_once', 'create_recurring', 'pause', 'resume']).default('create_once'),
+    kind: z.enum(['reminder', 'agent']).default('reminder'),
+    permission_mode: z.enum(['auto', 'ask']).default('auto'),
+    runtime_backend: WorkerRuntimeKindSchema.optional(),
+    target_agent: z.string().optional(),
+    title: z.string().optional(),
+    reminder_text: z.string().optional(),
+    delay_minutes: z.number().optional(),
+    run_at_iso: z.string().optional(),
+    cron_expr: z.string().optional(),
+    goal_id: z.string().optional(),
+    routine_id: z.string().optional(),
+    track_in_watch: z.boolean().optional(),
+    goal_title: z.string().optional(),
+    goal_subtitle: z.string().optional(),
+    expected_recipients: z.array(z.string()).optional(),
+    expected_sites: z.array(z.string()).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (
+      val.target_agent !== undefined &&
+      (val.target_agent.length < 1 || val.target_agent.length > 160)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['target_agent'],
+        message: 'target_agent 1-160 chars',
+      });
+    }
+    if (val.title !== undefined && (val.title.length < 1 || val.title.length > 100)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['title'], message: 'title 1-100 chars' });
+    }
+    if (val.reminder_text !== undefined && val.reminder_text.length > MAX_USER_REQUEST_CHARS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['reminder_text'],
+        message: `reminder_text max ${MAX_USER_REQUEST_CHARS} chars`,
+      });
+    }
+    if (
+      val.delay_minutes !== undefined &&
+      (val.delay_minutes < 0.25 || val.delay_minutes > 10_080)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['delay_minutes'],
+        message: 'delay_minutes must be 0.25-10080',
+      });
+    }
+    if (val.run_at_iso !== undefined && !ISO_DATETIME_SCHEMA.safeParse(val.run_at_iso).success) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['run_at_iso'],
+        message: 'run_at_iso must be an ISO datetime with offset',
+      });
+    }
+    if (val.cron_expr !== undefined && (val.cron_expr.length < 3 || val.cron_expr.length > 64)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['cron_expr'],
+        message: 'cron_expr 3-64 chars',
+      });
+    }
+    if (val.goal_id !== undefined && val.goal_id.length < 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['goal_id'],
+        message: 'goal_id non-empty',
+      });
+    }
+    if (val.routine_id !== undefined && val.routine_id.length < 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['routine_id'],
+        message: 'routine_id non-empty',
+      });
+    }
+    if (
+      val.goal_title !== undefined &&
+      (val.goal_title.length < 1 || val.goal_title.length > 160)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['goal_title'],
+        message: 'goal_title 1-160 chars',
+      });
+    }
+    if (val.goal_subtitle !== undefined && val.goal_subtitle.length > 300) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['goal_subtitle'],
+        message: 'goal_subtitle max 300 chars',
+      });
+    }
+    if (val.expected_recipients !== undefined) {
+      if (val.expected_recipients.length > 50) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['expected_recipients'],
+          message: 'expected_recipients max 50 items',
+        });
+      }
+      for (let i = 0; i < val.expected_recipients.length; i++) {
+        if (!PlainEmailAddressSchema.safeParse(val.expected_recipients[i]).success) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['expected_recipients', i],
+            message: 'Invalid email address',
+          });
+        }
+      }
+    }
+    if (
+      val.expected_sites !== undefined &&
+      (val.expected_sites.length > 20 ||
+        val.expected_sites.some((s) => s.length < 1 || s.length > 253))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['expected_sites'],
+        message: 'expected_sites max 20 items (1-253 chars)',
+      });
+    }
+  });
+export type ManageSchedulesInput = z.infer<typeof ManageSchedulesInputSchema>;
+
+/** ADR-0123 Stage 0.2: Compact LLM schema for `manage_plugins` (renamed from `manage_plugin`; runtime validates full `ManagePluginInputSchema`). */
+export const ManagePluginsToolInputSchema = z
+  .object({
+    action: ManagePluginActionSchema,
+    plugin_name: z.string().optional(),
+    component_type: z.enum(['skill', 'mcp']).optional(),
+    component_key: z.string().optional(),
+    enabled: z.boolean().optional(),
+    source: z.record(z.unknown()).optional(),
+    skill_source: z.record(z.unknown()).optional(),
+    direct_mcp: z.record(z.unknown()).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.plugin_name !== undefined && !PluginNameSchema.safeParse(val.plugin_name).success) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['plugin_name'],
+        message: 'Invalid plugin_name',
+      });
+    }
+    if (
+      val.component_key !== undefined &&
+      (val.component_key.length < 1 || val.component_key.length > 120)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['component_key'],
+        message: 'component_key 1-120 chars',
+      });
+    }
+  });
+export type ManagePluginsToolInput = z.infer<typeof ManagePluginsToolInputSchema>;
 
 /** ADR-0123 Revision 1: Unified persistent background shell job tool schema (merges 5 `shell_job_*` tools). */
 export const ShellJobActionSchema = z.enum(['start', 'poll', 'write', 'kill', 'list']);
@@ -251,116 +516,221 @@ export const WorkspaceSnapshotInputSchema = z
   });
 export type WorkspaceSnapshotInput = z.infer<typeof WorkspaceSnapshotInputSchema>;
 
-/** ADR-0123 Pillar D: Explicit delivery boundary tool schema for publishing a workspace file into Collection. */
-export const PublishToCollectionInputSchema = z
-  .object({
-    path: z.string().min(1).max(512),
-    title: z.string().min(1).max(160).optional(),
-    mime_type: z.string().min(3).max(120).optional(),
-    idempotency_key: z.string().min(1).max(128).optional(),
-  })
-  .strict();
-export type PublishToCollectionInput = z.infer<typeof PublishToCollectionInputSchema>;
-
-/** ADR-0123 Pillar D: Explicit delivery boundary tool schema for verifying and publishing an interactive HTML app or bundle. */
-export const PublishBoardInputSchema = z
-  .object({
-    deliverable_key: z
-      .string()
-      .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/)
-      .optional(),
-    html_path: z.string().min(1).max(512).optional(),
-    bundle_dir: z.string().min(1).max(512).optional(),
-    title: z.string().min(1).max(60),
-    summary: z.string().max(300),
-    app_mode: z.enum(['static', 'interactive']).default('interactive'),
-    app_icon: ToolAppIconSpecSchema.optional(),
-    idempotency_key: z.string().min(1).max(128).optional(),
-  })
-  .strict()
-  .refine((value) => Number(Boolean(value.html_path)) + Number(Boolean(value.bundle_dir)) === 1, {
-    message:
-      'publish_board requires exactly one of html_path (micro_card) or bundle_dir (app_bundle)',
-  });
-export type PublishBoardInput = z.infer<typeof PublishBoardInputSchema>;
-
-const publishBoardTargetSchema = z
-  .object({
-    deliverable_key: z
-      .string()
-      .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/)
-      .optional(),
-    html_path: z.string().min(1).optional(),
-    bundle_dir: z.string().min(1).optional(),
-    title: z.string().min(1).max(60),
-    summary: z.string().max(300),
-    app_mode: z.enum(['static', 'interactive']).default('interactive'),
-    app_icon: ToolAppIconSpecSchema.optional(),
-  })
-  .refine((value) => Number(Boolean(value.html_path)) + Number(Boolean(value.bundle_dir)) === 1, {
-    message:
-      'publish_boards items require exactly one of html_path (micro_card) or bundle_dir (app_bundle)',
-  });
-
 export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   // ---------------------------------------------------------------------------
-  // Conversation profile (`conversation`) — Turn inline / inline memory tools.
-  // Metadata mirrors `apps/server/src/interaction/tool-metadata.ts` exactly.
+  // Core hands & perception (`main` + `worker`)
   // ---------------------------------------------------------------------------
-  present_question: conversationTool({
-    name: 'present_question',
-    description: '1 slip (1-4 Qs, >=2 opts).',
+  read: workerTool({
+    name: 'read',
+    description:
+      'Read workspace file or library://<id> (adaptive text/Office/PDF/image/audio/video; lines, pages, start_sec/end_sec, or question).',
+    inputSchema: ReadInputSchema,
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    profiles: ['main', 'worker'],
+  }),
+
+  write: workerTool({
+    name: 'write',
+    description: 'Atomic workspace file write (SHA-256 lock).',
     inputSchema: z.object({
-      card_kind: z.enum(['question', 'form', 'theme']).default('question'),
-      title: z.string().min(1).max(120).optional(),
-      questions: z.array(InteractionQuestionSchema).min(1).max(4).optional(),
-      prompt: z.string().max(300).optional(),
-      options: z
+      path: z.string().min(1),
+      content: z.string(),
+      expected_hash: z.string().optional(),
+      overwrite: z.boolean().optional(),
+      idempotency_key: z.string().optional(),
+    }),
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    profiles: ['main', 'worker'],
+  }),
+
+  edit: workerTool({
+    name: 'edit',
+    description: 'Multi-hunk atomic file edit (SHA-256 lock; optional fuzzy).',
+    inputSchema: z.object({
+      path: z.string().min(1),
+      expected_hash: z.string().optional(),
+      fuzzy: z.boolean().default(false),
+      idempotency_key: z.string().optional(),
+      hunks: z
         .array(
           z.object({
-            id: z.string().min(1).max(80),
-            label: z.string().min(1).max(160),
-            meta: z.string().max(200).optional(),
+            target: z.string().min(1),
+            replacement: z.string(),
           }),
         )
-        .max(12)
-        .optional(),
+        .min(1)
+        .max(24),
     }),
-    execution: 'inline',
     read_only: false,
     mutating: true,
     requires_approval: false,
     risk_tier: 'low',
-    side_effect_scope: 'none',
-    max_output_bytes: 16_000,
-    idempotency: 'optional',
+    side_effect_scope: 'workspace',
+    profiles: ['main', 'worker'],
   }),
 
-  present_setup_card: conversationTool({
-    name: 'present_setup_card',
-    description: 'Show `email_setup`/`external_agent_setup` card.',
-    inputSchema: PresentSetupCardInputSchema,
-    execution: 'inline',
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'none',
-    max_output_bytes: 8_000,
-    idempotency: 'optional',
-  }),
-
-  present_media: conversationTool({
-    name: 'present_media',
-    description:
-      'Render avatars (asset_ids), Collection files (library_item_ids; HTML apps need explicit file/board_preview; bundles use board_preview only), or blocks[]. Never invent URLs.',
+  glob: workerTool({
+    name: 'glob',
+    description: 'List workspace files by glob.',
     inputSchema: z.object({
-      title: z.string().max(160).optional(),
-      blocks: z.array(PresentMediaBlockSchema).min(1).max(12).optional(),
-      library_item_ids: z.array(z.string().min(1).max(128)).min(1).max(12).optional(),
-      asset_ids: z.array(z.string().min(1).max(128)).min(1).max(12).optional(),
-      asset_paths: z.array(z.string().min(1).max(300)).min(1).max(12).optional(),
+      pattern: z.string().default('*'),
+      scope: z.enum(['task', 'library', 'all']).default('task'),
     }),
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    profiles: ['main', 'worker'],
+  }),
+
+  grep: workerTool({
+    name: 'grep',
+    description: 'Search workspace files (literal default; is_regex=true).',
+    inputSchema: z.object({
+      query: z.string().min(1),
+      is_regex: z.boolean().default(false),
+      scope: z.enum(['task', 'library', 'all']).default('task'),
+      include: z.array(z.string()).optional(),
+      exclude: z.array(z.string()).optional(),
+      context_lines: z.number().int().default(0),
+      multiline: z.boolean().default(false),
+      case_sensitive: z.boolean().default(false),
+      max_hits: z.number().int().default(120),
+      symbols_only: z.boolean().default(false),
+    }),
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    profiles: ['main', 'worker'],
+  }),
+
+  shell: workerTool({
+    name: 'shell',
+    description: 'Run command in sandboxed workspace.',
+    inputSchema: z.object({
+      command: z.string().min(1),
+      timeout_sec: z.number().int().default(30),
+      approval_id: z.string().optional(),
+      idempotency_key: z.string().optional(),
+    }),
+    read_only: false,
+    mutating: true,
+    requires_approval: true,
+    risk_tier: 'medium',
+    side_effect_scope: 'workspace',
+    profiles: ['main', 'worker'],
+    approval: {
+      connector: 'sandbox',
+      use_case: 'worker_shell_exec',
+      risk_tier: 'medium',
+    },
+  }),
+
+  web_search: workerTool({
+    name: 'web_search',
+    description: 'Search public web (untrusted).',
+    inputSchema: z.object({
+      query: z.string().min(1),
+      limit: z.number().int().default(5),
+    }),
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'external',
+    profiles: ['main', 'worker'],
+    approval: {
+      connector: 'http',
+      use_case: 'worker_web_search',
+      conditional: 'policy',
+      risk_tier: 'low',
+    },
+  }),
+
+  web_fetch: workerTool({
+    name: 'web_fetch',
+    description:
+      'Fetch public web page (untrusted, max 50,000 chars; not a workspace file/package downloader).',
+    inputSchema: z.object({
+      url: z.string().url(),
+      max_chars: z.number().int().default(12_000),
+    }),
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'external',
+    profiles: ['main', 'worker'],
+    approval: {
+      connector: 'http',
+      use_case: 'worker_web_fetch',
+      conditional: 'policy',
+      risk_tier: 'low',
+    },
+  }),
+
+  read_skill: workerTool({
+    name: 'read_skill',
+    description: 'Read & activate skill (SKILL.md).',
+    inputSchema: z.object({
+      slug: z.string().min(2),
+      activate: z.boolean().default(true),
+    }),
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    profiles: ['main', 'worker'],
+  }),
+
+  // ---------------------------------------------------------------------------
+  // Main-only converged companion, presentation, recall, desk & subagent tools
+  // ---------------------------------------------------------------------------
+  recall: conversationTool({
+    name: 'recall',
+    description: 'Recall messages, episodes, or run logs (untrusted, redacted; thread or all).',
+    inputSchema: RecallInputSchema,
+    execution: 'inline',
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'none',
+    max_output_bytes: RECALL_MAX_OUTPUT_BYTES,
+    idempotency: 'optional',
+  }),
+
+  memory: conversationTool({
+    name: 'memory',
+    description: 'Memory & persona: set_preference, rename, edit_doc (4 standing docs), or tidy.',
+    inputSchema: MemoryToolInputSchema,
+    execution: 'inline_memory',
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'medium',
+    side_effect_scope: 'memory',
+    max_output_bytes: 24_000,
+    idempotency: 'required',
+  }),
+
+  present: conversationTool({
+    name: 'present',
+    description:
+      'Present media/Collection/avatars/widgets (kind=media), question slip (kind=question), or zero-secret setup card (kind=setup).',
+    inputSchema: PresentInputSchema,
     execution: 'inline',
     read_only: false,
     mutating: true,
@@ -368,6 +738,63 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     risk_tier: 'low',
     side_effect_scope: 'none',
     max_output_bytes: 32_000,
+    idempotency: 'optional',
+  }),
+
+  publish: workerTool({
+    name: 'publish',
+    description:
+      'Publish deliverable to Collection (kind=file, path) or verified HTML app/bundle (kind=app, html_path|bundle_dir).',
+    inputSchema: PublishInputSchema,
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    idempotency: 'required',
+    profiles: ['main', 'worker'],
+  }),
+
+  manage_goals: conversationTool({
+    name: 'manage_goals',
+    description: 'Manage Watch goals & trackers (create|add_subgoal|update|complete|reopen).',
+    inputSchema: ManageGoalsInputSchema,
+    execution: 'inline',
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'memory',
+    max_output_bytes: 16_000,
+    idempotency: 'optional',
+  }),
+
+  manage_schedules: conversationTool({
+    name: 'manage_schedules',
+    description:
+      'Manage reminders & recurring routines (create_once|create_recurring|pause|resume).',
+    inputSchema: ManageSchedulesInputSchema,
+    execution: 'inline',
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'memory',
+    max_output_bytes: 16_000,
+    idempotency: 'optional',
+  }),
+
+  manage_plugins: conversationTool({
+    name: 'manage_plugins',
+    description: 'Manage skills, plugins & MCP servers (writes stage confirmation card).',
+    inputSchema: ManagePluginsToolInputSchema,
+    execution: 'inline',
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'memory',
+    max_output_bytes: 16_000,
     idempotency: 'optional',
   }),
 
@@ -414,434 +841,34 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     idempotency: 'optional',
   }),
 
-  publish_to_collection: workerTool({
-    name: 'publish_to_collection',
-    description: 'Publish workspace file to Collection.',
-    inputSchema: PublishToCollectionInputSchema,
+  // ---------------------------------------------------------------------------
+  // Deferred MCP tool (`main` + `worker`, mounted ONLY when enabled & untainted)
+  // ---------------------------------------------------------------------------
+  mcp: workerTool({
+    name: 'mcp',
+    description: 'List or call pinned MCP server tools (action=list|call; server, tool, args).',
+    inputSchema: McpToolInputSchema,
     read_only: false,
     mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    idempotency: 'required',
+    requires_approval: true,
+    risk_tier: 'high',
+    side_effect_scope: 'external',
     profiles: ['main', 'worker'],
-  }),
-
-  publish_board: workerTool({
-    name: 'publish_board',
-    description: 'Verify & publish HTML app (html_path) or bundle (bundle_dir).',
-    inputSchema: PublishBoardInputSchema,
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    idempotency: 'required',
-    profiles: ['main', 'worker'],
-  }),
-
-  delegate_worker: conversationTool({
-    name: 'delegate_worker',
-    description:
-      'Delegate Task (docs/apps/research/code/browser). Multi-app: `project_apps[]`; worker tools only. ' +
-      formatAppDeliveryContractForMain(),
-    inputSchema: DelegateWorkerInputSchema,
-    execution: 'inline',
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'none',
-    max_output_bytes: 8_000,
-    idempotency: 'required',
-    deprecated: true,
-  }),
-
-  steer_worker: conversationTool({
-    name: 'steer_worker',
-    description: 'Task: steer/pause/resume(paused|interrupted)/redo/cancel.',
-    inputSchema: z.object({
-      run_id: z.string().min(1).optional(),
-      action: z.enum(['steer', 'cancel', 'pause', 'resume', 'redo']).default('steer'),
-      instruction: z.string().max(2000).optional(),
-      acceptance_criteria: z.array(z.string().min(1).max(500)).max(24).optional(),
-      verification_brief: SteerVerificationBriefSchema.optional(),
-    }),
-    execution: 'inline',
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'none',
-    max_output_bytes: 8_000,
-    idempotency: 'optional',
-    deprecated: true,
-  }),
-
-  inspect_worker: conversationTool({
-    name: 'inspect_worker',
-    description: 'Inspect tasks/Watch/Commitments/Desk.',
-    inputSchema: z.object({
-      scope: z.enum(['runs', 'desk', 'all']).default('all'),
-      run_id: z.string().optional(),
-    }),
-    execution: 'inline',
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'none',
-    max_output_bytes: 24_000,
-    idempotency: 'optional',
-    deprecated: true,
-  }),
-
-  read_webpage: conversationTool({
-    name: 'read_webpage',
-    description: 'Read public http(s) URL (untrusted). Deprecated: merged into `web_fetch`.',
-    inputSchema: z.object({
-      url: z.string().url(),
-      max_chars: z.number().int().min(500).max(24_000).default(10_000),
-    }),
-    execution: 'inline',
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'none',
-    max_output_bytes: 32_000,
-    idempotency: 'optional',
-    deprecated: true,
-  }),
-
-  recall_messages: conversationTool({
-    name: 'recall_messages',
-    description: 'Recall earlier messages.',
-    inputSchema: z.object({
-      query: z.string().min(1).max(200).optional(),
-      message_id: z.string().min(1).max(128).optional(),
-      after: z.string().datetime({ offset: true }).optional(),
-      before: z.string().datetime({ offset: true }).optional(),
-      limit: z.number().int().min(1).max(12).default(6),
-      scope: z.enum(['thread', 'all']).default('thread'),
-    }),
-    execution: 'inline',
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'none',
-    max_output_bytes: 24_000,
-    idempotency: 'optional',
-  }),
-
-  recall_episodes: conversationTool({
-    name: 'recall_episodes',
-    description: 'Recall older thread episodes (untrusted).',
-    inputSchema: RecallEpisodesInputSchema,
-    execution: 'inline',
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'none',
-    max_output_bytes: RECALL_EPISODES_MAX_OUTPUT_BYTES,
-    idempotency: 'optional',
-  }),
-
-  recall_run_logs: conversationTool({
-    name: 'recall_run_logs',
-    description: 'Recall task step logs (untrusted).',
-    inputSchema: RecallRunLogsInputSchema,
-    execution: 'inline',
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'none',
-    max_output_bytes: RECALL_RUN_LOGS_MAX_OUTPUT_BYTES,
-    idempotency: 'optional',
-  }),
-
-  manage_collection_trash: conversationTool({
-    name: 'manage_collection_trash',
-    description: 'List/restore trash.',
-    inputSchema: z.object({
-      action: z.enum(['list', 'restore']).default('list'),
-      query: z.string().max(120).optional(),
-      item_id: z.string().max(128).optional(),
-      board_id: z.string().max(128).optional(),
-    }),
-    execution: 'inline',
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'medium',
-    side_effect_scope: 'workspace',
-    max_output_bytes: 24_000,
-    idempotency: 'required',
-  }),
-
-  manage_watch: conversationTool({
-    name: 'manage_watch',
-    description: 'Manage Watch goals/routines.',
-    inputSchema: z.object({
-      action: z.enum(['create', 'add_subgoal', 'update', 'complete', 'reopen']).default('create'),
-      kind: z.enum(['goal', 'tracker']).optional(),
-      goal_id: z.string().min(1).optional(),
-      parent_id: z.string().min(1).optional(),
-      routine_id: z.string().min(1).optional(),
-      title: z.string().min(1).max(160).optional(),
-      subtitle: z.string().max(300).nullable().optional(),
-    }),
-    execution: 'inline',
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'memory',
-    max_output_bytes: 16_000,
-    idempotency: 'optional',
-  }),
-
-  manage_commitment: conversationTool({
-    name: 'manage_commitment',
-    description: 'Reminders/routines (`auto` asks; `track_in_watch` if asked).',
-    inputSchema: z.object({
-      action: z.enum(['create_once', 'create_recurring', 'pause', 'resume']).default('create_once'),
-      kind: z.enum(['reminder', 'agent']).default('reminder'),
-      permission_mode: z.enum(['auto', 'ask']).default('auto'),
-      runtime_backend: WorkerRuntimeKindSchema.optional(),
-      target_agent: z.string().min(1).max(160).optional(),
-      title: z.string().min(1).max(100).optional(),
-      reminder_text: z.string().max(MAX_USER_REQUEST_CHARS).optional(),
-      delay_minutes: z.number().min(0.25).max(10_080).optional(),
-      run_at_iso: z.string().datetime({ offset: true }).optional(),
-      cron_expr: z.string().min(3).max(64).optional(),
-      goal_id: z.string().min(1).optional(),
-      routine_id: z.string().min(1).optional(),
-      track_in_watch: z.boolean().optional(),
-      goal_title: z.string().min(1).max(160).optional(),
-      goal_subtitle: z.string().max(300).nullable().optional(),
-      expected_recipients: z.array(PlainEmailAddressSchema).max(50).optional(),
-      expected_sites: z.array(z.string().min(1).max(253)).max(20).optional(),
-    }),
-    execution: 'inline',
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'memory',
-    max_output_bytes: 16_000,
-    idempotency: 'optional',
-  }),
-
-  manage_plugin: conversationTool({
-    name: 'manage_plugin',
-    description: 'Manage skills/plugins/MCP (writes ask).',
-    inputSchema: z.object({
-      action: ManagePluginActionSchema,
-      plugin_name: PluginNameSchema.optional(),
-      component_type: z.enum(['skill', 'mcp']).optional(),
-      component_key: z.string().min(1).max(120).optional(),
-      enabled: z.boolean().optional(),
-      source: z.record(z.unknown()).optional(),
-      skill_source: z.record(z.unknown()).optional(),
-      direct_mcp: z.record(z.unknown()).optional(),
-    }),
-    execution: 'inline',
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'memory',
-    max_output_bytes: 16_000,
-    idempotency: 'optional',
-  }),
-
-  update_preference: conversationTool({
-    name: 'update_preference',
-    description: 'Update user preferences.',
-    inputSchema: z.object({
-      key: z.string().min(1).max(80),
-      value: z.string().min(1).max(2000),
-      note: z.string().max(500).optional(),
-    }),
-    execution: 'inline_memory',
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'memory',
-    max_output_bytes: 12_000,
-    idempotency: 'required',
-  }),
-
-  update_companion_name: conversationTool({
-    name: 'update_companion_name',
-    description: 'Rename companion.',
-    inputSchema: z.object({
-      display_name: z.string().min(1).max(40),
-    }),
-    execution: 'inline_memory',
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'memory',
-    max_output_bytes: 8_000,
-    idempotency: 'required',
-  }),
-
-  tidy_memory: conversationTool({
-    name: 'tidy_memory',
-    description: 'Tidy duplicate memories.',
-    inputSchema: z.object({
-      dry_run: z.boolean().optional(),
-    }),
-    execution: 'inline_memory',
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'memory',
-    max_output_bytes: 16_000,
-    idempotency: 'optional',
-  }),
-
-  propose_personality_edit: conversationTool({
-    name: 'propose_personality_edit',
-    description: 'Edit IDENTITY/SOUL/USER.md.',
-    inputSchema: z.object({
-      doc_key: z.enum(['IDENTITY.md', 'SOUL.md', 'USER.md']).default('SOUL.md'),
-      proposed_content_md: z.string().min(1).max(20_000),
-      reason: z.string().max(1000).optional(),
-    }),
-    execution: 'inline_memory',
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'medium',
-    side_effect_scope: 'memory',
-    max_output_bytes: 24_000,
-    idempotency: 'required',
+    approval: {
+      connector: 'mcp',
+      use_case: 'dynamic',
+      conditional: 'risk',
+      risk_tier: 'high',
+    },
   }),
 
   // ---------------------------------------------------------------------------
-  // Worker profile (`durable`) — file / search tools.
+  // Worker-only specialist tools (strictly excluded from `main`)
   // ---------------------------------------------------------------------------
-  read: workerTool({
-    name: 'read',
-    description: 'Read workspace file (line range + stats).',
-    inputSchema: z.object({
-      path: z.string().min(1),
-      start_line: z.number().int().min(1).optional(),
-      end_line: z.number().int().min(1).optional(),
-    }),
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    profiles: ['main', 'worker'],
-  }),
-
-  read_library: workerTool({
-    name: 'read_library',
-    description: READ_LIBRARY_TOOL_DESCRIPTION,
-    inputSchema: ReadLibraryInputSchema,
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    profiles: ['main', 'worker', 'verifier'],
-  }),
-
-  read_skill: workerTool({
-    name: 'read_skill',
-    description: 'Read & activate skill (SKILL.md).',
-    inputSchema: z.object({
-      slug: z.string().min(2).max(48),
-      activate: z.boolean().default(true),
-    }),
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    profiles: ['main', 'worker'],
-  }),
-
-  save_skill: workerTool({
-    name: 'save_skill',
-    description:
-      'Persist a reusable workflow as a custom skill playbook. Static vetting runs before saving: explicit allowed_tools (no wildcards) and optional egress_domains are pinned in manifest.json and enforced when the skill is activated.',
-    inputSchema: z.object({
-      slug: z.string().min(2).max(48),
-      name: z.string().min(1).max(80),
-      description: z.string().min(1).max(300),
-      instructions_md: z.string().min(1).max(100_000),
-      allowed_tools: z.array(z.string().min(1).max(64)).min(1).max(64).optional(),
-      egress_domains: z.array(z.string().min(1).max(255)).max(32).optional(),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-  }),
-
-  write: workerTool({
-    name: 'write',
-    description: 'Atomic file write (SHA-256 lock).',
-    inputSchema: z.object({
-      path: z.string().min(1),
-      content: z.string(),
-      artifact_title: z.string().max(160).optional(),
-      publish_to_collection: z.boolean().optional(),
-      expected_hash: z.string().optional(),
-      overwrite: z.boolean().optional(),
-      idempotency_key: z.string().min(1).max(128).optional(),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    profiles: ['main', 'worker'],
-  }),
-
-  edit: workerTool({
-    name: 'edit',
-    description: 'Multi-hunk atomic file edit (SHA-256 lock; optional fuzzy).',
-    inputSchema: z.object({
-      path: z.string().min(1),
-      expected_hash: z.string().optional(),
-      fuzzy: z.boolean().default(false),
-      idempotency_key: z.string().min(1).max(128).optional(),
-      hunks: z
-        .array(
-          z.object({
-            target: z.string().min(1),
-            replacement: z.string(),
-          }),
-        )
-        .min(1)
-        .max(24),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    profiles: ['main', 'worker'],
-  }),
-
   apply_patch: workerTool({
     name: 'apply_patch',
     description:
-      'Apply a unified diff patch to files inside the task workspace. Exact/line-level context matching, read-hash guard, atomic multi-file write with rollback, optional dry_run preview.',
+      'Apply a unified diff patch to workspace files with read-hash guard, atomic multi-file write/rollback, and optional dry_run preview.',
     inputSchema: z.object({
       patch: z.string().min(1).max(200_000),
       dry_run: z.boolean().default(false),
@@ -855,239 +882,45 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'workspace',
   }),
 
-  glob: workerTool({
-    name: 'glob',
-    description: 'List workspace files by glob.',
-    inputSchema: z.object({
-      pattern: z.string().default('*'),
-      scope: z.enum(['task', 'library', 'all']).default('task'),
-    }),
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    profiles: ['main', 'worker'],
-  }),
-
-  grep: workerTool({
-    name: 'grep',
-    description: 'Search workspace files (literal default; is_regex=true).',
-    inputSchema: z.object({
-      query: z.string().min(1).max(400),
-      is_regex: z.boolean().default(false),
-      scope: z.enum(['task', 'library', 'all']).default('task'),
-      include: z.array(z.string().min(1).max(160)).max(20).optional(),
-      exclude: z.array(z.string().min(1).max(160)).max(20).optional(),
-      context_lines: z.number().int().min(0).max(8).default(0),
-      multiline: z.boolean().default(false),
-      case_sensitive: z.boolean().default(false),
-      max_hits: z.number().int().min(1).max(500).default(120),
-      symbols_only: z.boolean().default(false),
-    }),
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    profiles: ['main', 'worker'],
-  }),
-
-  commit_goal_changes: workerTool({
-    name: 'commit_goal_changes',
+  git: workerTool({
+    name: 'git',
     description:
-      'Commit file changes to the owning Goal versioned workspace through the atomic compare-and-swap boundary. Only available when this Run is bound to a Goal workspace. Commits to the bound Goal use its snapshot base_rev and require an active project handover or an exact approval for the target path; multi-file commits require a project handover covering every path. Committing to another active Goal requires a single write plus an exact approval or project handover covering `goal:<goal-id>:<relative-path>`; payments, hard deletes, and external sends are never allowed. On conflict no files are overwritten and a structured diff is returned.',
+      'Run workspace-scoped Git commands (status, diff, init, add, commit, branch, checkout, merge, log, show, worktree).',
     inputSchema: z.object({
-      goal_id: z.string().min(1).max(128),
-      base_rev: z.number().int().min(0),
-      message_md: z.string().max(4000).optional(),
-      idempotency_key: z.string().min(1).max(128).optional(),
-      changes: z
-        .array(
-          z
-            .object({
-              path: z.string().min(1).max(400),
-              op: z.enum(['write', 'delete']).default('write'),
-              content: z.string().max(GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS).optional(),
-            })
-            .strict(),
-        )
-        .min(1)
-        .max(128),
+      action: z.enum([
+        'status',
+        'diff',
+        'init',
+        'add',
+        'commit',
+        'branch',
+        'checkout',
+        'merge',
+        'log',
+        'show',
+        'worktree',
+      ]),
+      path: z.string().max(240).optional(),
+      paths: z.array(z.string().min(1).max(240)).max(100).optional(),
+      message: z.string().max(2000).optional(),
+      staged: z.boolean().optional(),
+      branch: z.string().max(120).optional(),
+      ref: z.string().max(120).optional(),
+      limit: z.number().int().min(1).max(100).default(20),
+      worktree_path: z.string().max(200).optional(),
+      no_ff: z.boolean().optional(),
     }),
     read_only: false,
     mutating: true,
     requires_approval: false,
-    risk_tier: 'low',
+    risk_tier: 'medium',
     side_effect_scope: 'workspace',
-    idempotency: 'required',
-    profiles: ['worker'],
   }),
 
-  // ---------------------------------------------------------------------------
-  // @deprecated ADR-0123 WS-A removes these 9 verifier-only entries when deleting
-  // `packages/protocol/src/evaluator.ts`, `worker/evaluator/**`, and `orchestrator/acceptance/**`.
-  // ---------------------------------------------------------------------------
-  artifact_read: workerTool({
-    name: 'artifact_read',
-    description: EVALUATOR_TOOL_DESCRIPTIONS.artifact_read,
-    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.artifact_read,
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    idempotency: 'optional',
-    profiles: ['verifier'],
-    deprecated: true,
-  }),
-
-  artifact_glob: workerTool({
-    name: 'artifact_glob',
-    description: EVALUATOR_TOOL_DESCRIPTIONS.artifact_glob,
-    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.artifact_glob,
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    idempotency: 'optional',
-    profiles: ['verifier'],
-    deprecated: true,
-  }),
-
-  artifact_grep: workerTool({
-    name: 'artifact_grep',
-    description: EVALUATOR_TOOL_DESCRIPTIONS.artifact_grep,
-    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.artifact_grep,
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    idempotency: 'optional',
-    profiles: ['verifier'],
-    deprecated: true,
-  }),
-
-  verify_exec: workerTool({
-    name: 'verify_exec',
-    description: EVALUATOR_TOOL_DESCRIPTIONS.verify_exec,
-    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.verify_exec,
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    idempotency: 'optional',
-    profiles: ['verifier'],
-    deprecated: true,
-  }),
-
-  verify_job_start: workerTool({
-    name: 'verify_job_start',
-    description: EVALUATOR_TOOL_DESCRIPTIONS.verify_job_start,
-    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.verify_job_start,
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    idempotency: 'optional',
-    profiles: ['verifier'],
-    deprecated: true,
-  }),
-
-  verify_job_poll: workerTool({
-    name: 'verify_job_poll',
-    description: EVALUATOR_TOOL_DESCRIPTIONS.verify_job_poll,
-    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.verify_job_poll,
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    idempotency: 'optional',
-    profiles: ['verifier'],
-    deprecated: true,
-  }),
-
-  verify_job_kill: workerTool({
-    name: 'verify_job_kill',
-    description: EVALUATOR_TOOL_DESCRIPTIONS.verify_job_kill,
-    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.verify_job_kill,
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    idempotency: 'optional',
-    profiles: ['verifier'],
-    deprecated: true,
-  }),
-
-  verify_browser: workerTool({
-    name: 'verify_browser',
-    description: EVALUATOR_TOOL_DESCRIPTIONS.verify_browser,
-    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.verify_browser,
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    idempotency: 'optional',
-    profiles: ['verifier'],
-    deprecated: true,
-  }),
-
-  inspect_image: workerTool({
-    name: 'inspect_image',
-    description: 'Inspect image ({ path, question? }).',
-    inputSchema: InspectImageToolInputSchema,
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    idempotency: 'optional',
-    profiles: ['main', 'worker', 'verifier'],
-  }),
-
-  transcribe_audio: workerTool({
-    name: 'transcribe_audio',
-    description:
-      'Transcribe a workspace audio or video file locally using host `ffmpeg` and local `sherpa-onnx` ASR into timestamped segments (zero silent cloud fallback). Optionally writes the full transcript to `output_path` inside the workspace. Returns honest `unavailable` when local `ffmpeg` or ASR models are missing.',
-    inputSchema: TranscribeAudioInputSchema,
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    idempotency: 'optional',
-    profiles: ['worker'],
-  }),
-
-  submit_verdict: workerTool({
-    name: 'submit_verdict',
-    description: EVALUATOR_TOOL_DESCRIPTIONS.submit_verdict,
-    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.submit_verdict,
-    read_only: false,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'none',
-    idempotency: 'required',
-    profiles: ['verifier'],
-    deprecated: true,
-  }),
-
-  // ---------------------------------------------------------------------------
-  // Worker profile (`durable`) — git and workspace snapshot tools.
-  // ---------------------------------------------------------------------------
   github: workerTool({
     name: 'github',
     description:
-      'Run approved GitHub repository operations through the typed host connector: create_branch, create_pull_request, or push_files (multi-file commit via Git Data API). Always requires an explicit high-risk github approval grant.',
+      'Run approved GitHub repository operations through the typed host connector (create_branch, create_pull_request, push_files). Always requires high-risk github approval.',
     inputSchema: z.object({
       action: z.enum(['create_branch', 'create_pull_request', 'push_files']),
       owner: z.string().min(1).max(100),
@@ -1130,250 +963,68 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     },
   }),
 
-  git: workerTool({
-    name: 'git',
-    description:
-      'Run workspace-scoped Git commands through one unified tool (status, diff, init, add, commit, branch, checkout, merge, log, show, worktree).',
-    inputSchema: z.object({
-      action: z.enum([
-        'status',
-        'diff',
-        'init',
-        'add',
-        'commit',
-        'branch',
-        'checkout',
-        'merge',
-        'log',
-        'show',
-        'worktree',
-      ]),
-      path: z.string().max(240).optional(),
-      paths: z.array(z.string().min(1).max(240)).max(100).optional(),
-      message: z.string().max(2000).optional(),
-      staged: z.boolean().optional(),
-      branch: z.string().max(120).optional(),
-      ref: z.string().max(120).optional(),
-      limit: z.number().int().min(1).max(100).default(20),
-      worktree_path: z.string().max(200).optional(),
-      no_ff: z.boolean().optional(),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'medium',
-    side_effect_scope: 'workspace',
-  }),
-
   workspace_snapshot: workerTool({
     name: 'workspace_snapshot',
-    description:
-      'Manage lightweight workspace snapshots (`save` with optional `label`, `restore` or `diff` by `snapshot_id`).',
+    description: 'Manage lightweight workspace snapshots (save, restore, diff).',
     inputSchema: WorkspaceSnapshotInputSchema,
     read_only: false,
     mutating: true,
     requires_approval: false,
     risk_tier: 'medium',
     side_effect_scope: 'workspace',
-    profiles: ['worker'],
   }),
 
-  workspace_checkpoint: workerTool({
-    name: 'workspace_checkpoint',
+  commit_goal_changes: workerTool({
+    name: 'commit_goal_changes',
     description:
-      'Create a named lightweight workspace snapshot before risky or broad changes so it can be restored later. Deprecated: merged into `workspace_snapshot(action="save")`.',
+      'Commit file changes to a Goal versioned workspace via atomic compare-and-swap (returns structured diff on conflict).',
     inputSchema: z.object({
-      label: z.string().min(1).max(80).default('manual'),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    deprecated: true,
-  }),
-
-  workspace_restore: workerTool({
-    name: 'workspace_restore',
-    description:
-      'Restore the task workspace to a previously created snapshot id. Deprecated: merged into `workspace_snapshot(action="restore")`.',
-    inputSchema: z.object({
-      snapshot_id: z.string().min(1).max(80),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'medium',
-    side_effect_scope: 'workspace',
-    deprecated: true,
-  }),
-
-  workspace_diff: workerTool({
-    name: 'workspace_diff',
-    description:
-      'Show the difference between the current task workspace and a previously created snapshot id. Deprecated: merged into `workspace_snapshot(action="diff")`.',
-    inputSchema: z.object({
-      snapshot_id: z.string().min(1),
-    }),
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    profiles: ['worker'],
-    deprecated: true,
-  }),
-
-  // ---------------------------------------------------------------------------
-  // Worker profile (`durable`) — sandbox, package and project check tools.
-  // ---------------------------------------------------------------------------
-  shell: workerTool({
-    name: 'shell',
-    description: 'Run command in sandboxed workspace.',
-    inputSchema: z.object({
-      command: z.string().min(1).max(4000),
-      timeout_sec: z.number().int().min(1).max(120).default(30),
-      approval_id: z.string().optional(),
+      goal_id: z.string().min(1).max(128),
+      base_rev: z.number().int().min(0),
+      message_md: z.string().max(4000).optional(),
       idempotency_key: z.string().min(1).max(128).optional(),
+      changes: z
+        .array(
+          z
+            .object({
+              path: z.string().min(1).max(400),
+              op: z.enum(['write', 'delete']).default('write'),
+              content: z.string().max(GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS).optional(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(128),
     }),
     read_only: false,
     mutating: true,
-    requires_approval: true,
-    risk_tier: 'medium',
+    requires_approval: false,
+    risk_tier: 'low',
     side_effect_scope: 'workspace',
-    profiles: ['main', 'worker'],
-    approval: {
-      connector: 'sandbox',
-      use_case: 'worker_shell_exec',
-      risk_tier: 'medium',
-    },
+    idempotency: 'required',
   }),
 
   shell_job: workerTool({
     name: 'shell_job',
     description:
-      'Manage persistent background sandbox shell jobs (`start`, `poll`, `write`, `kill`, `list`). Authorized with `worker_shell_job`.',
+      'Manage persistent background sandbox shell jobs (start, poll, write, kill, list).',
     inputSchema: ShellJobInputSchema,
     read_only: false,
     mutating: true,
     requires_approval: true,
     risk_tier: 'medium',
     side_effect_scope: 'workspace',
-    profiles: ['worker'],
     approval: {
       connector: 'sandbox',
       use_case: 'worker_shell_job',
       risk_tier: 'medium',
     },
-  }),
-
-  shell_job_start: workerTool({
-    name: 'shell_job_start',
-    description:
-      'Start a persistent background shell job inside an isolated hardened sandbox container. Deprecated: merged into `shell_job(action="start")`.',
-    inputSchema: z.object({
-      command: z.string().max(4000).default(''),
-      ttl_sec: z.number().int().min(10).max(600).default(600),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: true,
-    risk_tier: 'medium',
-    side_effect_scope: 'workspace',
-    approval: {
-      connector: 'sandbox',
-      use_case: 'worker_shell_job',
-      risk_tier: 'medium',
-    },
-    deprecated: true,
-  }),
-
-  shell_job_poll: workerTool({
-    name: 'shell_job_poll',
-    description:
-      'Poll a persistent sandbox job. Deprecated: merged into `shell_job(action="poll")`.',
-    inputSchema: z.object({
-      job_id: z.string().min(1),
-      tail_chars: z.number().int().min(200).max(16_000).default(4000),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: true,
-    risk_tier: 'medium',
-    side_effect_scope: 'workspace',
-    approval: {
-      connector: 'sandbox',
-      use_case: 'worker_shell_job',
-      risk_tier: 'medium',
-    },
-    deprecated: true,
-  }),
-
-  shell_job_write: workerTool({
-    name: 'shell_job_write',
-    description:
-      'Write stdin text to a running persistent sandbox job. Deprecated: merged into `shell_job(action="write")`.',
-    inputSchema: z.object({
-      job_id: z.string().min(1),
-      input_text: z.string().min(1).max(16_384),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: true,
-    risk_tier: 'medium',
-    side_effect_scope: 'workspace',
-    approval: {
-      connector: 'sandbox',
-      use_case: 'worker_shell_job',
-      risk_tier: 'medium',
-    },
-    deprecated: true,
-  }),
-
-  shell_job_kill: workerTool({
-    name: 'shell_job_kill',
-    description:
-      'Terminate a persistent sandbox job. Deprecated: merged into `shell_job(action="kill")`.',
-    inputSchema: z.object({
-      job_id: z.string().min(1),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: true,
-    risk_tier: 'medium',
-    side_effect_scope: 'workspace',
-    approval: {
-      connector: 'sandbox',
-      use_case: 'worker_shell_job',
-      risk_tier: 'medium',
-    },
-    deprecated: true,
-  }),
-
-  shell_job_list: workerTool({
-    name: 'shell_job_list',
-    description:
-      'List persistent sandbox jobs. Deprecated: merged into `shell_job(action="list")`.',
-    inputSchema: z.object({
-      active_only: z.boolean().default(false),
-    }),
-    read_only: true,
-    mutating: false,
-    requires_approval: true,
-    risk_tier: 'medium',
-    side_effect_scope: 'workspace',
-    approval: {
-      connector: 'sandbox',
-      use_case: 'worker_shell_job',
-      risk_tier: 'medium',
-    },
-    deprecated: true,
   }),
 
   run_tests: workerTool({
     name: 'run_tests',
     description:
-      'Run project tests inside the isolated sandbox using an explicit `command` (any language or test runner, e.g. `pytest`, `cargo test`, `go test ./...`, `node --test`) or, when `command` is omitted, the workspace `package.json` `test` script convenience; supports optional filter and sub-workspace path and returns structured exit code/output/timeout fields. Reversible test runs inside the task workspace are allowed by default without an approval card.',
+      'Run project tests inside the sandbox (explicit command or package.json test script; reversible own-workspace checks default-allow).',
     inputSchema: z.object({
       command: z.string().min(1).max(2000).optional(),
       filter: z.string().max(160).optional(),
@@ -1391,7 +1042,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   run_build: workerTool({
     name: 'run_build',
     description:
-      'Run the project build inside the isolated sandbox using an explicit `command` (any language or build system, e.g. `npx vite build --base=./`, `python3 build.py`, `cargo build --release`, `make`) or, when `command` is omitted, the workspace `package.json` `build` script convenience; supports optional sub-workspace path and timeout and returns structured exit code/output/timeout fields. Reversible builds inside the task workspace are allowed by default without an approval card.',
+      'Run project build inside the sandbox (explicit command or package.json build script; reversible own-workspace builds default-allow).',
     inputSchema: z.object({
       command: z.string().min(1).max(2000).optional(),
       workspace_path: z.string().max(200).optional(),
@@ -1405,56 +1056,29 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     side_effect_scope: 'workspace',
   }),
 
-  // ---------------------------------------------------------------------------
-  // Worker profile (`durable`) — external web, browser and MCP tools.
-  // ---------------------------------------------------------------------------
-  web_fetch: workerTool({
-    name: 'web_fetch',
+  save_skill: workerTool({
+    name: 'save_skill',
     description:
-      'Fetch public web page (untrusted, max 50,000 chars; not a workspace file or package downloader).',
+      'Persist a reusable vetted skill playbook with explicit non-wildcard allowed_tools and optional egress_domains.',
     inputSchema: z.object({
-      url: z.string().url(),
-      max_chars: z.number().int().min(500).max(50_000).default(12_000),
+      slug: z.string().min(2).max(48),
+      name: z.string().min(1).max(80),
+      description: z.string().min(1).max(300),
+      instructions_md: z.string().min(1).max(100_000),
+      allowed_tools: z.array(z.string().min(1).max(64)).min(1).max(64).optional(),
+      egress_domains: z.array(z.string().min(1).max(255)).max(32).optional(),
     }),
-    read_only: true,
-    mutating: false,
+    read_only: false,
+    mutating: true,
     requires_approval: false,
     risk_tier: 'low',
-    side_effect_scope: 'external',
-    profiles: ['main', 'worker'],
-    approval: {
-      connector: 'http',
-      use_case: 'worker_web_fetch',
-      conditional: 'policy',
-      risk_tier: 'low',
-    },
-  }),
-
-  web_search: workerTool({
-    name: 'web_search',
-    description: 'Search public web (untrusted).',
-    inputSchema: z.object({
-      query: z.string().min(1).max(240),
-      limit: z.number().int().min(1).max(10).default(5),
-    }),
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'external',
-    profiles: ['main', 'worker'],
-    approval: {
-      connector: 'http',
-      use_case: 'worker_web_search',
-      conditional: 'policy',
-      risk_tier: 'low',
-    },
+    side_effect_scope: 'workspace',
   }),
 
   browser: workerTool({
     name: 'browser',
     description:
-      'Browse public web pages via the managed native Chrome BrowserSessionManager (navigate/snapshot/click/type/press_key/select_option/hover/scroll/back/wait/tabs/screenshot/takeover/handback/close), inspect granted local Chrome extension tabs (list_extension_tabs, or open with provider="extension-tab" and tab_id), list/fill saved personal credentials on exact-origin managed pages (list_credentials/fill_credential — never pass secrets), or verify a local HTML deliverable (smoke_test_html).',
+      'Browse public pages via managed Chrome or granted extension tabs (navigate/snapshot/click/type/press_key/select_option/hover/scroll/back/wait/tabs/screenshot/takeover/handback/close/list_extension_tabs/list_credentials/fill_credential/smoke_test_html).',
     inputSchema: z.object({
       action: z.enum([
         'inspect_url',
@@ -1514,7 +1138,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   send_email: workerTool({
     name: 'send_email',
     description:
-      'Send a plain-text email from a configured sender account to exact recipients (to, optional cc/bcc, subject, body_text). Attachments and HTML are not supported. Recipients must stay within the handed-over scope or the user will be asked; never put credentials, tokens, or cred:// handles in the subject or body.',
+      'Send plain-text email from configured sender account to exact recipients (within handed-over scope or user-approved; never pass secrets or cred:// handles).',
     inputSchema: EmailSendInputSchema,
     read_only: false,
     mutating: true,
@@ -1529,49 +1153,10 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     },
   }),
 
-  mcp_call: workerTool({
-    name: 'mcp_call',
-    description: 'Invoke a pinned MCP server tool configured on the desk.',
-    inputSchema: z.object({
-      server_name: z.string().min(1),
-      tool_name: z.string().min(1),
-      args: z.record(z.unknown()).default({}),
-      approval_id: z.string().optional(),
-      idempotency_key: z.string().min(1).max(128).optional(),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: true,
-    risk_tier: 'high',
-    side_effect_scope: 'external',
-    profiles: ['main', 'worker'],
-    approval: {
-      connector: 'mcp',
-      use_case: 'dynamic',
-      conditional: 'risk',
-      risk_tier: 'high',
-    },
-  }),
-
-  mcp_list_tools: workerTool({
-    name: 'mcp_list_tools',
-    description:
-      'List tools exposed by an enabled MCP server with their schemas and descriptions before calling `mcp_call`.',
-    inputSchema: z.object({
-      server_name: z.string().min(1),
-    }),
-    read_only: true,
-    mutating: false,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'external',
-    profiles: ['main', 'worker'],
-  }),
-
   update_plan: workerTool({
     name: 'update_plan',
     description:
-      'Maintain the user-facing todo checklist for this task, shown in Footprint. Create it near the start with concrete outcome steps (3-7 for simple work; as many phases/steps as needed for complex or long-running projects, up to 100), then keep it living as reality changes: revise the full ordered list with `steps` (preserve existing `id`s when possible), insert with `add_steps` (`after` accepts a step id/index/title), patch title/summary/status with `update_steps`, or drop obsolete steps with `remove_steps`. Use `complete_current` / `advance_to` while working; statuses support pending, running, done, blocked, failed, skipped (at most one running step). Never put internal cleanup or self-review in the plan; step titles describe what the user will receive.',
+      'Maintain the user-facing todo checklist shown in Footprint (steps, add_steps, update_steps, remove_steps, advance_to, complete_current).',
     inputSchema: z.object({
       steps: z
         .array(
@@ -1636,13 +1221,12 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'none',
-    profiles: ['worker'],
   }),
 
   request_human_checkpoint: workerTool({
     name: 'request_human_checkpoint',
     description:
-      'Pause this task and ask the user for a genuine decision (plan, direction, aesthetic choice, delivery approval, or spend intent) with concrete evidence. Returns awaiting_checkpoint and suspends the run in awaiting_user until the user decides out-of-band; never use it for routine confirmations, approvals, or to chat directly with the user. Spend checkpoints raised by the runtime hard gate do not need this tool.',
+      'Pause task and request an out-of-band user decision (plan, direction, aesthetic, delivery, or spend intent) with evidence.',
     inputSchema: z.object({
       checkpoint_key: z.string().min(1).max(80).optional(),
       kind: CheckpointKindSchema,
@@ -1683,61 +1267,16 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     risk_tier: 'low',
     side_effect_scope: 'none',
     idempotency: 'optional',
-    profiles: ['worker'],
-  }),
-
-  finish: workerTool({
-    name: 'finish',
-    description:
-      'Finalize task execution and hand thorough, evidence-backed private internal findings back to the main companion (never shown raw to the user). Put complete conclusions, verified facts, key figures, citations/URLs, and caveats in `summary` (or `internal_findings`). Pass `deliverable_paths` ONLY for explicit user-requested deliverable files to publish into Collection (omit for conclusion-only research/analysis; never include scratch scripts, intermediate JSON, logs, or raw downloaded source media); pass `publish_boards` ONLY for verified interactive HTML apps.',
-    inputSchema: z.object({
-      summary: z
-        .string()
-        .min(1)
-        .max(WORKER_FINISH_SUMMARY_MAX_CHARS)
-        .describe(
-          'Thorough, evidence-backed private internal findings and conclusions for the main companion to synthesize naturally for the user.',
-        ),
-      internal_findings: z
-        .string()
-        .min(1)
-        .max(WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS)
-        .optional()
-        .describe(
-          'Optional extended structured findings, citations, data tables, or caveats handed privately to the main companion.',
-        ),
-      deliverable_paths: z
-        .array(z.string().min(1))
-        .max(24)
-        .optional()
-        .describe(
-          'Workspace-relative paths of final user-requested deliverable files for Collection; omit when no files were requested and never include scratch scripts, temp JSON, or raw downloads.',
-        ),
-      publish_boards: z.array(publishBoardTargetSchema).min(1).max(8).optional(),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'low',
-    side_effect_scope: 'workspace',
-    idempotency: 'required',
-    profiles: ['worker'],
   }),
 };
 
 /**
- * Worker tools that require the isolated sandbox-broker (shell/jobs/package/tests/build).
- * When no sandbox is available, ADR-0066 / ADR-0040 hide these from the worker session and
- * prompt while direct calls still fail closed with `unavailable`.
+ * Worker tools that require the isolated sandbox-broker / local OS sandbox.
+ * When no sandbox is available, these are hidden from toolsets while direct calls fail closed.
  */
 export const SANDBOX_DEPENDENT_WORKER_TOOLS = [
   'shell',
   'shell_job',
-  'shell_job_start',
-  'shell_job_poll',
-  'shell_job_write',
-  'shell_job_kill',
-  'shell_job_list',
   'run_tests',
   'run_build',
 ] as const;
@@ -1842,39 +1381,19 @@ export function assertToolAllowedForRole(role: AgentToolProfile, toolName: strin
 }
 
 /**
- * ADR-0123 Revision 1: Declarative composable tool groups so ONE `AgentLoop` engine composes
- * exact role/template toolsets without flat dumping or specialist bloat on `main`.
+ * ADR-0123 Stage 0.2: Declarative composable tool groups so ONE `AgentLoop` engine composes
+ * exact role/template toolsets with ZERO dual-registration and lean `<= 5,000` token main prefix.
  */
 export const TOOL_GROUPS = Object.freeze({
   core_hands: Object.freeze(['read', 'write', 'edit', 'glob', 'grep', 'shell'] as const),
-  light_perception: Object.freeze([
-    'web_search',
-    'web_fetch',
-    'read_library',
-    'read_skill',
-    'inspect_image',
-  ] as const),
-  main_recall: Object.freeze(['recall_messages', 'recall_episodes', 'recall_run_logs'] as const),
-  main_presentation: Object.freeze([
-    'present_media',
-    'present_question',
-    'present_setup_card',
-  ] as const),
-  main_desk: Object.freeze([
-    'manage_plugin',
-    'manage_watch',
-    'manage_commitment',
-    'manage_collection_trash',
-  ] as const),
-  main_memory: Object.freeze([
-    'update_preference',
-    'update_companion_name',
-    'tidy_memory',
-    'propose_personality_edit',
-  ] as const),
+  light_perception: Object.freeze(['web_search', 'web_fetch', 'read_skill'] as const),
+  main_recall: Object.freeze(['recall'] as const),
+  main_memory: Object.freeze(['memory'] as const),
+  main_presentation: Object.freeze(['present'] as const),
+  delivery_exits: Object.freeze(['publish'] as const),
+  main_desk: Object.freeze(['manage_goals', 'manage_schedules', 'manage_plugins'] as const),
   main_subagents: Object.freeze(['spawn_subagent', 'send_message', 'manage_subagents'] as const),
-  delivery_exits: Object.freeze(['publish_to_collection', 'publish_board'] as const),
-  deferred_mcp: Object.freeze(['mcp_list_tools', 'mcp_call'] as const),
+  deferred_mcp: Object.freeze(['mcp'] as const),
   worker_engineering: Object.freeze([
     'apply_patch',
     'git',
@@ -1886,7 +1405,6 @@ export const TOOL_GROUPS = Object.freeze({
     'run_build',
     'save_skill',
   ] as const),
-  media_audio: Object.freeze(['transcribe_audio'] as const),
   browser_control: Object.freeze(['browser'] as const),
   email_send: Object.freeze(['send_email'] as const),
   subagent_coordination: Object.freeze([
@@ -1898,8 +1416,7 @@ export const TOOL_GROUPS = Object.freeze({
 export type ToolGroupName = keyof typeof TOOL_GROUPS;
 
 /**
- * ADR-0123 Revision 1: Lean core workspace + perception + delivery tools mounted directly on
- * `main` (replaces the bloated 35-tool `UNIFIED_MAIN_WORKSPACE_TOOL_NAMES` list).
+ * ADR-0123 Stage 0.2: Core workspace + perception + explicit delivery tools mounted directly on `main` (10 tools).
  */
 export const MAIN_CORE_WORKSPACE_TOOL_NAMES: readonly string[] = Object.freeze([
   ...TOOL_GROUPS.core_hands,
@@ -1908,17 +1425,16 @@ export const MAIN_CORE_WORKSPACE_TOOL_NAMES: readonly string[] = Object.freeze([
 ]);
 
 /**
- * ADR-0123 Revision 1: Deferred MCP tools mounted on `main` ONLY when `>= 1` enabled MCP server
- * exists (and never on `inbound_email` tainted turns).
+ * ADR-0123 Stage 0.2: Deferred MCP tool (`['mcp']`, 1 tool) mounted on `main` ONLY when
+ * `>= 1` enabled MCP server exists and NOT `inbound_email` tainted.
  */
 export const MAIN_DEFERRED_MCP_TOOL_NAMES: readonly string[] = Object.freeze([
   ...TOOL_GROUPS.deferred_mcp,
 ]);
 
 /**
- * ADR-0123 Revision 1: Specialist tools explicitly EXCLUDED from `main` so `main` stays lean
- * (`sysTok + toolsTok <= MAIN_FIXED_PREFIX_TOKEN_BUDGET = 6_000`) and offloads heavy/specialized
- * work via `spawn_subagent`.
+ * ADR-0123 Stage 0.2: Specialist tools (13) strictly EXCLUDED from `main` so `main` stays lean
+ * (19 base / 20 max tools, `sysTok + toolsTok <= MAIN_FIXED_PREFIX_TOKEN_BUDGET = 5_000`).
  */
 export const MAIN_EXCLUDED_SPECIALIST_TOOL_NAMES: readonly string[] = Object.freeze([
   'browser',
@@ -1930,7 +1446,6 @@ export const MAIN_EXCLUDED_SPECIALIST_TOOL_NAMES: readonly string[] = Object.fre
   'run_tests',
   'run_build',
   'workspace_snapshot',
-  'transcribe_audio',
   'save_skill',
   'commit_goal_changes',
   'update_plan',
@@ -1938,28 +1453,34 @@ export const MAIN_EXCLUDED_SPECIALIST_TOOL_NAMES: readonly string[] = Object.fre
 ]);
 
 /**
- * ADR-0123 Revision 1: Lean `main` base toolset composed declaratively from `TOOL_GROUPS`.
- * Conditional deferred MCP tools (`MAIN_DEFERRED_MCP_TOOL_NAMES`) are mounted only when
- * `hasEnabledMcpServers: true`.
+ * ADR-0123 Stage 0.2: Exact 19-tool lean `main` base toolset composed declaratively from `TOOL_GROUPS`.
+ * Conditional deferred `mcp` (`MAIN_DEFERRED_MCP_TOOL_NAMES`) brings the maximum to 20 tools.
  */
 export const MAIN_BASE_TOOL_NAMES: readonly string[] = Object.freeze([
   ...TOOL_GROUPS.core_hands,
   ...TOOL_GROUPS.light_perception,
   ...TOOL_GROUPS.main_recall,
-  ...TOOL_GROUPS.main_presentation,
-  ...TOOL_GROUPS.main_desk,
   ...TOOL_GROUPS.main_memory,
-  ...TOOL_GROUPS.main_subagents,
+  ...TOOL_GROUPS.main_presentation,
   ...TOOL_GROUPS.delivery_exits,
+  ...TOOL_GROUPS.main_desk,
+  ...TOOL_GROUPS.main_subagents,
 ]);
 
 const INBOUND_EMAIL_STRIPPED_MAIN_TOOLS: ReadonlySet<string> = new Set([
-  'present_setup_card',
-  'manage_watch',
-  'manage_plugin',
-  ...TOOL_GROUPS.main_memory,
-  ...TOOL_GROUPS.deferred_mcp,
+  'memory',
+  'manage_goals',
+  'manage_plugins',
+  'mcp',
 ]);
+
+const INBOUND_EMAIL_STRIPPED_SUBAGENT_TOOLS: ReadonlySet<string> = new Set([
+  'mcp',
+  'save_skill',
+  'git',
+]);
+
+const SANDBOX_TOOL_SET: ReadonlySet<string> = new Set(SANDBOX_DEPENDENT_WORKER_TOOLS);
 
 export interface MainAgentToolsetOptions {
   readonly hasEnabledMcpServers?: boolean | undefined;
@@ -1968,8 +1489,9 @@ export interface MainAgentToolsetOptions {
 }
 
 /**
- * Composes the exact lean `main` toolset from `TOOL_GROUPS`, honoring deferred MCP mounting,
- * fail-closed `inbound_email` taint stripping, and sandbox availability.
+ * Composes the exact converged `main` toolset (19 base / 20 max with deferred `mcp`),
+ * honoring fail-closed `inbound_email` taint stripping (runtime also blocks `present(kind='setup')`)
+ * and hiding `shell` when `sandboxAvailable === false`.
  */
 export function toolsForMainAgent(options: MainAgentToolsetOptions = {}): string[] {
   const result: string[] = [...MAIN_BASE_TOOL_NAMES];
@@ -1984,27 +1506,24 @@ export function toolsForMainAgent(options: MainAgentToolsetOptions = {}): string
 }
 
 /**
- * ADR-0123 Revision 1: Read-only toolset for the built-in `'research'` subagent template
- * (paired with Linux `bwrap` `--ro-bind` and runtime `mcp_call` filter allowing ONLY
- * `readOnlyHint === true && destructiveHint !== true`).
+ * ADR-0123 Stage 0.2: Read-only toolset for the built-in `'research'` subagent template
+ * (7 core + conditional `mcp` = 8 max; `mcp` strictly enforces `readOnlyHint === true &&
+ * destructiveHint !== true`, paired with Linux `bwrap --ro-bind`).
  */
 export const RESEARCH_SUBAGENT_TOOL_NAMES: readonly string[] = Object.freeze([
   'read',
   'glob',
   'grep',
-  'read_library',
-  'read_skill',
   'web_search',
   'web_fetch',
-  'inspect_image',
-  'transcribe_audio',
-  'mcp_list_tools',
-  'mcp_call',
+  'read_skill',
+  'mcp',
   'send_message',
 ]);
 
 /**
- * ADR-0123 Revision 1: Engineering/execution toolset for the built-in `'worker'` subagent template.
+ * ADR-0123 Stage 0.2: Engineering/execution toolset for the built-in `'worker'` subagent template
+ * (22 core + conditional `mcp` = 23 max).
  */
 export const WORKER_SUBAGENT_TOOL_NAMES: readonly string[] = Object.freeze([
   'read',
@@ -2021,50 +1540,43 @@ export const WORKER_SUBAGENT_TOOL_NAMES: readonly string[] = Object.freeze([
   'shell_job',
   'run_tests',
   'run_build',
-  'inspect_image',
-  'transcribe_audio',
   'web_search',
   'web_fetch',
-  'read_library',
   'read_skill',
   'save_skill',
-  'mcp_list_tools',
-  'mcp_call',
-  'publish_to_collection',
-  'publish_board',
+  'mcp',
+  'publish',
   'update_plan',
   'request_human_checkpoint',
   'send_message',
 ]);
 
 /**
- * ADR-0123 Revision 1: Isolated browser automation toolset for the built-in `'browser'` template.
+ * ADR-0123 Stage 0.2: Isolated browser automation toolset for the built-in `'browser'` template (8 tools).
  */
 export const BROWSER_SUBAGENT_TOOL_NAMES: readonly string[] = Object.freeze([
   'browser',
-  'inspect_image',
   'read',
   'write',
   'web_fetch',
-  'publish_to_collection',
+  'publish',
   'update_plan',
   'request_human_checkpoint',
   'send_message',
 ]);
 
 /**
- * ADR-0123 Revision 1: Least-privilege toolset for the built-in `'email'` specialist template.
- * STRICTLY excludes `shell`, `write`, `edit`, `apply_patch`, `browser`, `mcp_call`, `mcp_list_tools`.
+ * ADR-0123 Stage 0.2: Least-privilege toolset for the built-in `'email'` specialist template (4 tools).
+ * STRICTLY excludes `shell`, `shell_job`, `write`, `edit`, `apply_patch`, `browser`, `mcp`, `git`, `github`.
  */
 export const EMAIL_SUBAGENT_TOOL_NAMES: readonly string[] = Object.freeze([
   'send_email',
   'read',
-  'read_library',
   'request_human_checkpoint',
   'send_message',
 ]);
 
-/** ADR-0123 Revision 1: Canonical map of the 4 built-in specialist subagent template toolsets. */
+/** ADR-0123 Stage 0.2: Canonical map of the 4 built-in specialist subagent template toolsets. */
 export const SUBAGENT_TEMPLATE_TOOLS: Readonly<Record<BuiltinSubagentTemplate, readonly string[]>> =
   Object.freeze({
     research: RESEARCH_SUBAGENT_TOOL_NAMES,
@@ -2074,13 +1586,22 @@ export const SUBAGENT_TEMPLATE_TOOLS: Readonly<Record<BuiltinSubagentTemplate, r
   });
 
 /**
- * ADR-0123 Pillar C & Revision 1: Tools strictly forbidden to ANY subagent (built-in OR custom
+ * ADR-0123 Stage 0.2: Tools strictly forbidden to ANY subagent (built-in OR custom
  * `workspace/agents/<slug>.md`), structurally enforcing `MAX_SUBAGENT_DEPTH = 1`, Sole
- * Presentation Exit, and `main`-only desk/memory/persona/recall mutations.
+ * Presentation Exit, and `main`-only desk/memory/persona/recall mutations. Includes legacy
+ * aliases so custom `<slug>.md` templates can NEVER escalate.
  */
 export const SUBAGENT_FORBIDDEN_TOOL_NAMES: ReadonlySet<string> = new Set([
+  // Active main-only tools
   'spawn_subagent',
   'manage_subagents',
+  'present',
+  'memory',
+  'recall',
+  'manage_goals',
+  'manage_schedules',
+  'manage_plugins',
+  // Legacy aliases (prevent escalation from stored or hand-authored custom templates)
   'delegate_worker',
   'steer_worker',
   'inspect_worker',
@@ -2108,6 +1629,13 @@ export interface CustomSubagentToolConfig {
   readonly denyTools?: readonly string[] | undefined;
 }
 
+export interface SubagentToolsetOptions {
+  readonly hasEnabledMcpServers?: boolean | undefined;
+  readonly customConfig?: readonly string[] | CustomSubagentToolConfig | undefined;
+  readonly inboundEmail?: boolean | undefined;
+  readonly sandboxAvailable?: boolean | undefined;
+}
+
 function isToolGroupName(name: string): name is ToolGroupName {
   return Object.prototype.hasOwnProperty.call(TOOL_GROUPS, name);
 }
@@ -2117,9 +1645,9 @@ function isStringArray(value: unknown): value is readonly string[] {
 }
 
 /**
- * ADR-0123 Revision 1: Resolves the effective tool list for a custom workspace subagent template
- * (`<dataDir>/workspace/agents/<slug>.md`). Expands group names and canonical non-deprecated tool
- * names, ALWAYS subtracts `SUBAGENT_FORBIDDEN_TOOL_NAMES`, and guarantees `send_message`.
+ * ADR-0123 Stage 0.2: Resolves the effective tool list for a custom workspace subagent template
+ * (`<dataDir>/workspace/agents/<slug>.md`). Expands group names and canonical active tool names,
+ * ALWAYS subtracts `SUBAGENT_FORBIDDEN_TOOL_NAMES`, and guarantees `send_message`.
  */
 export function resolveCustomSubagentTools(
   baseTemplate: BuiltinSubagentTemplate,
@@ -2130,7 +1658,6 @@ export function resolveCustomSubagentTools(
     const def = getToolDefinition(candidate);
     if (!def || def.deprecated) return;
     if (SUBAGENT_FORBIDDEN_TOOL_NAMES.has(candidate)) return;
-    if (candidate === 'finish') return;
     seen.add(candidate);
   };
   const addToolOrGroup = (entry: string) => {
@@ -2173,39 +1700,59 @@ export function resolveCustomSubagentTools(
   return [...seen];
 }
 
+/**
+ * ADR-0123 Stage 0.2: Composes the exact active toolset for a built-in or custom subagent template.
+ * - Excludes `mcp` whenever `!opts?.hasEnabledMcpServers` or `opts?.inboundEmail`.
+ * - Guarantees `research` is 7 without MCP / 8 with MCP, `worker` is 22 without MCP / 23 with MCP,
+ *   `browser` is ALWAYS 8, and `email` is ALWAYS 4.
+ * - Strips `save_skill` / `git` / `mcp` on `inboundEmail` and sandbox tools when `!sandboxAvailable`.
+ */
 export function toolsForSubagentTemplate(
   template: SubagentTemplate,
-  customConfig?: readonly string[] | CustomSubagentToolConfig,
+  opts?: SubagentToolsetOptions,
 ): string[] {
   const parsed = SubagentTemplateSchema.parse(template);
+  const customConfig = opts?.customConfig;
+  let tools: string[];
+
   if (isBuiltinSubagentTemplate(parsed)) {
-    if (customConfig === undefined) {
-      return [...SUBAGENT_TEMPLATE_TOOLS[parsed]];
-    }
-    return resolveCustomSubagentTools(parsed, customConfig);
+    tools =
+      customConfig === undefined
+        ? [...SUBAGENT_TEMPLATE_TOOLS[parsed]]
+        : resolveCustomSubagentTools(parsed, customConfig);
+  } else {
+    const base: BuiltinSubagentTemplate =
+      customConfig && !isStringArray(customConfig) && customConfig.baseTemplate
+        ? customConfig.baseTemplate
+        : 'worker';
+    tools = resolveCustomSubagentTools(base, customConfig);
   }
-  const base: BuiltinSubagentTemplate =
-    customConfig && !isStringArray(customConfig) && customConfig.baseTemplate
-      ? customConfig.baseTemplate
-      : 'worker';
-  return resolveCustomSubagentTools(base, customConfig);
+
+  const allowMcp = Boolean(opts?.hasEnabledMcpServers) && !opts?.inboundEmail;
+  return tools.filter((name) => {
+    if (SUBAGENT_FORBIDDEN_TOOL_NAMES.has(name)) return false;
+    if (name === 'mcp' && !allowMcp) return false;
+    if (opts?.inboundEmail && INBOUND_EMAIL_STRIPPED_SUBAGENT_TOOLS.has(name)) return false;
+    if (opts?.sandboxAvailable === false && SANDBOX_TOOL_SET.has(name)) return false;
+    return true;
+  });
 }
 
 export function isToolAllowedForSubagentTemplate(
   template: SubagentTemplate,
   toolName: string,
-  customConfig?: readonly string[] | CustomSubagentToolConfig,
+  opts?: SubagentToolsetOptions,
 ): boolean {
   if (SUBAGENT_FORBIDDEN_TOOL_NAMES.has(toolName)) return false;
   const parsed = SubagentTemplateSchema.safeParse(template);
   if (!parsed.success) return false;
-  return toolsForSubagentTemplate(parsed.data, customConfig).includes(toolName);
+  return toolsForSubagentTemplate(parsed.data, opts).includes(toolName);
 }
 
 export function assertToolAllowedForSubagentTemplate(
   template: SubagentTemplate,
   toolName: string,
-  customConfig?: readonly string[] | CustomSubagentToolConfig,
+  opts?: SubagentToolsetOptions,
 ): void {
   const parsed = SubagentTemplateSchema.safeParse(template);
   if (!parsed.success) {
@@ -2219,7 +1766,7 @@ export function assertToolAllowedForSubagentTemplate(
       details: { template: parsed.data, tool: toolName },
     });
   }
-  if (!isToolAllowedForSubagentTemplate(parsed.data, toolName, customConfig)) {
+  if (!isToolAllowedForSubagentTemplate(parsed.data, toolName, opts)) {
     throw new AiloraError(
       'ERR_AUTH_FORBIDDEN',
       `Tool "${toolName}" is not permitted for subagent template "${parsed.data}"`,
