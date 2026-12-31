@@ -521,12 +521,22 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
     expect(shellRes['ok'], JSON.stringify(shellRes)).toBe(true);
     expect(String(shellRes['output'])).toContain('"helper":"csv-analyzer"');
 
-    // Verify Linux bwrap OS sandbox config & --ro-bind injection guarantees.
+    // Verify Linux bwrap & macOS Seatbelt OS sandbox config & --ro-bind injection guarantees.
+    const skillsMountRoot = '/var/lib/ailora/cache/local-exec-skills/job1-skills';
+    const pluginMountRoot = '/var/lib/ailora/cache/local-exec-skills/job1-plugin';
+    const artifactMount = '/var/lib/ailora/artifacts/art_1';
     const osCfg = buildOsSandboxRuntimeConfig({
       dataDir: '/var/lib/ailora',
-      allowWritePaths: ['/var/lib/ailora/tasks/run_1'],
+      allowWritePaths: [
+        '/var/lib/ailora/tasks/run_1',
+        '/var/lib/ailora/workspace/plugin-data/csv-analyzer',
+        // Defense-in-depth: even if accidentally passed, vault is stripped from allowWrite.
+        '/var/lib/ailora/vault/leaked',
+      ],
       allowReadPaths: [
-        '/var/lib/ailora/workspace/plugins/csv-analyzer',
+        artifactMount,
+        skillsMountRoot,
+        pluginMountRoot,
         // Defense-in-depth: even if accidentally passed, vault & ailora.db are stripped from allowRead.
         '/var/lib/ailora/vault/vault.enc',
         '/var/lib/ailora/ailora.db',
@@ -534,22 +544,74 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
       networkProfile: 'none',
       platform: 'linux',
     });
-    expect(osCfg.filesystem?.denyRead).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ path: expect.stringContaining('vault') }),
-        expect.objectContaining({ path: expect.stringContaining('ailora.db') }),
-        expect.objectContaining({ path: expect.stringContaining('local-runner') }),
-        expect.objectContaining({ path: expect.stringContaining('tasks') }),
-      ]),
-    );
-    const allowReadPaths = (osCfg.filesystem?.allowRead ?? []).map((e) =>
-      typeof e === 'string' ? e : e.path,
-    );
-    expect(allowReadPaths.some((p) => p.includes('csv-analyzer'))).toBe(true);
+    const toPaths = (entries: ReadonlyArray<string | { readonly path: string }> | undefined) =>
+      (entries ?? []).map((e) => (typeof e === 'string' ? e : e.path));
+    const denyReadPaths = toPaths(osCfg.filesystem?.denyRead);
+    const denyWritePaths = toPaths(osCfg.filesystem?.denyWrite);
+    const allowWritePaths = toPaths(osCfg.filesystem?.allowWrite);
+    const allowReadPaths = toPaths(osCfg.filesystem?.allowRead);
+    const toNorm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+    const isSameOrAncestor = (ancestor: string, descendant: string) => {
+      const a = toNorm(ancestor);
+      const d = toNorm(descendant);
+      return d === a || d.startsWith(`${a}/`);
+    };
+
+    // 1. Sibling tasks & plugin-data + secret roots stay hidden in denyRead.
+    expect(denyReadPaths.some((p) => toNorm(p).endsWith('/vault'))).toBe(true);
+    expect(denyReadPaths.some((p) => toNorm(p).endsWith('/ailora.db'))).toBe(true);
+    expect(denyReadPaths.some((p) => toNorm(p).endsWith('/local-runner'))).toBe(true);
+    expect(denyReadPaths.some((p) => toNorm(p).endsWith('/tasks'))).toBe(true);
+    expect(denyReadPaths.some((p) => toNorm(p).endsWith('/workspace/plugin-data'))).toBe(true);
+
+    // 2. No denyWrite entry equals or is an ancestor of any allowWrite path (prevents Linux bwrap
+    // EROFS `--ro-bind` override and macOS Seatbelt `(deny file-write*)` override on tasks/plugin-data).
+    expect(allowWritePaths.some((p) => toNorm(p).endsWith('/tasks/run_1'))).toBe(true);
+    expect(
+      allowWritePaths.some((p) => toNorm(p).endsWith('/workspace/plugin-data/csv-analyzer')),
+    ).toBe(true);
+    expect(allowWritePaths.some((p) => toNorm(p).includes('/vault'))).toBe(false);
+    for (const writePath of allowWritePaths) {
+      for (const denyPath of denyWritePaths) {
+        expect(
+          isSameOrAncestor(denyPath, writePath),
+          `denyWrite "${denyPath}" must not cover allowWrite "${writePath}"`,
+        ).toBe(false);
+      }
+    }
+    expect(denyWritePaths.some((p) => toNorm(p).endsWith('/tasks'))).toBe(false);
+    expect(denyWritePaths.some((p) => toNorm(p).endsWith('/workspace/plugin-data'))).toBe(false);
+
+    // 3. allowRead includes non-secret allowWritePaths (for macOS Seatbelt read access under denyRead)
+    // AND read-only allowReadPaths, while stripping vault/ailora.db.
+    expect(allowReadPaths.some((p) => toNorm(p).endsWith('/tasks/run_1'))).toBe(true);
+    expect(
+      allowReadPaths.some((p) => toNorm(p).endsWith('/workspace/plugin-data/csv-analyzer')),
+    ).toBe(true);
+    expect(allowReadPaths.some((p) => toNorm(p).endsWith('/artifacts/art_1'))).toBe(true);
+    expect(
+      allowReadPaths.some((p) => toNorm(p).endsWith('/cache/local-exec-skills/job1-skills')),
+    ).toBe(true);
+    expect(
+      allowReadPaths.some((p) => toNorm(p).endsWith('/cache/local-exec-skills/job1-plugin')),
+    ).toBe(true);
     expect(allowReadPaths.some((p) => p.includes('vault'))).toBe(false);
     expect(allowReadPaths.some((p) => p.includes('ailora.db'))).toBe(false);
 
-    const skillsMountRoot = '/var/lib/ailora/cache/local-exec-skills/job1-skills';
+    // 4. denyWrite still protects read-only allowReadPaths, non-ancestor internal dirs, and secret roots.
+    expect(denyWritePaths.some((p) => toNorm(p).endsWith('/artifacts/art_1'))).toBe(true);
+    expect(
+      denyWritePaths.some((p) => toNorm(p).endsWith('/cache/local-exec-skills/job1-skills')),
+    ).toBe(true);
+    expect(
+      denyWritePaths.some((p) => toNorm(p).endsWith('/cache/local-exec-skills/job1-plugin')),
+    ).toBe(true);
+    expect(denyWritePaths.some((p) => toNorm(p).endsWith('/workspace/plugins'))).toBe(true);
+    expect(denyWritePaths.some((p) => toNorm(p).endsWith('/cache'))).toBe(true);
+    expect(denyWritePaths.some((p) => toNorm(p).endsWith('/vault'))).toBe(true);
+    expect(denyWritePaths.some((p) => toNorm(p).endsWith('/ailora.db'))).toBe(true);
+    expect(denyWritePaths.some((p) => toNorm(p).endsWith('/local-runner'))).toBe(true);
+
     const bwrapArgs = buildBwrapReadOnlySkillMountArgs(
       [{ source: '/var/lib/ailora/workspace/plugins/csv-analyzer', mountName: 'csv-analyzer' }],
       skillsMountRoot,
@@ -602,8 +664,11 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
     );
 
     // End-to-end wrapSpawnSpecWithOsSandbox consistency under simulated Linux bwrap:
-    // allowReadPaths, readOnlyBinds, chdir, and command args all share the exact host mountpoint root.
+    // allowReadPaths, readOnlyBinds, chdir, and command args all share the exact host mountpoint root,
+    // and denyWrite never shadows allowWrite workspaces (`tasks/run_1`).
     let capturedRuntimeAllowRead: unknown = null;
+    let capturedRuntimeDenyWrite: ReadonlyArray<string | { readonly path: string }> | undefined;
+    let capturedRuntimeAllowWrite: ReadonlyArray<string | { readonly path: string }> | undefined;
     const simulatedBwrap = await wrapSpawnSpecWithOsSandbox({
       executable: '/bin/sh',
       args: ['-c', `node "${skillsMountRoot}/csv-analyzer/scripts/summarize.mjs"`],
@@ -627,6 +692,8 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
       },
       wrapCommandFn: async (cmd, _shell, cfg) => {
         capturedRuntimeAllowRead = cfg.filesystem?.allowRead;
+        capturedRuntimeDenyWrite = cfg.filesystem?.denyWrite;
+        capturedRuntimeAllowWrite = cfg.filesystem?.allowWrite;
         return `bwrap --ro-bind / / --dev /dev -- /bin/sh -c ${cmd}`;
       },
     });
@@ -637,6 +704,12 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
     );
     expect(simulatedBwrap.args[1]).not.toContain('--tmpfs /skills');
     expect(JSON.stringify(capturedRuntimeAllowRead)).toMatch(/local-exec-skills[/\\]+job1-skills/);
+    expect(JSON.stringify(capturedRuntimeAllowRead)).toMatch(/tasks[/\\]+run_1/);
+    for (const wp of toPaths(capturedRuntimeAllowWrite)) {
+      for (const dp of toPaths(capturedRuntimeDenyWrite)) {
+        expect(isSameOrAncestor(dp, wp)).toBe(false);
+      }
+    }
     simulatedBwrap.cleanup();
   });
 
@@ -881,6 +954,79 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
     expect(rebindConnectStatus).toContain('403');
     // Ephemeral SSRF proxy is torn down in finally.
     await expect(probeConnectViaProxy(observedProxyPort, '127.0.0.1:443')).rejects.toThrow();
+
+    // Regression: unrelated entries in `allowPrivateHosts` (e.g., local Ollama hosts) MUST NOT
+    // disable the ephemeral SSRF proxy for public git URLs like github.com.
+    let unrelatedAllowlistProxyUrl = '';
+    let unrelatedAllowlistProxyPort = 0;
+    let unrelatedMetadataStatus = '';
+    let unrelatedRebindStatus = '';
+    await fetchSkillFromGitRepo(
+      {
+        git_url: 'https://github.com/example/skills.git',
+        ref: 'main',
+      },
+      {
+        allowPrivateHosts: ['localhost', 'ollama.local'],
+        dnsLookup: async (hostname) => {
+          if (hostname === 'rebind.evil.test') {
+            return [{ address: '10.0.0.8', family: 4 }];
+          }
+          return [{ address: '140.82.121.4', family: 4 }];
+        },
+        execGit: async (args, opts) => {
+          if (args.includes('clone')) {
+            unrelatedAllowlistProxyUrl = String(opts.env['HTTPS_PROXY'] ?? '');
+            unrelatedAllowlistProxyPort = Number(new URL(unrelatedAllowlistProxyUrl).port);
+            unrelatedMetadataStatus = await probeConnectViaProxy(
+              unrelatedAllowlistProxyPort,
+              '169.254.169.254:443',
+            );
+            unrelatedRebindStatus = await probeConnectViaProxy(
+              unrelatedAllowlistProxyPort,
+              'rebind.evil.test:443',
+            );
+            const cloneTarget = args[args.length - 1]!;
+            writeFileSync(join(cloneTarget, 'SKILL.md'), skillFiles.get('SKILL.md')!);
+          }
+          if (args[0] === 'rev-parse') {
+            return { stdout: `${'b'.repeat(40)}\n`, stderr: '' };
+          }
+          return { stdout: '', stderr: '' };
+        },
+      },
+    );
+    expect(unrelatedAllowlistProxyUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(unrelatedMetadataStatus).toContain('403');
+    expect(unrelatedRebindStatus).toContain('403');
+    await expect(
+      probeConnectViaProxy(unrelatedAllowlistProxyPort, '127.0.0.1:443'),
+    ).rejects.toThrow();
+
+    // Only when the target hostname itself is explicitly allowlisted is the ephemeral proxy bypassed.
+    let allowlistedTargetProxy: string | undefined = 'sentinel';
+    await fetchSkillFromGitRepo(
+      {
+        git_url: 'https://git.corp.local/example/skills.git',
+        ref: 'main',
+      },
+      {
+        allowPrivateHosts: ['git.corp.local'],
+        dnsLookup: async () => [{ address: '10.0.0.22', family: 4 }],
+        execGit: async (args, opts) => {
+          if (args.includes('clone')) {
+            allowlistedTargetProxy = opts.env['HTTPS_PROXY'];
+            const cloneTarget = args[args.length - 1]!;
+            writeFileSync(join(cloneTarget, 'SKILL.md'), skillFiles.get('SKILL.md')!);
+          }
+          if (args[0] === 'rev-parse') {
+            return { stdout: `${'c'.repeat(40)}\n`, stderr: '' };
+          }
+          return { stdout: '', stderr: '' };
+        },
+      },
+    );
+    expect(allowlistedTargetProxy).toBeUndefined();
 
     // Git SSRF guard blocks private/loopback IPs before spawning git.
     await expect(

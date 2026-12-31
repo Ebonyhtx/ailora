@@ -14,7 +14,7 @@
  *   local-runner tokens, host-agent-tools) and scopes writes strictly to the task workspace dirs.
  */
 import { execFileSync } from 'node:child_process';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { SandboxManager, type SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime';
 import { AiloraError, SANDBOX_SKILLS_MOUNT_ROOT } from '@ailora/protocol';
 import { resolveVaultSealKeyPath } from '../vault/index.js';
@@ -421,31 +421,71 @@ export function buildOsSandboxRuntimeConfig(input: {
     literal: true as const,
   }));
 
-  const uniqueAllowWrite = Array.from(
-    new Set(input.allowWritePaths.map((p) => resolve(p)).filter(Boolean)),
-  ).map((path) => ({ path, literal: true as const }));
+  const isSameOrSubpath = (candidate: string, ancestor: string): boolean => {
+    const normCandidate = resolve(candidate);
+    const normAncestor = resolve(ancestor);
+    if (normCandidate === normAncestor) return true;
+    const prefix =
+      normAncestor.endsWith('/') || normAncestor.endsWith('\\')
+        ? normAncestor
+        : `${normAncestor}${sep}`;
+    return normCandidate.startsWith(prefix);
+  };
 
   const isUnderForbiddenSecret = (candidate: string): boolean => {
-    const norm = resolve(candidate);
     for (const secretRoot of forbiddenSecretRoots) {
-      const rootNorm = resolve(secretRoot);
-      if (
-        norm === rootNorm ||
-        norm.startsWith(`${rootNorm}/`) ||
-        norm.startsWith(`${rootNorm}\\`)
-      ) {
+      if (isSameOrSubpath(candidate, secretRoot)) {
         return true;
       }
     }
     return false;
   };
-  const uniqueAllowRead = Array.from(
+
+  const uniqueAllowWritePaths = Array.from(
+    new Set(
+      input.allowWritePaths
+        .map((p) => resolve(p))
+        .filter((p) => Boolean(p) && !isUnderForbiddenSecret(p)),
+    ),
+  );
+  const uniqueAllowWrite = uniqueAllowWritePaths.map((path) => ({ path, literal: true as const }));
+
+  const uniqueReadOnlyAllowReadPaths = Array.from(
     new Set(
       (input.allowReadPaths ?? [])
         .map((p) => resolve(p))
         .filter((p) => Boolean(p) && !isUnderForbiddenSecret(p)),
     ),
+  );
+  const uniqueReadOnlyAllowRead = uniqueReadOnlyAllowReadPaths.map((path) => ({
+    path,
+    literal: true as const,
+  }));
+
+  // Include non-secret `allowWritePaths` in `allowRead` (without adding them to `denyWrite`) so
+  // macOS Seatbelt permits reading `<dataDir>/tasks/<run-id>` and `workspace/plugin-data/<plugin>`
+  // carved out under `denyRead`; Linux `bwrap` skips redundant `--ro-bind` for `restoredWrites`.
+  const uniqueAllowRead = Array.from(
+    new Set([...uniqueReadOnlyAllowReadPaths, ...uniqueAllowWritePaths]),
   ).map((path) => ({ path, literal: true as const }));
+
+  // Writes outside `allowWrite` are already default-deny (`--ro-bind / /` on Linux bwrap,
+  // `(deny default)` on macOS Seatbelt). Never place `<dataDir>/tasks`,
+  // `<dataDir>/workspace/plugin-data`, or any non-secret ancestor of an `allowWrite` path in
+  // `denyWrite`, or sandbox-runtime re-binds/denies the allowed write workspace as read-only.
+  const denyReadOnlyContainerDirs = new Set<string>([
+    join(resolvedDataDir, 'tasks'),
+    join(resolvedDataDir, 'workspace', 'plugin-data'),
+  ]);
+  const isAncestorOfAllowedWrite = (candidate: string): boolean =>
+    uniqueAllowWritePaths.some((writePath) => isSameOrSubpath(writePath, candidate));
+  const blockedWriteDirs = Array.from(literalPaths)
+    .filter(
+      (dir) =>
+        forbiddenSecretRoots.has(dir) ||
+        (!denyReadOnlyContainerDirs.has(dir) && !isAncestorOfAllowedWrite(dir)),
+    )
+    .map((path) => ({ path, literal: true as const }));
 
   const denyRead = [
     ...blockedInternalDirs,
@@ -456,7 +496,7 @@ export function buildOsSandboxRuntimeConfig(input: {
     '~/.kube',
     '~/.config/gcloud',
   ];
-  const denyWrite = [...blockedInternalDirs, ...uniqueAllowRead, '~/.config/ailora'];
+  const denyWrite = [...blockedWriteDirs, ...uniqueReadOnlyAllowRead, '~/.config/ailora'];
 
   const offline = !input.networkProfile || input.networkProfile === 'none';
 

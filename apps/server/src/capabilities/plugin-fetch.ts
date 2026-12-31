@@ -4,7 +4,7 @@ import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { promisify } from 'node:util';
-import { AiloraError, type SkillInstallSource } from '@ailora/protocol';
+import { AiloraError, normalizeEgressHostname, type SkillInstallSource } from '@ailora/protocol';
 import { buildWorkerChildEnv } from '../config/child-env.js';
 import {
   SKILL_DIR_LIMITS,
@@ -296,61 +296,67 @@ export async function fetchSkillFromGitRepo(
 
   // Route git HTTPS traffic through an ephemeral DNS-pinned SSRF proxy so HTTP redirects or
   // DNS rebinding cannot reach loopback, link-local metadata, or RFC1918 targets pre-approval.
-  let ssrfProxy: BrowserSsrfProxyHandle | null = null;
-  const hasAllowPrivateHosts = Boolean(
-    options.allowPrivateHosts && options.allowPrivateHosts.length > 0,
+  // Only bypass the proxy when the target URL's own hostname is explicitly listed in
+  // `allowPrivateHosts` (never when unrelated hosts like local Ollama are allowlisted).
+  const targetHost = normalizeEgressHostname(parsed.hostname);
+  const allowPrivateSet = new Set(
+    (options.allowPrivateHosts ?? []).map((h) => normalizeEgressHostname(h)).filter(Boolean),
   );
-  if (!hasAllowPrivateHosts) {
-    const upstreamProxyUrl = resolveHostHttpProxyUrl(process.env);
-    ssrfProxy = await startLocalBrowserSsrfProxy({
-      host: '127.0.0.1',
-      port: 0,
-      ...(options.dnsLookup ? { dnsLookup: options.dnsLookup } : {}),
-      ...(upstreamProxyUrl ? { upstreamProxyUrl } : {}),
-    });
-  }
+  const targetExplicitlyAllowlisted = Boolean(targetHost) && allowPrivateSet.has(targetHost);
 
-  const proxyUrl = ssrfProxy ? `http://127.0.0.1:${ssrfProxy.port}` : undefined;
-  const gitBin = options.gitBin ?? 'git';
-  const safeEnv: NodeJS.ProcessEnv = {
-    ...buildWorkerChildEnv(),
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_ALLOW_PROTOCOL: 'https',
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_ASKPASS: 'echo',
-    ...(proxyUrl
-      ? {
-          HTTP_PROXY: proxyUrl,
-          HTTPS_PROXY: proxyUrl,
-          http_proxy: proxyUrl,
-          https_proxy: proxyUrl,
-          NO_PROXY: '',
-          no_proxy: '',
-        }
-      : {}),
-  };
-  const runGit = async (args: readonly string[], cwd?: string) => {
-    if (options.execGit) {
-      return options.execGit(args, { env: safeEnv, timeoutMs: GIT_CLONE_TIMEOUT_MS, cwd });
-    }
-    try {
-      const res = await execFileAsync(gitBin, [...args], {
-        cwd,
-        env: safeEnv,
-        timeout: GIT_CLONE_TIMEOUT_MS,
-        maxBuffer: 4 * 1024 * 1024,
-        windowsHide: true,
-      });
-      return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new AiloraError('ERR_VALIDATION', `Git skill fetch failed: ${msg.slice(0, 300)}`);
-    }
-  };
-
-  const tempDir = mkdtempSync(join(tmpdir(), 'ailora-git-skill-'));
+  let ssrfProxy: BrowserSsrfProxyHandle | null = null;
+  let tempDir: string | null = null;
   try {
+    if (!targetExplicitlyAllowlisted) {
+      const upstreamProxyUrl = resolveHostHttpProxyUrl(process.env);
+      ssrfProxy = await startLocalBrowserSsrfProxy({
+        host: '127.0.0.1',
+        port: 0,
+        ...(options.dnsLookup ? { dnsLookup: options.dnsLookup } : {}),
+        ...(upstreamProxyUrl ? { upstreamProxyUrl } : {}),
+      });
+    }
+
+    const proxyUrl = ssrfProxy ? `http://127.0.0.1:${ssrfProxy.port}` : undefined;
+    const gitBin = options.gitBin ?? 'git';
+    const safeEnv: NodeJS.ProcessEnv = {
+      ...buildWorkerChildEnv(),
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_ALLOW_PROTOCOL: 'https',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_ASKPASS: 'echo',
+      ...(proxyUrl
+        ? {
+            HTTP_PROXY: proxyUrl,
+            HTTPS_PROXY: proxyUrl,
+            http_proxy: proxyUrl,
+            https_proxy: proxyUrl,
+            NO_PROXY: '',
+            no_proxy: '',
+          }
+        : {}),
+    };
+    const runGit = async (args: readonly string[], cwd?: string) => {
+      if (options.execGit) {
+        return options.execGit(args, { env: safeEnv, timeoutMs: GIT_CLONE_TIMEOUT_MS, cwd });
+      }
+      try {
+        const res = await execFileAsync(gitBin, [...args], {
+          cwd,
+          env: safeEnv,
+          timeout: GIT_CLONE_TIMEOUT_MS,
+          maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true,
+        });
+        return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new AiloraError('ERR_VALIDATION', `Git skill fetch failed: ${msg.slice(0, 300)}`);
+      }
+    };
+
+    tempDir = mkdtempSync(join(tmpdir(), 'ailora-git-skill-'));
     const baseConfigFlags = [
       '-c',
       'core.symlinks=false',
@@ -461,7 +467,9 @@ export async function fetchSkillFromGitRepo(
     if (ssrfProxy) {
       await ssrfProxy.close().catch(() => undefined);
     }
-    rmSync(tempDir, { recursive: true, force: true });
+    if (tempDir) {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   }
 }
 
