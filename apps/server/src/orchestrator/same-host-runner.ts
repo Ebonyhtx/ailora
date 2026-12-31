@@ -1,6 +1,8 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import {
+  accessSync,
   chmodSync,
+  constants as fsConstants,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -100,19 +102,74 @@ function writePrivateJson(filePath: string, data: unknown): void {
   renameSync(tmp, filePath);
 }
 
-function resolveBundledRunnerCliPath(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    // apps/server/dist/orchestrator -> repo root/services/ailora-runner/dist/cli.js
-    resolve(here, '..', '..', '..', '..', 'services', 'ailora-runner', 'dist', 'cli.js'),
-    // apps/server/src/orchestrator -> repo root/services/ailora-runner/dist/cli.js
-    resolve(here, '..', '..', '..', '..', 'services', 'ailora-runner', 'dist', 'cli.js'),
-    resolve(process.cwd(), 'services', 'ailora-runner', 'dist', 'cli.js'),
-  ];
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+function isReadableRegularFile(filePath: string): boolean {
+  try {
+    accessSync(filePath, fsConstants.R_OK);
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
   }
-  return candidates[0]!;
+}
+
+export interface ResolveBundledRunnerCliPathOptions {
+  readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly moduleDir?: string | undefined;
+  readonly execPath?: string | undefined;
+  readonly cwd?: string | undefined;
+}
+
+export function resolveBundledRunnerCliPath(
+  options: ResolveBundledRunnerCliPathOptions = {},
+): string {
+  const env = options.env ?? process.env;
+  const here = options.moduleDir ?? dirname(fileURLToPath(import.meta.url));
+  const execDir = dirname(options.execPath ?? process.execPath);
+  const cwd = options.cwd ?? process.cwd();
+
+  const explicitRaw = env['AILORA_RUNNER_CLI_PATH']?.trim();
+  if (explicitRaw && !explicitRaw.includes('\0')) {
+    const explicitResolved = resolve(cwd, explicitRaw);
+    if (isReadableRegularFile(explicitResolved)) {
+      return explicitResolved;
+    }
+  }
+
+  const candidates = [
+    // Standalone packaged / installed layouts sibling to server module or dist
+    resolve(here, '..', '..', 'ailora-runner', 'dist', 'cli.js'),
+    resolve(here, '..', '..', 'ailora-runner', 'cli.js'),
+    resolve(here, '..', '..', 'runner', 'dist', 'cli.js'),
+    resolve(here, '..', '..', 'runner', 'cli.js'),
+    resolve(here, '..', '..', '..', 'ailora-runner', 'dist', 'cli.js'),
+    resolve(here, '..', '..', '..', 'ailora-runner', 'cli.js'),
+    resolve(here, '..', '..', '..', 'services', 'ailora-runner', 'dist', 'cli.js'),
+    // Dev/VPS monorepo layout: apps/server/{src,dist}/orchestrator -> services/ailora-runner/dist/cli.js
+    resolve(here, '..', '..', '..', '..', 'services', 'ailora-runner', 'dist', 'cli.js'),
+    // Standalone packaged binary / resources layouts relative to process.execPath
+    resolve(execDir, 'ailora-runner', 'dist', 'cli.js'),
+    resolve(execDir, 'ailora-runner', 'cli.js'),
+    resolve(execDir, 'resources', 'ailora-runner', 'dist', 'cli.js'),
+    resolve(execDir, 'resources', 'ailora-runner', 'cli.js'),
+    resolve(execDir, 'resources', 'services', 'ailora-runner', 'dist', 'cli.js'),
+    resolve(execDir, '..', 'ailora-runner', 'dist', 'cli.js'),
+    resolve(execDir, '..', 'services', 'ailora-runner', 'dist', 'cli.js'),
+    // Working-directory fallbacks
+    resolve(cwd, 'services', 'ailora-runner', 'dist', 'cli.js'),
+    resolve(cwd, 'ailora-runner', 'dist', 'cli.js'),
+    resolve(cwd, 'ailora-runner', 'cli.js'),
+  ];
+
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    if (isReadableRegularFile(candidate)) return candidate;
+  }
+
+  if (explicitRaw && !explicitRaw.includes('\0')) {
+    return resolve(cwd, explicitRaw);
+  }
+  return resolve(here, '..', '..', '..', '..', 'services', 'ailora-runner', 'dist', 'cli.js');
 }
 
 function canonicalizeNearestPath(targetPath: string): string {
@@ -332,7 +389,8 @@ export class SameHostRunnerManager {
     this.baseEnv = options.env ?? process.env;
     this.platform = options.platform ?? process.platform;
     this.homeDir = options.homeDir ?? homedir();
-    this.runnerCliPath = options.runnerCliPath ?? resolveBundledRunnerCliPath();
+    this.runnerCliPath =
+      options.runnerCliPath ?? resolveBundledRunnerCliPath({ env: this.baseEnv });
     this.onStateChanged = options.onStateChanged;
     this.logger = options.logger;
 

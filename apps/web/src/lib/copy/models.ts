@@ -344,6 +344,8 @@ export interface ModelsCopy {
   readonly voiceDownloadCancelledToast: string;
   readonly voiceUnloadedToast: string;
   readonly voiceRuntimeHelp: string;
+  readonly voiceRuntimeMissingPython: string;
+  readonly voiceRuntimeMissingSherpa: string;
   readonly voiceAdvancedLabel: string;
   readonly voiceModelsReadySummary: (count: number) => string;
 }
@@ -665,7 +667,7 @@ export const MODELS_ZH: ModelsCopy = {
   voiceEnableLabel: '启用语音听写',
   voiceEnableDesc: '在输入框右侧点击麦克风，边说边出字，说完自动补标点。',
   voiceMirrorLabel: '模型下载源',
-  voiceMirrorModelscope: '国内加速镜像',
+  voiceMirrorModelscope: '国内镜像 (hf-mirror)',
   voiceMirrorHuggingface: 'HuggingFace 官方',
   voiceDownloadBtn: '下载本地语音模型',
   voiceRedownloadBtn: '重新校验并下载',
@@ -700,7 +702,11 @@ export const MODELS_ZH: ModelsCopy = {
   voiceDownloadCancelledToast: '已取消下载。',
   voiceUnloadedToast: '已释放本地语音模型占用的内存。',
   voiceRuntimeHelp:
-    '请在本机安装 Python 3 与 sherpa-onnx（pip install sherpa-onnx），完成后刷新即可启用。',
+    '请先在本机安装 Python 3 与 sherpa-onnx（pip install sherpa-onnx），完成后刷新即可下载本地语音模型并启用。',
+  voiceRuntimeMissingPython:
+    '未检测到可用的本地 Python 3 环境，请先安装 Python 3 与 sherpa-onnx（pip install sherpa-onnx）并刷新，再下载本地语音模型；也可在上方切换云端实时识别。',
+  voiceRuntimeMissingSherpa:
+    '已检测到 Python，但尚未安装 sherpa-onnx。请先执行 pip install sherpa-onnx 并刷新，再下载本地语音模型；也可在上方切换云端实时识别。',
   voiceAdvancedLabel: '识别偏好、密钥与热词',
   voiceModelsReadySummary: (count: number) => `${count} 个本地语音模型已就绪`,
 };
@@ -1033,7 +1039,7 @@ export const MODELS_EN: ModelsCopy = {
   voiceEnableDesc:
     'Click the microphone in the composer for live streaming drafts and punctuated final text.',
   voiceMirrorLabel: 'Model download source',
-  voiceMirrorModelscope: 'China Mirror (Fast)',
+  voiceMirrorModelscope: 'China Mirror (hf-mirror)',
   voiceMirrorHuggingface: 'HuggingFace Official',
   voiceDownloadBtn: 'Download local voice models',
   voiceRedownloadBtn: 'Re-verify & download',
@@ -1071,7 +1077,11 @@ export const MODELS_EN: ModelsCopy = {
   voiceDownloadCancelledToast: 'Download cancelled.',
   voiceUnloadedToast: 'Released local voice model memory.',
   voiceRuntimeHelp:
-    'Install Python 3 and sherpa-onnx (pip install sherpa-onnx) on this host to enable local recognition.',
+    'Install Python 3 and sherpa-onnx (pip install sherpa-onnx) on this host, then refresh before downloading local voice models.',
+  voiceRuntimeMissingPython:
+    'Local Python 3 is not installed on this host. Install Python 3 and sherpa-onnx (pip install sherpa-onnx), then refresh before downloading local voice models, or switch to a cloud recognition engine above.',
+  voiceRuntimeMissingSherpa:
+    'Python was found, but sherpa-onnx is missing. Run pip install sherpa-onnx and refresh before downloading local voice models, or switch to a cloud recognition engine above.',
   voiceAdvancedLabel: 'Preferences, credentials & glossary',
   voiceModelsReadySummary: (count: number) => `${count} local voice models ready`,
 };

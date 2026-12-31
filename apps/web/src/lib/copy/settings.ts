@@ -267,6 +267,8 @@ export interface SettingsCopy {
       readonly desc: string;
       readonly addBtn: string;
       readonly closeBtn: string;
+      readonly advancedAddToggle: string;
+      readonly advancedAddHint: string;
       readonly empty: string;
       readonly modeLegend: string;
       readonly modeLocal: string;
@@ -407,6 +409,8 @@ export interface SettingsCopy {
     readonly auditBtn: string;
     readonly closeBtn: string;
     readonly addPluginBtn: string;
+    readonly advancedImportToggle: string;
+    readonly advancedImportHint: string;
     readonly auditSummaryTemplate: string;
     readonly quarantinedPrefix: string;
     readonly invalidPrefix: string;
@@ -527,6 +531,8 @@ export interface SettingsCopy {
     readonly runnerEmpty: string;
     readonly runnerGenerateBtn: string;
     readonly runnerGeneratingBtn: string;
+    readonly runnerManualPairingToggle: string;
+    readonly runnerManualPairingHint: string;
     readonly runnerPairingCodeLabel: string;
     readonly runnerCopyCodeAria: string;
     readonly runnerCopyCodeBtn: string;
@@ -920,6 +926,8 @@ export const SETTINGS_ZH: SettingsCopy = {
       desc: '直接连接本地或远程 MCP 工具（如文件系统、GitHub、邮箱连接器），支持粘贴标准 mcpServers JSON；插件包自带的 MCP 也会在此统一显示状态与风险确认级别。',
       addBtn: '添加服务',
       closeBtn: '收起',
+      advancedAddToggle: '高级配置 · 手动添加服务',
+      advancedAddHint: '支持填写本地命令、远程地址或粘贴标准 mcpServers JSON 配置。',
       empty:
         '还没有连接 MCP 工具服务。点击「添加服务」可直接填写本地命令、远程地址或粘贴 mcpServers 配置。',
       modeLegend: '连接方式',
@@ -1073,6 +1081,8 @@ export const SETTINGS_ZH: SettingsCopy = {
     auditBtn: '检查',
     closeBtn: '收起',
     addPluginBtn: '添加插件',
+    advancedImportToggle: '高级配置 · 手动导入插件包',
+    advancedImportHint: '支持通过 HTTPS 地址与固定 sha256、上传压缩包或本地目录导入插件包。',
     auditSummaryTemplate: '{plugins} 个插件、{components} 个组件',
     quarantinedPrefix: '已隔离：',
     invalidPrefix: '无效：',
@@ -1240,6 +1250,9 @@ export const SETTINGS_ZH: SettingsCopy = {
     runnerEmpty: '还没有接入的本地运行器。点「生成配对码」开始接入。',
     runnerGenerateBtn: '生成配对码',
     runnerGeneratingBtn: '正在生成…',
+    runnerManualPairingToggle: '高级配置 · 跨设备 CLI 手动配对',
+    runnerManualPairingHint:
+      '需要连接另一台电脑上的代码助手时，可在此生成一次性配对码并复制命令行配对指令。',
     runnerPairingCodeLabel: '一次性配对码',
     runnerCopyCodeAria: '复制配对码',
     runnerCopyCodeBtn: '复制配对码',
@@ -1642,6 +1655,9 @@ export const SETTINGS_EN: SettingsCopy = {
       desc: 'Connect local or remote MCP tools directly (filesystem, GitHub, mail connectors) or paste standard mcpServers JSON. MCP tools bundled inside plugins also appear here for unified status and confirmation controls.',
       addBtn: 'Add server',
       closeBtn: 'Close',
+      advancedAddToggle: 'Advanced · Add server manually',
+      advancedAddHint:
+        'Configure a local command, remote URL, or paste a standard mcpServers JSON snippet.',
       empty:
         'No MCP tool servers connected yet. Click "Add server" to add a local command, remote URL, or paste mcpServers JSON.',
       modeLegend: 'Connection mode',
@@ -1804,6 +1820,9 @@ export const SETTINGS_EN: SettingsCopy = {
     auditBtn: 'Audit',
     closeBtn: 'Close',
     addPluginBtn: 'Add plugin',
+    advancedImportToggle: 'Advanced · Import plugin package',
+    advancedImportHint:
+      'Import a plugin package from an HTTPS URL with pinned sha256, zip upload, or local folder.',
     auditSummaryTemplate: '{plugins} plugin(s), {components} component(s)',
     quarantinedPrefix: 'Quarantined: ',
     invalidPrefix: 'Invalid: ',
@@ -1975,6 +1994,9 @@ export const SETTINGS_EN: SettingsCopy = {
     runnerEmpty: 'No local runner connected yet. Generate a pairing code to start.',
     runnerGenerateBtn: 'Generate pairing code',
     runnerGeneratingBtn: 'Generating...',
+    runnerManualPairingToggle: 'Advanced · Cross-device CLI pairing',
+    runnerManualPairingHint:
+      'Generate a one-time pairing code and copy the CLI command when connecting a coding assistant on another computer.',
     runnerPairingCodeLabel: 'One-time pairing code',
     runnerCopyCodeAria: 'Copy pairing code',
     runnerCopyCodeBtn: 'Copy code',

@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import {
@@ -105,43 +105,172 @@ function execFileProbe(
   });
 }
 
-async function probePythonAndSherpaAsync(
+/**
+ * Detects Windows Store App Execution Alias fake stubs (`...\Microsoft\WindowsApps\...`) so
+ * local Python probing never triggers a Microsoft Store popup or treats a stub as real Python.
+ */
+export function isWindowsStoreAppAliasPath(candidatePath: string): boolean {
+  const normalized = candidatePath.trim().replaceAll('/', '\\').toLowerCase();
+  return normalized.includes('\\microsoft\\windowsapps\\');
+}
+
+function isPyLauncherBin(bin: string): boolean {
+  const base = bin.trim().replaceAll('\\', '/').split('/').pop()?.toLowerCase() ?? '';
+  return base === 'py' || base === 'py.exe';
+}
+
+export async function resolveWindowsPythonCandidates(
+  bin: string,
+  env: NodeJS.ProcessEnv,
+  options?: {
+    readonly runWhere?:
+      ((command: string) => Promise<{ readonly ok: boolean; readonly stdout: string }>) | undefined;
+    readonly pathExists?: ((candidatePath: string) => boolean) | undefined;
+  },
+): Promise<readonly string[]> {
+  const trimmed = bin.trim();
+  if (!trimmed) return [];
+  const checkExists = options?.pathExists ?? existsSync;
+  // Explicit path (venv or user-configured path): reject WindowsApps stubs immediately.
+  if (trimmed.includes('\\') || trimmed.includes('/') || trimmed.includes(':')) {
+    return isWindowsStoreAppAliasPath(trimmed) ? [] : [trimmed];
+  }
+
+  const resolved: string[] = [];
+  const seen = new Set<string>();
+  let sawWindowsStoreAlias = false;
+  const addCandidate = (rawPath: string): void => {
+    const clean = rawPath.trim().replace(/^"+|"+$/g, '');
+    if (!clean) return;
+    if (isWindowsStoreAppAliasPath(clean)) {
+      sawWindowsStoreAlias = true;
+      return;
+    }
+    const key = clean.replaceAll('/', '\\').toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    resolved.push(clean);
+  };
+
+  // Scan PATH directly first so Windows Store App Execution Alias entries are skipped without spawning.
+  const rawPath = env['PATH'] ?? env['Path'] ?? '';
+  const hasExt = /\.[a-z0-9]+$/i.test(trimmed);
+  const exts = hasExt ? [''] : ['.exe', '.cmd', '.bat'];
+  for (const rawDir of rawPath.split(';')) {
+    const dir = rawDir.trim().replace(/^"+|"+$/g, '');
+    if (!dir) continue;
+    for (const ext of exts) {
+      const fullPath = join(dir, `${trimmed}${ext}`);
+      if (isWindowsStoreAppAliasPath(fullPath)) {
+        if (checkExists(fullPath)) {
+          sawWindowsStoreAlias = true;
+        }
+        continue;
+      }
+      if (checkExists(fullPath)) {
+        addCandidate(fullPath);
+        break;
+      }
+    }
+  }
+
+  if (options?.runWhere) {
+    const whereRes = await options.runWhere(trimmed);
+    if (whereRes.ok && whereRes.stdout.trim()) {
+      for (const line of whereRes.stdout.split(/\r?\n/)) {
+        addCandidate(line);
+      }
+    }
+  }
+
+  if (resolved.length > 0) return resolved;
+  // Never fall back to spawning a bare command when only a Windows Store stub exists or where found nothing.
+  if (sawWindowsStoreAlias || options?.runWhere) return [];
+  return [];
+}
+
+export interface ProbePythonAndSherpaOptions {
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly runWhere?:
+    ((command: string) => Promise<{ readonly ok: boolean; readonly stdout: string }>) | undefined;
+  readonly pathExists?: ((candidatePath: string) => boolean) | undefined;
+}
+
+export async function probePythonAndSherpaAsync(
   explicitPython?: string,
   execOverride?: VoiceProbeExecFn,
   modelsDir?: string,
+  probeOptions?: ProbePythonAndSherpaOptions,
 ): Promise<VoiceRuntimeProbe> {
+  const platform = probeOptions?.platform ?? process.platform;
   const env = {
-    ...buildWorkerChildEnv(),
+    ...(probeOptions?.env ?? buildWorkerChildEnv()),
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
   };
+  const checkExists = probeOptions?.pathExists ?? existsSync;
   const venvCandidates: string[] = [];
   if (!explicitPython && modelsDir) {
     const voiceRoot = dirname(modelsDir);
     const venvBin =
-      process.platform === 'win32'
+      platform === 'win32'
         ? resolve(voiceRoot, 'venv', 'Scripts', 'python.exe')
         : resolve(voiceRoot, 'venv', 'bin', 'python');
-    if (existsSync(venvBin)) {
+    if (checkExists(venvBin)) {
       venvCandidates.push(venvBin);
     }
   }
-  const candidates = explicitPython
+  const rawCandidates = explicitPython
     ? [explicitPython]
-    : [
-        ...venvCandidates,
-        ...(process.platform === 'win32' ? ['python', 'py'] : ['python3', 'python']),
-      ];
+    : [...venvCandidates, ...(platform === 'win32' ? ['python', 'py'] : ['python3', 'python'])];
+
   const runProbe = (bin: string, args: readonly string[], timeoutMs: number) =>
     execOverride ? execOverride(bin, args) : execFileProbe(bin, args, env, timeoutMs);
 
+  const candidates: string[] = [];
+  if (platform === 'win32') {
+    // Resolve bare Windows commands through PATH/where before spawning so Microsoft Store
+    // App Execution Alias stubs under `\Microsoft\WindowsApps\` are skipped without triggering popups.
+    // When a test supplies `execOverride` without custom Windows PATH/where resolution, keep bare
+    // command names working while still filtering any explicit WindowsApps stub paths.
+    const shouldResolveWindowsPaths =
+      !execOverride ||
+      probeOptions?.env !== undefined ||
+      probeOptions?.runWhere !== undefined ||
+      probeOptions?.pathExists !== undefined;
+    const whereRunner =
+      probeOptions?.runWhere ??
+      (!execOverride ? (cmd: string) => execFileProbe('where', [cmd], env, 3_000) : undefined);
+    const seenWin = new Set<string>();
+    for (const rawBin of rawCandidates) {
+      if (isWindowsStoreAppAliasPath(rawBin)) continue;
+      if (!shouldResolveWindowsPaths) {
+        candidates.push(rawBin);
+        continue;
+      }
+      const resolvedBins = await resolveWindowsPythonCandidates(rawBin, env, {
+        ...(whereRunner ? { runWhere: whereRunner } : {}),
+        ...(probeOptions?.pathExists ? { pathExists: probeOptions.pathExists } : {}),
+      });
+      for (const resolvedBin of resolvedBins) {
+        const key = resolvedBin.replaceAll('/', '\\').toLowerCase();
+        if (seenWin.has(key)) continue;
+        seenWin.add(key);
+        candidates.push(resolvedBin);
+      }
+    }
+  } else {
+    candidates.push(...rawCandidates);
+  }
+
   let firstPythonWithoutSherpa: string | null = null;
   for (const bin of candidates) {
-    const args =
-      bin === 'py'
-        ? ['-3', '-c', 'import sherpa_onnx; print("ok")']
-        : ['-c', 'import sherpa_onnx; print("ok")'];
-    const versionArgs = bin === 'py' ? ['-3', '--version'] : ['--version'];
+    const pyLauncher = isPyLauncherBin(bin);
+    const args = pyLauncher
+      ? ['-3', '-c', 'import sherpa_onnx; print("ok")']
+      : ['-c', 'import sherpa_onnx; print("ok")'];
+    const versionArgs = pyLauncher ? ['-3', '--version'] : ['--version'];
     const ver = await runProbe(bin, versionArgs, 4_000);
     if (!ver.ok) continue;
     const sherpa = await runProbe(bin, args, 6_000);
@@ -407,10 +536,9 @@ export class VoiceSidecarManager {
       }
       const pyBin = probe.pythonBin ?? 'python3';
       command = pyBin;
-      args =
-        pyBin === 'py'
-          ? ['-3', scriptPath, this.options.modelsDir]
-          : [scriptPath, this.options.modelsDir];
+      args = isPyLauncherBin(pyBin)
+        ? ['-3', scriptPath, this.options.modelsDir]
+        : [scriptPath, this.options.modelsDir];
     }
 
     const env = {

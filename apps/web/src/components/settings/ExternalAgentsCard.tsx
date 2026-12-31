@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ChevronDown,
   Download,
   ExternalLink,
   Globe,
@@ -16,6 +17,11 @@ import {
   AnimatedCopy as Copy,
   AnimatedRefreshCw as RefreshCw,
 } from '../motion/icons/index.js';
+import {
+  Disclosure,
+  DisclosureContent,
+  DisclosureTrigger,
+} from '../motion-primitives/disclosure.js';
 import { CodeSlots } from '../reactbits/CodeSlots.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
@@ -125,6 +131,7 @@ export function ExternalAgentsCard({
   onNotify,
 }: ExternalAgentsCardProps) {
   const d = copy.settings.devices;
+  const [manualPairingOpen, setManualPairingOpen] = useState(false);
   const [creatingRunnerPairing, setCreatingRunnerPairing] = useState(false);
   const [confirmRunnerRevokeId, setConfirmRunnerRevokeId] = useState<string | null>(null);
   const [revokingRunnerId, setRevokingRunnerId] = useState<string | null>(null);
@@ -433,28 +440,6 @@ export function ExternalAgentsCard({
           <h4 className="settings-card-title">{d.runnerTitle}</h4>
           <p className="settings-card-desc">{d.runnerDesc}</p>
         </div>
-        {runnerEnabled && onCreateRunnerPairing ? (
-          <button
-            type="button"
-            disabled={creatingRunnerPairing}
-            onClick={() => {
-              setCreatingRunnerPairing(true);
-              void onCreateRunnerPairing()
-                .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
-                .finally(() => setCreatingRunnerPairing(false));
-            }}
-            className="settings-btn settings-btn-small"
-          >
-            {creatingRunnerPairing ? (
-              <Loader2
-                size={16}
-                className="animate-spin motion-reduce:animate-none"
-                aria-hidden="true"
-              />
-            ) : null}
-            <span>{creatingRunnerPairing ? d.runnerGeneratingBtn : d.runnerGenerateBtn}</span>
-          </button>
-        ) : null}
       </div>
 
       {!runnerEnabled ? (
@@ -651,103 +636,166 @@ export function ExternalAgentsCard({
             </div>
           ) : null}
 
-          {latestRunnerPairing ? (
-            <div
-              className="rounded-xl px-3 py-3 space-y-2.5 text-xs"
-              style={{ background: 'var(--ailora-surface-paper)' }}
-              data-testid="runner-pairing-code"
+          {onCreateRunnerPairing || latestRunnerPairing ? (
+            <Disclosure
+              className="settings-email-advanced"
+              open={manualPairingOpen}
+              onOpenChange={setManualPairingOpen}
             >
-              <div className="device-list-title-row">
-                <span className="settings-eyebrow">{d.runnerPairingCodeLabel}</span>
-                {runnerCodeExpired ? (
-                  <span className="device-list-badge">{d.inviteExpired}</span>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                {/^\d{6}$/.test(latestRunnerPairing.pairing_code.trim()) ? (
-                  <CodeSlots
-                    length={6}
-                    value={latestRunnerPairing.pairing_code.trim()}
-                    readOnly
-                    ariaLabel={d.runnerPairingCodeLabel}
-                  />
-                ) : (
-                  <code className="text-sm break-all select-all">
-                    {latestRunnerPairing.pairing_code}
-                  </code>
+              <DisclosureTrigger
+                className="settings-email-advanced-toggle"
+                data-testid="runner-manual-pairing-disclosure-trigger"
+              >
+                {({ open }) => (
+                  <>
+                    <span className="settings-email-advanced-label">
+                      {d.runnerManualPairingToggle}
+                    </span>
+                    <ChevronDown
+                      size={16}
+                      aria-hidden="true"
+                      style={{ transform: open ? 'rotate(180deg)' : undefined }}
+                    />
+                  </>
                 )}
-                <button
-                  type="button"
-                  onClick={() => onCopyText('runner_code', latestRunnerPairing.pairing_code)}
-                  aria-label={d.runnerCopyCodeAria}
-                  className="settings-btn settings-btn-quiet settings-btn-small"
-                >
-                  {copiedField === 'runner_code' ? (
-                    <Check size={16} aria-hidden="true" />
-                  ) : (
-                    <Copy size={16} aria-hidden="true" />
-                  )}
-                  <span>{copiedField === 'runner_code' ? d.copiedBtn : d.runnerCopyCodeBtn}</span>
-                </button>
-              </div>
-              {(() => {
-                const fallbackOrigin =
-                  typeof window !== 'undefined' && window.location?.origin
-                    ? window.location.origin
-                    : 'https://ailora.example';
-                const pairCmd = buildRunnerPairCommand({
-                  publicOrigin: runnerPublicOrigin || fallbackOrigin,
-                  pairingCode: latestRunnerPairing.pairing_code,
-                  allowInsecureLoopback: runnerAllowInsecureLoopback,
-                  workspacePlaceholder: d.runnerWorkspacePlaceholder,
-                });
-                return (
-                  <div
-                    className="rounded-lg px-2.5 py-2 space-y-1.5 border"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      borderColor: 'var(--ailora-border-subtle)',
-                    }}
-                    data-testid="runner-pair-command"
-                  >
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="settings-eyebrow">{d.runnerPairCommandLabel}</span>
+              </DisclosureTrigger>
+              <DisclosureContent>
+                <div className="settings-email-advanced-panel">
+                  <div className="flex items-start justify-between gap-2 flex-wrap">
+                    <p className="settings-row-desc flex-1 min-w-0">{d.runnerManualPairingHint}</p>
+                    {onCreateRunnerPairing ? (
                       <button
                         type="button"
-                        onClick={() => onCopyText('runner_cmd', pairCmd)}
-                        aria-label={d.runnerCopyCommandAria}
-                        className="settings-btn settings-btn-quiet settings-btn-small"
+                        disabled={creatingRunnerPairing}
+                        onClick={() => {
+                          setCreatingRunnerPairing(true);
+                          void onCreateRunnerPairing()
+                            .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
+                            .finally(() => setCreatingRunnerPairing(false));
+                        }}
+                        className="settings-btn settings-btn-small shrink-0"
                       >
-                        {copiedField === 'runner_cmd' ? (
-                          <Check size={16} aria-hidden="true" />
-                        ) : (
-                          <Copy size={16} aria-hidden="true" />
-                        )}
+                        {creatingRunnerPairing ? (
+                          <Loader2
+                            size={16}
+                            className="animate-spin motion-reduce:animate-none"
+                            aria-hidden="true"
+                          />
+                        ) : null}
                         <span>
-                          {copiedField === 'runner_cmd' ? d.copiedBtn : d.runnerCopyCommandBtn}
+                          {creatingRunnerPairing ? d.runnerGeneratingBtn : d.runnerGenerateBtn}
                         </span>
                       </button>
-                    </div>
-                    <code
-                      className="block text-xs break-words [overflow-wrap:anywhere] select-all leading-relaxed"
-                      style={{ color: 'var(--ailora-text-primary)' }}
-                    >
-                      {pairCmd}
-                    </code>
+                    ) : null}
                   </div>
-                );
-              })()}
-              <div className="device-list-meta">
-                {runnerCodeExpired
-                  ? d.inviteExpired
-                  : formatSettingsCopy(d.runnerCodeExpiresTemplate, {
-                      time: formatTime(latestRunnerPairing.expires_at),
-                    })}
-              </div>
-              <p className="settings-card-desc" style={{ marginTop: 0 }}>
-                {d.runnerPairingSteps}
-              </p>
-            </div>
+
+                  {latestRunnerPairing ? (
+                    <div
+                      className="rounded-xl px-3 py-3 space-y-2.5 text-xs"
+                      style={{ background: 'var(--ailora-surface-elevated)' }}
+                      data-testid="runner-pairing-code"
+                    >
+                      <div className="device-list-title-row">
+                        <span className="settings-eyebrow">{d.runnerPairingCodeLabel}</span>
+                        {runnerCodeExpired ? (
+                          <span className="device-list-badge">{d.inviteExpired}</span>
+                        ) : null}
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {/^\d{6}$/.test(latestRunnerPairing.pairing_code.trim()) ? (
+                          <CodeSlots
+                            length={6}
+                            value={latestRunnerPairing.pairing_code.trim()}
+                            readOnly
+                            ariaLabel={d.runnerPairingCodeLabel}
+                          />
+                        ) : (
+                          <code className="text-sm break-all select-all">
+                            {latestRunnerPairing.pairing_code}
+                          </code>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onCopyText('runner_code', latestRunnerPairing.pairing_code)
+                          }
+                          aria-label={d.runnerCopyCodeAria}
+                          className="settings-btn settings-btn-quiet settings-btn-small"
+                        >
+                          {copiedField === 'runner_code' ? (
+                            <Check size={16} aria-hidden="true" />
+                          ) : (
+                            <Copy size={16} aria-hidden="true" />
+                          )}
+                          <span>
+                            {copiedField === 'runner_code' ? d.copiedBtn : d.runnerCopyCodeBtn}
+                          </span>
+                        </button>
+                      </div>
+                      {(() => {
+                        const fallbackOrigin =
+                          typeof window !== 'undefined' && window.location?.origin
+                            ? window.location.origin
+                            : 'https://ailora.example';
+                        const pairCmd = buildRunnerPairCommand({
+                          publicOrigin: runnerPublicOrigin || fallbackOrigin,
+                          pairingCode: latestRunnerPairing.pairing_code,
+                          allowInsecureLoopback: runnerAllowInsecureLoopback,
+                          workspacePlaceholder: d.runnerWorkspacePlaceholder,
+                        });
+                        return (
+                          <div
+                            className="rounded-lg px-2.5 py-2 space-y-1.5 border"
+                            style={{
+                              background: 'var(--ailora-surface-paper)',
+                              borderColor: 'var(--ailora-border-subtle)',
+                            }}
+                            data-testid="runner-pair-command"
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="settings-eyebrow">{d.runnerPairCommandLabel}</span>
+                              <button
+                                type="button"
+                                onClick={() => onCopyText('runner_cmd', pairCmd)}
+                                aria-label={d.runnerCopyCommandAria}
+                                className="settings-btn settings-btn-quiet settings-btn-small"
+                              >
+                                {copiedField === 'runner_cmd' ? (
+                                  <Check size={16} aria-hidden="true" />
+                                ) : (
+                                  <Copy size={16} aria-hidden="true" />
+                                )}
+                                <span>
+                                  {copiedField === 'runner_cmd'
+                                    ? d.copiedBtn
+                                    : d.runnerCopyCommandBtn}
+                                </span>
+                              </button>
+                            </div>
+                            <code
+                              className="block text-xs break-words [overflow-wrap:anywhere] select-all leading-relaxed"
+                              style={{ color: 'var(--ailora-text-primary)' }}
+                            >
+                              {pairCmd}
+                            </code>
+                          </div>
+                        );
+                      })()}
+                      <div className="device-list-meta">
+                        {runnerCodeExpired
+                          ? d.inviteExpired
+                          : formatSettingsCopy(d.runnerCodeExpiresTemplate, {
+                              time: formatTime(latestRunnerPairing.expires_at),
+                            })}
+                      </div>
+                      <p className="settings-card-desc" style={{ marginTop: 0 }}>
+                        {d.runnerPairingSteps}
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
+              </DisclosureContent>
+            </Disclosure>
           ) : null}
 
           {visibleRunnerDevices.length === 0 ? (

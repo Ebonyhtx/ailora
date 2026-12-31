@@ -1,14 +1,18 @@
 import { useMemo, useRef, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import {
   AnimatedChevronRight as ChevronRight,
-  AnimatedChevronUp as ChevronUp,
   AnimatedCircleCheck as CheckCircle,
   AnimatedBlocks as Plug,
-  AnimatedPlus as Plus,
   AnimatedShieldCheck as ShieldCheck,
   AnimatedTrash as Trash2,
   AnimatedBadgeAlert as WarningCircle,
 } from '../../motion/icons/index.js';
+import {
+  Disclosure,
+  DisclosureContent,
+  DisclosureTrigger,
+} from '../../motion-primitives/disclosure.js';
 import { Select } from '../../ui/Select.js';
 import { Switch } from '../../ui/Switch.js';
 import { ConfirmDialog } from '../../ui/ConfirmDialog.js';
@@ -282,22 +286,6 @@ export function PluginsListCard({
                 <span>{copy.settings.plugins.auditBtn}</span>
               </button>
             ) : null}
-            {onImportPlugin ? (
-              <button
-                type="button"
-                className="settings-btn settings-btn-primary"
-                onClick={() => setAddOpen((v) => !v)}
-              >
-                {addOpen ? (
-                  <ChevronUp size={16} aria-hidden="true" />
-                ) : (
-                  <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
-                )}
-                <span>
-                  {addOpen ? copy.settings.plugins.closeBtn : copy.settings.plugins.addPluginBtn}
-                </span>
-              </button>
-            ) : null}
           </div>
         </div>
 
@@ -384,94 +372,123 @@ export function PluginsListCard({
           </div>
         ) : null}
 
-        {addOpen ? (
-          <form
-            aria-busy={busy}
-            onSubmit={(e) => void handlePreviewImport(e)}
-            className="settings-form settings-inline-form"
-          >
-            <div className="settings-form-grid settings-form-grid-2">
-              <div className="settings-field">
-                <span>{copy.settings.plugins.sourceLabel}</span>
-                <Select
-                  value={addMode}
-                  onChange={(next) =>
-                    setAddMode(next === 'upload' || next === 'directory' ? next : 'url')
-                  }
-                  ariaLabel={copy.settings.plugins.pluginSourceAria}
-                  options={[
-                    { value: 'url', label: copy.settings.plugins.sourceUrl },
-                    { value: 'upload', label: copy.settings.plugins.sourceUpload },
-                    { value: 'directory', label: copy.settings.plugins.sourceDirectory },
-                  ]}
-                />
-              </div>
-              {addMode === 'url' ? (
+        {onImportPlugin ? (
+          <Disclosure className="settings-email-advanced" open={addOpen} onOpenChange={setAddOpen}>
+            <DisclosureTrigger
+              className="settings-email-advanced-toggle"
+              data-testid="plugin-import-disclosure-trigger"
+            >
+              {({ open }) => (
                 <>
-                  <label className="settings-field">
-                    <span>{copy.settings.plugins.pinnedShaLabel}</span>
-                    <input
-                      type="text"
-                      required
-                      value={shaInput}
-                      onChange={(e) => setShaInput(e.target.value)}
-                      placeholder={copy.settings.plugins.pinnedShaPlaceholder}
-                      aria-label={copy.settings.plugins.pluginShaAria}
-                      className="ailora-field"
-                    />
-                  </label>
-                  <label className="settings-field settings-field-wide">
-                    <span>{copy.settings.plugins.archiveUrlLabel}</span>
-                    <input
-                      type="url"
-                      required
-                      value={urlInput}
-                      onChange={(e) => setUrlInput(e.target.value)}
-                      placeholder="https://example.com/plugin.zip"
-                      aria-label={copy.settings.plugins.pluginArchiveUrlAria}
-                      className="ailora-field"
-                    />
-                  </label>
+                  <span className="settings-email-advanced-label">
+                    {copy.settings.plugins.advancedImportToggle}
+                  </span>
+                  <ChevronDown
+                    size={16}
+                    aria-hidden="true"
+                    style={{ transform: open ? 'rotate(180deg)' : undefined }}
+                  />
                 </>
-              ) : null}
-              {addMode === 'upload' ? (
-                <label className="settings-field settings-field-wide">
-                  <span>{copy.settings.plugins.pluginArchiveLabel}</span>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".zip,application/zip"
-                    required
-                    onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
-                    aria-label={copy.settings.plugins.pluginArchiveFileAria}
-                    className="ailora-field"
-                  />
-                </label>
-              ) : null}
-              {addMode === 'directory' ? (
-                <label className="settings-field settings-field-wide">
-                  <span>{copy.settings.plugins.folderPathLabel}</span>
-                  <input
-                    type="text"
-                    required
-                    value={directoryInput}
-                    onChange={(e) => setDirectoryInput(e.target.value)}
-                    placeholder={copy.settings.plugins.folderPathPlaceholder}
-                    aria-label={copy.settings.plugins.pluginFolderPathAria}
-                    className="ailora-field"
-                  />
-                </label>
-              ) : null}
-            </div>
-            <p className="settings-footnote">{copy.settings.plugins.importFootnote}</p>
-            <div className="settings-form-actions settings-form-actions-end">
-              <button type="submit" disabled={busy} className="settings-btn settings-btn-primary">
-                {busy
-                  ? copy.settings.plugins.checkingBtn
-                  : copy.settings.plugins.validatePreviewBtn}
-              </button>
-            </div>
-          </form>
+              )}
+            </DisclosureTrigger>
+            <DisclosureContent>
+              <div className="settings-email-advanced-panel">
+                <p className="settings-row-desc">{copy.settings.plugins.advancedImportHint}</p>
+                <form
+                  aria-busy={busy}
+                  onSubmit={(e) => void handlePreviewImport(e)}
+                  className="settings-form"
+                  data-testid="plugin-import-form"
+                >
+                  <div className="settings-form-grid settings-form-grid-2">
+                    <div className="settings-field">
+                      <span>{copy.settings.plugins.sourceLabel}</span>
+                      <Select
+                        value={addMode}
+                        onChange={(next) =>
+                          setAddMode(next === 'upload' || next === 'directory' ? next : 'url')
+                        }
+                        ariaLabel={copy.settings.plugins.pluginSourceAria}
+                        options={[
+                          { value: 'url', label: copy.settings.plugins.sourceUrl },
+                          { value: 'upload', label: copy.settings.plugins.sourceUpload },
+                          { value: 'directory', label: copy.settings.plugins.sourceDirectory },
+                        ]}
+                      />
+                    </div>
+                    {addMode === 'url' ? (
+                      <>
+                        <label className="settings-field">
+                          <span>{copy.settings.plugins.pinnedShaLabel}</span>
+                          <input
+                            type="text"
+                            required
+                            value={shaInput}
+                            onChange={(e) => setShaInput(e.target.value)}
+                            placeholder={copy.settings.plugins.pinnedShaPlaceholder}
+                            aria-label={copy.settings.plugins.pluginShaAria}
+                            className="ailora-field"
+                          />
+                        </label>
+                        <label className="settings-field settings-field-wide">
+                          <span>{copy.settings.plugins.archiveUrlLabel}</span>
+                          <input
+                            type="url"
+                            required
+                            value={urlInput}
+                            onChange={(e) => setUrlInput(e.target.value)}
+                            placeholder="https://example.com/plugin.zip"
+                            aria-label={copy.settings.plugins.pluginArchiveUrlAria}
+                            className="ailora-field"
+                          />
+                        </label>
+                      </>
+                    ) : null}
+                    {addMode === 'upload' ? (
+                      <label className="settings-field settings-field-wide">
+                        <span>{copy.settings.plugins.pluginArchiveLabel}</span>
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept=".zip,application/zip"
+                          required
+                          onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+                          aria-label={copy.settings.plugins.pluginArchiveFileAria}
+                          className="ailora-field"
+                        />
+                      </label>
+                    ) : null}
+                    {addMode === 'directory' ? (
+                      <label className="settings-field settings-field-wide">
+                        <span>{copy.settings.plugins.folderPathLabel}</span>
+                        <input
+                          type="text"
+                          required
+                          value={directoryInput}
+                          onChange={(e) => setDirectoryInput(e.target.value)}
+                          placeholder={copy.settings.plugins.folderPathPlaceholder}
+                          aria-label={copy.settings.plugins.pluginFolderPathAria}
+                          className="ailora-field"
+                        />
+                      </label>
+                    ) : null}
+                  </div>
+                  <p className="settings-footnote">{copy.settings.plugins.importFootnote}</p>
+                  <div className="settings-form-actions settings-form-actions-end">
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="settings-btn settings-btn-primary"
+                    >
+                      {busy
+                        ? copy.settings.plugins.checkingBtn
+                        : copy.settings.plugins.validatePreviewBtn}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </DisclosureContent>
+          </Disclosure>
         ) : null}
 
         {userPlugins.length === 0 ? (

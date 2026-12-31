@@ -40,6 +40,30 @@ export interface VoiceModelBundleSpec {
   readonly files: readonly VoiceModelFileSpec[];
 }
 
+/**
+ * Truthful mirror metadata.
+ * Note: the `'modelscope'` wire key is retained verbatim for backward compatibility with saved
+ * user settings and backups while resolving to `hf-mirror.com` for HuggingFace ONNX voice bundles.
+ */
+export const VOICE_MIRROR_METADATA: Readonly<
+  Record<
+    VoiceMirrorSource,
+    { readonly host: string; readonly labelZh: string; readonly labelEn: string }
+  >
+> = {
+  modelscope: {
+    host: 'hf-mirror.com',
+    labelZh: '国内镜像 (hf-mirror)',
+    labelEn: 'China Mirror (hf-mirror)',
+  },
+  huggingface: {
+    host: 'huggingface.co',
+    labelZh: 'HuggingFace 官方',
+    labelEn: 'HuggingFace Official',
+  },
+};
+
+// Wire key `'modelscope'` intentionally preserved for backward compatibility; URLs fetch from hf-mirror.com.
 export const DEFAULT_VOICE_MODEL_BUNDLES: readonly VoiceModelBundleSpec[] = [
   {
     id: 'silero-vad',

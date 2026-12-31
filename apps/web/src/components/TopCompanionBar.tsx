@@ -704,6 +704,7 @@ export function TopCompanionBar({
             data-live={isLiveState ? 'true' : 'false'}
             data-progress={progress}
             aria-label={companionAriaLabel}
+            aria-expanded={effectiveRibbonOpen || companionPanelOpen}
             onClick={onClickCompanion}
             onPointerMove={companionMagnet.onPointerMove}
             onPointerLeave={companionMagnet.onPointerLeave}

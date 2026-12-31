@@ -1,12 +1,16 @@
 import { useId, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import {
   AnimatedBlocks as Plug,
-  AnimatedChevronUp as ChevronUp,
   AnimatedPlay as Play,
-  AnimatedPlus as Plus,
   AnimatedRefreshCw as RefreshCw,
   AnimatedTrash as Trash2,
 } from '../../motion/icons/index.js';
+import {
+  Disclosure,
+  DisclosureContent,
+  DisclosureTrigger,
+} from '../../motion-primitives/disclosure.js';
 import { Select } from '../../ui/Select.js';
 import { Switch } from '../../ui/Switch.js';
 import { ConfirmDialog } from '../../ui/ConfirmDialog.js';
@@ -407,27 +411,6 @@ export function McpServersCard({
           <h4 className="settings-card-title">{mcpCopy.title}</h4>
           <p className="settings-card-desc">{mcpCopy.desc}</p>
         </div>
-        {onCreateServer ? (
-          <button
-            type="button"
-            className="settings-btn settings-btn-primary"
-            onClick={() => {
-              setAddOpen((prev) => {
-                const next = !prev;
-                if (next) setAddMode('local');
-                return next;
-              });
-              setFieldErrors({});
-            }}
-          >
-            {addOpen ? (
-              <ChevronUp size={16} aria-hidden="true" />
-            ) : (
-              <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
-            )}
-            <span>{addOpen ? mcpCopy.closeBtn : mcpCopy.addBtn}</span>
-          </button>
-        ) : null}
       </div>
 
       {statusMessage ? (
@@ -436,321 +419,359 @@ export function McpServersCard({
         </div>
       ) : null}
 
-      {addOpen ? (
-        <form
-          noValidate
-          aria-busy={busy}
-          onSubmit={handleSubmit}
-          className="settings-form settings-inline-form"
-          data-testid="mcp-add-form"
+      {onCreateServer ? (
+        <Disclosure
+          className="settings-email-advanced"
+          open={addOpen}
+          onOpenChange={(next) => {
+            setAddOpen(next);
+            if (next) setAddMode('local');
+            setFieldErrors({});
+          }}
         >
-          <fieldset className="settings-mcp-mode-fieldset">
-            <legend className="settings-mcp-mode-legend">{mcpCopy.modeLegend}</legend>
-            <div className="settings-mcp-mode-group">
-              {(['local', 'remote', 'json'] as const).map((mode) => (
-                <label key={mode} className="settings-mcp-mode-option">
-                  <input
-                    type="radio"
-                    className="sr-only"
-                    name={`${formIdPrefix}-mode`}
-                    value={mode}
-                    checked={addMode === mode}
-                    onChange={() => {
-                      setAddMode(mode);
-                      setFieldErrors({});
-                    }}
-                  />
-                  <span>
-                    {mode === 'local'
-                      ? mcpCopy.modeLocal
-                      : mode === 'remote'
-                        ? mcpCopy.modeRemote
-                        : mcpCopy.modeJson}
-                  </span>
-                </label>
-              ))}
+          <DisclosureTrigger
+            className="settings-email-advanced-toggle"
+            data-testid="mcp-advanced-disclosure-trigger"
+          >
+            {({ open }) => (
+              <>
+                <span className="settings-email-advanced-label">{mcpCopy.advancedAddToggle}</span>
+                <ChevronDown
+                  size={16}
+                  aria-hidden="true"
+                  style={{ transform: open ? 'rotate(180deg)' : undefined }}
+                />
+              </>
+            )}
+          </DisclosureTrigger>
+          <DisclosureContent>
+            <div className="settings-email-advanced-panel">
+              <p className="settings-row-desc">{mcpCopy.advancedAddHint}</p>
+              <form
+                noValidate
+                aria-busy={busy}
+                onSubmit={handleSubmit}
+                className="settings-form"
+                data-testid="mcp-add-form"
+              >
+                <fieldset className="settings-mcp-mode-fieldset">
+                  <legend className="settings-mcp-mode-legend">{mcpCopy.modeLegend}</legend>
+                  <div className="settings-mcp-mode-group">
+                    {(['local', 'remote', 'json'] as const).map((mode) => (
+                      <label key={mode} className="settings-mcp-mode-option">
+                        <input
+                          type="radio"
+                          className="sr-only"
+                          name={`${formIdPrefix}-mode`}
+                          value={mode}
+                          checked={addMode === mode}
+                          onChange={() => {
+                            setAddMode(mode);
+                            setFieldErrors({});
+                          }}
+                        />
+                        <span>
+                          {mode === 'local'
+                            ? mcpCopy.modeLocal
+                            : mode === 'remote'
+                              ? mcpCopy.modeRemote
+                              : mcpCopy.modeJson}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+
+                <div className="settings-form-grid settings-form-grid-2">
+                  {addMode !== 'json' ? (
+                    <div
+                      className={
+                        addMode === 'remote'
+                          ? 'settings-field settings-field-wide'
+                          : 'settings-field'
+                      }
+                    >
+                      <label htmlFor={`${formIdPrefix}-name`}>{mcpCopy.nameLabel}</label>
+                      <input
+                        id={`${formIdPrefix}-name`}
+                        name="name"
+                        type="text"
+                        required
+                        value={nameInput}
+                        onChange={(e) => {
+                          setNameInput(e.target.value);
+                          clearFieldError('name');
+                        }}
+                        placeholder={mcpCopy.namePlaceholder}
+                        aria-invalid={fieldErrors['name'] ? 'true' : 'false'}
+                        aria-describedby={
+                          fieldErrors['name'] ? `${formIdPrefix}-name-err` : undefined
+                        }
+                        className="ailora-field"
+                      />
+                      {fieldErrors['name'] ? (
+                        <span id={`${formIdPrefix}-name-err`} className="settings-mcp-field-error">
+                          {fieldErrors['name']}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {addMode !== 'remote' ? (
+                    <div
+                      className={
+                        addMode === 'json' ? 'settings-field settings-field-wide' : 'settings-field'
+                      }
+                    >
+                      <span>{mcpCopy.defaultRiskLabel}</span>
+                      <Select
+                        value={defaultRisk}
+                        disabled={busy}
+                        ariaLabel={mcpCopy.defaultRiskLabel}
+                        onChange={(next) =>
+                          setDefaultRisk(next === 'low' || next === 'high' ? next : 'medium')
+                        }
+                        options={[
+                          { value: 'low', label: mcpCopy.toolPolicyLow },
+                          { value: 'medium', label: mcpCopy.toolPolicyMedium },
+                          { value: 'high', label: mcpCopy.toolPolicyHigh },
+                        ]}
+                      />
+                    </div>
+                  ) : null}
+
+                  {addMode === 'local' ? (
+                    <>
+                      <div className="settings-field settings-field-wide">
+                        <label htmlFor={`${formIdPrefix}-cmd`}>{mcpCopy.commandLabel}</label>
+                        <span id={`${formIdPrefix}-cmd-hint`} className="settings-mcp-field-hint">
+                          {mcpCopy.commandHint}
+                        </span>
+                        <input
+                          id={`${formIdPrefix}-cmd`}
+                          name="command"
+                          type="text"
+                          required
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          value={commandInput}
+                          onChange={(e) => {
+                            setCommandInput(e.target.value);
+                            clearFieldError('command');
+                          }}
+                          placeholder={mcpCopy.commandPlaceholder}
+                          aria-invalid={fieldErrors['command'] ? 'true' : 'false'}
+                          aria-describedby={
+                            fieldErrors['command']
+                              ? `${formIdPrefix}-cmd-hint ${formIdPrefix}-cmd-err`
+                              : `${formIdPrefix}-cmd-hint`
+                          }
+                          className="ailora-field"
+                        />
+                        {fieldErrors['command'] ? (
+                          <span id={`${formIdPrefix}-cmd-err`} className="settings-mcp-field-error">
+                            {fieldErrors['command']}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      <div className="settings-field settings-field-wide">
+                        <label htmlFor={`${formIdPrefix}-args`}>{mcpCopy.argsLabel}</label>
+                        <span id={`${formIdPrefix}-args-hint`} className="settings-mcp-field-hint">
+                          {mcpCopy.argsHint}
+                        </span>
+                        <input
+                          id={`${formIdPrefix}-args`}
+                          name="args"
+                          type="text"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          value={argsInput}
+                          onChange={(e) => setArgsInput(e.target.value)}
+                          placeholder={mcpCopy.argsPlaceholder}
+                          aria-describedby={`${formIdPrefix}-args-hint`}
+                          className="ailora-field"
+                        />
+                      </div>
+
+                      <div className="settings-field settings-field-wide">
+                        <label htmlFor={`${formIdPrefix}-env`}>{mcpCopy.envLabel}</label>
+                        <span id={`${formIdPrefix}-env-hint`} className="settings-mcp-field-hint">
+                          {mcpCopy.envHint}
+                        </span>
+                        <textarea
+                          id={`${formIdPrefix}-env`}
+                          name="env"
+                          rows={2}
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          value={envInput}
+                          onChange={(e) => {
+                            setEnvInput(e.target.value);
+                            clearFieldError('env');
+                          }}
+                          placeholder={mcpCopy.envPlaceholder}
+                          aria-invalid={fieldErrors['env'] ? 'true' : 'false'}
+                          aria-describedby={
+                            fieldErrors['env']
+                              ? `${formIdPrefix}-env-hint ${formIdPrefix}-env-err`
+                              : `${formIdPrefix}-env-hint`
+                          }
+                          className="ailora-field settings-mcp-textarea"
+                        />
+                        {fieldErrors['env'] ? (
+                          <span id={`${formIdPrefix}-env-err`} className="settings-mcp-field-error">
+                            {fieldErrors['env']}
+                          </span>
+                        ) : null}
+                      </div>
+                    </>
+                  ) : null}
+
+                  {addMode === 'remote' ? (
+                    <>
+                      <div className="settings-field settings-field-wide">
+                        <label htmlFor={`${formIdPrefix}-url`}>{mcpCopy.remoteUrlLabel}</label>
+                        <span id={`${formIdPrefix}-url-hint`} className="settings-mcp-field-hint">
+                          {mcpCopy.remoteUrlHint}
+                        </span>
+                        <input
+                          id={`${formIdPrefix}-url`}
+                          name="url"
+                          type="url"
+                          required
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          value={remoteUrlInput}
+                          onChange={(e) => {
+                            setRemoteUrlInput(e.target.value);
+                            clearFieldError('url');
+                          }}
+                          placeholder={mcpCopy.remoteUrlPlaceholder}
+                          aria-invalid={fieldErrors['url'] ? 'true' : 'false'}
+                          aria-describedby={
+                            fieldErrors['url']
+                              ? `${formIdPrefix}-url-hint ${formIdPrefix}-url-err`
+                              : `${formIdPrefix}-url-hint`
+                          }
+                          className="ailora-field"
+                        />
+                        {fieldErrors['url'] ? (
+                          <span id={`${formIdPrefix}-url-err`} className="settings-mcp-field-error">
+                            {fieldErrors['url']}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      <div className="settings-field">
+                        <span>{mcpCopy.remoteProtocolLabel}</span>
+                        <Select
+                          value={remoteProtocol}
+                          disabled={busy}
+                          ariaLabel={mcpCopy.remoteProtocolLabel}
+                          onChange={(next) =>
+                            setRemoteProtocol(next === 'sse' ? 'sse' : 'streamable_http')
+                          }
+                          options={[
+                            { value: 'streamable_http', label: mcpCopy.remoteProtocolHttp },
+                            { value: 'sse', label: mcpCopy.remoteProtocolSse },
+                          ]}
+                        />
+                      </div>
+
+                      <div className="settings-field">
+                        <span>{mcpCopy.defaultRiskLabel}</span>
+                        <Select
+                          value={defaultRisk}
+                          disabled={busy}
+                          ariaLabel={mcpCopy.defaultRiskLabel}
+                          onChange={(next) =>
+                            setDefaultRisk(next === 'low' || next === 'high' ? next : 'medium')
+                          }
+                          options={[
+                            { value: 'low', label: mcpCopy.toolPolicyLow },
+                            { value: 'medium', label: mcpCopy.toolPolicyMedium },
+                            { value: 'high', label: mcpCopy.toolPolicyHigh },
+                          ]}
+                        />
+                      </div>
+
+                      <div className="settings-field settings-field-wide">
+                        <label htmlFor={`${formIdPrefix}-cred`}>{mcpCopy.credentialLabel}</label>
+                        <span id={`${formIdPrefix}-cred-hint`} className="settings-mcp-field-hint">
+                          {mcpCopy.credentialHint}
+                        </span>
+                        <input
+                          id={`${formIdPrefix}-cred`}
+                          name="credential_handle"
+                          type="text"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          value={credentialInput}
+                          onChange={(e) => setCredentialInput(e.target.value)}
+                          placeholder={mcpCopy.credentialPlaceholder}
+                          aria-describedby={`${formIdPrefix}-cred-hint`}
+                          className="ailora-field"
+                        />
+                      </div>
+                    </>
+                  ) : null}
+
+                  {addMode === 'json' ? (
+                    <div className="settings-field settings-field-wide">
+                      <label htmlFor={`${formIdPrefix}-json`}>{mcpCopy.jsonLabel}</label>
+                      <span id={`${formIdPrefix}-json-hint`} className="settings-mcp-field-hint">
+                        {mcpCopy.jsonHint}
+                      </span>
+                      <textarea
+                        id={`${formIdPrefix}-json`}
+                        name="json"
+                        rows={8}
+                        required
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        value={jsonInput}
+                        onChange={(e) => {
+                          setJsonInput(e.target.value);
+                          clearFieldError('json');
+                        }}
+                        placeholder={mcpCopy.jsonPlaceholder}
+                        aria-invalid={fieldErrors['json'] ? 'true' : 'false'}
+                        aria-describedby={
+                          fieldErrors['json']
+                            ? `${formIdPrefix}-json-hint ${formIdPrefix}-json-err`
+                            : `${formIdPrefix}-json-hint`
+                        }
+                        className="ailora-field settings-mcp-textarea"
+                      />
+                      {fieldErrors['json'] ? (
+                        <span id={`${formIdPrefix}-json-err`} className="settings-mcp-field-error">
+                          {fieldErrors['json']}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="settings-form-actions settings-form-actions-end">
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="settings-btn settings-btn-primary"
+                  >
+                    {busy ? mcpCopy.savingBtn : mcpCopy.submitAddBtn}
+                  </button>
+                </div>
+              </form>
             </div>
-          </fieldset>
-
-          <div className="settings-form-grid settings-form-grid-2">
-            {addMode !== 'json' ? (
-              <div
-                className={
-                  addMode === 'remote' ? 'settings-field settings-field-wide' : 'settings-field'
-                }
-              >
-                <label htmlFor={`${formIdPrefix}-name`}>{mcpCopy.nameLabel}</label>
-                <input
-                  id={`${formIdPrefix}-name`}
-                  name="name"
-                  type="text"
-                  required
-                  value={nameInput}
-                  onChange={(e) => {
-                    setNameInput(e.target.value);
-                    clearFieldError('name');
-                  }}
-                  placeholder={mcpCopy.namePlaceholder}
-                  aria-invalid={fieldErrors['name'] ? 'true' : 'false'}
-                  aria-describedby={fieldErrors['name'] ? `${formIdPrefix}-name-err` : undefined}
-                  className="ailora-field"
-                />
-                {fieldErrors['name'] ? (
-                  <span id={`${formIdPrefix}-name-err`} className="settings-mcp-field-error">
-                    {fieldErrors['name']}
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
-
-            {addMode !== 'remote' ? (
-              <div
-                className={
-                  addMode === 'json' ? 'settings-field settings-field-wide' : 'settings-field'
-                }
-              >
-                <span>{mcpCopy.defaultRiskLabel}</span>
-                <Select
-                  value={defaultRisk}
-                  disabled={busy}
-                  ariaLabel={mcpCopy.defaultRiskLabel}
-                  onChange={(next) =>
-                    setDefaultRisk(next === 'low' || next === 'high' ? next : 'medium')
-                  }
-                  options={[
-                    { value: 'low', label: mcpCopy.toolPolicyLow },
-                    { value: 'medium', label: mcpCopy.toolPolicyMedium },
-                    { value: 'high', label: mcpCopy.toolPolicyHigh },
-                  ]}
-                />
-              </div>
-            ) : null}
-
-            {addMode === 'local' ? (
-              <>
-                <div className="settings-field settings-field-wide">
-                  <label htmlFor={`${formIdPrefix}-cmd`}>{mcpCopy.commandLabel}</label>
-                  <span id={`${formIdPrefix}-cmd-hint`} className="settings-mcp-field-hint">
-                    {mcpCopy.commandHint}
-                  </span>
-                  <input
-                    id={`${formIdPrefix}-cmd`}
-                    name="command"
-                    type="text"
-                    required
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    value={commandInput}
-                    onChange={(e) => {
-                      setCommandInput(e.target.value);
-                      clearFieldError('command');
-                    }}
-                    placeholder={mcpCopy.commandPlaceholder}
-                    aria-invalid={fieldErrors['command'] ? 'true' : 'false'}
-                    aria-describedby={
-                      fieldErrors['command']
-                        ? `${formIdPrefix}-cmd-hint ${formIdPrefix}-cmd-err`
-                        : `${formIdPrefix}-cmd-hint`
-                    }
-                    className="ailora-field"
-                  />
-                  {fieldErrors['command'] ? (
-                    <span id={`${formIdPrefix}-cmd-err`} className="settings-mcp-field-error">
-                      {fieldErrors['command']}
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="settings-field settings-field-wide">
-                  <label htmlFor={`${formIdPrefix}-args`}>{mcpCopy.argsLabel}</label>
-                  <span id={`${formIdPrefix}-args-hint`} className="settings-mcp-field-hint">
-                    {mcpCopy.argsHint}
-                  </span>
-                  <input
-                    id={`${formIdPrefix}-args`}
-                    name="args"
-                    type="text"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    value={argsInput}
-                    onChange={(e) => setArgsInput(e.target.value)}
-                    placeholder={mcpCopy.argsPlaceholder}
-                    aria-describedby={`${formIdPrefix}-args-hint`}
-                    className="ailora-field"
-                  />
-                </div>
-
-                <div className="settings-field settings-field-wide">
-                  <label htmlFor={`${formIdPrefix}-env`}>{mcpCopy.envLabel}</label>
-                  <span id={`${formIdPrefix}-env-hint`} className="settings-mcp-field-hint">
-                    {mcpCopy.envHint}
-                  </span>
-                  <textarea
-                    id={`${formIdPrefix}-env`}
-                    name="env"
-                    rows={2}
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    value={envInput}
-                    onChange={(e) => {
-                      setEnvInput(e.target.value);
-                      clearFieldError('env');
-                    }}
-                    placeholder={mcpCopy.envPlaceholder}
-                    aria-invalid={fieldErrors['env'] ? 'true' : 'false'}
-                    aria-describedby={
-                      fieldErrors['env']
-                        ? `${formIdPrefix}-env-hint ${formIdPrefix}-env-err`
-                        : `${formIdPrefix}-env-hint`
-                    }
-                    className="ailora-field settings-mcp-textarea"
-                  />
-                  {fieldErrors['env'] ? (
-                    <span id={`${formIdPrefix}-env-err`} className="settings-mcp-field-error">
-                      {fieldErrors['env']}
-                    </span>
-                  ) : null}
-                </div>
-              </>
-            ) : null}
-
-            {addMode === 'remote' ? (
-              <>
-                <div className="settings-field settings-field-wide">
-                  <label htmlFor={`${formIdPrefix}-url`}>{mcpCopy.remoteUrlLabel}</label>
-                  <span id={`${formIdPrefix}-url-hint`} className="settings-mcp-field-hint">
-                    {mcpCopy.remoteUrlHint}
-                  </span>
-                  <input
-                    id={`${formIdPrefix}-url`}
-                    name="url"
-                    type="url"
-                    required
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    value={remoteUrlInput}
-                    onChange={(e) => {
-                      setRemoteUrlInput(e.target.value);
-                      clearFieldError('url');
-                    }}
-                    placeholder={mcpCopy.remoteUrlPlaceholder}
-                    aria-invalid={fieldErrors['url'] ? 'true' : 'false'}
-                    aria-describedby={
-                      fieldErrors['url']
-                        ? `${formIdPrefix}-url-hint ${formIdPrefix}-url-err`
-                        : `${formIdPrefix}-url-hint`
-                    }
-                    className="ailora-field"
-                  />
-                  {fieldErrors['url'] ? (
-                    <span id={`${formIdPrefix}-url-err`} className="settings-mcp-field-error">
-                      {fieldErrors['url']}
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="settings-field">
-                  <span>{mcpCopy.remoteProtocolLabel}</span>
-                  <Select
-                    value={remoteProtocol}
-                    disabled={busy}
-                    ariaLabel={mcpCopy.remoteProtocolLabel}
-                    onChange={(next) =>
-                      setRemoteProtocol(next === 'sse' ? 'sse' : 'streamable_http')
-                    }
-                    options={[
-                      { value: 'streamable_http', label: mcpCopy.remoteProtocolHttp },
-                      { value: 'sse', label: mcpCopy.remoteProtocolSse },
-                    ]}
-                  />
-                </div>
-
-                <div className="settings-field">
-                  <span>{mcpCopy.defaultRiskLabel}</span>
-                  <Select
-                    value={defaultRisk}
-                    disabled={busy}
-                    ariaLabel={mcpCopy.defaultRiskLabel}
-                    onChange={(next) =>
-                      setDefaultRisk(next === 'low' || next === 'high' ? next : 'medium')
-                    }
-                    options={[
-                      { value: 'low', label: mcpCopy.toolPolicyLow },
-                      { value: 'medium', label: mcpCopy.toolPolicyMedium },
-                      { value: 'high', label: mcpCopy.toolPolicyHigh },
-                    ]}
-                  />
-                </div>
-
-                <div className="settings-field settings-field-wide">
-                  <label htmlFor={`${formIdPrefix}-cred`}>{mcpCopy.credentialLabel}</label>
-                  <span id={`${formIdPrefix}-cred-hint`} className="settings-mcp-field-hint">
-                    {mcpCopy.credentialHint}
-                  </span>
-                  <input
-                    id={`${formIdPrefix}-cred`}
-                    name="credential_handle"
-                    type="text"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    value={credentialInput}
-                    onChange={(e) => setCredentialInput(e.target.value)}
-                    placeholder={mcpCopy.credentialPlaceholder}
-                    aria-describedby={`${formIdPrefix}-cred-hint`}
-                    className="ailora-field"
-                  />
-                </div>
-              </>
-            ) : null}
-
-            {addMode === 'json' ? (
-              <div className="settings-field settings-field-wide">
-                <label htmlFor={`${formIdPrefix}-json`}>{mcpCopy.jsonLabel}</label>
-                <span id={`${formIdPrefix}-json-hint`} className="settings-mcp-field-hint">
-                  {mcpCopy.jsonHint}
-                </span>
-                <textarea
-                  id={`${formIdPrefix}-json`}
-                  name="json"
-                  rows={8}
-                  required
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  value={jsonInput}
-                  onChange={(e) => {
-                    setJsonInput(e.target.value);
-                    clearFieldError('json');
-                  }}
-                  placeholder={mcpCopy.jsonPlaceholder}
-                  aria-invalid={fieldErrors['json'] ? 'true' : 'false'}
-                  aria-describedby={
-                    fieldErrors['json']
-                      ? `${formIdPrefix}-json-hint ${formIdPrefix}-json-err`
-                      : `${formIdPrefix}-json-hint`
-                  }
-                  className="ailora-field settings-mcp-textarea"
-                />
-                {fieldErrors['json'] ? (
-                  <span id={`${formIdPrefix}-json-err`} className="settings-mcp-field-error">
-                    {fieldErrors['json']}
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-
-          <div className="settings-form-actions settings-form-actions-end">
-            <button type="submit" disabled={busy} className="settings-btn settings-btn-primary">
-              {busy ? mcpCopy.savingBtn : mcpCopy.submitAddBtn}
-            </button>
-          </div>
-        </form>
+          </DisclosureContent>
+        </Disclosure>
       ) : null}
 
       {servers.length === 0 ? (

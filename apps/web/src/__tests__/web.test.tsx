@@ -1959,7 +1959,7 @@ describe('Ailora v9.0 Web App', () => {
       expect(
         within(dlg).getByText('还没有额外插件。可以通过网址、压缩包或本地目录添加。'),
       ).toBeTruthy();
-      expect(within(dlg).getByRole('button', { name: '添加插件' })).toBeTruthy();
+      expect(within(dlg).getByTestId('plugin-import-disclosure-trigger')).toBeTruthy();
     });
     expect(within(dlg).queryByText('外部工具 MCP')).toBeNull();
 
@@ -6544,7 +6544,7 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
       expect(screen.getByRole('status').textContent).toContain('2 个插件、3 个组件');
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '添加插件' }));
+    fireEvent.click(screen.getByTestId('plugin-import-disclosure-trigger'));
     fireEvent.change(screen.getByLabelText('插件 sha256'), { target: { value: 'a'.repeat(64) } });
     fireEvent.change(screen.getByLabelText('插件压缩包地址'), {
       target: { value: 'https://example.com/demo.zip' },
@@ -7148,7 +7148,7 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
     expect(screen.getByText('MCP 工具服务')).toBeTruthy();
     expect(screen.getByText('技能与插件包')).toBeTruthy();
     expect(screen.getByText('来自插件 · mail-pack')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '添加服务' }));
+    fireEvent.click(screen.getByTestId('mcp-advanced-disclosure-trigger'));
     fireEvent.change(screen.getByLabelText('服务名称'), { target: { value: 'Filesystem' } });
     fireEvent.change(screen.getByLabelText('启动命令'), { target: { value: 'npx' } });
     fireEvent.change(screen.getByLabelText('参数（可选）'), {

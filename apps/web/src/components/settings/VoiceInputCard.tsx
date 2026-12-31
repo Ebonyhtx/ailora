@@ -167,6 +167,13 @@ export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
 
   const handleDownload = async () => {
     if (!status) return;
+    if (
+      (status.config.provider ?? 'local') === 'local' &&
+      !status.custom_sidecar_configured &&
+      (!status.python_available || !status.sherpa_available)
+    ) {
+      return;
+    }
     const allReqInstalled =
       status.models.length > 0 && status.models.every((m) => !m.required || m.installed);
     setBusy(true);
@@ -265,6 +272,10 @@ export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
 
   const allInstalled =
     status.models.length > 0 && status.models.every((m) => !m.required || m.installed);
+  const localRuntimeMissing =
+    isLocalProvider &&
+    !status.custom_sidecar_configured &&
+    (!status.python_available || !status.sherpa_available);
   const activeBundleLabel =
     status.models.find((m) => m.id === status.download.bundle_id)?.label ??
     status.download.bundle_id ??
@@ -275,7 +286,9 @@ export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
         .replace('{percent}', String(Math.round(status.download.percent)))
     : null;
   const needsModelSetup =
-    isLocalProvider && status.models.length > 0 && (!allInstalled || status.download.active);
+    isLocalProvider &&
+    status.models.length > 0 &&
+    ((!allInstalled && !localRuntimeMissing) || status.download.active);
 
   const canSaveVolc =
     !busy && status.config.enabled && (volcDirty || volcAccessToken.trim().length > 0);
@@ -354,9 +367,18 @@ export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
         <p className="settings-voice-privacy-note">{copy.voiceCloudPrivacyNote}</p>
       ) : null}
 
-      {isLocalProvider && status.state === 'runtime_missing' ? (
-        <div className="settings-voice-callout" role="note">
-          {copy.voiceRuntimeHelp}
+      {isLocalProvider && (localRuntimeMissing || status.state === 'runtime_missing') ? (
+        <div
+          className="settings-voice-callout"
+          data-tone="warn"
+          data-testid="settings-voice-runtime-missing"
+          role="note"
+        >
+          {!status.python_available
+            ? copy.voiceRuntimeMissingPython
+            : !status.sherpa_available
+              ? copy.voiceRuntimeMissingSherpa
+              : copy.voiceRuntimeHelp}
         </div>
       ) : null}
 
@@ -768,7 +790,7 @@ export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
                     <button
                       type="button"
                       className="settings-btn settings-btn-quiet settings-btn-small"
-                      disabled={busy}
+                      disabled={busy || localRuntimeMissing}
                       onClick={() => void handleDownload()}
                     >
                       <Download size={14} aria-hidden="true" />

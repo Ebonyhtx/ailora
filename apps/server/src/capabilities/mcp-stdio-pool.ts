@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -8,6 +9,7 @@ import {
 import { AiloraError } from '@ailora/protocol';
 import { buildWorkerChildEnv } from '../config/child-env.js';
 import { projectMcpElicitation, type ElicitationProjection } from '../config/mcp-elicitation.js';
+import { terminateChildProcessTree } from '../config/process-tree.js';
 import { SecretRedactor, type SealedVault } from '../vault/index.js';
 import type { McpElicitationDecision, McpServerEntry, McpToolAnnotations } from './mcp-client.js';
 
@@ -38,12 +40,22 @@ export type McpStdioElicitationHandler = (input: {
   readonly projection: ElicitationProjection;
 }) => McpElicitationDecision | Promise<McpElicitationDecision>;
 
+export type TerminateMcpProcessTreeFn = (
+  child: ChildProcess | null | undefined,
+  options?: {
+    readonly platform?: NodeJS.Platform | undefined;
+    readonly timeoutMs?: number | undefined;
+    readonly hardKillAfterMs?: number | undefined;
+  },
+) => Promise<void>;
+
 export interface McpStdioPoolOptions {
   readonly vault?: SealedVault | undefined;
   readonly redactor?: SecretRedactor | undefined;
   readonly idleTimeoutMs?: number | undefined;
   readonly connectTimeoutMs?: number | undefined;
   readonly callTimeoutMs?: number | undefined;
+  readonly terminateProcessTree?: TerminateMcpProcessTreeFn | undefined;
 }
 
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -206,6 +218,44 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
  *   `notifications/tools/list_changed`, idle reaper (default 10m), crash eviction, and clean
  *   shutdown via `closeAll()`.
  */
+function extractTransportChildProcess(transport: StdioClientTransport): ChildProcess | null {
+  const internal = (transport as unknown as { readonly _process?: ChildProcess | undefined })
+    ._process;
+  return internal ?? null;
+}
+
+function createPidOnlyChildProxy(pid: number): ChildProcess {
+  const proxy = {
+    pid,
+    exitCode: null,
+    signalCode: null,
+    kill(signal?: NodeJS.Signals | number): boolean {
+      try {
+        process.kill(pid, signal ?? 'SIGTERM');
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    once(): unknown {
+      return proxy;
+    },
+    off(): unknown {
+      return proxy;
+    },
+  };
+  return proxy as unknown as ChildProcess;
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException | null)?.code === 'EPERM';
+  }
+}
+
 export class McpStdioPool {
   private readonly connections = new Map<string, PooledStdioConnection>();
   private readonly inFlight = new Map<
@@ -218,6 +268,7 @@ export class McpStdioPool {
   private readonly idleTimeoutMs: number;
   private readonly connectTimeoutMs: number;
   private readonly callTimeoutMs: number;
+  private readonly terminateProcessTree: TerminateMcpProcessTreeFn;
   private disposed = false;
 
   constructor(private readonly options: McpStdioPoolOptions = {}) {
@@ -225,6 +276,7 @@ export class McpStdioPool {
     this.idleTimeoutMs = Math.max(1_000, options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS);
     this.connectTimeoutMs = Math.max(1_000, options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
     this.callTimeoutMs = Math.max(1_000, options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS);
+    this.terminateProcessTree = options.terminateProcessTree ?? terminateChildProcessTree;
   }
 
   private async withExclusiveCall<T>(
@@ -284,6 +336,30 @@ export class McpStdioPool {
     conn.idleTimer.unref?.();
   }
 
+  /**
+   * Captures the child process & PID BEFORE `transport.close()` clears `transport._process`,
+   * terminates the entire process tree (preventing orphaned Windows `npx` grandchildren),
+   * and finalizes transport cleanup.
+   */
+  private async closeTransportWithTreeCleanup(transport: StdioClientTransport): Promise<void> {
+    const child = extractTransportChildProcess(transport);
+    const capturedPid = child?.pid ?? transport.pid ?? null;
+    if (child && child.exitCode === null && child.signalCode === null) {
+      await this.terminateProcessTree(child, { timeoutMs: 2_000 }).catch(() => undefined);
+    } else if (typeof capturedPid === 'number' && capturedPid > 0 && isPidAlive(capturedPid)) {
+      await this.terminateProcessTree(createPidOnlyChildProxy(capturedPid), {
+        timeoutMs: 1_000,
+      }).catch(() => undefined);
+    }
+    await transport.close().catch(() => undefined);
+    // Defense-in-depth: if a captured PID somehow outlived transport.close(), clean its tree again.
+    if (!child && typeof capturedPid === 'number' && capturedPid > 0 && isPidAlive(capturedPid)) {
+      await this.terminateProcessTree(createPidOnlyChildProxy(capturedPid), {
+        timeoutMs: 500,
+      }).catch(() => undefined);
+    }
+  }
+
   private async closeConnection(conn: PooledStdioConnection, evicted = false): Promise<void> {
     if (evicted) conn.evicted = true;
     if (conn.closed) return;
@@ -292,7 +368,7 @@ export class McpStdioPool {
     if (this.connections.get(conn.serverId) === conn) {
       this.connections.delete(conn.serverId);
     }
-    await conn.transport.close().catch(() => undefined);
+    await this.closeTransportWithTreeCleanup(conn.transport);
   }
 
   private async connectEntry(entry: McpServerEntry): Promise<PooledStdioConnection> {
@@ -449,7 +525,7 @@ export class McpStdioPool {
         `stdio MCP server "${entry.name}" connect`,
       );
     } catch (err) {
-      await transport.close().catch(() => undefined);
+      await this.closeTransportWithTreeCleanup(transport);
       const stderrSummary = redactSecretValues(
         conn.stderrBuffer.trim(),
         conn.secretValues,
@@ -475,7 +551,7 @@ export class McpStdioPool {
     if (this.disposed || this.getCloseEpoch(entry.id) !== connectEpoch) {
       conn.closed = true;
       conn.evicted = true;
-      await transport.close().catch(() => undefined);
+      await this.closeTransportWithTreeCleanup(transport);
       throw new AiloraError(
         'ERR_INTERNAL',
         `MCP stdio server "${entry.name}" was closed or reconfigured during connect`,

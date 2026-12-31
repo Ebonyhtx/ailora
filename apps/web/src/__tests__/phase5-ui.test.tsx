@@ -88,6 +88,7 @@ describe('ADR-0071 Settings → 设备与备份 external runner UI', () => {
     const { rerender } = render(<DeviceDataSection {...props} />);
     const section = screen.getByTestId('runner-devices-section');
     expect(within(section).getByText(/还没有接入的本地运行器/)).toBeTruthy();
+    fireEvent.click(within(section).getByTestId('runner-manual-pairing-disclosure-trigger'));
     fireEvent.click(within(section).getByRole('button', { name: /生成配对码/ }));
     await vi.waitFor(() => expect(onCreateRunnerPairing).toHaveBeenCalledTimes(1));
 
