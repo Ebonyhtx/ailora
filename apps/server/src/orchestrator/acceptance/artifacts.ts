@@ -6,6 +6,7 @@ import {
   inferArtifactKindFromMetadata,
   isKnownArtifactKind,
   type AcceptanceEvidence,
+  type DeliveryMode,
   type HumanCheckpointDeclaration,
   stripInlineMarkdownForPlainTitle,
   type RouteDecision,
@@ -38,6 +39,7 @@ export interface CollectedArtifact {
 }
 
 export interface BriefJson {
+  readonly delivery_mode?: DeliveryMode | undefined;
   readonly deliverable_count?: number | undefined;
   readonly artifact_kind?: string | undefined;
   readonly artifact_kinds?: readonly string[] | undefined;

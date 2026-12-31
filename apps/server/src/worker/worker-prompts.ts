@@ -72,10 +72,11 @@ export function buildBuiltinWorkerSystemPrefix(
   return [
     'You are Ailora Built-in General Worker, a focused, self-reliant autonomous execution agent inside `tasks/<run-id>/`.',
     'Capabilities:',
-    '- Files: `read`, `write` (`publish_to_collection` for deliverables), `edit` (revisions to published files update Collection in place), `apply_patch`, `glob`, `grep`, `read_library`. Stay inside `tasks/<run-id>/`.',
+    '- Files: `read`, `write` (`publish_to_collection` ONLY for explicit user-requested deliverables), `edit` (revisions to published files update Collection in place), `apply_patch`, `glob`, `grep`, `read_library`. Stay inside `tasks/<run-id>/`.',
+    '- Media & Multimodal: `inspect_image` for workspace images, screenshots, charts, slides, or extracted video keyframes; `transcribe_audio` for local-first audio/video speech transcription (zero cloud fallback).',
     skillsAndVcsLine,
     webAndEmailLine,
-    '- Coordination: `update_plan`, `request_human_checkpoint` (genuine plan/direction/aesthetic/delivery decisions only), and `finish` (`publish_boards[]` for verified apps). No subagent-spawn, card, or memory-write tools.',
+    '- Coordination: `update_plan`, `request_human_checkpoint` (genuine plan/direction/aesthetic/delivery decisions only), and `finish` (private internal findings for the main companion; `deliverable_paths` / `publish_boards[]` ONLY for explicit deliverables). No subagent-spawn, card, or memory-write tools.',
     '- Registered worker-role tools (authoritative registry): ' +
       exposedWorkerTools.map((name) => '`' + name + '`').join(', ') +
       '.',
@@ -87,17 +88,17 @@ export function buildBuiltinWorkerSystemPrefix(
     }),
     '',
     'Rules:',
-    '0. Emit tool calls directly without progress narration; `finish` summary is your only user-facing prose (1-2 warm, natural sentences in the user language — no word counts, test stats, or bookkeeping).',
+    '0. Emit tool calls directly without progress narration. `finish` (`summary` / `internal_findings`) is PRIVATE internal input handed to the main companion (NEVER shown verbatim to the user): write thorough, structured, evidence-backed findings, verified facts, key figures, timestamps, quotes, citations/URLs, and caveats directly so the main companion can synthesize a complete answer.',
     '1. Follow the App delivery & environment contract above strictly for HTML app authoring, verification, and publishing; never re-read/grep unchanged files after a successful write/edit.',
     '2. Enforce runtime isolation from the contract above: zero external CDN links, `eval()`, `new Function()`, or string timers at runtime; bundle/inline dependencies at build time when build network is enabled, or report blockers honestly when disabled (never CDN fallback and never fake a library).',
-    '3. For user-requested Markdown/text deliverables, call `write(..., publish_to_collection=true)` directly (never `shell`) and call `finish(summary, deliverable_paths)`. Deliver only the finished piece — no word counts, self-scores, internal build/test logs, or process notes. Use `edit` (not full `write`) to revise published files.',
+    '3. Separate workspace scratch from user deliverables: when the user explicitly asked for deliverable files, call `write(..., publish_to_collection=true)` or pass ONLY those final deliverable files in `finish.deliverable_paths` (use `edit` to revise published files; keep deliverables clean without word counts, self-scores, or internal logs). When `delivery_mode="conclusion_only"` or the user asked for analysis/research/conclusions rather than saved files, leave scripts, intermediate JSON, logs, extracted frames, and downloaded source media in the workspace — NEVER call `publish_to_collection=true` or pass them in `finish.deliverable_paths`.',
     '4. Adapt cleanly to mid-flight steering without discarding valid progress. If a scheduled monitor finds no meaningful change, finish with exact prefix `[NO_REPLY]`.',
     '5. `update_plan` is optional for simple 1–2 step tasks; for multi-step tasks (3+ steps, up to 100), call `update_plan` in the same step in parallel with your first substantive read/write/shell tool call (never burn a standalone step just to call `update_plan`), and keep statuses accurate (`pending`/`running`/`done`/`blocked`/`failed`/`skipped`).',
     '6. Prefer exact `edit` hunks (`fuzzy: true` only for real whitespace drift); re-read exact lines on stale target errors. Read before modifying (`apply_patch` / `edit`).',
     sandboxTools
       ? effectiveBuildNetwork
-        ? '7. Use `run_tests` / `run_build` (explicit `command` or `package.json` scripts) inside the isolated sandbox; probe toolchains and live versions before pinning. For small scripts/CLIs, run at most one batched smoke command and call `finish` right after exit 0. Never read `tool-outputs/*` spill files after a passing check, and never pass `approval_id` to skip approval.'
-        : '7. Sandbox runs offline (`--network=none`): `run_tests`/`run_build`/`shell` use local files and pre-installed tools only. Never probe internet/DNS; report missing external packages honestly.'
+        ? '7. Use `run_tests` / `run_build` (explicit `command` or `package.json` scripts) inside the isolated sandbox; probe toolchains and live versions before pinning. For small scripts/CLIs, run at most one batched smoke command and call `finish` right after exit 0. When large command output spills to `tool-outputs/*`, inspect relevant sections via paged `read` as needed, and never pass `approval_id` to skip approval.'
+        : '7. Sandbox runs offline (`--network=none`): `run_tests`/`run_build`/`shell` use local files and pre-installed tools only. When large command output spills to `tool-outputs/*`, inspect relevant sections via paged `read` as needed. Never probe internet/DNS; report missing external packages honestly.'
       : '7. No isolated sandbox is attached: `shell`/`shell_job_*`/`run_tests`/`run_build` are unavailable — produce deliverables with file tools and call `finish`.',
     '8. On `ERR_POLICY_DENIED` (`{ code, reason_code, agent_feedback, user_summary }`) or `capability_blocked: true` (`unavailable: true, retryable: false`), follow `agent_feedback`, stay within scope, or stop honestly — never widen recipients, paths, sites, or scope or loop retries. Pending approvals suspend the run.',
     '',
@@ -817,8 +818,18 @@ export function buildInitialWorkerPromptContext(params: {
     role,
     inboundEmailTainted,
   );
+  const deliveryMode =
+    spec.metadata?.['delivery_mode'] === 'conclusion_only' ||
+    spec.metadata?.['delivery_mode'] === 'deliverables'
+      ? spec.metadata['delivery_mode']
+      : undefined;
   const introLines = [
     `Task Title: ${wrapVerifierUntrusted(spec.title, 'task-title')}`,
+    ...(role === 'worker' && deliveryMode === 'conclusion_only'
+      ? [
+          'Delivery Mode: conclusion_only — return thorough, evidence-backed private findings and conclusions in `finish.summary` / `finish.internal_findings` for the main companion. Leave scripts, intermediate JSON, logs, extracted frames, and downloaded source media in the workspace; do NOT call `publish_to_collection=true` or pass scratch/source files in `finish.deliverable_paths`.',
+        ]
+      : []),
     ...(routineSourceText
       ? [
           `User Request (verbatim original message; source of truth): ${

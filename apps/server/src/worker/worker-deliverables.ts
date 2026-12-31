@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError, type SubagentRole } from '@ailora/protocol';
-import { guessMimeType, resolveSafeDataPath } from '../config/workspace-fs.js';
+import { resolveSafeDataPath } from '../config/workspace-fs.js';
 import { getLatestAcceptanceCriteria } from '../db/index.js';
 import { projectModelText } from '../llm/projection.js';
 import type {
@@ -19,8 +19,7 @@ import {
   runWorkspaceChecks,
   type AcceptanceResultRecord,
 } from './acceptance.js';
-import { resolveWorkerFile, type WorkerToolsSessionState } from './builtin-tools.js';
-import { isInternalDeliverablePath } from './deliverable-filter.js';
+import type { WorkerToolsSessionState } from './builtin-tools.js';
 import { saveLoopState } from './run-state.js';
 import { recordCheckpointRow, recordWorkerStepRow } from './worker-step-journal.js';
 
@@ -201,98 +200,6 @@ export function extractBoardHtmlFromConfig(configJson: string): string | undefin
   }
 }
 
-export function ensureCollectionDeliverablePublished(
-  spec: WorkerTaskSpec,
-  ctx: WorkerExecutionContext,
-  state: {
-    deliverables: WorkerDeliverable[];
-    writtenPaths: Set<string>;
-  },
-): void {
-  if (!ctx.deskBridge) return;
-  if (state.deliverables.some((d) => Boolean(d.libraryItemId))) return;
-  const hay = `${spec.title} ${spec.intent} ${spec.acceptanceCriteria.join(' ')}`;
-  const taskKind =
-    typeof spec.metadata?.['task_kind'] === 'string' ? spec.metadata['task_kind'] : undefined;
-  const allowAnyDocFile =
-    taskKind === 'document' ||
-    /(?:保存到收藏|存入收藏|收进收藏|归档到收藏|放进收藏|保存到资料库|直接保存|collection|library|撰写|写一篇|报告|文档|整理成|markdown|\.md)/i.test(
-      hay,
-    );
-  const workspacePrefix = `${spec.workspaceSubdir.replace(/^\/+|\/+$/g, '')}/`;
-  const candidates = [...state.writtenPaths]
-    .map((rawPath) => {
-      const normalized = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
-      return normalized.startsWith(workspacePrefix)
-        ? normalized.slice(workspacePrefix.length)
-        : normalized;
-    })
-    .filter((p) => !isInternalDeliverablePath(p))
-    .filter((p) => allowAnyDocFile || /\.(?:md|pdf|docx|xlsx|pptx|csv)$/i.test(p))
-    .map((p) => ({
-      relPosix: p,
-      score:
-        (/\.(md|txt|csv|html)$/i.test(p) ? 4 : 0) +
-        (/\p{Script=Han}/u.test(p) ? 3 : 0) +
-        (p.endsWith('.md') ? 2 : 0),
-    }))
-    .sort((a, b) => b.score - a.score);
-
-  // Publish every plausible deliverable (not just the top-scored one) so a run that
-  // produced `a.md` + `b.html` + `c.png` yields three clickable cards. Bounded to keep
-  // the reply readable; explicitly published files are left untouched.
-  const MAX_AUTO_DELIVERABLES = 24;
-  const chosenList = candidates.slice(0, MAX_AUTO_DELIVERABLES);
-  if (chosenList.length === 0) return;
-  const quotedTitle =
-    chosenList.length === 1 ? hay.match(/[《「]([^》」]{1,80})[》」]/)?.[1]?.trim() : undefined;
-
-  for (const chosen of chosenList) {
-    const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, chosen.relPosix);
-    if (!existsSync(resolved.absPath)) continue;
-    const canonicalPath = resolved.relPosix.replace(/^\/+/, '');
-    const bytes = readFileSync(resolved.absPath);
-    const mime = guessMimeType(resolved.absPath);
-    const artifactKind: WorkerDeliverable['artifactKind'] = mime.includes('html')
-      ? 'html_preview'
-      : mime.includes('markdown') || resolved.absPath.endsWith('.md')
-        ? 'markdown'
-        : 'file';
-    const baseFilename = resolved.absPath.split(/[\\/]/).at(-1) ?? spec.title;
-    const title =
-      quotedTitle && artifactKind === 'markdown'
-        ? quotedTitle.endsWith('.md')
-          ? quotedTitle
-          : `${quotedTitle}.md`
-        : baseFilename;
-
-    const pub = ctx.deskBridge.publishLibraryItem({
-      runId: spec.runId,
-      title,
-      artifactKind,
-      mimeType: mime,
-      bytes,
-      tags: ['worker_deliverable'],
-      sourcePath: canonicalPath,
-    });
-    const deliverable: WorkerDeliverable = {
-      path: canonicalPath,
-      title,
-      artifactKind,
-      mimeType: mime,
-      bytes: bytes.byteLength,
-      libraryItemId: pub.libraryItemId,
-    };
-    const existingIndex = state.deliverables.findIndex((d) => d.path === canonicalPath);
-    if (existingIndex >= 0) {
-      state.deliverables[existingIndex] = deliverable;
-    } else {
-      state.deliverables.push(deliverable);
-    }
-  }
-  ctx.deskBridge.flushEvents();
-}
-
 export function sanitizeWorkerSummary(
   raw: string,
   title: string,
@@ -427,7 +334,6 @@ export async function completeWorkerRun(params: {
       };
     }
   }
-  ensureCollectionDeliverablePublished(spec, ctx, state);
   let record: AcceptanceResultRecord;
   try {
     record = await runWorkerAcceptanceGateChecks({

@@ -218,8 +218,11 @@ export function resolveHumanDeliveryGate(params: {
   readonly workspaceSubdir: string;
 }): HumanDeliveryGateResult {
   const declaredRequired = declaredCheckpoints(params.brief);
-  const briefKinds =
-    params.brief.artifact_kinds && params.brief.artifact_kinds.length > 0
+  const conclusionOnlyNoArtifacts =
+    params.brief.delivery_mode === 'conclusion_only' && params.artifacts.length === 0;
+  const briefKinds = conclusionOnlyNoArtifacts
+    ? []
+    : params.brief.artifact_kinds && params.brief.artifact_kinds.length > 0
       ? params.brief.artifact_kinds
       : params.brief.artifact_kind
         ? [params.brief.artifact_kind]

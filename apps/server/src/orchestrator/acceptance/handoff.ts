@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS,
   SubagentHandoffSchema,
+  clipUntrustedText,
   type AcceptanceEvidence,
+  type DeliveryMode,
   type RouteDecision,
   type RouteReasonCode,
   type SubagentHandoff,
@@ -267,6 +270,9 @@ export function buildStructuredHandoff(params: {
   readonly taskState: TaskAcceptanceStateRow;
   readonly verificationRefs?: readonly string[] | undefined;
   readonly checkpointRefs?: readonly string[] | undefined;
+  /** ADR-0122: thorough evidence-backed private findings handed canonically to main. */
+  readonly internalFindings?: string | undefined;
+  readonly deliveryMode?: DeliveryMode | undefined;
   readonly presentationContext: {
     readonly title: string;
     readonly deliverableTitles: readonly string[];
@@ -317,6 +323,14 @@ export function buildStructuredHandoff(params: {
   })();
   const completedSteps = buildResumeSteps(params.db, params.run.id);
   const attempt = Math.max(0, params.taskState.defect_repair_attempts);
+  const canonicalFindings =
+    typeof params.internalFindings === 'string' && params.internalFindings.trim().length > 0
+      ? clipUntrustedText(
+          projectModelText(params.internalFindings).trim(),
+          SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS,
+        )
+      : undefined;
+  const effectiveDeliveryMode = params.deliveryMode ?? params.brief.delivery_mode;
   const handoff: SubagentHandoff = {
     handoff_id: params.handoffId,
     run_id: params.run.id,
@@ -357,7 +371,8 @@ export function buildStructuredHandoff(params: {
     ...(params.checkpointRefs && params.checkpointRefs.length > 0
       ? { checkpoint_refs: [...params.checkpointRefs].slice(0, 16) }
       : {}),
-    internal_report_ref: `run_context:handoff_internal_report`,
+    ...(canonicalFindings ? { internal_findings: canonicalFindings } : {}),
+    ...(effectiveDeliveryMode ? { delivery_mode: effectiveDeliveryMode } : {}),
     presentation_context: {
       title: safeText(params.presentationContext.title, 240, '这件事'),
       deliverable_titles: params.presentationContext.deliverableTitles

@@ -38,8 +38,12 @@ function deriveInputFromBrief(params: {
   const declaredKinds = (params.brief.artifact_kinds ?? [])
     .map((kind) => (typeof kind === 'string' ? kind.trim() : ''))
     .filter(Boolean);
+  const conclusionOnlyNoArtifacts =
+    params.brief.delivery_mode === 'conclusion_only' && params.artifacts.length === 0;
   let kinds: string[];
-  if (params.artifacts.length > 0) {
+  if (conclusionOnlyNoArtifacts) {
+    kinds = [];
+  } else if (params.artifacts.length > 0) {
     kinds = actualKinds;
   } else if (declaredKinds.length > 0) {
     kinds = declaredKinds;
@@ -48,8 +52,9 @@ function deriveInputFromBrief(params: {
   } else {
     kinds = [];
   }
-  const count =
-    params.artifacts.length > 0
+  const count = conclusionOnlyNoArtifacts
+    ? 0
+    : params.artifacts.length > 0
       ? params.artifacts.length
       : (params.brief.deliverable_count ?? (kinds.length > 0 ? kinds.length : 0));
   const isAppBundle = params.artifacts.some(
@@ -57,6 +62,9 @@ function deriveInputFromBrief(params: {
   );
   const effectiveVerifyDepth = params.verifyDepthOverride ?? params.brief.verify_depth;
   return {
+    ...(params.brief.delivery_mode !== undefined
+      ? { delivery_mode: params.brief.delivery_mode }
+      : {}),
     deliverable_count: count,
     ...(kinds.length > 0 ? { artifact_kinds: kinds } : {}),
     acceptance_criteria: [...params.criteria],
@@ -263,10 +271,15 @@ export function reconcileRoute(params: {
     };
   }
 
-  const persistedHumanReasons =
-    preapprovedExternal && !persistedIsLegacy
-      ? persisted.human_checkpoint_reasons.filter((reason) => reason !== 'external_commitment')
-      : persisted.human_checkpoint_reasons;
+  const conclusionOnlyNoArtifacts =
+    brief.delivery_mode === 'conclusion_only' && artifacts.length === 0;
+  const persistedHumanReasons = !persistedIsLegacy
+    ? persisted.human_checkpoint_reasons.filter(
+        (reason) =>
+          !(preapprovedExternal && reason === 'external_commitment') &&
+          !(conclusionOnlyNoArtifacts && reason === 'human_only_artifact_kind'),
+      )
+    : persisted.human_checkpoint_reasons;
   const candidateHumanReasons = uniqueStrings([
     ...persistedHumanReasons,
     ...derived.human_checkpoint_reasons,

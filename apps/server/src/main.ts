@@ -117,6 +117,7 @@ import {
   alignPresentedHandoffOutcome,
   createInteractionApp,
   presentMainAcceptance,
+  resolvePresentationThreadId,
   ThreadProgressCoordinator,
   type CapabilityBridge,
 } from './interaction/index.js';
@@ -811,6 +812,9 @@ export function startAiloraServer(
         const explicitReminder = request.isReminder;
         const presented = await presentMainAcceptance({
           gateway,
+          db,
+          dataDir: config.dataDir,
+          threadId: resolvePresentationThreadId(db, request.run),
           traceId: request.run.trace_id,
           runId: request.run.id,
           route: request.routeDecision.route,

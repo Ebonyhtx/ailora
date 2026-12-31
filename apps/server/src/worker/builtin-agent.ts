@@ -51,7 +51,6 @@ import {
 import {
   completeWorkerRun,
   computeWorkspaceFingerprint,
-  ensureCollectionDeliverablePublished,
   handlePendingWorkerInterruption,
   sanitizeWorkerSummary,
 } from './worker-deliverables.js';
@@ -84,7 +83,6 @@ import {
 export {
   buildBuiltinWorkerSystemPrefix,
   compactPersistentMessages,
-  ensureCollectionDeliverablePublished,
   formatExistingAppHtmlBlock,
   formatWorkerBrowserRuntimeSection,
   recordWorkerStepRow,

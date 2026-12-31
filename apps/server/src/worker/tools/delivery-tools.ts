@@ -4,7 +4,12 @@ import { z } from 'zod';
 import {
   AiloraError,
   GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS,
+  SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS,
+  TOOL_REGISTRY,
   ToolAppIconSpecSchema,
+  WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS,
+  WORKER_FINISH_SUMMARY_MAX_CHARS,
+  clipUntrustedText,
   normalizeAppIconSpec,
   stripInlineMarkdownForPlainTitle,
 } from '@ailora/protocol';
@@ -476,17 +481,30 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
     }),
 
     finish: tool({
-      description:
-        'Finalize task deliverables, run acceptance self-check, and mark the run ready to conclude. `summary` is a short natural note to the user (one or two sentences about what is ready and where) — never a report, word count, test summary, or process narration. Deliverable files must contain only the finished content the user asked for.',
+      description: TOOL_REGISTRY['finish']!.description,
       inputSchema: z.object({
         summary: z
           .string()
           .min(1)
-          .max(2000)
+          .max(WORKER_FINISH_SUMMARY_MAX_CHARS)
           .describe(
-            'One or two natural sentences for the user about what is ready; no word counts, internal bookkeeping, or engineering report.',
+            'Thorough, evidence-backed private internal findings and conclusions for the main companion to synthesize naturally for the user.',
           ),
-        deliverable_paths: z.array(z.string().min(1)).max(24).optional(),
+        internal_findings: z
+          .string()
+          .min(1)
+          .max(WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS)
+          .optional()
+          .describe(
+            'Optional extended structured findings, citations, data tables, or caveats handed privately to the main companion.',
+          ),
+        deliverable_paths: z
+          .array(z.string().min(1))
+          .max(24)
+          .optional()
+          .describe(
+            'Workspace-relative paths of final user-requested deliverable files for Collection; omit when no files were requested and never include scratch scripts, temp JSON, or raw downloads.',
+          ),
         publish_boards: z
           .array(
             z
@@ -515,7 +533,7 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
           .max(8)
           .optional(),
       }),
-      execute: async ({ summary, deliverable_paths, publish_boards }) => {
+      execute: async ({ summary, internal_findings, deliverable_paths, publish_boards }) => {
         const pendingBriefBefore = getBriefRevisionStatus(ctx.db, spec.runId);
         if (pendingBriefBefore.latest_version > 1 && pendingBriefBefore.pending) {
           return {
@@ -525,6 +543,22 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
           };
         }
         const cleanSummary = projectModelText(summary, { stripXmlTags: true });
+        const cleanInternalFindings =
+          typeof internal_findings === 'string'
+            ? projectModelText(internal_findings, { stripXmlTags: true })
+            : '';
+        const combinedFindings = (() => {
+          if (!cleanInternalFindings) {
+            return clipUntrustedText(cleanSummary, SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS);
+          }
+          if (!cleanSummary || cleanInternalFindings.includes(cleanSummary)) {
+            return clipUntrustedText(cleanInternalFindings, SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS);
+          }
+          return clipUntrustedText(
+            `${cleanSummary}\n\n${cleanInternalFindings}`,
+            SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS,
+          );
+        })();
 
         const boardRequests = [...(publish_boards ?? [])];
         if (spec.metadata?.['task_kind'] === 'interactive_app' && boardRequests.length === 0) {
@@ -957,7 +991,7 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
             error: `任务要求已更新到第 ${pendingBriefAfter.latest_version} 版，尚未确认。请先按下一轮上下文中的最新要求核对产出，再重新调用 finish。`,
           };
         }
-        state.finishSummary = cleanSummary;
+        state.finishSummary = combinedFindings || cleanSummary;
         state.finishAccepted = true;
         withImmediateTx(ctx.db, () => {
           appendAuditLog(ctx.db, {
@@ -973,9 +1007,9 @@ export function createDeliveryTools(toolsCtx: WorkerToolsContext): ToolSet {
           `整理并核验成果`,
           'worker.finish',
           true,
-          cleanSummary,
+          (combinedFindings || cleanSummary).slice(0, 4_000),
           { deliverables: state.deliverables.length },
-          { summary: cleanSummary.slice(0, 60) },
+          { summary: (combinedFindings || cleanSummary).slice(0, 60) },
         );
         return {
           ok: true,

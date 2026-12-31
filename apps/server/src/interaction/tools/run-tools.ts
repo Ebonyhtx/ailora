@@ -253,14 +253,21 @@ export function createRunTools(ctx: InteractionToolsContext): {
             .map((criterion) => cleanDelegateText(criterion))
             .filter((criterion) => criterion.length > 0);
           const combinedCriteria = [...acceptanceCriteria, ...appCriteriaRaw];
+          const deliveryMode = params.appKey ? 'deliverables' : input.delivery_mode;
+          const conclusionOnly =
+            deliveryMode === 'conclusion_only' &&
+            !params.appKey &&
+            normalizedDeliverables.length === 0;
           const taskKind = params.appKey
             ? 'interactive_app'
-            : inferDelegatedTaskKind({
-                goal: goalText,
-                ...(input.deliverables ? { deliverables: input.deliverables } : {}),
-                ...(input.artifact_kind ? { artifactKind: input.artifact_kind } : {}),
-                ...(input.artifact_kinds ? { artifactKinds: input.artifact_kinds } : {}),
-              });
+            : conclusionOnly
+              ? 'research'
+              : inferDelegatedTaskKind({
+                  goal: goalText,
+                  ...(input.deliverables ? { deliverables: input.deliverables } : {}),
+                  ...(input.artifact_kind ? { artifactKind: input.artifact_kind } : {}),
+                  ...(input.artifact_kinds ? { artifactKinds: input.artifact_kinds } : {}),
+                });
           const isAppLike = Boolean(params.appKey) || taskKind === 'interactive_app';
           const runTitle =
             stripInlineMarkdownForPlainTitle(cleanDelegateText(params.runTitle))
@@ -308,15 +315,18 @@ export function createRunTools(ctx: InteractionToolsContext): {
           const deliverableKey =
             params.appKey ?? (taskKind === 'interactive_app' ? 'app' : undefined);
           const normalizedArtifactKind =
-            typeof input.artifact_kind === 'string' && input.artifact_kind.trim().length > 0
+            !conclusionOnly &&
+            typeof input.artifact_kind === 'string' &&
+            input.artifact_kind.trim().length > 0
               ? input.artifact_kind.trim()
               : undefined;
           const normalizedArtifactKinds =
-            input.artifact_kinds !== undefined
+            !conclusionOnly && input.artifact_kinds !== undefined
               ? input.artifact_kinds.map((kind) => kind.trim()).filter((kind) => kind.length > 0)
               : undefined;
           const inferredDocumentKind =
             !isAppLike &&
+            !conclusionOnly &&
             taskKind === 'document' &&
             normalizedDeliverables.length === 0 &&
             normalizedArtifactKind === undefined &&
@@ -341,32 +351,37 @@ export function createRunTools(ctx: InteractionToolsContext): {
             if (d.kind === 'app') return 'static_html';
             return '';
           };
-          const artifactKinds = isAppLike
-            ? ['static_html']
-            : normalizedArtifactKinds !== undefined && normalizedArtifactKinds.length > 0
-              ? normalizedArtifactKinds
-              : normalizedArtifactKind !== undefined
-                ? [normalizedArtifactKind]
-                : normalizedDeliverables.length > 0
-                  ? normalizedDeliverables
-                      .map(inferDeliverableKind)
-                      .filter((kind) => kind.length > 0)
+          const artifactKinds = conclusionOnly
+            ? []
+            : isAppLike
+              ? ['static_html']
+              : normalizedArtifactKinds !== undefined && normalizedArtifactKinds.length > 0
+                ? normalizedArtifactKinds
+                : normalizedArtifactKind !== undefined
+                  ? [normalizedArtifactKind]
+                  : normalizedDeliverables.length > 0
+                    ? normalizedDeliverables
+                        .map(inferDeliverableKind)
+                        .filter((kind) => kind.length > 0)
+                    : inferredDocumentKind
+                      ? [inferredDocumentKind]
+                      : [];
+          const deliverableCount = conclusionOnly
+            ? 0
+            : isAppLike
+              ? 1
+              : normalizedDeliverables.length > 0
+                ? normalizedDeliverables.length
+                : declaredKinds.length > 0
+                  ? declaredKinds.length
                   : inferredDocumentKind
-                    ? [inferredDocumentKind]
-                    : [];
-          const deliverableCount = isAppLike
-            ? 1
-            : normalizedDeliverables.length > 0
-              ? normalizedDeliverables.length
-              : declaredKinds.length > 0
-                ? declaredKinds.length
-                : inferredDocumentKind
-                  ? 1
-                  : 0;
+                    ? 1
+                    : 0;
           const routeFlags = isAppLike
             ? { ...(input.route_flags ?? {}), interactive_semantics: true }
             : input.route_flags;
           const verificationBrief = buildVerificationBrief({
+            ...(deliveryMode !== undefined ? { deliveryMode } : {}),
             deliverableCount,
             ...(normalizedArtifactKind !== undefined && !isAppLike
               ? { artifactKind: normalizedArtifactKind }
@@ -434,6 +449,7 @@ export function createRunTools(ctx: InteractionToolsContext): {
                 spawned.run.id,
                 JSON.stringify({
                   task_kind: taskKind,
+                  ...(deliveryMode !== undefined ? { delivery_mode: deliveryMode } : {}),
                   adapter: workerProfile,
                   runtime_backend: workerProfile,
                   ...(runtimeSelection.target_agent
@@ -458,6 +474,7 @@ export function createRunTools(ctx: InteractionToolsContext): {
                   ...(deliverableKey ? { deliverable_key: deliverableKey } : {}),
                   delegate: {
                     goal: goalText,
+                    ...(deliveryMode !== undefined ? { delivery_mode: deliveryMode } : {}),
                     constraints: normalizedConstraints,
                     acceptance_criteria: combinedCriteria,
                     ...(normalizedStyleNotes.length > 0

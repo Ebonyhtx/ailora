@@ -429,6 +429,8 @@ async function runWorkerAcceptancePipeline(
         ? { verificationRefs: [...extra.verificationRefs] }
         : {}),
       ...(humanCheckpointRefs.length > 0 ? { checkpointRefs: humanCheckpointRefs } : {}),
+      ...(interruptionRes.summary.trim() ? { internalFindings: interruptionRes.summary } : {}),
+      ...(brief.delivery_mode ? { deliveryMode: brief.delivery_mode } : {}),
       presentationContext: {
         title: runtimeSafeTitle(run),
         deliverableTitles: artifacts.map((a) => a.title),
@@ -1327,6 +1329,8 @@ async function runWorkerAcceptancePipeline(
         taskState,
         ...(verificationRefs.length > 0 ? { verificationRefs } : {}),
         ...(humanCheckpointRefs.length > 0 ? { checkpointRefs: humanCheckpointRefs } : {}),
+        ...(res.summary.trim() ? { internalFindings: res.summary } : {}),
+        ...(brief.delivery_mode ? { deliveryMode: brief.delivery_mode } : {}),
         presentationContext: {
           title: runtimeSafeTitle(run),
           deliverableTitles: artifacts.map((a) => a.title),
@@ -1334,13 +1338,6 @@ async function runWorkerAcceptancePipeline(
           isInteractiveApp: interactive,
           userSafeNotes,
         },
-      });
-      writeRunContextJsonValue(db, run.id, 'handoff_internal_report', {
-        summary: res.summary.slice(0, 4000),
-        error_code: res.errorCode ?? null,
-        error_message: res.errorMessage?.slice(0, 1000) ?? null,
-        verification_id: verification?.verification_id ?? null,
-        acceptance_state: acceptanceStatus,
       });
       const presented = await presentStructuredOutcome({
         db,
@@ -1484,6 +1481,8 @@ async function runWorkerAcceptancePipeline(
       taskState,
       ...(verificationRefs.length > 0 ? { verificationRefs } : {}),
       ...(humanCheckpointRefs.length > 0 ? { checkpointRefs: humanCheckpointRefs } : {}),
+      ...(res.summary.trim() ? { internalFindings: res.summary } : {}),
+      ...(brief.delivery_mode ? { deliveryMode: brief.delivery_mode } : {}),
       presentationContext: {
         title: runtimeSafeTitle(run),
         deliverableTitles: failedArtifacts.map((a) => a.title),
@@ -1491,13 +1490,6 @@ async function runWorkerAcceptancePipeline(
         isInteractiveApp: interactiveFailed,
         userSafeNotes: [],
       },
-    });
-    writeRunContextJsonValue(db, run.id, 'handoff_internal_report', {
-      summary: res.summary.slice(0, 4000),
-      error_code: res.errorCode ?? null,
-      error_message: res.errorMessage?.slice(0, 1000) ?? null,
-      verification_id: verification?.verification_id ?? null,
-      acceptance_state: acceptanceStatus,
     });
     const failedPresented = await presentStructuredOutcome({
       db,
@@ -1666,6 +1658,8 @@ async function runWorkerAcceptancePipeline(
           ? [res.errorMessage ?? res.summary].filter(Boolean).slice(0, 2)
           : [],
     taskState,
+    ...(res.summary.trim() ? { internalFindings: res.summary } : {}),
+    ...(brief.delivery_mode ? { deliveryMode: brief.delivery_mode } : {}),
     presentationContext: {
       title: runtimeSafeTitle(run),
       deliverableTitles: failedArtifacts.map((a) => a.title),
@@ -1673,12 +1667,6 @@ async function runWorkerAcceptancePipeline(
       isInteractiveApp: interactiveFailed,
       userSafeNotes: [],
     },
-  });
-  writeRunContextJsonValue(db, run.id, 'handoff_internal_report', {
-    summary: res.summary.slice(0, 4000),
-    error_code: res.errorCode ?? null,
-    error_message: res.errorMessage?.slice(0, 1000) ?? null,
-    acceptance_state: acceptanceStatus,
   });
   const failedPresented = await presentStructuredOutcome({
     db,

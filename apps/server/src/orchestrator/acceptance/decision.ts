@@ -484,6 +484,7 @@ export async function presentSopOutcome(input: {
     artifacts,
     acceptanceEvidence: [],
     taskState,
+    ...(brief.delivery_mode ? { deliveryMode: brief.delivery_mode } : {}),
     presentationContext: {
       title: input.isReminder ? run.title : safeText(run.title, 120, '这件事'),
       deliverableTitles: artifacts.map((artifact) => artifact.title),

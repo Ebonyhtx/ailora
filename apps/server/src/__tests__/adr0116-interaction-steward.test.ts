@@ -772,7 +772,7 @@ describe('ADR-0116 Stage 1 Worker B: Steward compaction, memory dedupe, KV prefi
     }
   });
 
-  it('K5-Sidecar + K2-Main: acceptance presentation calls gateway with scenario quick and MainTurnRouter forwards prefixSha256', async () => {
+  it('K5-Presentation + K2-Main: acceptance presentation calls gateway on dialogue scenario with observer sidecar admission and MainTurnRouter forwards prefixSha256', async () => {
     const capturedCalls: Array<Record<string, unknown>> = [];
     const mockGateway = {
       isTierReady: () => true,
@@ -828,8 +828,11 @@ describe('ADR-0116 Stage 1 Worker B: Steward compaction, memory dedupe, KV prefi
     });
     expect(presented.errorState).toBeUndefined();
     expect(capturedCalls).toHaveLength(1);
-    expect(capturedCalls[0]?.['scenario']).toBe('quick');
+    expect(capturedCalls[0]?.['tier']).toBe('balanced');
+    expect(capturedCalls[0]?.['scenario']).toBe('dialogue');
     expect(capturedCalls[0]?.['usageScope']).toBe('sidecar');
+    expect(capturedCalls[0]?.['observer']).toBe(true);
+    expect(capturedCalls[0]?.['maxOutputTokens']).toBe(4096);
 
     // MainTurnRouter passes deterministic prefixSha256 and thread-scoped cacheKey on main_turn calls.
     const db = createTestDb();

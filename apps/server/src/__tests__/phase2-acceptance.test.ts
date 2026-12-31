@@ -347,18 +347,25 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(adapterState.calls).toBe(1);
       expect(calls).toHaveLength(1);
       expect(calls[0]?.kind).toBe('main');
-      expect(calls[0]?.maxOutputTokens).toBe(300);
-      expect(capturedMainRequest?.maxTotalOutputTokens).toBe(300);
+      expect(calls[0]?.maxOutputTokens).toBe(4096);
+      expect(capturedMainRequest?.maxTotalOutputTokens).toBe(4096);
       expect(capturedMainSystem).toContain('Main-Agent acceptance/presentation turn');
       expect(capturedMainSystem).not.toContain('MainTurnResponse');
       expect(capturedMainSystem).not.toContain('Direct-Turn Structured Response Contract');
-      expect(calls[0]?.raw).not.toContain('Worker raw report');
-      expect(calls[0]?.raw).not.toContain('run_secret');
+      // ADR-0122: worker internal_findings are handed privately to main inside explicit untrusted
+      // delimiters, while user-visible messages never expose raw worker reports or internal IDs.
+      expect(calls[0]?.raw).toContain('trust=\\"untrusted\\"');
+      expect(calls[0]?.raw).toContain('worker://handoff/');
 
       const after = h.store.requireRun(run.id);
       expect(after.status).toBe('completed');
       expect(after.acceptance_status).toBe('surface_only_unverified');
       expect(after.summary_md).toBe('「写一份简单文档」已经做好了。');
+      const threadMsgs = h.db
+        .prepare("SELECT content_json FROM messages WHERE thread_id = 'thread_main'")
+        .all() as Array<{ content_json: string }>;
+      expect(threadMsgs.map((m) => m.content_json).join(' ')).not.toContain('Worker raw report');
+      expect(threadMsgs.map((m) => m.content_json).join(' ')).not.toContain('run_secret');
 
       const presentationRequests = records as Array<{
         routeDecision: { route: string };
@@ -578,13 +585,13 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       const mainCall = calls.find((c) => c.kind === 'main');
       expect(evaluatorCall?.maxOutputTokens).toBe(4096);
       expect(evaluatorCall?.raw).toContain('evaluation_packet');
-      expect(mainCall?.maxOutputTokens).toBe(600);
+      expect(mainCall?.maxOutputTokens).toBe(4096);
       const evaluatorRequest = gatewayRequests.find((r) => r.kind === 'evaluator');
       const mainRequest = gatewayRequests.find((r) => r.kind === 'main');
       expect(evaluatorRequest?.maxOutputTokens).toBe(4096);
-      expect(mainRequest?.maxOutputTokens).toBe(600);
-      expect(mainRequest?.maxTotalOutputTokens).toBe(600);
-      expect(mainRequest?.scenario).toBe('quick');
+      expect(mainRequest?.maxOutputTokens).toBe(4096);
+      expect(mainRequest?.maxTotalOutputTokens).toBe(4096);
+      expect(mainRequest?.scenario).toBe('dialogue');
       // ADR-0116: brief.verify_depth === 'deep' routes the clean-room evaluator to the deep/creation tier.
       expect(evaluatorRequest?.scenario).toBe('creation');
 

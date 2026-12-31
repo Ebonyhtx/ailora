@@ -17,12 +17,10 @@ import {
   WorkerRegistry,
   buildWorkspaceRepoMap,
   createBuiltinWorkerTools,
-  ensureCollectionDeliverablePublished,
   findDeclaredWorkspaceChecks,
   readRunContextJson,
   runWorkspaceChecks,
   type WorkerAdapter,
-  type WorkerDeliverable,
 } from '../worker/index.js';
 
 type MockResponse = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
@@ -1148,22 +1146,34 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       mkdirSync(workspace, { recursive: true });
       const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
 
-      const written = new Set<string>();
+      const deliverablePaths: string[] = [];
       for (let i = 1; i <= 10; i += 1) {
         const filename = `章${i}.md`;
         writeFileSync(join(workspace, filename), `# 第 ${i} 章\n\n正文 ${i}。\n`, 'utf8');
-        written.add(filename);
+        deliverablePaths.push(filename);
       }
-      const publishState = {
-        deliverables: [] as WorkerDeliverable[],
-        writtenPaths: written,
-      };
-      ensureCollectionDeliverablePublished(
+      // ADR-0122: explicit publication via finish.deliverable_paths publishes all 10 declared
+      // deliverables into Collection (replacing heuristic workspace auto-publishing).
+      const session = createBuiltinWorkerTools(
         h.specFor(run.id, { title: '十份稿件', intent: '写十份 Markdown 文档并收进收藏' }),
-        { dataDir: h.dir, deskBridge: bridge } as never,
-        publishState as never,
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          deskBridge: bridge,
+        },
       );
-      const published = publishState.deliverables.filter((d) => Boolean(d.libraryItemId));
+      const finishRes = (await (
+        session.tools.finish!.execute as unknown as (input: unknown) => Promise<{ ok: boolean }>
+      )({
+        summary: '十份稿件已完成。',
+        deliverable_paths: deliverablePaths,
+      })) as { ok: boolean };
+      expect(finishRes.ok).toBe(true);
+      const published = session.state.deliverables.filter((d) => Boolean(d.libraryItemId));
       expect(published).toHaveLength(10);
       const countRow = h.db
         .prepare('SELECT COUNT(*) AS cnt FROM library_items WHERE source_run_id = ?')

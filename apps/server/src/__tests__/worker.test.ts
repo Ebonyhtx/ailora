@@ -50,7 +50,6 @@ import {
   containsCspBlockedEval,
   createBuiltinWorkerTools,
   createDefaultExternalAdapters,
-  ensureCollectionDeliverablePublished,
   isInternalDeliverablePath,
   shouldExposeWorkerSessionTool,
   spillLargeToolOutput,
@@ -2592,30 +2591,16 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       const writeOut = (await (first.tools.write!.execute as Exec)({
         path: 'auto-notes.md',
         content: '# 自动稿\n\n第一版。',
+        publish_to_collection: true,
       })) as { ok: boolean };
       expect(writeOut.ok).toBe(true);
-      // Simulate the end-of-attempt auto-publish path; writtenPaths holds the leading-slash
-      // workspace-relative path returned by resolveWorkerFile.
       const canonicalPath = `tasks/${h.runId}/auto-notes.md`;
       expect([...first.state.writtenPaths]).toContain(`/${canonicalPath}`);
-      // A same-session deliverable already keyed by the canonical path must be replaced in
-      // place, never duplicated under a differently normalized path.
-      first.state.deliverables.push({
-        path: canonicalPath,
-        title: 'auto-notes.md',
-        artifactKind: 'markdown',
-        mimeType: 'text/markdown',
-        bytes: 0,
-      });
-      ensureCollectionDeliverablePublished(spec, ctx, first.state);
       expect(first.state.deliverables).toHaveLength(1);
       const published = first.state.deliverables[0];
       expect(published?.path).toBe(canonicalPath);
       const publishedId = published?.libraryItemId ?? '';
       expect(publishedId).toBeTruthy();
-      // Auto-publishing again once the Collection item exists is a no-op.
-      ensureCollectionDeliverablePublished(spec, ctx, first.state);
-      expect(first.state.deliverables).toHaveLength(1);
       const row = h.db
         .prepare('SELECT tags_json FROM library_items WHERE id = ?')
         .get(publishedId) as { tags_json: string };
@@ -3386,7 +3371,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
-  it('auto-publishes every produced deliverable into Collection, not just the first', async () => {
+  it('publishes every explicitly nominated deliverable into Collection while filtering internal RESULT.md', async () => {
     const h = setupWorkerHarness();
     try {
       const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
@@ -3397,19 +3382,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       writeFileSync(join(workspace, 'data.csv'), 'day,water\n1,8', 'utf8');
       writeFileSync(join(workspace, 'RESULT.md'), '# 内部记录\n\n不该自动发布。', 'utf8');
 
-      const state = {
-        deliverables: [] as Array<{
-          path: string;
-          title: string;
-          artifactKind: string;
-          mimeType: string;
-          bytes: number;
-          libraryItemId?: string;
-        }>,
-        writtenPaths: new Set(['essay.md', 'deck.html', 'data.csv', `/tasks/${h.runId}/RESULT.md`]),
-      };
-
-      ensureCollectionDeliverablePublished(
+      const session = createBuiltinWorkerTools(
         {
           runId: h.runId,
           threadId: 'thread_main',
@@ -3425,16 +3398,30 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           timeoutMs: 60_000,
           inputRefs: [],
         },
-        { dataDir: h.dir, deskBridge: bridge } as never,
-        state as never,
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          deskBridge: bridge,
+        },
       );
+      const finishRes = (await (
+        session.tools.finish!.execute as unknown as (input: unknown) => Promise<{ ok: boolean }>
+      )({
+        summary: '已完成多文件交付。',
+        deliverable_paths: ['essay.md', 'deck.html', 'data.csv', 'RESULT.md'],
+      })) as { ok: boolean };
+      expect(finishRes.ok).toBe(true);
 
-      const published = state.deliverables.filter((d) => Boolean(d.libraryItemId));
+      const published = session.state.deliverables.filter((d) => Boolean(d.libraryItemId));
       expect(published).toHaveLength(3);
       const rows = h.db
         .prepare('SELECT title FROM library_items WHERE source_run_id = ? ORDER BY created_at ASC')
         .all(h.runId) as Array<{ title: string }>;
-      expect(rows.map((r) => r.title).sort()).toEqual(['data.csv', 'deck.html', 'essay.md']);
+      expect(rows.map((r) => r.title).sort()).toEqual(['data.csv', 'deck.html', '茶烟']);
       expect(isInternalDeliverablePath('RESULT.md')).toBe(true);
       expect(isInternalDeliverablePath('./result.md')).toBe(true);
       expect(isInternalDeliverablePath(' RESULT.md ')).toBe(true);

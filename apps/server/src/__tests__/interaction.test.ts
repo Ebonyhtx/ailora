@@ -6289,7 +6289,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       expect(simpleFallback.errorState).toEqual({ code: 'turn_response_invalid', retryable: true });
       expect(simpleFallback.presentationText).toBe('');
       expect(captureCalls.length).toBe(2);
-      expect(captureCalls[0]?.maxOutputTokens).toBe(300);
+      expect(captureCalls[0]?.maxOutputTokens).toBe(4096);
       expect(captureCalls[0]?.abortSignal).toBeTruthy();
       expect(captureCalls[0]?.observer).toBe(true);
       expect(captureCalls[0]?.usageScope).toBe('sidecar');
@@ -6330,7 +6330,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         runtimeAction: 'deliver',
         runtimeSafeSummaryKey: 'delivered_interactive_app',
       });
-      expect(complexCalls[0]?.maxOutputTokens).toBe(600);
+      expect(complexCalls[0]?.maxOutputTokens).toBe(4096);
       expect(complexOk.errorState).toBeUndefined();
       expect(complexOk.action).toBe('deliver');
       expect(complexOk.safeSummaryKey).toBe('delivered_interactive_app');

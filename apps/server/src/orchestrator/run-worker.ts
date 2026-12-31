@@ -71,6 +71,7 @@ import {
 import {
   ACCEPTANCE_BUDGET_RESUME_DELIVERABLES_KEY,
   ACCEPTANCE_PENDING_GATE_DELIVERABLES_KEY,
+  parseBrief,
   persistApprovalBlockedHandoff,
   persistBrowserTakeoverBlockedHandoff,
   persistCheckpointBlockedHandoff,
@@ -1526,7 +1527,12 @@ export class RunWorker {
         };
       }
 
-      if (res.status === 'completed' && adapterKind !== 'builtin' && !abortSignal.aborted) {
+      if (
+        res.status === 'completed' &&
+        adapterKind !== 'builtin' &&
+        !abortSignal.aborted &&
+        parseBrief(activeRun).delivery_mode !== 'conclusion_only'
+      ) {
         this.publishUnpublishedArtifacts(run.id, workspaceSubdir, res.artifacts);
       }
 
