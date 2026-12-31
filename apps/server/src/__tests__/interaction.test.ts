@@ -393,7 +393,8 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         'Good morning, desk is quiet.',
       );
 
-      // 3. Durable Handoff spawns a Run immediately without blocking
+      // 3. Retired /run fast path now routes directly through unified AgentLoop (ADR-0123);
+      //    async subagent delegation goes through `spawn_subagent`.
       const runTurn = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',
         headers: authHeaders,
@@ -405,10 +406,10 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(runTurn.status).toBe(201);
       const runJson = (await runTurn.json()) as {
         kind: string;
-        run: { id: string; status: string };
+        replyMessage?: { content_json: string };
       };
-      expect(runJson.kind).toBe('durable_run');
-      expect(runJson.run.status).toBe('queued');
+      expect(runJson.kind).toBe('direct_reply');
+      expect(runJson.replyMessage).toBeTruthy();
 
       // Settings WCAG AA rejection on bad custom palette
       const badSettings = await ctx.app.request('/api/settings', {
@@ -604,31 +605,24 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         onBlocksEmitted: (blks) => emittedBlocks.push(...blks),
       });
       expect(Object.keys(tools)).toEqual([
-        'manage_plugin',
-        'present_question',
-        'present_setup_card',
-        'present_media',
-        'delegate_worker',
-        'update_companion_name',
-        'tidy_memory',
-        'update_preference',
-        'propose_personality_edit',
-        'steer_worker',
-        'inspect_worker',
-        'read_webpage',
-        'recall_messages',
-        'recall_episodes',
-        'recall_run_logs',
-        'manage_collection_trash',
-        'manage_watch',
-        'manage_commitment',
+        'recall',
+        'memory',
+        'present',
+        'manage_goals',
+        'manage_schedules',
+        'manage_plugins',
+        'web_fetch',
+        'spawn_subagent',
+        'send_message',
+        'manage_subagents',
       ]);
 
       type Exec = (input: unknown) => Promise<unknown>;
       const exec = (t: { execute?: unknown }, input: unknown) => (t.execute as Exec)(input);
 
       // Rejects <2 concrete options cleanly
-      const badQ = (await exec(tools.present_question!, {
+      const badQ = (await exec(tools.present!, {
+        kind: 'question',
         card_kind: 'question',
         title: '空卡片',
         options: [{ id: 'only_one', label: '只有一个' }],
@@ -636,7 +630,8 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(badQ.ok).toBe(false);
 
       // Multi-question card persists to interaction_cards with blocks_presence=0 & deduplicates second card in same turn
-      const goodQ = (await exec(tools.present_question!, {
+      const goodQ = (await exec(tools.present!, {
+        kind: 'question',
         card_kind: 'form',
         title: '一起确认两件事',
         questions: [
@@ -661,9 +656,11 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(goodQ.ok).toBe(true);
       expect(goodQ.question_count).toBe(2);
 
-      const secondQ = (await exec(tools.present_question!, {
+      const secondQ = (await exec(tools.present!, {
+        kind: 'question',
         card_kind: 'theme',
         title: '冗余卡片',
+        prompt: '挑一张喜欢的底色',
       })) as { ok: boolean; deduplicated?: boolean };
       expect(secondQ.ok).toBe(false);
       expect(secondQ.deduplicated).toBe(true);
@@ -764,9 +761,11 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         traceId: 'tr_b',
         flushEvents: () => undefined,
       });
-      await exec(bTools.present_question!, {
+      await exec(bTools.present!, {
+        kind: 'question',
         card_kind: 'question',
         title: '支线问题',
+        prompt: '继续还是先放着？',
         options: [
           { id: 'y', label: '继续' },
           { id: 'n', label: '先放着' },
@@ -1403,10 +1402,12 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
                       {
                         type: 'tool-call',
                         toolCallId: 'tc_q1',
-                        toolName: 'present_question',
+                        toolName: 'present',
                         input: JSON.stringify({
+                          kind: 'question',
                           card_kind: 'question',
                           title: '桌上确认',
+                          prompt: '今晚几点睡？',
                           options: [
                             { id: 'a', label: '今晚 23:00' },
                             { id: 'b', label: '先观察几天' },
@@ -1488,13 +1489,13 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       type ExecTool = {
         execute?: (args: Record<string, unknown>, opts: unknown) => Promise<unknown>;
       };
-      const watchOut = (await (tools.manage_watch as ExecTool).execute!(
+      const watchOut = (await (tools.manage_goals as ExecTool).execute!(
         { action: 'create', title: '健康与作息', subtitle: '23:30 睡 · 7:00 起' },
         {},
       )) as { ok: boolean; goal_id: string };
       expect(watchOut.ok).toBe(true);
 
-      const commitOut = (await (tools.manage_commitment as ExecTool).execute!(
+      const commitOut = (await (tools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_once',
           title: '五分钟后喝水',
@@ -1507,7 +1508,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(commitOut.cron_expr).toBe('@once');
 
       // A plain one-shot reminder belongs to 约定 only; it must NOT invent a Watch goal.
-      const standaloneOut = (await (tools.manage_commitment as ExecTool).execute!(
+      const standaloneOut = (await (tools.manage_schedules as ExecTool).execute!(
         { action: 'create_once', title: '十分钟后起身', delay_minutes: 10 },
         {},
       )) as { ok: boolean; routine_id: string; goal_id: string | null };
@@ -1518,7 +1519,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       );
       // The router uses this marker to keep one-shot reminders out of long-term memory.
       expect(
-        toolEvents.some((e) => e.name === 'manage_commitment' && e.meta?.['one_shot'] === true),
+        toolEvents.some((e) => e.name === 'manage_schedules' && e.meta?.['one_shot'] === true),
       ).toBe(true);
 
       const goalRow = db
@@ -1543,7 +1544,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
 
       // 3. ADR-0067 C3: recurring agent commitments do NOT create a Watch goal unless
       // the user explicitly asks for tracking (track_in_watch: true).
-      const recurringDefault = (await (tools.manage_commitment as ExecTool).execute!(
+      const recurringDefault = (await (tools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_recurring',
           kind: 'agent',
@@ -1567,7 +1568,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect((db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt).toBe(
         1,
       );
-      const recurringOut = (await (tools.manage_commitment as ExecTool).execute!(
+      const recurringOut = (await (tools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_recurring',
           kind: 'agent',
@@ -1609,7 +1610,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(JSON.parse(recurringRoutine.config_json).goal_id).toBeUndefined();
 
       // A second recurring agent task with the same title reuses the existing goal (no duplicate).
-      const recurringReuse = (await (tools.manage_commitment as ExecTool).execute!(
+      const recurringReuse = (await (tools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_recurring',
           kind: 'agent',
@@ -1628,7 +1629,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       );
 
       // Recurring reminders and one-shot agent tasks still never auto-create goals.
-      const recurringReminder = (await (tools.manage_commitment as ExecTool).execute!(
+      const recurringReminder = (await (tools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_recurring',
           kind: 'reminder',
@@ -1639,7 +1640,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       )) as { ok: boolean; routine_id: string; goal_id: string | null };
       expect(recurringReminder.ok).toBe(true);
       expect(recurringReminder.goal_id).toBeNull();
-      const oneShotAgent = (await (tools.manage_commitment as ExecTool).execute!(
+      const oneShotAgent = (await (tools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_once',
           kind: 'agent',
@@ -1663,7 +1664,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       );
 
       // track_in_watch=false opts out of automatic goal creation.
-      const optedOut = (await (tools.manage_commitment as ExecTool).execute!(
+      const optedOut = (await (tools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_recurring',
           kind: 'agent',
@@ -1678,7 +1679,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(optedOut.goal_id).toBeNull();
 
       // Inline tools enforce the same closed-goal guards as HTTP endpoints.
-      const completeWithRoutine = (await (tools.manage_watch as ExecTool).execute!(
+      const completeWithRoutine = (await (tools.manage_goals as ExecTool).execute!(
         {
           action: 'complete',
           goal_id: watchOut.goal_id,
@@ -1702,7 +1703,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         db.prepare("UPDATE goals SET status = 'archived' WHERE id = ?").run(watchOut.goal_id);
         db.prepare('UPDATE routines SET enabled = 0 WHERE id = ?').run(commitOut.routine_id);
       });
-      const resumedClosed = (await (tools.manage_commitment as ExecTool).execute!(
+      const resumedClosed = (await (tools.manage_schedules as ExecTool).execute!(
         { action: 'resume', routine_id: commitOut.routine_id },
         {},
       )) as { ok: boolean; error?: string };
@@ -1715,7 +1716,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           }
         ).enabled,
       ).toBe(0);
-      const blockedCreateOnClosed = (await (tools.manage_commitment as ExecTool).execute!(
+      const blockedCreateOnClosed = (await (tools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_once',
           title: '关闭目标下的提醒',
@@ -1729,7 +1730,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(
         (db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number }).cnt,
       ).toBe(routineCountBeforeClosed);
-      const blockedAttachOnClosed = (await (tools.manage_watch as ExecTool).execute!(
+      const blockedAttachOnClosed = (await (tools.manage_goals as ExecTool).execute!(
         {
           action: 'update',
           goal_id: watchOut.goal_id,
@@ -1753,7 +1754,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         db.prepare("UPDATE goals SET status = 'active' WHERE id = ?").run(watchOut.goal_id);
         db.prepare('UPDATE routines SET enabled = 1 WHERE id = ?').run(commitOut.routine_id);
       });
-      const completeWatch = (await (tools.manage_watch as ExecTool).execute!(
+      const completeWatch = (await (tools.manage_goals as ExecTool).execute!(
         { action: 'complete', goal_id: watchOut.goal_id },
         {},
       )) as { ok: boolean; closed_routine_ids?: string[]; reopened_routine_ids?: string[] };
@@ -1777,13 +1778,13 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         resume_enabled: 1,
       });
       expect(JSON.parse(closedRoutine.config_json).goal_id).toBeUndefined();
-      const resumedLifecycleClosed = (await (tools.manage_commitment as ExecTool).execute!(
+      const resumedLifecycleClosed = (await (tools.manage_schedules as ExecTool).execute!(
         { action: 'resume', routine_id: commitOut.routine_id },
         {},
       )) as { ok: boolean; error?: string };
       expect(resumedLifecycleClosed.ok).toBe(false);
       expect(resumedLifecycleClosed.error).toMatch(/closed/i);
-      const reopenWatch = (await (tools.manage_watch as ExecTool).execute!(
+      const reopenWatch = (await (tools.manage_goals as ExecTool).execute!(
         { action: 'reopen', goal_id: watchOut.goal_id },
         {},
       )) as { ok: boolean; closed_routine_ids?: string[]; reopened_routine_ids?: string[] };
@@ -1975,12 +1976,15 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         execute?: (args: Record<string, unknown>, opts: unknown) => Promise<unknown>;
       };
 
-      const trashRestoreOut = (await (tools.manage_collection_trash as ExecTool).execute!(
-        { action: 'restore', board_id: 'brd_app_1' },
-        {},
-      )) as { ok: boolean; restored_kind: string; id: string };
+      // Under ADR-0123, `manage_collection_trash` is retired from LLM toolsets; Trash restore lives on the HTTP UI endpoint.
+      expect(tools['manage_collection_trash']).toBeUndefined();
+      const trashRestoreRes = await ctx.app.request('/api/boards/brd_app_1/restore', {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      expect(trashRestoreRes.status).toBe(200);
+      const trashRestoreOut = (await trashRestoreRes.json()) as { ok: boolean };
       expect(trashRestoreOut.ok).toBe(true);
-      expect(trashRestoreOut.restored_kind).toBe('app');
 
       const boardsRestored = (await (
         await ctx.app.request('/api/boards', {
@@ -2003,7 +2007,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(((await permDelRes.json()) as { trashed?: boolean }).trashed).toBe(false);
 
       // Direct webpage questions stay in the Turn and use `read_webpage` directly.
-      const pageOut = (await (tools.read_webpage as ExecTool).execute!(
+      const pageOut = (await (tools.web_fetch as ExecTool).execute!(
         { url: 'https://ui.shadcn.com/' },
         {},
       )) as { ok: boolean; title: string };
@@ -2026,7 +2030,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           }),
           nowIsoPolicy,
         );
-      const blockedPage = (await (tools.read_webpage as ExecTool).execute!(
+      const blockedPage = (await (tools.web_fetch as ExecTool).execute!(
         { url: 'https://ui.shadcn.com/' },
         {},
       )) as { ok: boolean; requires_confirmation?: boolean };
@@ -2043,7 +2047,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         sourceKind: 'legacy_migration',
         actorDeviceId: creds.deviceId,
       }).grant;
-      const grantedPage = (await (tools.read_webpage as ExecTool).execute!(
+      const grantedPage = (await (tools.web_fetch as ExecTool).execute!(
         { url: 'https://ui.shadcn.com/' },
         {},
       )) as { ok: boolean; title: string };
@@ -2066,7 +2070,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
 
       // Another host is not covered by the exact-source grant and still asks.
-      const otherHost = (await (tools.read_webpage as ExecTool).execute!(
+      const otherHost = (await (tools.web_fetch as ExecTool).execute!(
         { url: 'https://docs.example.com/' },
         {},
       )) as { ok: boolean; requires_confirmation?: boolean };
@@ -2088,7 +2092,8 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           new Date().toISOString(),
         );
 
-      // The /run control path still creates an explicit durable Worker task.
+      // Under ADR-0123, the /run fast path is retired: both `/run ...` and plain sentences
+      // route cleanly through unified AgentLoop as direct replies unless `spawn_subagent` is invoked.
       const docRes = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',
         headers: authHeaders,
@@ -2098,20 +2103,10 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         }),
       });
       expect(docRes.status).toBe(201);
-      const docOut = (await docRes.json()) as {
-        kind: string;
-        run?: { id: string; status: string };
-      };
-      expect(docOut.kind).toBe('durable_run');
-      expect(docOut.run?.status).toBe('queued');
-      const docMeta = ctx.db
-        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
-        .get(docOut.run!.id) as { value_json: string };
-      // ADR-0113: /run no longer guesses task_kind via prose regexes.
-      expect(JSON.parse(docMeta.value_json).task_kind).toBe('general');
+      const docOut = (await docRes.json()) as { kind: string };
+      expect(docOut.kind).toBe('direct_reply');
 
-      // A plain sentence is no longer dispatched by a semantic regex. With a model that
-      // does not call `delegate_worker`, the turn stays a direct reply.
+      // A plain sentence is never dispatched by a semantic regex; without `spawn_subagent` it stays direct.
       const plainDocRes = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',
         headers: authHeaders,
@@ -2446,7 +2441,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         traceId: 'tr_routine_card',
         flushEvents: () => undefined,
       });
-      const pending = (await (tools.manage_commitment as ExecTool).execute!(
+      const pending = (await (tools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_recurring',
           kind: 'agent',
@@ -2478,7 +2473,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
 
       // A repeated manage_commitment call in the same turn must not emit a second identical
       // routine_setup slip; the existing card is already visible and answers the decision.
-      const duplicateRoutine = (await (tools.manage_commitment as ExecTool).execute!(
+      const duplicateRoutine = (await (tools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_recurring',
           kind: 'agent',
@@ -2504,8 +2499,9 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
 
       // The routine setup slip already presents the permission choice; a second question slip
       // in the same turn must be deduplicated instead of showing two conflicting cards.
-      const duplicateQuestion = (await (tools.present_question as ExecTool).execute!(
+      const duplicateQuestion = (await (tools.present as ExecTool).execute!(
         {
+          kind: 'question',
           card_kind: 'question',
           title: '重复权限询问',
           prompt: '希望它怎么运行？',
@@ -2536,8 +2532,9 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         traceId: 'tr_routine_card_reverse',
         flushEvents: () => undefined,
       });
-      const questionFirst = (await (reverseTools.present_question as ExecTool).execute!(
+      const questionFirst = (await (reverseTools.present as ExecTool).execute!(
         {
+          kind: 'question',
           card_kind: 'question',
           title: '先确认方向',
           prompt: '希望它怎么运行？',
@@ -2549,7 +2546,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         {},
       )) as { ok: boolean };
       expect(questionFirst.ok).toBe(true);
-      const reverseDuplicate = (await (reverseTools.manage_commitment as ExecTool).execute!(
+      const reverseDuplicate = (await (reverseTools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_recurring',
           kind: 'agent',
@@ -2683,7 +2680,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         traceId: 'tr_routine_card_next_turn',
         flushEvents: () => undefined,
       });
-      const askPending = (await (nextTurnTools.manage_commitment as ExecTool).execute!(
+      const askPending = (await (nextTurnTools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_recurring',
           kind: 'agent',
@@ -2747,7 +2744,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         traceId: 'tr_routine_card_cancel_turn',
         flushEvents: () => undefined,
       });
-      const cancelPending = (await (cancelTurnTools.manage_commitment as ExecTool).execute!(
+      const cancelPending = (await (cancelTurnTools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_recurring',
           kind: 'agent',
@@ -2845,7 +2842,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(legacyApiRoutine.sop_id).toBeNull();
 
       // Reminder routines still create immediately without an extra card or goal.
-      const reminder = (await (tools.manage_commitment as ExecTool).execute!(
+      const reminder = (await (tools.manage_schedules as ExecTool).execute!(
         { action: 'create_once', title: '十分钟后起身', delay_minutes: 10 },
         {},
       )) as {
@@ -2883,14 +2880,14 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         traceId: 'tr_watch_links',
         flushEvents: () => undefined,
       });
-      const mainWatch = (await (tools.manage_watch as ExecTool).execute!(
+      const mainWatch = (await (tools.manage_goals as ExecTool).execute!(
         { action: 'create', title: '每日 AI 头条简报', subtitle: '每天早间速览' },
         {},
       )) as { ok: boolean; goal_id: string };
       expect(mainWatch.ok).toBe(true);
 
       // Pending slip previews an existing explicit goal link without creating anything.
-      const pending = (await (tools.manage_commitment as ExecTool).execute!(
+      const pending = (await (tools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_recurring',
           kind: 'agent',
@@ -2992,7 +2989,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         traceId: 'tr_watch_links_branch',
         flushEvents: () => undefined,
       });
-      const branchGoal = (await (branchTools.manage_watch as ExecTool).execute!(
+      const branchGoal = (await (branchTools.manage_goals as ExecTool).execute!(
         { action: 'create', title: '支线关注' },
         {},
       )) as { ok: boolean; goal_id: string };
@@ -3180,12 +3177,12 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
 
       // manage_watch can attach an existing routine to a new goal.
-      const standaloneReminder = (await (tools.manage_commitment as ExecTool).execute!(
+      const standaloneReminder = (await (tools.manage_schedules as ExecTool).execute!(
         { action: 'create_once', title: '十分钟后喝水', delay_minutes: 10 },
         {},
       )) as { ok: boolean; routine_id: string; goal_id: string | null };
       expect(standaloneReminder.goal_id).toBeNull();
-      const attachedGoal = (await (tools.manage_watch as ExecTool).execute!(
+      const attachedGoal = (await (tools.manage_goals as ExecTool).execute!(
         {
           action: 'create',
           title: '健康作息',
@@ -3638,11 +3635,13 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         ).cnt,
       ).toBe(0);
 
-      // The due routine now spawns cleanly into thread_main instead of throwing an FK error.
+      // The due reminder routine enqueues directly into thread_main's inbox (ADR-0123 Lane 3) instead of throwing an FK error.
       const scheduler = new RoutineScheduler(ctx.db, ctx.runStore);
       const ticks = scheduler.tickDueRoutines({ threadId: 'thread_main' });
       const dueTick = ticks.find((tick) => tick.routineId === branchRoutine2.id);
-      expect(dueTick?.spawnedRun?.thread_id).toBe('thread_main');
+      expect(dueTick?.spawnedRun).toBeNull();
+      expect(dueTick?.inboxItem?.thread_id).toBe('thread_main');
+      expect(dueTick?.inboxItem?.kind).toBe('routine_event');
 
       // Deleting a parent goal also deletes routines attached to cascade-deleted subgoals.
       // Unbound routines whose legacy config mentions the goal are unaffected.
@@ -4348,78 +4347,41 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         )
         .run(checkpointRun.id, JSON.stringify(budgetJson), '2026-12-20T00:00:00.000Z');
 
-      // Explicit out-of-band addition raises the cap, extends soft envelope, clears pause reason,
-      // resumes the run and writes an audit row.
-      const resumedRes = await ctx.app.request(`/api/runs/${checkpointRun.id}/resume`, {
+      // ADR-0123 retires `budget_checkpoint` / `additional_budget_usd` on POST /api/runs/:id/resume.
+      const retiredBudgetField = await ctx.app.request(`/api/runs/${checkpointRun.id}/resume`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ additional_budget_usd: 0.5 }),
+      });
+      expect(retiredBudgetField.status).toBe(400);
+
+      // Paused runs still reject mode='redo' (409) and resume cleanly with mode='resume' (200).
+      const rejectedRedoPaused = await ctx.app.request(`/api/runs/${checkpointRun.id}/resume`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ mode: 'redo' }),
+      });
+      expect(rejectedRedoPaused.status).toBe(409);
+
+      const resumedRes = await ctx.app.request(`/api/runs/${checkpointRun.id}/resume`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ mode: 'resume', instruction: '继续完成任务' }),
       });
       expect(resumedRes.status).toBe(200);
       const resumedBody = (await resumedRes.json()) as {
         run: { status: string; max_cost_usd: number };
       };
       expect(resumedBody.run.status).toBe('running');
-      expect(resumedBody.run.max_cost_usd).toBe(1.5);
-      const taskRow = ctx.db
-        .prepare(
-          'SELECT paused_reason, evaluator_budget_json FROM task_acceptance_state WHERE root_run_id = ?',
-        )
-        .get(checkpointRun.id) as { paused_reason: string | null; evaluator_budget_json: string };
-      expect(taskRow.paused_reason).toBeNull();
-      const updatedBudget = JSON.parse(taskRow.evaluator_budget_json) as {
-        user_added: { cost_usd: number };
-        soft: { calls: number; time_ms: number };
-        checkpoint: { state: string; reason?: string };
-      };
-      expect(updatedBudget.user_added.cost_usd).toBe(0.5);
-      expect(updatedBudget.soft.calls).toBe(160);
-      expect(updatedBudget.soft.time_ms).toBe(960_000);
-      expect(updatedBudget.checkpoint).toMatchObject({
-        state: 'continued',
-        reason: 'user_budget_added',
-      });
-      const audit = ctx.db
-        .prepare(
-          "SELECT actor, action, target_ref, metadata_json FROM audit_logs WHERE action = 'run.budget_extended'",
-        )
-        .all() as Array<{
-        actor: string;
-        action: string;
-        target_ref: string;
-        metadata_json: string;
-      }>;
-      expect(audit).toHaveLength(1);
-      expect(audit[0]!.actor).toBe(creds.deviceId);
-      expect(audit[0]!.target_ref).toBe(checkpointRun.id);
-      expect(JSON.parse(audit[0]!.metadata_json)).toMatchObject({
-        additional_budget_usd: 0.5,
-        previous_max_cost_usd: 1,
-        max_cost_usd: 1.5,
-      });
+      expect(resumedBody.run.max_cost_usd).toBe(1);
 
-      // Rejects explicit addition for non-budget pauses and non-paused runs.
-      const normalPaused = makeRun('normal_paused_run');
-      ctx.runStore.transitionRun(normalPaused.id, 'running', { leaseOwner: 'worker-pool' });
-      ctx.runStore.transitionRun(normalPaused.id, 'paused', { reason: 'user_paused' });
-      const rejectedPaused = await ctx.app.request(`/api/runs/${normalPaused.id}/resume`, {
+      // Running run resume is idempotent (200).
+      const idempotentRes = await ctx.app.request(`/api/runs/${checkpointRun.id}/resume`, {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({ additional_budget_usd: 0.5 }),
+        body: JSON.stringify({ mode: 'resume' }),
       });
-      expect(rejectedPaused.status).toBe(409);
-      const rejectedInterrupted = await ctx.app.request(`/api/runs/${checkpointRun.id}/resume`, {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({ mode: 'redo', additional_budget_usd: 0.5 }),
-      });
-      expect(rejectedInterrupted.status).toBe(409);
-      const invalidAmount = await ctx.app.request(`/api/runs/${checkpointRun.id}/resume`, {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({ additional_budget_usd: -1 }),
-      });
-      expect(invalidAmount.status).toBe(400);
+      expect(idempotentRes.status).toBe(200);
     } finally {
       ctx.cleanup();
     }
@@ -6293,7 +6255,7 @@ describe('ADR-0067 routine source prompt', () => {
         sourceMessageId: 'msg_src_1',
         flushEvents: () => undefined,
       });
-      const toolOut = (await (tools.manage_commitment as ExecTool).execute!(
+      const toolOut = (await (tools.manage_schedules as ExecTool).execute!(
         {
           action: 'create_once',
           title: '长提醒',
@@ -7950,9 +7912,7 @@ describe('declarative light interaction blocks (ADR-0080)', () => {
       const listJson = (await listRes.json()) as {
         items: Array<{ id: string; paused_reason?: string | null }>;
       };
-      expect(listJson.items.find((r) => r.id === pausedRun.id)?.paused_reason).toBe(
-        'budget_checkpoint',
-      );
+      expect(listJson.items.find((r) => r.id === pausedRun.id)?.paused_reason).toBe('user_paused');
 
       const detailRes = await ctx.app.request(`/api/runs/${pausedRun.id}`, {
         headers: authHeaders,
@@ -7961,17 +7921,18 @@ describe('declarative light interaction blocks (ADR-0080)', () => {
       const detailJson = (await detailRes.json()) as {
         run: { paused_reason?: string | null; spent_cost_usd?: number; max_cost_usd?: number };
       };
-      expect(detailJson.run.paused_reason).toBe('budget_checkpoint');
-      expect(detailJson.run.spent_cost_usd).toBeCloseTo(0.95, 4);
+      expect(detailJson.run.paused_reason).toBe('user_paused');
+      // Parent (0.72) + child (0.14) subtree cost; retired verifier runs are excluded under ADR-0123.
+      expect(detailJson.run.spent_cost_usd).toBeCloseTo(0.86, 4);
       expect(detailJson.run.max_cost_usd).toBeCloseTo(1.0, 4);
 
-      // Resuming the budget-paused run clears paused_reason in both list and detail responses
-      const resumeBudgetRes = await ctx.app.request(`/api/runs/${pausedRun.id}/resume`, {
+      // Resuming the paused run clears paused_reason in both list and detail responses
+      const resumePausedRes = await ctx.app.request(`/api/runs/${pausedRun.id}/resume`, {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({ mode: 'resume', additional_budget_usd: 2.0 }),
+        body: JSON.stringify({ mode: 'resume' }),
       });
-      expect(resumeBudgetRes.status).toBe(200);
+      expect(resumePausedRes.status).toBe(200);
       const afterResumeList = (await (
         await ctx.app.request('/api/runs', { headers: authHeaders })
       ).json()) as {
@@ -8102,88 +8063,37 @@ describe('declarative light interaction blocks (ADR-0080)', () => {
         input_refs: [],
       });
       ctx.runStore.transitionRun(run.id, 'running', { reason: 'start' });
-      ctx.runStore.transitionRun(run.id, 'paused', { reason: 'budget_checkpoint' });
-      const budgetJson = {
-        version: 1,
-        tier: 'standard',
-        elasticity: 1.0,
-        reference: { calls: 80, time_ms: 480_000 },
-        soft: { calls: 80, time_ms: 480_000, cost_usd: null },
-        hard: { cost_usd: 0.8, remaining_task_usd: 0.8 },
-        consumed: { calls: 80, cost_usd: 0.2, time_ms: 1200 },
-        continuations: 1,
-        user_added: { cost_usd: 0 },
-        checkpoint: {
-          state: 'budget_checkpoint',
-          last_at: nowIso,
-          reason: 'soft_checkpoint_no_progress',
-        },
-      };
-      ctx.db
-        .prepare(
-          `INSERT INTO task_acceptance_state (root_run_id, paused_reason, evaluator_budget_json, updated_at)
-           VALUES (?, 'budget_checkpoint', ?, ?)`,
-        )
-        .run(run.id, JSON.stringify(budgetJson), nowIso);
+      ctx.runStore.transitionRun(run.id, 'paused', {
+        reason: 'user_paused',
+        checkpointState: { paused_reason: 'user_paused', paused_at: nowIso },
+      });
 
-      // Failed budget-extended resume must NOT mutate paused_reason, max_cost_usd, evaluator_budget_json, or audit_logs
+      // Failed resume must NOT mutate run status or paused_reason so a subsequent retry succeeds cleanly.
       const failedRes = await ctx.app.request(`/api/runs/${run.id}/resume`, {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({ mode: 'resume', additional_budget_usd: 1.5 }),
+        body: JSON.stringify({ mode: 'resume', instruction: '继续执行' }),
       });
       expect(failedRes.status).toBe(409);
-      expect(ctx.runStore.requireRun(run.id).max_cost_usd).toBeCloseTo(1.0, 4);
-      const stillBudgetPaused = ctx.db
-        .prepare(
-          'SELECT paused_reason, evaluator_budget_json FROM task_acceptance_state WHERE root_run_id = ?',
-        )
-        .get(run.id) as { paused_reason: string | null; evaluator_budget_json: string };
-      expect(stillBudgetPaused.paused_reason).toBe('budget_checkpoint');
-      const untouchedBudget = JSON.parse(stillBudgetPaused.evaluator_budget_json) as {
-        user_added: { cost_usd: number };
-        checkpoint: { state: string };
-      };
-      expect(untouchedBudget.user_added.cost_usd).toBe(0);
-      expect(untouchedBudget.checkpoint.state).toBe('budget_checkpoint');
-      const auditCountAfterFail = (
-        ctx.db
-          .prepare(
-            "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'run.budget_extended' AND target_ref = ?",
-          )
-          .get(run.id) as { cnt: number }
-      ).cnt;
-      expect(auditCountAfterFail).toBe(0);
+      expect(ctx.runStore.requireRun(run.id).status).toBe('paused');
+      const detailAfterFail = (await (
+        await ctx.app.request(`/api/runs/${run.id}`, { headers: authHeaders })
+      ).json()) as { run: { paused_reason?: string | null } };
+      expect(detailAfterFail.run.paused_reason).toBe('user_paused');
 
-      // Subsequent budget-extended resume succeeds and applies +1.5 exactly ONCE
+      // Subsequent resume succeeds cleanly and clears paused_reason.
       allowResume = true;
       const okRes = await ctx.app.request(`/api/runs/${run.id}/resume`, {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({ mode: 'resume', additional_budget_usd: 1.5 }),
+        body: JSON.stringify({ mode: 'resume', instruction: '继续执行' }),
       });
       expect(okRes.status).toBe(200);
-      expect(ctx.runStore.requireRun(run.id).max_cost_usd).toBeCloseTo(2.5, 4);
-      const clearedRow = ctx.db
-        .prepare(
-          'SELECT paused_reason, evaluator_budget_json FROM task_acceptance_state WHERE root_run_id = ?',
-        )
-        .get(run.id) as { paused_reason: string | null; evaluator_budget_json: string };
-      expect(clearedRow.paused_reason).toBeNull();
-      const extendedBudget = JSON.parse(clearedRow.evaluator_budget_json) as {
-        user_added: { cost_usd: number };
-        checkpoint: { state: string };
-      };
-      expect(extendedBudget.user_added.cost_usd).toBeCloseTo(1.5, 4);
-      expect(extendedBudget.checkpoint.state).toBe('continued');
-      const auditCountAfterOk = (
-        ctx.db
-          .prepare(
-            "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'run.budget_extended' AND target_ref = ?",
-          )
-          .get(run.id) as { cnt: number }
-      ).cnt;
-      expect(auditCountAfterOk).toBe(1);
+      expect(ctx.runStore.requireRun(run.id).status).toBe('running');
+      const detailAfterOk = (await (
+        await ctx.app.request(`/api/runs/${run.id}`, { headers: authHeaders })
+      ).json()) as { run: { paused_reason?: string | null } };
+      expect(detailAfterOk.run.paused_reason ?? null).toBeNull();
     } finally {
       ctx.cleanup();
     }

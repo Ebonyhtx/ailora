@@ -217,7 +217,7 @@ describe('ADR-0045 untrusted external content ingress boundaries', () => {
       expect(content).toContain('&lt;/EXTERNAL_DATA &gt;');
       expect(content).not.toContain('\n</EXTERNAL_DATA >');
 
-      const listed = await runTool(tools.mcp_list_tools!, { server_name: 'External MCP' });
+      const listed = await runTool(tools.mcp!, { action: 'list', server: 'External MCP' });
       expect(listed['ok']).toBe(true);
       expect(String(listed['name'] ?? '')).toContain('&lt;/EXTERNAL_DATA &gt;');
       expect(String(listed['name'] ?? '')).not.toContain('\n</EXTERNAL_DATA >');
@@ -233,9 +233,10 @@ describe('ADR-0045 untrusted external content ingress boundaries', () => {
       expect(listedTools[0]?.description).toContain('</external_data>');
       expect(listedTools[0]?.input_schema).toContain('&lt;/EXTERNAL_DATA &gt;');
 
-      const called = await runTool(tools.mcp_call!, {
-        server_name: 'External MCP',
-        tool_name: 'search',
+      const called = await runTool(tools.mcp!, {
+        action: 'call',
+        server: 'External MCP',
+        tool: 'search',
         args: { q: 'x' },
       });
       expect(called['ok'], JSON.stringify(called)).toBe(true);
@@ -244,9 +245,10 @@ describe('ADR-0045 untrusted external content ingress boundaries', () => {
       expect(result).toContain('&lt;/EXTERNAL_DATA &gt;');
       expect(result.endsWith('</external_data>')).toBe(true);
 
-      const failedCall = await runTool(tools.mcp_call!, {
-        server_name: 'External MCP',
-        tool_name: 'search',
+      const failedCall = await runTool(tools.mcp!, {
+        action: 'call',
+        server: 'External MCP',
+        tool: 'search',
         args: { fail: true },
       });
       expect(failedCall['ok']).toBe(false);
@@ -256,7 +258,31 @@ describe('ADR-0045 untrusted external content ingress boundaries', () => {
       expect(failedError).not.toContain('\n</EXTERNAL_DATA >');
       expect(failedError.endsWith('</external_data>')).toBe(true);
 
-      const browsed = await runTool(tools.browser!, {
+      const browserTools = createBuiltinWorkerTools(
+        createWorkerSpec('run_untrusted'),
+        {
+          db,
+          dataDir: dir,
+          gateway: {} as ModelGateway,
+          approvalGate,
+          httpConnector: httpConnector as never,
+          mcpManager: mcpManager as never,
+          browserSessionManager: browserSessionManager as never,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          onStepFinish: (step) => {
+            finishedSteps.push({
+              capability: step.capability,
+              name: step.name,
+              ...(step.detailMd !== undefined ? { detailMd: step.detailMd } : {}),
+              ...(step.meta !== undefined ? { meta: step.meta } : {}),
+            });
+          },
+        },
+        { template: 'browser' },
+      ).tools;
+
+      const browsed = await runTool(browserTools.browser!, {
         action: 'inspect_url',
         url: 'https://example.com/page',
       });

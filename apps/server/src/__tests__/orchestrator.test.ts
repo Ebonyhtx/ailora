@@ -720,7 +720,9 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
       expect(store.requireRun(run.id).status).toBe('paused');
       expect(
         (
-          db.prepare('SELECT COUNT(*) AS cnt FROM subagent_handoffs WHERE run_id = ?').get(run.id) as {
+          db
+            .prepare('SELECT COUNT(*) AS cnt FROM subagent_handoffs WHERE run_id = ?')
+            .get(run.id) as {
             cnt: number;
           }
         ).cnt,

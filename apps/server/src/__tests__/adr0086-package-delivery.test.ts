@@ -827,7 +827,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(TOOL_REGISTRY['package_install']).toBeUndefined();
     expect(TOOL_REGISTRY['web_fetch']?.description).toContain('50,000');
     expect(TOOL_REGISTRY['web_fetch']?.description).toContain(
-      'not a workspace file or package downloader',
+      'not a workspace file/package downloader',
     );
 
     const mainContract = formatAppDeliveryContractForMain();
@@ -853,17 +853,16 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       dataDir: h.dir,
       flushEvents: () => undefined,
     });
-    expect(interactionTools['delegate_worker']?.description).toBe(
-      TOOL_REGISTRY['delegate_worker']?.description,
+    expect(interactionTools['spawn_subagent']?.description).toBe(
+      TOOL_REGISTRY['spawn_subagent']?.description,
     );
-    expect(interactionTools['delegate_worker']?.description).toContain(mainContract);
 
-    expect(AILORA_HANDBOOK_VERSION).toBe('1.20.0');
+    expect(AILORA_HANDBOOK_VERSION).toBe('2.0.0');
     expect(AILORA_SELF_HANDBOOK).toContain(mainContract);
     expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain(mainContract);
     const docsHandbook = readFileSync(resolve(ROOT, 'docs/18-ailora-self-handbook.md'), 'utf8');
-    expect(docsHandbook).toContain('1.20.0');
-    expect(docsHandbook).toContain('generic isolated build sandbox');
+    expect(docsHandbook).toContain('AILORA_HANDBOOK_VERSION');
+    expect(docsHandbook).toContain('publish');
     expect(docsHandbook).toContain('APP_DELIVERY_CONTRACT');
 
     const workerEnabledPrefix = buildBuiltinWorkerSystemPrefix(true, true);
@@ -961,7 +960,11 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
           timeout_sec: 10,
         });
       }
-      return toolResponse('finish', { summary: 'Built artifacts across 4 shell build steps' });
+      return toolResponse('send_message', {
+        to: 'main',
+        kind: 'done',
+        content: 'Built artifacts across 4 shell build steps',
+      });
     });
     const mutateRes = await adapter.execute(
       makeWorkerSpec(mutateRun.id, 'Mutating build test', 'Run multi-step build'),
@@ -1588,7 +1591,6 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(postBrokerRes.status).toBe('failed');
     expect(postBrokerRes.errorCode).toBe('ERR_WORKER_CAPABILITY_BLOCKED');
     expect(postBrokerPrompts.join('\n')).not.toContain('<loop_breaker');
-
   });
 
   it('unwinds aborted, externally interrupted, and watchdog-failed root runs cleanly without TDZ ReferenceError or bogus crash replies', async () => {
@@ -1658,9 +1660,9 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     const h = createHarness();
     const adapter = new BuiltinGeneralWorkerAdapter();
 
-    // (a) round >= 1 (!appMode): Round 0 writes package.json; Round 1 calls package_install
-    // (blocked) + outputs honest prose inside the SAME maxSteps=6 generateText call ->
-    // MUST return status='failed', errorCode='ERR_WORKER_CAPABILITY_BLOCKED' (never 'completed').
+    // (a) round >= 1 (!appMode): Step 1 writes package.json; Step 2 calls shell (blocked);
+    // Step 3 outputs honest blocker prose -> MUST return status='failed',
+    // errorCode='ERR_WORKER_CAPABILITY_BLOCKED' (never 'completed').
     const sameRoundRun = spawnWorkerRun(h.store, 'cap:sameround:r1');
     let sameRoundStep = 0;
     const sameRoundGateway = createMockGateway(h, async () => {
@@ -1672,9 +1674,6 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         });
       }
       if (sameRoundStep === 2) {
-        return textResponse('已写入 package.json，下一步安装依赖。');
-      }
-      if (sameRoundStep === 3) {
         return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
       }
       return textResponse('当前部署未开启受控包安装网络，无法安装 Three.js 依赖。');
@@ -1698,7 +1697,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(sameRoundRes.summary).toContain('未开启受控包安装网络');
 
     // (b) Mid-flight steer queued before post-capability_blocked prose must NOT be dropped by
-    // exit-guard checks and must arrive via <mid_flight_steer> on the next round.
+    // exit-guard checks and must arrive via step-boundary <main_instruction_update> on the next step.
     const steerRun = spawnWorkerRun(h.store, 'cap:steer:preserved');
     const pendingSteers: Array<{
       readonly id: string;
@@ -1715,7 +1714,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
       }
       if (steerCall === 2) {
-        // Queue a user steer while the model is finishing its blocker prose in Round 0.
+        // Queue a user steer while the model is finishing its blocker prose.
         pendingSteers.push({
           id: 'steer_canvas_1',
           runId: steerRun.id,
@@ -1724,7 +1723,11 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         });
         return textResponse('未开启受控包源，无法安装 Three.js。');
       }
-      return toolResponse('finish', { summary: '已按你的补充改用原生 Canvas 2D 完成。' });
+      return toolResponse('send_message', {
+        to: 'main',
+        kind: 'done',
+        content: '已按你的补充改用原生 Canvas 2D 完成。',
+      });
     });
     const steerRes = await adapter.execute(
       makeWorkerSpec(steerRun.id, 'Steer pivot', 'Build 3D scene'),
@@ -1741,7 +1744,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       },
     );
     expect(steerRes.status).toBe('completed');
-    expect(steerPrompts.join('\n')).toContain('<mid_flight_steer>');
+    expect(steerPrompts.join('\n')).toContain('<main_instruction_update');
     expect(steerPrompts.join('\n')).toContain('改用原生 Canvas 2D，不用 Three.js');
 
     // (c) Mixed read('package.json') + blocked package_install in the same round must NOT
@@ -1885,9 +1888,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       expect(calls).toBe(3);
     }
 
-    // (b) Post-block write pivot WITHOUT finish in Round 0 (package_install -> write -> read -> prose)
-    // genuinely exercises `roundEndedCapabilityBlocked` / `madeProgressAfterBlock`: even with a
-    // trailing read + prose, workspace mutation strictly after the block clears the block so Round 1 finishes.
+    // (b) Post-block write pivot (shell blocked -> write -> read -> prose): workspace mutation
+    // strictly after the block clears capabilityBlockedRounds so trailing read + prose completes cleanly.
     const pivotRun = spawnWorkerRun(h.store, 'cap:oneround:pivot');
     let pivotCall = 0;
     const pivotGateway = createMockGateway(h, async () => {
@@ -1901,10 +1903,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         });
       }
       if (pivotCall === 3) return toolResponse('read', { path: 'notes.md' });
-      if (pivotCall === 4) {
-        return textResponse('已改用无需第三方依赖的本地文档方案，接下来确认并结束。');
-      }
-      return toolResponse('finish', { summary: '已改用无需第三方依赖的方案完成。' });
+      return textResponse('已改用无需第三方依赖的本地文档方案完成。');
     });
     const pivotRes = await adapter.execute(
       makeWorkerSpec(pivotRun.id, 'Pivot after block', 'Produce deliverable'),
@@ -1922,7 +1921,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     );
     expect(pivotRes.status).toBe('completed');
     expect(pivotRes.errorCode).toBeUndefined();
-    expect(pivotCall).toBe(5);
+    expect(pivotCall).toBe(4);
 
     // (c) Mid-flight steer to a prose-only answer after a capability-blocked round resets
     // stale capabilityBlockedRounds so the steered prose reply completes cleanly.
@@ -2013,23 +2012,22 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       expect(calls).toBe(4);
     }
 
-    // (b) Same sequence in round >= 1 (after an earlier write round) must NOT fall into the
+    // (b) Same sequence after an earlier write step must NOT fall into the
     // round>=1 natural-prose completion branch.
     const round1Run = spawnWorkerRun(h.store, 'cap:post-read:round1');
     let round1Calls = 0;
     const round1Gateway = createMockGateway(h, async () => {
       round1Calls += 1;
       if (round1Calls === 1) return toolResponse('write', { path: 'init.txt', content: 'init\n' });
-      if (round1Calls === 2) return textResponse('已初始化目录，下一步写入依赖配置并安装。');
-      if (round1Calls === 3) {
+      if (round1Calls === 2) {
         return toolResponse('write', {
           path: 'package.json',
           content: JSON.stringify({ name: 'r1', packageManager: 'pnpm@9.0.0' }),
         });
       }
-      if (round1Calls === 4)
+      if (round1Calls === 3)
         return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
-      if (round1Calls === 5) return toolResponse('read', { path: 'package.json' });
+      if (round1Calls === 4) return toolResponse('read', { path: 'package.json' });
       return textResponse('受控包源未开启，无法完成依赖安装。');
     });
     const round1Res = await adapter.execute(
@@ -2048,7 +2046,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     );
     expect(round1Res.status).toBe('failed');
     expect(round1Res.errorCode).toBe('ERR_WORKER_CAPABILITY_BLOCKED');
-    expect(round1Calls).toBe(6);
+    expect(round1Calls).toBe(5);
 
     // (c) Rule 7 plan bookkeeping after block: write('package.json') -> package_install(blocked)
     // -> update_plan(s1=done, s2=blocked) -> honest prose stays capability-blocked.
@@ -2092,25 +2090,25 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(planRes.errorCode).toBe('ERR_WORKER_CAPABILITY_BLOCKED');
     expect(planCalls).toBe(4);
 
-    // (d) Repeating write -> package_install(blocked) -> read with no prose across rounds
-    // must NOT reset capabilityBlockedRounds and must stop on Round 1 (2 blocked rounds).
+    // (d) Repeating blocked shell + trailing read with no prose across steps
+    // must NOT reset capabilityBlockedRounds and must stop cleanly on the 2nd blocked step.
     const spinRun = spawnWorkerRun(h.store, 'cap:anti-spin-write-block-read');
     let spinCalls = 0;
     const spinGateway = createMockGateway(h, async () => {
       spinCalls += 1;
-      const stepInRound = (spinCalls - 1) % 6;
-      if (stepInRound === 0) {
+      if (spinCalls === 1) {
         return toolResponse('write', {
           path: 'package.json',
-          content: JSON.stringify({ name: `spin-${spinCalls}`, packageManager: 'pnpm@9.0.0' }),
+          content: JSON.stringify({ name: 'spin-1', packageManager: 'pnpm@9.0.0' }),
         });
       }
-      if (stepInRound === 1)
+      if (spinCalls === 2 || spinCalls === 4) {
         return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
+      }
       return toolResponse('read', { path: 'package.json' });
     });
     const spinRes = await adapter.execute(
-      { ...makeWorkerSpec(spinRun.id, 'Anti-spin blocked loop', 'Install deps'), maxRounds: 5 },
+      { ...makeWorkerSpec(spinRun.id, 'Anti-spin blocked loop', 'Install deps'), maxRounds: 8 },
       {
         db: h.db,
         dataDir: h.dir,
@@ -2125,7 +2123,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     );
     expect(spinRes.status).toBe('failed');
     expect(spinRes.errorCode).toBe('ERR_WORKER_CAPABILITY_BLOCKED');
-    expect(spinCalls).toBe(24); // Exactly 2 rounds * maxSteps(12), stopped before Round 2..4.
+    expect(spinCalls).toBe(4);
 
     // (e) Exhausting maxRounds=1 while capabilityBlockedRounds > 0 (no prose) fails honestly
     // with ERR_WORKER_CAPABILITY_BLOCKED instead of falling through to complete().
@@ -2157,8 +2155,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       expect(exhaustRes.errorCode).toBe('ERR_WORKER_CAPABILITY_BLOCKED');
     }
 
-    // (f) Cross-round update_plan(s1=done, s2=blocked) after a prior blocked round must NOT
-    // clear capabilityBlockedRounds or falsely complete in round >= 1.
+    // (f) Cross-step update_plan(s1=done, s2=blocked) after a prior blocked step must NOT
+    // clear capabilityBlockedRounds or falsely complete.
     const crossPlanRun = spawnWorkerRun(h.store, 'cap:cross-round-plan-blocked');
     let crossPlanCalls = 0;
     const crossPlanGateway = createMockGateway(h, async () => {
@@ -2171,8 +2169,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       }
       if (crossPlanCalls === 2)
         return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
-      if (crossPlanCalls <= 6) return toolResponse('read', { path: 'package.json' }); // exhaust maxSteps=6
-      if (crossPlanCalls === 7) {
+      if (crossPlanCalls === 3) return toolResponse('read', { path: 'package.json' });
+      if (crossPlanCalls === 4) {
         return toolResponse('update_plan', {
           steps: [
             { id: 's1', title: 'Write manifest', status: 'done' },
@@ -2198,9 +2196,9 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     );
     expect(crossPlanRes.status).toBe('failed');
     expect(crossPlanRes.errorCode).toBe('ERR_WORKER_CAPABILITY_BLOCKED');
-    expect(crossPlanCalls).toBe(8);
+    expect(crossPlanCalls).toBe(5);
 
-    // (g) Same-round update_plan(s1=done, s2=skipped) in round >= 1 also never clears the block.
+    // (g) Post-block update_plan(s1=done, s2=skipped) in round >= 1 also never clears the block.
     const skippedPlanRun = spawnWorkerRun(h.store, 'cap:same-round-plan-skipped');
     let skippedPlanCalls = 0;
     const skippedPlanGateway = createMockGateway(h, async () => {
@@ -2208,16 +2206,15 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       if (skippedPlanCalls === 1) {
         return toolResponse('write', { path: 'init.txt', content: 'init\n' });
       }
-      if (skippedPlanCalls === 2) return textResponse('准备写入依赖配置。');
-      if (skippedPlanCalls === 3) {
+      if (skippedPlanCalls === 2) {
         return toolResponse('write', {
           path: 'package.json',
           content: JSON.stringify({ name: 'skipped-plan', packageManager: 'pnpm@9.0.0' }),
         });
       }
-      if (skippedPlanCalls === 4)
+      if (skippedPlanCalls === 3)
         return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
-      if (skippedPlanCalls === 5) {
+      if (skippedPlanCalls === 4) {
         return toolResponse('update_plan', {
           steps: [
             { id: 's1', title: 'Write manifest', status: 'done' },
@@ -2243,11 +2240,11 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     );
     expect(skippedPlanRes.status).toBe('failed');
     expect(skippedPlanRes.errorCode).toBe('ERR_WORKER_CAPABILITY_BLOCKED');
-    expect(skippedPlanCalls).toBe(6);
+    expect(skippedPlanCalls).toBe(5);
 
-    // (h) Step 6 of round >= 1 emitting assistant narration + a blocked tool call
-    // (`carried.at(-1).role === 'tool'`, non-empty `gen.text`) must NEVER fall through into
-    // natural-prose completion; it proceeds and terminates with ERR_WORKER_CAPABILITY_BLOCKED.
+    // (h) Emitting assistant narration + a blocked tool call (`carried.at(-1).role === 'tool'`,
+    // non-empty `gen.text`) in round >= 1 must NEVER fall through into natural-prose completion;
+    // it proceeds and terminates with ERR_WORKER_CAPABILITY_BLOCKED.
     const narratedRun = spawnWorkerRun(h.store, 'cap:narrated-step6-tool');
     let narratedCalls = 0;
     const narratedGateway = createMockGateway(h, async () => {
@@ -2258,10 +2255,9 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
           content: JSON.stringify({ name: 'narrated', packageManager: 'pnpm@9.0.0' }),
         });
       }
-      if (narratedCalls === 2) return textResponse('已写入 package.json，下一步安装依赖。');
-      if (narratedCalls <= 7) return toolResponse('read', { path: 'package.json' }); // steps 1..5 of round 1
-      if (narratedCalls === 8) {
-        // step 6 of round 1: narration + blocked package_install -> carried ends with 'tool'
+      if (narratedCalls === 2) return toolResponse('read', { path: 'package.json' });
+      if (narratedCalls === 3) {
+        // narration + blocked shell install -> carried ends with 'tool'
         return narratedToolResponse('正在安装 Three.js 依赖…', 'shell', {
           command: 'npm install three',
           timeout_sec: 15,
@@ -2286,7 +2282,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(narratedRes.status).toBe('failed');
     expect(narratedRes.errorCode).toBe('ERR_WORKER_CAPABILITY_BLOCKED');
     expect(narratedRes.summary).toContain('未开启受控包源');
-    expect(narratedCalls).toBe(9);
+    expect(narratedCalls).toBe(4);
   });
 
   it('denies non-running plan reopen and shares egress hostname eligibility', () => {
@@ -2380,7 +2376,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     });
   });
 
-  it('surfaces failed_workers in snapshot, seeds workspace + node_modules on steer_worker(redo) and delegate_worker(retry_of_run_id), and isolates unrelated or cross-thread tasks (ADR-0088)', async () => {
+  it('surfaces failed_subagents in snapshot, resumes failed run in-place via send_message and manage_subagents, and isolates unrelated or cross-thread tasks (ADR-0088/0123)', async () => {
     const h = createHarness();
     const failedRun = spawnWorkerRun(h.store, 'retry:seed:failed:1');
     h.store.transitionRun(failedRun.id, 'running', {
@@ -2397,9 +2393,9 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     );
     writeFileSync(join(failedWs, 'node_modules', 'three', 'index.js'), 'export const OK = 1;\n');
 
-    // 1. Live workspace snapshot surfaces failed_workers so main can redo or pass retry_of_run_id.
+    // 1. Live workspace snapshot surfaces failed_subagents so main can resume via send_message or manage_subagents.
     const snapshot = buildLiveWorkspaceSnapshot(h.db, makeSandboxStatus());
-    expect(snapshot).toContain('failed_workers');
+    expect(snapshot).toContain('failed_subagents');
     expect(snapshot).toContain(failedRun.id);
 
     const tools = createInteractionAgentTools({
@@ -2410,32 +2406,37 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       dataDir: h.dir,
       flushEvents: () => undefined,
     });
-    const execDelegate = tools['delegate_worker']!.execute as unknown as (
+    const execSpawn = tools['spawn_subagent']!.execute as unknown as (
       args: Record<string, unknown>,
       opts: Record<string, unknown>,
     ) => Promise<Record<string, unknown>>;
-    const execSteer = tools['steer_worker']!.execute as unknown as (
+    const execSendMsg = tools['send_message']!.execute as unknown as (
+      args: Record<string, unknown>,
+      opts: Record<string, unknown>,
+    ) => Promise<Record<string, unknown>>;
+    const execManage = tools['manage_subagents']!.execute as unknown as (
       args: Record<string, unknown>,
       opts: Record<string, unknown>,
     ) => Promise<Record<string, unknown>>;
 
-    // 2. delegate_worker(retry_of_run_id) seeds node_modules into the new run workspace and marks redone_as_run_id.
-    const delegatedRetry = await execDelegate(
+    // 2. send_message resumes failedRun in-place preserving its workspace + installed node_modules.
+    const resumedViaMsg = await execSendMsg(
       {
-        goal: '继续完成太阳系 3D 应用打包，复用已安装的 Three.js 依赖',
-        retry_of_run_id: failedRun.id,
+        to: failedRun.id,
+        kind: 'instruction',
+        content: '继续完成太阳系 3D 应用打包，复用已安装的 Three.js 依赖',
       },
-      { toolCallId: 'tc_del_retry', messages: [] },
+      { toolCallId: 'tc_msg_resume', messages: [] },
     );
-    expect(delegatedRetry['ok']).toBe(true);
-    expect(delegatedRetry['workspace_seeded']).toBe(true);
-    const retryRunId = String(delegatedRetry['run_id']);
+    expect(resumedViaMsg['ok']).toBe(true);
+    expect(resumedViaMsg['resumed']).toBe(true);
+    expect(resumedViaMsg['run_id']).toBe(failedRun.id);
     expect(
-      readFileSync(join(h.dir, 'tasks', retryRunId, 'node_modules', 'three', 'index.js'), 'utf8'),
+      readFileSync(join(h.dir, 'tasks', failedRun.id, 'node_modules', 'three', 'index.js'), 'utf8'),
     ).toContain('OK = 1');
 
-    // Already-retried failedRun is no longer advertised as an un-retried failed_workers candidate,
-    // and cross-thread failed runs are excluded when threadId is passed to buildLiveWorkspaceSnapshot.
+    // Resumed run is no longer advertised as failed_subagents, and cross-thread failed runs are
+    // excluded when threadId is passed to buildLiveWorkspaceSnapshot.
     h.db
       .prepare(
         `INSERT INTO threads (id, kind, title, created_at, updated_at)
@@ -2453,12 +2454,14 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       makeSandboxStatus(),
       'thread_main',
     );
-    expect(threadScopedSnapshot).not.toContain(failedRun.id);
+    expect(threadScopedSnapshot).not.toContain('failed_subagents');
+    expect(threadScopedSnapshot).toContain('active_subagents');
+    expect(threadScopedSnapshot).toContain(failedRun.id);
     expect(threadScopedSnapshot).not.toContain(otherThreadFailed.id);
 
-    // 3. Unrelated delegate_worker in the SAME thread without retry_of_run_id starts clean (zero leakage).
-    const unrelated = await execDelegate(
-      { goal: '写一篇关于冬至的短文' },
+    // 3. Unrelated spawn_subagent in the SAME thread starts in a clean workspace (zero leakage).
+    const unrelated = await execSpawn(
+      { goal: '写一篇关于冬至的短文', template: 'worker' },
       { toolCallId: 'tc_del_unrelated', messages: [] },
     );
     expect(unrelated['ok']).toBe(true);
@@ -2470,18 +2473,19 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       readFileSync(join(h.dir, 'tasks', unrelatedRunId, 'package.json'), 'utf8'),
     ).toThrow();
 
-    // 4. steer_worker(action="redo", run_id=failedRun.id) also seeds workspace + node_modules.
-    const steeredRedo = await execSteer(
-      { action: 'redo', run_id: failedRun.id, instruction: '直接完成构建' },
-      { toolCallId: 'tc_steer_redo', messages: [] },
+    // 4. manage_subagents(action="resume", run_id=failedRun.id) also resumes a failed run cleanly.
+    h.store.transitionRun(failedRun.id, 'failed', { reason: 'ERR_LLM_TIMEOUT' });
+    const managedResume = await execManage(
+      { action: 'resume', run_id: failedRun.id, instruction: '直接完成构建' },
+      { toolCallId: 'tc_manage_resume', messages: [] },
     );
-    expect(steeredRedo['ok']).toBe(true);
-    const redoneRunId = String(steeredRedo['run_id']);
+    expect(managedResume['ok']).toBe(true);
+    expect(managedResume['run_id']).toBe(failedRun.id);
     expect(
-      readFileSync(join(h.dir, 'tasks', redoneRunId, 'node_modules', 'three', 'index.js'), 'utf8'),
+      readFileSync(join(h.dir, 'tasks', failedRun.id, 'node_modules', 'three', 'index.js'), 'utf8'),
     ).toContain('OK = 1');
 
-    // 5. Cross-thread retry_of_run_id is rejected fail-closed with ERR_NOT_FOUND.
+    // 5. Cross-thread resume / send_message is rejected fail-closed with ERR_NOT_FOUND.
     const otherThreadTools = createInteractionAgentTools({
       db: h.db,
       runStore: h.store,
@@ -2490,16 +2494,18 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       dataDir: h.dir,
       flushEvents: () => undefined,
     });
-    const execOtherDelegate = otherThreadTools['delegate_worker']!.execute as unknown as (
+    const execOtherManage = otherThreadTools['manage_subagents']!.execute as unknown as (
       args: Record<string, unknown>,
       opts: Record<string, unknown>,
     ) => Promise<Record<string, unknown>>;
-    const crossThreadRes = await execOtherDelegate(
-      { goal: '尝试跨线程复用', retry_of_run_id: failedRun.id },
+    const crossThreadRes = await execOtherManage(
+      { action: 'resume', run_id: failedRun.id, instruction: '尝试跨线程复用' },
       { toolCallId: 'tc_cross', messages: [] },
     );
     expect(crossThreadRes['ok']).toBe(false);
     expect(crossThreadRes['error_code']).toBe('ERR_NOT_FOUND');
+
+    const retryRunId = failedRun.id;
 
     // 6. Built-in worker run_build forwards ctx.abortSignal into withBuildExecSlot so cancelling a queued
     // worker immediately evicts it without dispatching a container after the active build finishes.
@@ -2703,7 +2709,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     toolset.state.activeSkillScope = {
       slug: 'custom-wide',
       name: 'Custom Wide',
-      allowed_tools: ['shell', 'web_fetch', 'finish'],
+      allowed_tools: ['shell', 'web_fetch', 'send_message'],
       egress_domains: ['api.example.com'],
       verified: true,
       custom: true,
@@ -2724,7 +2730,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       .get('sbj_scope_kill') as { status: string };
     expect(killedRow.status).toBe('killed');
     expect(toolset.state.activeSkillScope).toMatchObject({
-      allowed_tools: ['shell', 'finish'],
+      allowed_tools: ['shell', 'send_message'],
       egress_domains: [],
       verified: true,
       custom: true,
@@ -2748,7 +2754,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       drainSteers: () => [],
     });
     expect(resumed.state.activeSkillScope).toMatchObject({
-      allowed_tools: ['shell', 'finish'],
+      allowed_tools: ['shell', 'send_message'],
       egress_domains: [],
       verified: true,
       custom: true,
@@ -2774,7 +2780,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     toolset.state.activeSkillScope = {
       slug: 'custom-wide',
       name: 'Custom Wide',
-      allowed_tools: ['shell', 'shell_job_start', 'finish'],
+      allowed_tools: ['shell', 'shell_job', 'send_message'],
       egress_domains: ['api.example.com'],
       verified: true,
       custom: true,
@@ -2785,9 +2791,10 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         input,
       );
 
-    // Same-step parallel calls: shell_job_start was invoked first and would otherwise capture the
+    // Same-step parallel calls: shell_job(action='start') was invoked first and would otherwise capture the
     // wider custom scope before read_skill narrows and cleans up.
-    const startPromise = execTool('shell_job_start', {
+    const startPromise = execTool('shell_job', {
+      action: 'start',
       command: 'python3 -m http.server 8000',
       ttl_sec: 60,
     });
@@ -2849,14 +2856,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     toolset.state.activeSkillScope = {
       slug: 'custom-wide',
       name: 'Custom Wide',
-      allowed_tools: [
-        'shell',
-        'shell_job_start',
-        'shell_job_poll',
-        'shell_job_write',
-        'shell_job_kill',
-        'finish',
-      ],
+      allowed_tools: ['shell', 'shell_job', 'send_message'],
       egress_domains: ['api.example.com'],
       verified: true,
       custom: true,
@@ -2881,35 +2881,49 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
 
     // Once the operator/model confirms the kill, the latch clears and sandbox tools resume.
     failKill = false;
-    const killed = await execTool('shell_job_kill', { job_id: 'sbj_scope_stuck' });
+    const killed = await execTool('shell_job', { action: 'kill', job_id: 'sbj_scope_stuck' });
     expect(killed['ok']).toBe(true);
     expect(toolset.state.sandboxScopeCleanupFailed).toBe(false);
     const allowedAgain = await execTool('shell', { command: 'echo allowed', timeout_sec: 15 });
     expect(allowedAgain['ok']).toBe(true);
 
     // A job started under another scope fingerprint cannot be polled/written after narrowing.
-    const started = await execTool('shell_job_start', { command: 'sleep 30', ttl_sec: 60 });
+    const started = await execTool('shell_job', {
+      action: 'start',
+      command: 'sleep 30',
+      ttl_sec: 60,
+    });
     expect(started['ok']).toBe(true);
     const jobId = String(started['job_id']);
-    const pollOk = await execTool('shell_job_poll', { job_id: jobId, tail_chars: 200 });
+    const pollOk = await execTool('shell_job', {
+      action: 'poll',
+      job_id: jobId,
+      tail_chars: 200,
+    });
     expect(pollOk['ok']).toBe(true);
     toolset.state.activeSkillScope = {
       ...toolset.state.activeSkillScope!,
       egress_domains: ['narrow.example.com'],
     };
-    const pollDenied = await execTool('shell_job_poll', { job_id: jobId, tail_chars: 200 });
+    const pollDenied = await execTool('shell_job', {
+      action: 'poll',
+      job_id: jobId,
+      tail_chars: 200,
+    });
     expect(pollDenied).toMatchObject({ ok: false, skill_scope_changed: true });
-    const writeDenied = await execTool('shell_job_write', {
+    const writeDenied = await execTool('shell_job', {
+      action: 'write',
       job_id: jobId,
       input_text: 'exit\n',
     });
     expect(writeDenied).toMatchObject({ ok: false, skill_scope_changed: true });
-    await execTool('shell_job_kill', { job_id: jobId });
+    await execTool('shell_job', { action: 'kill', job_id: jobId });
     toolset.state.activeSkillScope = {
       ...toolset.state.activeSkillScope!,
       egress_domains: [],
     };
-    const writeEnded = await execTool('shell_job_write', {
+    const writeEnded = await execTool('shell_job', {
+      action: 'write',
       job_id: jobId,
       input_text: 'exit\n',
     });
@@ -3198,7 +3212,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       (toolset.tools[name as keyof typeof toolset.tools] as unknown as { execute: Exec }).execute(
         input,
       );
-    const polled = await execTool('shell_job_poll', {
+    const polled = await execTool('shell_job', {
+      action: 'poll',
       job_id: 'sbj_gone_poll',
       tail_chars: 200,
     });
@@ -3207,7 +3222,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
 
     insertActiveSandboxJob(h, run.id, 'sbj_gone_kill', 'sj_gone_kill');
     toolset.state.sandboxScopeCleanupFailed = true;
-    const killed = await execTool('shell_job_kill', { job_id: 'sbj_gone_kill' });
+    const killed = await execTool('shell_job', { action: 'kill', job_id: 'sbj_gone_kill' });
     expect(killed).toMatchObject({
       ok: true,
       reconciled: true,
@@ -3232,7 +3247,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     const scope = {
       slug: 'custom-wide',
       name: 'Custom Wide',
-      allowed_tools: ['shell', 'shell_job_start', 'finish'],
+      allowed_tools: ['shell', 'shell_job', 'send_message'],
       egress_domains: ['api.example.com'],
       verified: true,
       custom: true,
@@ -3281,7 +3296,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
 
     const toolset = createBuiltinWorkerTools(spec, makeCtx());
     sessionRef.current = toolset;
-    const startRes = await execToolFor(toolset, 'shell_job_start', {
+    const startRes = await execToolFor(toolset, 'shell_job', {
+      action: 'start',
       command: 'sleep 30',
       ttl_sec: 60,
     });

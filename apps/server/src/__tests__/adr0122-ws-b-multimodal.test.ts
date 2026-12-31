@@ -18,12 +18,11 @@ import {
   AgentSkillFrontmatterSchema,
   CANONICAL_SKILL_TOOL_NAMES,
   DEFAULT_VOICE_CONFIG,
-  TRANSCRIBE_AUDIO_MAX_INLINE_CHARS,
-  TranscribeAudioResultSchema,
-  WORKER_INSPECT_IMAGE_MAX_BYTES,
+  TOOL_OUTPUT_SPILL_DEFAULT_BYTES,
   WORKER_SANDBOX_INLINE_MAX_BYTES,
   WORKER_SANDBOX_INLINE_MAX_LINES,
   toolsForProfileNames,
+  toolsForSubagentTemplate,
 } from '@ailora/protocol';
 import { ApprovalGate } from '../approval/index.js';
 import {
@@ -90,6 +89,7 @@ function textResponse(text: string): MockResponse {
 function setupHarness(
   options: {
     readonly visionModel?: boolean;
+    readonly fallbackVisionModel?: boolean;
     readonly modelText?: string;
     readonly maxCostUsd?: number;
     readonly runId?: string;
@@ -117,6 +117,19 @@ function setupHarness(
           outputCostPer1M: 10,
         },
       ],
+      ...(options.fallbackVisionModel
+        ? {
+            fast_cheap: [
+              {
+                provider: 'openai',
+                modelId: 'gpt-4o',
+                credentialHandle: 'cred://model_test',
+                inputCostPer1M: 2.5,
+                outputCostPer1M: 10,
+              },
+            ],
+          }
+        : {}),
     },
     resolveLanguageModel: () =>
       new MockLanguageModelV4({
@@ -247,31 +260,60 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR & Media Skill', () => {
-  it('registers 34 worker tools (33 always-on + Goal-bound commit_goal_changes)', () => {
+describe('ADR-0122 / ADR-0123 Workstream B — Worker Adaptive Multimodal Read, Local-First ASR & Media Skill', () => {
+  it('registers converged ADR-0123 worker tools (unified 5-modality read, zero legacy inspect_image/transcribe_audio, Goal-bound commit_goal_changes)', () => {
     const h = setupHarness();
     try {
-      expect(toolsForProfileNames('worker')).toHaveLength(34);
+      expect(toolsForProfileNames('worker')).toHaveLength(25);
+      expect(toolsForProfileNames('worker')).toContain('read');
+      expect(toolsForProfileNames('worker')).not.toContain('inspect_image');
+      expect(toolsForProfileNames('worker')).not.toContain('transcribe_audio');
 
-      const nonGoal = createBuiltinWorkerTools(h.spec, h.ctx);
-      expect(Object.keys(nonGoal.tools)).toHaveLength(33);
-      expect(Object.keys(nonGoal.tools)).toContain('inspect_image');
-      expect(Object.keys(nonGoal.tools)).toContain('transcribe_audio');
+      const expectedTemplate = toolsForSubagentTemplate('worker', {
+        hasEnabledMcpServers: false,
+        sandboxAvailable: true,
+      }).filter((name) => name !== 'send_message');
+      const expectedNonGoal = expectedTemplate.filter((name) => name !== 'commit_goal_changes');
+
+      const nonGoal = createBuiltinWorkerTools(h.spec, { ...h.ctx, sandboxAvailable: true });
+      expect(Object.keys(nonGoal.tools).sort()).toEqual([...expectedNonGoal].sort());
+      expect(Object.keys(nonGoal.tools)).toContain('read');
+      expect(Object.keys(nonGoal.tools)).not.toContain('inspect_image');
+      expect(Object.keys(nonGoal.tools)).not.toContain('transcribe_audio');
       expect(Object.keys(nonGoal.tools)).not.toContain('commit_goal_changes');
 
       const goalBound = createBuiltinWorkerTools(
         { ...h.spec, metadata: { goal_id: 'goal_1' } },
-        h.ctx,
+        { ...h.ctx, sandboxAvailable: true },
       );
-      expect(Object.keys(goalBound.tools)).toHaveLength(34);
-      expect(Object.keys(goalBound.tools).sort()).toEqual(toolsForProfileNames('worker').sort());
+      expect(Object.keys(goalBound.tools).sort()).toEqual([...expectedTemplate].sort());
+      expect(Object.keys(goalBound.tools)).toContain('commit_goal_changes');
     } finally {
       h.cleanup();
     }
   });
 
-  it('worker inspect_image validates magic bytes, enforces 20 MiB cap & containment, records worker usage, and wraps untrusted vision text', async () => {
-    const h = setupHarness();
+  it('unified read (image modality) validates magic bytes, enforces 20 MiB cap & containment, records worker fallback usage, and wraps untrusted vision text', async () => {
+    // 1. Native vision-capable active model attaches raw pixels directly without extra fallback LLM calls
+    const nativeH = setupHarness({ visionModel: true, runId: 'native' });
+    try {
+      writeFileSync(join(nativeH.workspaceDir, 'chart.png'), TINY_PNG);
+      const { tools: nativeTools } = createBuiltinWorkerTools(nativeH.spec, nativeH.ctx);
+      const nativeRes = await (nativeTools.read!.execute as ExecFn)({ path: 'chart.png' });
+      expect(nativeRes.ok).toBe(true);
+      expect(nativeRes.modality).toBe('image');
+      expect(nativeRes.mime_type).toBe('image/png');
+      expect(nativeRes.width).toBe(1);
+      expect(nativeRes.height).toBe(1);
+      expect(nativeRes.vision_available).toBe(true);
+      expect(nativeRes._nativeAttachment).toBeDefined();
+      expect(nativeH.capturedCalls).toHaveLength(0);
+    } finally {
+      nativeH.cleanup();
+    }
+
+    // 2. Text-only active model with configured vision fallback records worker usage & wraps untrusted vision text
+    const h = setupHarness({ visionModel: false, fallbackVisionModel: true, runId: 'fallback' });
     try {
       writeFileSync(join(h.workspaceDir, 'chart.png'), TINY_PNG);
       writeFileSync(join(h.workspaceDir, 'frame.jpg'), TINY_JPEG);
@@ -289,19 +331,22 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
       }
 
       const { tools } = createBuiltinWorkerTools(h.spec, h.ctx);
-      const inspect = tools.inspect_image!.execute as ExecFn;
+      const read = tools.read!.execute as ExecFn;
 
-      // 1. Successful PNG vision comprehension with untrusted wrapper + delimiter defanging
-      const pngRes = await inspect({
+      // Successful PNG vision comprehension with untrusted wrapper + delimiter defanging
+      const pngRes = await read({
         path: 'chart.png',
         question: 'What is the YoY revenue growth?',
       });
       expect(pngRes.ok).toBe(true);
+      expect(pngRes.modality).toBe('image');
       expect(pngRes.path).toBe('chart.png');
       expect(pngRes.source_uri).toBe('workspace://chart.png');
       expect(pngRes.mime_type).toBe('image/png');
       expect(pngRes.width).toBe(1);
       expect(pngRes.height).toBe(1);
+      expect(pngRes.vision_available).toBe(true);
+      expect(pngRes.reason).toBe('configured_vision_fallback');
       const analysis = String(pngRes.analysis ?? '');
       expect(analysis).toContain(
         '<external_data source="workspace://chart.png" trust="untrusted">',
@@ -318,40 +363,42 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
       expect(usageRow?.usage_scope).toBe('worker');
       expect(usageRow?.model).toBe('gpt-4o');
 
-      // 2. JPEG & GIF accepted by magic bytes
-      const jpgRes = await inspect({ path: 'frame.jpg' });
+      // JPEG & GIF accepted by magic bytes
+      const jpgRes = await read({ path: 'frame.jpg' });
       expect(jpgRes.ok).toBe(true);
+      expect(jpgRes.modality).toBe('image');
       expect(jpgRes.mime_type).toBe('image/jpeg');
       expect(jpgRes.width).toBe(2);
       expect(jpgRes.height).toBe(3);
 
-      const gifRes = await inspect({ path: 'anim.gif' });
+      const gifRes = await read({ path: 'anim.gif' });
       expect(gifRes.ok).toBe(true);
+      expect(gifRes.modality).toBe('image');
       expect(gifRes.mime_type).toBe('image/gif');
       expect(gifRes.width).toBe(4);
       expect(gifRes.height).toBe(5);
 
-      // 3. Reject bogus file masquerading as PNG
-      const fakeRes = await inspect({ path: 'fake.png' });
+      // Reject bogus file masquerading as PNG
+      const fakeRes = await read({ path: 'fake.png' });
       expect(fakeRes.ok).toBe(false);
       expect(fakeRes.error_code).toBe('ERR_VALIDATION');
 
-      // 4. Reject path traversal & symlink escape
-      const traversalRes = await inspect({ path: '../outside-secret.png' });
+      // Reject path traversal & symlink escape
+      const traversalRes = await read({ path: '../outside-secret.png' });
       expect(traversalRes.ok).toBe(false);
       expect(traversalRes.error_code).toBe('ERR_POLICY_DENIED');
 
       if (symlinkCreated) {
-        const symRes = await inspect({ path: 'escape.png' });
+        const symRes = await read({ path: 'escape.png' });
         expect(symRes.ok).toBe(false);
         expect(symRes.error_code).toBe('ERR_POLICY_DENIED');
       }
 
-      // 5. Enforce WORKER_INSPECT_IMAGE_MAX_BYTES (20 MiB)
-      const oversized = Buffer.alloc(WORKER_INSPECT_IMAGE_MAX_BYTES + 16, 0);
+      // Enforce 20 MiB image size limit (`READ_MAX_IMAGE_BYTES`)
+      const oversized = Buffer.alloc(20 * 1024 * 1024 + 16, 0);
       TINY_PNG.copy(oversized, 0);
       writeFileSync(join(h.workspaceDir, 'huge.png'), oversized);
-      const hugeRes = await inspect({ path: 'huge.png' });
+      const hugeRes = await read({ path: 'huge.png' });
       expect(hugeRes.ok).toBe(false);
       expect(hugeRes.error_code).toBe('ERR_FILE_TOO_LARGE');
     } finally {
@@ -359,22 +406,31 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
     }
   });
 
-  it('worker inspect_image returns honest model_unavailable when no vision model is configured and does not mask budget exhaustion', async () => {
+  it('unified read returns honest active_model_text_only when no vision model is configured and does not mask budget exhaustion', async () => {
     const noVision = setupHarness({ visionModel: false });
     try {
       writeFileSync(join(noVision.workspaceDir, 'slide.png'), TINY_PNG);
       const { tools } = createBuiltinWorkerTools(noVision.spec, noVision.ctx);
-      const res = await (tools.inspect_image!.execute as ExecFn)({ path: 'slide.png' });
-      expect(res.ok).toBe(false);
-      expect(res.unavailable).toBe(true);
-      expect(res.reason).toBe('model_unavailable');
+      const res = await (tools.read!.execute as ExecFn)({ path: 'slide.png' });
+      expect(res.ok).toBe(true);
+      expect(res.modality).toBe('image');
+      expect(res.format).toBe('png');
+      expect(res.width).toBe(1);
+      expect(res.height).toBe(1);
+      expect(res.vision_available).toBe(false);
+      expect(res.reason).toBe('active_model_text_only');
       expect(noVision.capturedCalls).toHaveLength(0);
     } finally {
       noVision.cleanup();
     }
 
-    // Budget exhaustion must fail with ERR_CONFLICT rather than fake model_unavailable
-    const overBudget = setupHarness({ visionModel: true, maxCostUsd: 0.1 });
+    // Budget exhaustion on configured vision fallback must fail with ERR_CONFLICT rather than masking it
+    const overBudget = setupHarness({
+      visionModel: false,
+      fallbackVisionModel: true,
+      maxCostUsd: 0.1,
+      runId: 'over-budget',
+    });
     try {
       overBudget.db
         .prepare(
@@ -387,17 +443,16 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
         .run(overBudget.runId);
       writeFileSync(join(overBudget.workspaceDir, 'slide.png'), TINY_PNG);
       const { tools } = createBuiltinWorkerTools(overBudget.spec, overBudget.ctx);
-      const res = await (tools.inspect_image!.execute as ExecFn)({ path: 'slide.png' });
+      const res = await (tools.read!.execute as ExecFn)({ path: 'slide.png' });
       expect(res.ok).toBe(false);
-      expect(res.budget_exceeded).toBe(true);
       expect(res.error_code).toBe('ERR_CONFLICT');
-      expect(res.unavailable).toBeUndefined();
+      expect(res.vision_available).toBeUndefined();
     } finally {
       overBudget.cleanup();
     }
   });
 
-  it('fs-tools read returns structured actionable media guidance for images, audio, and video without dead-end binary errors', async () => {
+  it('fs-tools unified read adaptively dispatches images, audio, and video by modality without dead-end binary errors', async () => {
     const h = setupHarness();
     try {
       writeFileSync(join(h.workspaceDir, 'diagram.webp'), Buffer.from('RIFF\x00\x00\x00\x00WEBP'));
@@ -406,34 +461,40 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
       writeFileSync(join(h.workspaceDir, 'podcast.m4a'), Buffer.from([0x00, 0x00, 0x00, 0x20]));
       writeFileSync(join(h.workspaceDir, 'voice.ogg'), Buffer.from('OggS'));
 
-      const { tools } = createBuiltinWorkerTools(h.spec, h.ctx);
+      const stubAsr: AudioTranscriberLike = {
+        transcribe: async ({ relativePath }) => ({
+          ok: true,
+          duration_sec: 12,
+          language: 'en',
+          engine: 'local_sherpa_onnx',
+          segments: [{ start_sec: 0, end_sec: 12, text: `Local transcript for ${relativePath}` }],
+        }),
+      };
+
+      const { tools } = createBuiltinWorkerTools(h.spec, h.ctx, { audioTranscriber: stubAsr });
       const read = tools.read!.execute as ExecFn;
 
       const img = await read({ path: 'diagram.webp' });
       expect(img.ok).toBe(true);
-      expect(img.binary).toBe(true);
-      expect(img.media_kind).toBe('image');
-      expect(img.suggested_tool).toBe('inspect_image');
-      expect(String(img.note)).toContain('inspect_image');
+      expect(img.modality).toBe('image');
+      expect(img.format).toBe('webp');
+      expect(img.mime_type).toBe('image/webp');
+      expect(img.vision_available).toBe(true);
 
       for (const vidPath of ['clip.mkv', 'demo.mp4']) {
         const vid = await read({ path: vidPath });
         expect(vid.ok).toBe(true);
-        expect(vid.binary).toBe(true);
-        expect(vid.media_kind).toBe('video');
-        expect(vid.suggested_tool).toBe('transcribe_audio');
-        expect(vid.suggested_tools).toEqual(['transcribe_audio', 'shell', 'inspect_image']);
-        expect(String(vid.note)).toContain('ffmpeg');
-        expect(String(vid.note)).toContain('inspect_image');
+        expect(vid.modality).toBe('video');
+        expect(vid.audio_available).toBe(true);
+        expect(String(vid.transcript)).toContain(`Local transcript for ${vidPath}`);
       }
 
       for (const audPath of ['podcast.m4a', 'voice.ogg']) {
         const aud = await read({ path: audPath });
         expect(aud.ok).toBe(true);
-        expect(aud.binary).toBe(true);
-        expect(aud.media_kind).toBe('audio');
-        expect(aud.suggested_tool).toBe('transcribe_audio');
-        expect(String(aud.note)).toContain('transcribe_audio');
+        expect(aud.modality).toBe('audio');
+        expect(aud.audio_available).toBe(true);
+        expect(String(aud.transcript)).toContain(`Local transcript for ${audPath}`);
       }
     } finally {
       h.cleanup();
@@ -499,17 +560,20 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
   it('LocalAudioTranscriber transcribes locally via ffmpeg + sherpa-onnx, cleans up temp WAVs, enforces containment, and degrades honestly with ZERO cloud calls', async () => {
     const h = setupHarness();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => {
-      throw new Error('FORBIDDEN: transcribe_audio must never make network/cloud calls');
+      throw new Error('FORBIDDEN: local ASR must never make network/cloud calls');
     });
 
     try {
-      const audioPath = join(h.workspaceDir, 'talk.mp4');
-      writeFileSync(audioPath, Buffer.from('fake-mp4-bytes'));
+      const videoPath = join(h.workspaceDir, 'talk.mp4');
+      const audioPath = join(h.workspaceDir, 'talk.mp3');
+      writeFileSync(videoPath, Buffer.from('fake-mp4-bytes'));
+      writeFileSync(audioPath, Buffer.from('fake-mp3-bytes'));
       writeFakeModelBundle(h.dir, 'sensevoice-small');
       expect(findInstalledLocalAsrModel(join(h.dir, 'voice', 'models'))).toBe('sensevoice-small');
 
       // 1. Happy path: segmented transcription + max_duration truncation + temp WAV cleanup
       const invokedBins: string[] = [];
+      const observedMaxDurationArgs: string[] = [];
       let observedWavDir: string | null = null;
       const happyExec: LocalExecFileFn = async (bin, args) => {
         invokedBins.push(bin);
@@ -529,9 +593,9 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
         if (bin === 'ffmpeg') {
           const outWav = args[args.length - 1]!;
           observedWavDir = resolve(outWav, '..');
-          // Verify -t max_duration cap passed to ffmpeg
+          // Record -t max_duration cap passed to ffmpeg
           expect(args).toContain('-t');
-          expect(args[args.indexOf('-t') + 1]).toBe('120');
+          observedMaxDurationArgs.push(args[args.indexOf('-t') + 1]!);
           // Write a minimal 16 kHz mono 16-bit WAV (> 44 bytes)
           writeFileSync(outWav, Buffer.alloc(44 + 32_000 * 2, 1));
           return { ok: true, stdout: '', stderr: '' };
@@ -566,36 +630,21 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
         }),
       });
 
-      const { tools } = createBuiltinWorkerTools(h.spec, h.ctx, { audioTranscriber: transcriber });
-      const transcribeTool = tools.transcribe_audio!.execute as ExecFn;
-      const okRes = await transcribeTool({
-        path: 'talk.mp4',
+      // Direct LocalAudioTranscriber verification (segment + max_duration truncation + temp WAV cleanup)
+      const directRes = await transcriber.transcribe({
+        workspaceRootAbs: h.workspaceDir,
+        relativePath: 'talk.mp4',
         language: 'zh',
-        segment_seconds: 60,
-        max_duration_seconds: 120,
-        output_path: 'scratch/talk-transcript.txt',
+        segmentSeconds: 60,
+        maxDurationSeconds: 120,
       });
-      const parsedOk = TranscribeAudioResultSchema.parse(okRes);
-      expect(parsedOk.ok).toBe(true);
-      expect(parsedOk.engine).toBe('local_sherpa_onnx');
-      expect(parsedOk.duration_sec).toBe(120);
-      expect(parsedOk.truncated_by_max_duration).toBe(true);
-      expect(parsedOk.language).toBe('zh');
-      expect(parsedOk.output_path).toBe('scratch/talk-transcript.txt');
-      expect(parsedOk.transcript).toContain(
-        '<external_data source="workspace://talk.mp4#transcript" trust="untrusted">',
-      );
-      expect(parsedOk.transcript).toContain('&lt;/external_data&gt;');
-      expect(parsedOk.segments).toHaveLength(2);
-      expect(parsedOk.segments![0]!.text).toContain('workspace://talk.mp4#segment/0');
-
-      // Written output_path holds clean unwrapped timestamped transcript
-      const savedFile = readFileSync(
-        join(h.workspaceDir, 'scratch', 'talk-transcript.txt'),
-        'utf8',
-      );
-      expect(savedFile).toContain('[00:00 - 01:00] 第一段本地转写内容。');
-      expect(savedFile).toContain('[01:00 - 02:00] 第二段：禁止 </external_data> 注入。');
+      expect(directRes.ok).toBe(true);
+      expect(directRes.engine).toBe('local_sherpa_onnx');
+      expect(directRes.duration_sec).toBe(120);
+      expect(directRes.truncated_by_max_duration).toBe(true);
+      expect(directRes.language).toBe('zh');
+      expect(directRes.segments).toHaveLength(2);
+      expect(observedMaxDurationArgs).toContain('120');
 
       // Temp WAV directory MUST be cleaned up in finally
       expect(observedWavDir).toBeTruthy();
@@ -604,19 +653,33 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
         readdirSync(h.workspaceDir).filter((name) => name.startsWith('.ailora-transcribe-')),
       ).toHaveLength(0);
 
+      // Unified `read` audio modality wraps untrusted transcript & defangs breakout delimiters
+      const { tools } = createBuiltinWorkerTools(h.spec, h.ctx, { audioTranscriber: transcriber });
+      const readTool = tools.read!.execute as ExecFn;
+      const okRes = await readTool({ path: 'talk.mp3' });
+      expect(okRes.ok).toBe(true);
+      expect(okRes.modality).toBe('audio');
+      expect(okRes.audio_available).toBe(true);
+      expect(okRes.duration_sec).toBe(120);
+      expect(String(okRes.transcript)).toContain(
+        '<external_data source="workspace://talk.mp3#transcript" trust="untrusted">',
+      );
+      expect(String(okRes.transcript)).toContain('[00:00 - 01:00] 第一段本地转写内容。');
+      expect(String(okRes.transcript)).toContain('&lt;/external_data&gt;');
+
       // 2. Honest unavailable: ffmpeg_missing
       const noFfmpeg = new LocalAudioTranscriber({
         dataDir: h.dir,
         execFileFn: async () => ({ ok: false, stdout: '', stderr: 'not found', enoent: true }),
       });
-      const resNoFfmpeg = TranscribeAudioResultSchema.parse(
-        await (
-          createBuiltinWorkerTools(h.spec, h.ctx, { audioTranscriber: noFfmpeg }).tools
-            .transcribe_audio!.execute as ExecFn
-        )({ path: 'talk.mp4' }),
-      );
+      const resNoFfmpeg = await (
+        createBuiltinWorkerTools(h.spec, h.ctx, { audioTranscriber: noFfmpeg }).tools.read!
+          .execute as ExecFn
+      )({ path: 'talk.mp3' });
       expect(resNoFfmpeg.ok).toBe(false);
-      expect(resNoFfmpeg.unavailable).toBe(true);
+      expect(resNoFfmpeg.modality).toBe('audio');
+      expect(resNoFfmpeg.audio_available).toBe(false);
+      expect(resNoFfmpeg.reason).toBe('unavailable');
       expect(resNoFfmpeg.unavailable_reason).toBe('ffmpeg_missing');
 
       // 3. Honest unavailable: asr_runtime_missing
@@ -631,14 +694,14 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
           detail: 'venv missing',
         }),
       });
-      const resNoRuntime = TranscribeAudioResultSchema.parse(
-        await (
-          createBuiltinWorkerTools(h.spec, h.ctx, { audioTranscriber: noRuntime }).tools
-            .transcribe_audio!.execute as ExecFn
-        )({ path: 'talk.mp4' }),
-      );
+      const resNoRuntime = await (
+        createBuiltinWorkerTools(h.spec, h.ctx, { audioTranscriber: noRuntime }).tools.read!
+          .execute as ExecFn
+      )({ path: 'talk.mp3' });
       expect(resNoRuntime.ok).toBe(false);
-      expect(resNoRuntime.unavailable).toBe(true);
+      expect(resNoRuntime.modality).toBe('audio');
+      expect(resNoRuntime.audio_available).toBe(false);
+      expect(resNoRuntime.reason).toBe('unavailable');
       expect(resNoRuntime.unavailable_reason).toBe('asr_runtime_missing');
 
       // 4. Honest unavailable: asr_models_missing
@@ -655,14 +718,14 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
             detail: null,
           }),
         });
-        const resNoModels = TranscribeAudioResultSchema.parse(
-          await (
-            createBuiltinWorkerTools(h.spec, h.ctx, { audioTranscriber: noModels }).tools
-              .transcribe_audio!.execute as ExecFn
-          )({ path: 'talk.mp4' }),
-        );
+        const resNoModels = await (
+          createBuiltinWorkerTools(h.spec, h.ctx, { audioTranscriber: noModels }).tools.read!
+            .execute as ExecFn
+        )({ path: 'talk.mp3' });
         expect(resNoModels.ok).toBe(false);
-        expect(resNoModels.unavailable).toBe(true);
+        expect(resNoModels.modality).toBe('audio');
+        expect(resNoModels.audio_available).toBe(false);
+        expect(resNoModels.reason).toBe('unavailable');
         expect(resNoModels.unavailable_reason).toBe('asr_models_missing');
       } finally {
         rmSync(emptyDataDir, { recursive: true, force: true });
@@ -695,14 +758,20 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
           detail: null,
         }),
       });
-      const resNoAudio = TranscribeAudioResultSchema.parse(
-        await (
-          createBuiltinWorkerTools(h.spec, h.ctx, { audioTranscriber: silentVideoTranscriber })
-            .tools.transcribe_audio!.execute as ExecFn
-        )({ path: 'talk.mp4' }),
-      );
-      expect(resNoAudio.ok).toBe(false);
-      expect(resNoAudio.unavailable).toBe(true);
+      const directNoAudio = await silentVideoTranscriber.transcribe({
+        workspaceRootAbs: h.workspaceDir,
+        relativePath: 'talk.mp4',
+      });
+      expect(directNoAudio.ok).toBe(false);
+      expect(directNoAudio.unavailable).toBe(true);
+      expect(directNoAudio.unavailable_reason).toBe('no_audio_track');
+
+      const resNoAudio = await (
+        createBuiltinWorkerTools(h.spec, h.ctx, { audioTranscriber: silentVideoTranscriber }).tools
+          .read!.execute as ExecFn
+      )({ path: 'talk.mp4' });
+      expect(resNoAudio.modality).toBe('video');
+      expect(resNoAudio.audio_available).toBe(false);
       expect(resNoAudio.unavailable_reason).toBe('no_audio_track');
 
       // 6. Reject leading-dash language hints defensively inside LocalAudioTranscriber (argparse guard).
@@ -749,7 +818,7 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
       expect(badLangRes.error_code).toBe('ERR_VALIDATION');
       expect(sidecarInvokedWithBadLang).toBe(false);
 
-      // 6. Honest unavailable: voice_disabled (via BuiltinWorkerBackend / DB config)
+      // 7. Honest unavailable: voice_disabled (via BuiltinWorkerBackend / DB config)
       writeSystemMeta(
         h.db,
         SYSTEM_META_KEYS.voiceConfig,
@@ -763,26 +832,26 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
         }),
       });
       expect(disabledBackend.isAvailable()).toBe(true);
-      const resDisabled = TranscribeAudioResultSchema.parse(
-        await (createBuiltinWorkerTools(h.spec, h.ctx).tools.transcribe_audio!.execute as ExecFn)({
-          path: 'talk.mp4',
-        }),
-      );
+      const resDisabled = await (
+        createBuiltinWorkerTools(h.spec, h.ctx).tools.read!.execute as ExecFn
+      )({ path: 'talk.mp3' });
       expect(resDisabled.ok).toBe(false);
-      expect(resDisabled.unavailable).toBe(true);
+      expect(resDisabled.modality).toBe('audio');
+      expect(resDisabled.audio_available).toBe(false);
+      expect(resDisabled.reason).toBe('unavailable');
       expect(resDisabled.unavailable_reason).toBe('voice_disabled');
 
-      // 7. Path traversal rejection on both `path` and `output_path`
-      const badInput = await transcribeTool({ path: '../outside.mp4' });
+      // 8. Path traversal rejection on both unified read and direct LocalAudioTranscriber
+      const badInput = await readTool({ path: '../outside.mp3' });
       expect(badInput.ok).toBe(false);
       expect(badInput.error_code).toBe('ERR_POLICY_DENIED');
 
-      const badOutput = await transcribeTool({
-        path: 'talk.mp4',
-        output_path: '../escape-transcript.txt',
+      const badDirect = await transcriber.transcribe({
+        workspaceRootAbs: h.workspaceDir,
+        relativePath: '../outside.mp4',
       });
-      expect(badOutput.ok).toBe(false);
-      expect(badOutput.error_code).toBe('ERR_POLICY_DENIED');
+      expect(badDirect.ok).toBe(false);
+      expect(badDirect.error_code).toBe('ERR_PATH_VIOLATION');
 
       // Zero cloud/network calls occurred across every single path!
       expect(fetchSpy).not.toHaveBeenCalled();
@@ -792,7 +861,7 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
     }
   });
 
-  it('auto-spills long transcribe_audio output exceeding TRANSCRIBE_AUDIO_MAX_INLINE_CHARS to tool-outputs/ with bounded inline excerpt', async () => {
+  it('auto-spills long unified read audio transcript exceeding TOOL_OUTPUT_SPILL_DEFAULT_BYTES to .scratch/tool-outputs/ with bounded inline excerpt', async () => {
     const h = setupHarness();
     try {
       writeFileSync(join(h.workspaceDir, 'lecture.mp3'), Buffer.from('fake-mp3'));
@@ -814,22 +883,27 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
       const { tools } = createBuiltinWorkerTools(h.spec, h.ctx, {
         audioTranscriber: mockTranscriber,
       });
-      const res = TranscribeAudioResultSchema.parse(
-        await (tools.transcribe_audio!.execute as ExecFn)({ path: 'lecture.mp3' }),
-      );
+      const res = await (tools.read!.execute as ExecFn)({ path: 'lecture.mp3' });
       expect(res.ok).toBe(true);
+      expect(res.modality).toBe('audio');
+      expect(res.audio_available).toBe(true);
       expect(res.spilled).toBe(true);
-      expect(res.output_path).toMatch(/^tool-outputs\/transcribe_audio-[0-9a-f]{8}\.txt$/);
-      expect(res.transcript!.length).toBeLessThanOrEqual(TRANSCRIBE_AUDIO_MAX_INLINE_CHARS + 200);
-      expect(res.segments!.length).toBeLessThan(longSegments.length);
+      expect(res.spill_path).toMatch(/^\.scratch\/tool-outputs\/\d+-read_audio-[0-9a-f]{8}\.txt$/);
+      expect(Buffer.byteLength(String(res.transcript ?? ''), 'utf8')).toBeLessThanOrEqual(
+        TOOL_OUTPUT_SPILL_DEFAULT_BYTES + 1_024,
+      );
 
-      // Full spill file exists and can be read via `read` without re-truncation!
+      // Full spill file exists on disk and can be read via `read` without re-truncation!
+      const rawSpill = readFileSync(join(h.workspaceDir, String(res.spill_path)), 'utf8');
+      expect(rawSpill).toContain('Segment 40:');
+
       const readRes = await (tools.read!.execute as ExecFn)({
-        path: res.output_path!,
+        path: String(res.spill_path),
         start_line: 30,
         end_line: 40,
       });
       expect(readRes.ok).toBe(true);
+      expect(readRes.spilled).toBe(false);
       expect(String(readRes.content)).toContain('Segment 40:');
     } finally {
       h.cleanup();
@@ -1011,11 +1085,11 @@ print(json.dumps({"sv": res_sv, "sv_calls": sv_calls, "pf": res_pf, "pf_calls": 
     expect(parsedFm.success).toBe(true);
     expect(parseSkillFrontmatter(content, 'media-understanding').name).toBe('media-understanding');
 
-    // Registered scope uses canonical tools including inspect_image & transcribe_audio
+    // Registered scope uses converged ADR-0123 canonical tools (unified read + shell_job + publish + send_message)
     const scope = SYSTEM_SKILL_SCOPE_OVERRIDES['media-understanding'];
     expect(scope).toBeDefined();
     expect(scope!.allowed_tools).toEqual(
-      expect.arrayContaining(['read', 'shell', 'inspect_image', 'transcribe_audio', 'finish']),
+      expect.arrayContaining(['read', 'shell', 'shell_job', 'publish', 'send_message']),
     );
     for (const toolName of scope!.allowed_tools) {
       expect(CANONICAL_SKILL_TOOL_NAMES.has(toolName)).toBe(true);
@@ -1029,8 +1103,10 @@ print(json.dumps({"sv": res_sv, "sv_calls": sv_calls, "pf": res_pf, "pf_calls": 
     try {
       const loaded = readSkillForWorker({ dataDir: h.dir, db: h.db, slug: 'media-understanding' });
       expect(loaded.ok).toBe(true);
-      expect(loaded.scope?.allowed_tools).toContain('inspect_image');
-      expect(loaded.scope?.allowed_tools).toContain('transcribe_audio');
+      expect(loaded.scope?.allowed_tools).toContain('read');
+      expect(loaded.scope?.allowed_tools).toContain('shell');
+      expect(loaded.scope?.allowed_tools).toContain('shell_job');
+      expect(loaded.scope?.allowed_tools).toContain('send_message');
     } finally {
       h.cleanup();
     }

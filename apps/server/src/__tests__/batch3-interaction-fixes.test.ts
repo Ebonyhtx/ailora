@@ -184,14 +184,13 @@ function createRouterHarness(options: {
   };
 }
 
-describe('Batch-3 3A: delegate_worker(retry_of_run_id) & steer_worker(redo) for blocked runs', () => {
-  it('retries blocked-failed runs and historical blocked-completed runs with ADR-0088 workspace inheritance while rejecting genuinely completed runs', async () => {
+describe('Batch-3 3A (ADR-0123): spawn_subagent, send_message & manage_subagents resume/lifecycle controls', () => {
+  it('resumes failed and paused subagents while preserving workspace files and rejecting cancelled or legacy verifier runs', async () => {
     const dir = makeTempDir();
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     runMigrations(db);
     try {
       const runStore = new RunStore(db);
-      const nowIso = new Date().toISOString();
 
       const tools = createInteractionAgentTools({
         db,
@@ -202,108 +201,91 @@ describe('Batch-3 3A: delegate_worker(retry_of_run_id) & steer_worker(redo) for 
         dataDir: dir,
         flushEvents: () => undefined,
       });
-      const delegateTool = tools['delegate_worker'] as unknown as {
+      const spawnTool = tools['spawn_subagent'] as unknown as {
         execute: (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
       };
-      const steerTool = tools['steer_worker'] as unknown as {
+      const sendMsgTool = tools['send_message'] as unknown as {
+        execute: (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
+      };
+      const manageTool = tools['manage_subagents'] as unknown as {
         execute: (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
       };
 
-      // 1. New 3A blocked run: status='failed', paused_reason='billing_quota', acceptance_status='failed'
-      const blockedFailedSpawn = await delegateTool.execute({
+      // 1. Spawn a worker subagent and persist workspace draft in its workspace_cwd
+      const failedSpawn = await spawnTool.execute({
+        name: 'analytics-worker',
         goal: 'Generate analytics report',
-        acceptance_criteria: ['CSV output exists'],
+        template: 'worker',
+        context_mode: 'fresh',
+        isolation: 'shared',
       });
-      const blockedFailedId = String(blockedFailedSpawn['run_id']);
-      db.prepare(
-        "UPDATE runs SET status = 'failed', acceptance_status = 'failed' WHERE id = ?",
-      ).run(blockedFailedId);
-      db.prepare(
-        `INSERT INTO task_acceptance_state (root_run_id, paused_reason, last_failure_class, updated_at)
-         VALUES (?, 'billing_quota', 'billing_quota', ?)`,
-      ).run(blockedFailedId, nowIso);
-      const blockedWsDir = join(dir, 'tasks', blockedFailedId);
-      mkdirSync(blockedWsDir, { recursive: true });
-      writeFileSync(join(blockedWsDir, 'draft.csv'), 'col1,col2\n1,2\n', 'utf8');
+      expect(failedSpawn['ok']).toBe(true);
+      const failedRunId = String(failedSpawn['run_id']);
+      const failedCwd = String(failedSpawn['workspace_cwd']);
+      const failedWsDir = join(dir, 'workspace', failedCwd);
+      mkdirSync(failedWsDir, { recursive: true });
+      writeFileSync(join(failedWsDir, 'draft.csv'), 'col1,col2\n1,2\n', 'utf8');
+      db.prepare("UPDATE runs SET status = 'failed' WHERE id = ?").run(failedRunId);
 
-      // 2. Historical pre-3A blocked run: status='completed' with paused_reason='env_unavailable'
-      const legacyBlockedSpawn = await delegateTool.execute({
+      // Sending an instruction to a failed subagent resumes it cleanly & preserves workspace files
+      const resumeViaMsg = await sendMsgTool.execute({
+        to: failedRunId,
+        kind: 'instruction',
+        content: '继续完成 analytics report',
+      });
+      expect(resumeViaMsg['ok']).toBe(true);
+      expect(resumeViaMsg['resumed']).toBe(true);
+      expect(runStore.requireRun(failedRunId).status).toBe('running');
+      expect(existsSync(join(failedWsDir, 'draft.csv'))).toBe(true);
+      expect(readFileSync(join(failedWsDir, 'draft.csv'), 'utf8')).toBe('col1,col2\n1,2\n');
+
+      // 2. Paused subagent can be resumed via manage_subagents({ action: 'resume', instruction })
+      const pausedSpawn = await spawnTool.execute({
+        name: 'chart-worker',
         goal: 'Build chart page',
-        acceptance_criteria: ['HTML renders'],
+        template: 'worker',
+        context_mode: 'fresh',
+        isolation: 'shared',
       });
-      const legacyBlockedId = String(legacyBlockedSpawn['run_id']);
-      db.prepare(
-        "UPDATE runs SET status = 'completed', acceptance_status = 'env_unavailable' WHERE id = ?",
-      ).run(legacyBlockedId);
-      db.prepare(
-        `INSERT INTO task_acceptance_state (root_run_id, paused_reason, last_failure_class, updated_at)
-         VALUES (?, 'env_unavailable', 'env_unavailable', ?)`,
-      ).run(legacyBlockedId, nowIso);
-      const legacyWsDir = join(dir, 'tasks', legacyBlockedId);
-      mkdirSync(legacyWsDir, { recursive: true });
-      writeFileSync(join(legacyWsDir, 'index.html'), '<h1>partial</h1>', 'utf8');
+      const pausedRunId = String(pausedSpawn['run_id']);
+      db.prepare("UPDATE runs SET status = 'paused' WHERE id = ?").run(pausedRunId);
+      const resumeViaManage = await manageTool.execute({
+        action: 'resume',
+        run_id: pausedRunId,
+        instruction: '重试构建图表页',
+      });
+      expect(resumeViaManage['ok']).toBe(true);
+      expect(resumeViaManage['status']).toBe('running');
 
-      // 3. Genuinely completed run: status='completed', acceptance_status='passed'
-      const genuinelyCompletedSpawn = await delegateTool.execute({
-        goal: 'Finished summary',
+      // 3. Explicitly cancelled subagent MUST fail closed with ERR_CONFLICT on resume
+      const cancelledSpawn = await spawnTool.execute({
+        name: 'stopped-worker',
+        goal: 'Stopped summary',
+        template: 'worker',
+        context_mode: 'fresh',
+        isolation: 'shared',
       });
-      const genuinelyCompletedId = String(genuinelyCompletedSpawn['run_id']);
-      db.prepare(
-        "UPDATE runs SET status = 'completed', acceptance_status = 'passed' WHERE id = ?",
-      ).run(genuinelyCompletedId);
+      const cancelledRunId = String(cancelledSpawn['run_id']);
+      const stopRes = await manageTool.execute({
+        action: 'stop',
+        run_id: cancelledRunId,
+      });
+      expect(stopRes['ok']).toBe(true);
+      const resumeCancelled = await manageTool.execute({
+        action: 'resume',
+        run_id: cancelledRunId,
+      });
+      expect(resumeCancelled['ok']).toBe(false);
+      expect(resumeCancelled['error_code']).toBe('ERR_CONFLICT');
 
-      // Retry new blocked-failed run -> succeeds and inherits workspace files
-      const retryFailedRes = await delegateTool.execute({
-        goal: '继续完成 analytics report',
-        retry_of_run_id: blockedFailedId,
+      // 4. Inspect returns thread-scoped subagent summary & recent persistent agent_messages
+      const inspectRes = await manageTool.execute({
+        action: 'inspect',
+        run_id: failedRunId,
       });
-      expect(retryFailedRes['ok']).toBe(true);
-      expect(retryFailedRes['retry_of_run_id']).toBe(blockedFailedId);
-      expect(retryFailedRes['workspace_seeded']).toBe(true);
-      const newRunId1 = String(retryFailedRes['run_id']);
-      expect(existsSync(join(dir, 'tasks', newRunId1, 'draft.csv'))).toBe(true);
-      expect(readFileSync(join(dir, 'tasks', newRunId1, 'draft.csv'), 'utf8')).toBe(
-        'col1,col2\n1,2\n',
-      );
-
-      // Retry historical blocked-completed run -> succeeds without ERR_CONFLICT and seeds workspace
-      const retryLegacyRes = await delegateTool.execute({
-        goal: '重试构建图表页',
-        retry_of_run_id: legacyBlockedId,
-      });
-      expect(retryLegacyRes['ok']).toBe(true);
-      expect(retryLegacyRes['retry_of_run_id']).toBe(legacyBlockedId);
-      expect(retryLegacyRes['workspace_seeded']).toBe(true);
-      const newRunId2 = String(retryLegacyRes['run_id']);
-      expect(readFileSync(join(dir, 'tasks', newRunId2, 'index.html'), 'utf8')).toBe(
-        '<h1>partial</h1>',
-      );
-
-      // Genuinely completed run -> MUST still fail closed with ERR_CONFLICT
-      const retryDoneRes = await delegateTool.execute({
-        goal: '重试已完成任务',
-        retry_of_run_id: genuinelyCompletedId,
-      });
-      expect(retryDoneRes['ok']).toBe(false);
-      expect(retryDoneRes['error_code']).toBe('ERR_CONFLICT');
-
-      // steer_worker({ action: 'redo' }) auto-discovers an un-redone blocked-failed run
-      const blockedFailed2Spawn = await delegateTool.execute({
-        goal: 'Second blocked task',
-      });
-      const blockedFailed2Id = String(blockedFailed2Spawn['run_id']);
-      db.prepare(
-        "UPDATE runs SET status = 'failed', acceptance_status = 'env_unavailable' WHERE id = ?",
-      ).run(blockedFailed2Id);
-      // Mark earlier spawned queued runs cancelled so steer_worker auto-discovers blockedFailed2
-      db.prepare("UPDATE runs SET status = 'cancelled' WHERE id IN (?, ?)").run(
-        newRunId1,
-        newRunId2,
-      );
-      const redoRes = await steerTool.execute({ action: 'redo' });
-      expect(redoRes['ok']).toBe(true);
-      expect(redoRes['source_run_id']).toBe(blockedFailed2Id);
-      expect(redoRes['mode']).toBe('redo');
+      expect(inspectRes['ok']).toBe(true);
+      const recentMsgs = inspectRes['recent_messages'] as Array<{ content: string }>;
+      expect(recentMsgs.some((m) => m.content.includes('继续完成 analytics report'))).toBe(true);
     } finally {
       db.close();
     }
@@ -370,7 +352,7 @@ describe('Batch-3 3D Target 3: sanitized, bounded real error messages in ActionR
       const winMemoryPath = [winDataRoot, 'data', 'memory.md'].join('\\');
       const wrapped = wrapToolsWithActionReceipts(
         {
-          tidy_memory: {
+          memory: {
             execute: async () => {
               throw new Error(
                 `EACCES: permission denied opening ${winMemoryPath} with api_key=sk-live-secret9876543210`,
@@ -380,10 +362,10 @@ describe('Batch-3 3D Target 3: sanitized, bounded real error messages in ActionR
         } as never,
         ledger,
       );
-      const tool = wrapped['tidy_memory'] as unknown as {
+      const tool = wrapped['memory'] as unknown as {
         execute: (input: unknown, options: unknown) => Promise<Record<string, unknown>>;
       };
-      const result = await tool.execute({}, { toolCallId: 'tc_err_1' });
+      const result = await tool.execute({ action: 'tidy' }, { toolCallId: 'tc_err_1' });
       expect(result['ok']).toBe(false);
       expect(result['error_code']).toBe('ERR_TOOL_EXECUTION');
       expect(result['retryable']).toBe(true);
@@ -411,8 +393,8 @@ describe('Batch-3 3D Target 4 (amended by ADR-0122): clean tool-less rescue on n
           calls: [
             {
               id: 'tc_pref_1',
-              name: 'update_preference',
-              input: { key: '提醒时间', value: '晚上九点后' },
+              name: 'memory',
+              input: { action: 'set_preference', key: '提醒时间', value: '晚上九点后' },
             },
           ],
         }),
@@ -459,8 +441,8 @@ describe('Batch-3 3D Target 4 (amended by ADR-0122): clean tool-less rescue on n
           calls: [
             {
               id: 'tc_pref_anth_1',
-              name: 'update_preference',
-              input: { key: '称呼', value: '叫我小陈' },
+              name: 'memory',
+              input: { action: 'set_preference', key: '称呼', value: '叫我小陈' },
             },
           ],
         }),
@@ -534,8 +516,8 @@ describe('Batch-3 3D Target 4 (amended by ADR-0122): clean tool-less rescue on n
           calls: [
             {
               id: 'tc_rescue_attempt',
-              name: 'update_preference',
-              input: { key: 'should_not_run', value: 'never' },
+              name: 'memory',
+              input: { action: 'set_preference', key: 'should_not_run', value: 'never' },
             },
           ],
         }),
@@ -561,8 +543,8 @@ describe('Batch-3 3D Target 4 (amended by ADR-0122): clean tool-less rescue on n
   });
 });
 
-describe('Batch-3 3E Target 1: stopWhen eliminates redundant 2nd round-trip after confirmed delegation', () => {
-  it('stops immediately after Step 0 when confirmation prose was already streamed before delegate_worker', async () => {
+describe('Batch-3 3E Target 1 (ADR-0123): unified AgentLoop multi-step spawn_subagent execution without DELEGATION_ONLY_STOP_TOOLS', () => {
+  it('completes Step 1 cleanly after spawning a subagent with pre-tool prose and stitches text with \\n\\n', async () => {
     const h = createRouterHarness({
       streams: [
         toolStepStream({
@@ -570,15 +552,15 @@ describe('Batch-3 3E Target 1: stopWhen eliminates redundant 2nd round-trip afte
           calls: [
             {
               id: 'tc_del_1',
-              name: 'delegate_worker',
+              name: 'spawn_subagent',
               input: {
-                goal: '做一个极简番茄钟微应用',
-                acceptance_criteria: ['支持 25 分钟倒计时开始、暂停和重置'],
+                goal: '做一个极简番茄钟微应用，支持 25 分钟倒计时开始、暂停和重置',
+                template: 'worker',
               },
             },
           ],
         }),
-        textOnlyStream('这段不应该被调用的第二轮回复'),
+        textOnlyStream('已经安排子代理开始制作了。'),
       ],
     });
     try {
@@ -587,10 +569,11 @@ describe('Batch-3 3E Target 1: stopWhen eliminates redundant 2nd round-trip afte
         text: '帮我做一个番茄钟应用',
       });
       expect(outcome.kind).toBe('direct_reply');
-      expect(h.llmCalls()).toBe(1);
-      expect(h.deltas.join('')).toBe('好的，我马上去帮你做这个计时器。');
+      expect(h.llmCalls()).toBe(2);
+      const expected = '好的，我马上去帮你做这个计时器。\n\n已经安排子代理开始制作了。';
+      expect(h.deltas.join('')).toBe(expected);
       const persisted = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
-      expect(persisted.text).toBe('好的，我马上去帮你做这个计时器。');
+      expect(persisted.text).toBe(expected);
       const runs = h.db.prepare('SELECT id, status FROM runs').all() as Array<{
         id: string;
         status: string;
@@ -601,26 +584,25 @@ describe('Batch-3 3E Target 1: stopWhen eliminates redundant 2nd round-trip afte
     }
   });
 
-  it('stops immediately after Step 0 for project_apps[] delegation when confirmation prose was already streamed', async () => {
+  it('spawns multiple parallel subagents in a single step and returns control cleanly', async () => {
     const h = createRouterHarness({
       streams: [
         toolStepStream({
           text: '好的，这两个应用我同时安排台下制作。',
           calls: [
             {
-              id: 'tc_del_proj',
-              name: 'delegate_worker',
-              input: {
-                goal: '制作计时器和待办两个微应用',
-                project_apps: [
-                  { key: 'timer', title: '番茄钟', goal: '做一个番茄钟微应用' },
-                  { key: 'todo', title: '待办清单', goal: '做一个待办清单微应用' },
-                ],
-              },
+              id: 'tc_del_proj_1',
+              name: 'spawn_subagent',
+              input: { name: 'timer', goal: '做一个番茄钟微应用', template: 'worker' },
+            },
+            {
+              id: 'tc_del_proj_2',
+              name: 'spawn_subagent',
+              input: { name: 'todo', goal: '做一个待办清单微应用', template: 'worker' },
             },
           ],
         }),
-        textOnlyStream('不应该触发第二轮'),
+        textOnlyStream('两个子代理都已经启动。'),
       ],
     });
     try {
@@ -629,8 +611,8 @@ describe('Batch-3 3E Target 1: stopWhen eliminates redundant 2nd round-trip afte
         text: '帮我同时做番茄钟和待办清单',
       });
       expect(outcome.kind).toBe('direct_reply');
-      expect(h.llmCalls()).toBe(1);
-      expect(h.deltas.join('')).toBe('好的，这两个应用我同时安排台下制作。');
+      expect(h.llmCalls()).toBe(2);
+      expect(h.deltas.join('')).toContain('好的，这两个应用我同时安排台下制作。');
       const runs = h.db.prepare('SELECT id FROM runs').all();
       expect(runs).toHaveLength(2);
     } finally {
@@ -638,17 +620,17 @@ describe('Batch-3 3E Target 1: stopWhen eliminates redundant 2nd round-trip afte
     }
   });
 
-  it('continues to Step 1 normally when NO text was streamed before delegate_worker', async () => {
+  it('continues to Step 1 normally when NO text was streamed before spawn_subagent', async () => {
     const h = createRouterHarness({
       streams: [
         toolStepStream({
           calls: [
             {
               id: 'tc_del_silent',
-              name: 'delegate_worker',
+              name: 'spawn_subagent',
               input: {
-                goal: '做一个待办清单微应用',
-                acceptance_criteria: ['支持添加和勾选任务'],
+                goal: '做一个待办清单微应用，支持添加和勾选任务',
+                template: 'worker',
               },
             },
           ],
@@ -670,7 +652,7 @@ describe('Batch-3 3E Target 1: stopWhen eliminates redundant 2nd round-trip afte
     }
   });
 
-  it('continues to Step 1 when a read-only query tool runs in the same batch as delegate_worker', async () => {
+  it('continues to Step 1 when a read-only recall tool runs in the same batch as spawn_subagent', async () => {
     const h = createRouterHarness({
       streams: [
         toolStepStream({
@@ -678,15 +660,15 @@ describe('Batch-3 3E Target 1: stopWhen eliminates redundant 2nd round-trip afte
           calls: [
             {
               id: 'tc_read_mix',
-              name: 'recall_messages',
-              input: { query: '番茄钟' },
+              name: 'recall',
+              input: { scope: 'messages', query: '番茄钟' },
             },
             {
               id: 'tc_del_mix',
-              name: 'delegate_worker',
+              name: 'spawn_subagent',
               input: {
-                goal: '做一个番茄钟微应用',
-                acceptance_criteria: ['支持 25 分钟倒计时'],
+                goal: '做一个番茄钟微应用，支持 25 分钟倒计时',
+                template: 'worker',
               },
             },
           ],
@@ -709,40 +691,40 @@ describe('Batch-3 3E Target 1: stopWhen eliminates redundant 2nd round-trip afte
     }
   });
 
-  it('continues to Step 1 when delegate_worker returns ok: false even if confirmation text was streamed', async () => {
+  it('continues to Step 1 when spawn_subagent returns ok: false even if confirmation text was streamed', async () => {
     const h = createRouterHarness({
       streams: [
         toolStepStream({
-          text: '好的，马上帮你重试那个任务。',
+          text: '好的，马上帮你安排这个自定义代理。',
           calls: [
             {
               id: 'tc_del_fail',
-              name: 'delegate_worker',
+              name: 'spawn_subagent',
               input: {
-                goal: '重试失败的任务',
-                retry_of_run_id: 'run_does_not_exist',
+                goal: '运行不存在的模板',
+                template: 'nonexistent-agent',
               },
             },
           ],
         }),
-        textOnlyStream('抱歉，没找到那个历史任务，需要我重新建一个吗？'),
+        textOnlyStream('抱歉，没找到那个自定义代理模板，需要我改用通用子代理吗？'),
       ],
     });
     try {
       const outcome = await h.router.handleUserTurn({
         threadId: 'thread_main',
-        text: '帮我重试 run_does_not_exist',
+        text: '用 nonexistent-agent 模板跑一下',
       });
       expect(outcome.kind).toBe('direct_reply');
       expect(h.llmCalls()).toBe(2);
       const persisted = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
-      expect(persisted.text).toContain('抱歉，没找到那个历史任务，需要我重新建一个吗？');
+      expect(persisted.text).toContain('抱歉，没找到那个自定义代理模板，需要我改用通用子代理吗？');
     } finally {
       h.cleanup();
     }
   });
 
-  it('continues to Step 2 when Step 0 streamed text for a read tool and Step 1 called delegate_worker silently', async () => {
+  it('continues to Step 2 when Step 0 streamed text for recall and Step 1 called spawn_subagent silently', async () => {
     const h = createRouterHarness({
       streams: [
         toolStepStream({
@@ -750,8 +732,8 @@ describe('Batch-3 3E Target 1: stopWhen eliminates redundant 2nd round-trip afte
           calls: [
             {
               id: 'tc_step0_read',
-              name: 'recall_messages',
-              input: { query: '预算' },
+              name: 'recall',
+              input: { scope: 'messages', query: '预算' },
             },
           ],
         }),
@@ -759,10 +741,10 @@ describe('Batch-3 3E Target 1: stopWhen eliminates redundant 2nd round-trip afte
           calls: [
             {
               id: 'tc_step1_del',
-              name: 'delegate_worker',
+              name: 'spawn_subagent',
               input: {
-                goal: '生成月度预算表',
-                acceptance_criteria: ['包含分类汇总'],
+                goal: '生成月度预算表，包含分类汇总',
+                template: 'worker',
               },
             },
           ],

@@ -343,8 +343,8 @@ describe('ADR-0071 delegate_worker runtime selection', () => {
       runStore: new RunStore(db),
       runtimeProfiles: async () => [card({ id: 'a-coder', runtime_kind: 'acp' })],
     } as unknown as Parameters<typeof createInteractionAgentTools>[0]);
-    expect(Object.keys(tools)).toContain('delegate_worker');
-    expect(tools.delegate_worker).toBeTruthy();
+    expect(Object.keys(tools)).toContain('spawn_subagent');
+    expect(tools.spawn_subagent).toBeTruthy();
   });
 
   it('persists runner_device_id/runner_profile_id into task_meta and rejects ambiguous duplicates', async () => {
@@ -375,7 +375,7 @@ describe('ADR-0071 delegate_worker runtime selection', () => {
         runtimeProfiles: async () => profiles,
       } as unknown as Parameters<typeof createInteractionAgentTools>[0]);
     const delegateOf = (tools: ReturnType<typeof createInteractionAgentTools>) =>
-      tools.delegate_worker as unknown as {
+      tools.spawn_subagent as unknown as {
         execute: (
           input: Record<string, unknown>,
           options: Record<string, unknown>,
@@ -383,7 +383,12 @@ describe('ADR-0071 delegate_worker runtime selection', () => {
       };
 
     const ok = await delegateOf(makeTools(singleDevice)).execute(
-      { goal: '写一份文档', worker_profile: 'acp', target_agent: 'Shared Coder' },
+      {
+        template: 'worker',
+        goal: '写一份文档',
+        runtime_backend: 'acp',
+        target_agent: 'Shared Coder',
+      },
       { toolCallId: 'tc_delegate_device_ok', messages: [] },
     );
     expect(ok.ok).toBe(true);
@@ -420,7 +425,12 @@ describe('ADR-0071 delegate_worker runtime selection', () => {
     const runsBefore = (db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number })
       .cnt;
     const ambiguous = await delegateOf(makeTools(ambiguousProfiles)).execute(
-      { goal: '写一份文档', worker_profile: 'acp', target_agent: 'Shared Coder' },
+      {
+        template: 'worker',
+        goal: '写一份文档',
+        runtime_backend: 'acp',
+        target_agent: 'Shared Coder',
+      },
       { toolCallId: 'tc_delegate_device_ambig', messages: [] },
     );
     expect(ambiguous).toMatchObject({ ok: false, error_code: 'ERR_AGENT_NOT_FOUND' });

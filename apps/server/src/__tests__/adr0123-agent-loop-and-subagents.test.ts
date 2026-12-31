@@ -124,10 +124,7 @@ function createScriptedGateway(
     readonly modelId?: string;
     readonly provider?: 'openai' | 'anthropic' | 'google' | 'openai_compatible';
     readonly apiProtocol?:
-      | 'openai_chat'
-      | 'anthropic_messages'
-      | 'google_genai'
-      | 'openai_responses';
+      'openai_chat' | 'anthropic_messages' | 'google_genai' | 'openai_responses';
     readonly reasoningEffort?: 'off' | 'low' | 'medium' | 'high' | 'max' | 'default';
   },
 ): ModelGateway {
@@ -642,11 +639,7 @@ describe('ADR-0123 Pillar 1: 3-model adaptive multimodal `read` & cross-protocol
       // `library://<id>` valid read vs deleted-item rejection
       const libStorageRel = 'library/valid.txt';
       mkdirSync(join(env.dir, 'library'), { recursive: true });
-      writeFileSync(
-        join(env.dir, libStorageRel),
-        'Collection item content line 1\nline 2',
-        'utf8',
-      );
+      writeFileSync(join(env.dir, libStorageRel), 'Collection item content line 1\nline 2', 'utf8');
       const nowIso = new Date().toISOString();
       withImmediateTx(env.db, () => {
         env.db
@@ -981,7 +974,12 @@ describe('ADR-0123 Pillar 2: Main 19/20 tools, <= 5,000 prefix budget, 3-layer s
 // =============================================================================
 describe('ADR-0123 Pillar 3: Persona-free subagent prefixes & `fork` anti-400 tool sanitization', () => {
   it('keeps every built-in subagent template <= 1,200 tokens with ZERO persona docs or <self_manifest>', () => {
-    const templates: readonly BuiltinSubagentTemplate[] = ['research', 'worker', 'browser', 'email'];
+    const templates: readonly BuiltinSubagentTemplate[] = [
+      'research',
+      'worker',
+      'browser',
+      'email',
+    ];
     for (const tpl of templates) {
       const allowedToolNames = toolsForSubagentTemplate(tpl, { hasEnabledMcpServers: true });
       const prompt = buildSubagentSystemPrompt({
@@ -1467,7 +1465,8 @@ describe('ADR-0123 Pillar 5: 4-Lane scheduling, Heartbeat fix, paired compaction
         gateway: mockHbGateway as never,
         gate,
         dataDir: env.dir,
-        nowMs: secondMsgMs + HEARTBEAT_QUIET_REFLECTION_MS + HEARTBEAT_REFLECTION_MAX_DEFER_MS + 1_000,
+        nowMs:
+          secondMsgMs + HEARTBEAT_QUIET_REFLECTION_MS + HEARTBEAT_REFLECTION_MAX_DEFER_MS + 1_000,
       });
       expect(cappedRefl.trigger).toBe('reflection');
       expect(cappedRefl.skipped).toBe(false);

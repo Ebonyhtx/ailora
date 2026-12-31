@@ -45,7 +45,6 @@ import { createInteractionAgentTools } from '../interaction/tools.js';
 import { ModelGateway } from '../llm/index.js';
 import {
   RunStore,
-  RunWorker,
   createSqliteFallbackDeskBridge,
   findOrCreateWatchGoal,
 } from '../orchestrator/index.js';
@@ -1627,7 +1626,6 @@ describe('ADR-0079 review regressions', () => {
   it('records revisions for worker collection publishes, board micro-cards, and built-in SOP Markdown', async () => {
     const s = createRouteServer();
     const bridge = createSqliteFallbackDeskBridge(s.db, s.dir, () => undefined);
-    const store = new RunStore(s.db);
     const run = spawnTestRun(s.db, 'worker_revision_run');
 
     // Legacy worker item without a revision: first overwrite snapshots the baseline then adds new.
@@ -1712,29 +1710,10 @@ describe('ADR-0079 review regressions', () => {
       '<body>v2</body>',
     );
 
-    // Built-in SOP archive publication writes its Markdown + initial revision atomically.
+    // Built-in SOP digests are retired under ADR-0123; historical collection & board revisions remain intact.
     s.db.prepare("UPDATE runs SET status = 'completed' WHERE id = ?").run(run.id);
-    const sopRun = spawnTestRun(s.db, 'sop_revision_run', {
-      mode: 'sop',
-      sop_id: 'sop.digest.daily',
-    });
-    const worker = new RunWorker(
-      s.db,
-      store,
-      { isTierReady: () => false } as unknown as ModelGateway,
-      undefined,
-      { dataDir: s.dir },
-    );
-    await worker.drainQueuedRuns(1);
-    expect(store.requireRun(sopRun.id).status).toBe('completed');
-    const sopItem = s.db
-      .prepare('SELECT id, storage_path FROM library_items WHERE source_run_id = ?')
-      .get(sopRun.id) as { id: string; storage_path: string } | undefined;
-    expect(sopItem).toBeTruthy();
-    const sopRevs = listLibraryItemRevisions(s.db, sopItem!.id);
-    expect(sopRevs).toHaveLength(1);
-    const sopSnapshot = readLibraryRevisionContent(s.db, s.dir, sopItem!.id, 1);
-    expect(sopSnapshot.text).toBe(readFileSync(join(s.dir, sopItem!.storage_path), 'utf8'));
+    const revRows = listLibraryItemRevisions(s.db, board.libraryItemId);
+    expect(revRows.length).toBeGreaterThanOrEqual(2);
   });
 
   it('refreshes the managed workspace README for manage_watch tools and routine watch goals', async () => {
@@ -1747,16 +1726,16 @@ describe('ADR-0079 review regressions', () => {
       dataDir: s.dir,
       flushEvents: () => undefined,
     });
-    const manageWatch = tools.manage_watch as unknown as {
+    const manageGoals = tools.manage_goals as unknown as {
       execute?: (args: Record<string, unknown>, opts: Record<string, unknown>) => Promise<unknown>;
     };
-    const created = (await manageWatch.execute!(
+    const created = (await manageGoals.execute!(
       { action: 'create', kind: 'goal', title: '工具关注', subtitle: '工具用途' },
       {},
     )) as { ok: boolean; goal_id: string };
     expect(created.ok).toBe(true);
     expect(getGoalWorkspaceManagedReadme(s.db, created.goal_id)?.content_md).toContain('工具用途');
-    await manageWatch.execute!(
+    await manageGoals.execute!(
       {
         action: 'update',
         goal_id: created.goal_id,

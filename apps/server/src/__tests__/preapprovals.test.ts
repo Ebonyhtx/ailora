@@ -228,13 +228,10 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
 
       const script: MockResponse[] = [
         toolResponse('web_fetch', { url: 'https://example.com/article', max_chars: 500 }),
-        textResponse('Waiting for confirmation.'),
         toolResponse('web_fetch', { url: 'https://example.com/article', max_chars: 500 }),
-        toolResponse('finish', { summary: 'Article read.' }),
-        textResponse('Article read.'),
+        toolResponse('send_message', { to: 'main', kind: 'done', content: 'Article read.' }),
         toolResponse('web_fetch', { url: 'https://example.com/article', max_chars: 500 }),
-        toolResponse('finish', { summary: 'Article read again.' }),
-        textResponse('Article read again.'),
+        toolResponse('send_message', { to: 'main', kind: 'done', content: 'Article read again.' }),
       ];
       const mockModel = new MockLanguageModelV4({
         doGenerate: async () => script.shift() ?? textResponse('done'),

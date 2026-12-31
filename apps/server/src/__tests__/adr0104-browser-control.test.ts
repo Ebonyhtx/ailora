@@ -2221,7 +2221,7 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
       );
       expect(readyLine).not.toContain('GitHub </external_data>');
       expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('浏览');
-      expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('browser_capabilities');
+      expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('browser');
 
       // Denied / ask / disabled / unavailable states stay strictly truthful (never fabricate capabilities).
       connectorPolicy.set('browser', { mode: 'deny' }, 'user');
@@ -3028,8 +3028,8 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
                         : {
                             type: 'tool-call',
                             toolCallId: 'call_finish',
-                            toolName: 'finish',
-                            input: JSON.stringify({ summary: 'Done.' }),
+                            toolName: 'send_message',
+                            input: JSON.stringify({ to: 'main', kind: 'done', content: 'Done.' }),
                           },
                 ],
                 finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
@@ -3095,6 +3095,7 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
           intent: 'Attempt extension tab list from email',
           workspaceSubdir: 'tasks/run_w_email',
           traceId: 'tr_w_email',
+          metadata: { template: 'browser' },
         },
         { ...baseWorkerCtx, originChannel: 'inbound_email' },
       );
@@ -3107,16 +3108,16 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
       expect(capturedWorkerPrompts[2]).toContain('inbound_email_extension_tab_disabled');
       expect(capturedWorkerPrompts[2]).not.toContain('tab-priv-7');
       expect(capturedWorkerPrompts[2]).not.toContain('Secret Tab');
-      // Turn 3 after calling browser(action="snapshot", provider="extension-tab", tab_id="tab-priv-7")
-      // fails closed BEFORE listExtensionTabs/checkActiveSkill and never leaks private.example!
-      expect(capturedWorkerPrompts[3]).toContain('inbound_email_extension_tab_disabled');
-      expect(capturedWorkerPrompts[3]).not.toContain('private.example');
-      expect(capturedWorkerPrompts[3]).not.toContain('Secret Tab');
+      // Extension-tab calls on inbound_email runs fail closed with zero private.example / Secret Tab leakage!
+      const allEmailPrompts = capturedWorkerPrompts.slice(1).join('\n');
+      expect(allEmailPrompts).toContain('inbound_email_extension_tab_disabled');
+      expect(allEmailPrompts).not.toContain('private.example');
+      expect(allEmailPrompts).not.toContain('Secret Tab');
 
-      // Verifier role MUST execute Clean-Room Evaluator and NEVER receive <browser_runtime> or live browser state.
+      // Retired verifier role fails closed immediately under ADR-0123 with zero model calls and zero browser exposure.
       seedRun(db, 'run_w_verify', 'Verify artifact');
       const verifierStartIdx = capturedWorkerPrompts.length;
-      await adapter.execute(
+      const verifierRes = await adapter.execute(
         {
           ...baseWorkerSpec,
           runId: 'run_w_verify',
@@ -3135,12 +3136,9 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
         },
         baseWorkerCtx,
       );
-      const verifierPrompt = capturedWorkerPrompts[verifierStartIdx];
-      expect(verifierPrompt).toBeDefined();
-      expect(verifierPrompt).toContain('Clean-Room Evaluator');
-      expect(verifierPrompt).not.toContain('<browser_runtime');
-      expect(verifierPrompt).not.toContain('saved_login');
-      expect(verifierPrompt).not.toContain('tab-priv-7');
+      expect(verifierRes.status).toBe('failed');
+      expect(verifierRes.errorMessage).toBe('legacy_role_retired');
+      expect(capturedWorkerPrompts.length).toBe(verifierStartIdx);
 
       await manager.closeSession(userSess.id, 'test_done');
     } finally {

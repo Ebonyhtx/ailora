@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { DelegateWorkerInputSchema } from '@ailora/protocol';
+import { SpawnSubagentInputSchema } from '@ailora/protocol';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
 import {
@@ -19,7 +19,7 @@ import {
   buildLiveWorkspaceSnapshot,
   loadTurnAgentContext,
 } from '../interaction/agent-core.js';
-import { serializeToolDefinitionsForBudget } from '../interaction/tool-budget.js';
+import { serializeMainToolDefinitionsForBudget } from '../interaction/tool-budget.js';
 import { AILORA_SELF_HANDBOOK } from '../interaction/self-handbook.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
 import { MainTurnRouter } from '../interaction/main-turn-router.js';
@@ -654,20 +654,19 @@ describe('ADR-0116 Stage 1 Worker B: Steward compaction, memory dedupe, KV prefi
     }
   });
 
-  it('C6.4 + C8.1 + E3: delegate_worker keeps acceptance_criteria once, omits app path_hint, forwards style_notes, and updates prompt guidance', async () => {
+  it('C6.4 + C8.1 + E3: spawn_subagent validates ADR-0123 schema, persists subagent task_meta, and aligns guidance', async () => {
     const db = createTestDb();
     const dir = makeTempDir('ailora-delegate-clean-');
     try {
-      // Schema checks: check_criteria is retired; style_notes and source_code are accepted.
       expect(
-        DelegateWorkerInputSchema.safeParse({
+        SpawnSubagentInputSchema.safeParse({
           goal: '写一个模块',
-          artifact_kind: 'source_code',
-          style_notes: ['命名清晰简洁'],
+          template: 'worker',
+          constraints: ['命名清晰简洁'],
         }).success,
       ).toBe(true);
       expect(
-        DelegateWorkerInputSchema.safeParse({
+        SpawnSubagentInputSchema.safeParse({
           goal: '写一个文档',
           check_criteria: [{ check_id: 'doc.file_exists' }],
         }).success,
@@ -681,89 +680,37 @@ describe('ADR-0116 Stage 1 Worker B: Steward compaction, memory dedupe, KV prefi
         dataDir: dir,
         flushEvents: () => undefined,
       });
-      const delegate = tools.delegate_worker as unknown as {
+      const spawn = tools.spawn_subagent as unknown as {
         execute: (
           input: Record<string, unknown>,
           opts: Record<string, unknown>,
-        ) => Promise<{ ok: boolean; run_id?: string }>;
+        ) => Promise<{ ok: boolean; run_id?: string; template?: string }>;
       };
 
-      const appRes = await delegate.execute(
+      const appRes = await spawn.execute(
         {
           goal: '创建一个专注计时器离线微应用',
-          acceptance_criteria: ['支持 25 分钟倒计时开始、暂停和重置'],
-          style_notes: ['使用温润棉纸配色与清晰衬线数字'],
-          deliverables: [
-            {
-              kind: 'app',
-              description: '专注计时器小应用',
-              path_hint: 'focus-timer.html',
-              artifact_kind: 'static_html',
-            },
-          ],
+          template: 'worker',
+          context_mode: 'fresh',
+          isolation: 'shared',
+          constraints: ['支持 25 分钟倒计时开始、暂停和重置', '使用温润棉纸配色与清晰衬线数字'],
         },
         { toolCallId: 'tc_app_clean', messages: [] },
       );
       expect(appRes.ok).toBe(true);
-      const appRun = db
-        .prepare('SELECT acceptance_criteria_json, verification_brief_json FROM runs WHERE id = ?')
-        .get(appRes.run_id!) as {
-        acceptance_criteria_json: string;
-        verification_brief_json: string;
-      };
+      expect(appRes.template).toBe('worker');
       const appMeta = JSON.parse(
         (
           db
             .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
             .get(appRes.run_id!) as { value_json: string }
         ).value_json,
-      ) as { intent: string; delegate: { style_notes?: string[]; acceptance_criteria: string[] } };
+      ) as { template: string; constraints: string[] };
+      expect(appMeta.template).toBe('worker');
+      expect(appMeta.constraints).toContain('使用温润棉纸配色与清晰衬线数字');
 
-      // C6.4: Acceptance criteria are NOT duplicated inside spec.intent.
-      expect(appMeta.intent).not.toContain('Acceptance criteria:');
-      expect(JSON.parse(appRun.acceptance_criteria_json)).toEqual([
-        '支持 25 分钟倒计时开始、暂停和重置',
-      ]);
-      // C8.1: Conflicting app path_hint is omitted from Deliverables in spec.intent.
-      expect(appMeta.intent).not.toContain('focus-timer.html');
-      expect(appMeta.intent).toContain('- [app] 专注计时器小应用');
-      // E3: style_notes forwarded to worker intent and verificationBrief without blocking human gate.
-      expect(appMeta.intent).toContain('Style & craft notes (non-blocking guidance):');
-      expect(appMeta.intent).toContain('使用温润棉纸配色与清晰衬线数字');
-      expect(appMeta.delegate.style_notes).toEqual(['使用温润棉纸配色与清晰衬线数字']);
-      const brief = JSON.parse(appRun.verification_brief_json) as { style_notes?: string[] };
-      expect(brief.style_notes).toEqual(['使用温润棉纸配色与清晰衬线数字']);
-
-      // Non-app report deliverable still keeps its path_hint.
-      const reportRes = await delegate.execute(
-        {
-          goal: '整理季度调研简报',
-          deliverables: [
-            {
-              kind: 'report',
-              description: '季度调研简报',
-              path_hint: 'notes/q4-brief.md',
-              artifact_kind: 'markdown_document',
-            },
-          ],
-        },
-        { toolCallId: 'tc_report_hint', messages: [] },
-      );
-      expect(reportRes.ok).toBe(true);
-      const reportMeta = JSON.parse(
-        (
-          db
-            .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
-            .get(reportRes.run_id!) as { value_json: string }
-        ).value_json,
-      ) as { intent: string };
-      expect(reportMeta.intent).toContain('(path hint: notes/q4-brief.md)');
-
-      // Guidance alignment in contract & self-handbook.
-      expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('style_notes');
-      expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('human_checkpoints');
-      expect(AILORA_SELF_HANDBOOK).toContain('style_notes');
-      expect(AILORA_SELF_HANDBOOK).toContain('source_code');
+      expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('spawn_subagent');
+      expect(AILORA_SELF_HANDBOOK).toContain('spawn_subagent');
       expect(AILORA_SELF_HANDBOOK).not.toContain('structured `check_criteria`');
     } finally {
       db.close();
@@ -1450,17 +1397,10 @@ describe('ADR-0116 Stage 1 Worker B: Steward compaction, memory dedupe, KV prefi
         });
         syncPinnedFactsForThread(db, 'thread_main', t0Iso);
 
-        // Build exact Main tool schemas + definitions matching MainTurnRouter.
-        const mainTools = createInteractionAgentTools({
-          db,
-          runStore,
-          threadId: 'thread_main',
-          traceId: 'tr_budget_probe',
-          dataDir: dir,
-          flushEvents: () => undefined,
-        });
-        const toolSchemasJson = JSON.stringify(Object.keys(mainTools));
-        const toolDefinitionsText = serializeToolDefinitionsForBudget(mainTools);
+        // Build exact Main tool schemas + definitions matching MainTurnRouter's assembled main tools.
+        const toolDefinitionsText = serializeMainToolDefinitionsForBudget();
+        const parsedToolDefs = JSON.parse(toolDefinitionsText) as Array<{ name: string }>;
+        const toolSchemasJson = JSON.stringify(parsedToolDefs.map((t) => t.name));
 
         // Turn 1 freezes TurnPromptBaseline.pinned_facts_md (~1,780 tokens).
         const freezeTurn = loadTurnAgentContext(

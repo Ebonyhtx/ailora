@@ -8,7 +8,8 @@ import { APICallError, simulateReadableStream, tool } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { z } from 'zod';
 import {
-  DelegateWorkerInputSchema,
+  KnownArtifactKindSchema,
+  VerificationBriefSchema,
   formatAppDeliveryContractForWorker,
 } from '@ailora/protocol';
 import {
@@ -444,12 +445,12 @@ describe('OOXML document extraction & local_process sandbox contract', () => {
     expect(parts[1]!.input.content).toContain('[omitted');
   });
 
-  it('validates DelegateWorkerInputSchema artifact_kinds and extracts readable search text from delivery_group blocks', () => {
+  it('validates VerificationBriefSchema artifact_kinds and extracts readable search text from delivery_group blocks', () => {
     expect(
-      DelegateWorkerInputSchema.shape.artifact_kinds.safeParse(['markdown_document', 'source_code'])
+      VerificationBriefSchema.shape.artifact_kinds.safeParse(['markdown_document', 'source_code'])
         .success,
     ).toBe(true);
-    expect(DelegateWorkerInputSchema.shape.artifact_kinds.safeParse(['doc']).success).toBe(false);
+    expect(KnownArtifactKindSchema.safeParse('doc').success).toBe(false);
 
     // Delivery-group messages with empty text still produce readable search snippets from block titles.
     const cardOnlyJson = JSON.stringify({

@@ -205,7 +205,8 @@ function isSameOrAncestor(ancestor: string, descendant: string): boolean {
 }
 
 async function execTool<T = Record<string, unknown>>(
-  toolDef: { readonly execute?: ((input: never, options: never) => unknown) | undefined } | undefined,
+  toolDef:
+    { readonly execute?: ((input: never, options: never) => unknown) | undefined } | undefined,
   input: Record<string, unknown>,
   id = 'tc',
 ): Promise<T> {
@@ -305,7 +306,11 @@ describe('ADR-0123 WS-C: Shared Workspace, Sandbox Hardening, MCP, Tools, Housek
       messageMd: 'initial roadmap',
       actor: 'user',
       changes: [
-        { path: 'plan.md', op: 'write', content: '# Q3 Roadmap\nAlpha milestone searchable-needle\n' },
+        {
+          path: 'plan.md',
+          op: 'write',
+          content: '# Q3 Roadmap\nAlpha milestone searchable-needle\n',
+        },
         { path: 'notes/draft.txt', op: 'write', content: 'draft details' },
       ],
     });
@@ -346,7 +351,9 @@ describe('ADR-0123 WS-C: Shared Workspace, Sandbox Hardening, MCP, Tools, Housek
     expect(existsSync(join(dir, 'workspace', 'goals', goal.id, 'extra.md'))).toBe(false);
 
     // Searchable vs excluded paths in shared workspace search (/api/search backend)
-    mkdirSync(join(dir, 'workspace', 'projects', 'app', 'node_modules', 'pkg'), { recursive: true });
+    mkdirSync(join(dir, 'workspace', 'projects', 'app', 'node_modules', 'pkg'), {
+      recursive: true,
+    });
     mkdirSync(join(dir, 'workspace', 'projects', 'app', '.venv', 'lib'), { recursive: true });
     mkdirSync(join(dir, 'workspace', 'projects', 'app', 'venv', 'lib'), { recursive: true });
     mkdirSync(join(dir, 'workspace', 'projects', 'app', '__pycache__'), { recursive: true });
@@ -620,7 +627,13 @@ describe('ADR-0123 WS-C: Shared Workspace, Sandbox Hardening, MCP, Tools, Housek
     let forceServerFail = false;
     const mockFetch: typeof fetch = async (_url, init) => {
       const bodyStr = typeof init?.body === 'string' ? init.body : '';
-      const payload = bodyStr ? (JSON.parse(bodyStr) as { id?: number; method?: string; params?: Record<string, unknown> }) : {};
+      const payload = bodyStr
+        ? (JSON.parse(bodyStr) as {
+            id?: number;
+            method?: string;
+            params?: Record<string, unknown>;
+          })
+        : {};
       const makeSse = (obj: unknown) =>
         new Response(JSON.stringify(obj), {
           status: 200,
@@ -760,7 +773,7 @@ describe('ADR-0123 WS-C: Shared Workspace, Sandbox Hardening, MCP, Tools, Housek
 
     const compAfterPolicy = db
       .prepare(
-        "SELECT consecutive_failures, status, enabled FROM plugin_components WHERE plugin_name = ? AND component_key = ?",
+        'SELECT consecutive_failures, status, enabled FROM plugin_components WHERE plugin_name = ? AND component_key = ?',
       )
       .get(resolvedComp!.row.plugin_name, resolvedComp!.row.component_key) as {
       consecutive_failures: number;
@@ -825,7 +838,7 @@ describe('ADR-0123 WS-C: Shared Workspace, Sandbox Hardening, MCP, Tools, Housek
     }
     const quarantinedRow = db
       .prepare(
-        "SELECT status, enabled, quarantine_reason FROM plugin_components WHERE plugin_name = ? AND component_key = ?",
+        'SELECT status, enabled, quarantine_reason FROM plugin_components WHERE plugin_name = ? AND component_key = ?',
       )
       .get(resolvedComp!.row.plugin_name, resolvedComp!.row.component_key) as {
       status: string;
@@ -901,7 +914,9 @@ describe('ADR-0123 WS-C: Shared Workspace, Sandbox Hardening, MCP, Tools, Housek
 
     // Concurrent external modification occurs on disk
     writeFileSync(targetFile, 'line 1\nCONCURRENT EDIT\n', 'utf8');
-    const concurrentHash = createHash('sha256').update('line 1\nCONCURRENT EDIT\n', 'utf8').digest('hex');
+    const concurrentHash = createHash('sha256')
+      .update('line 1\nCONCURRENT EDIT\n', 'utf8')
+      .digest('hex');
 
     // write -> ERR_FILE_CONFLICT (409) with FileConflictDetailsSchema
     const writeConflict = await execTool(
@@ -988,10 +1003,34 @@ describe('ADR-0123 WS-C: Shared Workspace, Sandbox Hardening, MCP, Tools, Housek
     const repoDir = join(layout.subdirs.projects, 'sample-repo');
     mkdirSync(repoDir, { recursive: true });
 
-    expect((await runUnifiedGitAction({ workspaceDir: repoDir, action: 'init', args: { initial_branch: 'main' } })).ok).toBe(true);
+    expect(
+      (
+        await runUnifiedGitAction({
+          workspaceDir: repoDir,
+          action: 'init',
+          args: { initial_branch: 'main' },
+        })
+      ).ok,
+    ).toBe(true);
     writeFileSync(join(repoDir, 'app.txt'), 'v1\n', 'utf8');
-    expect((await runUnifiedGitAction({ workspaceDir: repoDir, action: 'add', args: { path: 'app.txt' } })).ok).toBe(true);
-    expect((await runUnifiedGitAction({ workspaceDir: repoDir, action: 'commit', args: { message: 'init' } })).ok).toBe(true);
+    expect(
+      (
+        await runUnifiedGitAction({
+          workspaceDir: repoDir,
+          action: 'add',
+          args: { path: 'app.txt' },
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await runUnifiedGitAction({
+          workspaceDir: repoDir,
+          action: 'commit',
+          args: { message: 'init' },
+        })
+      ).ok,
+    ).toBe(true);
 
     const handle = await prepareSubagentGitWorktree({
       dataDir: dir,
@@ -1004,14 +1043,33 @@ describe('ADR-0123 WS-C: Shared Workspace, Sandbox Hardening, MCP, Tools, Housek
     expect(existsSync(handle.markerPath)).toBe(true);
 
     // Marker lives outside wt/ so worktree git status stays clean
-    const statusInWt = await runUnifiedGitAction({ workspaceDir: handle.worktreeAbs, action: 'status' });
+    const statusInWt = await runUnifiedGitAction({
+      workspaceDir: handle.worktreeAbs,
+      action: 'status',
+    });
     expect(statusInWt.ok).toBe(true);
     expect(statusInWt.data?.['clean']).toBe(true);
 
     // Commit inside worktree does not alter main repo working tree
     writeFileSync(join(handle.worktreeAbs, 'app.txt'), 'v2-from-subagent\n', 'utf8');
-    expect((await runUnifiedGitAction({ workspaceDir: handle.worktreeAbs, action: 'add', args: { path: 'app.txt' } })).ok).toBe(true);
-    expect((await runUnifiedGitAction({ workspaceDir: handle.worktreeAbs, action: 'commit', args: { message: 'subagent edit' } })).ok).toBe(true);
+    expect(
+      (
+        await runUnifiedGitAction({
+          workspaceDir: handle.worktreeAbs,
+          action: 'add',
+          args: { path: 'app.txt' },
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await runUnifiedGitAction({
+          workspaceDir: handle.worktreeAbs,
+          action: 'commit',
+          args: { message: 'subagent edit' },
+        })
+      ).ok,
+    ).toBe(true);
     expect(readFileSync(join(repoDir, 'app.txt'), 'utf8')).toBe('v1\n');
 
     expect(listActiveSubagentGitWorktrees(dir)).toHaveLength(1);
@@ -1413,10 +1471,18 @@ describe('ADR-0123 WS-C: Shared Workspace, Sandbox Hardening, MCP, Tools, Housek
     // Active git_worktree run dir (aged 14d — MUST be skipped!)
     const wtRepoDir = join(layout.subdirs.projects, 'wt-hk-repo');
     mkdirSync(wtRepoDir, { recursive: true });
-    await runUnifiedGitAction({ workspaceDir: wtRepoDir, action: 'init', args: { initial_branch: 'main' } });
+    await runUnifiedGitAction({
+      workspaceDir: wtRepoDir,
+      action: 'init',
+      args: { initial_branch: 'main' },
+    });
     writeFileSync(join(wtRepoDir, 'a.txt'), 'a\n', 'utf8');
     await runUnifiedGitAction({ workspaceDir: wtRepoDir, action: 'add', args: { path: 'a.txt' } });
-    await runUnifiedGitAction({ workspaceDir: wtRepoDir, action: 'commit', args: { message: 'init' } });
+    await runUnifiedGitAction({
+      workspaceDir: wtRepoDir,
+      action: 'commit',
+      args: { message: 'init' },
+    });
     const wtHandle = await prepareSubagentGitWorktree({
       dataDir: dir,
       repoDir: wtRepoDir,
@@ -1508,7 +1574,11 @@ describe('ADR-0123 WS-C: Shared Workspace, Sandbox Hardening, MCP, Tools, Housek
       expect(existsSync(file), `Protected file "${file}" must NOT be deleted`).toBe(true);
     }
 
-    await cleanupSubagentGitWorktree({ runDirAbs: wtHandle.runDirAbs, deleteBranch: true, force: true });
+    await cleanupSubagentGitWorktree({
+      runDirAbs: wtHandle.runDirAbs,
+      deleteBranch: true,
+      force: true,
+    });
   });
 
   it('10. excludes .venv/venv/node_modules/__pycache__/.git/runs/.scratch/tasks from backup, restores historical verifier DB backups, and performs Day-0 reset', async () => {
@@ -1517,7 +1587,11 @@ describe('ADR-0123 WS-C: Shared Workspace, Sandbox Hardening, MCP, Tools, Housek
 
     // User persistent workspace files that MUST be exported
     mkdirSync(join(ws.subdirs.projects, 'demo'), { recursive: true });
-    writeFileSync(join(ws.subdirs.projects, 'demo', 'index.ts'), 'export const answer = 42;\n', 'utf8');
+    writeFileSync(
+      join(ws.subdirs.projects, 'demo', 'index.ts'),
+      'export const answer = 42;\n',
+      'utf8',
+    );
     writeFileSync(join(ws.subdirs.files, 'notes.md'), '# Persistent User Notes\n', 'utf8');
     writeFileSync(
       join(ws.subdirs.agents, 'code-reviewer.md'),
@@ -1589,9 +1663,9 @@ describe('ADR-0123 WS-C: Shared Workspace, Sandbox Hardening, MCP, Tools, Housek
     expect(entryPaths).toContain('files/workspace/projects/demo/index.ts');
     expect(entryPaths).toContain('files/workspace/files/notes.md');
     expect(entryPaths).toContain('files/workspace/agents/code-reviewer.md');
-    expect(
-      (exported.manifest['counts'] as Record<string, number>)['shared_workspace_files'],
-    ).toBe(3);
+    expect((exported.manifest['counts'] as Record<string, number>)['shared_workspace_files']).toBe(
+      3,
+    );
 
     // Excluded noisy/ephemeral paths STRICTLY absent from ZIP
     for (const forbidden of [
@@ -1636,9 +1710,9 @@ describe('ADR-0123 WS-C: Shared Workspace, Sandbox Hardening, MCP, Tools, Housek
     expect(readFileSync(join(dst.dir, 'workspace', 'files', 'notes.md'), 'utf8')).toBe(
       '# Persistent User Notes\n',
     );
-    expect(readFileSync(join(dst.dir, 'workspace', 'agents', 'code-reviewer.md'), 'utf8')).toContain(
-      'Review carefully.',
-    );
+    expect(
+      readFileSync(join(dst.dir, 'workspace', 'agents', 'code-reviewer.md'), 'utf8'),
+    ).toContain('Review carefully.');
     // Goal projected into workspace/goals/<goal-id>/ on restore
     expect(readFileSync(join(dst.dir, 'workspace', 'goals', goal.id, 'spec.md'), 'utf8')).toContain(
       'Restored Goal Spec',

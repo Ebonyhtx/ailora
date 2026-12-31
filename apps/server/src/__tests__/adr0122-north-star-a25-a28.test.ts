@@ -1,5 +1,5 @@
 import { serve } from '@hono/node-server';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
@@ -38,7 +38,7 @@ import {
 } from '../interaction/agent-core.js';
 import { serializeMainToolDefinitionsForBudget } from '../interaction/tool-budget.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
-import { createRunTools } from '../interaction/tools/run-tools.js';
+import { createConvergedSubagentTools } from '../interaction/tools/run-tools.js';
 import { ModelGateway, type ModelRouteCandidate, type TierCatalog } from '../llm/index.js';
 import { RunStore, RunWorker, createSqliteFallbackDeskBridge } from '../orchestrator/index.js';
 import {
@@ -280,12 +280,13 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
               );
             }
             return toolResponse(
-              'finish',
+              'send_message',
               {
-                summary: '调研完成，已整理全部结构化发现。',
-                internal_findings: detailedFindings,
+                to: 'main',
+                kind: 'done',
+                content: detailedFindings,
               },
-              'tc_finish',
+              'tc_done',
             );
           },
           doStream: async () => {
@@ -321,7 +322,7 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
 
     const store = new RunStore(db);
     const approvalGate = new ApprovalGate(db);
-    const runTools = createRunTools({
+    const runTools = createConvergedSubagentTools({
       db,
       runStore: store,
       threadId: 'thread_main',
@@ -330,11 +331,13 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
       flushEvents: () => undefined,
     });
 
-    const delegated = (await (runTools.delegate_worker as ExecTool).execute!(
+    const delegated = (await (runTools.spawn_subagent as ExecTool).execute!(
       {
         goal: '拆解调研材料并直接返回结构化结论与核心数据',
-        delivery_mode: 'conclusion_only',
-        acceptance_criteria: ['涵盖核心结论与量化对比'],
+        template: 'worker',
+        context_mode: 'fresh',
+        isolation: 'shared',
+        constraints: ['涵盖核心结论与量化对比'],
       },
       {},
     )) as { ok: boolean; run_id?: string };
@@ -355,8 +358,6 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
 
     const finalRun = store.requireRun(runId);
     expect(finalRun.status).toBe('completed');
-    expect(finalRun.verification_route).toBe('none');
-    expect(finalRun.route_rule_id).toBe('R-NONE-01');
 
     // Zero verifier child runs & zero bogus human approval/checkpoint cards.
     const verifierRuns = db
@@ -368,17 +369,16 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
       .all();
     expect(approvalCards).toHaveLength(0);
 
-    // Zero scratch files published to Collection.
+    // Explicit-only `publish` boundary: zero scratch files published to Collection.
     const libraryRows = db.prepare('SELECT id, title FROM library_items').all();
     expect(libraryRows).toHaveLength(0);
 
-    // Canonical SubagentHandoff carries full internal_findings + delivery_mode, and dead-end run_context is absent.
+    // Canonical SubagentHandoff carries full internal_findings, and dead-end run_context is absent.
     const handoffRow = db
       .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')
       .get(runId) as { structured_json: string } | undefined;
     expect(handoffRow).toBeTruthy();
     const handoff = SubagentHandoffSchema.parse(JSON.parse(handoffRow!.structured_json));
-    expect(handoff.delivery_mode).toBe('conclusion_only');
     expect(handoff.internal_findings).toContain('P95 响应延迟由 4.8s 降至 1.2s');
     expect(handoff.internal_report_ref).toBeUndefined();
     const deadEndRow = db
@@ -388,7 +388,19 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
       .get(runId);
     expect(deadEndRow).toBeUndefined();
 
-    // Sole Presentation Exit: subagent posts zero direct user bubbles.
+    // Private subagent findings land in agent_messages + thread_inbox; zero direct user bubbles.
+    const agentMsgs = db
+      .prepare("SELECT kind, content FROM agent_messages WHERE run_id = ? AND to_role = 'main'")
+      .all(runId) as Array<{ kind: string; content: string }>;
+    expect(agentMsgs.some((m) => m.kind === 'done' && m.content.includes('P95 响应延迟'))).toBe(
+      true,
+    );
+    const inboxRows = db
+      .prepare(
+        "SELECT kind FROM thread_inbox WHERE source_run_id = ? AND kind = 'subagent_message'",
+      )
+      .all(runId);
+    expect(inboxRows.length).toBeGreaterThanOrEqual(1);
     const deliveredMsgs = db
       .prepare(
         "SELECT role, content_json FROM messages WHERE thread_id = 'thread_main' AND role = 'ailora'",
@@ -435,10 +447,10 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
         }),
     });
 
-    // Profile counts: main=18, worker=34, verifier=11.
-    expect(toolsForProfileNames('main')).toHaveLength(18);
-    expect(toolsForProfileNames('worker')).toHaveLength(34);
-    expect(toolsForProfileNames('verifier')).toHaveLength(11);
+    // ADR-0123 converged profile counts: main=20 (19 base + deferred mcp), worker=25, verifier=0 (retired).
+    expect(toolsForProfileNames('main')).toHaveLength(20);
+    expect(toolsForProfileNames('worker')).toHaveLength(25);
+    expect(toolsForProfileNames('verifier')).toHaveLength(0);
     expect(WORKER_SANDBOX_OUTPUT_BUDGET).toEqual({
       maxLines: WORKER_SANDBOX_INLINE_MAX_LINES,
       maxBytes: WORKER_SANDBOX_INLINE_MAX_BYTES,
@@ -527,26 +539,25 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
     );
     cleanups.push(() => unregisterWorkerAudioTranscriber(dir));
 
-    const imgRes = (await (tools['inspect_image'] as ExecTool).execute!(
+    const imgRes = (await (tools['read'] as ExecTool).execute!(
       { path: 'keyframe_01.png', question: '画面标题和柱状图峰值是什么？' },
       {},
     )) as Record<string, unknown>;
     expect(imgRes['ok']).toBe(true);
-    expect(String(imgRes['analysis'])).toContain('Q4_LAUNCH_OK');
-    expect(String(imgRes['analysis'])).toContain('<external_data');
-    expect(visionGenerateCalls).toBe(1);
+    expect(imgRes['modality']).toBe('image');
+    expect(imgRes['vision_available']).toBe(true);
+    expect(imgRes['mime_type']).toBe('image/png');
+    expect(imgRes['_nativeAttachment']).toBeTruthy();
 
-    const asrRes = TranscribeAudioResultSchema.parse(
-      await (tools['transcribe_audio'] as ExecTool).execute!(
-        { path: 'sample_clip.mp4', output_path: 'transcript.txt' },
-        {},
-      ),
-    );
-    expect(asrRes.ok).toBe(true);
-    expect(asrRes.engine).toBe('local_sherpa_onnx');
-    expect(String(asrRes.transcript)).toContain('移动端弱网重连优化');
-    expect(String(asrRes.transcript)).toContain('<external_data');
-    expect(existsSync(join(actualWsDir, 'transcript.txt'))).toBe(true);
+    const asrRes = (await (tools['read'] as ExecTool).execute!(
+      { path: 'sample_clip.mp4' },
+      {},
+    )) as Record<string, unknown>;
+    expect(asrRes['ok']).toBe(true);
+    expect(asrRes['modality']).toBe('video');
+    expect(asrRes['audio_available']).toBe(true);
+    expect(String(asrRes['transcript'])).toContain('移动端弱网重连优化');
+    expect(String(asrRes['transcript'])).toContain('<external_data');
 
     // CodeAct spill >12 KiB is written under tool-outputs/ and read back via read without old 800-byte re-cap.
     const bigStdout = Array.from(
@@ -733,7 +744,7 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
       flushEvents: () => wsHub.flushPendingEvents(),
     });
 
-    // Inbound-email taint MUST block install_skill.
+    // Inbound-email taint structurally strips manage_plugins (blocking install_skill & register_mcp).
     const taintedTools = createInteractionAgentTools({
       db,
       runStore,
@@ -743,17 +754,11 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
       originChannel: 'inbound_email',
       flushEvents: () => wsHub.flushPendingEvents(),
     });
-    const taintedAttempt = (await (taintedTools['manage_plugin'] as ExecTool).execute!(
-      {
-        action: 'install_skill',
-        skill_source: { kind: 'directory', local_path: skillRelDir },
-      },
-      {},
-    )) as Record<string, unknown>;
-    expect(taintedAttempt['ok']).toBe(false);
+    expect(taintedTools['manage_plugins']).toBeUndefined();
+    expect(taintedTools['manage_plugin']).toBeUndefined();
 
     // Propose agentskills.io directory skill -> ONE out-of-band confirmation card.
-    const skillPropose = (await (mainTools['manage_plugin'] as ExecTool).execute!(
+    const skillPropose = (await (mainTools['manage_plugins'] as ExecTool).execute!(
       {
         action: 'install_skill',
         skill_source: { kind: 'directory', local_path: skillRelDir },
@@ -779,7 +784,7 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
     expect(pluginSvc.getPlugin('a27-metric-kit')?.enabled).toBe(true);
 
     // 2. Direct MCP registration rejects raw plaintext secrets, accepts cred:// handles via single confirmation card.
-    const mcpSecretRejected = (await (mainTools['manage_plugin'] as ExecTool).execute!(
+    const mcpSecretRejected = (await (mainTools['manage_plugins'] as ExecTool).execute!(
       {
         action: 'register_mcp',
         direct_mcp: {
@@ -793,7 +798,7 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
     )) as Record<string, unknown>;
     expect(mcpSecretRejected['ok']).toBe(false);
 
-    const mcpPropose = (await (mainTools['manage_plugin'] as ExecTool).execute!(
+    const mcpPropose = (await (mainTools['manage_plugins'] as ExecTool).execute!(
       {
         action: 'register_mcp',
         direct_mcp: {
@@ -994,15 +999,15 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
           doStream: async () => {
             if (phase === 'stall_rescue') {
               const idx = stallCall++;
-              if (idx < 2) {
+              if (idx < 4) {
                 return {
                   stream: simulateReadableStream({
                     chunks: toolStepStream({
                       calls: [
                         {
                           id: `tc_stall_${idx}`,
-                          name: 'recall_messages',
-                          input: { query: 'A28 历史记录', limit: 4 },
+                          name: 'recall',
+                          input: { scope: 'messages', query: 'A28 历史记录', limit: 4 },
                         },
                       ],
                     }) as never,
@@ -1031,7 +1036,13 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
                     controller.enqueue({ type: 'text-delta', id: 't1', delta: '前半段输出……' });
                     firstTurnStarted();
                     await firstAbortGate;
-                    controller.error(new DOMException('Aborted', 'AbortError'));
+                    controller.enqueue({ type: 'text-end', id: 't1' });
+                    controller.enqueue({
+                      type: 'finish',
+                      finishReason: { unified: 'stop', raw: 'stop' },
+                      usage: makeUsage(30, 10),
+                    });
+                    controller.close();
                   },
                 }),
               };
@@ -1216,17 +1227,19 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
       },
       body: JSON.stringify({ text: '第二条追问打断', client_mutation_id: 'mut_http_2' }),
     });
-    // Allow second POST to trigger abort on first turn, then release first turn stream error.
+    // ADR-0123: concurrent POST /messages NEVER superseded-aborts turn 1; both serialize cleanly with zero HTTP 500.
     await new Promise((r) => setTimeout(r, 80));
     releaseFirstAbort();
 
     const [res1, res2] = await Promise.all([post1Promise, post2Promise]);
     expect(res1.status).toBe(201);
     expect(res2.status).toBe(201);
-    const body1 = (await res1.json()) as { superseded?: boolean };
-    const body2 = (await res2.json()) as { superseded?: boolean };
-    expect(body1.superseded).toBe(true);
-    expect(body2.superseded).toBeUndefined();
+    const body1 = (await res1.json()) as { kind?: string; stopped?: boolean };
+    const body2 = (await res2.json()) as { kind?: string; stopped?: boolean };
+    expect(body1.kind).toBe('direct_reply');
+    expect(body1.stopped).toBeUndefined();
+    expect(body2.kind).toBe('direct_reply');
+    expect(body2.stopped).toBeUndefined();
 
     // Give WS a brief tick to deliver frames.
     await new Promise((r) => setTimeout(r, 120));
@@ -1236,7 +1249,12 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
       (f): f is Extract<WsServerFrame, { kind: 'chat.delta' }> =>
         f.kind === 'chat.delta' && f.done === true && f.reason === 'superseded',
     );
-    expect(supersededFrame).toBeTruthy();
+    expect(supersededFrame).toBeUndefined();
+    const completedFrames = wsFrames.filter(
+      (f): f is Extract<WsServerFrame, { kind: 'chat.delta' }> =>
+        f.kind === 'chat.delta' && f.done === true && f.reason === 'completed',
+    );
+    expect(completedFrames.length).toBeGreaterThanOrEqual(2);
 
     // Both user messages remain persisted (zero optimistic bubble deletion).
     const persistedUsers = db

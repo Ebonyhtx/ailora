@@ -744,7 +744,7 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
       flushEvents: () => h.wsHub.flushPendingEvents(),
     });
 
-    const proposeRes = (await (tools['manage_plugin'] as ExecTool).execute!(
+    const proposeRes = (await (tools['manage_plugins'] as ExecTool).execute!(
       {
         action: 'install_skill',
         skill_source: { kind: 'directory', local_path: localSkillRel },
@@ -821,7 +821,7 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
     expect(replayRes.status).toBe(409);
 
     // 2. Directory outside workspace or blocked vault path fails closed.
-    const outsideAttempt = (await (tools['manage_plugin'] as ExecTool).execute!(
+    const outsideAttempt = (await (tools['manage_plugins'] as ExecTool).execute!(
       {
         action: 'install_skill',
         skill_source: { kind: 'directory', local_path: 'vault' },
@@ -1041,7 +1041,7 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
       ),
     ).rejects.toMatchObject({ code: 'ERR_SSRF_BLOCKED' });
 
-    // 5. Inbound-email-tainted turns STILL fail closed on install_skill and register_mcp.
+    // 5. Inbound-email-tainted turns structurally strip manage_plugins (blocking install_skill & register_mcp).
     const taintedTools = createInteractionAgentTools({
       db: h.db,
       runStore: h.runStore,
@@ -1051,29 +1051,8 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
       originChannel: 'inbound_email',
       flushEvents: () => h.wsHub.flushPendingEvents(),
     });
-    const taintedSkill = (await (taintedTools['manage_plugin'] as ExecTool).execute!(
-      {
-        action: 'install_skill',
-        skill_source: { kind: 'directory', local_path: localSkillRel },
-      },
-      {},
-    )) as Record<string, unknown>;
-    expect(taintedSkill['ok']).toBe(false);
-    expect(taintedSkill['status']).toBe('denied');
-
-    const taintedMcp = (await (taintedTools['manage_plugin'] as ExecTool).execute!(
-      {
-        action: 'register_mcp',
-        direct_mcp: {
-          transport: 'streamable_http',
-          name: 'Blocked MCP',
-          url: 'https://mcp.example.com/rpc',
-        },
-      },
-      {},
-    )) as Record<string, unknown>;
-    expect(taintedMcp['ok']).toBe(false);
-    expect(taintedMcp['status']).toBe('denied');
+    expect(taintedTools['manage_plugins']).toBeUndefined();
+    expect(taintedTools['manage_plugin']).toBeUndefined();
   });
 
   it('supports single-card direct MCP registration (stdio + streamable_http), rejects plaintext secrets & shell metachars, runs optional connection test, and preserves frozen prompt prefix', async () => {
@@ -1120,7 +1099,7 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
     });
 
     // 1. Plaintext secrets & shell metacharacters are structurally rejected before creating any card.
-    const badSecretEnv = (await (tools['manage_plugin'] as ExecTool).execute!(
+    const badSecretEnv = (await (tools['manage_plugins'] as ExecTool).execute!(
       {
         action: 'register_mcp',
         direct_mcp: {
@@ -1136,7 +1115,7 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
     expect(badSecretEnv['ok']).toBe(false);
     expect(badSecretEnv['status']).toBe('validation_error');
 
-    const badSecretHeader = (await (tools['manage_plugin'] as ExecTool).execute!(
+    const badSecretHeader = (await (tools['manage_plugins'] as ExecTool).execute!(
       {
         action: 'register_mcp',
         direct_mcp: {
@@ -1151,7 +1130,7 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
     expect(badSecretHeader['ok']).toBe(false);
     expect(badSecretHeader['status']).toBe('validation_error');
 
-    const badShellCmd = (await (tools['manage_plugin'] as ExecTool).execute!(
+    const badShellCmd = (await (tools['manage_plugins'] as ExecTool).execute!(
       {
         action: 'register_mcp',
         direct_mcp: {
@@ -1165,7 +1144,7 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
     expect(badShellCmd['ok']).toBe(false);
     expect(badShellCmd['status']).toBe('validation_error');
 
-    const badNonLoopbackHttp = (await (tools['manage_plugin'] as ExecTool).execute!(
+    const badNonLoopbackHttp = (await (tools['manage_plugins'] as ExecTool).execute!(
       {
         action: 'register_mcp',
         direct_mcp: {
@@ -1179,7 +1158,7 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
     expect(badNonLoopbackHttp['ok']).toBe(false);
 
     // 2. Valid stdio proposal with strictly `cred://` env_handles stages ONE confirmation card.
-    const proposeStdio = (await (tools['manage_plugin'] as ExecTool).execute!(
+    const proposeStdio = (await (tools['manage_plugins'] as ExecTool).execute!(
       {
         action: 'register_mcp',
         direct_mcp: {
@@ -1240,7 +1219,7 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
     expect(servers[0]!.env['GITHUB_PERSONAL_ACCESS_TOKEN']).toBe('cred://mcp_github_pat');
 
     // 3. Denied proposal creates zero MCP rows.
-    const proposeDenied = (await (tools['manage_plugin'] as ExecTool).execute!(
+    const proposeDenied = (await (tools['manage_plugins'] as ExecTool).execute!(
       {
         action: 'register_mcp',
         direct_mcp: {

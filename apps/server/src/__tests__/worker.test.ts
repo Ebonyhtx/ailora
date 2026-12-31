@@ -10,12 +10,18 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tool } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import {
   AGENT_PLUGIN_SCHEMA_URL,
   AiloraError,
+  SANDBOX_DEPENDENT_WORKER_TOOLS,
+  SUBAGENT_FORBIDDEN_TOOL_NAMES,
+  SendMessageInputSchema,
   getToolDefinition,
+  isToolAllowedForRole,
   toolsForProfileNames,
+  toolsForSubagentTemplate,
   type BrowserSessionPort,
 } from '@ailora/protocol';
 import { describe, expect, it } from 'vitest';
@@ -353,13 +359,27 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
   it('defense-filters main inline conversation tools even when listed in allowed worker names', () => {
     const widened = new Set<string>([
       ...toolsForProfileNames('worker'),
-      'present_question',
-      'update_preference',
-      'propose_personality_edit',
+      'present',
+      'memory',
+      'recall',
+      'spawn_subagent',
+      'manage_goals',
+      'manage_schedules',
+      'manage_plugins',
+      'manage_subagents',
     ]);
-    expect(shouldExposeWorkerSessionTool('present_question', widened)).toBe(false);
-    expect(shouldExposeWorkerSessionTool('update_preference', widened)).toBe(false);
-    expect(shouldExposeWorkerSessionTool('propose_personality_edit', widened)).toBe(false);
+    expect(shouldExposeWorkerSessionTool('present', widened)).toBe(false);
+    expect(shouldExposeWorkerSessionTool('memory', widened)).toBe(false);
+    expect(shouldExposeWorkerSessionTool('recall', widened)).toBe(false);
+    expect(shouldExposeWorkerSessionTool('spawn_subagent', widened)).toBe(false);
+    expect(shouldExposeWorkerSessionTool('manage_goals', widened)).toBe(false);
+    expect(shouldExposeWorkerSessionTool('manage_schedules', widened)).toBe(false);
+    expect(shouldExposeWorkerSessionTool('manage_plugins', widened)).toBe(false);
+    expect(shouldExposeWorkerSessionTool('manage_subagents', widened)).toBe(false);
+    // Legacy aliases remain structurally blocked from any subagent template.
+    expect(SUBAGENT_FORBIDDEN_TOOL_NAMES.has('present_question')).toBe(true);
+    expect(SUBAGENT_FORBIDDEN_TOOL_NAMES.has('update_preference')).toBe(true);
+    expect(SUBAGENT_FORBIDDEN_TOOL_NAMES.has('propose_personality_edit')).toBe(true);
     expect(shouldExposeWorkerSessionTool('read', widened)).toBe(true);
     expect(shouldExposeWorkerSessionTool('read', new Set())).toBe(false);
   });
@@ -393,30 +413,38 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       const hidden = createBuiltinWorkerTools(spec, { ...baseCtx, sandboxAvailable: false });
       const names = Object.keys(hidden.tools);
       for (const sandboxTool of [
-        'shell',
+        ...SANDBOX_DEPENDENT_WORKER_TOOLS,
         'shell_job_start',
         'shell_job_poll',
         'shell_job_write',
         'shell_job_kill',
         'shell_job_list',
         'package_install',
-        'run_tests',
-        'run_build',
       ]) {
         expect(names).not.toContain(sandboxTool);
       }
       expect(names).toEqual(
-        expect.arrayContaining(['read', 'write', 'edit', 'glob', 'grep', 'finish']),
+        expect.arrayContaining([
+          'read',
+          'write',
+          'edit',
+          'glob',
+          'grep',
+          'publish',
+          'workspace_snapshot',
+          'update_plan',
+        ]),
       );
 
-      // Direct invocation against the underlying toolset still fails closed when no sandbox exists.
-      const direct = createBuiltinWorkerTools(spec, baseCtx);
+      // Direct invocation against the underlying toolset still fails closed when no sandbox client exists.
+      const direct = createBuiltinWorkerTools(spec, { ...baseCtx, sandboxAvailable: true });
       type Exec = (input: unknown) => Promise<unknown>;
       const shellRes = (await (direct.tools.shell!.execute as Exec)({
         command: 'echo hi',
       })) as { ok: boolean; unavailable?: boolean };
       expect(shellRes).toMatchObject({ ok: false, unavailable: true });
-      const jobRes = (await (direct.tools.shell_job_start!.execute as Exec)({
+      const jobRes = (await (direct.tools.shell_job!.execute as Exec)({
+        action: 'start',
         command: 'echo hi',
         ttl_sec: 30,
       })) as { ok: boolean; unavailable?: boolean };
@@ -518,7 +546,13 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     const runOnce = async (sandboxAvailable: boolean) => {
       const capture: unknown[] = [];
       const h = setupWorkerHarness(
-        [toolResponse('finish', { summary: '完成。' }, `tc_finish_${sandboxAvailable}`)],
+        [
+          toolResponse(
+            'send_message',
+            { to: 'main', kind: 'done', content: '完成。' },
+            `tc_done_${sandboxAvailable}`,
+          ),
+        ],
         capture,
       );
       try {
@@ -564,26 +598,37 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     const noSandboxCall = await runOnce(false);
     const noSandboxNames = namesFromCall(noSandboxCall);
     expect(noSandboxNames).not.toContain('shell');
+    expect(noSandboxNames).not.toContain('shell_job');
     expect(noSandboxNames).not.toContain('package_install');
     expect(noSandboxNames).not.toContain('run_tests');
     expect(noSandboxNames).not.toContain('run_build');
     expect(noSandboxNames).toContain('write');
-    expect(JSON.stringify(noSandboxCall)).toContain('no isolated sandbox is attached in this run');
+    expect(noSandboxNames).toContain('send_message');
+    const noSandboxSerialized = JSON.stringify(noSandboxCall);
+    expect(noSandboxSerialized).toContain('no isolated sandbox is attached in this run');
+    expect(noSandboxSerialized).toContain('sandbox_mode=unavailable');
 
     const readyCall = await runOnce(true);
     const readyNames = namesFromCall(readyCall);
     expect(readyNames).toContain('shell');
+    expect(readyNames).toContain('shell_job');
     expect(readyNames).not.toContain('package_install');
     expect(readyNames).toContain('run_tests');
     expect(readyNames).toContain('run_build');
+    expect(readyNames).toContain('send_message');
     const readySerialized = JSON.stringify(readyCall);
     expect(readySerialized).not.toContain('no isolated sandbox is attached in this run');
-    expect(readySerialized).toContain('Registered worker-role tools (authoritative registry)');
+    expect(readySerialized).toContain('sandbox_mode=docker_container');
+    expect(readySerialized).toContain('Allowed tools (');
   });
 
   it('uses the user-authoritative creation scenario without a hidden reasoning disable', async () => {
     const h = setupWorkerHarness([
-      toolResponse('finish', { summary: '完成。' }, 'tc_finish_cache_friendly'),
+      toolResponse(
+        'send_message',
+        { to: 'main', kind: 'done', content: '完成。' },
+        'tc_finish_cache_friendly',
+      ),
     ]);
     const requests: Array<{ scenario?: string | undefined }> = [];
     const original = h.gateway.generateText.bind(h.gateway);
@@ -626,64 +671,98 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
-  it('exposes the canonical worker tools + finish, performs atomic multi-hunk rollback, and blocks subagent spawning', async () => {
+  it('exposes the canonical converged worker tools + publish, performs atomic multi-hunk rollback, and blocks subagent spawning', async () => {
     const h = setupWorkerHarness();
     try {
       type Exec = (input: unknown) => Promise<unknown>;
       const exec = (t: { execute?: unknown }, input: unknown) => (t.execute as Exec)(input);
+      const spec = {
+        runId: h.runId,
+        threadId: 'thread_main',
+        traceId: 'tr_worker',
+        title: 'Tool Contract Test',
+        intent: 'Test tools',
+        mode: 'react' as const,
+        adapter: 'builtin' as const,
+        acceptanceCriteria: [],
+        workspaceSubdir: `tasks/${h.runId}`,
+        maxRounds: 6,
+        maxCostUsd: 1.0,
+        timeoutMs: 60_000,
+        inputRefs: [],
+      };
+      const baseCtx = {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        browserSessionManager: createFakeBrowserSessionPort(),
+        deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
+      };
       const { tools, state } = createBuiltinWorkerTools(
-        {
-          runId: h.runId,
-          threadId: 'thread_main',
-          traceId: 'tr_worker',
-          title: 'Tool Contract Test',
-          intent: 'Test tools',
-          mode: 'react',
-          adapter: 'builtin',
-          acceptanceCriteria: [],
-          workspaceSubdir: `tasks/${h.runId}`,
-          maxRounds: 6,
-          maxCostUsd: 1.0,
-          timeoutMs: 60_000,
-          inputRefs: [],
-        },
-        {
-          db: h.db,
-          dataDir: h.dir,
-          gateway: h.gateway,
-          approvalGate: h.approvalGate,
-          abortSignal: new AbortController().signal,
-          drainSteers: () => [],
-          browserSessionManager: createFakeBrowserSessionPort(),
-        },
+        spec,
+        { ...baseCtx, sandboxAvailable: true },
+        { template: 'worker', hasEnabledMcpServers: true },
       );
 
-      expect(toolsForProfileNames('worker')).toHaveLength(34);
+      expect(toolsForProfileNames('worker')).toHaveLength(25);
       expect(Object.keys(tools).sort()).toEqual(
-        toolsForProfileNames('worker')
-          .filter((name) => name !== 'commit_goal_changes')
+        toolsForSubagentTemplate('worker', {
+          hasEnabledMcpServers: true,
+          sandboxAvailable: true,
+        })
+          .filter((name) => name !== 'commit_goal_changes' && name !== 'send_message')
           .sort(),
       );
-      expect(Object.keys(tools)).toEqual(
-        expect.arrayContaining(['inspect_image', 'transcribe_audio']),
-      );
-      expect(Object.keys(tools)).not.toContain('spawn_subagent');
-      expect(Object.keys(tools)).not.toContain('wait_subagent');
-      expect(Object.keys(tools)).not.toContain('ask_user');
-      expect(Object.keys(tools)).not.toContain('present_media');
-      expect(Object.keys(tools)).not.toContain('update_preference');
-      expect(Object.keys(tools)).not.toContain('propose_personality_edit');
-      expect(Object.keys(tools)).not.toContain('git_status');
-      expect(Object.keys(tools)).not.toContain('git_diff');
+      for (const excluded of [
+        'spawn_subagent',
+        'manage_subagents',
+        'present',
+        'memory',
+        'recall',
+        'manage_goals',
+        'manage_schedules',
+        'manage_plugins',
+        'wait_subagent',
+        'ask_user',
+        'present_media',
+        'update_preference',
+        'propose_personality_edit',
+        'git_status',
+        'git_diff',
+        'finish',
+        'read_library',
+        'inspect_image',
+        'transcribe_audio',
+        'shell_job_start',
+      ]) {
+        expect(Object.keys(tools)).not.toContain(excluded);
+      }
       expect(Object.keys(tools)).toEqual(
         expect.arrayContaining([
+          'read',
+          'write',
+          'edit',
+          'apply_patch',
+          'glob',
+          'grep',
           'git',
-          'read_library',
+          'github',
+          'workspace_snapshot',
+          'shell',
+          'shell_job',
+          'run_tests',
+          'run_build',
+          'web_search',
+          'web_fetch',
           'read_skill',
           'save_skill',
-          'shell_job_start',
-          'run_tests',
-          'finish',
+          'mcp',
+          'publish',
+          'update_plan',
+          'request_human_checkpoint',
         ]),
       );
 
@@ -728,20 +807,24 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(grepRes.output).toContain('<h1>Hi</h1>');
       expect(grepRes.hits).toBeUndefined();
 
-      // Browser smoke check passes on clean HTML
-      const smoke = (await exec(tools.browser!, {
+      // Browser smoke check runs via the browser specialist template on clean HTML
+      const { tools: browserTools } = createBuiltinWorkerTools(spec, baseCtx, {
+        template: 'browser',
+      });
+      const smoke = (await exec(browserTools.browser!, {
         action: 'smoke_test_html',
         html_path: 'app.html',
       })) as { ok: boolean };
       expect(smoke.ok).toBe(true);
 
-      // Finish no longer writes legacy internal RESULT.md bookkeeping.
-      const fin = (await exec(tools.finish!, {
-        summary: 'All workspace files verified.',
-        deliverable_paths: ['app.html'],
-      })) as { ok: boolean; deliverables_count: number };
-      expect(fin.ok).toBe(true);
-      expect(state.finishAccepted).toBe(true);
+      // Explicit delivery via publish never writes legacy internal RESULT.md bookkeeping.
+      const pub = (await exec(tools.publish!, {
+        kind: 'file',
+        path: 'app.html',
+      })) as { ok: boolean; library_item_id?: string };
+      expect(pub.ok).toBe(true);
+      expect(pub.library_item_id).toBeTruthy();
+      expect(state.deliverables).toHaveLength(1);
       expect(existsSync(join(h.dir, `tasks/${h.runId}/RESULT.md`))).toBe(false);
     } finally {
       h.cleanup();
@@ -983,7 +1066,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
-  it('returns structured denials for edit/patch/browser/finish and distinguishes protected paths', async () => {
+  it('returns structured denials for edit/patch/browser/publish and distinguishes protected paths', async () => {
     const h = setupWorkerHarness();
     try {
       type Exec = (input: unknown) => Promise<unknown>;
@@ -1021,35 +1104,37 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         },
       } as unknown as SandboxBrokerClient;
       const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
-      const { tools } = createBuiltinWorkerTools(
-        {
-          runId: h.runId,
-          threadId: 'thread_main',
-          traceId: 'tr_p3_worker_denials',
-          title: 'Worker Denial Coverage',
-          intent: 'Exercise worker denial paths',
-          mode: 'react',
-          adapter: 'builtin',
-          agentRole: 'worker',
-          acceptanceCriteria: [],
-          workspaceSubdir: `tasks/${h.runId}`,
-          maxRounds: 4,
-          maxCostUsd: 1.0,
-          timeoutMs: 60_000,
-          inputRefs: [],
-        },
-        {
-          db: h.db,
-          dataDir: h.dir,
-          gateway: h.gateway,
-          approvalGate: h.approvalGate,
-          abortSignal: new AbortController().signal,
-          drainSteers: () => [],
-          browserSessionManager: browserPort,
-          sandboxClient,
-          deskBridge: bridge,
-        },
-      );
+      const denialSpec = {
+        runId: h.runId,
+        threadId: 'thread_main',
+        traceId: 'tr_p3_worker_denials',
+        title: 'Worker Denial Coverage',
+        intent: 'Exercise worker denial paths',
+        mode: 'react' as const,
+        adapter: 'builtin' as const,
+        agentRole: 'worker' as const,
+        acceptanceCriteria: [],
+        workspaceSubdir: `tasks/${h.runId}`,
+        maxRounds: 4,
+        maxCostUsd: 1.0,
+        timeoutMs: 60_000,
+        inputRefs: [],
+      };
+      const denialCtx = {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        browserSessionManager: browserPort,
+        sandboxClient,
+        deskBridge: bridge,
+      };
+      const { tools } = createBuiltinWorkerTools(denialSpec, denialCtx);
+      const { tools: browserTools } = createBuiltinWorkerTools(denialSpec, denialCtx, {
+        template: 'browser',
+      });
 
       const readLibrary = (await (tools['read']!.execute as Exec)({
         path: 'library/item.md',
@@ -1086,7 +1171,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         code: 'ERR_POLICY_DENIED',
         reason_code: 'workspace_path_outside',
       });
-      const browserDenied = (await (tools['browser']!.execute as Exec)({
+      const browserDenied = (await (browserTools['browser']!.execute as Exec)({
         action: 'snapshot',
         session_id: 'bs_p3',
       })) as Record<string, unknown>;
@@ -1096,27 +1181,23 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         reason_code: 'browser_action_blocked',
         agent_feedback: 'Blocked by the host guard; do not retry.',
       });
-      const finishBoard = (await (tools['finish']!.execute as Exec)({
-        summary: '有一个应用没做完。',
-        publish_boards: [
-          {
-            html_path: '../outside-app/index.html',
-            title: 'Outside App',
-            summary: 'outside',
-            app_mode: 'static',
-          },
-        ],
+      const publishBoardDenied = (await (tools['publish']!.execute as Exec)({
+        kind: 'app',
+        html_path: '../outside-app/index.html',
+        title: 'Outside App',
+        summary: 'outside',
+        app_mode: 'static',
       })) as Record<string, unknown>;
-      expect(finishBoard).toMatchObject({
+      expect(publishBoardDenied).toMatchObject({
         ok: false,
         code: 'ERR_POLICY_DENIED',
         reason_code: 'workspace_path_outside',
       });
-      const finishDeliverable = (await (tools['finish']!.execute as Exec)({
-        summary: '有一份文件没做完。',
-        deliverable_paths: ['../outside-report.md'],
+      const publishFileDenied = (await (tools['publish']!.execute as Exec)({
+        kind: 'file',
+        path: '../outside-report.md',
       })) as Record<string, unknown>;
-      expect(finishDeliverable).toMatchObject({
+      expect(publishFileDenied).toMatchObject({
         ok: false,
         code: 'ERR_POLICY_DENIED',
         reason_code: 'workspace_path_outside',
@@ -1166,7 +1247,8 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         reason_code: 'policy_denied',
         agent_feedback: 'Command blocked by policy; do not retry.',
       });
-      const shellJobDenied = (await (tools['shell_job_start']!.execute as Exec)({
+      const shellJobDenied = (await (tools['shell_job']!.execute as Exec)({
+        action: 'start',
         command: 'echo blocked job',
         ttl_sec: 30,
       })) as Record<string, unknown>;
@@ -1181,7 +1263,8 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         'Connector "sandbox" is disabled by Allow/Ask/Deny policy (deny)',
         { details: { connector: 'sandbox', policy: 'deny' } },
       );
-      const shellJobConnectorDenied = (await (tools['shell_job_start']!.execute as Exec)({
+      const shellJobConnectorDenied = (await (tools['shell_job']!.execute as Exec)({
+        action: 'start',
         command: 'echo blocked connector',
         ttl_sec: 30,
       })) as Record<string, unknown>;
@@ -1205,15 +1288,15 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         'edit:workspace_path_outside',
         'apply_patch:workspace_path_outside',
         'browser:browser_action_blocked',
-        'finish:workspace_path_outside',
-        'finish:workspace_path_outside',
+        'publish:workspace_path_outside',
+        'publish:workspace_path_outside',
         'run_tests:workspace_path_outside',
         'run_build:workspace_path_outside',
         'glob:workspace_scope_forbidden',
         'grep:workspace_scope_forbidden',
         'shell:policy_denied',
-        'shell_job_start:policy_denied',
-        'shell_job_start:policy_denied',
+        'shell_job:policy_denied',
+        'shell_job:policy_denied',
       ]);
     } finally {
       h.cleanup();
@@ -1268,35 +1351,37 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         },
       };
       const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
-      const { tools } = createBuiltinWorkerTools(
-        {
-          runId: h.runId,
-          threadId: 'thread_main',
-          traceId: 'tr_p4_connector_denials',
-          title: 'Connector Policy Denials',
-          intent: 'Exercise connector policy denial paths',
-          mode: 'react',
-          adapter: 'builtin',
-          agentRole: 'worker',
-          acceptanceCriteria: [],
-          workspaceSubdir: `tasks/${h.runId}`,
-          maxRounds: 4,
-          maxCostUsd: 1.0,
-          timeoutMs: 60_000,
-          inputRefs: [],
-        },
-        {
-          db: h.db,
-          dataDir: h.dir,
-          gateway: h.gateway,
-          approvalGate: h.approvalGate,
-          abortSignal: new AbortController().signal,
-          drainSteers: () => [],
-          sandboxClient,
-          browserSessionManager: browserPort,
-          deskBridge: bridge,
-        },
-      );
+      const connectorSpec = {
+        runId: h.runId,
+        threadId: 'thread_main',
+        traceId: 'tr_p4_connector_denials',
+        title: 'Connector Policy Denials',
+        intent: 'Exercise connector policy denial paths',
+        mode: 'react' as const,
+        adapter: 'builtin' as const,
+        agentRole: 'worker' as const,
+        acceptanceCriteria: [],
+        workspaceSubdir: `tasks/${h.runId}`,
+        maxRounds: 4,
+        maxCostUsd: 1.0,
+        timeoutMs: 60_000,
+        inputRefs: [],
+      };
+      const connectorCtx = {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        sandboxClient,
+        browserSessionManager: browserPort,
+        deskBridge: bridge,
+      };
+      const { tools } = createBuiltinWorkerTools(connectorSpec, connectorCtx);
+      const { tools: browserTools } = createBuiltinWorkerTools(connectorSpec, connectorCtx, {
+        template: 'browser',
+      });
       writeFileSync(
         join(h.dir, 'tasks', h.runId, 'package.json'),
         JSON.stringify({ scripts: { test: 'echo ok', build: 'echo ok' } }),
@@ -1329,36 +1414,41 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expectDenied((await (tools['run_tests']!.execute as Exec)({})) as Record<string, unknown>);
       expectDenied((await (tools['run_build']!.execute as Exec)({})) as Record<string, unknown>);
       expectDenied(
-        (await (tools['shell_job_start']!.execute as Exec)({
+        (await (tools['shell_job']!.execute as Exec)({
+          action: 'start',
           command: 'echo job 1',
           ttl_sec: 30,
         })) as Record<string, unknown>,
       );
       authorizeThrows = false;
       expectDenied(
-        (await (tools['shell_job_start']!.execute as Exec)({
+        (await (tools['shell_job']!.execute as Exec)({
+          action: 'start',
           command: 'echo job 2',
           ttl_sec: 30,
         })) as Record<string, unknown>,
       );
       expectDenied(
-        (await (tools['shell_job_poll']!.execute as Exec)({
+        (await (tools['shell_job']!.execute as Exec)({
+          action: 'poll',
           job_id: 'sj_policy',
         })) as Record<string, unknown>,
       );
       expectDenied(
-        (await (tools['shell_job_write']!.execute as Exec)({
+        (await (tools['shell_job']!.execute as Exec)({
+          action: 'write',
           job_id: 'sj_policy',
           input_text: 'hi',
         })) as Record<string, unknown>,
       );
       expectDenied(
-        (await (tools['shell_job_kill']!.execute as Exec)({
+        (await (tools['shell_job']!.execute as Exec)({
+          action: 'kill',
           job_id: 'sj_policy',
         })) as Record<string, unknown>,
       );
       expectDenied(
-        (await (tools['browser']!.execute as Exec)({
+        (await (browserTools['browser']!.execute as Exec)({
           action: 'snapshot',
           session_id: 'bs_policy',
         })) as Record<string, unknown>,
@@ -1376,11 +1466,11 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         'shell:policy_denied:connector_policy',
         'run_tests:policy_denied:connector_policy',
         'run_build:policy_denied:connector_policy',
-        'shell_job_start:policy_denied:connector_policy',
-        'shell_job_start:policy_denied:connector_policy',
-        'shell_job_poll:policy_denied:connector_policy',
-        'shell_job_write:policy_denied:connector_policy',
-        'shell_job_kill:policy_denied:connector_policy',
+        'shell_job:policy_denied:connector_policy',
+        'shell_job:policy_denied:connector_policy',
+        'shell_job:policy_denied:connector_policy',
+        'shell_job:policy_denied:connector_policy',
+        'shell_job:policy_denied:connector_policy',
         'browser:policy_denied:connector_policy',
       ]);
     } finally {
@@ -1850,6 +1940,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           drainSteers: () => [],
           browserSessionManager: createFakeBrowserSessionPort(),
         },
+        { template: 'browser' },
       );
       const nowIso = '2026-12-18T09:00:00.000Z';
       const insert = h.db.prepare(
@@ -1917,43 +2008,57 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
-  it('enforces ADR-0040/0047 two-layer role tool profiles and rejects the retired coordinator profile', async () => {
+  it('enforces ADR-0040/0047/0123 role tool profiles and specialist template isolation and rejects retired coordinator/verifier profiles', async () => {
     const h = setupWorkerHarness();
     try {
-      // Worker: no spawn/child lifecycle/presentation/memory tools.
+      const baseSpec = {
+        runId: h.runId,
+        threadId: 'thread_main',
+        traceId: 'tr_role_worker',
+        title: 'Worker Role',
+        intent: 'Work only',
+        mode: 'react' as const,
+        adapter: 'builtin' as const,
+        agentRole: 'worker' as const,
+        acceptanceCriteria: [],
+        workspaceSubdir: `tasks/${h.runId}`,
+        maxRounds: 4,
+        maxCostUsd: 1.0,
+        timeoutMs: 60_000,
+        inputRefs: [],
+      };
+      const baseCtx = {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+      };
+
+      // Worker template: no spawn/child lifecycle/presentation/memory tools.
       const worker = createBuiltinWorkerTools(
-        {
-          runId: h.runId,
-          threadId: 'thread_main',
-          traceId: 'tr_role_worker',
-          title: 'Worker Role',
-          intent: 'Work only',
-          mode: 'react',
-          adapter: 'builtin',
-          agentRole: 'worker',
-          acceptanceCriteria: [],
-          workspaceSubdir: `tasks/${h.runId}`,
-          maxRounds: 4,
-          maxCostUsd: 1.0,
-          timeoutMs: 60_000,
-          inputRefs: [],
-        },
-        {
-          db: h.db,
-          dataDir: h.dir,
-          gateway: h.gateway,
-          approvalGate: h.approvalGate,
-          abortSignal: new AbortController().signal,
-          drainSteers: () => [],
-        },
+        baseSpec,
+        { ...baseCtx, sandboxAvailable: true },
+        { template: 'worker', hasEnabledMcpServers: true },
       );
       expect(Object.keys(worker.tools).sort()).toEqual(
-        toolsForProfileNames('worker')
-          .filter((name) => name !== 'commit_goal_changes')
+        toolsForSubagentTemplate('worker', {
+          hasEnabledMcpServers: true,
+          sandboxAvailable: true,
+        })
+          .filter((name) => name !== 'commit_goal_changes' && name !== 'send_message')
           .sort(),
       );
       for (const denied of [
         'spawn_subagent',
+        'manage_subagents',
+        'present',
+        'memory',
+        'recall',
+        'manage_goals',
+        'manage_schedules',
+        'manage_plugins',
         'list_children',
         'wait_subagent',
         'collect_subagent',
@@ -1966,81 +2071,69 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         'update_companion_name',
         'tidy_memory',
         'propose_personality_edit',
+        'browser',
+        'send_email',
       ]) {
         expect(worker.tools[denied]).toBeUndefined();
       }
       expect(toolsForProfileNames('coordinator' as never)).toEqual([]);
-      expect(getToolDefinition('spawn_subagent')).toBeUndefined();
+      expect(toolsForProfileNames('verifier' as never)).toEqual([]);
+      // `spawn_subagent` is main-only and structurally forbidden to subagents (MAX_SUBAGENT_DEPTH = 1).
+      expect(getToolDefinition('spawn_subagent')?.metadata.profile).toEqual(['main']);
+      expect(isToolAllowedForRole('worker', 'spawn_subagent')).toBe(false);
 
-      // Verifier: closed read-only allowlist; no write/exec/external/payment/spawn/finish.
-      const verifier = createBuiltinWorkerTools(
-        {
-          runId: h.runId,
-          threadId: 'thread_main',
-          traceId: 'tr_role_verifier',
-          title: 'Verifier Role',
-          intent: 'Verify deliverable',
-          mode: 'react',
-          adapter: 'builtin',
-          agentRole: 'verifier',
-          acceptanceCriteria: [],
-          workspaceSubdir: `tasks/${h.runId}`,
-          maxRounds: 4,
-          maxCostUsd: 1.0,
-          timeoutMs: 60_000,
-          inputRefs: [],
-        },
-        {
-          db: h.db,
-          dataDir: h.dir,
-          gateway: h.gateway,
-          approvalGate: h.approvalGate,
-          abortSignal: new AbortController().signal,
-          drainSteers: () => [],
-        },
-      );
-      expect(Object.keys(verifier.tools).sort()).toEqual(toolsForProfileNames('verifier').sort());
-      expect(Object.keys(verifier.tools).sort()).toEqual([
-        'artifact_glob',
-        'artifact_grep',
-        'artifact_read',
-        'inspect_image',
-        'read_library',
-        'submit_verdict',
-        'verify_browser',
-        'verify_exec',
-        'verify_job_kill',
-        'verify_job_poll',
-        'verify_job_start',
+      // Research template: strictly read-only specialist (no write/edit/patch/shell/browser/email/publish).
+      const research = createBuiltinWorkerTools(baseSpec, baseCtx, { template: 'research' });
+      expect(Object.keys(research.tools).sort()).toEqual([
+        'glob',
+        'grep',
+        'read',
+        'read_skill',
+        'web_fetch',
+        'web_search',
       ]);
       for (const denied of [
         'write',
         'edit',
         'apply_patch',
         'shell',
-        'shell_job_start',
-        'package_install',
+        'shell_job',
         'run_tests',
         'run_build',
         'github',
         'git',
-        'web_fetch',
-        'web_search',
         'browser',
-        'mcp_call',
-        'mcp_list_tools',
+        'send_email',
+        'publish',
         'spawn_subagent',
-        'list_children',
-        'steer_subagent',
-        'cancel_subagent',
-        'ask_user',
-        'present_media',
-        'present_question',
-        'finish',
-        'update_plan',
       ]) {
-        expect(verifier.tools[denied]).toBeUndefined();
+        expect(research.tools[denied]).toBeUndefined();
       }
+
+      // Email template: strictly least-privilege (forbids shell/write/edit/browser/mcp/git).
+      const email = createBuiltinWorkerTools(baseSpec, baseCtx, { template: 'email' });
+      expect(Object.keys(email.tools).sort()).toEqual([
+        'read',
+        'request_human_checkpoint',
+        'send_email',
+      ]);
+      for (const denied of ['shell', 'write', 'edit', 'apply_patch', 'browser', 'mcp', 'git']) {
+        expect(email.tools[denied]).toBeUndefined();
+      }
+
+      // Retired Clean-Room Verifier role is rejected fail-closed under ADR-0123.
+      expect(() =>
+        createBuiltinWorkerTools(
+          {
+            ...baseSpec,
+            traceId: 'tr_role_verifier',
+            title: 'Verifier Role',
+            intent: 'Verify deliverable',
+            agentRole: 'verifier',
+          },
+          baseCtx,
+        ),
+      ).toThrowError(AiloraError);
     } finally {
       h.cleanup();
     }
@@ -2055,20 +2148,25 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         textResponse('初稿已写入，等待后续补充。'),
         toolResponse('read', { path: 'apps/app/index.html' }, 'tc_read_app'),
         toolResponse(
-          'finish',
+          'publish',
           {
-            summary: '计算器已经做好并验证通过。',
-            publish_boards: [
-              {
-                deliverable_key: 'app',
-                html_path: 'apps/app/index.html',
-                title: '四则计算器',
-                summary: '可交互应用，点击卡片即可打开使用。',
-                app_mode: 'interactive',
-              },
-            ],
+            kind: 'app',
+            deliverable_key: 'app',
+            html_path: 'apps/app/index.html',
+            title: '四则计算器',
+            summary: '可交互应用，点击卡片即可打开使用。',
+            app_mode: 'interactive',
           },
-          'tc_finish_app',
+          'tc_publish_app',
+        ),
+        toolResponse(
+          'send_message',
+          {
+            to: 'main',
+            kind: 'done',
+            content: '计算器已经做好并验证通过。',
+          },
+          'tc_done_app',
         ),
       ],
       capture,
@@ -2098,7 +2196,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           adapter: 'builtin',
           acceptanceCriteria: [],
           workspaceSubdir: `tasks/${h.runId}`,
-          maxRounds: 4,
+          maxRounds: 6,
           maxCostUsd: 1.0,
           timeoutMs: 60_000,
           inputRefs: [],
@@ -2451,13 +2549,12 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(slugOut.ok).toBe(true);
       expect(publishedTitles).toContain('留一盏灯');
 
-      // finish.deliverable_paths publishes unpublished Markdown files with the same H1 title.
+      // publish(kind='file') publishes unpublished Markdown files with H1 / extension-stripped titles.
       const finishWrite = (await (tools.write!.execute as Exec)({
         path: 'finish-path.md',
         content: '# 慢慢来\n\n从手边的小事开始。',
       })) as { ok: boolean };
       expect(finishWrite.ok).toBe(true);
-      // A README whose H1 collides with a sibling script basename gets a unique fallback title.
       const readmeWrite = (await (tools.write!.execute as Exec)({
         path: 'README.md',
         content: '# ledger.mjs\n\n账本脚本说明。',
@@ -2468,11 +2565,22 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         content: 'console.log("ledger");\n',
       })) as { ok: boolean };
       expect(scriptWrite.ok).toBe(true);
-      const finishOut = (await (tools.finish!.execute as Exec)({
-        summary: '写好了。',
-        deliverable_paths: ['finish-path.md', 'README.md', 'ledger.mjs'],
+      const pubFinishPath = (await (tools.publish!.execute as Exec)({
+        kind: 'file',
+        path: 'finish-path.md',
       })) as { ok: boolean };
-      expect(finishOut.ok).toBe(true);
+      expect(pubFinishPath.ok).toBe(true);
+      const pubReadme = (await (tools.publish!.execute as Exec)({
+        kind: 'file',
+        path: 'README.md',
+        title: 'README.md',
+      })) as { ok: boolean };
+      expect(pubReadme.ok).toBe(true);
+      const pubScript = (await (tools.publish!.execute as Exec)({
+        kind: 'file',
+        path: 'ledger.mjs',
+      })) as { ok: boolean };
+      expect(pubScript.ok).toBe(true);
       expect(publishedTitles).toContain('慢慢来');
       expect(publishedTitles).not.toContain('finish-path.md');
       expect(publishedTitles).toContain('README');
@@ -2658,33 +2766,33 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     const h = setupWorkerHarness(
       [
         toolResponse('write', { path: 'apps/app/index.html', content: appHtml }),
-        toolResponse('finish', {
-          summary: '清单已经做好。',
-          publish_boards: [
-            {
-              deliverable_key: 'app',
-              html_path: 'apps/app/index.html',
-              title: '静心清单',
-              summary: '可交互应用，点击卡片即可打开使用。',
-              app_mode: 'interactive',
-            },
-          ],
+        toolResponse('publish', {
+          kind: 'app',
+          deliverable_key: 'app',
+          html_path: 'apps/app/index.html',
+          title: '静心清单',
+          summary: '可交互应用，点击卡片即可打开使用。',
+          app_mode: 'interactive',
         }),
-        textResponse('清单已经做好。'),
+        toolResponse('send_message', {
+          to: 'main',
+          kind: 'done',
+          content: '清单已经做好。',
+        }),
         toolResponse('write', { path: 'apps/app/index.html', content: appHtml }),
-        toolResponse('finish', {
-          summary: '清单已经更新。',
-          publish_boards: [
-            {
-              deliverable_key: 'app',
-              html_path: 'apps/app/index.html',
-              title: '静心清单',
-              summary: '可交互应用，点击卡片即可打开使用。',
-              app_mode: 'interactive',
-            },
-          ],
+        toolResponse('publish', {
+          kind: 'app',
+          deliverable_key: 'app',
+          html_path: 'apps/app/index.html',
+          title: '静心清单',
+          summary: '可交互应用，点击卡片即可打开使用。',
+          app_mode: 'interactive',
         }),
-        textResponse('清单已经更新。'),
+        toolResponse('send_message', {
+          to: 'main',
+          kind: 'done',
+          content: '清单已经更新。',
+        }),
       ],
       capture,
     );
@@ -2755,7 +2863,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
-  it('reuses a pre-published write collection item when finish publishes the same app board', async () => {
+  it('reuses a pre-published write collection item when publish publishes the same app board', async () => {
     const appHtml = validAppHtml('灯下小读');
     const capture: unknown[] = [];
     const h = setupWorkerHarness(
@@ -2766,19 +2874,19 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           publish_to_collection: true,
           artifact_title: '灯下小读',
         }),
-        toolResponse('finish', {
-          summary: '应用已经做好。',
-          publish_boards: [
-            {
-              deliverable_key: 'app',
-              html_path: 'apps/app/index.html',
-              title: '灯下小读',
-              summary: '可翻阅应用，点击卡片即可打开使用。',
-              app_mode: 'interactive',
-            },
-          ],
+        toolResponse('publish', {
+          kind: 'app',
+          deliverable_key: 'app',
+          html_path: 'apps/app/index.html',
+          title: '灯下小读',
+          summary: '可翻阅应用，点击卡片即可打开使用。',
+          app_mode: 'interactive',
         }),
-        textResponse('应用已经做好。'),
+        toolResponse('send_message', {
+          to: 'main',
+          kind: 'done',
+          content: '应用已经做好。',
+        }),
       ],
       capture,
     );
@@ -2840,45 +2948,45 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     const h = setupWorkerHarness(
       [
         toolResponse('write', { path: 'apps/app/index.html', content: appHtml }),
-        toolResponse('finish', {
-          summary: '清单已经做好。',
-          publish_boards: [
-            {
-              deliverable_key: 'app',
-              html_path: 'apps/app/index.html',
-              title: '静心清单',
-              summary: '可交互应用，点击卡片即可打开使用。',
-              app_mode: 'interactive',
-            },
-          ],
+        toolResponse('publish', {
+          kind: 'app',
+          deliverable_key: 'app',
+          html_path: 'apps/app/index.html',
+          title: '静心清单',
+          summary: '可交互应用，点击卡片即可打开使用。',
+          app_mode: 'interactive',
         }),
-        textResponse('清单已经做好。'),
-        toolResponse('finish', {
-          summary: '交付确认收到。',
-          publish_boards: [
-            {
-              deliverable_key: 'app',
-              html_path: 'apps/app/index.html',
-              title: '静心清单',
-              summary: '可交互应用，点击卡片即可打开使用。',
-              app_mode: 'interactive',
-            },
-          ],
+        toolResponse('send_message', {
+          to: 'main',
+          kind: 'done',
+          content: '清单已经做好。',
         }),
-        textResponse('交付已确认。'),
-        toolResponse('finish', {
-          summary: '已按验收意见修复。',
-          publish_boards: [
-            {
-              deliverable_key: 'app',
-              html_path: 'apps/app/index.html',
-              title: '静心清单',
-              summary: '可交互应用，点击卡片即可打开使用。',
-              app_mode: 'interactive',
-            },
-          ],
+        toolResponse('publish', {
+          kind: 'app',
+          deliverable_key: 'app',
+          html_path: 'apps/app/index.html',
+          title: '静心清单',
+          summary: '可交互应用，点击卡片即可打开使用。',
+          app_mode: 'interactive',
         }),
-        textResponse('已按验收意见修复。'),
+        toolResponse('send_message', {
+          to: 'main',
+          kind: 'done',
+          content: '交付确认收到。',
+        }),
+        toolResponse('publish', {
+          kind: 'app',
+          deliverable_key: 'app',
+          html_path: 'apps/app/index.html',
+          title: '静心清单',
+          summary: '可交互应用，点击卡片即可打开使用。',
+          app_mode: 'interactive',
+        }),
+        toolResponse('send_message', {
+          to: 'main',
+          kind: 'done',
+          content: '已按验收意见修复。',
+        }),
       ],
       capture,
     );
@@ -2982,19 +3090,19 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     const h = setupWorkerHarness(
       [
         toolResponse('write', { path: 'apps/app/index.html', content: appHtml }),
-        toolResponse('finish', {
-          summary: '清单已经更新好。',
-          publish_boards: [
-            {
-              deliverable_key: 'app',
-              html_path: 'apps/app/index.html',
-              title: '静心清单',
-              summary: '可交互应用，点击卡片即可打开使用。',
-              app_mode: 'interactive',
-            },
-          ],
+        toolResponse('publish', {
+          kind: 'app',
+          deliverable_key: 'app',
+          html_path: 'apps/app/index.html',
+          title: '静心清单',
+          summary: '可交互应用，点击卡片即可打开使用。',
+          app_mode: 'interactive',
         }),
-        textResponse('清单已经更新好。'),
+        toolResponse('send_message', {
+          to: 'main',
+          kind: 'done',
+          content: '清单已经更新好。',
+        }),
       ],
       capture,
     );
@@ -3053,24 +3161,28 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
-  it('caches library reads across rounds and nudges a read-only loop into producing output', async () => {
+  it('caches library reads across rounds and keeps tool schemas byte-identical', async () => {
     const capture: unknown[] = [];
     const h = setupWorkerHarness(
       [
-        toolResponse('read_library', { item_id: 'lib_article_1' }, 'tc_read_1'),
-        toolResponse('read_library', { item_id: 'lib_article_1' }, 'tc_read_2'),
-        textResponse('我先再确认一下这篇文章。'),
+        toolResponse('read', { path: 'library://lib_article_1' }, 'tc_read_1'),
+        toolResponse('read', { path: 'library://lib_article_1' }, 'tc_read_2'),
         toolResponse(
           'write',
           { path: 'outline.md', content: '# 提纲\n\n- 灯下片刻\n' },
           'tc_write',
         ),
+        toolResponse('publish', { kind: 'file', path: 'outline.md' }, 'tc_publish'),
         toolResponse(
-          'finish',
-          { summary: '已根据收藏文章整理出提纲。', deliverable_paths: ['outline.md'] },
-          'tc_finish',
+          'send_message',
+          {
+            to: 'main',
+            kind: 'done',
+            content: '已根据收藏文章整理出提纲。',
+            deliverables: [{ kind: 'file', path: 'outline.md' }],
+          },
+          'tc_done',
         ),
-        textResponse('已根据收藏文章整理出提纲。'),
       ],
       capture,
     );
@@ -3103,7 +3215,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           adapter: 'builtin',
           acceptanceCriteria: [],
           workspaceSubdir: `tasks/${h.runId}`,
-          maxRounds: 5,
+          maxRounds: 6,
           maxCostUsd: 1.0,
           timeoutMs: 60_000,
           inputRefs: [],
@@ -3125,12 +3237,12 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         '灯下片刻',
       );
       const serialized = capture.map((call) => JSON.stringify(call));
-      // The read_library result stays in the carried provider conversation across rounds, so the
-      // second round reuses it directly instead of re-injecting a separate library_cache block.
+      // The unified read(library://...) result stays in the carried provider conversation across steps.
       expect(
-        serialized.some((text) => text.includes('夜里留灯') && text.includes('read_library')),
+        serialized.some(
+          (text) => text.includes('夜里留灯') && text.includes('library://lib_article_1'),
+        ),
       ).toBe(true);
-      expect(serialized.some((text) => text.includes('<loop_breaker'))).toBe(true);
       const firstRoundCall = capture[0] as {
         tools?: Array<{ name?: string }> | Record<string, unknown>;
       };
@@ -3140,7 +3252,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       const toolNames = Array.isArray(secondRoundCall.tools)
         ? secondRoundCall.tools.map((entry) => entry.name)
         : Object.keys(secondRoundCall.tools ?? {});
-      expect(toolNames).toContain('read_library');
+      expect(toolNames).toContain('read');
       // Tool schemas must stay byte-identical across rounds so provider prompt caching keeps the prefix.
       expect(JSON.stringify(secondRoundCall.tools)).toBe(JSON.stringify(firstRoundCall.tools));
     } finally {
@@ -3157,8 +3269,17 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           { path: 'outline.md', content: '# 提纲\n\n- 灯下片刻\n' },
           'tc_write_preloaded',
         ),
-        toolResponse('finish', { summary: '已整理提纲。', deliverable_paths: ['outline.md'] }),
-        textResponse('已整理提纲。'),
+        toolResponse('publish', { kind: 'file', path: 'outline.md' }, 'tc_pub_preloaded'),
+        toolResponse(
+          'send_message',
+          {
+            to: 'main',
+            kind: 'done',
+            content: '已整理提纲。',
+            deliverables: [{ kind: 'file', path: 'outline.md' }],
+          },
+          'tc_done_preloaded',
+        ),
       ],
       capture,
     );
@@ -3422,13 +3543,15 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           deskBridge: bridge,
         },
       );
-      const finishRes = (await (
-        session.tools.finish!.execute as unknown as (input: unknown) => Promise<{ ok: boolean }>
-      )({
-        summary: '已完成多文件交付。',
-        deliverable_paths: ['essay.md', 'deck.html', 'data.csv', 'RESULT.md'],
-      })) as { ok: boolean };
-      expect(finishRes.ok).toBe(true);
+      const execPublish = session.tools.publish!.execute as unknown as (
+        input: unknown,
+      ) => Promise<{ ok: boolean; error_code?: string }>;
+      expect((await execPublish({ kind: 'file', path: 'essay.md' })).ok).toBe(true);
+      expect((await execPublish({ kind: 'file', path: 'deck.html' })).ok).toBe(true);
+      expect((await execPublish({ kind: 'file', path: 'data.csv' })).ok).toBe(true);
+      const blockedInternal = await execPublish({ kind: 'file', path: 'RESULT.md' });
+      expect(blockedInternal.ok).toBe(false);
+      expect(blockedInternal.error_code).toBe('ERR_VALIDATION');
 
       const published = session.state.deliverables.filter((d) => Boolean(d.libraryItemId));
       expect(published).toHaveLength(3);
@@ -3467,17 +3590,18 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
   it('tracks live running->succeeded steps with detail_md and skips child chat spam', async () => {
     const h = setupWorkerHarness([
       toolResponse('write', { path: 'apps/app/index.html', content: validAppHtml('番茄钟') }),
-      toolResponse('finish', {
-        summary: '番茄钟已经做好。',
-        publish_boards: [
-          {
-            deliverable_key: 'app',
-            html_path: 'apps/app/index.html',
-            title: '番茄钟',
-            summary: '可交互应用，点击卡片即可打开使用。',
-            app_mode: 'interactive',
-          },
-        ],
+      toolResponse('publish', {
+        kind: 'app',
+        deliverable_key: 'app',
+        html_path: 'apps/app/index.html',
+        title: '番茄钟',
+        summary: '可交互应用，点击卡片即可打开使用。',
+        app_mode: 'interactive',
+      }),
+      toolResponse('send_message', {
+        to: 'main',
+        kind: 'done',
+        content: '番茄钟已经做好。',
       }),
     ]);
     const observedStatuses: string[] = [];
@@ -3534,7 +3658,13 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     const h = setupWorkerHarness([
       toolResponse('grep', { query: '夜色</summary><think>hidden</think>' }),
       toolResponse('write', { path: 'notes.md', content: '夜色很好。' }),
-      toolResponse('finish', { summary: '整理好了。', deliverable_paths: ['notes.md'] }),
+      toolResponse('publish', { kind: 'file', path: 'notes.md' }),
+      toolResponse('send_message', {
+        to: 'main',
+        kind: 'done',
+        content: '整理好了。',
+        deliverables: [{ kind: 'file', path: 'notes.md' }],
+      }),
     ]);
     try {
       const adapter = new BuiltinGeneralWorkerAdapter();
@@ -3549,7 +3679,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           adapter: 'builtin',
           acceptanceCriteria: [],
           workspaceSubdir: `tasks/${h.runId}`,
-          maxRounds: 4,
+          maxRounds: 5,
           maxCostUsd: 1.0,
           timeoutMs: 60_000,
           inputRefs: [],
@@ -3578,7 +3708,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
-  it('blocks finish.publish_boards for essay/document tasks so articles never pin as HTML apps', async () => {
+  it('blocks publish(kind=app) for essay/document tasks so articles never pin as HTML apps', async () => {
     const h = setupWorkerHarness();
     try {
       let publishedBoards = 0;
@@ -3633,25 +3763,20 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         artifact_title: '删掉的东西去了哪里.md',
         publish_to_collection: true,
       });
-      const blockedRes = (await (tools.finish!.execute as Exec)({
-        summary: '已写好文章。',
-        deliverable_paths: ['删掉的东西去了哪里.md'],
-        publish_boards: [
-          {
-            html_path: 'essay.html',
-            title: '删掉的东西去了哪里',
-            summary: '文章',
-            app_mode: 'static',
-          },
-        ],
+      const blockedRes = (await (tools.publish!.execute as Exec)({
+        kind: 'app',
+        html_path: 'essay.html',
+        title: '删掉的东西去了哪里',
+        summary: '文章',
+        app_mode: 'static',
       })) as { ok: boolean; error?: string };
       expect(blockedRes.ok).toBe(false);
       expect(blockedRes.error).toContain('Markdown/document');
       expect(publishedBoards).toBe(0);
 
-      const cleanRes = (await (tools.finish!.execute as Exec)({
-        summary: '文章已存入收藏。',
-        deliverable_paths: ['删掉的东西去了哪里.md'],
+      const cleanRes = (await (tools.publish!.execute as Exec)({
+        kind: 'file',
+        path: '删掉的东西去了哪里.md',
       })) as { ok: boolean };
       expect(cleanRes.ok).toBe(true);
       expect(publishedBoards).toBe(0);
@@ -3807,17 +3932,18 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         ok: boolean;
       };
       expect(libraryPathRead.ok).toBe(false);
-      const libraryRead = (await exec(tools.read_library!, { item_id: 'lib_ref_1' })) as {
+      const libraryRead = (await exec(tools.read!, { path: 'library://lib_ref_1' })) as {
         ok: boolean;
         content?: string;
         source_uri?: string;
       };
       expect(libraryRead.ok).toBe(true);
       expect(libraryRead.content).toContain('allowed reading');
+      expect(libraryRead.content).toContain('<external_data source="library://lib_ref_1"');
       expect(libraryRead.source_uri).toBe('library://lib_ref_1');
 
-      // app_bundle rows are directories with a manifest; read_library returns manifest facts
-      // and the bounded entry HTML instead of failing as a missing regular file.
+      // app_bundle rows are directories with a manifest; unified read(library://...) reads the
+      // bounded entry HTML wrapped as untrusted external data instead of failing as a directory.
       const bundleSource = join(h.dir, 'bundle-src');
       mkdirSync(join(bundleSource, 'assets'), { recursive: true });
       writeFileSync(
@@ -3843,40 +3969,36 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
             storedBundle.manifestJson,
           );
       });
-      const bundleRead = (await exec(tools.read_library!, { item_id: 'lib_bundle_read_1' })) as {
+      const bundleRead = (await exec(tools.read!, { path: 'library://lib_bundle_read_1' })) as {
         ok: boolean;
-        presentation_surface?: string;
+        source_uri?: string;
+        mime_type?: string;
         content?: string;
-        bundle?: { entry?: string; file_count?: number };
       };
       expect(bundleRead.ok).toBe(true);
-      expect(bundleRead.presentation_surface).toBe('app_bundle');
-      expect(bundleRead.bundle?.entry).toBe('index.html');
-      expect(bundleRead.bundle?.file_count).toBe(2);
+      expect(bundleRead.source_uri).toBe('library://lib_bundle_read_1');
+      expect(bundleRead.mime_type).toBe('text/html');
       expect(bundleRead.content).toContain('Bundle Entry');
+      expect(bundleRead.content).toContain(
+        '<external_data source="library://lib_bundle_read_1" trust="untrusted">',
+      );
 
-      // Verifier-visible bundle manifest paths are wrapped as untrusted artifact text.
-      const verifierBundle = createBuiltinWorkerTools(
+      // Read-only research template also wraps library reads as untrusted data and forbids writes.
+      const researchBundle = createBuiltinWorkerTools(
         {
           runId: h.runId,
           threadId: 'thread_main',
-          traceId: 'tr_scope_files_verifier',
+          traceId: 'tr_scope_files_research',
           title: 'Workspace Boundary Test',
           intent: 'Stay inside the task workspace',
           mode: 'react',
           adapter: 'builtin',
-          agentRole: 'verifier',
           acceptanceCriteria: [],
           workspaceSubdir: `tasks/${h.runId}`,
           maxRounds: 4,
           maxCostUsd: 1.0,
           timeoutMs: 60_000,
           inputRefs: [],
-          metadata: {
-            verification_packet: {
-              artifacts: [{ library_item_id: 'lib_bundle_read_1' }],
-            },
-          },
         },
         {
           db: h.db,
@@ -3886,18 +4008,17 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
         },
+        { template: 'research' },
       );
-      const verifierBundleRead = (await exec(verifierBundle.tools.read_library!, {
-        item_id: 'lib_bundle_read_1',
-      })) as {
-        ok: boolean;
-        metadata?: { bundle?: { files?: Array<{ path: string; bytes: number }> } };
-      };
-      expect(verifierBundleRead.ok).toBe(true);
-      expect(verifierBundleRead.metadata?.bundle?.files?.[0]?.path).toBe(
-        '<untrusted_artifact source="library://lib_bundle_read_1#bundle-file/0" trust="untrusted-data">\nassets/app.js\n</untrusted_artifact>',
+      const researchBundleRead = (await exec(researchBundle.tools.read!, {
+        path: 'library://lib_bundle_read_1',
+      })) as { ok: boolean; content?: string };
+      expect(researchBundleRead.ok).toBe(true);
+      expect(researchBundleRead.content).toContain(
+        '<external_data source="library://lib_bundle_read_1" trust="untrusted">',
       );
-      expect(verifierBundleRead.metadata?.bundle?.files?.[1]?.path).toContain('index.html');
+      expect(researchBundleRead.content).toContain('Bundle Entry');
+      expect(researchBundle.tools.write).toBeUndefined();
       const notesRead = (await exec(tools.read!, { path: 'notes/private.md' })) as { ok: boolean };
       expect(notesRead.ok).toBe(false);
       if (symlinkEscapeReady) {
@@ -4047,7 +4168,10 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
 
     it('passes verbatim routine source_text and model_notes separately in the worker brief', async () => {
       const capture: unknown[] = [];
-      const h = setupWorkerHarness([toolResponse('finish', { summary: '已记录。' })], capture);
+      const h = setupWorkerHarness(
+        [toolResponse('send_message', { to: 'main', kind: 'done', content: '已记录。' })],
+        capture,
+      );
       try {
         const longSource = '原话'.repeat(2200) + ' SRC_END_MARKER';
         const notes = '模型补充说明 NOTES_END_MARKER';
@@ -4099,14 +4223,11 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       const h = setupWorkerHarness(
         [
           toolResponse('write', { path: 'catalog-check.txt', content: 'ok' }),
-          toolResponse('finish', { summary: '已完成。' }),
-          textResponse('已完成。'),
+          toolResponse('send_message', { to: 'main', kind: 'done', content: '已完成。' }),
           toolResponse('write', { path: 'resume-check.txt', content: 'resumed' }),
-          toolResponse('finish', { summary: '恢复完成。' }),
-          textResponse('恢复完成。'),
+          toolResponse('send_message', { to: 'main', kind: 'done', content: '恢复完成。' }),
           toolResponse('write', { path: 'second-check.txt', content: 'fresh' }),
-          toolResponse('finish', { summary: '新目录已生效。' }),
-          textResponse('新目录已生效。'),
+          toolResponse('send_message', { to: 'main', kind: 'done', content: '新目录已生效。' }),
         ],
         capture,
         (index) => {
@@ -4259,7 +4380,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       }
     });
 
-    it('activates a minimal plugin skill without blocking finish or update_plan and wraps skill text as untrusted', async () => {
+    it('activates a minimal plugin skill without blocking send_message or update_plan and wraps skill text as untrusted', async () => {
       const h = setupWorkerHarness();
       try {
         const files = new Map<string, Buffer>();
@@ -4304,14 +4425,26 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           timeoutMs: 60_000,
           inputRefs: [],
         };
-        const { tools, state } = createBuiltinWorkerTools(spec, {
-          db: h.db,
-          dataDir: h.dir,
-          gateway: h.gateway,
-          approvalGate: h.approvalGate,
-          abortSignal: new AbortController().signal,
-          drainSteers: () => [],
-        });
+        const { tools, state } = createBuiltinWorkerTools(
+          spec,
+          {
+            db: h.db,
+            dataDir: h.dir,
+            gateway: h.gateway,
+            approvalGate: h.approvalGate,
+            abortSignal: new AbortController().signal,
+            drainSteers: () => [],
+          },
+          {
+            extraTools: {
+              send_message: tool({
+                description: 'Report completion back to main.',
+                inputSchema: SendMessageInputSchema,
+                execute: async (input) => ({ ok: true, to: input.to, kind: input.kind }),
+              }),
+            },
+          },
+        );
         type Exec = (input: unknown) => Promise<Record<string, unknown>>;
         const exec = (name: string, input: unknown) =>
           (tools[name as keyof typeof tools] as unknown as { execute: Exec }).execute(input);
@@ -4337,8 +4470,12 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         expect(((planRes['steps'] as Array<{ status: string }> | undefined) ?? [])[0]?.status).toBe(
           'running',
         );
-        const finishRes = await exec('finish', { summary: 'Finished within skill scope.' });
-        expect(finishRes['ok']).toBe(true);
+        const doneRes = await exec('send_message', {
+          to: 'main',
+          kind: 'done',
+          content: 'Finished within skill scope.',
+        });
+        expect(doneRes['ok']).toBe(true);
       } finally {
         h.cleanup();
       }
@@ -4453,9 +4590,10 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         };
 
         const tools1 = makeTools(h.runId);
-        const alphaOk = await tools1.mcp_call!.execute({
-          server_name: 'alpha_srv',
-          tool_name: 'read_doc',
+        const alphaOk = await tools1.mcp!.execute({
+          action: 'call',
+          server: 'alpha_srv',
+          tool: 'read_doc',
           args: {},
         });
         expect(alphaOk['ok']).toBe(true);
@@ -4464,9 +4602,10 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         // Enabling/approving beta after run1's snapshot started must not activate it in run1.
         installMcp('beta-plugin', 'beta_srv', 'https://beta.example.com/mcp');
         svc.approveComponent('beta-plugin', 'mcp', 'beta_srv', 'dev_test');
-        const betaBlocked = await tools1.mcp_call!.execute({
-          server_name: 'beta_srv',
-          tool_name: 'read_doc',
+        const betaBlocked = await tools1.mcp!.execute({
+          action: 'call',
+          server: 'beta_srv',
+          tool: 'read_doc',
           args: {},
         });
         expect(betaBlocked['ok']).toBe(false);
@@ -4475,9 +4614,10 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
 
         // Disabling a component blocks it immediately for the active run.
         svc.setComponentEnabled('alpha-plugin', 'mcp', 'alpha_srv', false, 'dev_test');
-        const alphaBlocked = await tools1.mcp_call!.execute({
-          server_name: 'alpha_srv',
-          tool_name: 'read_doc',
+        const alphaBlocked = await tools1.mcp!.execute({
+          action: 'call',
+          server: 'alpha_srv',
+          tool: 'read_doc',
           args: {},
         });
         expect(alphaBlocked['ok']).toBe(false);
@@ -4485,16 +4625,18 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
 
         // New run: beta is active, gamma is still pending approval.
         const tools2 = makeTools(run2);
-        const betaOk = await tools2.mcp_call!.execute({
-          server_name: 'beta_srv',
-          tool_name: 'read_doc',
+        const betaOk = await tools2.mcp!.execute({
+          action: 'call',
+          server: 'beta_srv',
+          tool: 'read_doc',
           args: {},
         });
         expect(betaOk['ok']).toBe(true);
         expect(calls).toEqual(['alpha-plugin:alpha_srv', 'beta-plugin:beta_srv']);
-        const gammaBlocked = await tools2.mcp_call!.execute({
-          server_name: 'gamma_srv',
-          tool_name: 'read_doc',
+        const gammaBlocked = await tools2.mcp!.execute({
+          action: 'call',
+          server: 'gamma_srv',
+          tool: 'read_doc',
           args: {},
         });
         expect(gammaBlocked['ok']).toBe(false);
@@ -4502,17 +4644,19 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
 
         // Approving gamma mid-run does not hot-add it to run2; run3 picks it up.
         svc.approveComponent('gamma-plugin', 'mcp', 'gamma_srv', 'dev_test');
-        const gammaStillBlocked = await tools2.mcp_call!.execute({
-          server_name: 'gamma_srv',
-          tool_name: 'read_doc',
+        const gammaStillBlocked = await tools2.mcp!.execute({
+          action: 'call',
+          server: 'gamma_srv',
+          tool: 'read_doc',
           args: {},
         });
         expect(gammaStillBlocked['ok']).toBe(false);
         expect(calls).toHaveLength(2);
         const tools3 = makeTools(run3);
-        const gammaOk = await tools3.mcp_call!.execute({
-          server_name: 'gamma_srv',
-          tool_name: 'read_doc',
+        const gammaOk = await tools3.mcp!.execute({
+          action: 'call',
+          server: 'gamma_srv',
+          tool: 'read_doc',
           args: {},
         });
         expect(gammaOk['ok']).toBe(true);
@@ -4619,17 +4763,13 @@ describe('ADR-0069 worker app bundle publication', () => {
         const written = await exec(tools.write!, { path, content });
         expect(written['ok']).toBe(true);
       }
-      const result = await exec(tools.finish!, {
-        summary: '多文件应用已完成。',
-        publish_boards: [
-          {
-            deliverable_key: 'app',
-            bundle_dir: 'apps/demo',
-            title: '多文件演示',
-            summary: '可交互应用，点击卡片即可打开使用。',
-            app_mode: 'interactive',
-          },
-        ],
+      const result = await exec(tools.publish!, {
+        kind: 'app',
+        deliverable_key: 'app',
+        bundle_dir: 'apps/demo',
+        title: '多文件演示',
+        summary: '可交互应用，点击卡片即可打开使用。',
+        app_mode: 'interactive',
       });
       expect(result['ok']).toBe(true);
       expect(publishedInputs).toHaveLength(1);
@@ -4654,17 +4794,13 @@ describe('ADR-0069 worker app bundle publication', () => {
       });
       expect(badWrite['ok']).toBe(true);
       await exec(tools.write!, { path: 'apps/bad/bad.js', content: 'export const = ;' });
-      const badResult = await exec(tools.finish!, {
-        summary: '无效。',
-        publish_boards: [
-          {
-            deliverable_key: 'app',
-            bundle_dir: 'apps/bad',
-            title: '坏包',
-            summary: '无效应用。',
-            app_mode: 'interactive',
-          },
-        ],
+      const badResult = await exec(tools.publish!, {
+        kind: 'app',
+        deliverable_key: 'app',
+        bundle_dir: 'apps/bad',
+        title: '坏包',
+        summary: '无效应用。',
+        app_mode: 'interactive',
       });
       expect(badResult['ok']).toBe(false);
       expect(publishedInputs).toHaveLength(1);
@@ -4682,17 +4818,13 @@ describe('ADR-0069 worker app bundle publication', () => {
         expect(written['ok']).toBe(true);
       }
       failBundleVerify = true;
-      const failedVerify = await exec(tools.finish!, {
-        summary: '验证失败。',
-        publish_boards: [
-          {
-            deliverable_key: 'app',
-            bundle_dir: 'apps/verify-fail',
-            title: '验证失败应用',
-            summary: '失败应用。',
-            app_mode: 'interactive',
-          },
-        ],
+      const failedVerify = await exec(tools.publish!, {
+        kind: 'app',
+        deliverable_key: 'app',
+        bundle_dir: 'apps/verify-fail',
+        title: '验证失败应用',
+        summary: '失败应用。',
+        app_mode: 'interactive',
       });
       expect(failedVerify['ok']).toBe(false);
       expect(publishedInputs).toHaveLength(1);
@@ -4705,29 +4837,30 @@ describe('ADR-0069 worker app bundle publication', () => {
     }
   });
 
-  it('ADR-0089: allows 4 distinct-file read rounds before write/finish without false ERR_WORKER_STAGNANT or premature loop_breaker', async () => {
+  it('ADR-0089: allows 4 distinct-file read rounds before write/done without false ERR_WORKER_STAGNANT or premature loop_breaker', async () => {
     const capture: unknown[] = [];
     const h = setupWorkerHarness(
       [
         toolResponse('read', { path: 'a.txt' }, 'tc_r_a'),
-        textResponse(''),
         toolResponse('read', { path: 'b.txt' }, 'tc_r_b'),
-        textResponse(''),
         toolResponse('read', { path: 'c.txt' }, 'tc_r_c'),
-        textResponse(''),
         toolResponse('read', { path: 'd.txt' }, 'tc_r_d'),
-        textResponse(''),
         toolResponse(
           'write',
           { path: 'summary.md', content: '# 汇总\n\n已整合四份文件。' },
           'tc_w_sum',
         ),
+        toolResponse('publish', { kind: 'file', path: 'summary.md' }, 'tc_p_sum'),
         toolResponse(
-          'finish',
-          { summary: '已完成四份文件的汇总。', deliverable_paths: ['summary.md'] },
+          'send_message',
+          {
+            to: 'main',
+            kind: 'done',
+            content: '已完成四份文件的汇总。',
+            deliverables: [{ kind: 'file', path: 'summary.md' }],
+          },
           'tc_f_sum',
         ),
-        textResponse('已完成。'),
       ],
       capture,
     );
@@ -4781,12 +4914,17 @@ describe('ADR-0069 worker app bundle publication', () => {
           { path: 'resumed.md', content: '# 续跑结果\n\n继续完成。' },
           'tc_w_resumed',
         ),
+        toolResponse('publish', { kind: 'file', path: 'resumed.md' }, 'tc_p_resumed'),
         toolResponse(
-          'finish',
-          { summary: '续跑完成。', deliverable_paths: ['resumed.md'] },
+          'send_message',
+          {
+            to: 'main',
+            kind: 'done',
+            content: '续跑完成。',
+            deliverables: [{ kind: 'file', path: 'resumed.md' }],
+          },
           'tc_f_resumed',
         ),
-        textResponse('续跑完成。'),
       ],
       capture,
     );
@@ -4877,15 +5015,18 @@ describe('ADR-0069 worker app bundle publication', () => {
       [
         toolResponse('read', { path: 'a.txt' }, 'tc_m3_r1'),
         toolResponse('write', { path: 'a.txt', content: 'updated a' }, 'tc_m3_w1'),
-        textResponse(''),
         toolResponse('read', { path: 'a.txt' }, 'tc_m3_r2'),
-        textResponse(''),
+        toolResponse('publish', { kind: 'file', path: 'a.txt' }, 'tc_m3_pub'),
         toolResponse(
-          'finish',
-          { summary: '已完成更新。', deliverable_paths: ['a.txt'] },
+          'send_message',
+          {
+            to: 'main',
+            kind: 'done',
+            content: '已完成更新。',
+            deliverables: [{ kind: 'file', path: 'a.txt' }],
+          },
           'tc_m3_fin',
         ),
-        textResponse('已完成。'),
       ],
       capture,
     );

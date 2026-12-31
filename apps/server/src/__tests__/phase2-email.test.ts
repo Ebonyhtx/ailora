@@ -206,18 +206,22 @@ function makeWorker(
     inputRefs: [],
     metadata: {},
   };
-  return createBuiltinWorkerTools(spec, {
-    db: h.db,
-    dataDir: h.dir,
-    gateway: h.gateway,
-    approvalGate: h.approvalGate,
-    ...(options.withConnector === false ? {} : { emailConnector: h.connector }),
-    ...(options.expectedRecipients ? { expectedRecipients: options.expectedRecipients } : {}),
-    ...(options.routineId ? { routineId: options.routineId } : {}),
-    ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
-    abortSignal: new AbortController().signal,
-    drainSteers: () => [],
-  });
+  return createBuiltinWorkerTools(
+    spec,
+    {
+      db: h.db,
+      dataDir: h.dir,
+      gateway: h.gateway,
+      approvalGate: h.approvalGate,
+      ...(options.withConnector === false ? {} : { emailConnector: h.connector }),
+      ...(options.expectedRecipients ? { expectedRecipients: options.expectedRecipients } : {}),
+      ...(options.routineId ? { routineId: options.routineId } : {}),
+      ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
+      abortSignal: new AbortController().signal,
+      drainSteers: () => [],
+    },
+    { template: 'email' },
+  );
 }
 
 async function callSendEmail(

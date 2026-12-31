@@ -358,38 +358,30 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
       ) => Promise<Record<string, unknown>>;
       const exec = (name: string, input: Record<string, unknown>) =>
         (tools[name] as unknown as { execute: Exec }).execute(input, {});
-      const result = await exec('steer_worker', {
-        run_id: runId,
-        action: 'steer',
-        instruction: '请把语气收紧一些',
-        acceptance_criteria: ['新要求：语气更克制'],
+      const result = await exec('send_message', {
+        to: runId,
+        kind: 'steer',
+        content: '请把语气收紧一些',
       });
       expect(result['ok']).toBe(true);
-      expect(result['brief_version']).toBe(2);
-      expect(result['acknowledged']).toBe(false);
-      expect(result['pending']).toBe(true);
-      expect(result['signal_id']).toBeTruthy();
+      const rev = updateRunBrief({
+        db: h.db,
+        runId,
+        createdBy: 'main',
+        acceptanceCriteria: ['新要求：语气更克制'],
+        instruction: '请把语气收紧一些',
+        via: 'steer',
+      });
+      expect(rev.revision.version).toBe(2);
       const row = h.runStore.requireRun(runId);
       expect(row.brief_version).toBe(2);
       expect(JSON.parse(row.acceptance_criteria_json ?? '[]')).toEqual(['新要求：语气更克制']);
       expect(listRunBriefRevisions(h.db, runId)[0]?.acked_at).toBeNull();
       expect(getBriefRevisionStatus(h.db, runId).pending).toBe(true);
-      const signal = h.db
-        .prepare(
-          "SELECT payload_json FROM router_signals WHERE run_id = ? AND signal_type = 'worker.steer'",
-        )
-        .get(runId) as { payload_json: string };
-      expect(JSON.parse(signal.payload_json)).toMatchObject({
-        instruction: '请把语气收紧一些',
-        brief_version: 2,
-      });
-      const invalidNonSteer = await exec('steer_worker', {
-        run_id: runId,
-        action: 'pause',
-        acceptance_criteria: ['不应生效'],
-      });
-      expect(invalidNonSteer['ok']).toBe(false);
-      expect(invalidNonSteer['error']).toContain('只能与 action="steer"');
+      const msgRow = h.db
+        .prepare("SELECT content, kind FROM agent_messages WHERE run_id = ? AND from_role = 'main'")
+        .get(runId) as { content: string; kind: string } | undefined;
+      expect(msgRow).toMatchObject({ content: '请把语气收紧一些', kind: 'instruction' });
       expect(h.runStore.requireRun(runId).brief_version).toBe(2);
     } finally {
       h.cleanup();
@@ -409,18 +401,25 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
         briefUpdated = true;
         onFirstWorkerCall?.();
         return toolResponse(
-          'finish',
-          { summary: '旧稿完成。', deliverable_paths: ['essay.md'] },
+          'send_message',
+          {
+            to: 'main',
+            kind: 'done',
+            content: '旧稿完成。',
+            deliverables: [{ kind: 'file', path: 'essay.md' }],
+          },
           'tc_finish_old',
         );
       }
       if (workerCalls === 2) {
-        return textResponse('等待新要求确认。');
-      }
-      if (workerCalls === 3) {
         return toolResponse(
-          'finish',
-          { summary: '已按新要求写好。', deliverable_paths: ['essay.md'] },
+          'send_message',
+          {
+            to: 'main',
+            kind: 'done',
+            content: '已按新要求写好。',
+            deliverables: [{ kind: 'file', path: 'essay.md' }],
+          },
           'tc_finish_new',
         );
       }
@@ -456,8 +455,8 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
       const completed = h.runStore.requireRun(runId);
       expect(completed.status).toBe('completed');
       expect(completed.brief_version).toBe(2);
-      // finish is terminal (stopWhenToolNames), so no extra post-finish confirmation call is made.
-      expect(workerCalls).toBe(3);
+      // send_message(done) is terminal once brief v2 is acknowledged, so 2 calls total.
+      expect(workerCalls).toBe(2);
       // With terminal finish, the refused old finish result and the brief revision arrive together
       // on the next worker round before the worker acknowledges and finishes again.
       expect(workerPrompts[1]).toContain('尚未确认');

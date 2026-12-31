@@ -46,7 +46,6 @@ import {
   syncBoardActionRoutines,
 } from '../orchestrator/index.js';
 import { AttentionGate, applyTrashReminderDecision } from '../steward/index.js';
-import { createInteractionAgentTools } from '../interaction/tools.js';
 import {
   WorkerRegistry,
   createBuiltinWorkerTools,
@@ -1199,7 +1198,7 @@ describe('ADR-0072 Phase 4 review regressions', () => {
   });
 
   it('restores App lifecycle from trash tool, reminder decisions, and stale sync pauses', async () => {
-    const { dir, db } = makeDb();
+    const { db } = makeDb();
     const insertLibrary = (id: string, title: string) => {
       db.prepare(
         `INSERT INTO library_items (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, created_at)
@@ -1288,20 +1287,15 @@ describe('ADR-0072 Phase 4 review regressions', () => {
 
     const wsA = insertApp('brd_restore_a', 'lib_restore_a', '应用 A');
     softDelete('brd_restore_a', 'lib_restore_a', wsA);
-    const tools = createInteractionAgentTools({
-      db,
-      runStore: new RunStore(db),
-      threadId: 'thread_main',
-      traceId: 'tr_trash_reg',
-      dataDir: dir,
-      flushEvents: () => undefined,
-    });
-    type Exec = { execute?: (args: Record<string, unknown>, opts: unknown) => Promise<unknown> };
-    const restoredBoard = (await (tools.manage_collection_trash as Exec).execute!(
-      { action: 'restore', board_id: 'brd_restore_a' },
-      {},
-    )) as { ok: boolean; restored_kind: string };
-    expect(restoredBoard).toMatchObject({ ok: true, restored_kind: 'app' });
+    expect(
+      applyTrashReminderDecision({
+        db,
+        targetKind: 'board',
+        targetId: 'brd_restore_a',
+        action: 'restore',
+        nowIso: '2026-12-20T12:25:00.000Z',
+      }),
+    ).toEqual({ ok: true, restored: true, muted: false });
     expect(db.prepare("SELECT deleted_at FROM boards WHERE id = 'brd_restore_a'").get()).toEqual({
       deleted_at: null,
     });
@@ -1315,11 +1309,15 @@ describe('ADR-0072 Phase 4 review regressions', () => {
     // Restoring a Collection item also restores its linked App lifecycle.
     const wsB = insertApp('brd_restore_b', 'lib_restore_b', '应用 B');
     softDelete('brd_restore_b', 'lib_restore_b', wsB);
-    const restoredItem = (await (tools.manage_collection_trash as Exec).execute!(
-      { action: 'restore', item_id: 'lib_restore_b' },
-      {},
-    )) as { ok: boolean; restored_kind: string };
-    expect(restoredItem).toMatchObject({ ok: true, restored_kind: 'item' });
+    expect(
+      applyTrashReminderDecision({
+        db,
+        targetKind: 'item',
+        targetId: 'lib_restore_b',
+        action: 'restore',
+        nowIso: '2026-12-20T12:26:00.000Z',
+      }),
+    ).toEqual({ ok: true, restored: true, muted: false });
     expect(db.prepare("SELECT deleted_at FROM boards WHERE id = 'brd_restore_b'").get()).toEqual({
       deleted_at: null,
     });

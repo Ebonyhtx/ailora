@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   AiloraError,
-  RECALL_EPISODES_DEFAULT_LIMIT,
   RECALL_EPISODES_MAX_LIMIT,
   RECALL_EPISODES_MAX_OUTPUT_BYTES,
-  RecallEpisodesInputSchema,
+  RECALL_MAX_OUTPUT_BYTES,
+  RecallInputSchema,
   assertToolAllowedForRole,
   getToolDefinition,
   toolsForProfileNames,
@@ -100,42 +100,47 @@ async function execRecallEpisodes(
     traceId: 'tr_recall_episodes',
     flushEvents: () => undefined,
   });
-  const tool = tools.recall_episodes as unknown as {
+  const tool = tools.recall as unknown as {
     execute?: (arg: unknown) => Promise<unknown>;
   };
   expect(typeof tool.execute).toBe('function');
-  return (await tool.execute!(input)) as Record<string, unknown>;
+  const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const { scope: threadScope, ...rest } = raw;
+  return (await tool.execute!({
+    scope: 'episodes',
+    ...(threadScope !== undefined ? { thread_scope: threadScope } : {}),
+    ...rest,
+  })) as Record<string, unknown>;
 }
 
-describe('ADR-0120 recall_episodes registry, schema, and role boundaries', () => {
-  it('registers recall_episodes strictly for main with read-only metadata and exact 18/32/11 profile counts', () => {
-    const def = getToolDefinition('recall_episodes');
+describe('ADR-0120/0123 recall(scope=episodes) registry, schema, and role boundaries', () => {
+  it('registers unified recall strictly for main with read-only metadata and converged 20/25/0 profile counts', () => {
+    const def = getToolDefinition('recall');
     expect(def).toBeTruthy();
     expect(def?.metadata).toMatchObject({
-      name: 'recall_episodes',
+      name: 'recall',
       execution: 'inline',
       read_only: true,
       requires_approval: false,
       risk_tier: 'low',
       side_effect_scope: 'none',
-      max_output_bytes: RECALL_EPISODES_MAX_OUTPUT_BYTES,
+      max_output_bytes: RECALL_MAX_OUTPUT_BYTES,
       profile: ['main'],
     });
     expect(def?.mutating).toBe(false);
-    expect(def?.metadata.max_output_bytes).toBe(16_000);
+    expect(def?.metadata.max_output_bytes).toBe(24_000);
 
-    expect(toolsForProfileNames('main')).toHaveLength(18);
-    expect(toolsForProfileNames('main')).toContain('recall_episodes');
-    expect(toolsForProfileNames('worker')).toHaveLength(34);
-    expect(toolsForProfileNames('worker')).not.toContain('recall_episodes');
-    expect(toolsForProfileNames('verifier')).toHaveLength(11);
-    expect(toolsForProfileNames('verifier')).not.toContain('recall_episodes');
+    expect(toolsForProfileNames('main')).toHaveLength(20);
+    expect(toolsForProfileNames('main')).toContain('recall');
+    expect(toolsForProfileNames('worker')).toHaveLength(25);
+    expect(toolsForProfileNames('worker')).not.toContain('recall');
+    expect(toolsForProfileNames('verifier')).toHaveLength(0);
 
-    expect(() => assertToolAllowedForRole('main', 'recall_episodes')).not.toThrow();
+    expect(() => assertToolAllowedForRole('main', 'recall')).not.toThrow();
     for (const role of ['worker', 'verifier'] as const) {
       let caught: unknown;
       try {
-        assertToolAllowedForRole(role, 'recall_episodes');
+        assertToolAllowedForRole(role, 'recall');
       } catch (err) {
         caught = err;
       }
@@ -145,36 +150,38 @@ describe('ADR-0120 recall_episodes registry, schema, and role boundaries', () =>
   });
 
   it('strictly validates bounded inputs and rejects unknown fields or out-of-range limits', () => {
-    expect(RecallEpisodesInputSchema.parse({})).toEqual({
-      limit: RECALL_EPISODES_DEFAULT_LIMIT,
-      scope: 'thread',
+    expect(RecallInputSchema.parse({ scope: 'episodes' })).toMatchObject({
+      scope: 'episodes',
+      thread_scope: 'thread',
     });
     expect(
-      RecallEpisodesInputSchema.parse({
+      RecallInputSchema.parse({
+        scope: 'episodes',
         query: '京都 预算',
         before_seq: 4,
         limit: RECALL_EPISODES_MAX_LIMIT,
-        scope: 'all',
+        thread_scope: 'all',
       }),
-    ).toEqual({
+    ).toMatchObject({
+      scope: 'episodes',
       query: '京都 预算',
       before_seq: 4,
       limit: 6,
-      scope: 'all',
+      thread_scope: 'all',
     });
 
     for (const bad of [
-      { query: '' },
-      { query: 'x'.repeat(201) },
-      { before_seq: 0 },
-      { before_seq: -1 },
-      { before_seq: 1.5 },
-      { limit: 0 },
-      { limit: 7 },
-      { scope: 'workspace' },
-      { sql: 'SELECT * FROM thread_episodes' },
+      { scope: 'episodes', query: '' },
+      { scope: 'episodes', query: 'x'.repeat(201) },
+      { scope: 'episodes', before_seq: 0 },
+      { scope: 'episodes', before_seq: -1 },
+      { scope: 'episodes', before_seq: 1.5 },
+      { scope: 'episodes', limit: 0 },
+      { scope: 'episodes', limit: 21 },
+      { scope: 'episodes', thread_scope: 'workspace' },
+      { scope: 'episodes', sql: 'SELECT * FROM thread_episodes' },
     ]) {
-      expect(RecallEpisodesInputSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+      expect(RecallInputSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
   });
 });
@@ -405,16 +412,11 @@ describe('ADR-0120 recall_episodes pagination, filtering, and workspace isolatio
         scope: 'all',
         before_seq: 1,
       });
-      expect(rejected).toEqual({
+      expect(rejected).toMatchObject({
         ok: false,
         error_code: 'ERR_VALIDATION',
-        error: 'before_seq is only supported with scope="thread"',
+        error: 'before_seq is only supported with thread_scope="thread"',
         retryable: false,
-        count: 0,
-        has_more: false,
-        next_before_seq: null,
-        output_truncated: false,
-        episodes: [],
       });
 
       // Direct queryThreadEpisodes with scope='all' ignores beforeSeq and emits nextBeforeSeq: null
@@ -563,11 +565,9 @@ describe('ADR-0120 recall_episodes redaction, untrusted wrapping, and 16KB byte 
       expect(invalid).toMatchObject({
         ok: false,
         error_code: 'ERR_VALIDATION',
-        error: 'Invalid recall_episodes parameters',
         retryable: false,
-        count: 0,
-        episodes: [],
       });
+      expect(String(invalid['error'])).not.toContain('SQL');
     } finally {
       db.close();
     }
@@ -581,8 +581,6 @@ describe('ADR-0120 recall_episodes redaction, untrusted wrapping, and 16KB byte 
       error_code: 'ERR_RECALL_EPISODES',
       error: 'Episode recall unavailable',
       retryable: true,
-      count: 0,
-      episodes: [],
     });
   });
 });

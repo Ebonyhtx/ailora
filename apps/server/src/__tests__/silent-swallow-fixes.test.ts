@@ -25,11 +25,7 @@ import {
   reissueExpiredApproval,
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
-import {
-  RoutineInboxEmitter,
-  RoutineScheduler,
-  RunStore,
-} from '../orchestrator/index.js';
+import { RoutineInboxEmitter, RoutineScheduler, RunStore } from '../orchestrator/index.js';
 import { listThreadInbox } from '../db/thread-inbox-store.js';
 import { AttentionGate, IdentityAndMarkdownProjector, MemorySteward } from '../steward/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';

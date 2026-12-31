@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { afterEach, describe, expect, it } from 'vitest';
-import { PresentSetupCardInputSchema, assertToolAllowedForRole } from '@ailora/protocol';
+import { PresentInputSchema, assertToolAllowedForRole } from '@ailora/protocol';
 import { ApprovalGate, ConnectorPolicyStore, PreapprovalStore } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import {
@@ -53,8 +53,9 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
     }
   });
 
-  it('rejects secret keys, mismatched prefills, and smtp inbound in PresentSetupCardInputSchema and blocks non-main roles', () => {
-    const validEmail = PresentSetupCardInputSchema.safeParse({
+  it('rejects secret keys, mismatched prefills, and smtp inbound in PresentInputSchema(kind="setup") and blocks non-main roles', () => {
+    const validEmail = PresentInputSchema.safeParse({
+      kind: 'setup',
       setup_kind: 'email_setup',
       title: '配置 Resend 专属邮箱',
       email_prefill: {
@@ -67,7 +68,8 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
     });
     expect(validEmail.success).toBe(true);
 
-    const validAgent = PresentSetupCardInputSchema.safeParse({
+    const validAgent = PresentInputSchema.safeParse({
+      kind: 'setup',
       setup_kind: 'external_agent_setup',
       agent_id: 'codex',
     });
@@ -75,7 +77,8 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
 
     // Secrets are structurally absent and rejected by .strict()
     for (const secretField of ['auth_code', 'api_key', 'webhook_secret', 'password']) {
-      const bad = PresentSetupCardInputSchema.safeParse({
+      const bad = PresentInputSchema.safeParse({
+        kind: 'setup',
         setup_kind: 'email_setup',
         email_prefill: {
           provider: 'resend',
@@ -88,13 +91,15 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
 
     // Mismatched prefill combinations are rejected
     expect(
-      PresentSetupCardInputSchema.safeParse({
+      PresentInputSchema.safeParse({
+        kind: 'setup',
         setup_kind: 'email_setup',
         agent_id: 'codex',
       }).success,
     ).toBe(false);
     expect(
-      PresentSetupCardInputSchema.safeParse({
+      PresentInputSchema.safeParse({
+        kind: 'setup',
         setup_kind: 'external_agent_setup',
         email_prefill: { provider: 'resend', address: 'assistant@example.com' },
       }).success,
@@ -102,16 +107,17 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
 
     // SMTP + inbound_enabled=true is rejected
     expect(
-      PresentSetupCardInputSchema.safeParse({
+      PresentInputSchema.safeParse({
+        kind: 'setup',
         setup_kind: 'email_setup',
         email_prefill: { provider: 'smtp', inbound_enabled: true },
       }).success,
     ).toBe(false);
 
-    // Role boundaries: worker and verifier must NEVER be allowed present_setup_card
-    expect(() => assertToolAllowedForRole('main', 'present_setup_card')).not.toThrow();
-    expect(() => assertToolAllowedForRole('worker', 'present_setup_card')).toThrow();
-    expect(() => assertToolAllowedForRole('verifier', 'present_setup_card')).toThrow();
+    // Role boundaries: worker and verifier must NEVER be allowed present
+    expect(() => assertToolAllowedForRole('main', 'present')).not.toThrow();
+    expect(() => assertToolAllowedForRole('worker', 'present')).toThrow();
+    expect(() => assertToolAllowedForRole('verifier', 'present')).toThrow();
   });
 
   it('upgrades live 0004 DB to 0005 preserving interaction_cards rows, FKs, answers_json, and indexes', () => {
@@ -286,21 +292,23 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
            'Hello', 'Snippet', 'Body', 'owner_verified', 'routed_branch', 'thr_email_branch', ?, ?)`,
       ).run(nowIso, nowIso);
 
-      // Turn 1: tainted email branch -> present_setup_card MUST be absent from LLM toolset
+      // Turn 1: tainted email branch -> unified `present` is mounted, while `present(kind:'setup')`
+      // is strictly blocked fail-closed by both interaction tool guard & unified AgentLoop!
       await router.handleUserTurn({
         threadId: 'thr_email_branch',
         text: '帮我配置专属邮箱',
       });
       expect(seenToolNamesByCall).toHaveLength(1);
       expect(seenToolNamesByCall[0]).not.toContain('present_setup_card');
+      expect(seenToolNamesByCall[0]).toContain('present');
 
-      // Turn 2: clean main thread -> present_setup_card MUST be present in LLM toolset
+      // Turn 2: clean main thread -> unified `present` is mounted
       await router.handleUserTurn({
         threadId: 'thread_main',
         text: '帮我配置专属邮箱',
       });
       expect(seenToolNamesByCall).toHaveLength(2);
-      expect(seenToolNamesByCall[1]).toContain('present_setup_card');
+      expect(seenToolNamesByCall[1]).toContain('present');
     } finally {
       db.close();
     }
@@ -351,6 +359,15 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
         flushEvents: () => wsHub.flushPendingEvents(),
       });
       expect('present_setup_card' in taintedTools).toBe(false);
+      const taintedSetupRes = (await taintedTools['present']!.execute!(
+        {
+          kind: 'setup',
+          setup_kind: 'email_setup',
+        },
+        { toolCallId: 'tc_taint_setup', messages: [], context: {} },
+      )) as { ok: boolean; error_code?: string };
+      expect(taintedSetupRes.ok).toBe(false);
+      expect(taintedSetupRes.error_code).toBe('ERR_POLICY_DENIED');
 
       // 2. Normal main turn: sanitizes invalid address, strips SMTP inbound, omits hardcoded locale title/prompt
       const sanitizeTools = createInteractionAgentTools({
@@ -361,8 +378,9 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
         dataDir,
         flushEvents: () => wsHub.flushPendingEvents(),
       });
-      const sanitizedRes = (await sanitizeTools['present_setup_card']!.execute!(
+      const sanitizedRes = (await sanitizeTools['present']!.execute!(
         {
+          kind: 'setup',
           setup_kind: 'email_setup',
           email_prefill: {
             provider: 'smtp',
@@ -395,9 +413,10 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
         dataDir,
         flushEvents: () => wsHub.flushPendingEvents(),
       });
-      const emailExec = emailTools['present_setup_card']!.execute!;
+      const emailExec = emailTools['present']!.execute!;
       const emailRes = (await emailExec(
         {
+          kind: 'setup',
           setup_kind: 'email_setup',
           title: '配置专属邮箱',
           email_prefill: {
@@ -415,6 +434,7 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
 
       const dupRes = (await emailExec(
         {
+          kind: 'setup',
           setup_kind: 'external_agent_setup',
           agent_id: 'codex',
         },
@@ -445,8 +465,9 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
         onDeferredCard: (card) => deferredCards.push(card),
         flushEvents: () => wsHub.flushPendingEvents(),
       });
-      const agentRes = (await agentTools['present_setup_card']!.execute!(
+      const agentRes = (await agentTools['present']!.execute!(
         {
+          kind: 'setup',
           setup_kind: 'external_agent_setup',
           agent_id: 'codex',
         },
@@ -587,8 +608,9 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
         dataDir,
         flushEvents: () => wsHub.flushPendingEvents(),
       });
-      const agentDirectRes = (await agentDirectTools['present_setup_card']!.execute!(
+      const agentDirectRes = (await agentDirectTools['present']!.execute!(
         {
+          kind: 'setup',
           setup_kind: 'external_agent_setup',
           agent_id: 'claude-code',
         },
@@ -620,8 +642,9 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
         dataDir,
         flushEvents: () => wsHub.flushPendingEvents(),
       });
-      const resendBoundRes = (await resendTools['present_setup_card']!.execute!(
+      const resendBoundRes = (await resendTools['present']!.execute!(
         {
+          kind: 'setup',
           setup_kind: 'email_setup',
           email_prefill: {
             provider: 'resend',
@@ -650,13 +673,14 @@ describe('ADR-0103: chat-first conversational setup cards (email_setup & externa
         dataDir,
         flushEvents: () => wsHub.flushPendingEvents(),
       });
-      const smtpBoundRes = (await smtpTools['present_setup_card']!.execute!(
+      const smtpBoundRes = (await smtpTools['present']!.execute!(
         {
+          kind: 'setup',
           setup_kind: 'email_setup',
           email_prefill: {
             provider: 'smtp',
             address: 'bot@example.com',
-            inbound_enabled: true,
+            inbound_enabled: false,
             bound_owner_emails: ['owner@example.com'],
           },
         },

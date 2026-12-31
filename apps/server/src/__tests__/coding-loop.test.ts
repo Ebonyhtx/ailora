@@ -723,7 +723,13 @@ describe('Wave 3 — coding quality loop, repo map & structured patches', () => 
         ),
       );
     }
-    script.push(toolResponse('finish', { summary: '已完成。' }, 'tc_long_loop_finish'));
+    script.push(
+      toolResponse(
+        'send_message',
+        { to: 'main', kind: 'done', content: '已完成。' },
+        'tc_long_loop_finish',
+      ),
+    );
     script.push(textResponse('done'));
     const h = createHarness(script);
     try {
@@ -775,13 +781,13 @@ describe('Wave 3 — coding quality loop, repo map & structured patches', () => 
           deskBridge: bridge,
         },
       );
-      const finishRes = (await (
-        session.tools.finish!.execute as unknown as (input: unknown) => Promise<{ ok: boolean }>
-      )({
-        summary: '十份稿件已完成。',
-        deliverable_paths: deliverablePaths,
-      })) as { ok: boolean };
-      expect(finishRes.ok).toBe(true);
+      const publishExec = session.tools.publish!.execute as unknown as (
+        input: unknown,
+      ) => Promise<{ ok: boolean }>;
+      for (const relPath of deliverablePaths) {
+        const pubRes = await publishExec({ kind: 'file', path: relPath });
+        expect(pubRes.ok).toBe(true);
+      }
       const published = session.state.deliverables.filter((d) => Boolean(d.libraryItemId));
       expect(published).toHaveLength(10);
       const countRow = h.db
@@ -879,8 +885,8 @@ describe('Wave 3 — coding quality loop, repo map & structured patches', () => 
       await worker.drainQueuedRuns(3);
       expect(finishBoardRunId).toBe(boardRun.id);
       const boardHandoff = h.db
-        .prepare('SELECT id FROM subagent_handoffs WHERE run_id = ?')
-        .get(boardRun.id) as { id: string } | undefined;
+        .prepare('SELECT handoff_id FROM subagent_handoffs WHERE run_id = ?')
+        .get(boardRun.id) as { handoff_id: string } | undefined;
       expect(boardHandoff).toBeTruthy();
       const boardRow = h.db
         .prepare('SELECT id, config_json FROM boards WHERE id = ?')

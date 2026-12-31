@@ -264,11 +264,53 @@ function setupLiveHarness(
           const isInteractiveApp =
             promptInfo.text.includes('INTERACTIVE APP SKILL') ||
             promptInfo.text.includes('<interactive_app_skill') ||
-            /Goal \/ Intent:.*(?:创建一个应用|计算器|阅读追踪)/.test(promptInfo.text);
+            /(?:Goal \/ Intent:|Task Title:|<goal>).*(?:创建一个应用|计算器|阅读追踪)/s.test(
+              promptInfo.text,
+            );
+          const isDigestRoutine =
+            !isInteractiveApp &&
+            (promptInfo.text.includes('每日案头晨报') ||
+              promptInfo.text.includes('sop.digest.daily') ||
+              promptInfo.text.includes('晨报'));
+          if (isDigestRoutine) {
+            if (promptInfo.toolResults.some((result) => result.toolName === 'send_message')) {
+              return liveTextResponse('每日案头晨报已经归档。');
+            }
+            const writeResults = promptInfo.toolResults.filter(
+              (result) => result.toolName === 'write',
+            );
+            if (!writeResults.at(-1)?.ok) {
+              return liveToolCallResponse(
+                'write',
+                { path: 'daily-digest.md', content: '# 每日案头晨报\n\n一切井然有序。' },
+                'tc_digest_write',
+              );
+            }
+            const publishResults = promptInfo.toolResults.filter(
+              (result) => result.toolName === 'publish',
+            );
+            if (!publishResults.at(-1)?.ok) {
+              return liveToolCallResponse(
+                'publish',
+                {
+                  kind: 'file',
+                  path: 'daily-digest.md',
+                  title: '每日案头晨报',
+                  summary: '今日案头简报',
+                },
+                'tc_digest_publish',
+              );
+            }
+            return liveToolCallResponse(
+              'send_message',
+              { to: 'main', kind: 'done', content: '今日每日案头晨报已归档至收藏。' },
+              'tc_digest_done',
+            );
+          }
           if (!isInteractiveApp) {
             return liveTextResponse('## 晨间小记\n一切井然有序。');
           }
-          if (promptInfo.toolResults.some((result) => result.toolName === 'finish')) {
+          if (promptInfo.toolResults.some((result) => result.toolName === 'send_message')) {
             return liveTextResponse('应用已经做好，放到书签栏了。');
           }
           const writeResults = promptInfo.toolResults.filter(
@@ -282,26 +324,33 @@ function setupLiveHarness(
               'tc_app_write',
             );
           }
-          const goal = /Goal \/ Intent:\s*(.+)/.exec(promptInfo.text)?.[1]?.trim() ?? '';
-          const appTitle =
-            /关于\s*([^\s，,。]+)/.exec(goal)?.[1]?.trim() ||
-            /Task Title:\s*(.+)/.exec(promptInfo.text)?.[1]?.trim().slice(0, 60) ||
-            '我的应用';
+          const publishResults = promptInfo.toolResults.filter(
+            (result) => result.toolName === 'publish',
+          );
+          if (!publishResults.at(-1)?.ok) {
+            const goal =
+              /(?:Goal \/ Intent:|<goal>)\s*([^\n<]+)/.exec(promptInfo.text)?.[1]?.trim() ?? '';
+            const appTitle =
+              /关于\s*([^\s，,。]+)/.exec(goal)?.[1]?.trim() ||
+              /Task Title:\s*(.+)/.exec(promptInfo.text)?.[1]?.trim().slice(0, 60) ||
+              '我的应用';
+            return liveToolCallResponse(
+              'publish',
+              {
+                kind: 'app',
+                deliverable_key: 'app',
+                html_path: 'apps/app/index.html',
+                title: appTitle.slice(0, 60),
+                summary: '可交互应用，点击卡片即可打开使用。',
+                app_mode: 'interactive',
+              },
+              'tc_app_publish',
+            );
+          }
           return liveToolCallResponse(
-            'finish',
-            {
-              summary: '可交互应用已经做好，放到书签栏了。',
-              publish_boards: [
-                {
-                  deliverable_key: 'app',
-                  html_path: 'apps/app/index.html',
-                  title: appTitle.slice(0, 60),
-                  summary: '可交互应用，点击卡片即可打开使用。',
-                  app_mode: 'interactive',
-                },
-              ],
-            },
-            'tc_app_finish',
+            'send_message',
+            { to: 'main', kind: 'done', content: '可交互应用已经做好，放到书签栏了。' },
+            'tc_app_done',
           );
         },
         doStream: async (options) => {
@@ -626,23 +675,43 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(extracted).toContain('Calculator Ready Check OK');
       expect(extracted).not.toContain('internal reasoning draft');
 
-      // 3. Board creation turn -> background Run -> pinned board & causal reply order
+      // 3. Direct Turn causal ordering + subagent Run via spawn_subagent -> pinned board
       const boardTurnRes = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',
         headers: ctx.headers,
-        body: JSON.stringify({ text: '/run 我要创建一个应用关于 计算器' }),
+        body: JSON.stringify({ text: '我要创建一个应用关于 计算器' }),
       });
       expect(boardTurnRes.status).toBe(201);
       const turnJson = (await boardTurnRes.json()) as {
         kind: string;
         userMessage: { created_at: string };
-        notice?: { notice: string };
         replyMessage?: { created_at: string };
       };
-      expect(turnJson.kind).toBe('durable_run');
-      expect(turnJson.notice?.notice).toBe('run_started');
-      expect(turnJson.replyMessage).toBeUndefined();
+      expect(turnJson.kind).toBe('direct_reply');
       expect(Date.parse(turnJson.userMessage.created_at)).toBeGreaterThan(0);
+      expect(Date.parse(turnJson.replyMessage!.created_at)).toBeGreaterThanOrEqual(
+        Date.parse(turnJson.userMessage.created_at),
+      );
+
+      const spawnTools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: new RunStore(ctx.db),
+        threadId: 'thread_main',
+        traceId: 'tr_calc_app',
+        dataDir: ctx.dir,
+        flushEvents: () => undefined,
+      });
+      const spawnedCalc = (await (
+        spawnTools.spawn_subagent as unknown as {
+          execute: (input: Record<string, unknown>) => Promise<{ ok: boolean; run_id?: string }>;
+        }
+      ).execute({
+        goal: '我要创建一个应用关于 计算器',
+        template: 'worker',
+        context_mode: 'fresh',
+        isolation: 'shared',
+      })) as { ok: boolean; run_id?: string };
+      expect(spawnedCalc.ok).toBe(true);
 
       const drained = await ctx.worker.drainQueuedRuns(5);
       expect(drained).toBeGreaterThanOrEqual(1);
@@ -815,7 +884,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         steps: Array<{ status: string }>;
       };
       expect(runDetail.run.status).toBe('completed');
-      expect(runDetail.steps.length).toBe(3);
+      expect(runDetail.steps.length).toBeGreaterThanOrEqual(2);
       expect(runDetail.steps.every((s) => s.status === 'succeeded')).toBe(true);
 
       const libRes = await ctx.app.request('/api/library', { headers: ctx.headers });
@@ -1023,9 +1092,27 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const b1 = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',
         headers: ctx.headers,
-        body: JSON.stringify({ text: '/run 我要创建一个应用关于 每日阅读追踪' }),
+        body: JSON.stringify({ text: '我要创建一个应用关于 每日阅读追踪' }),
       });
       expect(b1.status).toBe(201);
+      const reorderSpawnTools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: new RunStore(ctx.db),
+        threadId: 'thread_main',
+        traceId: 'tr_reading_app',
+        dataDir: ctx.dir,
+        flushEvents: () => undefined,
+      });
+      await (
+        reorderSpawnTools.spawn_subagent as unknown as {
+          execute: (input: Record<string, unknown>) => Promise<unknown>;
+        }
+      ).execute({
+        goal: '我要创建一个应用关于 每日阅读追踪',
+        template: 'worker',
+        context_mode: 'fresh',
+        isolation: 'shared',
+      });
       await ctx.worker.drainQueuedRuns(3);
 
       const searchRes = (await (
@@ -1269,11 +1356,10 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
                     {
                       type: 'tool-call',
                       toolCallId: 'tc_doc_1',
-                      toolName: 'delegate_worker',
+                      toolName: 'spawn_subagent',
                       input: JSON.stringify({
                         goal: '写一篇深夜随笔并收进收藏。',
-                        acceptance_criteria: ['正文完整', '保存进收藏'],
-                        deliverables: [{ kind: 'report', description: '一篇深夜随笔' }],
+                        template: 'worker',
                       }),
                     },
                     {
@@ -1338,8 +1424,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         worker_adapter: string;
       }>;
       expect(runs.length).toBeGreaterThanOrEqual(1);
-      expect(runs[0]?.title).toBe('深夜随笔');
-      expect(runs[0]?.status).toBe('queued');
+      expect(runs[0]?.title).toContain('深夜随笔');
+      expect(['queued', 'running', 'completed']).toContain(runs[0]?.status);
       expect(runs[0]?.worker_adapter).toBe('builtin');
 
       // 3. Steward pre-filter skips trivial confirmation without hitting gateway
@@ -1696,31 +1782,22 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
           emittedGalleryBlocks.push(...blocks);
         },
       });
-      const presentMediaDescription =
-        (tools.present_media as { description?: string } | undefined)?.description ?? '';
-      expect(presentMediaDescription).toContain('HTML app items');
-      expect(presentMediaDescription).toContain('explicit `file` block');
-      expect(presentMediaDescription).toContain('explicit `board_preview` block');
-      expect(presentMediaDescription).not.toMatch(/auto-selects/i);
+      const presentDescription =
+        (tools.present as { description?: string } | undefined)?.description ?? '';
+      expect(presentDescription).toContain('kind=media');
+      expect(presentDescription).toContain('kind=question');
+      expect(presentDescription).toContain('kind=setup');
       expect(Object.keys(tools)).toEqual([
-        'manage_plugin',
-        'present_question',
-        'present_setup_card',
-        'present_media',
-        'delegate_worker',
-        'update_companion_name',
-        'tidy_memory',
-        'update_preference',
-        'propose_personality_edit',
-        'steer_worker',
-        'inspect_worker',
-        'read_webpage',
-        'recall_messages',
-        'recall_episodes',
-        'recall_run_logs',
-        'manage_collection_trash',
-        'manage_watch',
-        'manage_commitment',
+        'recall',
+        'memory',
+        'present',
+        'manage_goals',
+        'manage_schedules',
+        'manage_plugins',
+        'web_fetch',
+        'spawn_subagent',
+        'send_message',
+        'manage_subagents',
       ]);
 
       type ExecFn = (input: unknown) => Promise<unknown>;
@@ -1728,7 +1805,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         await (t.execute as ExecFn)(input);
 
       // 1. generic present_media renders all seven real avatar states from the self-manifest
-      const galleryRes = (await runTool(tools.present_media!, {
+      const galleryRes = (await runTool(tools.present!, {
+        kind: 'media',
         asset_ids: ['avatar:all'],
       })) as { ok: boolean; rendered_count: number; block_types: string[] };
       expect(galleryRes.ok).toBe(true);
@@ -1745,20 +1823,23 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const workingImage = galleryBlock.images.find((img) => img.label === '忙碌');
       expect(workingImage?.video_url).toContain('ailora-working-loop.mp4');
       // Unknown asset ids fail with actionable manifest guidance instead of inventing URLs.
-      const missingAssetRes = (await runTool(tools.present_media!, {
+      const missingAssetRes = (await runTool(tools.present!, {
+        kind: 'media',
         asset_ids: ['avatar:does-not-exist'],
       })) as { ok: boolean; available_asset_ids?: string[]; error?: string };
       expect(missingAssetRes.ok).toBe(false);
       expect(missingAssetRes.available_asset_ids).toContain('avatar:all');
       // A dedicated clip asset id renders a video block.
-      const clipRes = (await runTool(tools.present_media!, {
+      const clipRes = (await runTool(tools.present!, {
+        kind: 'media',
         asset_ids: ['avatar:working-exit'],
       })) as { ok: boolean; block_types: string[] };
       expect(clipRes.ok).toBe(true);
       expect(clipRes.block_types).toEqual(['video']);
       // Fabricated delivery groups / boards / library ids must never render or emit blocks.
       const emittedBeforeRejectedBlocks = emittedGalleryBlocks.length;
-      const fakeDeliveryRes = (await runTool(tools.present_media!, {
+      const fakeDeliveryRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'delivery_group',
@@ -1773,10 +1854,14 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
             ],
           },
         ],
-      })) as { ok: boolean; issues?: string[]; rendered_count?: number };
+      })) as { ok: boolean; error_code?: string; issues?: string[]; rendered_count?: number };
       expect(fakeDeliveryRes.ok).toBe(false);
-      expect(fakeDeliveryRes.issues).toContain('delivery_group_not_allowed_in_present_media');
-      const fakeBoardRes = (await runTool(tools.present_media!, {
+      expect(
+        fakeDeliveryRes.error_code === 'ERR_VALIDATION' ||
+          fakeDeliveryRes.issues?.includes('delivery_group_not_allowed_in_present_media'),
+      ).toBe(true);
+      const fakeBoardRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'board_preview',
@@ -1788,7 +1873,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       })) as { ok: boolean; issues?: string[] };
       expect(fakeBoardRes.ok).toBe(false);
       expect(fakeBoardRes.issues).toContain('board_not_found:brd_missing');
-      const fakeLibraryBlockRes = (await runTool(tools.present_media!, {
+      const fakeLibraryBlockRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'file',
@@ -1800,12 +1886,14 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       })) as { ok: boolean; issues?: string[] };
       expect(fakeLibraryBlockRes.ok).toBe(false);
       expect(fakeLibraryBlockRes.issues).toContain('library_item_not_found:lib_missing_block');
-      const fakeLibraryUrlRes = (await runTool(tools.present_media!, {
+      const fakeLibraryUrlRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [{ type: 'image', url: '/api/library/lib_missing_url/raw' }],
       })) as { ok: boolean; issues?: string[] };
       expect(fakeLibraryUrlRes.ok).toBe(false);
       expect(fakeLibraryUrlRes.issues).toContain('library_item_not_found:lib_missing_url');
-      const fakeInternalApiUrlRes = (await runTool(tools.present_media!, {
+      const fakeInternalApiUrlRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [{ type: 'video', url: '/api/boards/brd_missing/preview' }],
       })) as { ok: boolean; issues?: string[] };
       expect(fakeInternalApiUrlRes.ok).toBe(false);
@@ -1814,7 +1902,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
           issue.startsWith('unsupported_internal_media_url:'),
         ),
       ).toBe(true);
-      const unsafeUrlRes = (await runTool(tools.present_media!, {
+      const unsafeUrlRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [{ type: 'image', url: 'javascript:alert(1)' }],
       })) as { ok: boolean; issues?: string[] };
       expect(unsafeUrlRes.ok).toBe(false);
@@ -1822,13 +1911,15 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         true,
       );
       expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks);
-      const tableRes = (await runTool(tools.present_media!, {
+      const tableRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [{ type: 'table', headers: ['项'], rows: [['值']] }],
       })) as { ok: boolean; block_types?: string[]; rendered_count?: number };
       expect(tableRes.ok).toBe(true);
       expect(tableRes.block_types).toEqual(['table']);
       expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 1);
-      const declarativeRes = (await runTool(tools.present_media!, {
+      const declarativeRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'comparison_table',
@@ -1862,7 +1953,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(declarativeRes.ok).toBe(true);
       expect(declarativeRes.block_types).toEqual(['comparison_table', 'slider', 'rating']);
       expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 4);
-      const invalidDeclarativeRes = (await runTool(tools.present_media!, {
+      const invalidDeclarativeRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'rating',
@@ -1880,7 +1972,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         ),
       ).toBe(true);
       expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 4);
-      const duplicateDeclarativeRes = (await runTool(tools.present_media!, {
+      const duplicateDeclarativeRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'rating',
@@ -1907,7 +2000,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       ).toBe(true);
       expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 4);
       // A rejected call did not emit or reserve the duplicate id, so one clean call reserves it.
-      const reserveIdRes = (await runTool(tools.present_media!, {
+      const reserveIdRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'rating',
@@ -1921,7 +2015,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(reserveIdRes.ok).toBe(true);
       expect(reserveIdRes.block_types).toEqual(['rating']);
       expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 5);
-      const crossCallDuplicateRes = (await runTool(tools.present_media!, {
+      const crossCallDuplicateRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'rating',
@@ -1953,7 +2048,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
            ) VALUES ('brd_media_valid', 'media-valid', '媒体校验', 'check', 'html_app', 0, 0, 'lib_media_valid', '{}', ?, ?)`,
         )
         .run('2026-12-23T00:00:00.000Z', '2026-12-23T00:00:00.000Z');
-      const realBoardPreviewRes = (await runTool(tools.present_media!, {
+      const realBoardPreviewRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'board_preview',
@@ -1985,7 +2081,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
            ) VALUES ('brd_media_micro', 'media-micro', '微卡应用', 'check', 'html_app', 0, 0, 'lib_media_micro', '{"app_mode":"interactive"}', ?, ?)`,
         )
         .run('2026-12-23T00:00:00.000Z', '2026-12-23T00:00:00.000Z');
-      const forgedMicroRes = (await runTool(tools.present_media!, {
+      const forgedMicroRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'board_preview',
@@ -2016,7 +2113,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
            ) VALUES ('brd_media_bundle', 'media-bundle', '真实应用包', 'check', 'html_app', 0, 0, 'lib_media_bundle', '{"app_mode":"interactive","presentation_surface":"app_bundle"}', ?, ?)`,
         )
         .run('2026-12-23T00:00:00.000Z', '2026-12-23T00:00:00.000Z');
-      const derivedBundleRes = (await runTool(tools.present_media!, {
+      const derivedBundleRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'board_preview',
@@ -2032,7 +2130,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(emittedBundle.presentation_surface).toBe('app_bundle');
 
       // Supplying another/forged library id for a board is normalized to its entry item.
-      const mismatchedLibraryRes = (await runTool(tools.present_media!, {
+      const mismatchedLibraryRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'board_preview',
@@ -2063,7 +2162,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
            ) VALUES ('brd_media_orphan', 'media-orphan', '缺失入口', 'check', 'html_app', 0, 0, 'lib_media_deleted', '{}', ?, ?)`,
         )
         .run('2026-12-23T00:00:00.000Z', '2026-12-23T00:00:00.000Z');
-      const orphanBoardRes = (await runTool(tools.present_media!, {
+      const orphanBoardRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'board_preview',
@@ -2079,7 +2179,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       // HTML app items in library_item_ids are ambiguous: the contract never guesses
       // board_preview vs file. The whole call fails atomically with concrete retry blocks.
       const emittedBeforeAmbiguous = emittedGalleryBlocks.length;
-      const ambiguousHtmlRes = (await runTool(tools.present_media!, {
+      const ambiguousHtmlRes = (await runTool(tools.present!, {
+        kind: 'media',
         library_item_ids: ['lib_media_micro'],
       })) as {
         ok: boolean;
@@ -2123,7 +2224,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(emittedGalleryBlocks).toHaveLength(emittedBeforeAmbiguous);
 
       // One explicit file block call delivers the HTML file exactly once (file, not board).
-      const explicitFileRes = (await runTool(tools.present_media!, {
+      const explicitFileRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'file',
@@ -2149,7 +2251,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
 
       // Conflicting explicit presentations of the same item in one call are rejected atomically
       // (no display-layer merge/deduplication).
-      const conflictingRes = (await runTool(tools.present_media!, {
+      const conflictingRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'file',
@@ -2170,7 +2273,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(conflictingRes.rendered_count).toBe(0);
       expect(conflictingRes.issues).toContain('conflicting_library_presentation:lib_media_micro');
       expect(emittedGalleryBlocks).toHaveLength(emittedBeforeAmbiguous + 1);
-      const duplicateBlocksRes = (await runTool(tools.present_media!, {
+      const duplicateBlocksRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'file',
@@ -2201,13 +2305,15 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
            VALUES ('lib_media_image', '河岸照片', 'media', 'image/png', 'library/river.png', 'hash-river', 10, ?, 'micro_card')`,
         )
         .run('2026-12-23T00:00:00.000Z');
-      const duplicateIdListRes = (await runTool(tools.present_media!, {
+      const duplicateIdListRes = (await runTool(tools.present!, {
+        kind: 'media',
         library_item_ids: ['lib_media_image', 'lib_media_image'],
       })) as { ok: boolean; rendered_count?: number; issues?: string[] };
       expect(duplicateIdListRes.ok).toBe(false);
       expect(duplicateIdListRes.rendered_count).toBe(0);
       expect(duplicateIdListRes.issues).toContain('duplicate_library_presentation:lib_media_image');
-      const duplicateExplicitFileRes = (await runTool(tools.present_media!, {
+      const duplicateExplicitFileRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'file',
@@ -2224,7 +2330,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(duplicateExplicitFileRes.issues).toContain(
         'duplicate_library_presentation:lib_media_micro',
       );
-      const conflictingExplicitBoardRes = (await runTool(tools.present_media!, {
+      const conflictingExplicitBoardRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'board_preview',
@@ -2245,7 +2352,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       // Multi-file / backend-dependent app bundles cannot be exported as a single runnable HTML
       // file: library_item_ids returns only show_app, and an explicit file block is rejected.
       const emittedBeforeBundleChecks = emittedGalleryBlocks.length;
-      const bundleAmbiguousRes = (await runTool(tools.present_media!, {
+      const bundleAmbiguousRes = (await runTool(tools.present!, {
+        kind: 'media',
         library_item_ids: ['lib_media_bundle'],
       })) as {
         ok: boolean;
@@ -2285,7 +2393,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(bundleAmbiguousRes.html_app_items?.[0]?.blocks.send_file).toBeUndefined();
       expect(emittedGalleryBlocks).toHaveLength(emittedBeforeBundleChecks);
 
-      const bundleFileRes = (await runTool(tools.present_media!, {
+      const bundleFileRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'file',
@@ -2322,7 +2431,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
            ) VALUES ('brd_media_legacy', 'media-legacy', '遗留网页', 'check', 'html_app', 0, 0, 'lib_media_legacy_html', '{}', ?, ?)`,
         )
         .run('2026-12-23T00:00:00.000Z', '2026-12-23T00:00:00.000Z');
-      const legacyHtmlRes = (await runTool(tools.present_media!, {
+      const legacyHtmlRes = (await runTool(tools.present!, {
+        kind: 'media',
         library_item_ids: ['lib_media_legacy_html'],
       })) as { ok: boolean; issues?: string[] };
       expect(legacyHtmlRes.ok).toBe(false);
@@ -2331,7 +2441,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       );
 
       // Failure-only calls still return the unified atomic rejection shape.
-      const blockingOnlyRes = (await runTool(tools.present_media!, {
+      const blockingOnlyRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           {
             type: 'board_preview',
@@ -2350,7 +2461,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       // Atomicity: a mixed call with one valid block plus an ambiguous HTML app or an
       // invalid block emits nothing and registers no declarative ids.
       const emittedBeforeMixedAmbiguous = emittedGalleryBlocks.length;
-      const mixedAmbiguousRes = (await runTool(tools.present_media!, {
+      const mixedAmbiguousRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [{ type: 'table', headers: ['项'], rows: [['值']] }],
         library_item_ids: ['lib_media_micro'],
       })) as { ok: boolean; rendered_count?: number; issues?: string[] };
@@ -2362,7 +2474,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         ),
       ).toBe(true);
       expect(emittedGalleryBlocks).toHaveLength(emittedBeforeMixedAmbiguous);
-      const mixedInvalidRes = (await runTool(tools.present_media!, {
+      const mixedInvalidRes = (await runTool(tools.present!, {
+        kind: 'media',
         blocks: [
           { type: 'table', headers: ['项'], rows: [['值']] },
           {

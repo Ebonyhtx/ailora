@@ -973,10 +973,18 @@ describe('ADR-0116 K4 & K5: 4-protocol caching, reasoningParamMap, Anthropic wir
       steward: 'high',
     })!;
 
-    // `quick` is decoupled from `steward`: stays economy (`disabled`) even when steward is `high`.
+    // ADR-0123 Pillar B: zero silent economy downgrade — every scenario honors explicit
+    // scenario reasoning or the configured model's own reasoning_effort (`high`), while
+    // `quick` remains independently configurable from `steward`.
     expect(stewardBinding.reasoningLevel).toBe('high');
-    expect(quickBinding.reasoningLevel).toBe('disabled');
-    expect(quickBinding.reasoningSource).toBe('economy');
+    expect(quickBinding.reasoningLevel).toBe('high');
+    expect(quickBinding.reasoningSource).toBe('model_default');
+    const explicitQuickBinding = resolveBindingForCandidate(deepseek384k, 'quick', {
+      steward: 'high',
+      quick: 'low',
+    })!;
+    expect(explicitQuickBinding.reasoningLevel).toBe('low');
+    expect(explicitQuickBinding.reasoningSource).toBe('scenario_explicit');
 
     // Calibrated role/scenario default ceilings (never 384,000 on casual turns!)
     expect(
@@ -991,13 +999,6 @@ describe('ADR-0116 K4 & K5: 4-protocol caching, reasoningParamMap, Anthropic wir
         scenario: 'dialogue',
         layer: 'main',
         usageScope: 'main_turn',
-      }),
-    ).toBe(32_768);
-    expect(
-      resolveMaxOutputTokensForBinding(workerBinding, undefined, {
-        scenario: 'creation',
-        layer: 'verifier',
-        usageScope: 'verifier',
       }),
     ).toBe(32_768);
     expect(

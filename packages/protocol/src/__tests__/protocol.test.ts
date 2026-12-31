@@ -31,7 +31,6 @@ import {
   DeclarativeAnswerRecordSchema,
   DeclarativeUiComponentSchema,
   validateDeclarativeAnswer,
-  DelegateWorkerInputSchema,
   DeliveryIntentSchema,
   GoalWorkspaceTargetSchema,
   InteractionCardPayloadSchema,
@@ -91,16 +90,12 @@ import {
   ManageGoalsInputSchema,
   ManageSchedulesInputSchema,
   ManagePluginsToolInputSchema,
-  WorkerInspectImageInputSchema,
-  TranscribeAudioInputSchema,
   TranscribeAudioResultSchema,
   DeliveryModeSchema,
   SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS,
   WORKER_SANDBOX_INLINE_MAX_LINES,
   WORKER_SANDBOX_INLINE_MAX_BYTES,
   WORKER_SANDBOX_INLINE_BUDGET,
-  WORKER_FINISH_SUMMARY_MAX_CHARS,
-  WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS,
   PluginPackageFormatSchema,
   AgentSkillFrontmatterSchema,
   DirectMcpProposalSchema,
@@ -204,7 +199,6 @@ import {
   TOOL_OUTPUT_SPILL_MAX_BYTES,
   SOFT_DELEGATION_NUDGE_HEAVY_STEPS,
   FileConflictDetailsSchema,
-  ReadLibraryInputSchema,
   isValidRunTransition,
   safeJsonParse,
   shouldEscalateIncident,
@@ -1274,23 +1268,21 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
     expect(() => assertToolAllowedForRole('worker', 'browser')).not.toThrow();
   });
 
-  it('accepts only worker dispatch in delegate_worker and rejects retired coordinator roles', () => {
+  it('accepts valid spawn_subagent dispatch and rejects retired coordinator roles', () => {
     expect(toolsForProfileNames('worker')).not.toContain('package_install');
     expect(
-      DelegateWorkerInputSchema.safeParse({
+      SpawnSubagentInputSchema.safeParse({
         goal: '重试构建并复用已安装依赖',
-        retry_of_run_id: 'run_prev_failed_1',
+        template: 'worker',
       }).success,
     ).toBe(true);
-    expect(DelegateWorkerInputSchema.safeParse({ goal: '整理三篇文档' }).success).toBe(true);
     expect(
-      DelegateWorkerInputSchema.safeParse({ goal: '整理三篇文档', agent_role: 'worker' }).success,
+      SpawnSubagentInputSchema.safeParse({ goal: '整理三篇文档', template: 'research' }).success,
     ).toBe(true);
-    for (const retired of ['coordinator', 'verifier', 'main']) {
-      expect(
-        DelegateWorkerInputSchema.safeParse({ goal: '整理三篇文档', agent_role: retired }).success,
-      ).toBe(false);
-    }
+    expect(
+      SpawnSubagentInputSchema.safeParse({ goal: '整理三篇文档', template: 'Bad Slug!' as never })
+        .success,
+    ).toBe(false);
     const base = {
       schema_version: '1.0',
       idempotency_key: 'role-001',
@@ -2081,8 +2073,8 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       }).success,
     ).toBe(false);
     expect(
-      DelegateWorkerInputSchema.safeParse({
-        goal: '做一张海报',
+      VerificationBriefSchema.safeParse({
+        deliverable_count: 1,
         artifact_kind: 'image_png',
         human_judgment_criteria: ['气质温柔'],
         human_checkpoints: [{ id: 'poster-1', kind: 'aesthetic', title: '确认海报' }],
@@ -3137,15 +3129,6 @@ describe('@ailora/protocol ADR-0116 contract tightening, source_code, compact ic
   });
 
   it('retires LLM-facing check_criteria, tightens artifact kinds, supports style_notes, and enforces orthogonal human gates', () => {
-    // check_criteria is retired from DelegateWorkerInputSchema
-    expect(
-      DelegateWorkerInputSchema.safeParse({
-        goal: '整理文档',
-        artifact_kind: 'markdown_document',
-        check_criteria: [{ check_id: 'doc.non_empty' }],
-      }).success,
-    ).toBe(false);
-
     // VerificationBriefSchema retains check_criteria for read-only legacy DB compatibility
     const legacyBrief = VerificationBriefSchema.parse({
       deliverable_count: 1,
@@ -3164,41 +3147,8 @@ describe('@ailora/protocol ADR-0116 contract tightening, source_code, compact ic
     });
     expect(builtBrief.style_notes).toEqual(['克制留白', '大号等宽倒计时']);
 
-    // DelegateWorkerInputSchema strongly types artifact_kind, artifact_kinds, deliverables[].artifact_kind
-    expect(
-      DelegateWorkerInputSchema.safeParse({
-        goal: '写一个 TypeScript CLI 工具',
-        artifact_kind: 'source_code',
-        artifact_kinds: ['source_code'],
-        deliverables: [{ kind: 'file', description: 'CLI 源码', artifact_kind: 'source_code' }],
-        style_notes: ['注释简洁清晰'],
-      }).success,
-    ).toBe(true);
-
-    expect(
-      DelegateWorkerInputSchema.safeParse({
-        goal: '写文件',
-        artifact_kind: 'made_up_kind',
-      }).success,
-    ).toBe(false);
-    expect(
-      DelegateWorkerInputSchema.safeParse({
-        goal: '写文件',
-        artifact_kinds: ['made_up_kind'],
-      }).success,
-    ).toBe(false);
-    expect(
-      DelegateWorkerInputSchema.safeParse({
-        goal: '写文件',
-        deliverables: [{ kind: 'file', description: 'x', artifact_kind: 'made_up_kind' }],
-      }).success,
-    ).toBe(false);
-    expect(
-      DelegateWorkerInputSchema.safeParse({
-        goal: '写文件',
-        style_notes: Array.from({ length: 13 }, (_, i) => `note ${i}`),
-      }).success,
-    ).toBe(false);
+    expect(KnownArtifactKindSchema.safeParse('source_code').success).toBe(true);
+    expect(KnownArtifactKindSchema.safeParse('made_up_kind').success).toBe(false);
 
     const fastHtml = deriveRouteDecision({
       deliverable_count: 1,
@@ -3212,13 +3162,6 @@ describe('@ailora/protocol ADR-0116 contract tightening, source_code, compact ic
     expect(fastHtml.matched_rule_id).toBe('R-NONE-01');
     expect(fastHtml.human_checkpoint_required).toBe(false);
     expect(fastHtml.human_checkpoint_reasons).toEqual([]);
-
-    // DelegateWorkerInputSchema carries explicit verify_depth & route_flags descriptions
-    expect(DelegateWorkerInputSchema.shape.verify_depth.description).toContain("'auto'");
-    expect(DelegateWorkerInputSchema.shape.verify_depth.description).toContain("'deep'");
-    expect(DelegateWorkerInputSchema.shape.route_flags.description).toContain(
-      'cross_artifact_consistency',
-    );
 
     // Explicit human_checkpoints + human_judgment_criteria activates blocking gate with companion reason
     const gatedHtml = deriveRouteDecision({
@@ -3355,25 +3298,10 @@ describe('@ailora/protocol ADR-0116 contract tightening, source_code, compact ic
   });
 });
 
-describe('@ailora/protocol ADR-0122 coherent presentation, multimodal CodeAct, skills & transport contracts', () => {
-  it('validates DeliveryModeSchema, SubagentHandoff internal_findings, and worker finish schema (Pillar A)', () => {
+describe('@ailora/protocol ADR-0122/0123 coherent presentation, multimodal CodeAct, skills & transport contracts', () => {
+  it('validates DeliveryModeSchema and SubagentHandoff internal_findings', () => {
     expect(DeliveryModeSchema.options).toEqual(['conclusion_only', 'deliverables']);
     expect(SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS).toBe(24_000);
-    expect(WORKER_FINISH_SUMMARY_MAX_CHARS).toBe(24_000);
-    expect(WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS).toBe(24_000);
-
-    expect(
-      DelegateWorkerInputSchema.safeParse({
-        goal: 'Research topic and summarize key findings in chat',
-        delivery_mode: 'conclusion_only',
-      }).success,
-    ).toBe(true);
-    expect(
-      DelegateWorkerInputSchema.safeParse({
-        goal: 'Bad mode',
-        delivery_mode: 'auto_publish',
-      }).success,
-    ).toBe(false);
 
     const brief = buildVerificationBrief({
       deliveryMode: 'conclusion_only',
@@ -3418,8 +3346,6 @@ describe('@ailora/protocol ADR-0122 coherent presentation, multimodal CodeAct, s
         internal_findings: 'x'.repeat(SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS + 1),
       }).success,
     ).toBe(false);
-    expect(WORKER_FINISH_SUMMARY_MAX_CHARS).toBe(24_000);
-    expect(WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS).toBe(24_000);
   });
 
   it('consolidates multimodal read into main+worker, keeps local ASR bounds, and sets 200-line/12KiB sandbox inline budget', () => {
@@ -3442,43 +3368,18 @@ describe('@ailora/protocol ADR-0122 coherent presentation, multimodal CodeAct, s
     expect(WORKER_SANDBOX_INLINE_MAX_BYTES).toBe(12_288);
     expect(WORKER_SANDBOX_INLINE_BUDGET).toEqual({ max_lines: 200, max_bytes: 12_288 });
 
-    // Legacy standalone schemas remain parseable while deprecated until Stage 1 WS-B removes media-tools.ts callers.
     expect(
-      WorkerInspectImageInputSchema.safeParse({
+      ReadInputSchema.safeParse({
         path: 'frames/keyframe_01.jpg',
         question: 'Read the chart axes and visible title text.',
       }).success,
     ).toBe(true);
-
-    const transcribeParsed = TranscribeAudioInputSchema.parse({
-      path: 'media/clip.mp4',
-      language: 'zh',
-      output_path: 'transcripts/clip.txt',
-    });
-    expect(transcribeParsed.segment_seconds).toBe(60);
-    expect(transcribeParsed.max_duration_seconds).toBe(1800);
     expect(
-      TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', segment_seconds: 2 }).success,
-    ).toBe(false);
-    expect(
-      TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', max_duration_seconds: 7200 })
-        .success,
-    ).toBe(false);
-    // Block leading `-` and shell/whitespace chars on language hints (argparse injection guard).
-    expect(
-      TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', language: '--models-dir' }).success,
-    ).toBe(false);
-    expect(TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', language: '-v' }).success).toBe(
-      false,
-    );
-    expect(
-      TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', language: 'zh;id' }).success,
-    ).toBe(false);
-    expect(
-      TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', language: 'zh-CN' }).success,
-    ).toBe(true);
-    expect(
-      TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', language: 'en_US' }).success,
+      ReadInputSchema.safeParse({
+        path: 'media/clip.mp4',
+        start_sec: 0,
+        end_sec: 60,
+      }).success,
     ).toBe(true);
     expect(
       TranscribeAudioResultSchema.safeParse({
@@ -4437,7 +4338,7 @@ describe('@ailora/protocol ADR-0123 Stage 0.2 deep convergence contracts (adapti
     expect(CANONICAL_SKILL_TOOL_NAMES.has('mcp')).toBe(true);
     expect(CANONICAL_SKILL_TOOL_NAMES.has('shell_job')).toBe(true);
     expect(CANONICAL_SKILL_TOOL_NAMES.has('workspace_snapshot')).toBe(true);
-    expect(ReadLibraryInputSchema.safeParse({ item_id: 'lib_1' }).success).toBe(true);
+    expect(ReadInputSchema.safeParse({ path: 'library://lib_1' }).success).toBe(true);
   });
 
   it('validates shared workspace subdirs (with goals/agents, NO duplicate skills), ERR_FILE_CONFLICT (409), runs lane/metadata, async 202 inbox, and new WS frames', () => {

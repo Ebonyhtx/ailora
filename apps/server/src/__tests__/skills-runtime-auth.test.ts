@@ -42,8 +42,8 @@ describe('Skill runtime read/save authorization', () => {
       expect(sys.scope?.custom).toBe(false);
       expect(sys.scope?.verified).toBe(true);
       expect(sys.scope?.allowed_tools).not.toContain('present_media');
-      expect(sys.scope?.allowed_tools).toContain('read_library');
-      expect(sys.scope?.allowed_tools).toContain('finish');
+      expect(sys.scope?.allowed_tools).toContain('publish');
+      expect(sys.scope?.allowed_tools).toContain('send_message');
 
       const interactive = resolveSkillAccessScope({
         dataDir: h.dir,
@@ -60,29 +60,23 @@ describe('Skill runtime read/save authorization', () => {
         'apply_patch',
         'glob',
         'grep',
-        'read_library',
         'git',
-        'workspace_checkpoint',
-        'workspace_restore',
-        'workspace_diff',
+        'workspace_snapshot',
         'browser',
         'shell',
-        'shell_job_start',
-        'shell_job_poll',
-        'shell_job_write',
-        'shell_job_kill',
-        'shell_job_list',
+        'shell_job',
         'run_tests',
         'run_build',
         'update_plan',
-        'finish',
+        'publish',
+        'send_message',
       ]);
       expect(interactive?.egress_domains).toEqual([]);
       expect(SYSTEM_SKILL_ACCESS_SCOPES.get('interactive-app')).toEqual(interactive);
 
-      expect(() => assertWorkerSkillAuthorized(interactive!, 'shell_job_start')).not.toThrow();
+      expect(() => assertWorkerSkillAuthorized(interactive!, 'shell_job')).not.toThrow();
       expect(() => assertWorkerSkillAuthorized(interactive!, 'run_tests')).not.toThrow();
-      expect(() => assertWorkerSkillAuthorized(interactive!, 'mcp_call')).toThrowError(AiloraError);
+      expect(() => assertWorkerSkillAuthorized(interactive!, 'mcp')).toThrowError(AiloraError);
     } finally {
       h.cleanup();
     }

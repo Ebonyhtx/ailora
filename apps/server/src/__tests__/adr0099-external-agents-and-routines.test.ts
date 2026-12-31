@@ -500,7 +500,7 @@ describe('ADR-0099 safe-transport runner enablement, host CLI probe, and routine
       runtimeProfiles: async () => [...runnerRegistry.listProfiles(), a2aCard],
     });
     const mcExec = (
-      tools['manage_commitment'] as {
+      tools['manage_schedules'] as {
         execute: (args: Record<string, unknown>) => Promise<Record<string, unknown>>;
       }
     ).execute;

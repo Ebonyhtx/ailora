@@ -118,8 +118,10 @@ describe('ADR-0122 Workstream A — Explicit-Only Publishing & Draft/Deliverable
           content: 'print(1)\n',
         });
       }
-      return toolResponse('finish', {
-        summary: '已完成调研并整理结论。',
+      return toolResponse('send_message', {
+        to: 'main',
+        kind: 'done',
+        content: '已完成调研并整理结论。',
       });
     });
 
@@ -176,7 +178,7 @@ describe('ADR-0122 Workstream A — Explicit-Only Publishing & Draft/Deliverable
     ).cnt;
     expect(zeroCount).toBe(0);
 
-    // Now test explicit nomination via finish.deliverable_paths: ONLY nominated file enters Collection.
+    // Now test explicit nomination via unified publish(kind='file'): ONLY nominated file enters Collection.
     const workspace = join(h.dir, `tasks/${run.id}`);
     writeFileSync(join(workspace, 'final-summary.md'), '# 正式报告\n\n最终成品。', 'utf8');
     writeFileSync(join(workspace, 'raw_video.mp4'), Buffer.from('mp4-data'));
@@ -206,15 +208,13 @@ describe('ADR-0122 Workstream A — Explicit-Only Publishing & Draft/Deliverable
         deskBridge: bridge,
       },
     );
-    const finishOut = (await (
-      session.tools.finish!.execute as unknown as (input: unknown) => Promise<{ ok: boolean }>
+    const publishOut = (await (
+      session.tools.publish!.execute as unknown as (input: unknown) => Promise<{ ok: boolean }>
     )({
-      summary: '已完成最终报告。',
-      internal_findings: '附带详细核验依据与结论。',
-      deliverable_paths: ['final-summary.md'],
+      kind: 'file',
+      path: 'final-summary.md',
     })) as { ok: boolean };
-    expect(finishOut.ok).toBe(true);
-    expect(session.state.finishSummary).toContain('附带详细核验依据与结论');
+    expect(publishOut.ok).toBe(true);
     const publishedRows = h.db
       .prepare('SELECT title FROM library_items WHERE source_run_id = ?')
       .all(run.id) as Array<{ title: string }>;

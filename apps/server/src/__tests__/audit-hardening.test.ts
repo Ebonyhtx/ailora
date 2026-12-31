@@ -9,6 +9,7 @@ import {
   buildBrokerExecApprovalPayload,
   getToolDefinition,
   toolsForProfileNames,
+  toolsForSubagentTemplate,
   type BrokerExecRequest,
   type BrowserSessionPort,
 } from '@ailora/protocol';
@@ -315,39 +316,38 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(workerTools).not.toContain('wait_subagent');
       expect(workerTools).not.toContain('ask_user');
       expect(workerTools).not.toContain('present_media');
+      expect(workerTools).not.toContain('finish');
+      expect(workerTools).not.toContain('read_library');
+      expect(workerTools).not.toContain('shell_job_start');
+      expect(workerTools).not.toContain('mcp_list_tools');
       expect(workerTools).toEqual(
         expect.arrayContaining([
-          'read_library',
+          'read',
           'read_skill',
           'save_skill',
           'git',
-          'shell_job_start',
+          'shell_job',
+          'workspace_snapshot',
           'run_tests',
           'run_build',
-          'mcp_list_tools',
-          'finish',
+          'mcp',
+          'publish',
+          'send_message',
         ]),
       );
-      expect(verifierTools).toEqual([
-        'artifact_glob',
-        'artifact_grep',
-        'artifact_read',
-        'inspect_image',
-        'read_library',
-        'submit_verdict',
-        'verify_browser',
-        'verify_exec',
-        'verify_job_kill',
-        'verify_job_poll',
-        'verify_job_start',
-      ]);
+      // ADR-0123 retires Clean-Room Verifier (0 verifier-profile tools).
+      expect(verifierTools).toEqual([]);
 
-      const { tools } = makeWorkerTools(h, h.spawnRun());
-      expect(Object.keys(tools).sort()).toEqual(
-        workerTools.filter((name) => name !== 'commit_goal_changes'),
-      );
+      const { tools } = makeWorkerTools(h, h.spawnRun(), { sandboxAvailable: true });
+      const expectedWorkerTools = toolsForSubagentTemplate('worker', {
+        hasEnabledMcpServers: false,
+        sandboxAvailable: true,
+      })
+        .filter((name) => name !== 'commit_goal_changes' && name !== 'send_message')
+        .sort();
+      expect(Object.keys(tools).sort()).toEqual(expectedWorkerTools);
       expect(CORE_WORKER_TOOL_CONTRACTS.shell?.requiresApproval).toBe(true);
-      for (const name of ['shell', 'shell_job_start', 'mcp_call']) {
+      for (const name of ['shell', 'shell_job', 'mcp']) {
         expect(getToolDefinition(name)?.approval).toBeTruthy();
       }
       // Own-workspace tests/builds are default-allowed and carry no approval metadata; package_install is retired (ADR-0088).
@@ -404,7 +404,8 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(appReq.memory_mb).toBeUndefined();
       expect(appReq.cpus).toBeUndefined();
       expect(appReq.pids_limit).toBeUndefined();
-      const appStarted = await exec(appTools.tools.shell_job_start!, {
+      const appStarted = await exec(appTools.tools.shell_job!, {
+        action: 'start',
         command: 'node server.js',
         ttl_sec: 60,
       });
@@ -414,7 +415,10 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(appStartRoute.body['memory_mb']).toBe(512);
       expect(appStartRoute.body['cpus']).toBe(1);
       expect(appStartRoute.body['pids_limit']).toBe(128);
-      await exec(appTools.tools.shell_job_kill!, { job_id: String(appStarted['job_id']) });
+      await exec(appTools.tools.shell_job!, {
+        action: 'kill',
+        job_id: String(appStarted['job_id']),
+      });
     } finally {
       h.cleanup();
     }
@@ -427,7 +431,8 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
     try {
       // Persistent job start -> executes immediately inside own workspace, then poll/write/control.
       const startTools = makeWorkerTools(h, runId, { sandboxClient: rig.client });
-      const started = await exec(startTools.tools.shell_job_start!, {
+      const started = await exec(startTools.tools.shell_job!, {
+        action: 'start',
         command: 'node server.js',
         ttl_sec: 120,
       });
@@ -450,23 +455,25 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(startRoute.body['sandbox_profile']).toBeUndefined();
       expect(startRoute.body['memory_mb']).toBe(512);
 
-      const polled = await exec(startTools.tools.shell_job_poll!, {
+      const polled = await exec(startTools.tools.shell_job!, {
+        action: 'poll',
         job_id: jobId,
         tail_chars: 200,
       });
       expect(polled['ok']).toBe(true);
       expect(polled['output_tail']).toContain('hello from job');
       expect(polled['ports']).toEqual([3000]);
-      const written = await exec(startTools.tools.shell_job_write!, {
+      const written = await exec(startTools.tools.shell_job!, {
+        action: 'write',
         job_id: jobId,
         input_text: 'exit\n',
       });
       expect(written['ok']).toBe(true);
       expect(written['written_bytes']).toBe(5);
-      const listed = await exec(startTools.tools.shell_job_list!, {});
+      const listed = await exec(startTools.tools.shell_job!, { action: 'list' });
       expect(listed['ok']).toBe(true);
       expect(Array.isArray(listed['jobs'])).toBe(true);
-      const killed = await exec(startTools.tools.shell_job_kill!, { job_id: jobId });
+      const killed = await exec(startTools.tools.shell_job!, { action: 'kill', job_id: jobId });
       expect(killed['ok']).toBe(true);
       expect(killed['status']).toBe('killed');
       const afterKill = h.db.prepare('SELECT status FROM sandbox_jobs WHERE id = ?').get(jobId) as {
@@ -679,7 +686,7 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
     }
   });
 
-  it('supports 1:N boards keyed by source_run_id + deliverable_key, multi-app finish, reuse and explicit partial failures', async () => {
+  it('supports 1:N boards keyed by source_run_id + deliverable_key, multi-app publish, reuse and explicit partial failures', async () => {
     const h = createHarness();
     const runId = h.spawnRun({ title: 'Multi App Task', intent: 'Build multiple apps' });
     const workspace = join(h.dir, `tasks/${runId}`);
@@ -700,29 +707,24 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
         });
         expect(w['ok']).toBe(true);
       }
-      const publishInput = {
-        summary: '两个应用都已完成。',
-        publish_boards: [
-          {
-            deliverable_key: 'alpha',
-            html_path: 'apps/alpha/index.html',
-            title: 'Alpha 应用',
-            summary: '第一个应用',
-            app_mode: 'interactive',
-          },
-          {
-            deliverable_key: 'beta',
-            html_path: 'apps/beta/index.html',
-            title: 'Beta 应用',
-            summary: '第二个应用',
-            app_mode: 'interactive',
-          },
-        ],
-      };
-      const firstFinish = await exec(session.tools.finish!, publishInput);
-      expect(firstFinish['ok']).toBe(true);
-      expect(firstFinish['accepted']).toBe(true);
-      expect((firstFinish['published_boards'] as unknown[]).length).toBe(2);
+      const alphaPub = await exec(session.tools.publish!, {
+        kind: 'app',
+        deliverable_key: 'alpha',
+        html_path: 'apps/alpha/index.html',
+        title: 'Alpha 应用',
+        summary: '第一个应用',
+        app_mode: 'interactive',
+      });
+      const betaPub = await exec(session.tools.publish!, {
+        kind: 'app',
+        deliverable_key: 'beta',
+        html_path: 'apps/beta/index.html',
+        title: 'Beta 应用',
+        summary: '第二个应用',
+        app_mode: 'interactive',
+      });
+      expect(alphaPub['ok']).toBe(true);
+      expect(betaPub['ok']).toBe(true);
       const rowsFirst = h.db
         .prepare(
           'SELECT id, source_run_id, deliverable_key, config_json FROM boards WHERE source_run_id = ? AND deleted_at IS NULL ORDER BY deliverable_key ASC',
@@ -738,12 +740,28 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(JSON.parse(rowsFirst[0]!.config_json).html).toContain('Alpha 应用');
       expect(JSON.parse(rowsFirst[1]!.config_json).html).toContain('Beta 应用');
 
-      // Re-finishing updates both boards in place, never duplicating.
-      const secondFinish = await exec(
-        makeWorkerTools(h, runId, ctxExtra, { task_kind: 'interactive_app' }).tools.finish!,
-        publishInput,
-      );
-      expect(secondFinish['ok']).toBe(true);
+      // Re-publishing updates both boards in place, never duplicating.
+      const secondSession = makeWorkerTools(h, runId, ctxExtra, { task_kind: 'interactive_app' });
+      const secondAlpha = await exec(secondSession.tools.publish!, {
+        kind: 'app',
+        deliverable_key: 'alpha',
+        html_path: 'apps/alpha/index.html',
+        title: 'Alpha 应用',
+        summary: '第一个应用',
+        app_mode: 'interactive',
+        idempotency_key: 'republish_alpha_2',
+      });
+      const secondBeta = await exec(secondSession.tools.publish!, {
+        kind: 'app',
+        deliverable_key: 'beta',
+        html_path: 'apps/beta/index.html',
+        title: 'Beta 应用',
+        summary: '第二个应用',
+        app_mode: 'interactive',
+        idempotency_key: 'republish_beta_2',
+      });
+      expect(secondAlpha['ok']).toBe(true);
+      expect(secondBeta['ok']).toBe(true);
       const rowsSecond = h.db
         .prepare(
           'SELECT id, deliverable_key FROM boards WHERE source_run_id = ? AND deleted_at IS NULL ORDER BY deliverable_key ASC',
@@ -757,31 +775,25 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       mkdirSync(join(workspace2, 'apps/one'), { recursive: true });
       writeFileSync(join(workspace2, 'apps/one/index.html'), html('One'), 'utf8');
       const partialSession = makeWorkerTools(h, run2, ctxExtra, { task_kind: 'interactive_app' });
-      const partial = await exec(partialSession.tools.finish!, {
-        summary: '尝试发布。',
-        publish_boards: [
-          {
-            deliverable_key: 'one',
-            html_path: 'apps/one/index.html',
-            title: 'One',
-            summary: 'ok',
-            app_mode: 'interactive',
-          },
-          {
-            deliverable_key: 'two',
-            html_path: 'apps/two/index.html',
-            title: 'Two',
-            summary: 'missing',
-            app_mode: 'interactive',
-          },
-        ],
+      const pubOne = await exec(partialSession.tools.publish!, {
+        kind: 'app',
+        deliverable_key: 'one',
+        html_path: 'apps/one/index.html',
+        title: 'One',
+        summary: 'ok',
+        app_mode: 'interactive',
       });
-      expect(partial['ok']).toBe(false);
-      expect(partial['partial']).toBe(true);
-      expect((partial['published_boards'] as unknown[]).length).toBe(1);
-      expect(
-        (partial['failed_boards'] as Array<{ deliverable_key: string }>)[0]?.deliverable_key,
-      ).toBe('two');
+      const pubTwoFail = await exec(partialSession.tools.publish!, {
+        kind: 'app',
+        deliverable_key: 'two',
+        html_path: 'apps/two/index.html',
+        title: 'Two',
+        summary: 'missing',
+        app_mode: 'interactive',
+      });
+      expect(pubOne['ok']).toBe(true);
+      expect(pubTwoFail['ok']).toBe(false);
+      expect(String(pubTwoFail['error'] ?? '')).toMatch(/not found/i);
       const run2RowsAfterPartial = h.db
         .prepare(
           'SELECT id, deliverable_key FROM boards WHERE source_run_id = ? AND deleted_at IS NULL ORDER BY deliverable_key ASC',
@@ -792,26 +804,26 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       mkdirSync(join(workspace2, 'apps/two'), { recursive: true });
       writeFileSync(join(workspace2, 'apps/two/index.html'), html('Two'), 'utf8');
       const retrySession = makeWorkerTools(h, run2, ctxExtra, { task_kind: 'interactive_app' });
-      const retry = await exec(retrySession.tools.finish!, {
-        summary: '两个应用都发布好了。',
-        publish_boards: [
-          {
-            deliverable_key: 'one',
-            html_path: 'apps/one/index.html',
-            title: 'One',
-            summary: 'ok',
-            app_mode: 'interactive',
-          },
-          {
-            deliverable_key: 'two',
-            html_path: 'apps/two/index.html',
-            title: 'Two',
-            summary: 'ok now',
-            app_mode: 'interactive',
-          },
-        ],
+      const retryOne = await exec(retrySession.tools.publish!, {
+        kind: 'app',
+        deliverable_key: 'one',
+        html_path: 'apps/one/index.html',
+        title: 'One',
+        summary: 'ok',
+        app_mode: 'interactive',
+        idempotency_key: 'retry_one_2',
       });
-      expect(retry['ok']).toBe(true);
+      const retryTwo = await exec(retrySession.tools.publish!, {
+        kind: 'app',
+        deliverable_key: 'two',
+        html_path: 'apps/two/index.html',
+        title: 'Two',
+        summary: 'ok now',
+        app_mode: 'interactive',
+        idempotency_key: 'retry_two_2',
+      });
+      expect(retryOne['ok']).toBe(true);
+      expect(retryTwo['ok']).toBe(true);
       const run2RowsFinal = h.db
         .prepare(
           'SELECT id, deliverable_key FROM boards WHERE source_run_id = ? AND deleted_at IS NULL ORDER BY deliverable_key ASC',
@@ -927,11 +939,17 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
         .get(runId) as { id: string; label: string } | undefined;
       expect(snap).toBeTruthy();
 
-      const diff = await exec(tools.workspace_diff!, { snapshot_id: snap!.id });
+      const diff = await exec(tools.workspace_snapshot!, {
+        action: 'diff',
+        snapshot_id: snap!.id,
+      });
       expect(diff['ok']).toBe(true);
       expect(diff['modified']).toContain('base.md');
 
-      const restored = await exec(tools.workspace_restore!, { snapshot_id: snap!.id });
+      const restored = await exec(tools.workspace_snapshot!, {
+        action: 'restore',
+        snapshot_id: snap!.id,
+      });
       expect(restored['ok']).toBe(true);
       expect(readFileSync(join(workspace, 'base.md'), 'utf8')).toBe('base content\n');
 

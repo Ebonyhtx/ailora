@@ -183,7 +183,11 @@ describe('ADR-0050 runtime checkpoint suspension and resume', () => {
       // Resumed execution: finish after the decision suffix is present.
       resumedStep += 1;
       if (resumedStep === 1) {
-        return toolResponse('finish', { summary: '按确认方案完成了。' });
+        return toolResponse('send_message', {
+          to: 'main',
+          kind: 'done',
+          content: '按确认方案完成了。',
+        });
       }
       return textResponse('已完成。');
     });
@@ -291,7 +295,11 @@ describe('ADR-0050 runtime checkpoint suspension and resume', () => {
       }
       resumedStep += 1;
       if (resumedStep === 1) {
-        return toolResponse('finish', { summary: '交付已确认。' });
+        return toolResponse('send_message', {
+          to: 'main',
+          kind: 'done',
+          content: '交付已确认。',
+        });
       }
       return textResponse('交付已确认。');
     });
@@ -358,7 +366,11 @@ describe('ADR-0050 runtime checkpoint suspension and resume', () => {
         }
         resumedStep += 1;
         if (resumedStep === 1) {
-          return toolResponse('finish', { summary: '已继续完成。' });
+          return toolResponse('send_message', {
+            to: 'main',
+            kind: 'done',
+            content: '已继续完成。',
+          });
         }
         return textResponse('已继续完成。');
       });
@@ -409,7 +421,13 @@ describe('ADR-0050 runtime checkpoint suspension and resume', () => {
       }
       if (raw.includes('human_checkpoint_decision')) seenOnResume.push(raw);
       resumedStep += 1;
-      if (resumedStep === 1) return toolResponse('finish', { summary: '已按意见调整。' });
+      if (resumedStep === 1) {
+        return toolResponse('send_message', {
+          to: 'main',
+          kind: 'done',
+          content: '已按意见调整。',
+        });
+      }
       return textResponse('调整完成。');
     });
     try {

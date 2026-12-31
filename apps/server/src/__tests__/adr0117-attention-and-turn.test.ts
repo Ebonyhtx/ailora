@@ -819,7 +819,7 @@ describe('ADR-0117 multi-step main-turn prose stitching & delegate_worker receip
     return out;
   }
 
-  it('inserts \\n\\n between pre-tool and post-tool prose and sets already_acknowledged_to_user: true on delegate_worker in multi-step turns', async () => {
+  it('inserts \\n\\n between pre-tool and post-tool prose and returns a verified spawn_subagent receipt in multi-step turns', async () => {
     const h = createRouterHarness((callIndex) => {
       if (callIndex === 0) {
         return simulateReadableStream({
@@ -830,16 +830,16 @@ describe('ADR-0117 multi-step main-turn prose stitching & delegate_worker receip
             {
               type: 'tool-call',
               toolCallId: 'tc_recall_pre',
-              toolName: 'recall_messages',
-              input: JSON.stringify({ query: '番茄钟' }),
+              toolName: 'recall',
+              input: JSON.stringify({ scope: 'messages', query: '番茄钟' }),
             },
             {
               type: 'tool-call',
-              toolCallId: 'tc_delegate_pre',
-              toolName: 'delegate_worker',
+              toolCallId: 'tc_spawn_pre',
+              toolName: 'spawn_subagent',
               input: JSON.stringify({
-                goal: '做一个极简番茄钟微应用',
-                acceptance_criteria: ['支持 25 分钟倒计时开始、暂停和重置'],
+                goal: '做一个极简番茄钟微应用，支持 25 分钟倒计时开始、暂停和重置',
+                template: 'worker',
               }),
             },
             {
@@ -882,26 +882,27 @@ describe('ADR-0117 multi-step main-turn prose stitching & delegate_worker receip
       expect(persisted.text).toBe(expectedText);
 
       const step1ToolResults = extractToolResultsFromCallOptions(h.seenCallOptions[1]);
-      const delegateResult = step1ToolResults.find((item) => item.toolName === 'delegate_worker');
-      expect(delegateResult?.output['ok']).toBe(true);
-      expect(delegateResult?.output['already_acknowledged_to_user']).toBe(true);
+      const spawnResult = step1ToolResults.find((item) => item.toolName === 'spawn_subagent');
+      expect(spawnResult?.output['ok']).toBe(true);
+      expect(typeof spawnResult?.output['run_id']).toBe('string');
+      expect(spawnResult?.output['template']).toBe('worker');
     } finally {
       h.cleanup();
     }
   });
 
-  it('does not insert leading \\n\\n or set already_acknowledged_to_user when Step 0 is silent before delegate_worker', async () => {
+  it('does not insert leading \\n\\n when Step 0 is silent before spawn_subagent', async () => {
     const h = createRouterHarness((callIndex) => {
       if (callIndex === 0) {
         return simulateReadableStream({
           chunks: [
             {
               type: 'tool-call',
-              toolCallId: 'tc_delegate_silent',
-              toolName: 'delegate_worker',
+              toolCallId: 'tc_spawn_silent',
+              toolName: 'spawn_subagent',
               input: JSON.stringify({
-                goal: '做一个待办清单微应用',
-                acceptance_criteria: ['支持添加和勾选任务'],
+                goal: '做一个待办清单微应用，支持添加和勾选任务',
+                template: 'worker',
               }),
             },
             {
@@ -943,9 +944,9 @@ describe('ADR-0117 multi-step main-turn prose stitching & delegate_worker receip
       expect(persisted.text).toBe(expectedText);
 
       const step1ToolResults = extractToolResultsFromCallOptions(h.seenCallOptions[1]);
-      const delegateResult = step1ToolResults.find((item) => item.toolName === 'delegate_worker');
-      expect(delegateResult?.output['ok']).toBe(true);
-      expect(delegateResult?.output['already_acknowledged_to_user']).toBeUndefined();
+      const spawnResult = step1ToolResults.find((item) => item.toolName === 'spawn_subagent');
+      expect(spawnResult?.output['ok']).toBe(true);
+      expect(typeof spawnResult?.output['run_id']).toBe('string');
     } finally {
       h.cleanup();
     }
@@ -962,8 +963,8 @@ describe('ADR-0117 multi-step main-turn prose stitching & delegate_worker receip
             {
               type: 'tool-call',
               toolCallId: 'tc_recall',
-              toolName: 'recall_messages',
-              input: JSON.stringify({ query: '待办' }),
+              toolName: 'recall',
+              input: JSON.stringify({ scope: 'messages', query: '待办' }),
             },
             {
               type: 'finish',
@@ -1047,8 +1048,10 @@ describe('ADR-0117 generated-app theme independence (server side)', () => {
     expect(capturedSystem).toContain('--ailora-host-*');
     expect(capturedPrompt).not.toMatch(/warm tactile/i);
 
-    expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('never push host/companion style into apps');
-    expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('Invoke tools directly first');
+    expect(AILORA_SELF_KNOWLEDGE_CONTRACT).not.toContain('--surface-canvas');
+    expect(AILORA_SELF_KNOWLEDGE_CONTRACT).not.toContain('--surface-paper');
+    expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('sandboxed iframe under strict CSP');
+    expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('ground every claim in real tool receipts');
   });
 
   it('refines default IDENTITY.md template without parchment phrasing and never overwrites user-edited IDENTITY.md', () => {

@@ -834,15 +834,14 @@ describe('ADR-0120 Web Push notifications & VAPID Vault isolation', () => {
       const rtn = scheduler.registerRoutine({
         title: '私密会议提醒 SecretBoardMeeting',
         cronExpr: '@once',
-        sopId: 'sop.reminder.deliver',
+        sopId: null,
         nextRunAtIso: new Date(tDue).toISOString(),
         nowMs: tDue - 60_000,
         config: {
-          kind: 'reminder',
+          kind: 'agent',
           one_shot: true,
           target_thread_id: 'thread_main',
           intent: '三点开私密董事会',
-          remind_at: new Date(tDue).toISOString(),
         },
       });
 
@@ -887,7 +886,8 @@ describe('ADR-0120 Web Push notifications & VAPID Vault isolation', () => {
       });
 
       const mainSrc = readFileSync(join(process.cwd(), 'src', 'main.ts'), 'utf8');
-      expect(mainSrc).toContain('new RoutineScheduler(db, runStore, { logger, attentionGate })');
+      expect(mainSrc).toContain('new RoutineScheduler(db, runStore, {');
+      expect(mainSrc).toContain('attentionGate,');
       expect(mainSrc).toContain("kind: 'chat.error'");
       expect(mainSrc).toContain('onTurnError:');
     } finally {

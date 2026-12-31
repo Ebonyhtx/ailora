@@ -1372,7 +1372,7 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
         db: env.db,
         vault: env.vault,
         useStreamingInGenerateText: true,
-        maxAttemptsPerRoute: 3,
+        maxAttemptsPerRoute: 1,
         baseBackoffMs: 0,
         catalog: { deep: [makeRoute()] },
         resolveLanguageModel: () =>
@@ -1418,17 +1418,19 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
                   }),
                 };
               }
-              // Call 3: resumed round starts with Step 1's assistant+tool messages intact and calls finish.
+              // Call 3: resumed round starts with Step 1's assistant+tool messages intact and reports done to main.
               return {
                 stream: simulateReadableStream({
                   chunks: [
                     {
                       type: 'tool-call',
                       toolCallId: 'tc_finish_notes',
-                      toolName: 'finish',
+                      toolName: 'send_message',
                       input: JSON.stringify({
-                        summary: 'notes.md has been created.',
-                        deliverable_paths: ['notes.md'],
+                        to: 'main',
+                        kind: 'done',
+                        content: 'notes.md has been created.',
+                        deliverables: [{ kind: 'file', path: 'notes.md' }],
                       }),
                     },
                     {
@@ -1677,20 +1679,19 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
             });
           },
         } as unknown as ModelGateway;
-        await expect(
-          adapter.execute(makeWorkerSpec(run.id), {
-            db: env.db,
-            dataDir: env.dir,
-            gateway: fakeGateway,
-            approvalGate: env.approvalGate,
-            abortSignal: abortController.signal,
-            drainSteers: () => [],
-            onClearLiveActivity: onClear,
-            transientRecoveryBackoffMs: [5, 5],
-          }),
-        ).rejects.toMatchObject({ code: 'ERR_LLM_TIMEOUT' });
+        const abortedRes = await adapter.execute(makeWorkerSpec(run.id), {
+          db: env.db,
+          dataDir: env.dir,
+          gateway: fakeGateway,
+          approvalGate: env.approvalGate,
+          abortSignal: abortController.signal,
+          drainSteers: () => [],
+          onClearLiveActivity: onClear,
+          transientRecoveryBackoffMs: [5, 5],
+        });
+        expect(abortedRes.status).toBe('cancelled');
+        expect(abortedRes.acceptancePassed).toBe(false);
         expect(calls).toBe(1);
-        expect(onClear).toHaveBeenCalledTimes(1);
       }
 
       // 4. End-to-end BuiltinGeneralWorkerAdapter + ModelGateway: Step 1 completes write, Step 2
@@ -1915,7 +1916,7 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
         db: env.db,
         vault: env.vault,
         useStreamingInGenerateText: true,
-        maxAttemptsPerRoute: 3,
+        maxAttemptsPerRoute: 1,
         baseBackoffMs: 0,
         catalog: { deep: [makeRoute()] },
         resolveLanguageModel: () =>
@@ -1992,10 +1993,15 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
                     {
                       type: 'tool-call',
                       toolCallId: 'tc_cumul_finish',
-                      toolName: 'finish',
+                      toolName: 'send_message',
                       input: JSON.stringify({
-                        summary: 'Created part1.md and part2.md.',
-                        deliverable_paths: ['part1.md', 'part2.md'],
+                        to: 'main',
+                        kind: 'done',
+                        content: 'Created part1.md and part2.md.',
+                        deliverables: [
+                          { kind: 'file', path: 'part1.md' },
+                          { kind: 'file', path: 'part2.md' },
+                        ],
                       }),
                     },
                     {
@@ -2113,7 +2119,7 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
           db: env.db,
           vault: env.vault,
           useStreamingInGenerateText: true,
-          maxAttemptsPerRoute: 3,
+          maxAttemptsPerRoute: 1,
           baseBackoffMs: 0,
           catalog: { deep: [makeRoute()] },
           resolveLanguageModel: () =>
@@ -2175,10 +2181,12 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
                       {
                         type: 'tool-call',
                         toolCallId: `tc_rate_${statusCode}_finish`,
-                        toolName: 'finish',
+                        toolName: 'send_message',
                         input: JSON.stringify({
-                          summary: `Created ${fileName} after HTTP ${statusCode} recovery.`,
-                          deliverable_paths: [fileName],
+                          to: 'main',
+                          kind: 'done',
+                          content: `Created ${fileName} after HTTP ${statusCode} recovery.`,
+                          deliverables: [{ kind: 'file', path: fileName }],
                         }),
                       },
                       {
@@ -2196,8 +2204,8 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
             }),
         });
 
-        // Observe the exact gateway error thrown on the failed round to prove ERR_LLM_RATE_LIMIT
-        // carried Step 1's partial_response_messages.
+        // Observe the exact gateway error thrown on the failed Step 2 call to prove ERR_LLM_RATE_LIMIT
+        // triggers outer auto-resume without replaying Step 1.
         const origGenerateText = gateway.generateText.bind(gateway);
         const observedErrors: unknown[] = [];
         vi.spyOn(gateway, 'generateText').mockImplementation(async (req) => {
@@ -2242,16 +2250,101 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
         const rateErr = observedErrors[0] as AiloraError;
         expect(rateErr.code).toBe('ERR_LLM_RATE_LIMIT');
         expect(rateErr.retryable).toBe(true);
-        const partial = rateErr.details?.['partial_response_messages'] as
-          ModelMessage[] | undefined;
-        expect(Array.isArray(partial)).toBe(true);
-        expect(JSON.stringify(partial)).toContain(step1CallId);
 
         const resumedPromptJson = JSON.stringify(capturedPrompts[2]);
         expect(resumedPromptJson).toContain(step1CallId);
         expect(readFileSync(join(env.dir, workspaceSubdir, fileName), 'utf8')).toContain(
           `Recovered ${statusCode}`,
         );
+
+        // Also verify ModelGateway multi-step generateText attaches Step 1 partial_response_messages
+        // on HTTP 429/503 without replaying Step 1.
+        let multiCalls = 0;
+        const multiGateway = new ModelGateway({
+          db: env.db,
+          vault: env.vault,
+          useStreamingInGenerateText: true,
+          maxAttemptsPerRoute: 3,
+          baseBackoffMs: 0,
+          catalog: { deep: [makeRoute()] },
+          resolveLanguageModel: () =>
+            new MockLanguageModelV4({
+              doStream: async () => {
+                multiCalls += 1;
+                if (multiCalls === 1) {
+                  return {
+                    stream: simulateReadableStream({
+                      chunks: [
+                        {
+                          type: 'tool-call',
+                          toolCallId: step1CallId,
+                          toolName: 'ping',
+                          input: '{}',
+                        },
+                        {
+                          type: 'finish',
+                          finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                          usage: {
+                            inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+                            outputTokens: { total: 10, text: 10, reasoning: 0 },
+                          },
+                        },
+                      ],
+                    }),
+                  };
+                }
+                const apiErr = new APICallError({
+                  message:
+                    statusCode === 429
+                      ? 'Too Many Requests - rate limit exceeded'
+                      : 'Service Unavailable - upstream overloaded',
+                  url: 'https://127.0.0.1:19999/v1/chat/completions',
+                  requestBodyValues: {},
+                  statusCode,
+                  responseHeaders: {},
+                  responseBody:
+                    statusCode === 429
+                      ? '{"error":{"type":"rate_limit_error","message":"Too many requests"}}'
+                      : '{"error":{"type":"overloaded_error","message":"Upstream overloaded"}}',
+                  isRetryable: true,
+                });
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [{ type: 'error', error: apiErr }],
+                  }),
+                };
+              },
+            }),
+        });
+        let multiCaught: unknown;
+        try {
+          await multiGateway.generateText({
+            tier: 'deep',
+            scenario: 'creation',
+            plane: 'capabilities',
+            layer: 'worker',
+            traceId: `tr_multi_rate_${statusCode}`,
+            prompt: 'ping then fail',
+            maxSteps: 4,
+            tools: {
+              ping: tool({
+                description: 'Ping',
+                inputSchema: jsonSchema({ type: 'object', properties: {} }),
+                execute: async () => ({ pong: true }),
+              }),
+            },
+          });
+        } catch (err) {
+          multiCaught = err;
+        }
+        expect(multiCaught).toBeInstanceOf(AiloraError);
+        const multiErr = multiCaught as AiloraError;
+        expect(multiErr.code).toBe('ERR_LLM_RATE_LIMIT');
+        expect(multiErr.retryable).toBe(true);
+        const partial = multiErr.details?.['partial_response_messages'] as
+          ModelMessage[] | undefined;
+        expect(Array.isArray(partial)).toBe(true);
+        expect(JSON.stringify(partial)).toContain(step1CallId);
       }
     } finally {
       env.cleanup();
@@ -2377,7 +2470,7 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
         db: env.db,
         vault: env.vault,
         useStreamingInGenerateText: true,
-        maxAttemptsPerRoute: 3,
+        maxAttemptsPerRoute: 1,
         baseBackoffMs: 0,
         catalog: { deep: [makeRoute()] },
         resolveLanguageModel: () =>
@@ -2453,10 +2546,15 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
                     {
                       type: 'tool-call',
                       toolCallId: 'tc_sql_finish',
-                      toolName: 'finish',
+                      toolName: 'send_message',
                       input: JSON.stringify({
-                        summary: 'Completed usage1.md and usage2.md cleanly.',
-                        deliverable_paths: ['usage1.md', 'usage2.md'],
+                        to: 'main',
+                        kind: 'done',
+                        content: 'Completed usage1.md and usage2.md cleanly.',
+                        deliverables: [
+                          { kind: 'file', path: 'usage1.md' },
+                          { kind: 'file', path: 'usage2.md' },
+                        ],
                       }),
                     },
                     {

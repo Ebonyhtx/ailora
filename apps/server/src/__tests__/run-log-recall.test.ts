@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AiloraError,
   RECALL_RUN_LOGS_MAX_OUTPUT_BYTES,
-  RecallRunLogsInputSchema,
+  RecallInputSchema,
   assertToolAllowedForRole,
   getToolDefinition,
   toolsForProfileNames,
@@ -78,21 +78,21 @@ function insertStep(
 
 async function callTool(
   tools: ReturnType<typeof createInteractionAgentTools>,
-  input: unknown,
+  input: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
-  const tool = tools.recall_run_logs as unknown as {
+  const tool = tools.recall as unknown as {
     readonly execute?: (value: unknown) => Promise<unknown>;
   };
   expect(typeof tool.execute).toBe('function');
-  return (await tool.execute!(input)) as Record<string, unknown>;
+  return (await tool.execute!({ scope: 'runs', ...input })) as Record<string, unknown>;
 }
 
-describe('ADR-0078 recall_run_logs registry and schema', () => {
-  it('registers recall_run_logs only for main with read-only metadata and exact profile counts', () => {
-    const definition = getToolDefinition('recall_run_logs');
+describe('ADR-0078 recall(scope="runs") registry and schema', () => {
+  it('registers recall only for main with read-only metadata and exact profile counts', () => {
+    const definition = getToolDefinition('recall');
     expect(definition).toBeTruthy();
     expect(definition?.metadata).toMatchObject({
-      name: 'recall_run_logs',
+      name: 'recall',
       execution: 'inline',
       read_only: true,
       requires_approval: false,
@@ -103,21 +103,22 @@ describe('ADR-0078 recall_run_logs registry and schema', () => {
     });
     expect(definition?.mutating).toBe(false);
     expect(definition?.metadata.max_output_bytes).toBe(24_000);
+    expect(getToolDefinition('recall_run_logs')).toBeUndefined();
 
-    expect(toolsForProfileNames('main')).toHaveLength(18);
-    expect(toolsForProfileNames('main')).toContain('recall_episodes');
-    expect(toolsForProfileNames('main')).toContain('recall_run_logs');
-    expect(toolsForProfileNames('main')).toContain('present_setup_card');
-    expect(toolsForProfileNames('worker')).toHaveLength(34);
-    expect(toolsForProfileNames('worker')).not.toContain('recall_run_logs');
-    expect(toolsForProfileNames('verifier')).toHaveLength(11);
-    expect(toolsForProfileNames('verifier')).not.toContain('recall_run_logs');
+    expect(toolsForProfileNames('main')).toHaveLength(20);
+    expect(toolsForProfileNames('main')).toContain('recall');
+    expect(toolsForProfileNames('main')).toContain('present');
+    expect(toolsForProfileNames('main')).not.toContain('recall_run_logs');
+    expect(toolsForProfileNames('worker')).toHaveLength(25);
+    expect(toolsForProfileNames('worker')).not.toContain('recall');
+    expect(toolsForProfileNames('verifier')).toHaveLength(0);
+    expect(toolsForProfileNames('verifier')).not.toContain('recall');
 
-    expect(() => assertToolAllowedForRole('main', 'recall_run_logs')).not.toThrow();
+    expect(() => assertToolAllowedForRole('main', 'recall')).not.toThrow();
     for (const role of ['worker', 'verifier'] as const) {
       let caught: unknown;
       try {
-        assertToolAllowedForRole(role, 'recall_run_logs');
+        assertToolAllowedForRole(role, 'recall');
       } catch (error) {
         caught = error;
       }
@@ -127,40 +128,41 @@ describe('ADR-0078 recall_run_logs registry and schema', () => {
   });
 
   it('strictly validates bounded inputs and rejects SQL/path/regex fields and oversized values', () => {
-    const defaults = RecallRunLogsInputSchema.parse({});
-    expect(defaults).toEqual({ limit: 5, scope: 'thread' });
+    const defaults = RecallInputSchema.parse({ scope: 'runs' });
+    expect(defaults).toMatchObject({ scope: 'runs', thread_scope: 'thread' });
     expect(
-      RecallRunLogsInputSchema.parse({
+      RecallInputSchema.parse({
+        scope: 'runs',
         run_id: 'run_1',
         query: '京都三日',
         status: 'failed',
         after: '2026-12-20T08:00:00+08:00',
         before: '2026-12-21T00:00:00Z',
         limit: 8,
-        scope: 'all',
+        thread_scope: 'all',
       }),
-    ).toMatchObject({ run_id: 'run_1', limit: 8, scope: 'all' });
+    ).toMatchObject({ scope: 'runs', run_id: 'run_1', limit: 8, thread_scope: 'all' });
 
     const rejected = [
-      { sql: 'SELECT * FROM messages' },
-      { table: 'messages' },
-      { path: '/etc/passwd' },
-      { regex: '.*' },
-      { query: 'a'.repeat(201) },
-      { query: '' },
-      { limit: 0 },
-      { limit: 9 },
-      { limit: 2.5 },
-      { status: 'completed' },
-      { run_id: '../run_1' },
-      { run_id: 'run 1' },
-      { after: '2026-12-20T08:00:00' },
-      { before: 'not-a-date' },
-      { scope: 'everywhere' },
-      { query: 'ok', unexpected: true },
+      { scope: 'runs', sql: 'SELECT * FROM messages' },
+      { scope: 'runs', table: 'messages' },
+      { scope: 'runs', path: '/etc/passwd' },
+      { scope: 'runs', regex: '.*' },
+      { scope: 'runs', query: 'a'.repeat(201) },
+      { scope: 'runs', query: '' },
+      { scope: 'runs', limit: 0 },
+      { scope: 'runs', limit: 21 },
+      { scope: 'runs', limit: 2.5 },
+      { scope: 'runs', status: 'completed' },
+      { scope: 'runs', run_id: '../run_1' },
+      { scope: 'runs', run_id: 'run 1' },
+      { scope: 'runs', after: '2026-12-20T08:00:00' },
+      { scope: 'runs', before: 'not-a-date' },
+      { scope: 'runs', thread_scope: 'everywhere' },
+      { scope: 'runs', query: 'ok', unexpected: true },
     ];
     for (const input of rejected) {
-      expect(RecallRunLogsInputSchema.safeParse(input).success).toBe(false);
+      expect(RecallInputSchema.safeParse(input).success).toBe(false);
     }
   });
 });
@@ -281,7 +283,7 @@ describe('ADR-0078 recall_run_logs filtering, scope and ordering', () => {
       expect(threadOnly.logs).toEqual([]);
       const allScope = (await callTool(tools, {
         query: '分支',
-        scope: 'all',
+        thread_scope: 'all',
       })) as unknown as RecallRunLogsResult;
       expect(allScope.logs.map((log) => log.run_id)).toEqual(['run_branch_1']);
 
@@ -513,8 +515,9 @@ describe('ADR-0078 recall_run_logs redaction, truncation and untrusted wrapping'
     expect(invalid).toMatchObject({
       ok: false,
       error_code: 'ERR_VALIDATION',
-      error: 'Invalid recall_run_logs parameters',
+      retryable: false,
     });
+    expect(String(invalid['error'] ?? '')).toBeTruthy();
     expect(invalid).not.toHaveProperty('stack');
 
     db.close();
@@ -523,7 +526,7 @@ describe('ADR-0078 recall_run_logs redaction, truncation and untrusted wrapping'
       ok: false,
       error_code: 'ERR_RECALL_RUN_LOGS',
       error: 'Run log recall unavailable',
-      logs: [],
+      retryable: true,
     });
     expect(JSON.stringify(failed)).not.toContain('stack');
   });

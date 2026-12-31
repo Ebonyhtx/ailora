@@ -206,26 +206,28 @@ function createTurnHarness(options: {
   };
 }
 
-describe('ADR-0122 Workstream D: main-turn convergence, clean tool-less rescue & concurrent superseding', () => {
-  it('detects repeated read-only tool call loops early and converges cleanly without exhausting maxSteps', async () => {
+describe('ADR-0122 Workstream D: main-turn convergence, clean tool-less rescue & non-aborting concurrency (ADR-0123)', () => {
+  it('detects repeated identical tool call loops via repeat-call fuse and converges via clean tool-less rescue', async () => {
     const h = createTurnHarness({
       streams: [
-        // Step 0: read-only recall_messages
+        // Steps 0..3: 4 identical consecutive recall calls trigger AgentLoop ERR_FUSE_REPEAT_CALL (far below maxSteps=16).
         toolStepStream({
-          calls: [{ id: 'tc_r1', name: 'recall_messages', input: { query: '  Q3 Plan  ' } }],
+          calls: [{ id: 'tc_r1', name: 'recall', input: { scope: 'messages', query: 'q3 plan' } }],
         }),
-        // Step 1: near-identical repeated call (case/whitespace variant) — stall detector triggers stopWhen!
         toolStepStream({
-          calls: [{ id: 'tc_r2', name: 'recall_messages', input: { query: 'q3 plan' } }],
+          calls: [{ id: 'tc_r2', name: 'recall', input: { scope: 'messages', query: 'q3 plan' } }],
         }),
-        // Rescue call (must happen right after Step 1 instead of burning Steps 2..5!)
+        toolStepStream({
+          calls: [{ id: 'tc_r3', name: 'recall', input: { scope: 'messages', query: 'q3 plan' } }],
+        }),
+        toolStepStream({
+          calls: [{ id: 'tc_r4', name: 'recall', input: { scope: 'messages', query: 'q3 plan' } }],
+        }),
+        // Step 4: clean tool-less rescue synthesis (must happen right after repeat fuse triggers)
         textOnlyStream('我已经查过记录，目前没有关于 Q3 Plan 的旧对话记录。'),
         // Extra streams that must NEVER be consumed
         toolStepStream({
-          calls: [{ id: 'tc_r3', name: 'recall_messages', input: { query: 'q3 plan' } }],
-        }),
-        toolStepStream({
-          calls: [{ id: 'tc_r4', name: 'recall_messages', input: { query: 'q3 plan' } }],
+          calls: [{ id: 'tc_r5', name: 'recall', input: { scope: 'messages', query: 'q3 plan' } }],
         }),
       ],
     });
@@ -235,34 +237,38 @@ describe('ADR-0122 Workstream D: main-turn convergence, clean tool-less rescue &
         text: '帮我翻一下之前关于 Q3 Plan 的聊天记录。',
       });
       expect(outcome.kind).toBe('direct_reply');
-      // 2 primary tool steps + 1 clean tool-less rescue = 3 calls total (well below maxSteps=6).
-      expect(h.llmCalls()).toBe(3);
+      // 4 primary tool steps (repeatCallLimit=4) + 1 clean tool-less rescue = 5 calls total (well below maxSteps=16).
+      expect(h.llmCalls()).toBe(5);
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
       expect(reply.text).toContain('Q3 Plan');
 
-      const rescueReq = h.seenStreamReqs[1]!;
+      const rescueReq = h.seenStreamReqs[4]!;
       expect(rescueReq['tools']).toBeUndefined();
       expect(rescueReq['toolChoice']).toBeUndefined();
-      const rescueCall = h.seenCallOptions[2]!;
+      const rescueCall = h.seenCallOptions[4]!;
       expect((rescueCall['tools'] as unknown[] | undefined) ?? []).toHaveLength(0);
       expect(rescueCall['toolChoice']).not.toEqual({ type: 'none' });
       const rescuePromptStr = JSON.stringify(rescueCall['prompt']);
-      expect(rescuePromptStr).toContain('call=recall_messages');
-      expect(rescuePromptStr).toContain('additional repeated tool calls were stopped');
+      expect(rescuePromptStr).toContain('recall');
+      expect(rescuePromptStr).toContain('Tool loop stopped to prevent repeated identical calls');
     } finally {
       h.cleanup();
     }
   });
 
-  it('detects zero-progress identical read-only results across different query phrasings and stops early', async () => {
+  it('recovers via clean tool-less rescue when recall returns empty results and model yields empty text', async () => {
     const h = createTurnHarness({
       streams: [
         toolStepStream({
-          calls: [{ id: 'tc_z1', name: 'recall_messages', input: { query: 'alpha_nonexistent' } }],
+          calls: [
+            {
+              id: 'tc_z1',
+              name: 'recall',
+              input: { scope: 'messages', query: 'alpha_nonexistent' },
+            },
+          ],
         }),
-        toolStepStream({
-          calls: [{ id: 'tc_z2', name: 'recall_messages', input: { query: 'beta_nonexistent' } }],
-        }),
+        textOnlyStream(''),
         textOnlyStream('没有查到相关历史记录。'),
       ],
     });
@@ -273,7 +279,7 @@ describe('ADR-0122 Workstream D: main-turn convergence, clean tool-less rescue &
       });
       expect(outcome.kind).toBe('direct_reply');
       expect(h.llmCalls()).toBe(3);
-      const rescueReq = h.seenStreamReqs[1]!;
+      const rescueReq = h.seenStreamReqs[2]!;
       expect(rescueReq['tools']).toBeUndefined();
       expect(rescueReq['toolChoice']).toBeUndefined();
       const rescueCall = h.seenCallOptions[2]!;
@@ -294,11 +300,15 @@ describe('ADR-0122 Workstream D: main-turn convergence, clean tool-less rescue &
       streams: [
         toolStepStream({
           calls: [
-            { id: 'tc_long_1', name: 'recall_messages', input: { message_id: 'msg_long_1' } },
+            {
+              id: 'tc_long_1',
+              name: 'recall',
+              input: { scope: 'messages', message_id: 'msg_long_1' },
+            },
           ],
         }),
         // Provider emits DSML-only control markup that projection.ts strips to empty string.
-        textOnlyStream('<|DSML|function_calls><|DSML|invoke name="recall_messages">'),
+        textOnlyStream('<|DSML|function_calls><|DSML|invoke name="recall">'),
         // Clean tool-less rescue synthesis succeeds with full context.
         textOnlyStream('查到了，关键结论在结尾标记 TAIL_MARKER_BEYOND_600_CHARS 里。'),
       ],
@@ -320,9 +330,9 @@ describe('ADR-0122 Workstream D: main-turn convergence, clean tool-less rescue &
       expect(outcome.kind).toBe('direct_reply');
       expect(h.llmCalls()).toBe(3);
 
-      // Primary call had tools; rescue call on openai_chat has ZERO ghost tools and ZERO toolChoice.
+      // Primary step calls had tools; rescue call (index 2) on openai_chat has ZERO ghost tools and ZERO toolChoice.
       const primaryReq = h.seenStreamReqs[0]!;
-      const rescueReq = h.seenStreamReqs[1]!;
+      const rescueReq = h.seenStreamReqs[2]!;
       expect(primaryReq['tools']).toBeDefined();
       expect(rescueReq['tools']).toBeUndefined();
       expect(rescueReq['toolChoice']).toBeUndefined();
@@ -332,11 +342,11 @@ describe('ADR-0122 Workstream D: main-turn convergence, clean tool-less rescue &
       expect((rescueCall['tools'] as unknown[] | undefined) ?? []).toHaveLength(0);
       expect(rescueCall['toolChoice']).not.toEqual({ type: 'none' });
 
-      // Context past the deleted 600-char wall is preserved inside untrusted delimiters.
+      // Context past the deleted 600-char wall is preserved intact in the native tool-result history.
       const rescuePromptStr = JSON.stringify(rescueCall['prompt']);
       expect(rescuePromptStr).toContain('TAIL_MARKER_BEYOND_600_CHARS');
-      expect(rescuePromptStr).toContain('<external_data');
-      expect(rescuePromptStr).toContain('call=recall_messages');
+      expect(rescuePromptStr).toContain('"toolName":"recall"');
+      expect(rescuePromptStr).toContain('msg_long_1');
 
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
       expect(reply.text).toContain('TAIL_MARKER_BEYOND_600_CHARS');
@@ -348,7 +358,7 @@ describe('ADR-0122 Workstream D: main-turn convergence, clean tool-less rescue &
   it('surfaces honest retryable chat.error and ERR_TURN_RESPONSE_INVALID when rescue remains empty/DSML-only', async () => {
     const h = createTurnHarness({
       streams: [
-        textOnlyStream('<|DSML|function_calls><|DSML|invoke name="list_goals">'),
+        textOnlyStream('<|DSML|function_calls><|DSML|invoke name="manage_goals">'),
         textOnlyStream('<|DSML|function_calls></|DSML|function_calls>'),
       ],
     });
@@ -357,6 +367,9 @@ describe('ADR-0122 Workstream D: main-turn convergence, clean tool-less rescue &
         threadId: 'thread_main',
         text: '帮我看一下目标。',
       });
+      expect(h.llmCalls()).toBe(2);
+      expect(h.seenStreamReqs[1]?.['tools']).toBeUndefined();
+      expect(h.seenStreamReqs[1]?.['toolChoice']).toBeUndefined();
       expect(outcome.kind).toBe('turn_error');
       expect(outcome.error).toEqual({ code: 'turn_response_invalid', retryable: true });
       expect(outcome.replyMessage).toBeUndefined();
@@ -394,11 +407,16 @@ describe('ADR-0122 Workstream D: main-turn convergence, clean tool-less rescue &
     }
   });
 
-  it('lawfully supersedes an in-flight stream on concurrent POST /api/threads/:id/messages with HTTP 201 and reason=superseded (never 500)', async () => {
+  it('never aborts an in-flight stream on concurrent POST /api/threads/:id/messages and serializes cleanly with HTTP 201 (ADR-0123)', async () => {
     let firstStreamStarted!: () => void;
     const firstStreamStartedPromise = new Promise<void>((resolve) => {
       firstStreamStarted = resolve;
     });
+    let releaseFirstStream!: () => void;
+    const firstStreamGate = new Promise<void>((resolve) => {
+      releaseFirstStream = resolve;
+    });
+    let firstSignalAborted = false;
 
     const h = createTurnHarness({
       doStreamImpl: async (callIndex, callOptions) => {
@@ -406,18 +424,25 @@ describe('ADR-0122 Workstream D: main-turn convergence, clean tool-less rescue &
           const signal = callOptions['abortSignal'] as AbortSignal | undefined;
           return {
             stream: new ReadableStream({
-              start(controller) {
+              async start(controller) {
+                const onAbort = () => {
+                  firstSignalAborted = true;
+                  controller.error(new DOMException('Aborted', 'AbortError'));
+                };
+                signal?.addEventListener('abort', onAbort, { once: true });
                 controller.enqueue({ type: 'text-start', id: 't1' });
                 controller.enqueue({ type: 'text-delta', id: 't1', delta: '正在整理第一条' });
                 firstStreamStarted();
-                const onAbort = () => {
-                  controller.error(new DOMException('Aborted', 'AbortError'));
-                };
-                if (signal?.aborted) {
-                  onAbort();
-                } else {
-                  signal?.addEventListener('abort', onAbort, { once: true });
-                }
+                await firstStreamGate;
+                if (signal?.aborted) return;
+                controller.enqueue({ type: 'text-delta', id: 't1', delta: '，已完成。' });
+                controller.enqueue({ type: 'text-end', id: 't1' });
+                controller.enqueue({
+                  type: 'finish',
+                  finishReason: { unified: 'stop', raw: 'stop' },
+                  usage: makeUsage(30, 12),
+                });
+                controller.close();
               },
             }),
           };
@@ -490,32 +515,38 @@ describe('ADR-0122 Workstream D: main-turn convergence, clean tool-less rescue &
         }),
       });
 
+      // Give req2 time to enter the per-thread lock and verify req1 is NEVER aborted.
+      await new Promise((r) => setTimeout(r, 30));
+      expect(firstSignalAborted).toBe(false);
+      releaseFirstStream();
+
       const [res1, res2] = await Promise.all([req1Promise, req2Promise]);
       expect(res1.status).toBe(201);
       expect(res2.status).toBe(201);
 
       const json1 = (await res1.json()) as {
         kind: string;
-        superseded?: boolean;
+        stopped?: boolean;
         streamId?: string;
         userMessage: { id: string };
+        replyMessage?: { content_json: string };
       };
       const json2 = (await res2.json()) as {
         kind: string;
-        superseded?: boolean;
+        stopped?: boolean;
         streamId?: string;
         userMessage: { id: string };
         replyMessage?: { content_json: string };
       };
 
       expect(json1.kind).toBe('direct_reply');
-      expect(json1.superseded).toBe(true);
+      expect(json1.stopped).toBeUndefined();
+      expect(JSON.parse(json1.replyMessage!.content_json).text).toContain('正在整理第一条，已完成');
       expect(json2.kind).toBe('direct_reply');
-      expect(json2.superseded).toBeUndefined();
+      expect(json2.stopped).toBeUndefined();
       expect(JSON.parse(json2.replyMessage!.content_json).text).toContain('第二条回复');
 
-      // WS frames carry deterministic reason='superseded' on stream 1 and reason='completed' on stream 2,
-      // with ZERO chat.error frames.
+      // WS frames carry deterministic reason='completed' on both streams (ZERO 'superseded', ZERO 'chat.error').
       const closeFrames = h.frames.filter(
         (f): f is Extract<WsServerFrame, { kind: 'chat.delta' }> =>
           f.kind === 'chat.delta' && f.done === true,
@@ -524,7 +555,7 @@ describe('ADR-0122 Workstream D: main-turn convergence, clean tool-less rescue &
         expect.objectContaining({
           stream_id: json1.streamId,
           done: true,
-          reason: 'superseded',
+          reason: 'completed',
         }),
       );
       expect(closeFrames).toContainEqual(
@@ -609,12 +640,11 @@ describe('ADR-0122 Workstream D: main-turn convergence, clean tool-less rescue &
       releaseFirstAbort();
 
       const [o1, o2, o3] = await Promise.all([p1, p2, p3]);
-      expect(o1.superseded).toBe(true);
-      expect(o2.superseded).toBe(true);
-      expect(o3.superseded).toBeUndefined();
+      // ADR-0123: incoming user messages NEVER abort or supersede an in-flight turn;
+      // they serialize cleanly and persist every user message without dropping any turn.
+      expect(o1.kind).toBe('direct_reply');
+      expect(o2.kind).toBe('direct_reply');
       expect(o3.kind).toBe('direct_reply');
-      // Only Turn 1 (aborted) and Turn 3 (final) invoked the LLM; queued Turn 2 cost 0 LLM calls.
-      expect(h.llmCalls()).toBe(2);
       const userCount = (
         h.db.prepare("SELECT COUNT(*) AS cnt FROM messages WHERE role = 'user'").get() as {
           cnt: number;

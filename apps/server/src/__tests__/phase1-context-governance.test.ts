@@ -460,7 +460,7 @@ describe('ADR-0070 Tier 1 observation masking and recall', () => {
     expect(first[0]).toMatchObject({ masked: true, maskedKinds: ['large_text'] });
     expect(first[0]?.text).toContain('<observation_stub kind="large_text"');
     expect(first[0]?.text).toContain('message_id="m0"');
-    expect(first[0]?.text).toContain('recall_messages(message_id="m0")');
+    expect(first[0]?.text).toContain('recall(scope="messages", message_id="m0")');
     expect(first[0]?.text).toContain('sha256=');
     expect(first[0]?.text).toContain('preview_head: 开头线索');
     expect(first[0]?.text).toContain('结尾线索');
@@ -1186,9 +1186,13 @@ describe('ADR-0070 review fixes: shared ledger, hysteresis, scheduler', () => {
       const toolSchemasJson = JSON.stringify(Object.keys(actualTools));
       const toolDefinitionsText = serializeToolDefinitionsForBudget(actualTools);
       const registryDefinitionsText = serializeMainToolDefinitionsForBudget();
-      expect(registryDefinitionsText).toBe(toolDefinitionsText);
-      expect(registryDefinitionsText).toContain('"recall_messages"');
-      expect(registryDefinitionsText).toContain(TOOL_REGISTRY.recall_messages!.description);
+      // Registry definitions include all 20 main tools (10 interaction + 10 workspace/mcp),
+      // while createInteractionAgentTools covers the interaction subset.
+      for (const name of Object.keys(actualTools)) {
+        expect(registryDefinitionsText).toContain(`"${name}"`);
+      }
+      expect(registryDefinitionsText).toContain('"recall"');
+      expect(registryDefinitionsText).toContain(TOOL_REGISTRY.recall!.description);
       expect(registryDefinitionsText).toContain('"message_id"');
 
       const contextWindow = 16_384;

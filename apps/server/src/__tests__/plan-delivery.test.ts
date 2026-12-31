@@ -736,12 +736,20 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
         lines: 3,
         paragraphs: 2,
       });
+      // When no sandbox is attached, shell is structurally omitted from worker tools.
+      expect(tools.shell).toBeUndefined();
+      // Even if sandboxAvailable is flagged without a sandboxClient, unavailable shell never
+      // records a failed step in Footprint.
       const beforeSteps = (
         h.db.prepare('SELECT COUNT(*) AS cnt FROM run_steps WHERE run_id = ?').get(run.id) as {
           cnt: number;
         }
       ).cnt;
-      const shellRes = (await exec(tools.shell, {
+      const { tools: sandboxFlaggedTools } = createBuiltinWorkerTools(spec, {
+        ...ctx,
+        sandboxAvailable: true,
+      });
+      const shellRes = (await exec(sandboxFlaggedTools.shell, {
         command: 'python3 -c "print(1)"',
       })) as { ok: boolean; unavailable?: boolean; error?: string };
       expect(shellRes.ok).toBe(false);
@@ -885,6 +893,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
         key: 'wave2:delivery',
         title: '写三份文档',
         workerLabel: 'Ailora',
+        workerRole: 'subagent',
       });
       await worker.drainQueuedRuns(3);
       // Sole presentation exit: subagent posts zero direct chat bubbles; handoff carries artifacts.
@@ -902,7 +911,11 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       expect(handoff.artifacts.every((it) => Boolean(it.library_item_id))).toBe(true);
 
       publishCount = 10;
-      const run10 = spawnBasicRun(runStore, { key: 'wave2:delivery10', title: '写十份文档' });
+      const run10 = spawnBasicRun(runStore, {
+        key: 'wave2:delivery10',
+        title: '写十份文档',
+        workerRole: 'subagent',
+      });
       await worker.drainQueuedRuns(3);
       const handoffRow10 = h.db
         .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')
@@ -1052,7 +1065,11 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
         dataDir: h.dir,
         workerRegistry: registry,
       });
-      const run = spawnBasicRun(runStore, { key: 'wave2:dedupe-delivery', title: '写一篇文章' });
+      const run = spawnBasicRun(runStore, {
+        key: 'wave2:dedupe-delivery',
+        title: '写一篇文章',
+        workerRole: 'subagent',
+      });
       await worker.drainQueuedRuns(3);
       const handoffRow = h.db
         .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')

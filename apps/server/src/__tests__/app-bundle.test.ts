@@ -1100,7 +1100,9 @@ describe('bundle publication bridge and deterministic acceptance', () => {
 
       // Tampered stored blob fails deterministic bundle integrity verification.
       writeFileSync(join(stored.bundleDirAbs, 'blobs', stored.files[0]!.sha256), Buffer.from('x'));
-      expect(() => verifyStoredBundle(root, stored.storagePath, stored.manifestJson)).toThrow();
+      const tampered = verifyStoredBundle(root, stored.storagePath, stored.manifestJson);
+      expect(tampered.ok).toBe(false);
+      expect(tampered.errors.length).toBeGreaterThan(0);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
