@@ -1427,9 +1427,17 @@ export async function runDivergentLiveScenarios({
         await composer.fill('补充一句：优先列出核心结论和异常项');
 
         const stopBtn = page.locator('button[data-streaming-stop="true"]');
-        const sendBtn = page.locator('button[data-streaming-interrupt="true"]');
+        const sendBtn = page.locator('button[data-streaming-queue="true"]');
         await stopBtn.waitFor({ state: 'visible', timeout: 10_000 });
         await sendBtn.waitFor({ state: 'visible', timeout: 10_000 });
+        const legacyInterruptCount = await page
+          .locator('button[data-streaming-interrupt="true"]')
+          .count();
+        if (legacyInterruptCount !== 0) {
+          throw new Error(
+            `S22 ${label}: retired data-streaming-interrupt button must not appear under ADR-0123 async inbox`,
+          );
+        }
         await page.evaluate(
           () =>
             new Promise((resolve) =>
@@ -1450,7 +1458,7 @@ export async function runDivergentLiveScenarios({
           const pillWrap = pillCard?.parentElement ?? null;
           const composerPill = document.querySelector('.composer-pill');
           const stopEl = document.querySelector('button[data-streaming-stop="true"]');
-          const sendEl = document.querySelector('button[data-streaming-interrupt="true"]');
+          const sendEl = document.querySelector('button[data-streaming-queue="true"]');
           const videoRect = videoCard?.getBoundingClientRect();
           const videoElRect = videoEl?.getBoundingClientRect();
           const captionRect = captionEl?.getBoundingClientRect();

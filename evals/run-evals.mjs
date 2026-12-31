@@ -2,60 +2,72 @@
 /**
  * Ailora deterministic runtime-contract eval runner (24 offline gates).
  *
- * Runs the same gates as `local-harness.mjs` directly in-process without Promptfoo or network
- * access. Each gate imports the real built server/protocol modules from `apps/server/dist` and
- * `packages/protocol/dist` and checks one architectural invariant (ADR-0021..0029/0046/0053/0116).
+ * Runs the same gates as `local-harness.mjs` directly in-process without network or LLM calls.
+ * Each gate imports the real built server/protocol modules from `apps/server/dist` and
+ * `packages/protocol/dist` and verifies one ADR-0123 Stage 0.2 / security / runtime invariant.
  */
 
 import { gates } from './local-harness.mjs';
 
 const cases = [
   {
-    name: '01 Turn control: only explicit /run and /stop leave direct conversation; retired /spark is ordinary text',
+    name: '01 Turn control: only explicit /stop (/cancel) and /pause leave direct conversation; retired /spark and /run are ordinary direct text',
     gate: 'turn_control',
     check: (r) =>
       r.spark_kind === 'direct' &&
       r.spark_has_intent === false &&
-      r.run_kind === 'run' &&
-      r.run_intent === '整理三份仓库报告' &&
+      r.run_kind === 'direct' &&
       r.stop_kind === 'stop' &&
+      r.cancel_kind === 'stop' &&
+      r.pause_kind === 'pause' &&
       r.ordinary_kind === 'direct',
   },
   {
-    name: '02 Action receipt ledger records unforgeable ok/awaiting/failed receipts, skips dry runs, and drops strict JSON direct-turn wrapper & runtime fallback copy',
+    name: '02 Action receipt ledger records unforgeable ok/awaiting/failed receipts for converged ADR-0123 tools, skips dry-run/read-only actions, and drops legacy turn wrappers',
     gate: 'action_receipt_contract',
     check: (r) =>
       r.ok_receipt_attached === true &&
       r.awaiting_receipt_attached === true &&
       r.failed_receipt_attached === true &&
       r.dry_run_skipped === true &&
+      r.list_subagents_skipped === true &&
       r.persisted_count_matches === true &&
       r.runtime_confirmation_removed === true &&
       r.direct_json_contract_removed === true,
   },
   {
-    name: '03 Turn tool profile stays read/present/delegate only (no write/edit/shell/external)',
-    gate: 'chat_tool_boundary',
+    name: '03 Main converged toolset: exact 19 base / 20 max (+ deferred mcp), zero dual-registration/verifier tools, <= 5,000 fixed prefix token budget',
+    gate: 'main_converged_toolset_and_prefix_budget',
     check: (r) =>
-      r.has_delegate_worker === true &&
-      r.rejects_write_in_turn === true &&
-      r.rejects_shell_in_turn === true &&
-      r.keeps_inline_memory_tools === true &&
-      r.delegate_idempotency === 'required' &&
-      Array.isArray(r.external_conversation_tools) &&
-      r.external_conversation_tools.length === 0,
+      r.total_active_tools === 33 &&
+      r.zero_deprecated_tools === true &&
+      r.zero_verifier_tools === true &&
+      r.zero_legacy_tools === true &&
+      r.main_base_count === 19 &&
+      r.main_with_mcp_count === 20 &&
+      r.shell_hidden_without_sandbox === true &&
+      r.specialist_tools_excluded_from_main === true &&
+      r.prefix_base_within_budget === true &&
+      r.prefix_with_mcp_within_budget === true,
   },
   {
-    name: '04 Delegation schema: strict standalone brief, two-layer nesting depth <= 1',
-    gate: 'delegate_brief_schema',
+    name: '04 Subagent templates & schemas: strict spawn/send/manage schemas, depth <= 1, 4 specialist templates (research 7/8, worker 22/23, browser 8, email 4), custom subtraction & <= 1,200-token persona-free prefix',
+    gate: 'subagent_templates_and_custom_boundary',
     check: (r) =>
-      r.valid_brief === true &&
+      r.valid_spawn === true &&
       r.rejects_unknown_field === true &&
       r.rejects_empty_goal === true &&
-      r.max_task_depth === 1,
+      r.rejects_reserved_templates === true &&
+      r.max_subagent_depth === 1 &&
+      r.research_counts_ok === true &&
+      r.worker_counts_ok === true &&
+      r.browser_count_ok === true &&
+      r.email_strict_least_privilege === true &&
+      r.custom_subtracts_forbidden_and_keeps_send_message === true &&
+      r.subagent_prefixes_lean_and_persona_free === true,
   },
   {
-    name: '05 Shared working charter is injected and carries current cross-domain rules',
+    name: '05 Main agent self-knowledge contract injects 7-principle working charter and reflects ADR-0123 converged tool/subagent model without legacy verifier/delegate copy',
     gate: 'prompt_charter_contract',
     check: (r) =>
       r.injected_in_agent_contract === true &&
@@ -64,7 +76,8 @@ const cases = [
       r.verify_with_instrument === true &&
       r.long_horizon_state === true &&
       r.truthful_reporting === true &&
-      r.acceptance_criteria_check_only === true &&
+      r.mentions_converged_subagent_and_delivery_contract === true &&
+      r.zero_legacy_delegate_or_verifier_copy === true &&
       r.principle_count === 7,
   },
   {
@@ -89,9 +102,11 @@ const cases = [
       r.limit_rejected === true,
   },
   {
-    name: '08 Worker read stats; unavailable shell records no step; web policy gates worker tools',
+    name: '08 Worker read stats, sandbox-hidden/unavailable shell with zero failed step, verifier role retired, and web_fetch policy gating',
     gate: 'worker_read_stats_and_shell',
     check: (r) =>
+      r.verifier_role_rejected === true &&
+      r.shell_hidden_when_sandbox_unavailable === true &&
       r.write_ok === true &&
       r.stats.chars === 11 &&
       r.stats.non_whitespace_chars === 9 &&
@@ -108,14 +123,21 @@ const cases = [
       r.web_allowed_called_once === true,
   },
   {
-    name: '09 Layer 0 carrier floor is deterministic (no LLM), checks real carrier facts, and blocks missing/malformed artifacts',
-    gate: 'acceptance_reads_deliverables',
+    name: '09 Adaptive 5-modality unified read: text/library://, PDF native vs fallback, image native vs openai_chat visual queue vs text-only, audio ASR, video contact sheet & traversal guard',
+    gate: 'adaptive_multimodal_read_contract',
     check: (r) =>
-      r.deterministic_passed === true &&
-      r.model_calls === 0 &&
-      r.missing_artifact_blocks === true &&
-      r.malformed_carrier_blocks === true &&
-      r.criteria_checks_present === true,
+      r.text_paged_ok === true &&
+      r.library_uri_ok === true &&
+      r.traversal_blocked === true &&
+      r.pdf_native_ok === true &&
+      r.pdf_fallback_ok === true &&
+      r.image_native_anthropic_ok === true &&
+      r.image_openai_chat_visual_queue_ok === true &&
+      r.image_text_only_honest_ok === true &&
+      r.image_vision_fallback_ok === true &&
+      r.audio_local_asr_ok === true &&
+      r.video_contact_sheet_vision_ok === true &&
+      r.video_text_only_skipped_ok === true,
   },
   {
     name: '10 High-risk approvals restrict allowed scopes strictly to once',
@@ -206,32 +228,30 @@ const cases = [
     check: (r) => r.ordinary_archived === true && r.approval_capsule === true,
   },
   {
-    name: '19 Fast-track reconciliation matrix: zero-artifact R-NONE-01, smoke-verified HTML & docs promotion, source_code R-EVAL-01, app_bundle/deep locks',
-    gate: 'fast_track_reconcile_matrix',
+    name: '19 Four-lane decoupling: Lane 1 inbox priority/dedupe, Lane 2 interactive cap 6, Lane 3 priority=100 reminders & isolated Cron cap 2 (+ [NO_REPLY]), Lane 4 paused-run non-starvation',
+    gate: 'four_lane_decoupling_contract',
     check: (r) =>
-      r.zero_artifact_research_none === true &&
-      r.html_promotes_from_eval_01 === true &&
-      r.html_interactive_flags_still_fast_track === true &&
-      r.html_cross_or_fact_check_stays_eval === true &&
-      r.html_promotes_from_eval_fc_01 === true &&
-      r.markdown_single_promotes_from_fc === true &&
-      r.markdown_multi_promotes_from_fc === true &&
-      r.source_code_inferred_and_routed_eval === true &&
-      r.app_bundle_never_downgrades === true &&
-      r.deep_verify_never_downgrades === true,
+      r.constants_ok === true &&
+      r.reminder_jumps_to_head === true &&
+      r.inbox_dedupe_ok === true &&
+      r.interactive_cap_enforced === true &&
+      r.cron_lane_isolated_and_capped === true &&
+      r.no_reply_suppressed === true &&
+      r.paused_run_does_not_starve_reflection === true,
   },
   {
-    name: '20 Human-gate orthogonality: local aesthetic guidance auto-delivers; human-only/checkpoint/external block; preapproved non-email + local report passes fail-closed',
-    gate: 'human_gate_orthogonality',
+    name: '20 Fail-closed inbound_email taint isolation: strips memory/goals/plugins/mcp/save_skill/git, blocks present(kind=setup), blocks acp/a2a & cross-taint control, forces shell ask, blocks Steward claims, wraps untrusted email',
+    gate: 'inbound_email_taint_isolation',
     check: (r) =>
-      r.local_html_auto_delivers === true &&
-      r.local_markdown_auto_delivers === true &&
-      r.human_only_image_requires_human === true &&
-      r.declared_checkpoint_requires_human === true &&
-      r.unapproved_external_requires_human === true &&
-      r.preapproved_non_email_with_local_report === true &&
-      r.pending_approval_fails_closed === true &&
-      r.unbacked_auto_allowed_fails_closed === true,
+      r.main_tools_stripped === true &&
+      r.subagent_tools_stripped === true &&
+      r.present_setup_blocked === true &&
+      r.agent_loop_present_setup_blocked === true &&
+      r.acp_a2a_blocked === true &&
+      r.cross_taint_control_blocked === true &&
+      r.shell_requires_ask_on_email === true &&
+      r.steward_claims_skipped === true &&
+      r.email_prompt_wrapped_untrusted === true,
   },
   {
     name: '21 Live activity schema (zero subagent prose leak), RunLiveActivityRegistry throttling, and WatchObserver honest stall detection + liveness auto-resolve',
@@ -248,21 +268,27 @@ const cases = [
       r.direct_resolve_liveness_works === true,
   },
   {
-    name: '22 Evaluator decoupling & preview refs: 128KB preview cap, bounded oversized frozen_preview ref, light/standard balanced+quick binding, criterion_id matching',
-    gate: 'evaluator_decoupling_and_preview_refs',
+    name: '22 Sole Presentation Exit, fork anti-400 tool sanitization (role=user, <= 16 msgs / <= 24,000 tok), explicit publish boundary, and SHA-256 ERR_FILE_CONFLICT',
+    gate: 'sole_presentation_and_fork_anti400',
     check: (r) =>
-      r.preview_limit_is_128kb === true &&
-      r.oversized_mints_bounded_preview_ref === true &&
-      r.light_standard_binding_uses_balanced_quick === true &&
-      r.verdict_matches_by_criterion_id === true,
+      r.sole_presentation_zero_user_rows === true &&
+      r.subagent_inbox_wakeup_and_agent_msg === true &&
+      r.subagent_non_main_target_denied === true &&
+      r.fork_user_aligned_and_bounded === true &&
+      r.fork_zero_unknown_tool_calls === true &&
+      r.fork_allowed_tool_preserved === true &&
+      r.fork_secrets_redacted === true &&
+      r.publish_rejects_scratch_and_publishes_deliverable === true &&
+      r.fs_sha256_conflict_409 === true,
   },
   {
-    name: '23 Active-turn openai_chat reasoning replay preservation, 20m/64MiB stream OOM ceilings, and zero-false-positive degenerate repetition detector',
+    name: '23 Active-turn openai_chat reasoning replay, 100% user-selected reasoning_effort (zero silent downgrade), 20m/64MiB stream OOM ceilings, and zero-false-positive degenerate detector',
     gate: 'same_turn_reasoning_and_degenerate_detector',
     check: (r) =>
       r.active_turn_reasoning_preserved === true &&
       r.prior_turn_reasoning_stripped === true &&
       r.cross_model_active_reasoning_stripped === true &&
+      r.user_reasoning_effort_preserved_all_scenarios === true &&
       r.stream_oom_ceilings_updated === true &&
       r.catches_periodic_loop === true &&
       r.zero_false_positive_rich_html === true &&
