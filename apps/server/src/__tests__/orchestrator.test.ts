@@ -2,22 +2,26 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { AiloraError } from '@ailora/protocol';
+import { AiloraError, MAX_ACTIVE_CRON_SUBAGENTS, REMINDER_INBOX_PRIORITY } from '@ailora/protocol';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
+import { listThreadInbox } from '../db/thread-inbox-store.js';
 import { ModelGateway } from '../llm/index.js';
 import {
-  BUILT_IN_SOPS,
+  ROUTINE_PRESETS,
+  RoutineInboxEmitter,
   RunWorker,
   ConcurrentRunPool,
   RoutineScheduler,
   RouterSignalBus,
   RunStore,
   computeNextCronTimestamp,
+  countActiveCronSubagents,
   describeCronScheduleZh,
   enforceWatchdogFindings,
+  hasCronLaneCapacity,
   inspectActiveRunsReadOnly,
 } from '../orchestrator/index.js';
-import { SealedVault } from '../vault/index.js';
+import { WorkerRegistry, type WorkerAdapter } from '../worker/index.js';
 
 describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, Scheduler)', () => {
   it('spawns idempotent runs, validates built-in routine flows, and trips circuit breaker at 3', async () => {
@@ -53,20 +57,19 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
       expect(spawned2.created).toBe(false);
       expect(spawned2.run.id).toBe(spawned1.run.id);
 
-      // Built-in routine flows (ADR-0056) are plain sequential descriptors, not DAG specs.
-      expect(BUILT_IN_SOPS.map((flow) => flow.id)).toEqual([
+      // Built-in routine presets (ADR-0123 Lane 3) expose lightweight metadata without SOP shells.
+      expect(ROUTINE_PRESETS.map((preset) => preset.id)).toEqual([
         'sop.digest.daily',
         'sop.review.weekly',
         'sop.library.triage',
         'sop.reminder.deliver',
       ]);
       expect(
-        BUILT_IN_SOPS.map((flow) => ({
-          id: flow.id,
-          descriptionLength: flow.description.length > 0,
-          maxCostUsd: flow.constraints.maxCostUsd,
-          timeoutMs: flow.constraints.timeoutMs,
-          steps: flow.steps.map((step) => [step.stepId, step.kind, step.capability]),
+        ROUTINE_PRESETS.map((preset) => ({
+          id: preset.id,
+          descriptionLength: preset.description.length > 0,
+          maxCostUsd: preset.constraints.maxCostUsd,
+          timeoutMs: preset.constraints.timeoutMs,
         })),
       ).toEqual([
         {
@@ -74,39 +77,24 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
           descriptionLength: true,
           maxCostUsd: 0.25,
           timeoutMs: 180_000,
-          steps: [
-            ['collect_context', 'collect', 'steward.context.read'],
-            ['synthesize_digest', 'synthesize', 'llm.fast_cheap.generate'],
-            ['publish_digest', 'publish', 'interaction.digest.publish'],
-          ],
         },
         {
           id: 'sop.review.weekly',
           descriptionLength: true,
           maxCostUsd: 0.4,
           timeoutMs: 240_000,
-          steps: [
-            ['collect_week_context', 'collect', 'steward.context.read'],
-            ['compose_reflection', 'synthesize', 'llm.balanced.generate'],
-            ['archive_review', 'publish', 'library.markdown.save'],
-          ],
         },
         {
           id: 'sop.library.triage',
           descriptionLength: true,
           maxCostUsd: 0.25,
           timeoutMs: 180_000,
-          steps: [
-            ['scan_items', 'collect', 'steward.context.read'],
-            ['apply_triage', 'synthesize', 'library.triage.apply'],
-          ],
         },
         {
           id: 'sop.reminder.deliver',
           descriptionLength: true,
           maxCostUsd: 0.1,
           timeoutMs: 60_000,
-          steps: [['deliver_reminder', 'deliver', 'interaction.reminder.deliver']],
         },
       ]);
 
@@ -295,8 +283,8 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
       ).toEqual([{ instruction: 'change angle', briefVersion: 2 }]);
       expect(bus.drainRunSteers('run_signal_test')).toEqual([]);
 
-      // 2. Built-in flows expose stable unique identifiers
-      expect(new Set(BUILT_IN_SOPS.map((flow) => flow.id)).size).toBe(BUILT_IN_SOPS.length);
+      // 2. Built-in routine presets expose stable unique identifiers
+      expect(new Set(ROUTINE_PRESETS.map((preset) => preset.id)).size).toBe(ROUTINE_PRESETS.length);
 
       // 2. ConcurrentRunPool maxConcurrency=2 + durable steer drain + interrupt/resume
       const pool = new ConcurrentRunPool(db, store, bus, 2);
@@ -426,16 +414,20 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
     }
   });
 
-  it('triggers one-shot @once sop.reminder once in dialogue, supports timezone-aware cron, and keeps reminder phrases out of HTML builder', async () => {
+  it('delivers one-shot @once reminders directly to thread_inbox at priority 100 with zero deferral and supports timezone-aware cron', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
-    const dir = mkdtempSync(join(tmpdir(), 'ailora-reminder-'));
     try {
       runMigrations(db);
-      const vault = new SealedVault(join(dir, 'vault.enc'));
-      vault.create('reminder-test-key');
-      const gateway = new ModelGateway({ db, vault, catalog: {} });
       const store = new RunStore(db);
-      const scheduler = new RoutineScheduler(db, store);
+      const woken: Array<{ threadId: string; priority: number }> = [];
+      const emitter = new RoutineInboxEmitter(db, {
+        onInboxEnqueued: (threadId, item) => {
+          woken.push({ threadId, priority: item.priority });
+        },
+      });
+      const scheduler = new RoutineScheduler(db, store, {
+        routineInboxEmitter: emitter,
+      });
 
       // Timezone-aware cron: 23:30 Asia/Shanghai (UTC+8) = 15:30 UTC
       const nextShanghai = computeNextCronTimestamp(
@@ -445,8 +437,6 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
       );
       expect(nextShanghai).toBe('2026-12-12T15:30:00.000Z');
 
-      // Register one-shot reminder due in 5 minutes (relative to now so the run never
-      // looks stale against wall-clock timeout checks in long-lived test environments).
       const tDue = Date.now() - 15_000;
       const tStart = tDue - 5 * 60_000;
       const rtn = scheduler.registerRoutine({
@@ -469,7 +459,8 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
         nowMs: tDue + 2000,
       });
       expect(ticks).toHaveLength(1);
-      expect(ticks[0]?.spawnedRun?.sop_id).toBe('sop.reminder.deliver');
+      expect(ticks[0]?.spawnedRun).toBeNull();
+      expect(woken).toEqual([{ threadId: 'thread_main', priority: REMINDER_INBOX_PRIORITY }]);
 
       const disabledAfter = db
         .prepare('SELECT enabled, last_status FROM routines WHERE id = ?')
@@ -480,76 +471,47 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
       expect(disabledAfter.enabled).toBe(0);
       expect(disabledAfter.last_status).toBe('completed');
 
-      // Draining worker runs sop.reminder directly into thread_main with ZERO extra library files
+      // Reminder enters thread_inbox with priority=100, ZERO library files, ZERO direct bubbles.
       expect(
         (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
       ).toBe(0);
-      const worker = new RunWorker(db, store, gateway, undefined, {
-        dataDir: dir,
-        onPresentation: async (request) => ({
-          deliverToChat: true,
-          action: request.runtimeAction,
-          safeSummaryKey: request.runtimeSafeSummaryKey,
-          includeDeliverables: false,
-          presentationText: `到点了，${request.handoff.presentation_context.title}`,
-        }),
-      });
-      const spawnedRunId = ticks[0]?.spawnedRun?.id;
-      expect(spawnedRunId).toBeTruthy();
-      // A deliverable published for this run must ride on the reply as an attachment card.
-      withImmediateTx(db, () => {
-        db.prepare(
-          `INSERT INTO library_items (
-             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
-           ) VALUES (?, ?, ?, 'markdown', 'text/markdown; charset=utf-8', ?, ?, ?, '[]', ?)`,
-        ).run(
-          'lib_reminder_probe',
-          spawnedRunId!,
-          '喝水提醒.md',
-          'a'.repeat(64),
-          'library/lib_reminder_probe.md',
-          18,
-          new Date().toISOString(),
-        );
-      });
-      const drained = await worker.drainQueuedRuns(2);
-      expect(drained).toBe(1);
-
-      const reminderMsgs = db
-        .prepare(
-          "SELECT content_json FROM messages WHERE thread_id = 'thread_main' AND role = 'ailora'",
-        )
-        .all() as Array<{ content_json: string }>;
-      expect(reminderMsgs.some((m) => m.content_json.includes('五分钟喝水提醒'))).toBe(true);
-      // ADR-0041 Phase 2: reminders flow through the main exit as text-only reminders; they never
-      // attach deliverable cards/attachments, even if a library item exists for the run.
+      const inbox = listThreadInbox(db, 'thread_main', { statuses: ['pending'] });
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.priority).toBe(100);
+      expect(inbox[0]?.payload['title']).toBe('五分钟喝水提醒');
       expect(
-        reminderMsgs.some(
-          (m) =>
-            m.content_json.includes('attachments') && m.content_json.includes('lib_reminder_probe'),
-        ),
-      ).toBe(false);
+        (
+          db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM messages WHERE thread_id = 'thread_main' AND role = 'ailora'",
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
 
-      // Reminder phrasing no longer goes through a phrase router: the conversational
-      // model decides to call `manage_commitment`, while timed routines run durably.
+      // [NO_REPLY] routine outcomes are silently suppressed without enqueuing inbox rows.
+      const suppressed = emitter.emitRoutineOutcomeToInbox({
+        threadId: 'thread_main',
+        routineId: 'rtn_cron_quiet',
+        title: '静默巡检',
+        summary: '[NO_REPLY]',
+      });
+      expect(suppressed.delivered).toBe(false);
+      expect(suppressed.suppressedReason).toBe('no_reply');
+      expect(listThreadInbox(db, 'thread_main', { statuses: ['pending'] })).toHaveLength(1);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
       db.close();
     }
   });
 
-  it('delivers Goal-linked built-in SOP reminders to routines.thread_id while executing inside the hidden workspace thread', async () => {
+  it('delivers Goal-linked reminders directly to routines.thread_id via thread_inbox without spawning hidden workspace bubbles', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
-    const dir = mkdtempSync(join(tmpdir(), 'ailora-reminder-goal-'));
     try {
       runMigrations(db);
       db.prepare(
         `INSERT INTO goals (id, kind, parent_id, title, subtitle, status, thread_id, created_at, updated_at)
          VALUES ('gol_reminder', 'goal', NULL, '提醒目标', '按时喝水', 'active', 'thread_main', ?, ?)`,
       ).run('2026-12-12T00:00:00.000Z', '2026-12-12T00:00:00.000Z');
-      const vault = new SealedVault(join(dir, 'vault.enc'));
-      vault.create('goal-reminder-test-key');
-      const gateway = new ModelGateway({ db, vault, catalog: {} });
       const store = new RunStore(db);
       const scheduler = new RoutineScheduler(db, store);
       const tDue = Date.now() - 15_000;
@@ -571,32 +533,13 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
       });
       expect(rtn.thread_id).toBe('thread_main');
       const ticks = scheduler.tickDueRoutines({ threadId: 'thread_main', nowMs: tDue + 2000 });
-      const run = ticks[0]?.spawnedRun;
-      expect(run).toBeTruthy();
-      expect(run!.thread_id).toMatch(/^thr_ws_/);
-      const worker = new RunWorker(db, store, gateway, undefined, {
-        dataDir: dir,
-        onPresentation: async (request) => ({
-          deliverToChat: true,
-          action: request.runtimeAction,
-          safeSummaryKey: request.runtimeSafeSummaryKey,
-          includeDeliverables: false,
-          presentationText: `到点了，${request.handoff.presentation_context.title}`,
-        }),
-      });
-      expect(await worker.drainQueuedRuns(1)).toBe(1);
-      const mainMsgs = db
-        .prepare(
-          "SELECT content_json FROM messages WHERE thread_id = 'thread_main' AND role = 'ailora'",
-        )
-        .all() as Array<{ content_json: string }>;
-      expect(mainMsgs.some((m) => m.content_json.includes('目标喝水提醒'))).toBe(true);
-      const wsMsgs = db
-        .prepare('SELECT COUNT(*) AS cnt FROM messages WHERE thread_id = ?')
-        .get(run!.thread_id) as { cnt: number };
-      expect(wsMsgs.cnt).toBe(0);
+      expect(ticks).toHaveLength(1);
+      expect(ticks[0]?.spawnedRun).toBeNull();
+      const inbox = listThreadInbox(db, 'thread_main', { statuses: ['pending'] });
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.priority).toBe(REMINDER_INBOX_PRIORITY);
+      expect(inbox[0]?.payload['title']).toBe('目标喝水提醒');
     } finally {
-      rmSync(dir, { recursive: true, force: true });
       db.close();
     }
   });
@@ -702,44 +645,61 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
       db.close();
     }
   });
-  it('pauses a built-in SOP run mid-synthesis without side effects and resumes from the checkpoint', async () => {
+  it('pauses a running worker run mid-execution without side effects and resumes cleanly', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
-    const dir = mkdtempSync(join(tmpdir(), 'ailora-sop-pause-'));
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-worker-pause-'));
     try {
       runMigrations(db);
       const store = new RunStore(db);
-      let generateCalls = 0;
-      let releaseFirst!: (value: { text: string }) => void;
-      const firstGate = new Promise<{ text: string }>((resolve) => {
+      let execCalls = 0;
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => {
         releaseFirst = resolve;
       });
       let signalStarted!: () => void;
       const started = new Promise<void>((resolve) => {
         signalStarted = resolve;
       });
-      const fakeGateway = {
-        isTierReady: () => true,
-        generateText: async () => {
-          generateCalls += 1;
-          if (generateCalls === 1) {
+      const stubAdapter: WorkerAdapter = {
+        kind: 'builtin',
+        label: 'Pause Test Worker',
+        isAvailable: () => true,
+        execute: async () => {
+          execCalls += 1;
+          if (execCalls === 1) {
             signalStarted();
-            return await firstGate;
+            await firstGate;
+            return {
+              status: 'completed',
+              summary: '暂停前不应落盘的草稿',
+              artifacts: [],
+              acceptancePassed: true,
+            };
           }
-          return { text: '# 晨报\n\n恢复后的摘要' };
+          return {
+            status: 'completed',
+            summary: '恢复后的摘要',
+            artifacts: [],
+            acceptancePassed: true,
+          };
         },
-      } as unknown as ModelGateway;
-      const worker = new RunWorker(db, store, fakeGateway, undefined, { dataDir: dir });
+      };
+      const workerRegistry = new WorkerRegistry();
+      workerRegistry.register(stubAdapter);
+      const worker = new RunWorker(db, store, {} as ModelGateway, undefined, {
+        dataDir: dir,
+        workerRegistry,
+      });
       const run = store.spawnRun({
         schema_version: '1.0',
-        idempotency_key: 'sop_pause_test',
-        trace_id: 'tr_sop_pause',
+        idempotency_key: 'worker_pause_test',
+        trace_id: 'tr_worker_pause',
         thread_id: 'thread_main',
         session_key: 'ailora:web:thread_main',
-        title: '晨报暂停测试',
-        intent: 'daily digest pause resume',
+        title: '暂停恢复测试',
+        intent: 'pause resume worker',
         acceptance_criteria: [],
-        mode: 'sop',
-        sop_id: 'sop.digest.daily',
+        mode: 'react',
         credential_scope: [],
         constraints: {
           max_rounds: 4,
@@ -754,22 +714,15 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
       await started;
       const paused = worker.getPool().interruptRun(run.id, 'user_paused');
       expect(paused.status).toBe('paused');
-      releaseFirst({ text: '# 暂停前不应落盘的草稿' });
+      releaseFirst();
       await drainPromise;
 
       expect(store.requireRun(run.id).status).toBe('paused');
       expect(
         (
-          db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ?').get(run.id) as {
+          db.prepare('SELECT COUNT(*) AS cnt FROM subagent_handoffs WHERE run_id = ?').get(run.id) as {
             cnt: number;
           }
-        ).cnt,
-      ).toBe(0);
-      expect(
-        (
-          db
-            .prepare('SELECT COUNT(*) AS cnt FROM library_items WHERE source_run_id = ?')
-            .get(run.id) as { cnt: number }
         ).cnt,
       ).toBe(0);
 
@@ -777,52 +730,61 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
       expect(resumed.status).toBe('running');
       await worker.drainQueuedRuns(1);
       expect(store.requireRun(run.id).status).toBe('completed');
-      expect(generateCalls).toBe(2);
-      expect(
-        (
-          db
-            .prepare('SELECT COUNT(*) AS cnt FROM library_items WHERE source_run_id = ?')
-            .get(run.id) as { cnt: number }
-        ).cnt,
-      ).toBe(1);
+      expect(execCalls).toBe(2);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it('keeps an immediately resumed SOP run intact while the interrupted executor is still unwinding', async () => {
+  it('keeps an immediately resumed run intact while the interrupted executor is unwinding and isolates Lane 3 cron capacity', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
-    const dir = mkdtempSync(join(tmpdir(), 'ailora-sop-race-'));
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-worker-race-'));
     try {
       runMigrations(db);
       const store = new RunStore(db);
-      let generateCalls = 0;
+      let execCalls = 0;
       let seenAbortSignal = false;
-      let releaseFirst!: (value: { text: string }) => void;
-      const firstGate = new Promise<{ text: string }>((resolve) => {
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => {
         releaseFirst = resolve;
       });
       let signalStarted!: () => void;
       const started = new Promise<void>((resolve) => {
         signalStarted = resolve;
       });
-      const fakeGateway = {
-        isTierReady: () => true,
-        generateText: async (req: { abortSignal?: AbortSignal }) => {
-          generateCalls += 1;
-          if (generateCalls === 1) {
-            seenAbortSignal = Boolean(req.abortSignal);
+      const stubAdapter: WorkerAdapter = {
+        kind: 'builtin',
+        label: 'Race Test Worker',
+        isAvailable: () => true,
+        execute: async (_spec, ctx) => {
+          execCalls += 1;
+          if (execCalls === 1) {
+            seenAbortSignal = Boolean(ctx.abortSignal);
             signalStarted();
-            return await firstGate;
+            await firstGate;
+            return {
+              status: 'completed',
+              summary: '暂停前不应落盘的迟到草稿',
+              artifacts: [],
+              acceptancePassed: true,
+            };
           }
-          return { text: '# 晨报\n\n竞态恢复后的摘要' };
+          return {
+            status: 'completed',
+            summary: '竞态恢复后的摘要',
+            artifacts: [],
+            acceptancePassed: true,
+          };
         },
-      } as unknown as ModelGateway;
+      };
+      const workerRegistry = new WorkerRegistry();
+      workerRegistry.register(stubAdapter);
       let slotCallbacks = 0;
       const slotState: { worker?: RunWorker } = {};
-      const worker = new RunWorker(db, store, fakeGateway, undefined, {
+      const worker = new RunWorker(db, store, {} as ModelGateway, undefined, {
         dataDir: dir,
+        workerRegistry,
         onSlotAvailable: () => {
           slotCallbacks += 1;
           void slotState.worker?.drainQueuedRuns(1).catch(() => undefined);
@@ -831,15 +793,14 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
       slotState.worker = worker;
       const run = store.spawnRun({
         schema_version: '1.0',
-        idempotency_key: 'sop_resume_race_test',
-        trace_id: 'tr_sop_resume_race',
+        idempotency_key: 'worker_resume_race_test',
+        trace_id: 'tr_worker_resume_race',
         thread_id: 'thread_main',
         session_key: 'ailora:web:thread_main',
-        title: '晨报立即恢复竞态测试',
-        intent: 'daily digest immediate resume race',
+        title: '立即恢复竞态测试',
+        intent: 'immediate resume race',
         acceptance_criteria: [],
-        mode: 'sop',
-        sop_id: 'sop.digest.daily',
+        mode: 'react',
         credential_scope: [],
         constraints: {
           max_rounds: 4,
@@ -856,16 +817,15 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
 
       const paused = worker.getPool().interruptRun(run.id, 'user_paused');
       expect(paused.status).toBe('paused');
-      // Resume before the old executor has unwound from its in-flight model call.
       const resumed = worker.getPool().resumeRun(run.id, 'user_resumed');
       expect(resumed.status).toBe('running');
       expect(resumed.lease_owner).toBe('resume_pending');
 
       // While the old controller is still registered, draining must not start a second executor.
       expect(await worker.drainQueuedRuns(1)).toBe(0);
-      expect(generateCalls).toBe(1);
+      expect(execCalls).toBe(1);
 
-      releaseFirst({ text: '# 暂停前不应落盘的迟到草稿' });
+      releaseFirst();
       await firstDrain;
       for (let i = 0; i < 80 && store.requireRun(run.id).status !== 'completed'; i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -874,18 +834,42 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(slotCallbacks).toBeGreaterThanOrEqual(1);
       expect(store.requireRun(run.id).status).toBe('completed');
-      expect(generateCalls).toBe(2);
+      expect(execCalls).toBe(2);
       const summary = db.prepare('SELECT summary_md FROM runs WHERE id = ?').get(run.id) as {
         summary_md: string | null;
       };
       expect(summary.summary_md ?? '').not.toContain('迟到草稿');
-      expect(
-        (
-          db
-            .prepare('SELECT COUNT(*) AS cnt FROM library_items WHERE source_run_id = ?')
-            .get(run.id) as { cnt: number }
-        ).cnt,
-      ).toBe(1);
+
+      // Lane 3 reserved Cron capacity (MAX_ACTIVE_CRON_SUBAGENTS = 2) is strictly isolated.
+      expect(MAX_ACTIVE_CRON_SUBAGENTS).toBe(2);
+      expect(countActiveCronSubagents(db)).toBe(0);
+      expect(hasCronLaneCapacity(db)).toBe(true);
+      const scheduler = new RoutineScheduler(db, store);
+      const tDue = Date.now() - 10_000;
+      for (let i = 1; i <= 2; i += 1) {
+        const rtn = scheduler.registerRoutine({
+          title: `定时巡检 ${i}`,
+          cronExpr: '@once',
+          sopId: null,
+          nextRunAtIso: new Date(tDue).toISOString(),
+          nowMs: tDue - 60_000,
+          config: {
+            kind: 'agent',
+            one_shot: true,
+            target_thread_id: 'thread_main',
+            intent: `执行巡检 ${i}`,
+          },
+        });
+        const tick = scheduler.tickDueRoutines({ threadId: 'thread_main', nowMs: tDue + i * 1000 });
+        const spawnedId = tick.find((t) => t.routineId === rtn.id)?.spawnedRun?.id;
+        expect(spawnedId).toBeTruthy();
+        const laneRow = db.prepare('SELECT lane FROM runs WHERE id = ?').get(spawnedId!) as {
+          lane: string;
+        };
+        expect(laneRow.lane).toBe('cron');
+      }
+      expect(countActiveCronSubagents(db)).toBe(2);
+      expect(hasCronLaneCapacity(db)).toBe(false);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -951,7 +935,11 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
       expect(malformed?.errorCode).toBe('invalid_config');
       expect(brokenJson?.spawnedRun).toBeNull();
       expect(brokenJson?.errorCode).toBe('invalid_config');
-      expect(valid?.spawnedRun?.thread_id).toBe('thread_main');
+      expect(valid?.spawnedRun).toBeNull();
+      const validInbox = listThreadInbox(db, 'thread_main', { statuses: ['pending'] });
+      expect(validInbox).toHaveLength(1);
+      expect(validInbox[0]?.priority).toBe(REMINDER_INBOX_PRIORITY);
+      expect(validInbox[0]?.payload['title']).toBe('正常提醒');
       const brokenRow = db
         .prepare('SELECT enabled, last_status FROM routines WHERE id = ?')
         .get('rtn_broken_json_due') as { enabled: number; last_status: string };

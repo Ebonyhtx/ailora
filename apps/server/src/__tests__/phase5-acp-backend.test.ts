@@ -17,10 +17,6 @@ import {
   runMigrations,
 } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
-import type {
-  AcceptancePresentationCallback,
-  AcceptancePresentationRequest,
-} from '../orchestrator/acceptance/index.js';
 import { RunStore, RunWorker } from '../orchestrator/index.js';
 import {
   RunnerRegistry,
@@ -694,36 +690,23 @@ describe('ADR-0071 ACP worker backend through RunnerRegistry', () => {
     };
     const runtimeRegistry = new WorkerRuntimeRegistry();
     runtimeRegistry.register(backend);
-    const presentations: AcceptancePresentationRequest[] = [];
-    const onPresentation: AcceptancePresentationCallback = async (request) => {
-      presentations.push(request);
-      return {
-        deliverToChat: true,
-        action: request.runtimeAction,
-        safeSummaryKey: request.runtimeSafeSummaryKey,
-        presentationText: '外部代理任务已完成。',
-        includeDeliverables: request.includeDeliverables,
-      };
-    };
     const worker = new RunWorker(db, new RunStore(db), {} as ModelGateway, undefined, {
       dataDir,
       workerRuntimeRegistry: runtimeRegistry,
-      onPresentation,
     });
     await worker.drainQueuedRuns(5);
     const run = db
       .prepare('SELECT status, acceptance_status FROM runs WHERE id = ?')
       .get(runId) as { status: string; acceptance_status: string | null };
     expect(existsSync(join(dataDir, 'tasks', runId, 'out', 'result.md'))).toBe(true);
-    expect(presentations).toHaveLength(1);
     expect(run.status).toBe('completed');
-    expect(run.acceptance_status).toBe('surface_only_unverified');
-    expect(presentations[0]).toMatchObject({
-      runtimeAction: 'deliver',
-      runtimeSafeSummaryKey: 'surface_only_unverified',
-      includeDeliverables: true,
-    });
-    expect(presentations[0]!.handoff.artifacts.length).toBeGreaterThan(0);
+    expect(run.acceptance_status).toBe('passed');
+    const handoffRow = db
+      .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')
+      .get(runId) as { structured_json: string } | undefined;
+    expect(handoffRow).toBeTruthy();
+    const handoff = JSON.parse(handoffRow!.structured_json) as { artifacts: unknown[] };
+    expect(handoff.artifacts.length).toBeGreaterThan(0);
     const stepRow = db
       .prepare(
         "SELECT name, capability, status FROM run_steps WHERE run_id = ? AND capability = 'external.acp' ORDER BY step_index ASC LIMIT 1",

@@ -44,14 +44,8 @@ export {
 } from '../watch/index.js';
 export * from './browser-session-manager.js';
 export * from './browser-extension-bridge.js';
-export {
-  summarizeRouteMetrics,
-  listVerificationDecisionsForRunTree,
-  incrementHumanChangesRequested,
-  getRootRunId,
-  getTaskPausedReason,
-  extendEvaluatorBudgetForUser,
-} from './acceptance/index.js';
+export * from './routine-inbox-emitter.js';
+export { getRootRunId, retirePendingHandoffsForRun } from './run-worker/handoff.js';
 export * from './brief-revisions.js';
 export * from './system-timer.js';
 export * from './app-actions-service.js';

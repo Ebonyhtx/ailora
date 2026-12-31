@@ -1,7 +1,8 @@
 import type { ToolSet } from 'ai';
 import {
-  SANDBOX_DEPENDENT_WORKER_TOOLS,
+  AiloraError,
   assertToolAllowedForRole,
+  SANDBOX_DEPENDENT_WORKER_TOOLS,
   toolsForProfileNames,
   type AgentToolProfile,
 } from '@ailora/protocol';
@@ -9,8 +10,6 @@ import { prepareSandboxWorkspaceDir } from '../config/workspace-fs.js';
 import { PluginService } from '../db/plugin-store.js';
 import type { WorkerExecutionContext, WorkerTaskSpec } from './adapter.js';
 import { loadReadHashes } from './run-state.js';
-import { EvaluatorSession } from './evaluator/session.js';
-import { createEvaluatorTools } from './evaluator/tools.js';
 import {
   applyFuzzyPatchHunk,
   applyUnifiedHunksToContent,
@@ -107,13 +106,16 @@ export function createBuiltinWorkerTools(
 ): {
   readonly tools: ToolSet;
   readonly state: WorkerToolsSessionState;
-  readonly evaluator?: EvaluatorSession | undefined;
 } {
   const role: AgentToolProfile = spec.agentRole ?? 'worker';
-  const workspaceDir =
-    role === 'verifier'
-      ? ctx.dataDir
-      : prepareSandboxWorkspaceDir(ctx.dataDir, spec.workspaceSubdir);
+  if (role === 'verifier') {
+    throw new AiloraError(
+      'ERR_CONFLICT',
+      'Clean-Room Verifier role is retired under ADR-0123 and cannot construct tools.',
+      { details: { reason: 'legacy_role_retired', run_id: spec.runId } },
+    );
+  }
+  const workspaceDir = prepareSandboxWorkspaceDir(ctx.dataDir, spec.workspaceSubdir);
 
   const restoredActiveSkillScope =
     role === 'worker' ? loadRestoredActiveSkillScope(ctx.db, spec.runId, ctx.dataDir) : null;
@@ -154,35 +156,6 @@ export function createBuiltinWorkerTools(
     toolCalls: 0,
     capabilityBlockedEvents: [],
   };
-
-  if (role === 'verifier') {
-    const evaluatorRuntime = new EvaluatorSession(spec, ctx);
-    const evaluatorTools = createEvaluatorTools(evaluatorRuntime);
-    const allowedVerifierTools = new Set(toolsForProfileNames('verifier'));
-    const guardedEvaluator: Record<string, unknown> = {};
-    for (const [name, entry] of Object.entries(evaluatorTools)) {
-      if (!shouldExposeWorkerSessionTool(name, allowedVerifierTools)) continue;
-      const toolEntry = entry as {
-        readonly execute?: (...args: unknown[]) => Promise<unknown>;
-      };
-      if (typeof toolEntry.execute !== 'function') {
-        guardedEvaluator[name] = entry;
-        continue;
-      }
-      const originalExecute = toolEntry.execute.bind(toolEntry);
-      guardedEvaluator[name] = {
-        ...toolEntry,
-        execute: async (...args: unknown[]) => {
-          assertToolAllowedForRole('verifier', name);
-          state.toolCalls += 1;
-          const result = await originalExecute(...args);
-          evaluatorRuntime.observeToolCall(name, args[0], result);
-          return result;
-        },
-      };
-    }
-    return { tools: guardedEvaluator as ToolSet, state, evaluator: evaluatorRuntime };
-  }
 
   const toolsCtx = createWorkerToolsContext({
     spec,

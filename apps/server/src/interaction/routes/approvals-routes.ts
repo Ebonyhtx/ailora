@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -32,12 +33,7 @@ import {
   onImmediateTxRollback,
   withImmediateTx,
 } from '../../db/index.js';
-import {
-  enqueueSteer,
-  getRootRunId,
-  incrementHumanChangesRequested,
-  parseRunRecoveryState,
-} from '../../orchestrator/index.js';
+import { enqueueSteer, parseRunRecoveryState } from '../../orchestrator/index.js';
 import { applyTrashReminderDecision } from '../../steward/index.js';
 import {
   cancelPendingElicitationApproval,
@@ -1228,8 +1224,48 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
           ...(decided.checkpoint_id ? { checkpointId: decided.checkpoint_id } : {}),
           nowIso,
         });
-        incrementHumanChangesRequested(deps.db, getRootRunId(deps.db, linkedRun.id));
-        return { updated: decided, linkedRun };
+        const agentMessageId = `amsg_${randomUUID()}`;
+        try {
+          deps.db
+            .prepare(
+              `INSERT INTO agent_messages (
+                 id, thread_id, run_id, from_role, from_agent_id, to_role, to_agent_id,
+                 kind, content, deliverables_json, metadata_json, created_at, delivered_at
+               ) VALUES (?, ?, ?, 'main', 'main', 'subagent', ?, 'instruction', ?, '[]', ?, ?, NULL)`,
+            )
+            .run(
+              agentMessageId,
+              linkedRun.thread_id,
+              linkedRun.id,
+              linkedRun.id,
+              instruction,
+              JSON.stringify({
+                via: 'approval_changes_requested',
+                approval_id: decided.id,
+                ...(decided.checkpoint_id ? { checkpoint_id: decided.checkpoint_id } : {}),
+              }),
+              nowIso,
+            );
+        } catch {
+          // Legacy DB fixtures without migration 0010 still rely on enqueueSteer above.
+        }
+        return { updated: decided, linkedRun, agentMessageId };
+      });
+      const wakeupSubagent = (
+        deps as {
+          readonly onSubagentInstruction?:
+            | ((info: {
+                readonly threadId: string;
+                readonly runId: string;
+                readonly messageId: string;
+              }) => void)
+            | undefined;
+        }
+      ).onSubagentInstruction;
+      wakeupSubagent?.({
+        threadId: txResult.linkedRun.thread_id,
+        runId: txResult.linkedRun.id,
+        messageId: txResult.agentMessageId,
       });
       if (deps.onRunResumed) {
         deps.onRunResumed();

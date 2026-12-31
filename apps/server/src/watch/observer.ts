@@ -1,27 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import {
-  WORKER_STALL_TIMEOUT_MS,
-  inferArtifactKindFromMetadata,
-  type BrowserSessionPort,
-} from '@ailora/protocol';
+import { WORKER_STALL_TIMEOUT_MS } from '@ailora/protocol';
 import { withImmediateTx } from '../db/index.js';
-import {
-  runCarrierFloor,
-  type CarrierCheckTarget,
-  type CarrierFloorResult,
-} from './carrier-floor.js';
 
 export type WatchConcern = 'liveness' | 'progress' | 'acceptance' | 'cost';
 export type WatchSeverity = 'info' | 'warn' | 'critical';
-
-/** Legacy constructor option type retained for wiring compatibility; carrier floor is offline. */
-type LinkChecker = (url: string) => Promise<{
-  readonly ok?: boolean | undefined;
-  readonly status?: number | undefined;
-  readonly error?: string | undefined;
-  readonly unavailable?: boolean | undefined;
-}>;
 
 export interface WatchFindingRow {
   readonly id: string;
@@ -37,21 +20,10 @@ export interface WatchFindingRow {
   readonly resolved_at: string | null;
 }
 
-export interface CarrierInspectOptions {
-  readonly artifacts?: readonly CarrierCheckTarget[] | undefined;
-  readonly expectedArtifactKind?: string | undefined;
-  readonly dataDir?: string | undefined;
-  readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml' | 'verifyBundle'> | undefined;
-}
-
-export type CarrierInspectionResult = CarrierFloorResult;
-
 export interface WatchObserverOptions {
   readonly stallThresholdMs?: number | undefined;
   readonly maxReopens?: number | undefined;
   readonly dataDir?: string | undefined;
-  readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml' | 'verifyBundle'> | undefined;
-  readonly linkChecker?: LinkChecker | undefined;
   readonly getLastLiveActivityMs?: ((runId: string) => number | null) | undefined;
 }
 
@@ -71,48 +43,15 @@ interface ActiveRunViewRow {
   readonly last_step_at: string | null;
 }
 
-interface AcceptanceRunRow {
-  readonly id: string;
-  readonly thread_id: string;
-  readonly title: string;
-  readonly summary_md: string | null;
-  readonly acceptance_criteria_json: string;
-  readonly status: string;
-  readonly verification_route: string | null;
-  readonly route_artifact_kind: string | null;
-  readonly route_criterion_check_ids_json: string | null;
-  readonly verification_brief_json: string | null;
-}
-
-function inferCanonicalKind(input: {
-  readonly declaredKind?: string | undefined;
-  readonly artifactKind?: string | undefined;
-  readonly mimeType?: string | undefined;
-  readonly title?: string | undefined;
-  readonly path?: string | undefined;
-}): string {
-  return inferArtifactKindFromMetadata({
-    artifactKind: input.declaredKind ?? input.artifactKind,
-    mimeType: input.mimeType,
-    title: input.title,
-    path: input.path,
-  });
-}
-
 /**
  * Strictly READ-ONLY WATCH Observer (`apps/server/src/watch/`):
- * - `inspectAll` records advisory liveness/cost observations for Footprint display; active-run
- *   loop/reopen/cost enforcement belongs to `orchestrator/watchdog.ts`.
- * - `inspectCarrierFloor` is the ADR-0069 Phase 3 Layer 0 carrier floor gate:
- *   fact-only, no LLM calls, no artifact/run mutations, only reports structured evidence.
+ * `inspectAll` records advisory liveness/cost observations for Footprint display; active-run
+ * loop/reopen/cost enforcement belongs to `orchestrator/watchdog.ts`. The 8-gate Layer-0
+ * carrier floor is excised under ADR-0123.
  */
 export class WatchObserver {
   private readonly stallThresholdMs: number;
   private readonly maxReopens: number;
-  private readonly dataDir?: string | undefined;
-  private readonly browserPort?:
-    Pick<BrowserSessionPort, 'verifyHtml' | 'verifyBundle'> | undefined;
-  private readonly linkChecker?: LinkChecker | undefined;
   private readonly getLastLiveActivityMs?: ((runId: string) => number | null) | undefined;
 
   constructor(
@@ -121,9 +60,6 @@ export class WatchObserver {
   ) {
     this.stallThresholdMs = options.stallThresholdMs ?? WORKER_STALL_TIMEOUT_MS;
     this.maxReopens = options.maxReopens ?? 3;
-    this.dataDir = options.dataDir;
-    this.browserPort = options.browserPort;
-    this.linkChecker = options.linkChecker;
     this.getLastLiveActivityMs = options.getLastLiveActivityMs;
   }
 
@@ -230,131 +166,6 @@ export class WatchObserver {
     }
 
     return emitted;
-  }
-
-  /**
-   * Layer 0 carrier floor (ADR-0069 Phase 3): read-only, fact-only, no LLM. Checks only whether
-   * artifacts are safe to save/preview/download; never repairs, never decides retries, and never
-   * turns a carrier failure into a pass. Records advisory findings for failed/unavailable facts.
-   */
-  async inspectCarrierFloor(
-    runId: string,
-    _traceId: string,
-    options: CarrierInspectOptions = {},
-  ): Promise<CarrierInspectionResult> {
-    const run = this.db
-      .prepare(
-        `SELECT id, thread_id, title, summary_md, acceptance_criteria_json, status,
-                verification_route, route_artifact_kind, route_criterion_check_ids_json,
-                verification_brief_json
-         FROM runs WHERE id = ?`,
-      )
-      .get(runId) as AcceptanceRunRow | undefined;
-
-    if (!run) {
-      return {
-        passed: false,
-        status: 'failed',
-        note: 'run_not_found',
-        acceptance_evidence: [],
-        checks: [],
-        failure_class: 'deliverable_defect',
-        carrier_floor_used: true,
-      };
-    }
-
-    let brief: {
-      artifact_kind?: string;
-      artifact_kinds?: string[];
-    } = {};
-    try {
-      const parsed = JSON.parse(run.verification_brief_json ?? '{}') as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        brief = parsed as typeof brief;
-      }
-    } catch {
-      brief = {};
-    }
-
-    let targets: CarrierCheckTarget[] = options.artifacts ? [...options.artifacts] : [];
-    const expectedKind =
-      options.expectedArtifactKind ??
-      run.route_artifact_kind ??
-      brief.artifact_kind ??
-      (Array.isArray(brief.artifact_kinds) && brief.artifact_kinds.length === 1
-        ? brief.artifact_kinds[0]
-        : undefined);
-
-    if (targets.length === 0 && !options.expectedArtifactKind) {
-      const rows = this.db
-        .prepare(
-          `WITH RECURSIVE run_tree(id) AS (
-             SELECT ?
-             UNION ALL
-             SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
-           )
-           SELECT li.id, li.title, li.artifact_kind, li.mime_type, li.storage_path, li.presentation_surface, li.bundle_manifest_json
-           FROM library_items li
-           WHERE li.source_run_id IN (SELECT id FROM run_tree) AND li.deleted_at IS NULL
-           ORDER BY li.created_at ASC`,
-        )
-        .all(runId) as Array<{
-        id: string;
-        title: string;
-        artifact_kind: string;
-        mime_type: string;
-        storage_path: string;
-        presentation_surface?: string;
-        bundle_manifest_json?: string;
-      }>;
-      targets = rows.map((row) => {
-        const inferredKind = inferCanonicalKind({
-          artifactKind: row.artifact_kind,
-          mimeType: row.mime_type,
-          title: row.title,
-          path: row.storage_path,
-        });
-        const kind = inferredKind === 'unknown' && expectedKind ? expectedKind : inferredKind;
-        return {
-          artifactId: row.id,
-          title: row.title,
-          kind,
-          storagePath: row.storage_path,
-          mimeType: row.mime_type,
-          presentationSurface:
-            row.presentation_surface === 'app_bundle' ? 'app_bundle' : 'micro_card',
-          bundleManifestJson: row.bundle_manifest_json ?? '{}',
-        };
-      });
-    }
-
-    const outcome = await runCarrierFloor({
-      runId,
-      dataDir: options.dataDir ?? this.dataDir,
-      targets,
-      ...(expectedKind ? { expectedArtifactKind: expectedKind } : {}),
-    });
-
-    if (outcome.status === 'failed' || outcome.status === 'unavailable') {
-      this.recordFindingOnce({
-        runId,
-        threadId: run.thread_id,
-        concern: 'acceptance',
-        severity: 'warn',
-        fingerprint:
-          outcome.failure_class === 'missing_artifact'
-            ? `carrier_missing:${outcome.note.slice(0, 80)}`
-            : `carrier_${outcome.status}:${outcome.note.slice(0, 80)}`,
-        summary: outcome.note,
-        details: {
-          status: outcome.status,
-          failure_class: outcome.failure_class ?? null,
-          acceptance_evidence: outcome.acceptance_evidence,
-        },
-      });
-    }
-
-    return outcome;
   }
 
   listFindingsForRun(runId: string): readonly WatchFindingRow[] {

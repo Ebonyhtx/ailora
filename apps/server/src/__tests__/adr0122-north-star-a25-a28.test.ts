@@ -6,8 +6,6 @@ import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AiloraError,
-  EVALUATOR_TOOL_INPUT_SCHEMAS,
-  MAIN_PRESENTATION_MAX_OUTPUT_TOKENS,
   SANDBOX_SKILLS_ENV_VAR,
   SANDBOX_SKILLS_MOUNT_ROOT,
   SubagentHandoffSchema,
@@ -38,16 +36,11 @@ import {
   buildLiveWorkspaceSnapshot,
   loadTurnAgentContext,
 } from '../interaction/agent-core.js';
-import {
-  presentMainAcceptance,
-  resolvePresentationThreadId,
-} from '../interaction/acceptance-presentation.js';
 import { serializeMainToolDefinitionsForBudget } from '../interaction/tool-budget.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
 import { createRunTools } from '../interaction/tools/run-tools.js';
 import { ModelGateway, type ModelRouteCandidate, type TierCatalog } from '../llm/index.js';
 import { RunStore, RunWorker, createSqliteFallbackDeskBridge } from '../orchestrator/index.js';
-import type { AcceptancePresentationCallback } from '../orchestrator/acceptance/index.js';
 import {
   AttentionGate,
   IdentityAndMarkdownProjector,
@@ -57,11 +50,9 @@ import {
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
-  EvaluatorSession,
   WORKER_SANDBOX_OUTPUT_BUDGET,
   WorkerRegistry,
   createBuiltinWorkerTools,
-  createEvaluatorTools,
   spillLargeToolOutput,
 } from '../worker/index.js';
 import { createWorkerToolsContext } from '../worker/tools/context.js';
@@ -353,40 +344,12 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
     const registry = new WorkerRegistry();
     registry.register(new BuiltinGeneralWorkerAdapter());
     const deskBridge = createSqliteFallbackDeskBridge(db, dir, () => undefined);
-    const onPresentation: AcceptancePresentationCallback = async (request) => {
-      const presented = await presentMainAcceptance({
-        gateway,
-        db,
-        dataDir: dir,
-        threadId: resolvePresentationThreadId(db, request.run),
-        traceId: request.run.trace_id,
-        runId: request.run.id,
-        route: request.routeDecision.route,
-        handoff: request.handoff,
-        verification: request.verification,
-        runtimeAction: request.runtimeAction,
-        runtimeSafeSummaryKey: request.runtimeSafeSummaryKey,
-        includeDeliverables: request.includeDeliverables,
-        isRoutine: request.isRoutine,
-        isReminder: request.isReminder,
-        ...(request.reminderDetail ? { reminderDetail: request.reminderDetail } : {}),
-      });
-      return {
-        deliverToChat: !presented.suppressDelivery && !presented.errorState,
-        action: presented.action,
-        safeSummaryKey: presented.safeSummaryKey,
-        presentationText: presented.presentationText,
-        includeDeliverables: presented.includeDeliverables,
-        ...(presented.errorState ? { errorState: presented.errorState } : {}),
-      };
-    };
 
     const worker = new RunWorker(db, store, gateway, undefined, {
       dataDir: dir,
       workerRegistry: registry,
       approvalGate,
       deskBridge,
-      onPresentation,
     });
     await worker.drainQueuedRuns(4);
 
@@ -425,30 +388,14 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
       .get(runId);
     expect(deadEndRow).toBeUndefined();
 
-    // Main presentation used balanced tier, dialogue scenario, 4096 output cap, observer bypass.
-    expect(presentationCalls).toHaveLength(1);
-    expect(presentationCalls[0]).toMatchObject({
-      tier: 'balanced',
-      scenario: 'dialogue',
-      maxOutputTokens: MAIN_PRESENTATION_MAX_OUTPUT_TOKENS,
-      observer: true,
-      usageScope: 'sidecar',
-    });
-
-    // Sole Presentation Exit: delivered message on thread_main has rich >800-char prose and ZERO delivery_group.
+    // Sole Presentation Exit: subagent posts zero direct user bubbles.
     const deliveredMsgs = db
       .prepare(
         "SELECT role, content_json FROM messages WHERE thread_id = 'thread_main' AND role = 'ailora'",
       )
-      .all() as Array<{ role: string; content_json: string }>;
-    expect(deliveredMsgs).toHaveLength(1);
-    const parsed = JSON.parse(deliveredMsgs[0]!.content_json) as {
-      text: string;
-      blocks?: Array<{ type: string }>;
-    };
-    expect(parsed.text.length).toBeGreaterThan(800);
-    expect(parsed.text).toContain('P95 响应延迟');
-    expect(parsed.blocks?.some((b) => b.type === 'delivery_group') ?? false).toBe(false);
+      .all();
+    expect(deliveredMsgs).toHaveLength(0);
+    expect(presentationCalls).toHaveLength(0);
   });
 
   it('A26: worker combines inspect_image + local-first transcribe_audio + 200-line/12KiB CodeAct spill readback, with zero cloud fallback when ffmpeg/ASR missing and unchanged verifier contract', async () => {
@@ -649,27 +596,6 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
     expect(parsedUnavailable.unavailable_reason).toBe('ffmpeg_missing');
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(visionGenerateCalls).toBe(callsBeforeUnavailable);
-
-    // 3. Verifier inspect_image contract remains strictly objective-defect-only (11 tools, rejects aesthetic).
-    const evalTools = createEvaluatorTools({} as EvaluatorSession);
-    expect(Object.keys(evalTools)).toHaveLength(11);
-    expect((evalTools['inspect_image'] as { inputSchema?: unknown }).inputSchema).toBe(
-      EVALUATOR_TOOL_INPUT_SCHEMAS.inspect_image,
-    );
-    const verifierSchema = EVALUATOR_TOOL_INPUT_SCHEMAS.inspect_image;
-    expect(
-      verifierSchema.safeParse({
-        source: { artifact_path: 'preview.png' },
-        checks: ['aesthetic'],
-      }).success,
-    ).toBe(false);
-    expect(verifierSchema.safeParse({ path: 'keyframe_01.png' }).success).toBe(false);
-    expect(
-      verifierSchema.safeParse({
-        source: { artifact_path: 'preview.png' },
-        checks: ['layout_overflow'],
-      }).success,
-    ).toBe(true);
   });
 
   it('A27: agentskills.io multi-file skill & direct MCP single-card install, Tier-1 snapshot without prefix drift, and cross-run LocalWorkspaceExecClient execution', async () => {

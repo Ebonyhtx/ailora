@@ -9,17 +9,13 @@ import type { SandboxBrokerClient } from '../capabilities/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunWorker, RunStore, createSqliteFallbackDeskBridge } from '../orchestrator/index.js';
-import type { AcceptancePresentationCallback } from '../orchestrator/acceptance/index.js';
-import { testPresentationText } from './presentation-fixture.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
   WorkerRegistry,
   buildWorkspaceRepoMap,
   createBuiltinWorkerTools,
-  findDeclaredWorkspaceChecks,
   readRunContextJson,
-  runWorkspaceChecks,
   type WorkerAdapter,
 } from '../worker/index.js';
 
@@ -252,22 +248,7 @@ function execTool(tools: Record<string, unknown>, name: string, input: unknown):
   return t.execute(input);
 }
 
-const deliverWithFallback: AcceptancePresentationCallback = async (request) => ({
-  deliverToChat: true,
-  action: request.runtimeAction,
-  safeSummaryKey: request.runtimeSafeSummaryKey,
-  includeDeliverables: request.includeDeliverables,
-  presentationText: testPresentationText({
-    safeSummaryKey: request.runtimeSafeSummaryKey,
-    title: request.handoff.presentation_context.title,
-    hasDeliverables: request.handoff.presentation_context.has_deliverables,
-    isInteractiveApp: request.handoff.presentation_context.is_interactive_app,
-    userSafeNotes: request.handoff.presentation_context.user_safe_notes,
-    ...(request.reminderDetail ? { reminderDetail: request.reminderDetail } : {}),
-  }),
-});
-
-describe('Wave 3 — coding quality loop, repo map, structured patches & acceptance gate', () => {
+describe('Wave 3 — coding quality loop, repo map & structured patches', () => {
   it('defaults edit to exact/line-level matching and requires explicit fuzzy opt-in with a diff preview', async () => {
     const h = createHarness();
     try {
@@ -726,378 +707,6 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
         'worker_loop_state',
       );
       expect(loopState?.step_index).toBeGreaterThan(0);
-      const acceptance = readRunContextJson<{ checks_run?: number; passed?: boolean }>(
-        h.db,
-        run.id,
-        'acceptance_result',
-      );
-      expect(acceptance?.checks_run).toBeGreaterThanOrEqual(0);
-      expect(acceptance?.passed).toBe(true);
-    } finally {
-      h.cleanup();
-    }
-  });
-
-  it('repairs a failing fixture repo test across one evaluator-driven acceptance repair', async () => {
-    let evaluatorSessions = 0;
-    const h = createHarness(
-      [
-        toolResponse('finish', { summary: '已完成初版代码。', deliverable_paths: ['src.js'] }),
-        textResponse('done'),
-        toolResponse('read', { path: 'src.js' }),
-        toolResponse('edit', {
-          path: 'src.js',
-          hunks: [{ target: 'value = 1', replacement: 'value = 2' }],
-        }),
-        toolResponse('finish', {
-          summary: '已修复测试失败的逻辑。',
-          deliverable_paths: ['src.js'],
-        }),
-        textResponse('done'),
-      ],
-      {
-        evaluatorResponder: (raw) => {
-          const refs = [
-            ...raw
-              .replace(
-                /<evaluator_artifact_preview_index[^>]*>[\s\S]*?<\/evaluator_artifact_preview_index>/g,
-                '',
-              )
-              .matchAll(/ev_[0-9a-f]{24}/g),
-          ].map((match) => match[0]);
-          if (refs.length === 0) {
-            evaluatorSessions += 1;
-            return toolResponse(
-              'verify_exec',
-              { argv: ['sh', '-c', 'npm test'] },
-              `tc_fixture_eval_exec_${evaluatorSessions}`,
-            );
-          }
-          const ref = refs[refs.length - 1]!;
-          if (evaluatorSessions === 1) {
-            return toolResponse(
-              'submit_verdict',
-              {
-                verdict: 'needs_fix',
-                summary: '测试未通过，需要修复 src.js 的逻辑。',
-                evidence_refs: [ref],
-                required_changes: ['修复 src.js 的逻辑并重新运行检查。'],
-                criteria: [
-                  { criterion: 'npm test passes', status: 'failed', evidence_refs: [ref] },
-                ],
-              },
-              'tc_fixture_eval_needs_fix',
-            );
-          }
-          return toolResponse(
-            'submit_verdict',
-            {
-              verdict: 'pass',
-              summary: '修复后的代码满足要求。',
-              evidence_refs: [ref],
-              criteria: [
-                { criterion: 'npm test passes', status: 'satisfied', evidence_refs: [ref] },
-              ],
-            },
-            'tc_fixture_eval_pass',
-          );
-        },
-      },
-    );
-    try {
-      const run = h.spawnRun({ key: 'w3:fixture-fix', criteria: ['npm test passes'] });
-      const workspace = join(h.dir, `tasks/${run.id}`);
-      mkdirSync(workspace, { recursive: true });
-      writeFileSync(
-        join(workspace, 'package.json'),
-        JSON.stringify({ scripts: { test: 'node check.js' } }),
-        'utf8',
-      );
-      writeFileSync(join(workspace, 'src.js'), 'export const value = 1;\n', 'utf8');
-      const sandboxRequests: Array<{ command: string[]; workspace_subdir: string }> = [];
-      const fakeSandbox = {
-        async execJob(request: {
-          command: string[];
-          workspace_subdir: string;
-          clean_room?: boolean;
-        }) {
-          if (request.clean_room !== true) {
-            sandboxRequests.push({
-              command: request.command,
-              workspace_subdir: request.workspace_subdir,
-            });
-          }
-          const source = readFileSync(
-            join(
-              h.dir,
-              request.clean_room === true ? `tasks/${run.id}` : request.workspace_subdir,
-              'src.js',
-            ),
-            'utf8',
-          );
-          const passed = source.includes('value = 2');
-          return {
-            job_id: 'job_fixture_test',
-            exit_code: passed ? 0 : 1,
-            timed_out: false,
-            oom_killed: false,
-            stdout: passed ? 'tests passed' : 'AssertionError: expected value to be 2',
-            stderr: '',
-            truncated: false,
-            duration_ms: 3,
-          };
-        },
-      } as unknown as SandboxBrokerClient;
-
-      const registry = new WorkerRegistry();
-      registry.register(new BuiltinGeneralWorkerAdapter());
-      const worker = new RunWorker(h.db, h.runStore, h.gateway, undefined, {
-        onPresentation: deliverWithFallback,
-        dataDir: h.dir,
-        workerRegistry: registry,
-        sandboxClient: fakeSandbox,
-      });
-      await worker.drainQueuedRuns(3);
-      const row = h.db
-        .prepare('SELECT status, acceptance_status, summary_md FROM runs WHERE id = ?')
-        .get(run.id) as { status: string; acceptance_status: string; summary_md: string };
-      expect(row.status).toBe('completed');
-      expect(row.acceptance_status).toBe('verified_pass');
-      // Main presentation replaces raw worker prose with the runtime-safe fallback.
-      expect(row.summary_md).toBe('「coding task」已经重新整理好，成品放在下面的卡片里。');
-      expect(readFileSync(join(workspace, 'src.js'), 'utf8')).toContain('value = 2');
-      expect(sandboxRequests).toHaveLength(2);
-      expect(JSON.stringify(h.captured)).toContain('<acceptance_feedback');
-      const reopenCount = (
-        h.db
-          .prepare(
-            "SELECT COUNT(*) AS cnt FROM run_checkpoints WHERE run_id = ? AND next_step = 'reopen'",
-          )
-          .get(run.id) as { cnt: number }
-      ).cnt;
-      expect(reopenCount).toBe(1);
-    } finally {
-      h.cleanup();
-    }
-  });
-
-  it('runs declared package.json checks in the unified sandbox image and records evidence on finish', async () => {
-    const h = createHarness([
-      toolResponse('finish', { summary: '已完成代码修改。' }),
-      textResponse('done'),
-    ]);
-    try {
-      const run = h.spawnRun({ key: 'w3:worker-checks', criteria: ['tests pass'] });
-      const workspace = join(h.dir, `tasks/${run.id}`);
-      mkdirSync(workspace, { recursive: true });
-      writeFileSync(
-        join(workspace, 'package.json'),
-        JSON.stringify({
-          scripts: {
-            test: 'node --test',
-            typecheck: 'tsc --noEmit',
-            lint: 'eslint .',
-            build: 'vite build',
-          },
-        }),
-        'utf8',
-      );
-      const requests: Array<{ image: string; command: string[]; timeout_ms: number }> = [];
-      const fakeSandbox = {
-        async execJob(request: { image: string; command: string[]; timeout_ms: number }) {
-          requests.push({
-            image: request.image,
-            command: request.command,
-            timeout_ms: request.timeout_ms,
-          });
-          const cmd = request.command.join(' ');
-          const isTest = cmd.includes('npm run --silent test');
-          return {
-            job_id: 'job_chk',
-            exit_code: isTest ? 1 : 0,
-            timed_out: false,
-            oom_killed: false,
-            stdout: isTest ? 'AssertionError: expected 2 to equal 3' : 'ok',
-            stderr: '',
-            truncated: false,
-            duration_ms: 4,
-          };
-        },
-      } as unknown as SandboxBrokerClient;
-
-      const adapter = new BuiltinGeneralWorkerAdapter();
-      const result = await adapter.execute(h.specFor(run.id, { criteria: ['tests pass'] }), {
-        db: h.db,
-        dataDir: h.dir,
-        gateway: h.gateway,
-        approvalGate: h.approvalGate,
-        sandboxClient: fakeSandbox,
-        abortSignal: new AbortController().signal,
-        drainSteers: () => [],
-      });
-      expect(result.status).toBe('completed');
-      expect(result.acceptancePassed).toBe(false);
-      expect(requests).toHaveLength(4);
-      expect(requests.map((r) => r.command.join(' ').split('\n').at(-1)?.trim() ?? '')).toEqual([
-        'npm run --silent test',
-        'npm run --silent typecheck',
-        'npm run --silent lint',
-        'npm run --silent build',
-      ]);
-      expect(requests.every((r) => r.image === 'ghcr.io/ebonyhtx/ailora-sandbox:latest')).toBe(
-        true,
-      );
-      expect(requests[0]?.timeout_ms).toBe(45_000);
-      expect(requests[1]?.timeout_ms).toBe(45_000);
-      expect(requests[2]?.timeout_ms).toBe(45_000);
-      expect(requests[3]?.timeout_ms).toBe(120_000);
-      const acceptance = readRunContextJson<{
-        checks_run: number;
-        passed: boolean;
-        checks: Array<{ name: string; ok: boolean; timed_out: boolean }>;
-      }>(h.db, run.id, 'acceptance_result');
-      expect(acceptance?.checks_run).toBe(4);
-      expect(acceptance?.passed).toBe(false);
-      expect(acceptance?.checks.map((c) => c.name)).toEqual(['test', 'typecheck', 'lint', 'build']);
-      expect(acceptance?.checks.find((c) => c.name === 'test')?.ok).toBe(false);
-      expect(acceptance?.checks.find((c) => c.name === 'build')?.ok).toBe(true);
-      const failedEvidence = h.db
-        .prepare(
-          "SELECT name, status FROM run_steps WHERE run_id = ? AND capability = 'worker.acceptance'",
-        )
-        .all(run.id) as Array<{ name: string; status: string }>;
-      expect(failedEvidence.some((s) => s.name === '检查：test' && s.status === 'failed')).toBe(
-        true,
-      );
-
-      // Without a sandbox broker, declared checks fail closed instead of silently passing.
-      const runNoSandbox = h.spawnRun({ key: 'w3:no-sandbox', criteria: ['tests pass'] });
-      const wsNo = join(h.dir, `tasks/${runNoSandbox.id}`);
-      mkdirSync(wsNo, { recursive: true });
-      writeFileSync(
-        join(wsNo, 'package.json'),
-        JSON.stringify({ scripts: { test: 'node --test' } }),
-        'utf8',
-      );
-      const checks = findDeclaredWorkspaceChecks(wsNo);
-      expect(checks.map((c) => c.name)).toEqual(['test']);
-      const failClosed = await runWorkspaceChecks({
-        dataDir: h.dir,
-        workspaceSubdir: `tasks/${runNoSandbox.id}`,
-        runId: runNoSandbox.id,
-        checks,
-        mode: 'hard',
-      });
-      expect(failClosed.passed).toBe(false);
-      expect(failClosed.note).toContain('沙箱不可用');
-    } finally {
-      h.cleanup();
-    }
-  });
-
-  it('runs declared build checks with an independent 120s timeout and reports build timeouts', async () => {
-    const h = createHarness();
-    try {
-      const run = h.spawnRun({ key: 'w3:build-timeout' });
-      const workspace = join(h.dir, `tasks/${run.id}`);
-      mkdirSync(workspace, { recursive: true });
-      writeFileSync(
-        join(workspace, 'package.json'),
-        JSON.stringify({ scripts: { test: 'node --test', build: 'vite build' } }),
-        'utf8',
-      );
-      const checks = findDeclaredWorkspaceChecks(workspace);
-      expect(checks.map((c) => c.name)).toEqual(['test', 'build']);
-      const timeouts: Array<{
-        command: string;
-        timeout_ms: number;
-        profile: string | null;
-        memory_mb: number | null;
-      }> = [];
-      const fakeSandbox = {
-        async execJob(request: {
-          command: string[];
-          timeout_ms: number;
-          sandbox_profile?: string;
-          memory_mb?: number;
-        }) {
-          const normalized = request.command.join(' ').split('\n').at(-1)?.trim() ?? '';
-          timeouts.push({
-            command: normalized,
-            timeout_ms: request.timeout_ms,
-            profile: request.sandbox_profile ?? null,
-            memory_mb: request.memory_mb ?? null,
-          });
-          const isBuild = normalized.includes('build');
-          return {
-            job_id: 'job_build_timeout',
-            exit_code: isBuild ? null : 0,
-            timed_out: isBuild,
-            oom_killed: false,
-            stdout: isBuild ? '' : 'tests ok',
-            stderr: isBuild ? 'timed out after 120000ms' : '',
-            truncated: false,
-            duration_ms: isBuild ? 120_000 : 5,
-          };
-        },
-      } as unknown as SandboxBrokerClient;
-      const result = await runWorkspaceChecks({
-        dataDir: h.dir,
-        workspaceSubdir: `tasks/${run.id}`,
-        runId: run.id,
-        checks,
-        sandboxClient: fakeSandbox,
-        mode: 'hard',
-      });
-      expect(timeouts).toEqual([
-        {
-          command: 'npm run --silent test',
-          timeout_ms: 45_000,
-          profile: null,
-          memory_mb: 512,
-        },
-        {
-          command: 'npm run --silent build',
-          timeout_ms: 120_000,
-          profile: 'build',
-          memory_mb: null,
-        },
-      ]);
-      expect(result.passed).toBe(false);
-      expect(result.checks.map((c) => c.name)).toEqual(['test', 'build']);
-      const buildCheck = result.checks.find((c) => c.name === 'build');
-      expect(buildCheck?.ok).toBe(false);
-      expect(buildCheck?.timed_out).toBe(true);
-
-      // Explicit per-check overrides still apply to build and clamp to the 5..180 s bounds.
-      const overrideTimeouts: number[] = [];
-      const overrideProfiles: Array<string | null> = [];
-      await runWorkspaceChecks({
-        dataDir: h.dir,
-        workspaceSubdir: `tasks/${run.id}`,
-        runId: run.id,
-        checks: checks.filter((c) => c.name === 'build'),
-        sandboxClient: {
-          async execJob(request: { timeout_ms: number; sandbox_profile?: string }) {
-            overrideTimeouts.push(request.timeout_ms);
-            overrideProfiles.push(request.sandbox_profile ?? null);
-            return {
-              job_id: 'job_override',
-              exit_code: 0,
-              timed_out: false,
-              oom_killed: false,
-              stdout: 'ok',
-              stderr: '',
-              truncated: false,
-              duration_ms: 5,
-            };
-          },
-        } as unknown as SandboxBrokerClient,
-        timeoutMsPerCheck: 300_000,
-        mode: 'hard',
-      });
-      expect(overrideTimeouts).toEqual([180_000]);
-      expect(overrideProfiles).toEqual(['build']);
     } finally {
       h.cleanup();
     }
@@ -1246,7 +855,6 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       const registry = new WorkerRegistry();
       registry.register(boardAdapter);
       const worker = new RunWorker(h.db, h.runStore, h.gateway, undefined, {
-        onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
       });
@@ -1270,18 +878,15 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
         );
       await worker.drainQueuedRuns(3);
       expect(finishBoardRunId).toBe(boardRun.id);
-      const msgRow = h.db
-        .prepare(
-          "SELECT content_json FROM messages WHERE role = 'ailora' AND run_id = ? ORDER BY created_at DESC LIMIT 1",
-        )
-        .get(boardRun.id) as { content_json: string } | undefined;
-      expect(msgRow).toBeTruthy();
-      const payload = JSON.parse(msgRow!.content_json) as {
-        blocks?: Array<{ type: string; board_id?: string; items?: unknown[] }>;
-      };
-      const preview = payload.blocks?.find((b) => b.type === 'board_preview');
-      expect(preview?.board_id).toBe('brd_nolib');
-      expect((preview as { summary?: string } | undefined)?.summary).toBe('无库条目预览');
+      const boardHandoff = h.db
+        .prepare('SELECT id FROM subagent_handoffs WHERE run_id = ?')
+        .get(boardRun.id) as { id: string } | undefined;
+      expect(boardHandoff).toBeTruthy();
+      const boardRow = h.db
+        .prepare('SELECT id, config_json FROM boards WHERE id = ?')
+        .get('brd_nolib') as { id: string; config_json: string } | undefined;
+      expect(boardRow?.id).toBe('brd_nolib');
+      expect(JSON.parse(boardRow!.config_json)).toMatchObject({ summary: '无库条目预览' });
     } finally {
       h.cleanup();
     }
@@ -1328,7 +933,6 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       const registry = new WorkerRegistry();
       registry.register(adapter);
       const worker = new RunWorker(h.db, h.runStore, h.gateway, undefined, {
-        onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
         deskBridge: bridge,
@@ -1352,22 +956,12 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
         .prepare('SELECT status, summary_md FROM runs WHERE id = ?')
         .get(run.id) as { status: string; summary_md: string };
       expect(failRow.status).toBe('failed');
-      expect(failRow.summary_md).toBe(
-        '这次「做一个应用」我还没能稳妥地做完，不想把没整理好的东西直接塞给你。我先停在这里；你说一声，我再重新整理一版。',
-      );
-      expect(failRow.summary_md).not.toContain('已经完成的部分');
       const chatRows = h.db
         .prepare(
           "SELECT content_json FROM messages WHERE role = 'ailora' AND run_id = ? ORDER BY created_at ASC",
         )
         .all(run.id) as Array<{ content_json: string }>;
-      expect(chatRows.length).toBeGreaterThanOrEqual(1);
-      for (const row of chatRows) {
-        const parsed = JSON.parse(row.content_json) as { blocks?: unknown };
-        expect(parsed.blocks).toBeUndefined();
-        expect(row.content_json).not.toContain('delivery_group');
-        expect(row.content_json).not.toContain('board_preview');
-      }
+      expect(chatRows).toHaveLength(0);
     } finally {
       h.cleanup();
     }
@@ -1394,7 +988,6 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       const registry = new WorkerRegistry();
       registry.register(adapter);
       const worker = new RunWorker(h.db, h.runStore, h.gateway, undefined, {
-        onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
       });

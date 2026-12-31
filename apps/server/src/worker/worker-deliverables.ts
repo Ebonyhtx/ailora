@@ -2,23 +2,14 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { AiloraError, type SubagentRole } from '@ailora/protocol';
-import { resolveSafeDataPath } from '../config/workspace-fs.js';
-import { getLatestAcceptanceCriteria } from '../db/index.js';
+import type { SubagentRole } from '@ailora/protocol';
 import { projectModelText } from '../llm/projection.js';
 import type {
-  WorkerApprovalRequest,
   WorkerDeliverable,
   WorkerExecutionContext,
   WorkerRunResult,
   WorkerTaskSpec,
 } from './adapter.js';
-import {
-  findDeclaredWorkspaceChecks,
-  persistAcceptanceResult,
-  runWorkspaceChecks,
-  type AcceptanceResultRecord,
-} from './acceptance.js';
 import type { WorkerToolsSessionState } from './builtin-tools.js';
 import { saveLoopState } from './run-state.js';
 import { recordCheckpointRow, recordWorkerStepRow } from './worker-step-journal.js';
@@ -217,53 +208,6 @@ export function sanitizeWorkerSummary(
   return trimmed;
 }
 
-export async function runWorkerAcceptanceGateChecks(params: {
-  readonly spec: WorkerTaskSpec;
-  readonly ctx: WorkerExecutionContext;
-  readonly stepIndexRef: { current: number };
-  readonly acceptanceRecordRef: { current: AcceptanceResultRecord | null };
-}): Promise<AcceptanceResultRecord> {
-  const { spec, ctx, stepIndexRef, acceptanceRecordRef } = params;
-  if (acceptanceRecordRef.current) return acceptanceRecordRef.current;
-  const workspaceAbs = resolveSafeDataPath(ctx.dataDir, spec.workspaceSubdir).absPath;
-  const checks = findDeclaredWorkspaceChecks(workspaceAbs);
-  const record = await runWorkspaceChecks({
-    dataDir: ctx.dataDir,
-    workspaceSubdir: spec.workspaceSubdir,
-    runId: spec.runId,
-    checks,
-    sandboxClient: ctx.sandboxClient,
-    sandboxAvailable: ctx.sandboxAvailable,
-    sandboxImage: ctx.sandboxImage,
-    mode: getLatestAcceptanceCriteria(ctx.db, spec.runId).length > 0 ? 'hard' : 'advisory',
-    ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
-    ...(ctx.permissionMode ? { permissionMode: ctx.permissionMode } : {}),
-    abortSignal: ctx.abortSignal,
-  });
-  for (const check of record.checks) {
-    recordWorkerStepRow(
-      ctx,
-      spec.runId,
-      stepIndexRef.current++,
-      `检查：${check.name}`,
-      'worker.acceptance',
-      check.ok,
-      undefined,
-      `\`${check.command}\` 退出码 ${check.exit_code ?? 'n/a'}${check.timed_out ? '（超时）' : ''}${
-        check.error ? `\n\n${check.error}` : ''
-      }${check.output ? `\n\n\`\`\`\n${check.output.slice(0, 900)}\n\`\`\`` : ''}`,
-      {
-        check: check.name,
-        exitCode: check.exit_code,
-        ...(check.output_ref ? { output_ref: check.output_ref } : {}),
-      },
-    );
-  }
-  persistAcceptanceResult(ctx.db, spec.runId, record);
-  acceptanceRecordRef.current = record;
-  return record;
-}
-
 export async function completeWorkerRun(params: {
   readonly spec: WorkerTaskSpec;
   readonly ctx: WorkerExecutionContext;
@@ -273,7 +217,6 @@ export async function completeWorkerRun(params: {
   readonly round: number;
   readonly forceAcceptancePassed: boolean;
   readonly stepIndexRef: { current: number };
-  readonly acceptanceRecordRef: { current: AcceptanceResultRecord | null };
 }): Promise<WorkerRunResult> {
   const {
     spec,
@@ -284,7 +227,6 @@ export async function completeWorkerRun(params: {
     round,
     forceAcceptancePassed,
     stepIndexRef,
-    acceptanceRecordRef,
   } = params;
   const role: SubagentRole = spec.agentRole ?? 'worker';
   if (role !== 'worker') {
@@ -334,46 +276,6 @@ export async function completeWorkerRun(params: {
       };
     }
   }
-  let record: AcceptanceResultRecord;
-  try {
-    record = await runWorkerAcceptanceGateChecks({
-      spec,
-      ctx,
-      stepIndexRef,
-      acceptanceRecordRef,
-    });
-  } catch (err) {
-    if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
-      const approvalRequest = err.details?.['approval_request'];
-      if (approvalRequest && typeof approvalRequest === 'object') {
-        const pending = approvalRequest as WorkerApprovalRequest;
-        ctx.onApprovalRequired?.(pending);
-        state.pendingApproval = pending;
-        saveLoopState(ctx.db, spec.runId, { round, step_index: stepIndexRef.current });
-        recordCheckpointRow(
-          ctx,
-          spec.runId,
-          stepIndexRef.current,
-          JSON.stringify({ round, awaiting: 'approval', approval_request: pending }),
-          'awaiting_approval',
-        );
-        return {
-          status: 'interrupted',
-          summary: `任务「${spec.title}」停在这里，等你确认：${pending.impact_summary}`,
-          artifacts: state.deliverables,
-          acceptancePassed: false,
-          interruption: { awaiting: 'approval', approval_request: pending },
-        };
-      }
-    }
-    throw err;
-  }
-  const criteriaPresent = getLatestAcceptanceCriteria(ctx.db, spec.runId).length > 0;
-  const acceptancePassed = criteriaPresent
-    ? record.checks_run > 0
-      ? record.passed
-      : forceAcceptancePassed
-    : true;
   const summary = sanitizeWorkerSummary(summaryRaw, spec.title, state.deliverables);
   recordWorkerStepRow(
     ctx,
@@ -390,7 +292,7 @@ export async function completeWorkerRun(params: {
     status: 'completed',
     summary,
     artifacts: state.deliverables,
-    acceptancePassed,
+    acceptancePassed: forceAcceptancePassed,
   };
 }
 

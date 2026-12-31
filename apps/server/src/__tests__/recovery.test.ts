@@ -6,6 +6,11 @@ import { AiloraError, type SpawnRunCommand } from '@ailora/protocol';
 import { CheckpointStore } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import {
+  claimNextPendingBatch,
+  enqueueInboxItem,
+  getInboxItemById,
+} from '../db/thread-inbox-store.js';
+import {
   RunStore,
   parseRunRecoveryState,
   redoInterruptedRun,
@@ -442,17 +447,14 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
       expect(result.newRun.mode).toBe('react');
       expect(result.newRun.route_mapping_version).toBe('2026-12-20.v1');
       expect(result.newRun.route_rule_id).not.toBeNull();
-      expect(JSON.parse(result.newRun.acceptance_criteria_json ?? '[]')).toEqual([
-        '方案包含预算',
-        '方案包含时间表',
-      ]);
+      expect(JSON.parse(result.newRun.acceptance_criteria_json ?? '[]')).toEqual([]);
       const recovery = parseRunRecoveryState(result.newRun.recovery_state_json);
       expect(recovery).toMatchObject({ redo_of_run_id: source.id, reason: 'redo_requested' });
 
       const newCheckpoint = store.getLatestCheckpoint(result.newRun.id);
       expect(newCheckpoint?.state).toMatchObject({
         intent: '写一份活动方案\n\n补充要求：\n这一版更精简一些',
-        acceptance_criteria: ['方案包含预算', '方案包含时间表'],
+        acceptance_criteria: [],
         input_refs: ['lib_seed', 'lib_extra'],
         session_key: 'ailora:web:thread_main',
       });
@@ -1012,6 +1014,41 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
         releaseQuiesce?.();
         await redoPromise.catch(() => undefined);
       }
+    } finally {
+      db.close();
+    }
+  });
+
+  it('marks unfinished subagents interrupted and transitions stale processing thread_inbox rows atomically without auto-rerunning', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const t0 = '2026-12-31T08:00:00.000Z';
+      const subagentRun = store.spawnRun(
+        baseCommand({ idempotency_key: 'k_subagent_restart', title: '子代理任务' }),
+        t0,
+      ).run;
+      store.transitionRun(subagentRun.id, 'running', { leaseOwner: 'subagent-pool', nowIso: t0 });
+
+      const enqueued = enqueueInboxItem(db, {
+        threadId: 'thread_main',
+        kind: 'user_message',
+        senderRole: 'user',
+        payload: { text: '正在处理中的消息' },
+        nowIso: t0,
+      });
+      const claimed = claimNextPendingBatch(db, 'thread_main', 'claimer_pre_restart', 5, t0);
+      expect(claimed).toHaveLength(1);
+      expect(getInboxItemById(db, enqueued.item.id)?.status).toBe('processing');
+
+      const report = runStartupRecovery({ db, nowIso: '2026-12-31T08:05:00.000Z' });
+      expect(report.interruptedRuns).toBe(1);
+      expect(store.requireRun(subagentRun.id).status).toBe('interrupted');
+      expect(store.requireRun(subagentRun.id).lease_owner).toBeNull();
+      const inboxAfter = getInboxItemById(db, enqueued.item.id);
+      expect(inboxAfter?.status).toBe('failed');
+      expect(inboxAfter?.error).toBe('interrupted_on_restart');
     } finally {
       db.close();
     }

@@ -47,14 +47,10 @@ import { AILORA_HANDBOOK_VERSION, AILORA_SELF_HANDBOOK } from '../interaction/se
 import { createInteractionAgentTools } from '../interaction/tools.js';
 import { ModelGateway } from '../llm/index.js';
 import {
-  ACCEPTANCE_PHASE_CONTEXT_KEY,
   RunStore,
   RunWorker,
-  clearRunAcceptancePhase,
   enforceWatchdogFindings,
   inspectActiveRunsReadOnly,
-  setRunAcceptancePhase,
-  setRunRepairPhase,
 } from '../orchestrator/index.js';
 import {
   RUN_BUILD_PROFILE_CONTEXT_KEY,
@@ -64,13 +60,6 @@ import {
   resolveFrozenRunBuildProfile,
   resolveFrozenRunBuildProfileAsync,
 } from '../orchestrator/run-worker.js';
-import { runReservedDefectRepair } from '../orchestrator/acceptance/repair.js';
-import {
-  classifyWorkerFailure,
-  getOrCreateTaskState,
-} from '../orchestrator/acceptance/retry-policy.js';
-import { runAcceptancePipeline } from '../orchestrator/acceptance/index.js';
-import { WatchObserver } from '../watch/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import { buildBuiltinWorkerSystemPrefix } from '../worker/builtin-agent.js';
 import {
@@ -79,8 +68,7 @@ import {
   hasActiveSandboxJobsForRun,
   terminateActiveSandboxJobsForRun,
 } from '../worker/index.js';
-import { detectWorkspaceToolchain } from '../worker/acceptance.js';
-import { buildEvaluatorSystemPrompt } from '../worker/evaluator/agent.js';
+import { detectWorkspaceToolchain } from '../worker/lib/toolchain.js';
 import { verifyInteractiveAppHtml } from '../worker/skills/interactive-app.js';
 
 const ROOT = resolve(process.cwd(), '..', '..');
@@ -888,10 +876,6 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(workerDisabledPrefix).toContain('DISABLED in this deployment');
     expect(workerDisabledPrefix).not.toContain('write pure JavaScript');
 
-    const verifierPrompt = buildEvaluatorSystemPrompt();
-    expect(verifierPrompt).toContain(verifierContract);
-    expect(verifierPrompt).toContain('webgl_available');
-
     const skillDoc = readFileSync(resolve(ROOT, 'docs/skills/interactive-app/SKILL.md'), 'utf8');
     expect(skillDoc).toContain('single-file HTML');
     expect(skillDoc).toContain('bundle_dir');
@@ -1048,10 +1032,10 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(blockedCall).toBeLessThanOrEqual(24);
   });
 
-  it('separates verifier phase budget from worker timeout, overwrites summary_md + posts one user failure reply, and never reopens terminal runs', async () => {
+  it('overwrites summary_md on watchdog timeout, posts one user failure reply, and never reopens terminal runs', async () => {
     const h = createHarness();
     const startMs = Date.parse('2026-12-25T00:00:00.000Z');
-    const run = spawnWorkerRun(h.store, 'lifecycle:verifier:budget', {
+    const run = spawnWorkerRun(h.store, 'lifecycle:watchdog:timeout', {
       createdAt: '2026-12-25T00:00:00.000Z',
       timeoutMs: 60_000,
     });
@@ -1065,25 +1049,12 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       .run('旧的进行中摘要：准备安装依赖', run.id);
     applyWorkerPlanUpdate(h.db, {
       runId: run.id,
-      input: { steps: [{ title: '构建三维应用' }, { title: '独立验收' }] },
+      input: { steps: [{ title: '构建三维应用' }, { title: '整理结果' }] },
       nowIso: '2026-12-25T00:00:02.000Z',
     });
 
-    // While inside an active verifier phase budget, worker timeout_ms (60s) must NOT preempt the run.
-    setRunAcceptancePhase(h.db, run.id, {
-      phase: 'verifier',
-      started_at: '2026-12-25T00:00:55.000Z',
-      budget_ms: 120_000,
-      verifier_run_id: 'run_ver_child',
-    });
-    const duringVerifier = inspectActiveRunsReadOnly(h.db, startMs + 90_000);
-    expect(duringVerifier.some((f) => f.runId === run.id && f.reason === 'timeout_exceeded')).toBe(
-      false,
-    );
-
-    // Once the verifier phase budget expires (55s + 120s = 175s < 200s), watchdog flags timeout_exceeded.
-    const afterVerifierBudget = inspectActiveRunsReadOnly(h.db, startMs + 200_000);
-    const timeoutFinding = afterVerifierBudget.find(
+    const afterTimeout = inspectActiveRunsReadOnly(h.db, startMs + 90_000);
+    const timeoutFinding = afterTimeout.find(
       (f) => f.runId === run.id && f.reason === 'timeout_exceeded',
     );
     expect(timeoutFinding).toBeDefined();
@@ -1108,15 +1079,11 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     });
     expect(transitioned).toBe(1);
 
-    // 1. Run is failed, stale summary_md is overwritten, phase key cleared, zero running plan steps.
+    // 1. Run is failed, stale summary_md is overwritten, zero running plan steps.
     const failedRun = h.store.requireRun(run.id);
     expect(failedRun.status).toBe('failed');
     expect(failedRun.summary_md).toContain('运行时间超出上限');
     expect(failedRun.summary_md).not.toContain('旧的进行中摘要');
-    const phaseRow = h.db
-      .prepare('SELECT 1 FROM run_context WHERE run_id = ? AND key = ?')
-      .get(run.id, ACCEPTANCE_PHASE_CONTEXT_KEY);
-    expect(phaseRow).toBeUndefined();
     const stepsAfterFail = listRunPlanSteps(h.db, run.id);
     expect(stepsAfterFail.some((s) => s.status === 'running')).toBe(false);
 
@@ -1133,35 +1100,11 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(replies[0]!.content_json).toContain('运行时间超出上限');
     expect(progressEvents.some((ev) => ev.state === 'needs_attention')).toBe(true);
 
-    // 3. Neither reopenLastPlanStepForAcceptance nor runReservedDefectRepair may reopen a failed run.
+    // 3. reopenLastPlanStepForAcceptance may not reopen a failed run.
     const firstStepId = stepsAfterFail[0]!.id;
     h.db.prepare("UPDATE run_plan_steps SET status = 'done' WHERE id = ?").run(firstStepId);
     reopenLastPlanStepForAcceptance(h.db, run.id, failIso);
     expect(listRunPlanSteps(h.db, run.id).some((s) => s.status === 'running')).toBe(false);
-
-    const taskState = getOrCreateTaskState(h.db, run.id);
-    let repairDispatched = false;
-    const repairOutcome = await runReservedDefectRepair({
-      db: h.db,
-      store: h.store,
-      run: failedRun,
-      rootRunId: run.id,
-      handoffId: 'hnd_test',
-      adapterKind: 'builtin',
-      taskState,
-      failureClass: 'deliverable_defect',
-      fingerprints: ['fp_1'],
-      executeAttempt: async () => {
-        repairDispatched = true;
-        throw new Error('must not execute repair on failed run');
-      },
-      persistAcceptanceDecision: () => undefined,
-    });
-    expect(repairOutcome.reserved).toBe(false);
-    expect(repairOutcome.reason).toBe('run_not_running');
-    expect(repairDispatched).toBe(false);
-    expect(listRunPlanSteps(h.db, run.id).some((s) => s.status === 'running')).toBe(false);
-    clearRunAcceptancePhase(h.db, run.id);
   });
 
   it('keeps offline sandbox ready when egress proxy is degraded and surfaces build_network=disabled via SandboxStatusProbe.refresh()', async () => {
@@ -1450,31 +1393,6 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(r2.stdout).toBe('job_fifo_2');
     expect(maxInFlightBuilds).toBe(1);
     expect(dispatchedJobIds).toEqual(['job_fifo_1', 'job_fifo_2']);
-
-    // Malformed acceptance.phase_state.v1 `started_at` must fail closed to standard worker timeout.
-    const badPhaseRun = spawnWorkerRun(h.store, 'lifecycle:bad:phase:ts', {
-      createdAt: '2026-12-25T00:00:00.000Z',
-      timeoutMs: 60_000,
-    });
-    h.store.transitionRun(badPhaseRun.id, 'running', {
-      leaseOwner: 'worker-1',
-      leaseExpiresAt: '2026-12-25T00:10:00.000Z',
-      nowIso: '2026-12-25T00:00:01.000Z',
-    });
-    h.db
-      .prepare(
-        `INSERT INTO run_context (run_id, key, value_json, updated_at)
-         VALUES (?, ?, ?, '2026-12-25T00:00:10.000Z')`,
-      )
-      .run(
-        badPhaseRun.id,
-        ACCEPTANCE_PHASE_CONTEXT_KEY,
-        JSON.stringify({ phase: 'verifier', started_at: 'not-a-timestamp', budget_ms: 120_000 }),
-      );
-    const findings = inspectActiveRunsReadOnly(h.db, Date.parse('2026-12-25T00:02:00.000Z'));
-    expect(
-      findings.some((f) => f.runId === badPhaseRun.id && f.reason === 'timeout_exceeded'),
-    ).toBe(true);
   });
 
   it('preserves watchdog failure summary_md and needs_attention progress when an in-flight RunWorker unwinds after watchdog abort', async () => {
@@ -1547,18 +1465,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(replies[0]!.content_json).toContain('运行时间超出上限');
   });
 
-  it('maps ERR_WORKER_CAPABILITY_BLOCKED to env_unavailable with zero infra retries and handles pre-broker capability_blocked rounds without false emptyRounds', async () => {
-    expect(
-      classifyWorkerFailure({
-        status: 'failed',
-        summary: 'Package network disabled',
-        artifacts: [],
-        acceptancePassed: false,
-        errorCode: 'ERR_WORKER_CAPABILITY_BLOCKED',
-        errorMessage: 'Package network disabled',
-      }),
-    ).toBe('env_unavailable');
-
+  it('handles pre-broker capability_blocked rounds without false emptyRounds', async () => {
     const h = createHarness();
     const adapter = new BuiltinGeneralWorkerAdapter();
 
@@ -1682,127 +1589,6 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(postBrokerRes.errorCode).toBe('ERR_WORKER_CAPABILITY_BLOCKED');
     expect(postBrokerPrompts.join('\n')).not.toContain('<loop_breaker');
 
-    // 3. Acceptance pipeline on ERR_WORKER_CAPABILITY_BLOCKED triggers 0 infra retries and
-    // reports env_unavailable with the concrete blocker detail.
-    const pipeRun = spawnWorkerRun(h.store, 'cap:acceptance:env_unavailable');
-    h.store.transitionRun(pipeRun.id, 'running', {
-      leaseOwner: 'worker-1',
-      leaseExpiresAt: '2026-12-25T00:10:00.000Z',
-      nowIso: '2026-12-25T00:00:01.000Z',
-    });
-    let retryAttempts = 0;
-    const pipeGateway = createMockGateway(h, async () =>
-      textResponse('当前部署未配置受控包源，无法自动安装依赖。'),
-    );
-    const pipeResult = await runAcceptancePipeline({
-      db: h.db,
-      store: h.store,
-      gateway: pipeGateway,
-      dataDir: h.dir,
-      run: h.store.requireRun(pipeRun.id),
-      agentRole: 'worker',
-      adapter,
-      watchObserver: new WatchObserver(h.db, { dataDir: h.dir }),
-      taskMeta: {},
-      workspaceSubdir: `tasks/${pipeRun.id}`,
-      criteria: ['Use Three.js'],
-      adapterKind: 'builtin',
-      res: {
-        status: 'failed',
-        summary: '此部署未开启沙盒受控包安装网络',
-        artifacts: [],
-        acceptancePassed: false,
-        errorCode: 'ERR_WORKER_CAPABILITY_BLOCKED',
-        errorMessage: '此部署未开启沙盒受控包安装网络',
-      },
-      abortSignal: new AbortController().signal,
-      executeAttempt: async () => {
-        retryAttempts += 1;
-        throw new Error('Must never infra-retry ERR_WORKER_CAPABILITY_BLOCKED');
-      },
-      persistSummary: () => undefined,
-      isRoutine: false,
-      isReminder: false,
-    });
-    expect(retryAttempts).toBe(0);
-    expect(pipeResult.acceptanceStatus).toBe('env_unavailable');
-    expect(pipeResult.safeSummaryKey).toBe('env_unavailable');
-    expect(pipeResult.handoff.unresolved.join(' ')).toContain('此部署未开启沙盒受控包安装网络');
-  });
-
-  it('does not overwrite watchdog summary_md or re-enter acceptance when watchdog aborts an in-flight workerRetryReservation attempt', async () => {
-    const h = createHarness();
-    const run = spawnWorkerRun(h.store, 'lifecycle:retry:watchdog:abort', {
-      createdAt: '2026-12-25T00:00:00.000Z',
-      timeoutMs: 60_000,
-    });
-    h.store.transitionRun(run.id, 'running', {
-      leaseOwner: 'worker-1',
-      leaseExpiresAt: '2026-12-25T00:10:00.000Z',
-      nowIso: '2026-12-25T00:00:01.000Z',
-    });
-    const controller = new AbortController();
-    let persistCalls = 0;
-    let attemptCalls = 0;
-    const gateway = createMockGateway(h, async () => textResponse('should not present'));
-    const result = await runAcceptancePipeline({
-      db: h.db,
-      store: h.store,
-      gateway,
-      dataDir: h.dir,
-      run: h.store.requireRun(run.id),
-      agentRole: 'worker',
-      adapter: new BuiltinGeneralWorkerAdapter(),
-      watchObserver: new WatchObserver(h.db, { dataDir: h.dir }),
-      taskMeta: {},
-      workspaceSubdir: `tasks/${run.id}`,
-      criteria: ['Done'],
-      adapterKind: 'builtin',
-      res: {
-        status: 'failed',
-        summary: 'first attempt transient error',
-        artifacts: [],
-        acceptancePassed: false,
-        errorCode: 'ERR_UNKNOWN',
-        errorMessage: 'transient failure',
-      },
-      abortSignal: controller.signal,
-      executeAttempt: async () => {
-        attemptCalls += 1;
-        // Watchdog terminates the run while the worker retry is in flight once its own
-        // repair phase budget elapses (the original worker timeout must not preempt it).
-        const timeoutCheckMs = Date.now() + 200_000;
-        const findings = inspectActiveRunsReadOnly(h.db, timeoutCheckMs);
-        const timeoutFinding = findings.find(
-          (f) => f.runId === run.id && f.reason === 'timeout_exceeded',
-        );
-        expect(timeoutFinding?.detail).toContain('repair');
-        enforceWatchdogFindings(h.store, [timeoutFinding!], new Date(timeoutCheckMs).toISOString());
-        controller.abort();
-        // Worker unwinds with a stale completed summary.
-        return {
-          status: 'completed',
-          summary: 'stale retry summary that must not win',
-          artifacts: [],
-          acceptancePassed: true,
-        };
-      },
-      persistSummary: (text: string) => {
-        persistCalls += 1;
-        h.db
-          .prepare("UPDATE runs SET summary_md = ? WHERE id = ? AND status = 'running'")
-          .run(text, run.id);
-      },
-      isRoutine: false,
-      isReminder: false,
-    });
-    expect(attemptCalls).toBe(1);
-    expect(persistCalls).toBe(0);
-    expect(result.res.status).toBe('cancelled');
-    const latest = h.store.requireRun(run.id);
-    expect(latest.status).toBe('failed');
-    expect(latest.summary_md).toContain('运行时间超出上限');
-    expect(latest.summary_md).not.toContain('stale retry summary');
   });
 
   it('unwinds aborted, externally interrupted, and watchdog-failed root runs cleanly without TDZ ReferenceError or bogus crash replies', async () => {
@@ -1866,189 +1652,6 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     });
     expect(failedNoReply.events.at(-1)).toEqual({ state: 'needs_attention', reason: 'run_failed' });
     expect(failedNoReply.replies).toHaveLength(0);
-  });
-
-  it('bails out with zero presentation LLM calls or DB writes when watchdog aborts during clean-room evaluation or defect repair', async () => {
-    const h = createHarness();
-    const adapter = new BuiltinGeneralWorkerAdapter();
-
-    // (a) Watchdog aborts during runCleanRoomEvaluator (independent_eval route)
-    const evalRun = spawnWorkerRun(h.store, 'lifecycle:abort:during:evaluator');
-    const evalWs = join(h.dir, `tasks/${evalRun.id}`);
-    mkdirSync(evalWs, { recursive: true });
-    writeFileSync(
-      join(evalWs, 'index.html'),
-      '<!doctype html><html><body><button type="button" id="b">Go</button><script>document.getElementById("b").addEventListener("click", () => {});</script></body></html>',
-      'utf8',
-    );
-    h.store.transitionRun(evalRun.id, 'running', {
-      leaseOwner: 'worker-1',
-      leaseExpiresAt: '2026-12-25T00:10:00.000Z',
-      nowIso: '2026-12-25T00:00:01.000Z',
-    });
-    const evalController = new AbortController();
-    let evalPresentationCalls = 0;
-    const evalGateway = createMockGateway(h, async () => {
-      // Simulate watchdog terminating subject run while evaluator model call is in flight.
-      h.store.transitionRun(evalRun.id, 'failed', { reason: 'watchdog:timeout_exceeded' });
-      evalController.abort();
-      return textResponse('{"verdict":"unavailable","reasons":["aborted"]}');
-    });
-    const evalResult = await runAcceptancePipeline({
-      db: h.db,
-      store: h.store,
-      gateway: evalGateway,
-      dataDir: h.dir,
-      run: h.store.requireRun(evalRun.id),
-      agentRole: 'worker',
-      adapter,
-      watchObserver: new WatchObserver(h.db, { dataDir: h.dir }),
-      taskMeta: { artifact_kind: 'html_preview' },
-      workspaceSubdir: `tasks/${evalRun.id}`,
-      criteria: ['Button renders and responds to click'],
-      adapterKind: 'builtin',
-      res: {
-        status: 'completed',
-        summary: 'Built app',
-        artifacts: [
-          {
-            path: `tasks/${evalRun.id}/index.html`,
-            title: 'App',
-            artifactKind: 'html_preview',
-            mimeType: 'text/html',
-            bytes: 160,
-          },
-        ],
-        acceptancePassed: true,
-      },
-      abortSignal: evalController.signal,
-      executeAttempt: async () => {
-        throw new Error('must not repair aborted run');
-      },
-      persistSummary: () => undefined,
-      onPresentation: async () => {
-        evalPresentationCalls += 1;
-        return {
-          deliverToChat: true,
-          action: 'deliver',
-          safeSummaryKey: 'delivered',
-          presentationText: 'should never run',
-          includeDeliverables: false,
-        };
-      },
-      isRoutine: false,
-      isReminder: false,
-    });
-    expect(evalResult.res.status).toBe('cancelled');
-    expect(evalPresentationCalls).toBe(0);
-    expect(
-      (
-        h.db
-          .prepare('SELECT COUNT(*) AS cnt FROM acceptance_decisions WHERE run_id = ?')
-          .get(evalRun.id) as { cnt: number }
-      ).cnt,
-    ).toBe(0);
-    expect(
-      (
-        h.db
-          .prepare('SELECT COUNT(*) AS cnt FROM subagent_handoffs WHERE run_id = ?')
-          .get(evalRun.id) as { cnt: number }
-      ).cnt,
-    ).toBe(0);
-    expect(
-      h.db
-        .prepare('SELECT 1 FROM run_context WHERE run_id = ? AND key = ?')
-        .get(evalRun.id, ACCEPTANCE_PHASE_CONTEXT_KEY),
-    ).toBeUndefined();
-
-    // (b) Watchdog aborts during runReservedDefectRepair (triggered by broken HTML syntax carrier failure)
-    const repairRun = spawnWorkerRun(h.store, 'lifecycle:abort:during:repair');
-    const repairWs = join(h.dir, `tasks/${repairRun.id}`);
-    mkdirSync(repairWs, { recursive: true });
-    writeFileSync(
-      join(repairWs, 'broken.html'),
-      '<!doctype html><html><body><script>function ( {</script></body></html>',
-      'utf8',
-    );
-    h.store.transitionRun(repairRun.id, 'running', {
-      leaseOwner: 'worker-1',
-      leaseExpiresAt: '2026-12-25T00:10:00.000Z',
-      nowIso: '2026-12-25T00:00:01.000Z',
-    });
-    const repairController = new AbortController();
-    let repairPresentationCalls = 0;
-    const repairResult = await runAcceptancePipeline({
-      db: h.db,
-      store: h.store,
-      gateway: createMockGateway(h, async () => textResponse('should never present')),
-      dataDir: h.dir,
-      run: h.store.requireRun(repairRun.id),
-      agentRole: 'worker',
-      adapter,
-      watchObserver: new WatchObserver(h.db, { dataDir: h.dir }),
-      taskMeta: { artifact_kind: 'html_preview' },
-      workspaceSubdir: `tasks/${repairRun.id}`,
-      criteria: ['Valid JS syntax'],
-      adapterKind: 'builtin',
-      res: {
-        status: 'completed',
-        summary: 'Built broken app',
-        artifacts: [
-          {
-            path: `tasks/${repairRun.id}/broken.html`,
-            title: 'Broken App',
-            artifactKind: 'html_preview',
-            mimeType: 'text/html',
-            bytes: 72,
-          },
-        ],
-        acceptancePassed: true,
-      },
-      abortSignal: repairController.signal,
-      executeAttempt: async () => {
-        // Watchdog terminates the run while repair is executing.
-        h.store.transitionRun(repairRun.id, 'failed', { reason: 'watchdog:timeout_exceeded' });
-        repairController.abort();
-        return {
-          status: 'completed',
-          summary: 'stale repaired summary',
-          artifacts: [],
-          acceptancePassed: true,
-        };
-      },
-      persistSummary: () => undefined,
-      onPresentation: async () => {
-        repairPresentationCalls += 1;
-        return {
-          deliverToChat: true,
-          action: 'deliver',
-          safeSummaryKey: 'delivered',
-          presentationText: 'should never run',
-          includeDeliverables: false,
-        };
-      },
-      isRoutine: false,
-      isReminder: false,
-    });
-    expect(repairResult.res.status).toBe('cancelled');
-    expect(repairPresentationCalls).toBe(0);
-    // Only the pre-abort `repair` reservation decision exists; zero post-abort terminal decisions or handoffs.
-    const repairDecisions = h.db
-      .prepare('SELECT action FROM acceptance_decisions WHERE run_id = ?')
-      .all(repairRun.id) as Array<{ action: string }>;
-    expect(repairDecisions.map((r) => r.action)).toEqual(['repair']);
-    expect(
-      (
-        h.db
-          .prepare('SELECT COUNT(*) AS cnt FROM subagent_handoffs WHERE run_id = ?')
-          .get(repairRun.id) as { cnt: number }
-      ).cnt,
-    ).toBe(0);
-    expect(
-      h.db
-        .prepare('SELECT 1 FROM run_context WHERE run_id = ? AND key = ?')
-        .get(repairRun.id, ACCEPTANCE_PHASE_CONTEXT_KEY),
-    ).toBeUndefined();
   });
 
   it('stops same-round capability_blocked prose cleanly in round>=1, preserves mid-flight steers without dropping them, and omits loop_breaker on mixed read+package_install rounds', async () => {
@@ -2686,10 +2289,9 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(narratedCalls).toBe(9);
   });
 
-  it('keeps late repair attempts under an independent phase budget, denies non-running plan reopen, and shares egress hostname eligibility', () => {
+  it('denies non-running plan reopen and shares egress hostname eligibility', () => {
     const h = createHarness();
-    const startMs = Date.parse('2026-12-25T00:00:00.000Z');
-    const run = spawnWorkerRun(h.store, 'lifecycle:repair:budget', {
+    const run = spawnWorkerRun(h.store, 'lifecycle:nonrunning:reopen', {
       createdAt: '2026-12-25T00:00:00.000Z',
       timeoutMs: 60_000,
     });
@@ -2698,23 +2300,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       leaseExpiresAt: '2026-12-25T02:00:00.000Z',
       nowIso: '2026-12-25T00:00:01.000Z',
     });
-    // Worker timeout (created_at + 60s) has already elapsed, but a legitimate repair attempt
-    // restarted its own 60s worker loop at 00:01:50 and gets its own phase budget.
-    setRunRepairPhase(h.db, run.id, run.timeout_ms, startMs + 110_000);
-    const duringRepair = inspectActiveRunsReadOnly(h.db, startMs + 150_000);
-    expect(
-      duringRepair.some(
-        (finding) => finding.runId === run.id && finding.reason === 'timeout_exceeded',
-      ),
-    ).toBe(false);
-    const afterRepairBudget = inspectActiveRunsReadOnly(h.db, startMs + 230_001);
-    const repairTimeout = afterRepairBudget.find(
-      (finding) => finding.runId === run.id && finding.reason === 'timeout_exceeded',
-    );
-    expect(repairTimeout?.detail).toContain('repair');
-    clearRunAcceptancePhase(h.db, run.id);
 
-    // Paused/awaiting runs are not live workers: acceptance must never reopen a plan step.
+    // Paused/awaiting runs are not live workers: plan reopen must not mutate them.
     applyWorkerPlanUpdate(h.db, {
       runId: run.id,
       input: { steps: [{ title: '修复并重试' }] },

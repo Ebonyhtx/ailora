@@ -12,103 +12,6 @@ export type WatchdogReason =
   | 'loop_detected'
   | 'reopen_limit_exceeded';
 
-export const ACCEPTANCE_PHASE_CONTEXT_KEY = 'acceptance.phase_state.v1';
-export const ACCEPTANCE_PHASE_BUDGET_MS = 180_000;
-
-export interface AcceptancePhaseState {
-  readonly phase: 'acceptance' | 'repair' | 'verifier';
-  readonly started_at: string;
-  readonly budget_ms: number;
-  readonly verifier_run_id?: string | undefined;
-}
-
-export function setRunAcceptancePhase(
-  db: DatabaseSync,
-  runId: string,
-  state: AcceptancePhaseState,
-): void {
-  try {
-    withImmediateTxIfNeeded(db, () => {
-      db.prepare(
-        `INSERT INTO run_context (run_id, key, value_json, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(run_id, key) DO UPDATE SET
-           value_json = excluded.value_json,
-           updated_at = excluded.updated_at`,
-      ).run(runId, ACCEPTANCE_PHASE_CONTEXT_KEY, JSON.stringify(state), new Date().toISOString());
-    });
-  } catch {
-    // Minimal fixtures without run_context ignore phase persistence.
-  }
-}
-
-export function clearRunAcceptancePhase(db: DatabaseSync, runId: string): void {
-  try {
-    withImmediateTxIfNeeded(db, () => {
-      db.prepare('DELETE FROM run_context WHERE run_id = ? AND key = ?').run(
-        runId,
-        ACCEPTANCE_PHASE_CONTEXT_KEY,
-      );
-    });
-  } catch {
-    // best-effort cleanup
-  }
-}
-
-/**
- * Repair/retry attempts restart a full worker loop with their own `timeout_ms` budget inside
- * the same Run. Keep that phase outside the original `runs.created_at + timeout_ms` window so
- * the watchdog does not kill a legitimate late acceptance repair (ADR-0086).
- */
-export function setRunRepairPhase(
-  db: DatabaseSync,
-  runId: string,
-  workerTimeoutMs: number,
-  nowMs: number = Date.now(),
-): void {
-  const workerBudget =
-    Number.isFinite(workerTimeoutMs) && workerTimeoutMs > 0
-      ? workerTimeoutMs + 60_000
-      : ACCEPTANCE_PHASE_BUDGET_MS;
-  setRunAcceptancePhase(db, runId, {
-    phase: 'repair',
-    started_at: new Date(nowMs).toISOString(),
-    budget_ms: Math.max(120_000, workerBudget),
-  });
-}
-
-function readAcceptancePhaseReadOnly(db: DatabaseSync, runId: string): AcceptancePhaseState | null {
-  try {
-    const row = db
-      .prepare('SELECT value_json FROM run_context WHERE run_id = ? AND key = ?')
-      .get(runId, ACCEPTANCE_PHASE_CONTEXT_KEY) as { value_json?: unknown } | undefined;
-    if (typeof row?.value_json !== 'string') return null;
-    const parsed = JSON.parse(row.value_json) as Record<string, unknown>;
-    if (
-      (parsed['phase'] !== 'acceptance' &&
-        parsed['phase'] !== 'repair' &&
-        parsed['phase'] !== 'verifier') ||
-      typeof parsed['started_at'] !== 'string' ||
-      !Number.isFinite(Date.parse(parsed['started_at'])) ||
-      typeof parsed['budget_ms'] !== 'number' ||
-      !Number.isFinite(parsed['budget_ms']) ||
-      parsed['budget_ms'] <= 0
-    ) {
-      return null;
-    }
-    return {
-      phase: parsed['phase'],
-      started_at: parsed['started_at'],
-      budget_ms: parsed['budget_ms'],
-      ...(typeof parsed['verifier_run_id'] === 'string'
-        ? { verifier_run_id: parsed['verifier_run_id'] }
-        : {}),
-    };
-  } catch {
-    return null;
-  }
-}
-
 export function formatWatchdogFailureSummary(title: string, reason: WatchdogReason): string {
   const safeTitle =
     projectModelText(title || '这项任务')
@@ -208,61 +111,31 @@ export function inspectActiveRunsReadOnly(
     // Approvals have their own expiry/reissue lifecycle (`awaiting_approval`), and `queued` runs
     // have not started executing yet; monitor execution timeout strictly once the run is `running`.
     if (run.status === 'running') {
-      const acceptancePhase = readAcceptancePhaseReadOnly(db, run.id);
-      if (acceptancePhase) {
-        const phaseStartedMs = Date.parse(acceptancePhase.started_at);
-        // ADR-0086: while a finished worker run is legitimately executing the acceptance /
-        // clean-room verifier phase, separate the verifier phase budget from the worker's
-        // `created_at + timeout_ms` so watchdog never preempts an active verifier mid-check.
-        const verifierActive = acceptancePhase.verifier_run_id
-          ? Boolean(
-              db
-                .prepare(
-                  "SELECT 1 FROM runs WHERE id = ? AND status IN ('running', 'queued') LIMIT 1",
-                )
-                .get(acceptancePhase.verifier_run_id),
-            )
-          : false;
-        if (
-          Number.isFinite(phaseStartedMs) &&
-          nowMs - phaseStartedMs > acceptancePhase.budget_ms &&
-          !verifierActive
-        ) {
-          findings.push({
-            runId: run.id,
-            reason: 'timeout_exceeded',
-            recommendedStatus: 'failed',
-            detail: `Acceptance phase (${acceptancePhase.phase}) elapsed ${nowMs - phaseStartedMs}ms > budget ${acceptancePhase.budget_ms}ms`,
-          });
-          continue;
-        }
-      } else {
-        const createdMs = Date.parse(run.created_at);
-        let executionStartMs = createdMs;
-        try {
-          const startRow = runningStartedStmt.get(run.id) as { timestamp?: unknown } | undefined;
-          if (typeof startRow?.timestamp === 'string') {
-            const parsedStart = Date.parse(startRow.timestamp);
-            if (
-              Number.isFinite(parsedStart) &&
-              (!Number.isFinite(createdMs) || parsedStart >= createdMs) &&
-              parsedStart <= nowMs
-            ) {
-              executionStartMs = parsedStart;
-            }
+      const createdMs = Date.parse(run.created_at);
+      let executionStartMs = createdMs;
+      try {
+        const startRow = runningStartedStmt.get(run.id) as { timestamp?: unknown } | undefined;
+        if (typeof startRow?.timestamp === 'string') {
+          const parsedStart = Date.parse(startRow.timestamp);
+          if (
+            Number.isFinite(parsedStart) &&
+            (!Number.isFinite(createdMs) || parsedStart >= createdMs) &&
+            parsedStart <= nowMs
+          ) {
+            executionStartMs = parsedStart;
           }
-        } catch {
-          // Minimal fixtures without audit_logs fall back to created_at.
         }
-        if (Number.isFinite(executionStartMs) && nowMs - executionStartMs > run.timeout_ms) {
-          findings.push({
-            runId: run.id,
-            reason: 'timeout_exceeded',
-            recommendedStatus: 'failed',
-            detail: `Elapsed ${nowMs - executionStartMs}ms > timeout ${run.timeout_ms}ms`,
-          });
-          continue;
-        }
+      } catch {
+        // Minimal fixtures without audit_logs fall back to created_at.
+      }
+      if (Number.isFinite(executionStartMs) && nowMs - executionStartMs > run.timeout_ms) {
+        findings.push({
+          runId: run.id,
+          reason: 'timeout_exceeded',
+          recommendedStatus: 'failed',
+          detail: `Elapsed ${nowMs - executionStartMs}ms > timeout ${run.timeout_ms}ms`,
+        });
+        continue;
       }
     }
 
@@ -396,10 +269,6 @@ export function enforceWatchdogFindings(
         failureSummary,
         nowIso,
         finding.runId,
-      );
-      db.prepare('DELETE FROM run_context WHERE run_id = ? AND key = ?').run(
-        finding.runId,
-        ACCEPTANCE_PHASE_CONTEXT_KEY,
       );
     });
     const updatedRun = store.getRunById(finding.runId) ?? {

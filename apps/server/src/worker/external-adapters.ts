@@ -7,11 +7,6 @@ import {
   prepareSandboxWorkspaceDir,
   resolveSafeDataPath,
 } from '../config/workspace-fs.js';
-import {
-  findDeclaredWorkspaceChecks,
-  runWorkspaceChecks,
-  type AcceptanceResultRecord,
-} from './acceptance.js';
 import { isInternalDeliverablePath } from './deliverable-filter.js';
 import type {
   WorkerAdapter,
@@ -259,39 +254,6 @@ export class ExternalCliWorkerAdapter implements WorkerAdapter {
     });
 
     const artifacts = scanChangedArtifacts(workspaceAbs, before);
-    const checks = findDeclaredWorkspaceChecks(workspaceAbs);
-    let acceptance: AcceptanceResultRecord | null = null;
-    if (checks.length > 0 && jobOk) {
-      try {
-        acceptance = await runWorkspaceChecks({
-          dataDir: ctx.dataDir,
-          workspaceSubdir: spec.workspaceSubdir,
-          runId: spec.runId,
-          checks,
-          sandboxClient: ctx.sandboxClient,
-          sandboxAvailable: ctx.sandboxAvailable,
-          sandboxImage: ctx.sandboxImage,
-          routineId: ctx.routineId,
-          permissionMode: ctx.permissionMode,
-          mode: spec.acceptanceCriteria.length > 0 ? 'hard' : 'advisory',
-          abortSignal: ctx.abortSignal,
-        });
-      } catch (err) {
-        const approvalRequest = extractApprovalRequest(err);
-        if (approvalRequest) {
-          return {
-            status: 'interrupted',
-            summary: `外部执行器 ${this.label} 的验收检查等待你确认：${approvalRequest.impact_summary}`,
-            artifacts,
-            acceptancePassed: false,
-            interruption: { awaiting: 'approval', approval_request: approvalRequest },
-          };
-        }
-        throw err;
-      }
-    }
-
-    const acceptancePassed = jobOk && (acceptance ? acceptance.passed : true);
     const outText = (stdout || stderr).trim();
     if (!jobOk) {
       const reason = timedOut
@@ -316,10 +278,7 @@ export class ExternalCliWorkerAdapter implements WorkerAdapter {
       status: 'completed',
       summary: summaryNote,
       artifacts,
-      acceptancePassed,
-      ...(acceptance && !acceptance.passed
-        ? { errorMessage: acceptance.note, errorCode: 'ERR_ACCEPTANCE_FAILED' }
-        : {}),
+      acceptancePassed: true,
     };
   }
 }

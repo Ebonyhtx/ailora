@@ -32,15 +32,7 @@ import { resolveTurnControl } from '../interaction/turn-control.js';
 import { serializeMainToolDefinitionsForBudget } from '../interaction/tool-budget.js';
 import { BrowserExtensionBridge } from '../orchestrator/browser-extension-bridge.js';
 import { BrowserSessionManager } from '../orchestrator/browser-session-manager.js';
-import { reconcileRoute } from '../orchestrator/acceptance/route.js';
-import { resolveHumanDeliveryGate } from '../orchestrator/acceptance/human-gate.js';
 import { RunStore } from '../orchestrator/checkpointer.js';
-import { selectEvaluatorBudgetTier } from '../worker/evaluator/budgets.js';
-import { EvaluatorEvidenceLedger } from '../worker/evaluator/evidence.js';
-import {
-  evaluatorCriterionEvidenceGroups,
-  validateSubmitVerdict,
-} from '../worker/evaluator/verdict.js';
 import { buildWorkspaceRepoMap, formatRepoMapPrompt } from '../worker/repo-map.js';
 
 function makeTempDir(prefix: string): string {
@@ -567,48 +559,8 @@ describe('ADR-0112 & ADR-0113 Batch 2 invariants', () => {
     });
   });
 
-  describe('Track 2B: Zero-list 3-layer verification funnel & patch-debt removal', () => {
-    it('routes docs with acceptance_criteria and verified single-file HTML to Layer-1 fast track', () => {
-      // Document with prose acceptance criteria stays surface_only
-      const docRoute = deriveRouteDecision({
-        deliverable_count: 1,
-        artifact_kinds: ['markdown_document'],
-        acceptance_criteria: ['包含三个要点', '使用中文撰写'],
-      });
-      expect(docRoute.route).toBe('surface_only');
-      expect(docRoute.matched_rule_id).toBe('R-SURFACE-01');
-
-      // Single-file static_html with host-verified browser smoke receipt routes to Layer-1 fast track
-      const htmlFast = deriveRouteDecision({
-        deliverable_count: 1,
-        artifact_kinds: ['static_html'],
-        acceptance_criteria: ['按钮点击后显示计算结果'],
-        flags: { interactive_semantics: true },
-        browser_smoke_verified: true,
-      });
-      expect(htmlFast.route).toBe('surface_only');
-      expect(htmlFast.matched_rule_id).toBe('R-SURFACE-01');
-      expect(htmlFast.reason_codes).toContain('verified_single_html_fast_track');
-
-      // Multi-file app_bundle or explicit verify_depth="deep" always routes to Layer-2
-      const bundleRoute = deriveRouteDecision({
-        deliverable_count: 1,
-        artifact_kinds: ['static_html'],
-        browser_smoke_verified: true,
-        is_app_bundle: true,
-      });
-      expect(bundleRoute.route).toBe('independent_eval');
-
-      const deepRoute = deriveRouteDecision({
-        deliverable_count: 1,
-        artifact_kinds: ['markdown_document'],
-        verify_depth: 'deep',
-      });
-      expect(deepRoute.route).toBe('independent_eval');
-      expect(deepRoute.reason_codes).toContain('explicit_deep_verification');
-    });
-
-    it('pre-approved external commitment (send_email) skips duplicate post-send gate & 0-deliverable verifier', () => {
+  describe('Track 2B: External commitment preapproval, receipt binding & structural task-kind invariants', () => {
+    it('tracks pre-approved external commitment (send_email) and fails closed on non-email or mixed commitments', () => {
       const db = createTestDb();
       const store = new RunStore(db);
       const nowIso = new Date().toISOString();
@@ -633,14 +585,15 @@ describe('ADR-0112 & ADR-0113 Batch 2 invariants', () => {
         },
         nowIso,
       );
-      // Before any approval, fail closed: NOT preapproved -> R-EVAL-EXT-01 + human gate
+      // Before any approval, fail closed: NOT preapproved -> human gate required
       expect(isRunExternalCommitmentPreapproved(db, spawned.run.id)).toBe(false);
       const unapprovedRoute = deriveRouteDecision({
         deliverable_count: 0,
         external_commitment: true,
         external_commitment_preapproved: false,
       });
-      expect(unapprovedRoute.matched_rule_id).toBe('R-EVAL-EXT-01');
+      expect(unapprovedRoute.route).toBe('none');
+      expect(unapprovedRoute.matched_rule_id).toBe('R-NONE-01');
       expect(unapprovedRoute.human_checkpoint_required).toBe(true);
 
       // Record consumed approval via real ApprovalGate + email.sent audit receipt
@@ -678,36 +631,13 @@ describe('ADR-0112 & ADR-0113 Batch 2 invariants', () => {
         JSON.stringify({ run_id: spawned.run.id, approval_id: req.id }),
         nowIso,
       );
-      // MAJOR-NEW-1: real completed worker runs ALWAYS write `worker.finish` under plane='capabilities'
       db.prepare(
         `INSERT INTO audit_logs (id, actor, plane, action, target_ref, metadata_json, timestamp)
          VALUES ('aud_finish_1', 'worker:builtin', 'capabilities', 'worker.finish', ?, ?, ?)`,
       ).run(spawned.run.id, JSON.stringify({ run_id: spawned.run.id }), nowIso);
 
       expect(isRunExternalCommitmentPreapproved(db, spawned.run.id)).toBe(true);
-      const reconciled = reconcileRoute({
-        db,
-        run: store.requireRun(spawned.run.id),
-        criteria: ['邮件已成功发出'],
-        brief: { deliverable_count: 0, external_commitment: true },
-        artifacts: [],
-        externalCommitmentPreapproved: true,
-      });
-      expect(reconciled.route).toBe('none');
-      expect(reconciled.human_checkpoint_required).toBe(false);
 
-      const gate = resolveHumanDeliveryGate({
-        db,
-        run: store.requireRun(spawned.run.id),
-        brief: { deliverable_count: 0, external_commitment: true },
-        routeDecision: reconciled,
-        artifacts: [],
-        allEvidence: [],
-        workspaceSubdir: `tasks/${spawned.run.id}`,
-      });
-      expect(gate.kind).toBe('none');
-
-      // BLOCK-5 regressions:
       // 1) Generic non-email consumed approval (without email.sent) MUST fail closed (false).
       const runNonEmail = store.spawnRun(
         {
@@ -753,51 +683,7 @@ describe('ADR-0112 & ADR-0113 Batch 2 invariants', () => {
       });
       expect(isRunExternalCommitmentPreapproved(db, runNonEmail.run.id)).toBe(false);
 
-      // 2) ADR-0116 decoupled preapprovedExternal: pre-approved email.sent + local report.md
-      //    clears the external_commitment gate while routing report.md honestly by artifact kind
-      //    (R-SURFACE-01 for a single markdown doc; unapproved still stays R-EVAL-EXT-01).
-      const mixedRoute = reconcileRoute({
-        db,
-        run: store.requireRun(spawned.run.id),
-        criteria: ['已发送邮件并交付报告'],
-        brief: { deliverable_count: 1, external_commitment: true },
-        artifacts: [
-          {
-            artifactId: 'art_1',
-            title: 'report.md',
-            kind: 'markdown_document',
-            artifactKind: 'document',
-            mimeType: 'text/markdown',
-            bytes: 256,
-          },
-        ],
-        externalCommitmentPreapproved: true,
-      });
-      expect(mixedRoute.route).toBe('surface_only');
-      expect(mixedRoute.matched_rule_id).toBe('R-SURFACE-01');
-      expect(mixedRoute.human_checkpoint_required).toBe(false);
-
-      const unapprovedMixedRoute = reconcileRoute({
-        db,
-        run: store.requireRun(spawned.run.id),
-        criteria: ['已发送邮件并交付报告'],
-        brief: { deliverable_count: 1, external_commitment: true },
-        artifacts: [
-          {
-            artifactId: 'art_1',
-            title: 'report.md',
-            kind: 'markdown_document',
-            artifactKind: 'document',
-            mimeType: 'text/markdown',
-            bytes: 256,
-          },
-        ],
-        externalCommitmentPreapproved: false,
-      });
-      expect(unapprovedMixedRoute.matched_rule_id).toBe('R-EVAL-EXT-01');
-      expect(unapprovedMixedRoute.human_checkpoint_required).toBe(true);
-
-      // 3) Mixed commitment: auto-allowed MCP mutation invalidates preapproval (MAJOR-NEW-1).
+      // 2) Mixed commitment: auto-allowed MCP mutation invalidates preapproval.
       const runMixedMcp = store.spawnRun(
         {
           schema_version: '1.0',
@@ -863,7 +749,7 @@ describe('ADR-0112 & ADR-0113 Batch 2 invariants', () => {
       );
       expect(isRunExternalCommitmentPreapproved(db, runMixedMcp.run.id)).toBe(false);
 
-      // 4) Mixed commitment: adding a non-email approval to the email run invalidates preapproval.
+      // 3) Mixed commitment: adding a non-email approval to the email run invalidates preapproval.
       gateStore.createPendingApproval({
         runId: spawned.run.id,
         cardMessageId: 'msg_gh_1',
@@ -907,121 +793,6 @@ describe('ADR-0112 & ADR-0113 Batch 2 invariants', () => {
       expect(
         hasValidHostHtmlSmokeReceiptForHtml(db, spawned.run.id, `${html}<!-- tampered -->`),
       ).toBe(false);
-      db.close();
-    });
-
-    it('calibrates evaluator budget tiers proportionally (single static_html -> standard, not deep)', () => {
-      expect(
-        selectEvaluatorBudgetTier({
-          deliverableCount: 1,
-          artifactKinds: ['static_html'],
-          flags: { interactive_semantics: true },
-        }),
-      ).toBe('standard');
-      expect(
-        selectEvaluatorBudgetTier({
-          deliverableCount: 1,
-          artifactKinds: ['markdown_document'],
-        }),
-      ).toBe('light');
-      expect(
-        selectEvaluatorBudgetTier({
-          deliverableCount: 1,
-          artifactKinds: ['app_bundle'],
-          deepSignal: true,
-        }),
-      ).toBe('deep');
-      expect(
-        selectEvaluatorBudgetTier({
-          deliverableCount: 2,
-          artifactKinds: ['static_html', 'markdown_document'],
-        }),
-      ).toBe('deep');
-    });
-
-    it('validates evaluator verdicts structurally without prose regex heuristics', () => {
-      expect(evaluatorCriterionEvidenceGroups('正文与收藏原文一致', false)).toEqual([]);
-      expect(evaluatorCriterionEvidenceGroups('点击按钮后显示结果', true)).toEqual([
-        ['verify_browser'],
-      ]);
-
-      const db = createTestDb();
-      const store = new RunStore(db);
-      const run = store.spawnRun(
-        {
-          schema_version: '1.0',
-          idempotency_key: 'idem_verdict_struct',
-          trace_id: 'tr_v',
-          thread_id: 'thread_main',
-          session_key: 'ailora:web:thread_main',
-          title: 'Eval',
-          intent: 'Eval',
-          acceptance_criteria: [],
-          mode: 'react',
-          credential_scope: [],
-          constraints: { max_rounds: 6, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
-          input_refs: [],
-        },
-        new Date().toISOString(),
-      ).run;
-      const ledger = new EvaluatorEvidenceLedger(db, {
-        evaluatorRunId: run.id,
-        artifactSha256: 'a'.repeat(64),
-      });
-      const readEntry = ledger.add({
-        kind: 'artifact_read',
-        toolName: 'artifact_read',
-        ok: true,
-        result: { summary: 'Read HTML' },
-      });
-      const browserEntry = ledger.add({
-        kind: 'verify_browser',
-        toolName: 'verify_browser',
-        ok: true,
-        result: { summary: 'Browser smoke passed' },
-      });
-
-      // UI artifact without verify_browser ref fails structurally
-      const rejectReadOnly = validateSubmitVerdict(
-        {
-          verdict: 'pass',
-          summary: 'Checked source',
-          evidence_refs: [readEntry.evidence_ref],
-          required_changes: [],
-          criteria: [
-            {
-              criterion: '显示首页内容',
-              status: 'satisfied',
-              evidence_refs: [readEntry.evidence_ref],
-            },
-          ],
-        },
-        ledger,
-        ['显示首页内容'],
-        { uiArtifact: true },
-      );
-      expect(rejectReadOnly.ok).toBe(false);
-
-      // UI artifact with verify_browser ref passes structurally regardless of wording
-      const acceptBrowser = validateSubmitVerdict(
-        {
-          verdict: 'pass',
-          summary: 'Browser verified',
-          evidence_refs: [browserEntry.evidence_ref],
-          required_changes: [],
-          criteria: [
-            {
-              criterion: '显示首页内容',
-              status: 'satisfied',
-              evidence_refs: [browserEntry.evidence_ref],
-            },
-          ],
-        },
-        ledger,
-        ['显示首页内容'],
-        { uiArtifact: true },
-      );
-      expect(acceptBrowser.ok).toBe(true);
       db.close();
     });
 

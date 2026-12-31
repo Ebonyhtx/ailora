@@ -22,6 +22,7 @@ import {
   withImmediateTx,
   withImmediateTxIfNeeded,
 } from '../db/index.js';
+import { recoverStaleProcessingItems } from '../db/thread-inbox-store.js';
 import { cancelPendingCheckpointsForRun, CheckpointStore } from '../approval/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
 import { enqueueSteer } from './signal-bus.js';
@@ -95,16 +96,17 @@ export interface StartupRecoveryReport {
   readonly interruptedSteps: number;
   readonly failedStreams: number;
   readonly closedBrowserSessions: number;
+  readonly recoveredInboxItems: number;
   readonly runs: readonly StartupRecoveryRunSummary[];
 }
 
 /**
- * ADR-0041 / Phase 5 startup recovery:
- * Immediately sweeps every unfinished Run to `interrupted` (state, artifacts and handoffs are
- * preserved read-only; legacy-protocol runs are classified explicitly), marks in-flight steps
- * interrupted, fails orphaned streaming rows, closes non-closed browser sessions, and never
- * auto-resumes or calls a model. Idempotent: a second call is a no-op for runs already
- * `interrupted`.
+ * ADR-0123 / Phase 5 startup recovery:
+ * Inside a single `BEGIN IMMEDIATE` transaction, immediately sweeps every unfinished Run and
+ * subagent to `interrupted` (preserving state, artifacts, and handoffs read-only), marks
+ * in-flight steps `interrupted`, fails orphaned streaming rows, closes non-closed browser
+ * sessions, and reconciles stuck `processing` `thread_inbox` rows without auto-resuming or
+ * calling any model. Idempotent: a second call is a no-op for rows already settled.
  */
 export function runStartupRecovery(input: {
   readonly db: DatabaseSync;
@@ -217,12 +219,25 @@ export function runStartupRecovery(input: {
         .run(nowIso, nowIso).changes ?? 0,
     );
 
+    let recoveredInboxItems = 0;
+    try {
+      const recovered = recoverStaleProcessingItems(input.db, undefined, {
+        targetStatus: 'failed',
+        failureReason: 'interrupted_on_restart',
+        nowMs: Date.parse(nowIso),
+      });
+      recoveredInboxItems = recovered.recoveredCount;
+    } catch {
+      // Minimal legacy DB fixtures without migration 0010 skip inbox recovery cleanly.
+    }
+
     return {
       interruptedRuns: summaries.length,
       legacyRuns: summaries.filter((summary) => summary.legacyProtocol).length,
       interruptedSteps,
       failedStreams,
       closedBrowserSessions,
+      recoveredInboxItems,
       runs: summaries,
     };
   });
@@ -405,21 +420,6 @@ export function resumePausedRun(input: {
       nowIso,
       via: 'paused_resume',
     });
-    let rootRunId = run.id;
-    const seen = new Set<string>();
-    while (!seen.has(rootRunId)) {
-      seen.add(rootRunId);
-      const parentRow = input.db
-        .prepare('SELECT parent_run_id FROM runs WHERE id = ?')
-        .get(rootRunId) as { parent_run_id: string | null } | undefined;
-      if (!parentRow?.parent_run_id) break;
-      rootRunId = parentRow.parent_run_id;
-    }
-    input.db
-      .prepare(
-        'UPDATE task_acceptance_state SET paused_reason = NULL, updated_at = ? WHERE root_run_id = ?',
-      )
-      .run(nowIso, rootRunId);
     return resumed;
   });
 }
@@ -439,26 +439,10 @@ export type QuiesceRunSandboxJobsFn = (runIds: readonly string[]) => Promise<voi
  * `dataDir` is supplied (ADR-0088). An `interrupted` source Run transitions to `cancelled`; a
  * `failed` source Run preserves its honest `failed` status while recording `redone_as_run_id`.
  */
-function isRedoableRun(db: DatabaseSync, run: RunRow): boolean {
+function isRedoableRun(run: RunRow): boolean {
   if (run.status === 'interrupted' || run.status === 'failed') return true;
-  // Backward compatibility for historical blocked-unfinished rows (`billing_quota`,
-  // `env_unavailable`, etc.) recorded before 3A mapped them cleanly to `failed`.
   if (run.status !== 'completed') return false;
-  if (run.acceptance_status === 'failed' || run.acceptance_status === 'env_unavailable') {
-    return true;
-  }
-  try {
-    const stateRow = db
-      .prepare(
-        `SELECT paused_reason FROM task_acceptance_state
-         WHERE root_run_id = ? AND paused_reason IS NOT NULL LIMIT 1`,
-      )
-      .get(run.id) as { paused_reason: string | null } | undefined;
-    if (stateRow?.paused_reason) return true;
-  } catch {
-    // Ignore in minimal DB fixtures without task_acceptance_state.
-  }
-  return false;
+  return run.acceptance_status === 'failed';
 }
 
 function cleanupPartialWorkspaceDir(dataDir: string, runId: string): void {
@@ -485,7 +469,7 @@ export async function redoInterruptedRun(input: {
   const nowIso = input.nowIso ?? new Date().toISOString();
   const sourceBefore = input.store.requireRun(input.runId);
   rejectNonWorkerRecoveryRun(sourceBefore, 'redo');
-  if (!isRedoableRun(input.db, sourceBefore)) {
+  if (!isRedoableRun(sourceBefore)) {
     throw new AiloraError(
       'ERR_CONFLICT',
       `Run "${sourceBefore.id}" is ${sourceBefore.status} and cannot be redone`,
@@ -511,7 +495,7 @@ export async function redoInterruptedRun(input: {
     return withImmediateTx(input.db, () => {
       const source = input.store.requireRun(input.runId);
       rejectNonWorkerRecoveryRun(source, 'redo');
-      if (!isRedoableRun(input.db, source)) {
+      if (!isRedoableRun(source)) {
         throw new AiloraError(
           'ERR_CONFLICT',
           `Run "${source.id}" is ${source.status} and cannot be redone`,
@@ -538,18 +522,6 @@ export async function redoInterruptedRun(input: {
       const instructionSuffix = instruction ? `\n\n补充要求：\n${instruction.slice(0, 2000)}` : '';
       const intentBudget = Math.max(0, 4000 - instructionSuffix.length);
       const intent = `${baseIntent.slice(0, intentBudget)}${instructionSuffix}`;
-
-      const checkpointCriteria = Array.isArray(initialCheckpoint['acceptance_criteria'])
-        ? (initialCheckpoint['acceptance_criteria'] as unknown[])
-            .map((entry) => String(entry))
-            .filter((entry) => entry.trim().length > 0)
-        : [];
-      const rowCriteria = parseJsonArray(source.acceptance_criteria_json)
-        .map((entry) => String(entry))
-        .filter((entry) => entry.trim().length > 0);
-      const acceptanceCriteria = (
-        checkpointCriteria.length > 0 ? checkpointCriteria : rowCriteria
-      ).slice(0, 24);
 
       const checkpointInputRefs = Array.isArray(initialCheckpoint['input_refs'])
         ? (initialCheckpoint['input_refs'] as unknown[]).map((entry) => String(entry))
@@ -610,7 +582,7 @@ export async function redoInterruptedRun(input: {
         session_key: sessionKey,
         title: source.title,
         intent,
-        acceptance_criteria: acceptanceCriteria,
+        acceptance_criteria: [],
         mode: source.mode === 'sop' && source.sop_id ? 'sop' : 'react',
         ...(source.mode === 'sop' && source.sop_id ? { sop_id: source.sop_id } : {}),
         credential_scope: credentialScope,

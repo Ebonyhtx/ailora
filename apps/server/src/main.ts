@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { SYSTEM_META_KEYS, readSystemMeta, writeSystemMeta } from './config/system-meta.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -14,11 +14,7 @@ import {
 } from '@ailora/protocol';
 import { isLoopbackHost, loadServerConfig, type ServerConfig } from './config/env.js';
 import { configureOutboundProxy } from './config/network-proxy.js';
-import {
-  prepareSandboxWorkspaceDir,
-  resolveSafeDataPath,
-  sandboxShellCommand,
-} from './config/workspace-fs.js';
+import { prepareSandboxWorkspaceDir, sandboxShellCommand } from './config/workspace-fs.js';
 import {
   flushSearchIndex,
   openAiloraDatabase,
@@ -28,13 +24,13 @@ import {
   runMigrations,
   withImmediateTx,
 } from './db/index.js';
+import { countPendingByThread } from './db/thread-inbox-store.js';
 import { SealedVault, SecretRedactor, resolveVaultMasterKey } from './vault/index.js';
 import {
   ApprovalGate,
   ConnectorPolicyStore,
   EmailAccountStore,
   PreapprovalStore,
-  createPolicyGatedLinkChecker,
 } from './approval/index.js';
 import {
   EmailConnector,
@@ -66,6 +62,7 @@ import {
   RunWorker,
   SameHostRunnerManager,
   SystemTimerScheduler,
+  RoutineInboxEmitter,
   RoutineScheduler,
   RunStore,
   createCachedHostAgentDetector,
@@ -102,7 +99,6 @@ import {
   type DreamRunResult,
   nextHeartbeatSchedulerDueMs,
   LitestreamStatusProbe,
-  readProactivePreferences,
   requestHeartbeatEvent,
   resolveUserTimeZone,
   runHeartbeatWake,
@@ -116,10 +112,7 @@ import {
   RealtimeWsHub,
   createAiloraLogger,
   createBrowserCardCallbacks,
-  alignPresentedHandoffOutcome,
   createInteractionApp,
-  presentMainAcceptance,
-  resolvePresentationThreadId,
   ThreadProgressCoordinator,
   type CapabilityBridge,
 } from './interaction/index.js';
@@ -441,7 +434,28 @@ export function startAiloraServer(
       }
     },
   });
-  const scheduler = new RoutineScheduler(db, runStore, { logger, attentionGate });
+  const routineInboxEmitter = new RoutineInboxEmitter(db, {
+    attentionGate,
+    onInboxEnqueued: (threadId, item) => {
+      // AttentionGate's post-commit `onCapsuleEnqueued` hook already dispatches redacted
+      // ADR-0120 Web Push notifications (`kind: 'run_alert', userRequested: true`), so
+      // here we immediately push the live WS inbox update to connected clients.
+      wsHub.emitInboxUpdated({
+        threadId,
+        inboxItemId: item.id,
+        inboxKind: item.kind,
+        status: item.status,
+        pendingCount: countPendingByThread(db, threadId),
+        updatedAt: item.created_at,
+      });
+      wsHub.flushPendingEvents();
+    },
+  });
+  const scheduler = new RoutineScheduler(db, runStore, {
+    logger,
+    attentionGate,
+    routineInboxEmitter,
+  });
 
   let runWorker: RunWorker | null = null;
   const quiesceRunSandboxJobs: QuiesceRunSandboxJobsFn = async (runIds) => {
@@ -627,20 +641,8 @@ export function startAiloraServer(
     redactor,
     allowPrivateHosts: config.allowPrivateEgressHosts,
   });
-  const watchLinkChecker = createPolicyGatedLinkChecker(db, (url, abortSignal) =>
-    httpConnector.execute({
-      url,
-      method: 'GET',
-      runId: 'watch:link-check',
-      useCase: 'check_links',
-      maxBytes: 512,
-      abortSignal,
-    }),
-  );
   const watchObserver = new WatchObserver(db, {
     dataDir: config.dataDir,
-    browserPort: browserSessionManager,
-    linkChecker: watchLinkChecker,
     getLastLiveActivityMs: (runId) => liveActivityRegistry.getLastActivityMs(runId),
   });
 
@@ -828,153 +830,7 @@ export function startAiloraServer(
           error: event.error,
         });
       },
-      onPresentation: async (request) => {
-        const explicitReminder = request.isReminder;
-        const presented = await presentMainAcceptance({
-          gateway,
-          db,
-          dataDir: config.dataDir,
-          threadId: resolvePresentationThreadId(db, request.run),
-          traceId: request.run.trace_id,
-          runId: request.run.id,
-          route: request.routeDecision.route,
-          handoff: request.handoff,
-          verification: request.verification,
-          runtimeAction: request.runtimeAction,
-          runtimeSafeSummaryKey: request.runtimeSafeSummaryKey,
-          includeDeliverables: request.includeDeliverables,
-          isRoutine: request.isRoutine,
-          isReminder: explicitReminder,
-          preferenceList: readProactivePreferences(config.dataDir, 3000),
-          ...(request.reminderDetail ? { reminderDetail: request.reminderDetail } : {}),
-          readArtifact: async ({ runId, artifactId, pathRef, offset, maxChars }) => {
-            try {
-              const row = db
-                .prepare(
-                  `WITH RECURSIVE run_tree(id) AS (
-                     SELECT ?
-                     UNION ALL
-                     SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
-                   )
-                   SELECT li.storage_path, li.bytes
-                   FROM library_items li
-                   WHERE li.id = ? AND li.source_run_id IN (SELECT id FROM run_tree)
-                     AND li.deleted_at IS NULL
-                   LIMIT 1`,
-                )
-                .get(runId, artifactId) as { storage_path: string; bytes: number } | undefined;
-              let relPath = row?.storage_path;
-              if (!relPath && pathRef) {
-                const normalized = pathRef.replace(/\\/g, '/').replace(/^\/+/, '');
-                relPath =
-                  normalized.startsWith('tasks/') || normalized.startsWith('library/')
-                    ? normalized
-                    : `tasks/${runId}/${normalized}`;
-              }
-              if (!relPath) return { ok: false, error: 'artifact_not_found' };
-              const resolved = resolveSafeDataPath(config.dataDir, relPath);
-              if (!existsSync(resolved.absPath)) return { ok: false, error: 'artifact_missing' };
-              const bytes = readFileSync(resolved.absPath);
-              const capped = bytes.subarray(0, 256 * 1024).toString('utf8');
-              const start = Math.min(Math.max(0, offset), capped.length);
-              const text = capped.slice(start, start + Math.min(maxChars, 4000));
-              return {
-                ok: true,
-                bytes: bytes.byteLength,
-                text,
-                truncated:
-                  start > 0 ||
-                  start + Math.min(maxChars, 4000) < capped.length ||
-                  bytes.byteLength > 256 * 1024,
-              };
-            } catch {
-              return { ok: false, error: 'artifact_read_failed' };
-            }
-          },
-        });
-        if (presented.errorState) {
-          progress.note({
-            threadId: request.run.thread_id,
-            runId: request.run.id,
-            state: 'needs_attention',
-            reason: 'presentation_unavailable',
-          });
-          return {
-            deliverToChat: false,
-            action: request.runtimeAction,
-            safeSummaryKey: request.runtimeSafeSummaryKey,
-            presentationText: '',
-            includeDeliverables: presented.includeDeliverables,
-            errorState: presented.errorState,
-          };
-        }
-        const needsAttention =
-          presented.action === 'report_verifier_unavailable' ||
-          presented.action === 'report_env_unavailable' ||
-          presented.action === 'pause_billing' ||
-          presented.action === 'ask_user';
-        const aligned = alignPresentedHandoffOutcome({
-          runtimeAction: request.runtimeAction,
-          presentedAction: presented.action,
-          presentedSafeSummaryKey: presented.safeSummaryKey,
-          presentedIncludeDeliverables: presented.includeDeliverables,
-          handoff: request.handoff,
-        });
-        const handoffStatus = aligned.handoffStatus;
-        const acceptance = aligned.acceptance;
-        const structuredHandoffForRow = aligned.structuredHandoff;
-        try {
-          const envelope = handoffStore.updatePresentationForRun({
-            runId: request.run.id,
-            handoffId: request.handoff.handoff_id,
-            parentRunId: request.run.parent_run_id,
-            threadId: request.run.thread_id,
-            goal:
-              request.handoff.presentation_context.title ||
-              request.run.title ||
-              presented.presentationText.slice(0, 80),
-            status: handoffStatus,
-            summaryMd: presented.suppressDelivery
-              ? request.handoff.presentation_context.title
-              : presented.presentationText,
-            acceptance,
-            structuredHandoff: structuredHandoffForRow,
-          });
-          if (presented.suppressDelivery) {
-            handoffStore.suppressByPreference(envelope.id);
-            return {
-              deliverToChat: false,
-              action: presented.action,
-              safeSummaryKey: presented.safeSummaryKey,
-              presentationText: '',
-              includeDeliverables: false,
-            };
-          }
-          const decision = handoffStore.decideDelivery(envelope, {
-            isRoutine: request.isRoutine,
-            userRequested: explicitReminder || needsAttention,
-            gate: attentionGate,
-          });
-          return {
-            deliverToChat: decision.deliverToChat,
-            action: presented.action,
-            safeSummaryKey: presented.safeSummaryKey,
-            presentationText: presented.presentationText,
-            includeDeliverables: presented.includeDeliverables,
-          };
-        } catch (err) {
-          logger.warn({ err }, 'run_worker.handoff_gate_failed');
-          return {
-            // Explicit reminders and attention notices must still reach the user; routine
-            // proactive results stay fail-closed; interactive tasks deliver.
-            deliverToChat: explicitReminder || needsAttention || !request.isRoutine,
-            action: presented.action,
-            safeSummaryKey: presented.safeSummaryKey,
-            presentationText: presented.presentationText,
-            includeDeliverables: presented.includeDeliverables,
-          };
-        }
-      },
+      routineInboxEmitter,
       onRunReplyDelivered: (runId, nowIso) => {
         const handoff = handoffStore.getByRun(runId);
         if (handoff && handoff.decision === 'send' && handoff.delivery_status === 'pending') {

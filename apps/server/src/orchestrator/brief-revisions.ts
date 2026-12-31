@@ -6,11 +6,9 @@ import {
   VerificationBriefSchema,
   deriveRouteDecision,
   type HumanCheckpointReason,
-  stricterVerificationRoute,
   type RouteDecision,
   type RouteReasonCode,
   type VerificationBrief,
-  type VerificationRoute,
 } from '@ailora/protocol';
 import {
   appendAuditLog,
@@ -36,14 +34,6 @@ const UPDATABLE_BRIEF_STATUSES = new Set<string>([
   'paused',
   'interrupted',
 ]);
-
-const ROUTE_ONLY_REASON: Partial<Record<RouteReasonCode, VerificationRoute>> = {
-  no_deliverable_no_external_commitment: 'none',
-  single_surface_only_artifact: 'surface_only',
-  surface_only_multi_artifact: 'surface_only',
-  single_allowlisted_artifact_all_criteria_mapped: 'surface_only',
-  external_commitment: 'independent_eval',
-};
 
 function uniqueStrings<T extends string>(items: readonly T[]): T[] {
   const seen = new Set<string>();
@@ -150,32 +140,24 @@ function deriveRouteFromBrief(
 
 /**
  * Combines the persisted route with the route re-derived from a new brief without silently
- * dropping any stricter requirement (external commitment, verifier, human checkpoint, or a
- * proven check_only route). A route that can only become looser is preserved fail-closed.
+ * dropping external-commitment or human-checkpoint requirements. Under ADR-0123 the
+ * acceptance/verifier route table (`R-EVAL-*` / `R-SURFACE-*`) is excised so new brief
+ * revisions always persist `route: 'none'` and `matched_rule_id: 'R-NONE-01'`.
  */
 export function combineNoDowngradeRoutes(
   previous: RouteDecision,
   derived: RouteDecision,
 ): { readonly decision: RouteDecision; readonly downgradePrevented: boolean } {
   const prevExternal =
-    previous.route === 'external_commitment' || previous.matched_rule_id === 'R-EVAL-EXT-01';
-  const derivedExternal =
-    derived.route === 'external_commitment' || derived.matched_rule_id === 'R-EVAL-EXT-01';
-  const prevEval =
-    previous.route === 'independent_eval' ||
-    previous.route === 'check_plus_verifier' ||
     previous.route === 'external_commitment' ||
-    previous.route === 'human_checkpoint' ||
-    prevExternal;
-  const derivedEval =
-    derived.route === 'independent_eval' ||
-    derived.route === 'check_plus_verifier' ||
+    previous.human_checkpoint_reasons.includes('external_commitment') ||
+    previous.reason_codes.includes('external_commitment');
+  const derivedExternal =
     derived.route === 'external_commitment' ||
-    derived.route === 'human_checkpoint' ||
-    derivedExternal;
+    derived.human_checkpoint_reasons.includes('external_commitment') ||
+    derived.reason_codes.includes('external_commitment');
 
   const needsExternal = prevExternal || derivedExternal;
-  const needsEval = prevEval || derivedEval;
   const humanCheckpointReasons = uniqueCheckReasons([
     ...previous.human_checkpoint_reasons,
     ...derived.human_checkpoint_reasons,
@@ -189,114 +171,30 @@ export function combineNoDowngradeRoutes(
       derived.route === 'human_checkpoint') &&
     humanCheckpointReasons.length > 0;
 
-  const normalizeActive = (
-    route: VerificationRoute,
-  ): 'none' | 'surface_only' | 'independent_eval' =>
-    route === 'none'
-      ? 'none'
-      : route === 'surface_only'
-        ? 'surface_only'
-        : route === 'check_only'
-          ? 'independent_eval'
-          : route === 'check_plus_verifier' ||
-              route === 'external_commitment' ||
-              route === 'human_checkpoint' ||
-              route === 'independent_eval'
-            ? 'independent_eval'
-            : 'independent_eval';
-  const prevNormalized = normalizeActive(previous.route);
-  const derivedNormalized = normalizeActive(derived.route);
-  const stricter =
-    prevNormalized === derivedNormalized
-      ? derivedNormalized
-      : stricterVerificationRoute(prevNormalized, derivedNormalized);
-
   const downgradePrevented =
     (prevExternal && !derivedExternal) ||
-    (prevEval && !derivedEval) ||
-    (previous.human_checkpoint_required && !needsHuman) ||
-    (previous.route === 'check_only' && derived.route === 'none') ||
-    (previous.route === 'human_checkpoint' && derived.route === 'none') ||
-    (stricter === prevNormalized && prevNormalized !== derivedNormalized);
-
-  let route: 'none' | 'surface_only' | 'independent_eval';
-  let matchedRuleId: RouteDecision['matched_rule_id'];
-  if (needsExternal) {
-    route = 'independent_eval';
-    matchedRuleId = 'R-EVAL-EXT-01';
-  } else if (needsEval || (previous.route === 'check_only' && derived.route === 'none')) {
-    route = 'independent_eval';
-    matchedRuleId =
-      derived.route === 'independent_eval'
-        ? derived.matched_rule_id
-        : previous.route === 'independent_eval'
-          ? previous.matched_rule_id
-          : 'R-EVAL-FC-01';
-  } else if (stricter === 'independent_eval') {
-    route = 'independent_eval';
-    matchedRuleId = derived.route === 'independent_eval' ? derived.matched_rule_id : 'R-EVAL-FC-01';
-  } else if (stricter === 'surface_only') {
-    route = 'surface_only';
-    matchedRuleId =
-      derived.route === 'surface_only' && derived.matched_rule_id === 'R-SURFACE-01'
-        ? 'R-SURFACE-01'
-        : previous.route === 'surface_only'
-          ? previous.matched_rule_id
-          : 'R-SURFACE-01';
-    if (matchedRuleId === 'R-SIMPLE-01') matchedRuleId = 'R-SURFACE-01';
-  } else {
-    route = 'none';
-    matchedRuleId = 'R-NONE-01';
-  }
+    (previous.human_checkpoint_required && !derived.human_checkpoint_required && needsHuman);
 
   const artifactKind = derived.artifact_kind ?? previous.artifact_kind;
   const criterionCheckIds =
     derived.criterion_check_ids.length > 0
       ? derived.criterion_check_ids
-      : route === derived.route
-        ? derived.criterion_check_ids
-        : previous.criterion_check_ids;
+      : previous.criterion_check_ids;
 
-  let reasonCodes: RouteReasonCode[] =
-    route === derived.route
-      ? [...derived.reason_codes]
-      : uniqueStrings<RouteReasonCode>([...derived.reason_codes, ...previous.reason_codes]);
-  if (needsExternal) {
-    reasonCodes = uniqueStrings<RouteReasonCode>(['external_commitment', ...reasonCodes]);
-  }
-  if (needsHuman) {
-    reasonCodes = uniqueStrings<RouteReasonCode>([
-      ...reasonCodes,
-      ...reasonCodesForHumanReasons(humanCheckpointReasons),
-    ]);
-  }
-  reasonCodes = reasonCodes.filter((code) => {
-    if (
-      code === 'semantic_criteria' ||
-      code === 'single_allowlisted_artifact_all_criteria_mapped' ||
-      code === 'single_surface_only_artifact' ||
-      code === 'surface_only_multi_artifact' ||
-      code === 'no_deliverable_no_external_commitment' ||
-      code === 'external_commitment'
-    ) {
-      return true;
-    }
-    const routeOnly = ROUTE_ONLY_REASON[code];
-    return !routeOnly || routeOnly === route;
-  });
+  const reasonCodes = uniqueStrings<RouteReasonCode>([
+    ...(needsExternal ? (['external_commitment'] as const) : []),
+    ...(needsHuman ? reasonCodesForHumanReasons(humanCheckpointReasons) : []),
+  ]);
   if (reasonCodes.length === 0) {
-    if (route === 'none') reasonCodes.push('no_deliverable_no_external_commitment');
-    else if (route === 'surface_only') reasonCodes.push('single_surface_only_artifact');
-    else if (needsExternal) reasonCodes.push('external_commitment');
-    else reasonCodes.push('semantic_criteria');
+    reasonCodes.push('no_deliverable_no_external_commitment');
   }
 
   const decision: RouteDecision = {
-    route,
-    matched_rule_id: matchedRuleId,
+    route: 'none',
+    matched_rule_id: 'R-NONE-01',
     ...(artifactKind ? { artifact_kind: artifactKind } : {}),
     criterion_check_ids: criterionCheckIds,
-    reason_codes: uniqueStrings(reasonCodes),
+    reason_codes: reasonCodes,
     mapping_version: ROUTE_MAPPING_VERSION,
     human_checkpoint_required: needsHuman,
     human_checkpoint_reasons: needsHuman ? humanCheckpointReasons : [],

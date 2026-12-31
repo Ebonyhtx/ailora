@@ -44,9 +44,6 @@ export function defaultOutputCeilingForContext(
   ) {
     return LIGHTWEIGHT_DEFAULT_OUTPUT_CEILING;
   }
-  if (layer === 'verifier' || scope === 'verifier') {
-    return DIALOGUE_DEFAULT_OUTPUT_CEILING;
-  }
   if (scenario === 'creation' || layer === 'worker' || scope === 'worker') {
     return CREATION_DEFAULT_OUTPUT_CEILING;
   }
@@ -108,9 +105,9 @@ export function resolveActiveThinkingBudgetTokens(
 }
 
 /**
- * Resolves the provider `maxOutputTokens` for a binding (ADR-0116 K4 & K5):
+ * Resolves the provider `maxOutputTokens` for a binding (ADR-0116 K4 & K5, ADR-0123):
  * - Role/scenario default ceilings prevent sending 384k on casual/sidecar turns:
- *   `worker`/`creation` -> `min(modelMax, 131_072)`, `dialogue`/`main_turn`/`verifier` ->
+ *   `worker`/`creation` -> `min(modelMax, 131_072)`, `dialogue`/`main_turn` ->
  *   `min(modelMax, 32_768)`, `sidecar`/`quick`/`steward` -> `min(modelMax, 8_192)` while
  *   keeping `maxOutputTokens > thinkingBudget` whenever budget thinking is active.
  * - For Anthropic budget thinking (`thinking: { type: 'enabled', budgetTokens }`), `@ai-sdk/anthropic`

@@ -158,6 +158,10 @@ export class SkillSteward {
     return { quarantined, deprecated: [], active };
   }
 
+  /**
+   * Records a terminal run outcome (`completed` vs `failed`, decoupled from excised acceptance
+   * pipelines under ADR-0123) while preserving 3-strike automatic quarantine on user skills.
+   */
   recordOutcome(
     slug: string,
     ok: boolean,
@@ -172,7 +176,60 @@ export class SkillSteward {
       }
     }
     this.plugins.recordSkillOutcome(cleanSlug, ok, nowIso);
-    return this.list().find((r) => r.slug === cleanSlug) ?? null;
+    const updated = this.list().find((r) => r.slug === cleanSlug) ?? null;
+    // Enforce 3-strike automatic quarantine for non-system skills when 3+ failures accumulate
+    // with zero successes (or failure_count >= 3 and failure ratio >= 75%).
+    if (
+      !ok &&
+      updated &&
+      updated.source !== 'system' &&
+      updated.status !== 'quarantined' &&
+      updated.failure_count >= 3 &&
+      updated.failure_count >= updated.success_count * 3
+    ) {
+      withImmediateTx(this.db, () => {
+        this.db
+          .prepare(
+            `UPDATE plugin_components
+             SET status = 'quarantined',
+                 vetting_status = 'untrusted_quarantined',
+                 quarantine_reason = 'auto_quarantine_3_strikes',
+                 error_json = ?,
+                 updated_at = ?
+             WHERE component_type = 'skill' AND component_key = ?`,
+          )
+          .run(
+            JSON.stringify({
+              reason: 'auto_quarantine_3_strikes',
+              failure_count: updated.failure_count,
+              success_count: updated.success_count,
+            }),
+            nowIso,
+            cleanSlug,
+          );
+        appendEventLog(this.db, {
+          eventType: 'skill.updated',
+          entityType: 'skill',
+          entityId: cleanSlug,
+          payload: { slug: cleanSlug, status: 'quarantined', reason: 'auto_quarantine_3_strikes' },
+          createdAt: nowIso,
+        });
+        appendAuditLog(this.db, {
+          actor: 'system:skill_steward',
+          plane: 'steward',
+          action: 'skill.quarantined',
+          targetRef: cleanSlug,
+          metadata: {
+            reason: 'auto_quarantine_3_strikes',
+            failure_count: updated.failure_count,
+            success_count: updated.success_count,
+          },
+          timestamp: nowIso,
+        });
+      });
+      return this.list().find((r) => r.slug === cleanSlug) ?? null;
+    }
+    return updated;
   }
 
   /** User-controlled status change; system built-ins are immutable. */

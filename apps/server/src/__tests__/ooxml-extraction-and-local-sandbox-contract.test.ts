@@ -9,9 +9,7 @@ import { MockLanguageModelV4 } from 'ai/test';
 import { z } from 'zod';
 import {
   DelegateWorkerInputSchema,
-  deriveRouteDecision,
   formatAppDeliveryContractForWorker,
-  wrapUntrustedExternalContent,
 } from '@ailora/protocol';
 import {
   extractReadableDocumentText,
@@ -29,13 +27,8 @@ import { buildUserContentParts } from '../interaction/agent-core.js';
 import { ModelGateway, compactPromptCacheToolInputHistory } from '../llm/index.js';
 import { classifyErrorDetails } from '../llm/catalog.js';
 import { SealedVault } from '../vault/index.js';
-import { validateExpectedManifest } from '../orchestrator/acceptance/artifacts.js';
 import { resolveFrozenRunSandboxExecutionModeAsync } from '../orchestrator/run-worker/frozen-capabilities.js';
-import { detectWorkspaceToolchain, findDeclaredWorkspaceChecks } from '../worker/acceptance.js';
-import {
-  buildEvaluatorLibraryPreviews,
-  elideMinifiedPreviewLines,
-} from '../worker/evaluator/artifacts.js';
+import { detectWorkspaceToolchain } from '../worker/lib/toolchain.js';
 
 function crc32(buf: Buffer): number {
   let crc = 0xffffffff;
@@ -403,7 +396,6 @@ describe('OOXML document extraction & local_process sandbox contract', () => {
       const tc = detectWorkspaceToolchain(dir);
       expect(tc.has_test_script).toBe(false);
       expect(tc.has_build_script).toBe(true);
-      expect(findDeclaredWorkspaceChecks(dir).map((c) => c.name)).toEqual(['build']);
 
       writeFileSync(
         join(dir, 'package.json'),
@@ -418,7 +410,6 @@ describe('OOXML document extraction & local_process sandbox contract', () => {
         'utf8',
       );
       expect(detectWorkspaceToolchain(dir).has_test_script).toBe(true);
-      expect(findDeclaredWorkspaceChecks(dir).map((c) => c.name)).toEqual(['test', 'build']);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -453,79 +444,12 @@ describe('OOXML document extraction & local_process sandbox contract', () => {
     expect(parts[1]!.input.content).toContain('[omitted');
   });
 
-  it('elides huge minified bundle lines in evaluator previews while keeping normal source intact', () => {
-    const smallHtml = '<!DOCTYPE html><html><body><h1>Hi</h1></body></html>';
-    expect(elideMinifiedPreviewLines(smallHtml)).toEqual({ text: smallHtml, elided: false });
-
-    const minifiedChartLine = `/*! Chart.js v4.6.4 */!function(){${'var a=1;'.repeat(8_000)}}();`;
-    const bundledHtml = `<!DOCTYPE html>\n<html>\n<body>\n<div id="app">ok</div>\n<script>${minifiedChartLine}</script>\n</body>\n</html>`;
-    const res = elideMinifiedPreviewLines(bundledHtml);
-    expect(res.elided).toBe(true);
-    expect(res.text).toContain('<div id="app">ok</div>');
-    expect(res.text).toContain('Chart.js v4.6.4');
-    expect(res.text).toContain('[elided');
-    expect(res.text.length).toBeLessThan(2_000);
-  });
-
-  it('validates expected manifest without deadlocking unlisted kinds routed to independent_eval while still enforcing known kinds and counts', () => {
+  it('validates DelegateWorkerInputSchema artifact_kinds and extracts readable search text from delivery_group blocks', () => {
     expect(
       DelegateWorkerInputSchema.shape.artifact_kinds.safeParse(['markdown_document', 'source_code'])
         .success,
     ).toBe(true);
     expect(DelegateWorkerInputSchema.shape.artifact_kinds.safeParse(['doc']).success).toBe(false);
-    const mdArtifact = (id: string) => ({
-      artifactId: id,
-      title: `${id}.md`,
-      kind: 'markdown_document',
-      artifactKind: 'document',
-      mimeType: 'text/markdown',
-      bytes: 512,
-    });
-    const htmlArtifact = {
-      artifactId: 'app_1',
-      title: 'app.html',
-      kind: 'static_html',
-      artifactKind: 'html_app',
-      mimeType: 'text/html',
-      bytes: 1024,
-    };
-
-    // Unlisted kind ('doc') fails closed to independent_eval and must not deadlock Layer 0
-    // when the expected deliverable count is satisfied.
-    const docBrief = { deliverable_count: 3, artifact_kinds: ['doc'] };
-    const docRoute = deriveRouteDecision({
-      deliverable_count: 3,
-      artifact_kinds: ['doc'],
-      acceptance_criteria: ['三篇独立短文'],
-    });
-    expect(docRoute.route).toBe('independent_eval');
-    expect(
-      validateExpectedManifest(docBrief, docRoute, [
-        mdArtifact('a'),
-        mdArtifact('b'),
-        mdArtifact('c'),
-      ]).valid,
-    ).toBe(true);
-    expect(
-      validateExpectedManifest(docBrief, docRoute, [mdArtifact('a'), mdArtifact('b')]).valid,
-    ).toBe(false);
-
-    // Mixed known + unknown kinds: known kind ('static_html') is still strictly required.
-    const mixedBrief = { deliverable_count: 2, artifact_kinds: ['static_html', 'custom_docx'] };
-    const mixedRoute = deriveRouteDecision({
-      deliverable_count: 2,
-      artifact_kinds: ['static_html', 'custom_docx'],
-    });
-    expect(mixedRoute.route).toBe('independent_eval');
-    expect(
-      validateExpectedManifest(mixedBrief, mixedRoute, [htmlArtifact, mdArtifact('a')]).valid,
-    ).toBe(true);
-    const missingKnown = validateExpectedManifest(mixedBrief, mixedRoute, [
-      mdArtifact('a'),
-      mdArtifact('b'),
-    ]);
-    expect(missingKnown.valid).toBe(false);
-    expect(missingKnown.detail).toContain('missing_kind:static_html');
 
     // Delivery-group messages with empty text still produce readable search snippets from block titles.
     const cardOnlyJson = JSON.stringify({
@@ -882,22 +806,5 @@ describe('OOXML document extraction & local_process sandbox contract', () => {
     expect(extracted.kind).toBe('table');
     expect(extracted.text).toContain('Row 1');
     expect(extracted.truncated).toBe(true);
-
-    const previews = buildEvaluatorLibraryPreviews({
-      items: [
-        {
-          item_id: 'lib_xlsx_trunc',
-          title: 'ledger.xlsx',
-          sha256: 'abc123',
-          bytes: xlsxZip.length,
-          rawContent: extracted.text!,
-          sourceTruncated: extracted.truncated,
-        },
-      ],
-      remainingChars: 100_000,
-      wrap: (source, content, options) => wrapUntrustedExternalContent(source, content, options),
-    });
-    expect(previews).toHaveLength(1);
-    expect(previews[0]!.complete).toBe(false);
   });
 });

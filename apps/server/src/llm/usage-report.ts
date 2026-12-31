@@ -61,7 +61,7 @@ function normalizeUsageLayer(raw: string | null | undefined): ModelLayer {
   switch (raw) {
     case 'main':
     case 'worker':
-    case 'verifier':
+    case 'verifier': // Historical read-only compatibility for pre-ADR-0123 model_usage rows.
     case 'steward':
       return raw;
     case 'chat':

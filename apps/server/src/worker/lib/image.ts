@@ -1,11 +1,36 @@
 import { inflateSync } from 'node:zlib';
-import {
-  InspectImageFindingSchema,
-  type InspectImageCheck,
-  type InspectImageFinding,
-} from '@ailora/protocol';
+import { z } from 'zod';
 
-export const ALL_INSPECT_IMAGE_CHECKS: readonly InspectImageCheck[] = [
+export const ImageCheckKindSchema = z.enum([
+  'blank',
+  'black',
+  'solid_color',
+  'error_text',
+  'broken_image',
+  'missing_region',
+  'layout_overflow',
+]);
+export type ImageCheckKind = z.infer<typeof ImageCheckKindSchema>;
+
+export const ImageFindingSchema = z
+  .object({
+    kind: ImageCheckKindSchema,
+    severity: z.enum(['info', 'warning', 'defect']),
+    region: z
+      .object({
+        x: z.number().int().nonnegative(),
+        y: z.number().int().nonnegative(),
+        w: z.number().int().positive(),
+        h: z.number().int().positive(),
+      })
+      .strict()
+      .optional(),
+    description: z.string().min(1).max(300),
+  })
+  .strict();
+export type ImageFinding = z.infer<typeof ImageFindingSchema>;
+
+export const ALL_IMAGE_CHECKS: readonly ImageCheckKind[] = [
   'blank',
   'black',
   'solid_color',
@@ -15,13 +40,13 @@ export const ALL_INSPECT_IMAGE_CHECKS: readonly InspectImageCheck[] = [
   'layout_overflow',
 ];
 
-export const DETERMINISTIC_IMAGE_CHECKS: ReadonlySet<InspectImageCheck> = new Set([
+export const DETERMINISTIC_IMAGE_CHECKS: ReadonlySet<ImageCheckKind> = new Set([
   'blank',
   'black',
   'solid_color',
 ]);
 
-export const VISION_IMAGE_CHECKS: ReadonlySet<InspectImageCheck> = new Set([
+export const VISION_IMAGE_CHECKS: ReadonlySet<ImageCheckKind> = new Set([
   'error_text',
   'broken_image',
   'missing_region',
@@ -32,7 +57,7 @@ export interface ImageVisionAnalyzer {
   analyze(input: {
     readonly mimeType: string;
     readonly base64: string;
-    readonly checks: readonly InspectImageCheck[];
+    readonly checks: readonly ImageCheckKind[];
   }): Promise<
     | { readonly ok: true; readonly findings: readonly unknown[] }
     | { readonly ok: false; readonly reason: string }
@@ -42,11 +67,13 @@ export interface ImageVisionAnalyzer {
 export interface AnalyzeImageResult {
   readonly width: number | null;
   readonly height: number | null;
-  readonly findings: readonly InspectImageFinding[];
+  readonly findings: readonly ImageFinding[];
   readonly unavailable_reason?: string | undefined;
   readonly deterministic_checked: boolean;
   readonly vision_checked: boolean;
 }
+
+export type SupportedImageFormat = 'png' | 'jpeg' | 'webp' | 'gif';
 
 function bytesStartWith(buffer: Buffer, bytes: readonly number[]): boolean {
   if (buffer.length < bytes.length) return false;
@@ -56,7 +83,7 @@ function bytesStartWith(buffer: Buffer, bytes: readonly number[]): boolean {
   return true;
 }
 
-export function detectImageFormat(buffer: Buffer): 'png' | 'jpeg' | 'webp' | 'gif' | null {
+export function detectImageFormat(buffer: Buffer): SupportedImageFormat | null {
   if (bytesStartWith(buffer, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'png';
   if (bytesStartWith(buffer, [0xff, 0xd8, 0xff])) return 'jpeg';
   if (
@@ -137,9 +164,9 @@ function parseWebpDimensions(buffer: Buffer): [number, number] | null {
   return null;
 }
 
-function parseImageDimensions(
+export function parseImageDimensions(
   buffer: Buffer,
-  format: 'png' | 'jpeg' | 'webp' | 'gif',
+  format: SupportedImageFormat,
 ): [number, number] | null {
   if (format === 'png') return parsePngDimensions(buffer);
   if (format === 'jpeg') return parseJpegDimensions(buffer);
@@ -147,7 +174,7 @@ function parseImageDimensions(
   return parseWebpDimensions(buffer);
 }
 
-interface DecodedRgba {
+export interface DecodedRgba {
   readonly width: number;
   readonly height: number;
   readonly rgba: Uint8Array;
@@ -166,8 +193,8 @@ function paethPredictor(a: number, b: number, c: number): number {
 const MAX_DECODED_PIXELS = 16_000_000;
 
 /**
- * Pure Node PNG decoder (8-bit, non-interlaced, color types 0/2/3/4/6) used only for deterministic
- * pixel facts (blank/black/solid_color). No heuristic inference is performed here.
+ * Pure Node PNG decoder (8-bit, non-interlaced, color types 0/2/3/4/6) used for deterministic
+ * pixel inspection (blank/black/solid_color) and multimodal read metadata.
  */
 export function decodePngPixels(buffer: Buffer): DecodedRgba | null {
   if (!bytesStartWith(buffer, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return null;
@@ -218,8 +245,6 @@ export function decodePngPixels(buffer: Buffer): DecodedRgba | null {
   const expected = height * (stride + 1);
   let inflated: Buffer;
   try {
-    // Bound decompression by the declared image dimensions so a small-dimension PNG with a huge
-    // compressed IDAT cannot allocate unbounded memory in the server process.
     inflated = inflateSync(Buffer.concat(idatChunks), { maxOutputLength: expected });
   } catch {
     return null;
@@ -286,11 +311,10 @@ export function decodePngPixels(buffer: Buffer): DecodedRgba | null {
 
 function detectDeterministicFindings(
   decoded: DecodedRgba,
-  requested: ReadonlySet<InspectImageCheck>,
-): InspectImageFinding[] {
+  requested: ReadonlySet<ImageCheckKind>,
+): ImageFinding[] {
   const { width, height, rgba } = decoded;
   const totalPixels = width * height;
-  // Deterministic sampling grid for very large images (>1M pixels); small images scan all pixels.
   const step = totalPixels > 1_000_000 ? Math.ceil(Math.sqrt(totalPixels / 1_000_000)) : 1;
   let firstR = -1;
   let firstG = -1;
@@ -319,12 +343,11 @@ function detectDeterministicFindings(
       if (!(r >= 248 && g >= 248 && b >= 248 && a >= 240)) allNearWhite = false;
       if (!(r <= 8 && g <= 8 && b <= 8 && a >= 240)) allBlack = false;
       if (!uniform && !allTransparent && !allNearWhite && !allBlack) {
-        // Early exit: every deterministic condition is already false.
         return [];
       }
     }
   }
-  const findings: InspectImageFinding[] = [];
+  const findings: ImageFinding[] = [];
   const isBlank = allTransparent || allNearWhite;
   const isBlack = allBlack;
   if (requested.has('blank') && isBlank) {
@@ -356,15 +379,15 @@ function detectDeterministicFindings(
 export async function analyzeImage(input: {
   readonly buffer: Buffer;
   readonly mimeType: string;
-  readonly requestedChecks: readonly InspectImageCheck[];
+  readonly requestedChecks: readonly ImageCheckKind[];
   readonly visionAnalyzer?: ImageVisionAnalyzer | undefined;
 }): Promise<AnalyzeImageResult> {
-  const requested = new Set<InspectImageCheck>(input.requestedChecks);
+  const requested = new Set<ImageCheckKind>(input.requestedChecks);
   const format = detectImageFormat(input.buffer);
   const dimensions = format ? parseImageDimensions(input.buffer, format) : null;
   const width = dimensions ? dimensions[0] : null;
   const height = dimensions ? dimensions[1] : null;
-  const findings: InspectImageFinding[] = [];
+  const findings: ImageFinding[] = [];
   let unavailableReason: string | undefined;
   let deterministicChecked = false;
   let visionChecked = false;
@@ -401,13 +424,10 @@ export async function analyzeImage(input: {
           unavailableReason = unavailableReason ?? 'model_unavailable';
         } else {
           const allowed = new Set(visionRequested);
-          const visionFindings: InspectImageFinding[] = [];
+          const visionFindings: ImageFinding[] = [];
           let malformed = false;
-          // Any finding that fails schema validation or lies outside the requested checks makes
-          // the whole vision response unusable: never silently drop malformed output and leave a
-          // clean pass behind.
           for (const raw of result.findings) {
-            const parsed = InspectImageFindingSchema.safeParse(raw);
+            const parsed = ImageFindingSchema.safeParse(raw);
             if (!parsed.success || !allowed.has(parsed.data.kind)) {
               malformed = true;
               break;
@@ -416,8 +436,6 @@ export async function analyzeImage(input: {
               malformed = true;
               break;
             }
-            // Any objective visual finding is a defect for verification purposes; models sometimes
-            // under-label real defects as warning/info, so normalize the stored severity.
             visionFindings.push({ ...parsed.data, severity: 'defect' });
           }
           if (malformed) {

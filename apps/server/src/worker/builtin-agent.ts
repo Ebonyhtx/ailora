@@ -18,7 +18,6 @@ import type {
   WorkerRunResult,
   WorkerTaskSpec,
 } from './adapter.js';
-import type { AcceptanceResultRecord } from './acceptance.js';
 import { createBuiltinWorkerTools, type WorkerToolsSessionState } from './builtin-tools.js';
 import {
   buildContextCompaction,
@@ -27,7 +26,7 @@ import {
   resolveBoundContextWindow,
   resolveWorkerCompactionThresholds,
 } from './context-compaction.js';
-import { estimateSerializedToolsTokens, executeCleanRoomEvaluator } from './evaluator/agent.js';
+import { estimateSerializedToolsTokens } from './lib/tool-tokens.js';
 import {
   buildToolTranscript,
   getMaxStepIndex,
@@ -38,6 +37,10 @@ import {
 } from './run-state.js';
 import { terminateActiveSandboxJobsForRun } from './sandbox-jobs.js';
 import { executeAvatarPackSkill } from './skills/avatar-pack.js';
+import {
+  hydrateExistingInteractiveAppWorkspace,
+  looksLikeInteractiveAppIntent,
+} from './skills/interactive-app.js';
 import {
   appendRoundPrefacesToMessages,
   compactPersistentMessages,
@@ -63,12 +66,6 @@ import {
   formatExistingAppHtmlBlock,
   formatWorkerBrowserRuntimeSection,
 } from './worker-prompts.js';
-import {
-  executeBuiltInSopTask,
-  executeInteractiveAppPipeline,
-  looksLikeAvatarIntent,
-  looksLikeInteractiveAppIntent,
-} from './worker-sop-pipelines.js';
 import {
   createWorkerLoopGuardState,
   createWorkerStepJournalCallbacks,
@@ -184,7 +181,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       if (!row) return;
       const parsed = JSON.parse(row.value_json) as { slug?: unknown };
       if (typeof parsed.slug !== 'string' || !parsed.slug) return;
-      const ok = result.status === 'completed' && result.acceptancePassed !== false;
+      const ok = result.status === 'completed';
       ctx.onSkillOutcome(parsed.slug, ok);
     } catch {
       // Never let bookkeeping break task completion.
@@ -205,19 +202,20 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     }
 
     const role: SubagentRole = spec.agentRole ?? 'worker';
-    // ADR-0069 Phase 3: verifier role is the Clean-Room Evaluator with its own loop/prompt,
-    // isolated artifact snapshot, elastic budget, fuses and terminal submit_verdict.
+    // ADR-0123: Clean-Room Verifier is excised; historical verifier rows are read-only.
     if (role === 'verifier') {
-      return executeCleanRoomEvaluator(spec, ctx);
+      return {
+        status: 'failed',
+        summary: 'Verifier role is retired under ADR-0123.',
+        artifacts: [],
+        acceptancePassed: false,
+        errorCode: 'ERR_CONFLICT',
+        errorMessage: 'legacy_role_retired',
+      };
     }
 
-    // 1. Built-in Digest / Periodic SOP fast execution
-    if (spec.mode === 'sop' && spec.sopId) {
-      return executeBuiltInSopTask(spec, ctx);
-    }
-
-    // 2. Avatar pack domain skill
-    if (looksLikeAvatarIntent(spec)) {
+    // 1. Avatar pack domain skill
+    if (spec.metadata?.['task_kind'] === 'avatar_pack') {
       const styleNote = spec.intent.replace(/^.*?(?:改成|换成|生成)\s*/i, '').trim() || spec.title;
       const res = await executeAvatarPackSkill(
         {
@@ -238,14 +236,13 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       };
     }
 
-    // 3. Dedicated reliable Interactive Micro-App pipeline (with Playwright/DOM smoke verify)
+    // 2. Interactive App secondary-edit hydration + unified loop
     if (looksLikeInteractiveAppIntent(spec)) {
-      return executeInteractiveAppPipeline(spec, ctx, (effectiveSpec, pipelineCtx, opts) =>
-        this.executeGeneralReActLoop(effectiveSpec, pipelineCtx, opts),
-      );
+      const effectiveSpec = await hydrateExistingInteractiveAppWorkspace(spec, ctx);
+      return this.executeGeneralReActLoop(effectiveSpec, ctx, { appMode: true });
     }
 
-    // 4. General Autonomous ReAct Worker over 17 core tools
+    // 3. General Autonomous ReAct Worker
     return this.executeGeneralReActLoop(spec, ctx);
   }
 
@@ -347,7 +344,6 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       };
     }
 
-    const acceptanceRecordRef: { current: AcceptanceResultRecord | null } = { current: null };
     const complete = (
       summaryRaw: string,
       round: number,
@@ -362,7 +358,6 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         round,
         forceAcceptancePassed,
         stepIndexRef,
-        acceptanceRecordRef,
       });
 
     const promptCtx = buildInitialWorkerPromptContext({
@@ -480,11 +475,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       if (steers.length > 0) resetLoopCountersForUserGuidance();
       const prefaces: string[] = [];
       if (pendingTranscript) {
-        prefaces.push(
-          role === 'verifier'
-            ? promptCtx.wrapVerifierUntrusted(pendingTranscript, 'tool-transcript')
-            : pendingTranscript,
-        );
+        prefaces.push(pendingTranscript);
         pendingTranscript = '';
       }
       const pendingBriefStatus = getBriefRevisionStatus(ctx.db, spec.runId);
@@ -606,8 +597,8 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           tier: workerModelTier,
           scenario: 'creation',
           plane: 'capabilities',
-          layer: role === 'verifier' ? 'verifier' : 'worker',
-          usageScope: role === 'verifier' ? 'verifier' : 'worker',
+          layer: 'worker',
+          usageScope: 'worker',
           traceId: spec.traceId,
           runId: spec.runId,
           cacheKey: sharedWorkerCacheKey,

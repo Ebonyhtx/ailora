@@ -11,10 +11,6 @@ import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { registerCheckpointRoutes } from '../interaction/index.js';
 import type { HonoEnv } from '../interaction/routes/shared.js';
 import type { ModelGateway } from '../llm/index.js';
-import type {
-  AcceptancePresentationCallback,
-  AcceptancePresentationRequest,
-} from '../orchestrator/acceptance/index.js';
 import { RunStore, RunWorker } from '../orchestrator/index.js';
 import type { WorkerExecutionContext, WorkerTaskSpec } from '../worker/adapter.js';
 import { A2aWorkerBackend } from '../worker/a2a-runtime.js';
@@ -806,36 +802,23 @@ describe('ADR-0071 A2A worker backend', () => {
     );
     const runtimeRegistry = new WorkerRuntimeRegistry();
     runtimeRegistry.register(backend);
-    const presentations: AcceptancePresentationRequest[] = [];
-    const onPresentation: AcceptancePresentationCallback = async (request) => {
-      presentations.push(request);
-      return {
-        deliverToChat: true,
-        action: request.runtimeAction,
-        safeSummaryKey: request.runtimeSafeSummaryKey,
-        presentationText: '远端代理任务已完成。',
-        includeDeliverables: request.includeDeliverables,
-      };
-    };
     const worker = new RunWorker(db, new RunStore(db), {} as ModelGateway, undefined, {
       dataDir,
       workerRuntimeRegistry: runtimeRegistry,
-      onPresentation,
     });
     await worker.drainQueuedRuns(5);
     const run = db
       .prepare('SELECT status, acceptance_status FROM runs WHERE id = ?')
       .get(runId) as { status: string; acceptance_status: string | null };
     expect(run.status).toBe('completed');
-    expect(run.acceptance_status).toBe('surface_only_unverified');
+    expect(run.acceptance_status).toBe('passed');
     expect(existsSync(join(dataDir, 'tasks', runId, 'remote-result.md'))).toBe(true);
-    expect(presentations).toHaveLength(1);
-    expect(presentations[0]).toMatchObject({
-      runtimeAction: 'deliver',
-      runtimeSafeSummaryKey: 'surface_only_unverified',
-      includeDeliverables: true,
-    });
-    expect(presentations[0]!.handoff.artifacts.length).toBeGreaterThan(0);
+    const handoffRow = db
+      .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')
+      .get(runId) as { structured_json: string } | undefined;
+    expect(handoffRow).toBeTruthy();
+    const handoff = JSON.parse(handoffRow!.structured_json) as { artifacts: unknown[] };
+    expect(handoff.artifacts.length).toBeGreaterThan(0);
     const billing = db
       .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'runtime_billing'")
       .get(runId) as { value_json: string } | undefined;

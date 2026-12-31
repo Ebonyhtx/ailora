@@ -1,6 +1,5 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { summarizeRouteMetrics } from '../../orchestrator/index.js';
 import {
   createTrashExpiryReminders,
   getEntropyMetrics,
@@ -85,10 +84,6 @@ export function registerStewardRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       deps.wsHub.flushPendingEvents();
     }
     return c.json({ ok: true, report });
-  });
-
-  app.get('/api/steward/route-metrics', (c) => {
-    return c.json(summarizeRouteMetrics(deps.db));
   });
 
   app.get('/api/steward/entropy', (c) => {

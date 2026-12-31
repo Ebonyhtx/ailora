@@ -1030,13 +1030,6 @@ describe('ADR-0072 Phase 4 review regressions', () => {
     const worker = new RunWorker(db, store, gateway, undefined, {
       dataDir: dir,
       workerRegistry: registry,
-      onPresentation: async (request) => ({
-        deliverToChat: true,
-        action: request.runtimeAction,
-        safeSummaryKey: request.runtimeSafeSummaryKey,
-        includeDeliverables: false,
-        presentationText: '已完成。',
-      }),
     });
     const run = store.spawnRun({
       schema_version: '1.0',

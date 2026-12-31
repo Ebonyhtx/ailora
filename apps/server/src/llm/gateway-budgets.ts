@@ -195,36 +195,11 @@ export function throwSubtreeBudgetExceeded(
 }
 
 /**
- * Ordinary runs use their parent lineage root. A root-sibling Clean-Room Evaluator run
- * resolves back to the subject task root so its spend is counted against the same task
- * max_cost_usd hard gate as worker/repair calls.
+ * Resolves the root run of a task subtree via `parent_run_id` lineage so recursive
+ * `SUM(model_usage.cost_usd) <= run.max_cost_usd` enforces a unified task cost cap.
  */
 export function resolveTaskRootForBudget(db: DatabaseSync, runId: string): string {
-  const rootId = findRunRootId(db, runId);
-  const row = db.prepare('SELECT agent_role, parent_run_id FROM runs WHERE id = ?').get(rootId) as
-    { agent_role: string | null; parent_run_id: string | null } | undefined;
-  if (!row || row.parent_run_id) return rootId;
-  if (row.agent_role === 'verifier') {
-    const metaRow = db
-      .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
-      .get(rootId) as { value_json: string } | undefined;
-    if (metaRow) {
-      try {
-        const meta = JSON.parse(metaRow.value_json) as Record<string, unknown>;
-        const explicitRoot = meta['evaluator_task_root_run_id'];
-        if (typeof explicitRoot === 'string' && explicitRoot.length > 0) {
-          return findRunRootId(db, explicitRoot);
-        }
-        const subjectRunId = meta['subject_run_id'];
-        if (typeof subjectRunId === 'string' && subjectRunId.length > 0) {
-          return findRunRootId(db, subjectRunId);
-        }
-      } catch {
-        // malformed task meta falls back to the run's own root
-      }
-    }
-  }
-  return rootId;
+  return findRunRootId(db, runId);
 }
 
 export function getTaskCostSetUsd(
@@ -239,26 +214,12 @@ export function getTaskCostSetUsd(
          SELECT ?
          UNION ALL
          SELECT r.id FROM runs r JOIN task_tree t ON r.parent_run_id = t.id
-       ),
-       cost_runs(id) AS (
-         SELECT id FROM task_tree
-         UNION
-         SELECT rc.run_id
-         FROM run_context rc
-         JOIN runs r ON r.id = rc.run_id
-         WHERE rc.key = 'task_meta'
-           AND r.agent_role = 'verifier'
-           AND json_valid(rc.value_json)
-           AND (
-             json_extract(rc.value_json, '$.evaluator_task_root_run_id') = ?
-             OR json_extract(rc.value_json, '$.subject_run_id') IN (SELECT id FROM task_tree)
-           )
        )
        SELECT run_id, COALESCE(SUM(cost_usd), 0) AS cost FROM model_usage
-       WHERE run_id IN (SELECT id FROM cost_runs)
+       WHERE run_id IN (SELECT id FROM task_tree)
        GROUP BY run_id`,
     )
-    .all(rootRunId, rootRunId) as Array<{ run_id: string; cost: number }>;
+    .all(rootRunId) as Array<{ run_id: string; cost: number }>;
   let total = 0;
   for (const row of rows) {
     if (excluded.has(row.run_id)) continue;

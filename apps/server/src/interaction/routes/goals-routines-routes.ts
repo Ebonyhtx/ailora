@@ -17,7 +17,7 @@ import {
   withImmediateTx,
 } from '../../db/index.js';
 import {
-  BUILT_IN_SOPS,
+  ROUTINE_PRESETS,
   RoutineScheduler,
   collectGoalSubtreeIds,
   createRoutineWithWatchGoal,
@@ -1256,7 +1256,7 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
       .all() as unknown as RoutineRouteRow[];
     const routines = rawRoutines.map((r) => decorateRoutineRow(r));
     return c.json({
-      built_in_sops: BUILT_IN_SOPS.map((s) => ({
+      built_in_sops: ROUTINE_PRESETS.map((s) => ({
         sop_id: s.id,
         title_zh: s.titleZh,
         title_en: s.titleEn,
@@ -1658,9 +1658,9 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
         })
         .strict(),
     );
-    const sopMeta = BUILT_IN_SOPS.find((s) => s.id === body.sop_id);
-    if (!sopMeta) {
-      throw new AiloraError('ERR_NOT_FOUND', `SOP "${body.sop_id}" not found`);
+    const preset = ROUTINE_PRESETS.find((s) => s.id === body.sop_id);
+    if (!preset) {
+      throw new AiloraError('ERR_NOT_FOUND', `Routine preset "${body.sop_id}" not found`);
     }
     const nowIso = new Date().toISOString();
     const spawned = deps.runStore.spawnRun(
@@ -1669,23 +1669,27 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
         idempotency_key: `manual:${body.sop_id}:${randomUUID()}`,
         trace_id: c.get('traceId'),
         thread_id: body.thread_id ?? 'thread_main',
-        session_key: `ailora:sop:${body.sop_id}`,
-        title: sopMeta.titleZh,
-        intent: sopMeta.description,
+        session_key: `ailora:routine:${body.sop_id}`,
+        title: preset.titleZh,
+        intent: preset.description,
         acceptance_criteria: [],
-        mode: 'sop',
+        mode: 'react',
+        lane: 'cron',
         sop_id: body.sop_id,
         credential_scope: [],
         constraints: {
-          max_rounds: Math.max(4, sopMeta.steps.length + 2),
-          max_cost_usd: sopMeta.constraints.maxCostUsd,
-          timeout_ms: sopMeta.constraints.timeoutMs,
+          max_rounds: 6,
+          max_cost_usd: preset.constraints.maxCostUsd,
+          timeout_ms: preset.constraints.timeoutMs,
           durability: 'async',
         },
         input_refs: [],
       },
       nowIso,
     );
+    withImmediateTx(deps.db, () => {
+      deps.db.prepare("UPDATE runs SET lane = 'cron' WHERE id = ?").run(spawned.run.id);
+    });
     deps.wsHub.flushPendingEvents();
     deps.onRunSpawned?.();
     return c.json({ run: spawned.run }, 201);

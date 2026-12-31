@@ -116,11 +116,7 @@ export function runHasExternalCommitment(db: DatabaseSync, runId: string): boole
     return true;
   }
   if (!row) return true;
-  if (
-    row.verification_route === 'external_commitment' ||
-    row.route_rule_id === 'R-EVAL-EXT-01' ||
-    row.route_rule_id === 'R-EXT-01'
-  ) {
+  if (row.verification_route === 'external_commitment' || row.route_rule_id === 'R-EXT-01') {
     return true;
   }
 

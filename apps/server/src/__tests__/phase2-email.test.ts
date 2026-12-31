@@ -1848,38 +1848,13 @@ describe('Phase 2 email account routes, backup/restore and reset coverage', () =
 });
 
 describe('Phase 2 role-context review', () => {
-  it('keeps worker-only email tools and permission policy out of verifier prompts', async () => {
-    const { buildEvaluatorSystemPrompt } = await import('../worker/evaluator/agent.js');
+  it('keeps send_email scoped to worker profile and documents policy denials in worker prompt', async () => {
     const { buildBuiltinWorkerSystemPrefix } = await import('../worker/builtin-agent.js');
     const { getToolDefinition, toolsForProfileNames } = await import('@ailora/protocol');
-    const verifierPrompt = buildEvaluatorSystemPrompt();
     const workerPrompt = buildBuiltinWorkerSystemPrefix(true);
     expect(getToolDefinition('send_email')?.metadata.profile).toEqual(['worker']);
     expect(toolsForProfileNames('worker')).toContain('send_email');
     expect(toolsForProfileNames('main')).not.toContain('send_email');
-    expect(toolsForProfileNames('verifier')).not.toContain('send_email');
-    for (const forbidden of [
-      'send_email',
-      'email_accounts',
-      'expected_recipients',
-      'autonomy_grants',
-      'autonomy_offers',
-      'email_recipient',
-      'human_judgment_criteria',
-      'ERR_POLICY_DENIED',
-      'agent_feedback',
-      'runner_file_read',
-      'runner_file_write',
-      'runner_command',
-      'runner_workspace',
-      'worker.runtime.a2a.delegated',
-      'project_path_out_of_scope',
-      'decision_source',
-      'evaluateLocalPermission',
-      'A2A',
-    ]) {
-      expect(verifierPrompt).not.toContain(forbidden);
-    }
     expect(workerPrompt).toContain('ERR_POLICY_DENIED');
     expect(workerPrompt).toContain('reason_code, agent_feedback, user_summary');
     expect(workerPrompt).toContain('sites, or scope');

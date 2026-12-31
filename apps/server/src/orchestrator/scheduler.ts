@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { AiloraError, WORKER_ADAPTER_LABELS, safeJsonParse } from '@ailora/protocol';
+import {
+  AiloraError,
+  WORKER_ADAPTER_LABELS,
+  safeJsonParse,
+  type ThreadInboxItem,
+} from '@ailora/protocol';
 import {
   appendAuditLog,
   appendEventLog,
@@ -9,6 +14,11 @@ import {
   withImmediateTxIfNeeded,
 } from '../db/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
+import {
+  RoutineInboxEmitter,
+  type RoutineAttentionGatePort,
+  type RoutineWebPushPayload,
+} from './routine-inbox-emitter.js';
 import {
   RoutineConfigSchema,
   computeNextCronTimestamp,
@@ -32,6 +42,7 @@ export type { RegisterRoutineInput };
 export interface RoutineTickOutcome {
   readonly routineId: string;
   readonly spawnedRun: RunRow | null;
+  readonly inboxItem?: ThreadInboxItem | null | undefined;
   readonly skippedMisfire: boolean;
   readonly nextRunAt: string;
   readonly errorCode?: string | undefined;
@@ -43,34 +54,44 @@ export interface RoutineSchedulerLogger {
   error?(fields: Record<string, unknown>, message: string): void;
 }
 
-export interface RoutineSchedulerAttentionGate {
-  evaluateAndEnqueue(input: {
-    readonly kind: 'run_alert';
-    readonly refId: string;
-    readonly title: string;
-    readonly urgency: number;
-    readonly actionability: number;
-    readonly requiresExplicitApproval?: boolean | undefined;
-    readonly userRequested?: boolean | undefined;
-    readonly dedupeKey?: string | null | undefined;
-    readonly nowIso?: string | undefined;
-  }): { readonly id: string };
-}
+export type RoutineSchedulerAttentionGate = RoutineAttentionGatePort;
 
 export interface RoutineSchedulerOptions {
   readonly logger?: RoutineSchedulerLogger | undefined;
   readonly attentionGate?: RoutineSchedulerAttentionGate | undefined;
+  /** Optional shared Lane 3 `RoutineInboxEmitter`; created automatically when omitted. */
+  readonly routineInboxEmitter?: RoutineInboxEmitter | undefined;
+  /** Immediate Lane 1 wakeup callback when a zero-deferral reminder enqueues into `thread_inbox`. */
+  readonly onInboxEnqueued?:
+    | ((threadId: string, item: ThreadInboxItem) => void | Promise<void>)
+    | undefined;
+  /** Optional Web Push notification hook for reminders and scheduled routine completions. */
+  readonly onWebPush?: ((payload: RoutineWebPushPayload) => void | Promise<void>) | undefined;
 }
 
 /**
  * Persistent SQLite lease-safe scheduler evaluating due `routines` and enforcing misfire policy.
+ * Under ADR-0123 Lane 3:
+ * - Explicit reminders (`kind === 'reminder'` / `sop.reminder.deliver`) enqueue directly into
+ *   `thread_inbox` with `priority = REMINDER_INBOX_PRIORITY` (`100`) and ZERO deferral.
+ * - Scheduled Cron routines & App Scheduled Actions dispatch directly into `lane: 'cron'`.
  */
 export class RoutineScheduler {
+  private readonly routineInboxEmitter: RoutineInboxEmitter;
+
   constructor(
     private readonly db: DatabaseSync,
     private readonly store: RunStore,
     private readonly options?: RoutineSchedulerOptions | undefined,
-  ) {}
+  ) {
+    this.routineInboxEmitter =
+      options?.routineInboxEmitter ??
+      new RoutineInboxEmitter(db, {
+        ...(options?.attentionGate ? { attentionGate: options.attentionGate } : {}),
+        ...(options?.onInboxEnqueued ? { onInboxEnqueued: options.onInboxEnqueued } : {}),
+        ...(options?.onWebPush ? { onWebPush: options.onWebPush } : {}),
+      });
+  }
 
   registerRoutine(input: RegisterRoutineInput): RoutineRow {
     return withImmediateTxIfNeeded(this.db, () => {
@@ -199,13 +220,36 @@ export class RoutineScheduler {
       }
 
       try {
-        const spawned = this.spawnRunForRoutine(
-          routine,
-          cfg,
-          routine.next_run_at,
-          nowIso,
-          options.threadId,
-        );
+        const isReminder = cfg.kind === 'reminder' || routine.sop_id === 'sop.reminder.deliver';
+        let spawned: RunRow | null = null;
+        let inboxItem: ThreadInboxItem | null = null;
+
+        if (isReminder) {
+          const deliveryThreadId = cfg.target_thread_id ?? routine.thread_id ?? options.threadId;
+          const sourceText =
+            typeof routine.source_text === 'string' && routine.source_text.trim().length > 0
+              ? routine.source_text
+              : null;
+          const reminderDetail = sourceText ?? cfg.intent ?? routine.title;
+          const emitted = this.routineInboxEmitter.emitReminderToInbox({
+            threadId: deliveryThreadId,
+            routineId: routine.id,
+            title: routine.title,
+            detail: reminderDetail,
+            scheduledAt: routine.next_run_at,
+            dedupeKey: `reminder:${routine.id}:${routine.next_run_at}`,
+            nowIso,
+          });
+          inboxItem = emitted.item;
+        } else {
+          spawned = this.spawnRunForRoutine(
+            routine,
+            cfg,
+            routine.next_run_at,
+            nowIso,
+            options.threadId,
+          );
+        }
 
         if (isOneShot) {
           withImmediateTx(this.db, () => {
@@ -228,6 +272,7 @@ export class RoutineScheduler {
         outcomes.push({
           routineId: routine.id,
           spawnedRun: spawned,
+          ...(inboxItem ? { inboxItem } : {}),
           skippedMisfire: false,
           nextRunAt,
         });
@@ -429,6 +474,39 @@ export class RoutineScheduler {
         createdAt: nowIso,
       });
     });
+    const isReminder = cfg.kind === 'reminder' || routine.sop_id === 'sop.reminder.deliver';
+    if (isReminder) {
+      const deliveryThreadId =
+        cfg.target_thread_id ?? routine.thread_id ?? options.threadId ?? 'thread_main';
+      const sourceText =
+        typeof routine.source_text === 'string' && routine.source_text.trim().length > 0
+          ? routine.source_text
+          : null;
+      const reminderDetail = sourceText ?? cfg.intent ?? routine.title;
+      const manualSuffix = `manual:${randomUUID()}`;
+      this.routineInboxEmitter.emitReminderToInbox({
+        threadId: deliveryThreadId,
+        routineId: routine.id,
+        title: routine.title,
+        detail: reminderDetail,
+        scheduledAt: nowIso,
+        dedupeKey: `reminder:${routine.id}:${manualSuffix}`,
+        nowIso,
+      });
+      const spawned = this.spawnRunForRoutine(
+        routine,
+        cfg,
+        manualSuffix,
+        nowIso,
+        deliveryThreadId,
+      );
+      this.store.transitionRun(spawned.id, 'running', { nowIso });
+      return this.store.transitionRun(spawned.id, 'completed', {
+        reason: 'reminder_enqueued_to_inbox',
+        acceptanceStatus: 'passed',
+        nowIso,
+      });
+    }
     return this.spawnRunForRoutine(
       routine,
       cfg,
@@ -495,6 +573,7 @@ export class RoutineScheduler {
         acceptance_criteria: [],
         mode: flowId ? 'sop' : 'react',
         ...(flowId ? { sop_id: flowId } : {}),
+        lane: 'cron',
         credential_scope: cfg.credential_scope ?? [],
         constraints: {
           max_rounds: cfg.max_rounds ?? 8,
@@ -518,11 +597,12 @@ export class RoutineScheduler {
     );
 
     withImmediateTxIfNeeded(this.db, () => {
-      // Every run spawned from a routine keeps its durable lineage (scheduled + manual).
+      // Every scheduled routine run enters Lane 3 (`lane = 'cron'`) and keeps durable lineage.
       this.db
         .prepare(
           `UPDATE runs
-           SET routine_id = COALESCE(routine_id, ?),
+           SET lane = 'cron',
+               routine_id = COALESCE(routine_id, ?),
                goal_id = COALESCE(goal_id, ?)
            WHERE id = ?`,
         )

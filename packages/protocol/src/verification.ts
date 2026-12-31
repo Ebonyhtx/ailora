@@ -2,19 +2,12 @@ import { z } from 'zod';
 import { CheckpointKindSchema } from './checkpoints.js';
 
 /**
- * ADR-0041/ADR-0042 frozen verification constants, route mapping and structured handoff
- * contracts. Server routes are derived and validated from structured brief fields only; free
- * text claims can never downgrade a route.
+ * ADR-0123 read-only legacy verification & structured handoff contracts.
+ * The Clean-Room Verifier, Acceptance Pipeline, Carrier Floor, and R-EVAL/R-SURFACE
+ * routing rules are excised under ADR-0123; historical DB rows remain readable via the
+ * legacy enums below.
  */
 
-export const WORKER_FAILURE_RETRY_MAX = 1;
-export const MAIN_SIMPLE_PRESENTATION_TIMEOUT_MS = 30_000;
-export const MAIN_SIMPLE_PRESENTATION_MAX_OUTPUT_TOKENS = 300;
-export const MAIN_ACCEPTANCE_TIMEOUT_MS = 60_000;
-export const MAIN_ACCEPTANCE_MAX_OUTPUT_TOKENS = 600;
-/** ADR-0122: Main-thread contextual presentation takeover budget (replaces 800-char sidecar cap). */
-export const MAIN_PRESENTATION_TIMEOUT_MS = 60_000;
-export const MAIN_PRESENTATION_MAX_OUTPUT_TOKENS = 4_096;
 /** ADR-0122: Structured private internal findings cap carried inside SubagentHandoff for main. */
 export const SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS = 24_000;
 export const WORKER_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -24,7 +17,6 @@ export const PREVIOUS_ROUTE_MAPPING_VERSION_V2 = '2026-12-17.v1' as const;
 export const ROUTE_MAPPING_VERSION = '2026-12-20.v1' as const;
 export const ROUTE_MAPPING_VERSIONS = ['2026-12-16.v1', '2026-12-17.v1', '2026-12-20.v1'] as const;
 export const CHECK_CATALOG_VERSION = '2026-12-17.v1' as const;
-export const CARRIER_CHECK_CATALOG_VERSION = '2026-12-20.v1' as const;
 export const DEFAULT_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
 export const DEFAULT_PDF_MAX_BYTES = 25 * 1024 * 1024;
 export const DEFAULT_AUDIO_MAX_BYTES = 50 * 1024 * 1024;
@@ -33,12 +25,14 @@ export const MAX_BINARY_SIZE_LIMIT_BYTES = 1024 * 1024 * 1024;
 export const MAX_IMAGE_DIMENSION = 100_000;
 export const MAX_MEDIA_DURATION_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** Active ADR-0069 Phase 3 routes. Legacy route values below are read-only history. */
-export const VERIFICATION_ROUTES = ['none', 'surface_only', 'independent_eval'] as const;
+/** Active ADR-0123 route (verification pipeline excised). Legacy route values below are read-only history. */
+export const VERIFICATION_ROUTES = ['none'] as const;
 export type ActiveVerificationRoute = (typeof VERIFICATION_ROUTES)[number];
 
 /** Historical route values kept so persisted rows/briefs remain readable; never written by new Runs. */
 export const LEGACY_VERIFICATION_ROUTES = [
+  'surface_only',
+  'independent_eval',
   'check_only',
   'check_plus_verifier',
   'external_commitment',
@@ -61,6 +55,7 @@ export function isLegacyVerificationRoute(value: string): boolean {
   return (LEGACY_VERIFICATION_ROUTES as readonly string[]).includes(value);
 }
 
+/** Read-only historical + active route rule ids so persisted SQLite rows remain readable. */
 export const ROUTE_RULE_IDS = [
   'R-NONE-01',
   'R-SURFACE-01',
@@ -76,14 +71,6 @@ export const ROUTE_RULE_IDS = [
 ] as const;
 export const RouteRuleIdSchema = z.enum(ROUTE_RULE_IDS);
 export type RouteRuleId = z.infer<typeof RouteRuleIdSchema>;
-
-export const ACTIVE_ROUTE_RULE_IDS = [
-  'R-NONE-01',
-  'R-SURFACE-01',
-  'R-EVAL-01',
-  'R-EVAL-EXT-01',
-  'R-EVAL-FC-01',
-] as const;
 
 export const ROUTE_REASON_CODES = [
   'no_deliverable_no_external_commitment',
@@ -176,23 +163,6 @@ export const HUMAN_CHECKPOINT_REASONS = [
 export const HumanCheckpointReasonSchema = z.enum(HUMAN_CHECKPOINT_REASONS);
 export type HumanCheckpointReason = z.infer<typeof HumanCheckpointReasonSchema>;
 
-/** ADR-0069 Phase 3 Layer 0 carrier floor: closed, format-agnostic safety/preview checks. */
-export const CARRIER_CHECK_IDS = [
-  'carrier.file_readable',
-  'carrier.path_safe',
-  'carrier.size_within_profile',
-  'carrier.magic_matches',
-  'carrier.snapshot_frozen',
-  'carrier.surface_compatible',
-  'carrier.bundle_manifest_valid',
-  'carrier.static_syntax_parse',
-] as const;
-export type CarrierCheckId = (typeof CARRIER_CHECK_IDS)[number];
-
-export function isKnownCarrierCheckId(value: string): value is CarrierCheckId {
-  return (CARRIER_CHECK_IDS as readonly string[]).includes(value);
-}
-
 export const CHECK_IDS_BY_FAMILY = {
   web_app: [
     'web.file_exists_readable',
@@ -259,8 +229,6 @@ export const ARTIFACT_KIND_FAMILY: Readonly<Record<string, ArtifactFamily | null
   audio_file: 'media',
   video_file: 'media',
 });
-
-export const WARN_BROWSER_SMOKE_UNAVAILABLE = 'WARN_BROWSER_SMOKE_UNAVAILABLE' as const;
 
 export function isKnownCheckId(value: string): value is DeterministicCheckId {
   return (DETERMINISTIC_CHECK_IDS as readonly string[]).includes(value);
@@ -883,15 +851,12 @@ const EMPTY_HUMAN_ROUTE = {
 } as const;
 
 /**
- * ADR-0069 Phase 3 route derivation (mapping 2026-12-20.v1):
- * EXT → NONE → SURFACE_ONLY → FC → EVAL.
- * Routes are derived only from structured brief fields and artifact kinds; free text can never
- * downgrade a route. Human gates are orthogonal and persisted in the existing route_human_* columns.
+ * ADR-0123 simplified route derivation: the Clean-Room Verifier, Acceptance Pipeline, and
+ * R-EVAL/R-SURFACE routing layers are excised. New runs always emit `route: 'none'` and
+ * `matched_rule_id: 'R-NONE-01'`, while preserving orthogonal `human_checkpoint_required` /
+ * `human_checkpoint_reasons` metadata (including unapproved `external_commitment`).
  */
 export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
-  const acceptanceText = (input.acceptance_criteria ?? [])
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0);
   const humanCriteria = (input.human_judgment_criteria ?? [])
     .map((item) => item.trim())
     .filter((item) => item.length > 0);
@@ -919,7 +884,10 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
   const singleKind = count === 1 && kindsRaw.length === 1 && kindsRaw[0] ? kindsRaw[0] : undefined;
   const base = { mapping_version: ROUTE_MAPPING_VERSION } as const;
 
-  const anyHumanOnlyKind = kindsRaw.some((kind) => isHumanOnlyArtifactKind(kind));
+  const anyHumanOnlyKind =
+    count > 0 &&
+    input.delivery_mode !== 'conclusion_only' &&
+    kindsRaw.some((kind) => isHumanOnlyArtifactKind(kind));
   const unapprovedExternalCommitment =
     input.external_commitment === true && input.external_commitment_preapproved !== true;
   const hasBlockingHumanGate =
@@ -940,155 +908,17 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
         }
       : EMPTY_HUMAN_ROUTE;
   const humanRouteCodes = humanReasonCodes(uniqueHumanReasons);
+  const reasonCodes = uniqueCodes<RouteReasonCode>(
+    humanRouteCodes.length > 0 ? humanRouteCodes : ['no_deliverable_no_external_commitment'],
+  );
 
-  if (unapprovedExternalCommitment) {
-    return {
-      ...base,
-      route: 'independent_eval',
-      matched_rule_id: 'R-EVAL-EXT-01',
-      ...(singleKind ? { artifact_kind: singleKind } : {}),
-      criterion_check_ids: validateStructuredCriteria(rawCriteria, '').ids,
-      reason_codes: uniqueCodes<RouteReasonCode>(['external_commitment', ...humanRouteCodes]),
-      human_checkpoint_required: true,
-      human_checkpoint_reasons: uniqueHumanReasons,
-    };
-  }
-
-  if (count <= 0) {
-    if (
-      kindsRaw.length > 0 ||
-      rawCriteria.length > 0 ||
-      uniqueHumanReasons.length > 0 ||
-      input.verify_depth === 'deep'
-    ) {
-      return {
-        ...base,
-        route: 'independent_eval',
-        matched_rule_id: 'R-EVAL-FC-01',
-        criterion_check_ids: validateStructuredCriteria(rawCriteria, '').ids,
-        reason_codes: uniqueCodes<RouteReasonCode>([
-          ...(input.verify_depth === 'deep' ? (['explicit_deep_verification'] as const) : []),
-          'incomplete_manifest',
-          ...humanRouteCodes,
-        ]),
-        ...humanRouteFields,
-      };
-    }
-    return {
-      ...base,
-      route: 'none',
-      matched_rule_id: 'R-NONE-01',
-      criterion_check_ids: [],
-      reason_codes: ['no_deliverable_no_external_commitment'],
-      ...EMPTY_HUMAN_ROUTE,
-    };
-  }
-
-  const flags = input.flags ?? {};
-  const criteria = validateStructuredCriteria(rawCriteria, singleKind ?? '');
-  const deepRequested = input.verify_depth === 'deep';
-  const flagsComplex =
-    flags.cross_artifact_consistency === true ||
-    flags.external_fact_check === true ||
-    flags.dynamic_content === true ||
-    flags.user_intent_alignment === true;
-
-  // ADR-0113 Zero-List Layer-1 Main Fast-Track:
-  // 1) Single or homogeneous text/Markdown/JSON/CSV deliverables stay `surface_only` even when
-  //    human-readable `acceptance_criteria` are attached, unless explicit `verify_depth: "deep"`,
-  //    complex flags, or structured `check_criteria` require Layer-2 evaluation.
-  const surfaceDocCandidate =
-    !deepRequested &&
-    input.is_app_bundle !== true &&
-    count >= 1 &&
-    kindsRaw.length === count &&
-    new Set(kindsRaw).size === 1 &&
-    kindsRaw.every((kind) => isSurfaceOnlyArtifactKind(kind)) &&
-    rawCriteria.length === 0 &&
-    !flagsComplex &&
-    flags.interactive_semantics !== true;
-  if (surfaceDocCandidate) {
-    return {
-      ...base,
-      route: 'surface_only',
-      matched_rule_id: 'R-SURFACE-01',
-      ...(singleKind ? { artifact_kind: singleKind } : {}),
-      criterion_check_ids: [],
-      reason_codes: uniqueCodes<RouteReasonCode>([
-        count === 1 ? 'single_surface_only_artifact' : 'surface_only_multi_artifact',
-        ...humanRouteCodes,
-      ]),
-      ...humanRouteFields,
-    };
-  }
-
-  // 2) Single-file `static_html` micro-app with a host-minted Layer-0 Chromium smoke receipt
-  //    (`browser_smoke_verified === true`, not `app_bundle`) stays on Layer-1 fast-track unless
-  //    `verify_depth === 'deep'` or complex cross-artifact/external-fact flags are declared.
-  const verifiedSingleHtmlCandidate =
-    !deepRequested &&
-    input.is_app_bundle !== true &&
-    input.browser_smoke_verified === true &&
-    count === 1 &&
-    singleKind === 'static_html' &&
-    rawCriteria.length === 0 &&
-    flags.cross_artifact_consistency !== true &&
-    flags.external_fact_check !== true;
-  if (verifiedSingleHtmlCandidate) {
-    return {
-      ...base,
-      route: 'surface_only',
-      matched_rule_id: 'R-SURFACE-01',
-      artifact_kind: 'static_html',
-      criterion_check_ids: [],
-      reason_codes: uniqueCodes<RouteReasonCode>([
-        'verified_single_html_fast_track',
-        ...humanRouteCodes,
-      ]),
-      ...humanRouteFields,
-    };
-  }
-
-  let fcReason: RouteReasonCode | null = null;
-  if (kindsRaw.length !== count || kindsRaw.some((kind) => !kind)) {
-    fcReason = kindsRaw.length === 0 ? 'missing_field' : 'incomplete_manifest';
-  } else if (kindsRaw.some((kind) => !isKnownArtifactKind(kind))) {
-    fcReason = 'unknown_artifact_kind';
-  } else if (criteria.invalid || criteria.ids.length !== rawCriteria.length) {
-    fcReason = 'unmapped_criterion';
-  }
-  if (fcReason) {
-    return {
-      ...base,
-      route: 'independent_eval',
-      matched_rule_id: 'R-EVAL-FC-01',
-      ...(singleKind ? { artifact_kind: singleKind } : {}),
-      criterion_check_ids: criteria.ids,
-      reason_codes: uniqueCodes<RouteReasonCode>([fcReason, ...humanRouteCodes]),
-      ...humanRouteFields,
-    };
-  }
-
-  const evalReasons: RouteReasonCode[] = [];
-  if (deepRequested) evalReasons.push('explicit_deep_verification');
-  if (count > 1) evalReasons.push('multi_artifact');
-  if (flags.cross_artifact_consistency === true) evalReasons.push('cross_artifact_consistency');
-  if (flags.external_fact_check === true) evalReasons.push('external_fact_check');
-  if (flags.dynamic_content === true) evalReasons.push('dynamic_content');
-  if (flags.interactive_semantics === true) evalReasons.push('interactive_semantics');
-  if (flags.user_intent_alignment === true) evalReasons.push('user_intent_alignment');
-  if (kindsRaw.some((kind) => isKnownArtifactKind(kind) && !isSurfaceOnlyArtifactKind(kind))) {
-    evalReasons.push('artifact_kind_not_allowlisted');
-  }
-  if (acceptanceText.length > 0 || rawCriteria.length > 0) evalReasons.push('semantic_criteria');
-  if (evalReasons.length === 0) evalReasons.push('semantic_criteria');
   return {
     ...base,
-    route: 'independent_eval',
-    matched_rule_id: 'R-EVAL-01',
+    route: 'none',
+    matched_rule_id: 'R-NONE-01',
     ...(singleKind ? { artifact_kind: singleKind } : {}),
-    criterion_check_ids: criteria.ids,
-    reason_codes: uniqueCodes<RouteReasonCode>([...evalReasons, ...humanRouteCodes]),
+    criterion_check_ids: validateStructuredCriteria(rawCriteria, singleKind ?? '').ids,
+    reason_codes: reasonCodes,
     ...humanRouteFields,
   };
 }
@@ -1157,16 +987,16 @@ export function stricterVerificationRoute(
   return rank[right] > rank[left] ? right : left;
 }
 
-export const AcceptanceStateSchema = z.enum([
-  'verified_pass',
-  'surface_only_unverified',
-  'failed',
-  'env_unavailable',
-]);
+export const AcceptanceStateSchema = z.enum(['passed', 'failed', 'not_applicable']);
 export type AcceptanceState = z.infer<typeof AcceptanceStateSchema>;
 
-/** Historical acceptance_status values are read-only and never written by new acceptance flows. */
-export const LEGACY_ACCEPTANCE_STATES = ['unknown', 'passed', 'not_applicable'] as const;
+/** Historical acceptance_status values are read-only and never written by new runs. */
+export const LEGACY_ACCEPTANCE_STATES = [
+  'unknown',
+  'verified_pass',
+  'surface_only_unverified',
+  'env_unavailable',
+] as const;
 
 export const FailureClassSchema = z.enum([
   'deliverable_defect',
@@ -1174,31 +1004,13 @@ export const FailureClassSchema = z.enum([
   'worker_failed',
   'needs_user_decision',
   'approval_required',
-  'verifier_unavailable',
   'billing_quota',
   'transient_provider',
-  'env_unavailable',
   'oscillation_detected',
-  'budget_checkpoint',
   'infra_error',
-  'evaluator_unavailable',
   'human_changes_requested',
 ]);
 export type FailureClass = z.infer<typeof FailureClassSchema>;
-
-export const AcceptanceActionSchema = z.enum([
-  'deliver',
-  'repair',
-  'retry',
-  'degrade',
-  'ask_user',
-  'pause_billing',
-  'report_verifier_unavailable',
-  'report_env_unavailable',
-  'pause_budget',
-  'human_changes_requested',
-]);
-export type AcceptanceAction = z.infer<typeof AcceptanceActionSchema>;
 
 export const ACCEPTANCE_SAFE_SUMMARY_KEYS = [
   'delivered',
@@ -1207,22 +1019,18 @@ export const ACCEPTANCE_SAFE_SUMMARY_KEYS = [
   'repaired_delivered',
   'degraded_delivered',
   'delivery_failed',
-  'verifier_unavailable',
   'billing_pause',
   'needs_user_decision',
   'approval_required',
   'reminder_delivered',
-  'surface_only_unverified',
-  'env_unavailable',
   'human_changes_requested',
-  'budget_checkpoint',
 ] as const;
 export type AcceptanceSafeSummaryKey = (typeof ACCEPTANCE_SAFE_SUMMARY_KEYS)[number];
 
 export const AcceptanceEvidenceSchema = z
   .object({
     check_id: z.string().min(1).max(80),
-    kind: z.enum(['deterministic', 'sandbox', 'browser', 'static', 'verifier', 'human']),
+    kind: z.enum(['deterministic', 'sandbox', 'browser', 'static', 'human']),
     status: CheckStatusSchema,
     summary_ref: z.string().min(1).max(400),
     evidence_ref: z.string().min(1).max(400).optional(),
@@ -1231,21 +1039,12 @@ export const AcceptanceEvidenceSchema = z
   .strict()
   .superRefine((evidence, ctx) => {
     const known = isKnownCheckId(evidence.check_id);
-    const carrier = isKnownCarrierCheckId(evidence.check_id);
-    if (evidence.kind === 'deterministic' && !known && !carrier) {
+    if (evidence.kind === 'deterministic' && !known) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['check_id'],
-        message: 'deterministic evidence must use a closed carrier check id',
+        message: 'deterministic evidence must use a closed deterministic check id',
       });
-    } else if (evidence.kind === 'verifier') {
-      if (evidence.check_id !== 'verifier.semantic_review') {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['check_id'],
-          message: 'verifier evidence must use verifier.semantic_review',
-        });
-      }
     } else if (evidence.kind === 'human') {
       if (evidence.check_id !== 'human.checkpoint') {
         ctx.addIssue({
@@ -1266,7 +1065,7 @@ export const AcceptanceEvidenceSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['check_id'],
-        message: 'browser/static evidence must use a closed ADR-0042 check id',
+        message: 'browser/static evidence must use a closed check id',
       });
     }
   });
@@ -1370,76 +1169,3 @@ export const SubagentHandoffSchema = z
   })
   .strict();
 export type SubagentHandoff = z.infer<typeof SubagentHandoffSchema>;
-
-export const VerificationVerdictSchema = z.enum(['pass', 'needs_fix', 'reject', 'unavailable']);
-export type VerificationVerdict = z.infer<typeof VerificationVerdictSchema>;
-
-export const VerificationDecisionSchema = z
-  .object({
-    verification_id: z.string().min(1).max(120),
-    run_id: z.string().min(1).max(120),
-    handoff_id: z.string().min(1).max(120),
-    verdict: VerificationVerdictSchema,
-    reasons: z.array(z.string().max(1000)).max(32),
-    evidence_refs: z.array(z.string().max(400)).max(64),
-    required_changes: z.array(z.string().max(1000)).max(32),
-    checked_at: z.string().min(1),
-    verifier_profile: z.string().min(1).max(120),
-  })
-  .strict();
-export type VerificationDecision = z.infer<typeof VerificationDecisionSchema>;
-
-export const AcceptanceDecisionSchema = z
-  .object({
-    decision_id: z.string().min(1).max(120),
-    run_id: z.string().min(1).max(120),
-    handoff_id: z.string().min(1).max(120),
-    verification_id: z.string().min(1).max(120).optional(),
-    action: AcceptanceActionSchema,
-    safe_summary_key: z.enum(ACCEPTANCE_SAFE_SUMMARY_KEYS),
-    attempt: z.number().int().min(0),
-    cost_usd: z.number().nonnegative(),
-    created_at: z.string().min(1),
-  })
-  .strict();
-export type AcceptanceDecision = z.infer<typeof AcceptanceDecisionSchema>;
-
-export const RouteMetricBreakdownSchema = z
-  .object({
-    runs: z.number().int().nonnegative(),
-    avg_latency_ms: z.number().nonnegative().nullable(),
-    cost_usd: z.number().nonnegative(),
-    input_tokens: z.number().int().nonnegative(),
-    output_tokens: z.number().int().nonnegative(),
-    cache_read_tokens: z.number().int().nonnegative(),
-    main_input_tokens: z.number().int().nonnegative(),
-    main_output_tokens: z.number().int().nonnegative(),
-    verifier_input_tokens: z.number().int().nonnegative(),
-    verifier_output_tokens: z.number().int().nonnegative(),
-  })
-  .strict();
-export type RouteMetricBreakdown = z.infer<typeof RouteMetricBreakdownSchema>;
-
-export const RouteMetricsSummarySchema = z
-  .object({
-    mapping_version: z.string(),
-    total_runs: z.number().int().nonnegative(),
-    by_route: z.record(z.string(), z.number().int().nonnegative()),
-    by_rule: z.record(z.string(), z.number().int().nonnegative()),
-    by_reason: z.record(z.string(), z.number().int().nonnegative()),
-    fc_share: z.number().min(0).max(1),
-    window_days: z.number().int().positive(),
-    observed_from: z.string().nullable(),
-    observed_until: z.string().nullable(),
-    by_mapping_version: z.record(z.string(), z.number().int().nonnegative()),
-    by_rule_by_version: z.record(z.string(), z.record(z.string(), z.number().int().nonnegative())),
-    segments: z
-      .object({
-        simple: RouteMetricBreakdownSchema,
-        complex: RouteMetricBreakdownSchema,
-      })
-      .strict(),
-    by_route_metrics: z.record(z.string(), RouteMetricBreakdownSchema),
-  })
-  .strict();
-export type RouteMetricsSummary = z.infer<typeof RouteMetricsSummarySchema>;

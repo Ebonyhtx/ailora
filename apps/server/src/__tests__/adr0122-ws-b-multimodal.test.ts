@@ -248,11 +248,10 @@ afterEach(() => {
 });
 
 describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR & Media Skill', () => {
-  it('registers 34 worker tools (33 always-on + Goal-bound commit_goal_changes) while preserving 11 verifier tools', () => {
+  it('registers 34 worker tools (33 always-on + Goal-bound commit_goal_changes)', () => {
     const h = setupHarness();
     try {
       expect(toolsForProfileNames('worker')).toHaveLength(34);
-      expect(toolsForProfileNames('verifier')).toHaveLength(11);
 
       const nonGoal = createBuiltinWorkerTools(h.spec, h.ctx);
       expect(Object.keys(nonGoal.tools)).toHaveLength(33);
@@ -266,44 +265,6 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
       );
       expect(Object.keys(goalBound.tools)).toHaveLength(34);
       expect(Object.keys(goalBound.tools).sort()).toEqual(toolsForProfileNames('worker').sort());
-
-      const verifier = createBuiltinWorkerTools({ ...h.spec, agentRole: 'verifier' }, h.ctx);
-      expect(Object.keys(verifier.tools)).toHaveLength(11);
-      expect(Object.keys(verifier.tools)).not.toContain('transcribe_audio');
-      expect(Object.keys(verifier.tools)).toContain('inspect_image');
-    } finally {
-      h.cleanup();
-    }
-  });
-
-  it('preserves verifier inspect_image strict objective-defect contract (rejects subjective aesthetic, honest model_unavailable)', async () => {
-    const h = setupHarness({ visionModel: false });
-    try {
-      const verifier = createBuiltinWorkerTools(
-        {
-          ...h.spec,
-          agentRole: 'verifier',
-        },
-        h.ctx,
-      );
-      mkdirSync(verifier.evaluator!.snapshot.artifactDirAbs, { recursive: true });
-      writeFileSync(join(verifier.evaluator!.snapshot.artifactDirAbs, 'render.png'), TINY_PNG);
-      const verifierInspect = verifier.tools.inspect_image!.execute as ExecFn;
-      // Subjective checks like 'aesthetic' must remain rejected on verifier.
-      const rejected = await verifierInspect({
-        source: { artifact_path: 'render.png' },
-        checks: ['aesthetic'],
-      });
-      expect(rejected.ok).toBe(false);
-      expect(rejected.error_code).toBe('ERR_VALIDATION');
-
-      // Objective vision check with no vision model must degrade honestly to model_unavailable.
-      const unavailable = await verifierInspect({
-        source: { artifact_path: 'render.png' },
-        checks: ['error_text'],
-      });
-      expect(unavailable.ok).toBe(false);
-      expect(unavailable.unavailable_reason).toBe('model_unavailable');
     } finally {
       h.cleanup();
     }

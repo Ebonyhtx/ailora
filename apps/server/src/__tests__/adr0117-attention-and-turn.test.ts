@@ -8,7 +8,7 @@ import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { AILORA_SELF_KNOWLEDGE_CONTRACT } from '../interaction/agent-core.js';
 import { MainTurnRouter, RealtimeWsHub } from '../interaction/index.js';
 import { ModelGateway, type TierCatalog } from '../llm/index.js';
-import { retirePendingHandoffsForRun } from '../orchestrator/acceptance/handoff.js';
+import { retirePendingHandoffsForRun } from '../orchestrator/run-worker/handoff.js';
 import { RunStore, RunWorker } from '../orchestrator/index.js';
 import {
   AttentionGate,

@@ -508,13 +508,6 @@ describe('ADR-0071 RunWorker runtime-only dispatch', () => {
     const worker = new RunWorker(db, store, {} as ModelGateway, undefined, {
       dataDir: dir,
       workerRuntimeRegistry: runtimeRegistry,
-      onPresentation: async (request) => ({
-        deliverToChat: true,
-        action: request.runtimeAction,
-        safeSummaryKey: request.runtimeSafeSummaryKey,
-        presentationText: '已完成。',
-        includeDeliverables: request.includeDeliverables,
-      }),
     });
     await worker.drainQueuedRuns(5);
     const stepRow = db

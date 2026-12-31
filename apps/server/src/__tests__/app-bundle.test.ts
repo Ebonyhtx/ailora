@@ -39,7 +39,6 @@ import {
 import { exportBackupZip, planAndRestoreBackup } from '../interaction/backup.js';
 import { purgeUnreferencedLibraryPaths } from '../interaction/library-fs.js';
 import { createZipArchive, readZipArchive } from '../config/zip.js';
-import { runCarrierFloor } from '../watch/carrier-floor.js';
 import { createSqliteFallbackDeskBridge } from '../orchestrator/run-worker.js';
 
 const SECRET = 'bundle-preview-secret-32-bytes-min';
@@ -1092,48 +1091,16 @@ describe('bundle publication bridge and deterministic acceptance', () => {
     }
   });
 
-  it('runs Layer 0 carrier floor checks for app_bundle targets and fails closed on tampered blobs', async () => {
+  it('fails closed on tampered stored bundle blobs via verifyStoredBundle', () => {
     const root = mkdtempSync(join(tmpdir(), 'ailora-bundle-accept-'));
     try {
       const { stored } = makeBundleFixture(root);
-      const target = {
-        title: 'Bundle App',
-        kind: 'static_html',
-        storagePath: stored.storagePath,
-        presentationSurface: 'app_bundle' as const,
-        bundleManifestJson: stored.manifestJson,
-      };
-      const passed = await runCarrierFloor({
-        runId: 'run_bundle_accept',
-        dataDir: root,
-        targets: [target],
-      });
-      expect(passed.passed).toBe(true);
-      expect(passed.status).toBe('passed');
-      expect(passed.checks.map((check) => check.check_id)).toEqual(
-        expect.arrayContaining([
-          'carrier.path_safe',
-          'carrier.file_readable',
-          'carrier.size_within_profile',
-          'carrier.snapshot_frozen',
-          'carrier.surface_compatible',
-          'carrier.bundle_manifest_valid',
-          'carrier.static_syntax_parse',
-        ]),
-      );
+      const passed = verifyStoredBundle(root, stored.storagePath, stored.manifestJson);
+      expect(passed.manifest.files.length).toBeGreaterThan(0);
 
-      // Tampered stored blob fails carrier floor deterministically.
+      // Tampered stored blob fails deterministic bundle integrity verification.
       writeFileSync(join(stored.bundleDirAbs, 'blobs', stored.files[0]!.sha256), Buffer.from('x'));
-      const tampered = await runCarrierFloor({
-        runId: 'run_bundle_accept_tamper',
-        dataDir: root,
-        targets: [target],
-      });
-      expect(tampered.passed).toBe(false);
-      expect(tampered.status).toBe('failed');
-      expect(
-        tampered.checks.find((check) => check.check_id === 'carrier.bundle_manifest_valid')?.status,
-      ).toBe('failed');
+      expect(() => verifyStoredBundle(root, stored.storagePath, stored.manifestJson)).toThrow();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

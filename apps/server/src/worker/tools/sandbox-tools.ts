@@ -10,7 +10,7 @@ import {
 } from '@ailora/protocol';
 import { sandboxShellCommand } from '../../config/workspace-fs.js';
 import { withImmediateTx } from '../../db/index.js';
-import { detectWorkspaceToolchain } from '../acceptance.js';
+import { detectWorkspaceToolchain } from '../lib/toolchain.js';
 import type { WorkerApprovalRequest } from '../adapter.js';
 import { resolveWorkerFile } from '../builtin-tool-utils.js';
 import { getWorkspaceVersion } from '../run-state.js';

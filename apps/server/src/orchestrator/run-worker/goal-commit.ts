@@ -33,7 +33,7 @@ export interface GoalRunAutoCommitResult {
 }
 
 /**
- * Runtime auto-commit for an accepted (`verified_pass`) Goal-bound worker run. Returns the
+ * Runtime auto-commit for a completed Goal-bound worker run. Returns the
  * CAS result instead of discarding it: conflicts write nothing, preserve the structured diff
  * events, and surface a user-visible Goal attention item so the user can review/retry.
  */
@@ -91,7 +91,7 @@ export function commitGoalRunArtifacts(input: {
       changes: uploadChanges,
       messageMd: finalSummaryForCommit(input.summary),
       runId: input.runId,
-      actor: 'system:acceptance',
+      actor: 'system:goal_commit',
     });
   } catch (err) {
     // Auto-commit is best-effort after a verified delivery: filesystem/SQLite failures must

@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
-import { testPresentationText } from './presentation-fixture.js';
 import { ApprovalGate } from '../approval/index.js';
 import {
   applyWorkerPlanUpdate,
@@ -21,7 +20,6 @@ import {
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunWorker, RunStore, projectRunFootprint } from '../orchestrator/index.js';
-import type { AcceptancePresentationCallback } from '../orchestrator/acceptance/index.js';
 import {
   AttentionGate,
   IdentityAndMarkdownProjector,
@@ -173,21 +171,6 @@ function spawnBasicRun(
   });
   return spawned.run;
 }
-
-const deliverWithFallback: AcceptancePresentationCallback = async (request) => ({
-  deliverToChat: true,
-  action: request.runtimeAction,
-  safeSummaryKey: request.runtimeSafeSummaryKey,
-  includeDeliverables: request.includeDeliverables,
-  presentationText: testPresentationText({
-    safeSummaryKey: request.runtimeSafeSummaryKey,
-    title: request.handoff.presentation_context.title,
-    hasDeliverables: request.handoff.presentation_context.has_deliverables,
-    isInteractiveApp: request.handoff.presentation_context.is_interactive_app,
-    userSafeNotes: request.handoff.presentation_context.user_safe_notes,
-    ...(request.reminderDetail ? { reminderDetail: request.reminderDetail } : {}),
-  }),
-});
 
 describe('Wave 2 — plan state machine, WATCH projection & delivery groups', () => {
   it('runs update_plan transitions, links evidence, maps awaiting_approval to blocked, and projects worker groups', () => {
@@ -895,7 +878,6 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       };
       registry.register(fakeAdapter);
       const worker = new RunWorker(h.db, runStore, h.gateway, undefined, {
-        onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
       });
@@ -905,203 +887,30 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
         workerLabel: 'Ailora',
       });
       await worker.drainQueuedRuns(3);
-      const rows = h.db
-        .prepare(
-          "SELECT content_json FROM messages WHERE role = 'ailora' AND run_id = ? ORDER BY created_at DESC",
-        )
-        .all(run.id) as Array<{ content_json: string }>;
-      expect(rows.length).toBeGreaterThanOrEqual(1);
-      const payload = JSON.parse(rows[0]!.content_json) as {
-        text?: string;
-        blocks?: Array<{
-          type: string;
-          items?: Array<{ library_item_id: string; kind: string; worker_label?: string }>;
-        }>;
-        attachments?: unknown[];
+      // Sole presentation exit: subagent posts zero direct chat bubbles; handoff carries artifacts.
+      const directBubbles = h.db
+        .prepare("SELECT id FROM messages WHERE role = 'ailora' AND run_id = ?")
+        .all(run.id);
+      expect(directBubbles).toHaveLength(0);
+      const handoffRow = h.db
+        .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')
+        .get(run.id) as { structured_json: string };
+      const handoff = JSON.parse(handoffRow.structured_json) as {
+        artifacts: Array<{ kind: string; library_item_id?: string }>;
       };
-      const group = payload.blocks?.find((b) => b.type === 'delivery_group');
-      expect(group).toBeTruthy();
-      expect(group?.items).toHaveLength(3);
-      expect(group?.items?.every((it) => it.kind === 'markdown')).toBe(true);
-      expect(group?.items?.[0]?.worker_label).toBe('Ailora');
-      // Release N no longer writes the legacy attachments mirror; delivery_group is canonical.
-      expect(payload.attachments).toBeUndefined();
-      // Prose reply and delivery group are separate chat bubbles.
-      expect(rows).toHaveLength(2);
-      const textOnly = rows
-        .map(
-          (row) =>
-            JSON.parse(row.content_json) as {
-              text?: string;
-              blocks?: unknown[];
-              attachments?: unknown[];
-            },
-        )
-        .find((p) => p.blocks === undefined);
-      expect(textOnly?.text).toBe('「写三份文档」已经做好了，成品放在下面的卡片里。');
-      expect(textOnly?.attachments).toBeUndefined();
-      expect(payload.text).toBe('');
+      expect(handoff.artifacts).toHaveLength(3);
+      expect(handoff.artifacts.every((it) => Boolean(it.library_item_id))).toBe(true);
 
       publishCount = 10;
       const run10 = spawnBasicRun(runStore, { key: 'wave2:delivery10', title: '写十份文档' });
       await worker.drainQueuedRuns(3);
-      const rows10 = h.db
-        .prepare(
-          "SELECT content_json FROM messages WHERE role = 'ailora' AND run_id = ? ORDER BY created_at DESC",
-        )
-        .all(run10.id) as Array<{ content_json: string }>;
-      const payload10 = JSON.parse(rows10[0]!.content_json) as {
-        blocks?: Array<{ type: string; items?: unknown[] }>;
+      const handoffRow10 = h.db
+        .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')
+        .get(run10.id) as { structured_json: string };
+      const handoff10 = JSON.parse(handoffRow10.structured_json) as {
+        artifacts: unknown[];
       };
-      const group10 = payload10.blocks?.find((b) => b.type === 'delivery_group');
-      expect(group10?.items).toHaveLength(10);
-    } finally {
-      h.cleanup();
-    }
-  });
-
-  it('surfaces deliverables in their own bubble even when acceptance fails, and dedupes rewrites by path', async () => {
-    const h = createHarness();
-    try {
-      const runStore = new RunStore(h.db);
-      const spawned = runStore.spawnRun({
-        schema_version: '1.0',
-        idempotency_key: 'wave2:failed-with-deliverable',
-        trace_id: 'tr_wave2_failed_delivery',
-        thread_id: 'thread_main',
-        session_key: 'ailora:web:thread_main',
-        title: '三篇彼此完全无关的短篇随笔（中文）',
-        intent: '写三篇短篇随笔',
-        acceptance_criteria: ['篇幅适中'],
-        mode: 'react',
-        credential_scope: [],
-        constraints: {
-          max_rounds: 4,
-          max_cost_usd: 1,
-          timeout_ms: 120_000,
-          durability: 'async',
-        },
-        input_refs: [],
-      });
-      let publishCalls = 0;
-      let executeCalls = 0;
-      const adapter: WorkerAdapter = {
-        kind: 'builtin',
-        label: 'Drafting Worker',
-        isAvailable: () => true,
-        execute: async (spec, ctx) => {
-          publishCalls += 1;
-          executeCalls += 1;
-          const content = Buffer.from(`# 随笔\n\n第 ${publishCalls} 稿。\n`, 'utf8');
-          const pub = ctx.deskBridge?.publishLibraryItem({
-            runId: spec.runId,
-            title: '三篇随笔.md',
-            artifactKind: 'markdown',
-            mimeType: 'text/markdown',
-            bytes: content,
-            tags: ['worker_deliverable'],
-            sourcePath: '三篇随笔.md',
-          });
-          ctx.deskBridge?.flushEvents();
-          return {
-            status: 'completed',
-            summary: '三篇随笔已经写好。',
-            artifacts: [
-              {
-                path: '三篇随笔.md',
-                title: '三篇随笔.md',
-                artifactKind: 'markdown' as const,
-                mimeType: 'text/markdown',
-                bytes: content.byteLength,
-                ...(pub ? { libraryItemId: pub.libraryItemId } : {}),
-              },
-            ],
-            acceptancePassed: true,
-          };
-        },
-      };
-      const registry = new WorkerRegistry();
-      registry.register(adapter);
-      const worker = new RunWorker(h.db, runStore, h.gateway, undefined, {
-        onPresentation: deliverWithFallback,
-        dataDir: h.dir,
-        workerRegistry: registry,
-        watchObserver: {
-          inspectCarrierFloor: async () => ({
-            passed: false,
-            status: 'failed' as const,
-            note: 'carrier failed:deliverable_defect:第三篇字数略少，还没达到约定要求',
-            acceptance_evidence: [
-              {
-                check_id: 'carrier.file_readable' as const,
-                kind: 'deterministic' as const,
-                status: 'failed' as const,
-                summary_ref: '第三篇字数略少，还没达到约定要求',
-              },
-            ],
-            checks: [
-              {
-                check_id: 'carrier.file_readable' as const,
-                kind: 'deterministic' as const,
-                status: 'failed' as const,
-                summary_ref: '第三篇字数略少，还没达到约定要求',
-                failure_class: 'deliverable_defect' as const,
-              },
-            ],
-            failure_class: 'deliverable_defect' as const,
-            carrier_floor_used: true as const,
-          }),
-        },
-      });
-      await worker.drainQueuedRuns(3);
-      const runRow = h.db
-        .prepare('SELECT status, summary_md FROM runs WHERE id = ?')
-        .get(spawned.run.id) as {
-        status: string;
-        summary_md: string;
-      };
-      expect(runRow.status).toBe('failed');
-      expect(runRow.summary_md).toBe(
-        '「三篇彼此完全无关的短篇随笔（中文）」已经做好了一部分，成品放在下面的卡片里；还有一处没能完全达到约定，我先如实停在这里。',
-      );
-      // Internal check notes never leak into the user-facing presentation.
-      expect(runRow.summary_md).not.toContain('第三篇字数略少');
-      // ADR-0069 Phase 3: carrier failure -> fuse-bounded repair (2 no-progress repairs) -> degrade with deliverables.
-      expect(executeCalls).toBe(3);
-      const taskState = h.db
-        .prepare(
-          'SELECT defect_repair_attempts, idempotency_keys_json FROM task_acceptance_state WHERE root_run_id = ?',
-        )
-        .get(spawned.run.id) as
-        { defect_repair_attempts: number; idempotency_keys_json: string } | undefined;
-      expect(taskState?.defect_repair_attempts).toBe(2);
-      expect((JSON.parse(taskState?.idempotency_keys_json ?? '[]') as string[]).length).toBe(2);
-      const repairDecisions = h.db
-        .prepare(
-          "SELECT COUNT(*) AS cnt FROM acceptance_decisions WHERE run_id = ? AND action = 'repair'",
-        )
-        .get(spawned.run.id) as { cnt: number };
-      expect(repairDecisions.cnt).toBe(2);
-      const rows = h.db
-        .prepare(
-          "SELECT content_json FROM messages WHERE role = 'ailora' AND run_id = ? ORDER BY created_at ASC",
-        )
-        .all(spawned.run.id) as Array<{ content_json: string }>;
-      expect(rows).toHaveLength(2);
-      const textPayload = JSON.parse(rows[0]!.content_json) as { text?: string };
-      expect(textPayload.text).toContain('已经做好了一部分');
-      const deliveryPayload = JSON.parse(rows[1]!.content_json) as {
-        blocks?: Array<{ type: string; items?: Array<{ title: string }> }>;
-        attachments?: unknown[];
-      };
-      const group = deliveryPayload.blocks?.find((b) => b.type === 'delivery_group');
-      expect(group?.items).toHaveLength(1);
-      expect(group?.items?.[0]?.title).toBe('三篇随笔.md');
-      expect(deliveryPayload.attachments).toBeUndefined();
-      const libCount = h.db
-        .prepare('SELECT COUNT(*) AS cnt FROM library_items WHERE source_run_id = ?')
-        .get(spawned.run.id) as { cnt: number };
-      expect(libCount.cnt).toBe(1);
+      expect(handoff10.artifacts).toHaveLength(10);
     } finally {
       h.cleanup();
     }
@@ -1240,27 +1049,19 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       };
       registry.register(adapter);
       const worker = new RunWorker(h.db, runStore, h.gateway, undefined, {
-        onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
       });
       const run = spawnBasicRun(runStore, { key: 'wave2:dedupe-delivery', title: '写一篇文章' });
       await worker.drainQueuedRuns(3);
-      const rows = h.db
-        .prepare(
-          "SELECT content_json FROM messages WHERE role = 'ailora' AND run_id = ? ORDER BY created_at ASC",
-        )
-        .all(run.id) as Array<{ content_json: string }>;
-      expect(rows).toHaveLength(2);
-      const delivery = JSON.parse(rows[1]!.content_json) as {
-        blocks?: Array<{
-          type: string;
-          items?: Array<{ title: string; bytes: number }>;
-        }>;
+      const handoffRow = h.db
+        .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')
+        .get(run.id) as { structured_json: string };
+      const handoff = JSON.parse(handoffRow.structured_json) as {
+        artifacts: Array<{ title: string; bytes?: number }>;
       };
-      const group = delivery.blocks?.find((b) => b.type === 'delivery_group');
-      expect(group?.items).toHaveLength(1);
-      expect(group?.items?.[0]?.bytes).toBe(Buffer.byteLength('# 新稿\n', 'utf8'));
+      expect(handoff.artifacts).toHaveLength(1);
+      expect(handoff.artifacts[0]?.bytes).toBe(Buffer.byteLength('# 新稿\n', 'utf8'));
     } finally {
       h.cleanup();
     }

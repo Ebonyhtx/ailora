@@ -13,7 +13,6 @@ import {
   projectApprovalActionSummary,
 } from '../../approval/index.js';
 import {
-  appendAuditLog,
   getBriefRevisionStatus,
   listBriefRevisions,
   parseAcceptanceCriteriaJson,
@@ -24,9 +23,7 @@ import {
   isProjectableRunStep,
   projectRunFootprint,
   redoInterruptedRun,
-  extendEvaluatorBudgetForUser,
   getRootRunId,
-  getTaskPausedReason,
   resumeInterruptedRun,
   resumePausedRun,
   updateRunBrief,
@@ -56,10 +53,8 @@ export function readRunsPayload(deps: InteractionRouteDeps) {
               (SELECT COUNT(*) FROM run_steps rs WHERE rs.run_id = r.id) AS step_count,
               (SELECT COUNT(*) FROM runs cr WHERE cr.parent_run_id = r.id AND cr.agent_role <> 'verifier') AS child_run_count,
               (SELECT br.version FROM run_brief_revisions br WHERE br.run_id = r.id ORDER BY br.version DESC LIMIT 1) AS brief_latest_revision_version,
-              (SELECT br.acked_at FROM run_brief_revisions br WHERE br.run_id = r.id ORDER BY br.version DESC LIMIT 1) AS brief_latest_acked_at,
-              tas.paused_reason AS task_paused_reason
+              (SELECT br.acked_at FROM run_brief_revisions br WHERE br.run_id = r.id ORDER BY br.version DESC LIMIT 1) AS brief_latest_acked_at
        FROM runs r
-       LEFT JOIN task_acceptance_state tas ON tas.root_run_id = r.id
        WHERE r.parent_run_id IS NULL AND r.agent_role <> 'verifier'
        ORDER BY r.created_at DESC
        LIMIT 100`,
@@ -71,14 +66,12 @@ export function readRunsPayload(deps: InteractionRouteDeps) {
     const {
       brief_latest_revision_version: briefLatestRevisionVersion,
       brief_latest_acked_at: briefLatestAckedAt,
-      task_paused_reason: taskPausedReason,
       ...rest
     } = row;
     const briefVersion = Number(rest['brief_version'] ?? 1);
     const latestRevisionVersion =
       typeof briefLatestRevisionVersion === 'number' ? briefLatestRevisionVersion : briefVersion;
-    const pausedReason =
-      rest['status'] === 'paused' && typeof taskPausedReason === 'string' ? taskPausedReason : null;
+    const pausedReason = rest['status'] === 'paused' ? 'user_paused' : null;
     return {
       ...rest,
       brief_version: briefVersion,
@@ -278,35 +271,27 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
       revisions: briefRevisions,
     };
     const rootRunId = getRootRunId(deps.db, run.id);
-    const pausedReason = run.status === 'paused' ? getTaskPausedReason(deps.db, rootRunId) : null;
+    const checkpointState =
+      checkpoint?.state && typeof checkpoint.state === 'object'
+        ? (checkpoint.state as Record<string, unknown>)
+        : null;
+    const pausedReason =
+      run.status === 'paused'
+        ? typeof checkpointState?.['paused_reason'] === 'string'
+          ? checkpointState['paused_reason']
+          : 'user_paused'
+        : null;
     const costRow = deps.db
       .prepare(
         `WITH RECURSIVE task_tree(id) AS (
            SELECT ?
            UNION
            SELECT r.id FROM runs r JOIN task_tree t ON r.parent_run_id = t.id
-         ),
-         cost_runs(id) AS (
-           SELECT id FROM task_tree
-           UNION
-           SELECT vd.verifier_run_id FROM verification_decisions vd
-           WHERE vd.verifier_run_id IS NOT NULL AND vd.run_id IN (SELECT id FROM task_tree)
-           UNION
-           SELECT rc.run_id
-           FROM run_context rc
-           JOIN runs r ON r.id = rc.run_id
-           WHERE rc.key = 'task_meta'
-             AND r.agent_role = 'verifier'
-             AND json_valid(rc.value_json)
-             AND (
-               json_extract(rc.value_json, '$.evaluator_task_root_run_id') = ?
-               OR json_extract(rc.value_json, '$.subject_run_id') IN (SELECT id FROM task_tree)
-             )
          )
          SELECT COALESCE(SUM(cost_usd), 0) AS cost FROM model_usage
-         WHERE run_id IN (SELECT id FROM cost_runs)`,
+         WHERE run_id IN (SELECT id FROM task_tree)`,
       )
-      .get(rootRunId, rootRunId) as { cost: number } | undefined;
+      .get(rootRunId) as { cost: number } | undefined;
     const spentCostUsd =
       typeof costRow?.cost === 'number' && Number.isFinite(costRow.cost) ? costRow.cost : 0;
     return c.json({
@@ -428,26 +413,9 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
         .object({
           mode: z.enum(['resume', 'redo']).default('resume'),
           instruction: z.string().max(2000).optional(),
-          additional_budget_usd: z.number().positive().finite().max(1000).optional(),
         })
         .strict(),
     );
-    const additionalBudget = body.additional_budget_usd;
-    if (additionalBudget !== undefined) {
-      if (run.status !== 'paused' || body.mode === 'redo') {
-        throw new AiloraError(
-          'ERR_CONFLICT',
-          'additional_budget_usd is only accepted when resuming a paused budget checkpoint',
-        );
-      }
-      const rootRunId = getRootRunId(deps.db, id);
-      if (getTaskPausedReason(deps.db, rootRunId) !== 'budget_checkpoint') {
-        throw new AiloraError(
-          'ERR_CONFLICT',
-          'additional_budget_usd is only accepted for a paused budget_checkpoint run',
-        );
-      }
-    }
     if (run.status === 'running' || run.status === 'queued') {
       return c.json({ ok: true, run, source_run_id: id, mode: 'resume' as const });
     }
@@ -472,31 +440,6 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
     }
     const nowIso = new Date().toISOString();
     const instruction = body.instruction?.trim();
-    const actor = c.get('session')?.deviceId ?? 'user';
-    const applyBudgetExtension = () => {
-      if (additionalBudget === undefined) return;
-      const rootRunId = getRootRunId(deps.db, id);
-      const latestRun = deps.runStore.requireRun(id);
-      const previousMax = latestRun.max_cost_usd;
-      const nextMax = Math.min(10_000, previousMax + additionalBudget);
-      deps.db
-        .prepare('UPDATE runs SET max_cost_usd = ?, updated_at = ? WHERE id = ?')
-        .run(nextMax, nowIso, id);
-      extendEvaluatorBudgetForUser(deps.db, rootRunId, additionalBudget, nowIso);
-      appendAuditLog(deps.db, {
-        actor,
-        plane: 'interaction',
-        action: 'run.budget_extended',
-        targetRef: id,
-        metadata: {
-          run_id: id,
-          additional_budget_usd: additionalBudget,
-          previous_max_cost_usd: previousMax,
-          max_cost_usd: nextMax,
-        },
-        timestamp: nowIso,
-      });
-    };
     let resolvedRunId = id;
     let effectiveMode: 'resume' | 'redo' = body.mode;
     if (deps.runControl) {
@@ -508,19 +451,6 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
       });
       if (!res.ok) {
         throw new AiloraError('ERR_CONFLICT', res.error ?? `Failed to resume run "${id}"`);
-      }
-      if ((run.status === 'paused' && body.mode === 'resume') || additionalBudget !== undefined) {
-        const rootRunId = getRootRunId(deps.db, id);
-        withImmediateTx(deps.db, () => {
-          applyBudgetExtension();
-          if (run.status === 'paused' && body.mode === 'resume') {
-            deps.db
-              .prepare(
-                'UPDATE task_acceptance_state SET paused_reason = NULL, updated_at = ? WHERE root_run_id = ?',
-              )
-              .run(nowIso, rootRunId);
-          }
-        });
       }
       resolvedRunId = res.run_id ?? id;
       effectiveMode = res.mode ?? body.mode;
@@ -559,7 +489,6 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
           ...(instruction ? { instruction } : {}),
           nowIso,
         });
-        applyBudgetExtension();
       });
     }
     deps.wsHub.flushPendingEvents();

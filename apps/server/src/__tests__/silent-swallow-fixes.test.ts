@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AiloraError, type EmailAccountView, type ProgressState } from '@ailora/protocol';
+import { AiloraError, REMINDER_INBOX_PRIORITY, type EmailAccountView } from '@ailora/protocol';
 import {
   ApprovalGate,
   EmailAccountStore,
@@ -21,12 +21,16 @@ import {
   AuthAndPairingService,
   MainTurnRouter,
   RealtimeWsHub,
-  ThreadProgressCoordinator,
   createInteractionApp,
   reissueExpiredApproval,
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
-import { RoutineScheduler, RunStore, RunWorker } from '../orchestrator/index.js';
+import {
+  RoutineInboxEmitter,
+  RoutineScheduler,
+  RunStore,
+} from '../orchestrator/index.js';
+import { listThreadInbox } from '../db/thread-inbox-store.js';
 import { AttentionGate, IdentityAndMarkdownProjector, MemorySteward } from '../steward/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 
@@ -47,222 +51,95 @@ afterEach(() => {
 });
 
 describe('Batch-2 Task 2D: silent-swallow interface-mismatch fixes', () => {
-  describe('Target 1: sop.reminder.deliver presentation failure', () => {
-    it('records failed step/run state and preserves needs_attention when onPresentation returns errorState', async () => {
+  describe('Target 1: Lane 3 RoutineInboxEmitter explicit reminder delivery', () => {
+    it('enqueues explicit reminders at REMINDER_INBOX_PRIORITY (100) with zero deferral even when wakeup or attention callbacks throw', () => {
       const db = openAiloraDatabase({ dbPath: ':memory:' });
-      const dir = makeTempDir('ailora-reminder-fail-');
       try {
         runMigrations(db);
-        const vault = new SealedVault(join(dir, 'vault.enc'));
-        vault.create('reminder-fail-test-key');
-        const gateway = new ModelGateway({ db, vault, catalog: {} });
-        const store = new RunStore(db);
+        const woken: string[] = [];
+        const emitter = new RoutineInboxEmitter(db, {
+          attentionGate: {
+            evaluateAndEnqueue: () => {
+              throw new Error('attention gate transient failure');
+            },
+          },
+          onInboxEnqueued: (threadId) => {
+            woken.push(threadId);
+            throw new Error('wakeup transient failure');
+          },
+        });
 
-        const spawned = store.spawnRun({
-          schema_version: '1.0',
-          idempotency_key: 'reminder:fail:1',
-          trace_id: 'tr-reminder-fail-1',
-          thread_id: 'thread_main',
-          session_key: 'ailora:scheduler:rtn_rem_1',
+        const res = emitter.emitReminderToInbox({
+          threadId: 'thread_main',
+          routineId: 'rtn_rem_1',
           title: '吃药提醒',
-          intent: '九点记得吃药',
-          acceptance_criteria: [],
-          mode: 'sop',
-          sop_id: 'sop.reminder.deliver',
-          credential_scope: [],
-          constraints: {
-            max_rounds: 2,
-            max_cost_usd: 0.1,
-            timeout_ms: 60_000,
-            durability: 'async',
-          },
-          input_refs: [],
-        }).run;
-
-        const progressEvents: Array<{
-          readonly state: ProgressState;
-          readonly reason: string;
-          readonly terminal?: boolean | undefined;
-        }> = [];
-        const coordinator = new ThreadProgressCoordinator({
-          minDwellMs: 0,
-          onEmit: () => undefined,
+          detail: '九点记得吃药',
+          scheduledAt: '2026-12-30T09:00:00.000Z',
         });
 
-        const worker = new RunWorker(db, store, gateway, undefined, {
-          dataDir: dir,
-          onProgress: (ev) => {
-            progressEvents.push({
-              state: ev.state,
-              reason: ev.reason,
-              ...(ev.terminal !== undefined ? { terminal: ev.terminal } : {}),
-            });
-            coordinator.note(ev);
-          },
-          onPresentation: async (request) => ({
-            deliverToChat: false,
-            action: request.runtimeAction,
-            safeSummaryKey: request.runtimeSafeSummaryKey,
-            presentationText: '',
-            includeDeliverables: false,
-            errorState: { code: 'presentation_unavailable', retryable: true },
-          }),
-        });
+        expect(res.deduplicated).toBe(false);
+        expect(res.item.priority).toBe(REMINDER_INBOX_PRIORITY);
+        expect(res.item.kind).toBe('routine_event');
+        expect(res.item.sender_role).toBe('routine');
+        expect(woken).toEqual(['thread_main']);
 
-        expect(await worker.drainQueuedRuns(1)).toBe(1);
+        const pending = listThreadInbox(db, 'thread_main', { statuses: ['pending'] });
+        expect(pending).toHaveLength(1);
+        expect(pending[0]?.priority).toBe(100);
 
-        // Run MUST be failed (not completed) and summary_md cleared.
-        const finalRun = store.requireRun(spawned.id);
-        expect(finalRun.status).toBe('failed');
-        expect(finalRun.acceptance_status).toBe('failed');
-        expect(finalRun.summary_md).toBe('');
-
-        // Step MUST record status='failed' and error_code, never status='succeeded'.
-        const stepRow = db
-          .prepare('SELECT status, error_code FROM run_steps WHERE run_id = ?')
-          .get(spawned.id) as { status: string; error_code: string | null };
-        expect(stepRow).toEqual({
-          status: 'failed',
-          error_code: 'presentation_unavailable',
-        });
-
-        // Step context outputs MUST record delivered: false (never delivered: true).
-        const ctxRow = db
-          .prepare(
-            "SELECT value_json FROM run_context WHERE run_id = ? AND key = 'step.deliver_reminder'",
-          )
-          .get(spawned.id) as { value_json: string };
-        const parsedCtx = JSON.parse(ctxRow.value_json) as {
-          outputs: Record<string, unknown>;
-        };
-        expect(parsedCtx.outputs['delivered']).toBe(false);
-        expect(parsedCtx.outputs['error_code']).toBe('presentation_unavailable');
-
-        // Zero user-facing assistant bubbles posted.
+        // Zero user-facing assistant bubbles posted directly by the emitter.
         const chatMsgs = db
-          .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE role = 'ailora' AND run_id = ?")
-          .get(spawned.id) as { cnt: number };
+          .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE role = 'ailora'")
+          .get() as { cnt: number };
         expect(chatMsgs.cnt).toBe(0);
-
-        // Progress MUST stay at needs_attention and MUST NOT be overwritten with idle/reminder_complete.
-        expect(progressEvents.at(-1)).toEqual({
-          state: 'needs_attention',
-          reason: 'presentation_unavailable',
-        });
-        expect(
-          progressEvents.some((ev) => ev.state === 'idle' || ev.reason === 'reminder_complete'),
-        ).toBe(false);
-        expect(coordinator.getDisplayedState()).toBe('needs_attention');
-
-        // Pending handoff for the failed reminder run must be retired so it does not linger.
-        const pendingHandoffs = db
-          .prepare(
-            "SELECT COUNT(*) AS cnt FROM subagent_handoffs WHERE run_id = ? AND decision = 'pending'",
-          )
-          .get(spawned.id) as { cnt: number };
-        expect(pendingHandoffs.cnt).toBe(0);
       } finally {
         db.close();
       }
     });
 
-    it('records failed state when onPresentation throws and succeeds normally on happy path', async () => {
+    it('delivers reminder routines via RoutineScheduler directly into thread_inbox and deduplicates repeat emissions', () => {
       const db = openAiloraDatabase({ dbPath: ':memory:' });
-      const dir = makeTempDir('ailora-reminder-throw-');
       try {
         runMigrations(db);
-        const vault = new SealedVault(join(dir, 'vault.enc'));
-        vault.create('reminder-throw-test-key');
-        const gateway = new ModelGateway({ db, vault, catalog: {} });
         const store = new RunStore(db);
-
-        const throwingRun = store.spawnRun({
-          schema_version: '1.0',
-          idempotency_key: 'reminder:throw:1',
-          trace_id: 'tr-reminder-throw-1',
-          thread_id: 'thread_main',
-          session_key: 'ailora:scheduler:rtn_rem_throw',
-          title: '拉伸提醒',
-          intent: '站起来活动两分钟',
-          acceptance_criteria: [],
-          mode: 'sop',
-          sop_id: 'sop.reminder.deliver',
-          credential_scope: [],
-          constraints: {
-            max_rounds: 2,
-            max_cost_usd: 0.1,
-            timeout_ms: 60_000,
-            durability: 'async',
-          },
-          input_refs: [],
-        }).run;
-
-        const throwProgress: Array<{ state: ProgressState; reason: string }> = [];
-        const failingWorker = new RunWorker(db, store, gateway, undefined, {
-          dataDir: dir,
-          onProgress: (ev) => throwProgress.push({ state: ev.state, reason: ev.reason }),
-          onPresentation: async () => {
-            throw new Error('upstream provider 503');
+        const attentionGate = new AttentionGate(db);
+        const woken: Array<{ threadId: string; priority: number }> = [];
+        const emitter = new RoutineInboxEmitter(db, {
+          attentionGate,
+          onInboxEnqueued: (threadId, item) => {
+            woken.push({ threadId, priority: item.priority });
           },
         });
-        expect(await failingWorker.drainQueuedRuns(1)).toBe(1);
-        expect(store.requireRun(throwingRun.id).status).toBe('failed');
-        expect(throwProgress.at(-1)).toEqual({
-          state: 'needs_attention',
-          reason: 'presentation_unavailable',
+        const scheduler = new RoutineScheduler(db, store, {
+          attentionGate,
+          routineInboxEmitter: emitter,
         });
 
-        // Happy path contrast: delivers reminder, sets delivered: true, completes, emits idle/reminder_complete.
-        const okRun = store.spawnRun({
-          schema_version: '1.0',
-          idempotency_key: 'reminder:ok:1',
-          trace_id: 'tr-reminder-ok-1',
-          thread_id: 'thread_main',
-          session_key: 'ailora:scheduler:rtn_rem_ok',
+        const tDue = Date.now() - 5_000;
+        const rtn = scheduler.registerRoutine({
           title: '喝水提醒',
-          intent: '喝口温水',
-          acceptance_criteria: [],
-          mode: 'sop',
-          sop_id: 'sop.reminder.deliver',
-          credential_scope: [],
-          constraints: {
-            max_rounds: 2,
-            max_cost_usd: 0.1,
-            timeout_ms: 60_000,
-            durability: 'async',
+          cronExpr: '@once',
+          sopId: 'sop.reminder.deliver',
+          nextRunAtIso: new Date(tDue).toISOString(),
+          nowMs: tDue - 60_000,
+          config: {
+            kind: 'reminder',
+            one_shot: true,
+            target_thread_id: 'thread_main',
+            intent: '喝口温水',
+            remind_at: new Date(tDue).toISOString(),
           },
-          input_refs: [],
-        }).run;
-
-        const okProgress: Array<{ state: ProgressState; reason: string }> = [];
-        const okWorker = new RunWorker(db, store, gateway, undefined, {
-          dataDir: dir,
-          onProgress: (ev) => okProgress.push({ state: ev.state, reason: ev.reason }),
-          onPresentation: async (request) => ({
-            deliverToChat: true,
-            action: request.runtimeAction,
-            safeSummaryKey: request.runtimeSafeSummaryKey,
-            includeDeliverables: false,
-            presentationText: '到点啦，喝口温水吧。',
-          }),
         });
-        expect(await okWorker.drainQueuedRuns(1)).toBe(1);
-        expect(store.requireRun(okRun.id).status).toBe('completed');
-        const okStep = db
-          .prepare('SELECT status FROM run_steps WHERE run_id = ?')
-          .get(okRun.id) as { status: string };
-        expect(okStep.status).toBe('succeeded');
-        const okCtx = JSON.parse(
-          (
-            db
-              .prepare(
-                "SELECT value_json FROM run_context WHERE run_id = ? AND key = 'step.deliver_reminder'",
-              )
-              .get(okRun.id) as { value_json: string }
-          ).value_json,
-        ) as { outputs: Record<string, unknown> };
-        expect(okCtx.outputs['delivered']).toBe(true);
-        expect(okProgress.at(-1)).toEqual({ state: 'idle', reason: 'reminder_complete' });
+
+        const ticks = scheduler.tickDueRoutines({ threadId: 'thread_main', nowMs: tDue + 1_000 });
+        expect(ticks).toHaveLength(1);
+        expect(ticks[0]?.routineId).toBe(rtn.id);
+        expect(ticks[0]?.spawnedRun).toBeNull();
+        expect(woken).toEqual([{ threadId: 'thread_main', priority: REMINDER_INBOX_PRIORITY }]);
+
+        const pending = listThreadInbox(db, 'thread_main', { statuses: ['pending'] });
+        expect(pending).toHaveLength(1);
+        expect(pending[0]?.priority).toBe(REMINDER_INBOX_PRIORITY);
       } finally {
         db.close();
       }
@@ -287,11 +164,11 @@ describe('Batch-2 Task 2D: silent-swallow interface-mismatch fixes', () => {
         const rtn = scheduler.registerRoutine({
           title: '一次性会议提醒',
           cronExpr: '@once',
-          sopId: 'sop.reminder.deliver',
+          sopId: null,
           nextRunAtIso: new Date(tDue).toISOString(),
           nowMs: tDue - 60_000,
           config: {
-            kind: 'reminder',
+            kind: 'agent',
             one_shot: true,
             target_thread_id: 'thread_main',
             intent: '三点开产品评审会',

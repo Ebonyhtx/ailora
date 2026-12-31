@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { DelegateWorkerInputSchema, type SubagentHandoff } from '@ailora/protocol';
+import { DelegateWorkerInputSchema } from '@ailora/protocol';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
 import {
@@ -22,7 +22,6 @@ import {
 import { serializeToolDefinitionsForBudget } from '../interaction/tool-budget.js';
 import { AILORA_SELF_HANDBOOK } from '../interaction/self-handbook.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
-import { presentMainAcceptance } from '../interaction/acceptance-presentation.js';
 import { MainTurnRouter } from '../interaction/main-turn-router.js';
 import { RunStore } from '../orchestrator/checkpointer.js';
 
@@ -772,69 +771,7 @@ describe('ADR-0116 Stage 1 Worker B: Steward compaction, memory dedupe, KV prefi
     }
   });
 
-  it('K5-Presentation + K2-Main: acceptance presentation calls gateway on dialogue scenario with observer sidecar admission and MainTurnRouter forwards prefixSha256', async () => {
-    const capturedCalls: Array<Record<string, unknown>> = [];
-    const mockGateway = {
-      isTierReady: () => true,
-      generateText: vi.fn(async (req: Record<string, unknown>) => {
-        capturedCalls.push(req);
-        return { text: '已经帮你做好，放进收藏里了。', costUsd: 0.0001 };
-      }),
-    } as unknown as ModelGateway;
-
-    const handoff: SubagentHandoff = {
-      handoff_id: 'ho_k5_1',
-      run_id: 'run_k5_1',
-      role: 'worker',
-      status: 'completed',
-      brief: {
-        goal: '整理阅读笔记',
-        constraints: [],
-        expected_deliverables: ['阅读笔记'],
-        acceptance_criteria: [],
-        workspace_ref: 'tasks/run_k5_1',
-        verification_route: 'surface_only',
-        trigger_reasons: ['single_surface_only_artifact'],
-      },
-      artifacts: [
-        {
-          artifact_id: 'art_1',
-          title: '阅读笔记.md',
-          kind: 'markdown_document',
-          library_item_id: 'lib_k5_1',
-        },
-      ],
-      acceptance_evidence: [],
-      unresolved: [],
-      retry: { attempt: 0, max_attempts: 1, cost_usd: 0.01, idempotency_keys: [] },
-      resume_state: { completed_steps: [], artifacts_so_far: [] },
-      presentation_context: {
-        title: '阅读笔记',
-        deliverable_titles: ['阅读笔记.md'],
-        has_deliverables: true,
-        is_interactive_app: false,
-        user_safe_notes: [],
-      },
-    };
-
-    const presented = await presentMainAcceptance({
-      gateway: mockGateway,
-      traceId: 'tr_k5_sidecar',
-      runId: 'run_k5_1',
-      route: 'surface_only',
-      handoff,
-      runtimeAction: 'deliver',
-      runtimeSafeSummaryKey: 'delivered',
-    });
-    expect(presented.errorState).toBeUndefined();
-    expect(capturedCalls).toHaveLength(1);
-    expect(capturedCalls[0]?.['tier']).toBe('balanced');
-    expect(capturedCalls[0]?.['scenario']).toBe('dialogue');
-    expect(capturedCalls[0]?.['usageScope']).toBe('sidecar');
-    expect(capturedCalls[0]?.['observer']).toBe(true);
-    expect(capturedCalls[0]?.['maxOutputTokens']).toBe(4096);
-
-    // MainTurnRouter passes deterministic prefixSha256 and thread-scoped cacheKey on main_turn calls.
+  it('K2-Main: MainTurnRouter forwards deterministic prefixSha256 and thread-scoped cacheKey on main_turn calls', async () => {
     const db = createTestDb();
     const dir = makeTempDir('ailora-router-prefix-');
     try {

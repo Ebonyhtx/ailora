@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +13,6 @@ import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunWorker, RunStore } from '../orchestrator/index.js';
-import type { AcceptancePresentationRequest } from '../orchestrator/acceptance/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 
 type MockResponse = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
@@ -102,12 +101,12 @@ function createGateway(
 }
 
 /**
- * Deterministic runtime E2E harness for ADR-0040/0047 two-layer roles:
- * main → worker (depth 1) and pipeline-dispatched read-only verifier root, real
- * RunWorker + RunStore + role-filtered built-in tools, with a scripted model provider.
+ * Deterministic runtime E2E harness for ADR-0040/0047/0123 role boundaries:
+ * main → worker (depth 1), retired verifier/coordinator rows staying read-only/fail-closed,
+ * and zero direct user bubbles/cards from subagents.
  */
-describe('ADR-0040/0047 two-layer roles — pipeline verifier and single presentation exit', () => {
-  it('runs main→worker→pipeline verifier end-to-end with read-only verifier tools and zero subagent bubbles/cards', async () => {
+describe('ADR-0040/0047/0123 role boundaries — worker isolation and retired legacy roles', () => {
+  it('runs main→worker end-to-end with role-filtered worker tools, no verifier spawn, and zero subagent bubbles/cards', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ailora-role-e2e-'));
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
@@ -116,7 +115,7 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
       vault.create('role-e2e-master-key-1234');
       vault.setSecret('cred://openai', 'sk-role-e2e');
 
-      const captured: Array<{ role: 'verifier' | 'worker'; options: unknown }> = [];
+      const captured: Array<{ role: 'worker'; options: unknown }> = [];
       let workerCalls = 0;
       const gateway = createGateway(
         db,
@@ -124,31 +123,6 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
         async (rawOptions) => {
           const options = rawOptions as Parameters<typeof callPromptText>[0];
           const promptText = callPromptText(options);
-          if (promptText.includes('Ailora Clean-Room Evaluator')) {
-            captured.push({ role: 'verifier', options });
-            const refs = [
-              ...promptText
-                .replace(
-                  /<evaluator_artifact_preview_index[^>]*>[\s\S]*?<\/evaluator_artifact_preview_index>/g,
-                  '',
-                )
-                .matchAll(/ev_[0-9a-f]{24}/g),
-            ].map((match) => match[0]);
-            if (refs.length === 0) {
-              return toolCallResponse('artifact_glob', { pattern: '*' }, 'tc_eval_glob');
-            }
-            const ref = refs[refs.length - 1]!;
-            return toolCallResponse(
-              'submit_verdict',
-              {
-                verdict: 'pass',
-                summary: '已核对交付物，符合约定。',
-                evidence_refs: [ref],
-                criteria: [{ criterion: '内容完整', status: 'satisfied', evidence_refs: [ref] }],
-              },
-              'tc_eval_verdict',
-            );
-          }
           if (promptText.includes('Ailora Built-in General Worker')) {
             captured.push({ role: 'worker', options });
             workerCalls += 1;
@@ -185,73 +159,34 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
         constraints: { max_rounds: 8, max_cost_usd: 1.0, timeout_ms: 120_000, durability: 'async' },
         input_refs: [],
         agent_role: 'worker',
-        verification_brief: {
-          deliverable_count: 1,
-          artifact_kind: 'markdown_document',
-          verify_depth: 'deep',
-        },
       }).run;
       expect(workerRun.agent_role).toBe('worker');
 
-      const presentations: AcceptancePresentationRequest[] = [];
       const worker = new RunWorker(db, store, gateway, undefined, {
         dataDir: dir,
-        onPresentation: async (request) => {
-          presentations.push(request);
-          return {
-            deliverToChat: true,
-            action: request.runtimeAction,
-            safeSummaryKey: request.runtimeSafeSummaryKey,
-            includeDeliverables: request.includeDeliverables,
-            presentationText: '报告已经准备好。',
-          };
-        },
       });
-      await worker.drainQueuedRuns(3);
       await worker.drainQueuedRuns(3);
 
       const workerAfter = store.getRunById(workerRun.id);
       expect(workerAfter?.status).toBe('completed');
       const verifierRuns = db
-        .prepare(
-          `SELECT id, title, status, agent_role, parent_run_id, summary_md
-           FROM runs WHERE agent_role = 'verifier' ORDER BY created_at ASC`,
-        )
-        .all() as Array<{
-        id: string;
-        title: string;
-        status: string;
-        agent_role: string;
-        parent_run_id: string | null;
-        summary_md: string | null;
-      }>;
-      expect(verifierRuns).toHaveLength(1);
-      const verifierRun = verifierRuns[0]!;
-      expect(verifierRun.parent_run_id).toBeNull();
-      expect(verifierRun.status).toBe('completed');
-      expect(verifierRun.summary_md).toContain('pass');
-
-      // Verifier is strictly read-only: no internal RESULT.md artifact and no user bubbles/cards.
-      expect(existsSync(join(dir, `tasks/${verifierRun.id}/RESULT.md`))).toBe(false);
-      const subagentMessages = db
-        .prepare(
-          `SELECT m.id, m.role, m.run_id FROM messages m JOIN runs r ON r.id = m.run_id
-           WHERE r.agent_role <> 'worker'`,
-        )
-        .all() as Array<{ id: string; role: string; run_id: string }>;
-      expect(subagentMessages).toHaveLength(0);
-      const subagentCards = db
-        .prepare(
-          `SELECT c.id FROM interaction_cards c JOIN runs r ON r.id = c.run_id
-           WHERE r.agent_role <> 'worker'`,
-        )
+        .prepare("SELECT id FROM runs WHERE agent_role = 'verifier'")
         .all() as Array<{ id: string }>;
-      expect(subagentCards).toHaveLength(0);
+      expect(verifierRuns).toHaveLength(0);
 
-      // Single main presentation exit for the worker run; verifier prose never reaches it.
-      expect(presentations).toHaveLength(1);
-      expect(presentations[0]?.handoff.role).toBe('worker');
-      expect(presentations[0]?.handoff.run_id).toBe(workerRun.id);
+      const workerMessages = db
+        .prepare('SELECT id FROM messages WHERE run_id = ?')
+        .all(workerRun.id) as Array<{ id: string }>;
+      expect(workerMessages).toHaveLength(0);
+      const workerCards = db
+        .prepare('SELECT id FROM interaction_cards WHERE run_id = ?')
+        .all(workerRun.id) as Array<{ id: string }>;
+      expect(workerCards).toHaveLength(0);
+
+      const handoff = db
+        .prepare('SELECT id, structured_json FROM subagent_handoffs WHERE run_id = ?')
+        .get(workerRun.id) as { id: string; structured_json: string } | undefined;
+      expect(handoff).toBeDefined();
 
       // Role-filtered tool schemas sent to the provider.
       const workerCapture = captured.find((c) => c.role === 'worker');
@@ -262,43 +197,18 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
         .filter((name) => !(SANDBOX_DEPENDENT_WORKER_TOOLS as readonly string[]).includes(name))
         .sort();
       expect(workerTools).toEqual(expectedWorkerTools);
-      // No broker is attached in this harness, so sandbox-dependent tools are hidden (ADR-0066).
       expect(workerTools).not.toContain('shell');
       expect(workerTools).not.toContain('package_install');
       expect(workerTools).not.toContain('spawn_subagent');
       expect(workerTools).not.toContain('present_media');
       expect(workerTools).not.toContain('present_question');
-
-      const verifierCapture = captured.find((c) => c.role === 'verifier');
-      expect(verifierCapture).toBeTruthy();
-      const verifierTools = callToolNames(verifierCapture!.options);
-      expect(verifierTools).toEqual([...toolsForProfileNames('verifier')].sort());
-      expect(verifierTools).toHaveLength(11);
-      expect(verifierTools).toContain('submit_verdict');
-      expect(verifierTools).toContain('verify_exec');
-      for (const denied of [
-        'write',
-        'edit',
-        'apply_patch',
-        'shell',
-        'web_fetch',
-        'browser',
-        'mcp_call',
-        'github',
-        'spawn_subagent',
-        'present_media',
-        'ask_user',
-        'finish',
-      ]) {
-        expect(verifierTools).not.toContain(denied);
-      }
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it('never lets root verifier or retired coordinator runs post user bubbles/cards and fails SOP roles closed', async () => {
+  it('retires historical verifier/coordinator rows read-only without posting user bubbles or cards and fails legacy child SOP rows closed', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ailora-role-root-'));
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
@@ -309,36 +219,7 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
       const gateway = createGateway(
         db,
         vault,
-        async (rawOptions) => {
-          const options = rawOptions as Parameters<typeof callPromptText>[0];
-          const promptText = callPromptText(options);
-          const isVerifier = promptText.includes('Ailora Clean-Room Evaluator');
-          if (!isVerifier) return textResponse('unexpected role');
-          // The failure case returns empty text so the loop fails without producing work.
-          if (promptText.includes('root-verifier-empty')) return textResponse('');
-          const refs = [
-            ...promptText
-              .replace(
-                /<evaluator_artifact_preview_index[^>]*>[\s\S]*?<\/evaluator_artifact_preview_index>/g,
-                '',
-              )
-              .matchAll(/ev_[0-9a-f]{24}/g),
-          ].map((match) => match[0]);
-          if (refs.length === 0) {
-            return toolCallResponse('artifact_glob', { pattern: '*' }, 'tc_eval_glob_root');
-          }
-          const ref = refs[refs.length - 1]!;
-          return toolCallResponse(
-            'submit_verdict',
-            {
-              verdict: 'pass',
-              summary: '只读核验未发现问题。',
-              evidence_refs: [ref],
-              criteria: [],
-            },
-            'tc_eval_verdict_root',
-          );
-        },
+        async () => textResponse('should not execute retired role'),
         'role-root-scripted',
       );
       const store = new RunStore(db);
@@ -361,111 +242,64 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
           });
         },
       });
-      const base = (key: string) => ({
-        schema_version: '1.0' as const,
-        idempotency_key: key,
-        trace_id: `tr_${key}`,
-        thread_id: 'thread_main',
-        session_key: 'ailora:web:thread_main',
-        title: key,
-        intent: 'Main-dispatched root role presentation check',
-        acceptance_criteria: [],
-        mode: 'react' as const,
-        credential_scope: [],
-        constraints: {
-          max_rounds: 4,
-          max_cost_usd: 0.5,
-          timeout_ms: 60_000,
-          durability: 'async' as const,
-        },
-        input_refs: [],
-      });
 
-      const rootRuns: Array<{ id: string; role: 'verifier'; expect: string }> = [
-        { id: 'root-verifier-ok', role: 'verifier', expect: 'completed' },
-        { id: 'root-verifier-empty', role: 'verifier', expect: 'failed' },
-      ];
-      const createdRootIds: string[] = [];
-      for (const entry of rootRuns) {
-        const spawned = store.spawnRun({
-          ...base(entry.id),
-          title: entry.id,
-          intent: entry.id,
-          agent_role: entry.role,
-        }).run;
-        createdRootIds.push(spawned.id);
-        expect(spawned.parent_run_id).toBeNull();
+      // Historical queued verifier and coordinator rows are retired read-only (`interrupted`)
+      // and never post bubbles/cards or execute models.
+      for (const legacy of [
+        { id: 'root-verifier-legacy', role: 'verifier', mode: 'react', sopId: null },
+        { id: 'root-verifier-sop', role: 'verifier', mode: 'sop', sopId: 'sop.reminder.deliver' },
+        {
+          id: 'root-coordinator-sop',
+          role: 'coordinator',
+          mode: 'sop',
+          sopId: 'sop.reminder.deliver',
+        },
+      ]) {
+        withImmediateTx(db, () => {
+          db.prepare(
+            `INSERT INTO runs (
+               id, thread_id, idempotency_key, trace_id, title, mode, sop_id, status,
+               agent_role, created_at, updated_at
+             ) VALUES (?, 'thread_main', ?, 'tr_legacy', ?, ?, ?, 'queued', ?,
+               '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
+          ).run(legacy.id, `k_${legacy.id}`, legacy.id, legacy.mode, legacy.sopId, legacy.role);
+        });
         await worker.drainQueuedRuns(1);
-        const after = store.getRunById(spawned.id);
-        expect(after?.status).toBe(entry.expect);
-        const msgs = db
-          .prepare('SELECT id FROM messages WHERE run_id = ?')
-          .all(spawned.id) as Array<{ id: string }>;
-        expect(msgs, `${entry.id} must not post user bubbles`).toHaveLength(0);
-        const cards = db
-          .prepare('SELECT id FROM interaction_cards WHERE run_id = ?')
-          .all(spawned.id) as Array<{ id: string }>;
-        expect(cards, `${entry.id} must not emit cards`).toHaveLength(0);
+        expect(store.getRunById(legacy.id)?.status).toBe('interrupted');
+        expect(
+          (
+            db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ?').get(legacy.id) as {
+              cnt: number;
+            }
+          ).cnt,
+        ).toBe(0);
+        expect(
+          (
+            db
+              .prepare('SELECT COUNT(*) AS cnt FROM interaction_cards WHERE run_id = ?')
+              .get(legacy.id) as { cnt: number }
+          ).cnt,
+        ).toBe(0);
       }
 
-      // Defense-in-depth: a malformed/manual verifier SOP row must fail closed at execution,
-      // even though RunStore.spawnRun also rejects SOP + non-worker roles at creation.
-      const sopId = 'root-verifier-sop';
-      withImmediateTx(db, () => {
-        db.prepare(
-          `INSERT INTO runs (
-             id, thread_id, idempotency_key, trace_id, title, mode, sop_id, status,
-             agent_role, created_at, updated_at
-           ) VALUES (?, 'thread_main', ?, 'tr_root_sop', 'SOP verifier', 'sop',
-             'sop.reminder.deliver', 'queued', 'verifier',
-             '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
-        ).run(sopId, 'k_root_verifier_sop');
-      });
-      await worker.drainQueuedRuns(1);
-      expect(store.getRunById(sopId)?.status).toBe('failed');
-      expect(
-        (
-          db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ?').get(sopId) as {
-            cnt: number;
-          }
-        ).cnt,
-      ).toBe(0);
-      expect(
-        (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
-      ).toBe(0);
+      // A malformed legacy child worker SOP row fails closed without surfacing output.
+      const parentRun = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'k_child_sop_parent',
+        trace_id: 'tr_child_sop_parent',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: 'parent',
+        intent: 'parent',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 0.5, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      }).run;
+      store.transitionRun(parentRun.id, 'running');
+      store.transitionRun(parentRun.id, 'completed');
 
-      // A historical coordinator row is read-only: the execution entry marks an unfinished one
-      // interrupted with legacy_role_retired and never posts anything or drains it again.
-      const legacyCoordinatorSopId = 'root-coordinator-sop';
-      withImmediateTx(db, () => {
-        db.prepare(
-          `INSERT INTO runs (
-             id, thread_id, idempotency_key, trace_id, title, mode, sop_id, status,
-             agent_role, created_at, updated_at
-           ) VALUES (?, 'thread_main', ?, 'tr_root_coord_sop', 'SOP coordinator', 'sop',
-             'sop.reminder.deliver', 'queued', 'coordinator',
-             '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
-        ).run(legacyCoordinatorSopId, 'k_root_coordinator_sop');
-      });
-      await worker.drainQueuedRuns(1);
-      const legacyAfter = store.getRunById(legacyCoordinatorSopId);
-      expect(legacyAfter?.status).toBe('interrupted');
-      expect(
-        (
-          db
-            .prepare('SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ?')
-            .get(legacyCoordinatorSopId) as { cnt: number }
-        ).cnt,
-      ).toBe(0);
-      expect(
-        (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
-      ).toBe(0);
-      // A second drain never picks the retired run up again.
-      await worker.drainQueuedRuns(1);
-      expect(store.getRunById(legacyCoordinatorSopId)?.status).toBe('interrupted');
-
-      // Defense-in-depth: even a malformed legacy child worker SOP row must fail closed without
-      // putting reminder/library output in front of the user.
       const childSopId = 'child-worker-sop';
       withImmediateTx(db, () => {
         db.prepare(
@@ -475,7 +309,7 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
            ) VALUES (?, 'thread_main', ?, 'k_child_worker_sop', 'tr_child_sop', 'Child SOP',
              'sop', 'sop.reminder.deliver', 'queued', 'worker',
              '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
-        ).run(childSopId, createdRootIds[0]!);
+        ).run(childSopId, parentRun.id);
       });
       await worker.drainQueuedRuns(1);
       expect(store.getRunById(childSopId)?.status).toBe('failed');

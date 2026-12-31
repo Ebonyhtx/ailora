@@ -41,7 +41,7 @@ const BANNED_BACKEND_TERMS = [
 
 const BANNED_IDENTIFIER_RE = /\b(?:run|msg|req|brd|clm|approval)_[a-zA-Z0-9]{4,}\b/;
 const BANNED_STATUS_RE =
-  /\b(?:verified_pass|surface_only_unverified|env_unavailable|needs_attention|awaiting_user|queued_outbox)\b/;
+  /\b(?:verified_pass|surface_only_unverified|env_unavailable|budget_checkpoint|verifier_unavailable|needs_attention|awaiting_user|queued_outbox)\b/;
 
 const USER_FACING_ATTRIBUTES = new Set([
   'title',

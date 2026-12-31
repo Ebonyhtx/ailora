@@ -1,4 +1,7 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import {
+  AppIconSpecSchema,
   MAX_BOARD_HTML_BYTES,
   containsCspBlockedEval,
   sanitizeBoardHtml,
@@ -7,8 +10,13 @@ import {
 import { validateExternalHtmlResources } from '../../config/board-static.js';
 import { verifyStoredBundle } from '../../config/bundle-static.js';
 import { isModuleScriptOpenTag, parseScriptSyntax } from '../../config/script-syntax.js';
+import { resolveSafeDataPath, seedWorkspaceFromPriorRun } from '../../config/workspace-fs.js';
+import { parseJsonPreservingOverflow, withImmediateTxIfNeeded } from '../../db/index.js';
 import type { ModelGateway } from '../../llm/index.js';
 import { projectModelText } from '../../llm/projection.js';
+import type { WorkerExecutionContext, WorkerTaskSpec } from '../adapter.js';
+import { hasActiveSandboxJobsForRun, terminateActiveSandboxJobsForRun } from '../sandbox-jobs.js';
+import { extractBoardHtmlFromConfig, findExistingBoardForTask } from '../worker-deliverables.js';
 
 export { containsCspBlockedEval, sanitizeBoardHtml } from '@ailora/protocol';
 
@@ -389,5 +397,133 @@ export async function generateBoardHtmlDetailed(params: {
     ok: false,
     error:
       'Generated app did not produce valid CSP-safe HTML (contains dynamic eval or incomplete script).',
+  };
+}
+
+export function looksLikeInteractiveAppIntent(spec: WorkerTaskSpec): boolean {
+  if (spec.metadata?.['task_kind'] === 'interactive_app') return true;
+  if (spec.metadata?.['task_kind'] && spec.metadata['task_kind'] !== 'general') return false;
+  if (typeof spec.metadata?.['board_id'] === 'string' && spec.metadata['board_id'].trim()) {
+    return true;
+  }
+  if (spec.inputRefs.some((ref) => /^brd_[a-z0-9_-]{4,48}$/i.test(ref))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Hydrates an existing Interactive App / Board for secondary editing: seeds prior-run
+ * dependency trees when safe and writes sanitized HTML into `apps/existing/index.html`
+ * alongside existing board metadata (`existing_board_id`, `existing_app_icon`, `existing_html_path`).
+ */
+export async function hydrateExistingInteractiveAppWorkspace(
+  spec: WorkerTaskSpec,
+  ctx: WorkerExecutionContext,
+): Promise<WorkerTaskSpec> {
+  const existingBoard = findExistingBoardForTask(ctx.db, spec);
+  if (!existingBoard) return spec;
+
+  const resumedConversation = (ctx.resumedCheckpoints?.length ?? 0) > 0;
+  const ownRunResume = existingBoard.source_run_id === spec.runId && resumedConversation;
+  let existingHtmlPath: string | undefined;
+
+  if (
+    !ownRunResume &&
+    existingBoard.source_run_id &&
+    existingBoard.source_run_id !== spec.runId
+  ) {
+    try {
+      const alreadySeeded = ctx.db
+        .prepare(
+          "SELECT 1 AS present FROM run_context WHERE run_id = ? AND key = 'workspace_seed'",
+        )
+        .get(spec.runId);
+      const sourceStatusRow = ctx.db
+        .prepare('SELECT status FROM runs WHERE id = ?')
+        .get(existingBoard.source_run_id) as { status: string } | undefined;
+      if (
+        !alreadySeeded &&
+        sourceStatusRow &&
+        ['completed', 'failed', 'cancelled', 'interrupted'].includes(sourceStatusRow.status)
+      ) {
+        let sourceHasActiveJobs = hasActiveSandboxJobsForRun(ctx.db, existingBoard.source_run_id);
+        if (sourceHasActiveJobs && ctx.sandboxClient) {
+          await terminateActiveSandboxJobsForRun({
+            db: ctx.db,
+            runId: existingBoard.source_run_id,
+            sandboxClient: ctx.sandboxClient,
+            signal: AbortSignal.timeout(5_000),
+          });
+          sourceHasActiveJobs = hasActiveSandboxJobsForRun(ctx.db, existingBoard.source_run_id);
+        }
+        const depSeed = seedWorkspaceFromPriorRun({
+          dataDir: ctx.dataDir,
+          sourceRunId: existingBoard.source_run_id,
+          targetRunId: spec.runId,
+          mode: 'dependencies_only',
+          sourceHasActiveJobs,
+        });
+        if (depSeed.seeded) {
+          withImmediateTxIfNeeded(ctx.db, () => {
+            ctx.db
+              .prepare(
+                `INSERT INTO run_context (run_id, key, value_json, updated_at)
+                 VALUES (?, 'workspace_seed', ?, ?)
+                 ON CONFLICT(run_id, key) DO NOTHING`,
+              )
+              .run(
+                spec.runId,
+                JSON.stringify({
+                  source_run_id: existingBoard.source_run_id,
+                  ...depSeed,
+                  seeded_at: new Date().toISOString(),
+                }),
+                new Date().toISOString(),
+              );
+          });
+        }
+      }
+    } catch {
+      // Best-effort dependency-tree reuse across app iterations.
+    }
+  }
+
+  const existingHtml = ownRunResume
+    ? undefined
+    : extractBoardHtmlFromConfig(existingBoard.config_json);
+  if (existingHtml) {
+    const htmlAbs = resolveSafeDataPath(
+      ctx.dataDir,
+      `${spec.workspaceSubdir}/apps/existing/index.html`,
+    ).absPath;
+    mkdirSync(dirname(htmlAbs), { recursive: true });
+    writeFileSync(htmlAbs, sanitizeBoardHtml(existingHtml), 'utf8');
+    existingHtmlPath = 'apps/existing/index.html';
+  }
+
+  let existingAppIcon: string | undefined;
+  const parsedCfg = parseJsonPreservingOverflow(existingBoard.config_json || '{}');
+  if (
+    parsedCfg.ok &&
+    parsedCfg.value &&
+    typeof parsedCfg.value === 'object' &&
+    !Array.isArray(parsedCfg.value)
+  ) {
+    const parsedIcon = AppIconSpecSchema.safeParse(
+      (parsedCfg.value as Record<string, unknown>)['app_icon'],
+    );
+    if (parsedIcon.success) existingAppIcon = JSON.stringify(parsedIcon.data);
+  }
+
+  return {
+    ...spec,
+    metadata: {
+      ...(spec.metadata ?? {}),
+      existing_board_id: existingBoard.id,
+      existing_board_title: existingBoard.title,
+      ...(existingAppIcon ? { existing_app_icon: existingAppIcon } : {}),
+      ...(existingHtmlPath ? { existing_html_path: existingHtmlPath } : {}),
+    },
   };
 }

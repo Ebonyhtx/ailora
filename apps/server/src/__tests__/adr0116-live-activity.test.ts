@@ -1,10 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import {
-  ROUTE_MAPPING_VERSION,
   WsServerFrameSchema,
   type LlmStreamActivityEvent,
   type RunLiveActivity,
@@ -21,7 +20,6 @@ import {
   RunWorker,
   sanitizeLiveActivityToolName,
 } from '../orchestrator/index.js';
-import { runCleanRoomEvaluator } from '../orchestrator/acceptance/evaluator-dispatch.js';
 import { WatchObserver } from '../watch/index.js';
 import {
   WorkerRegistry,
@@ -331,13 +329,6 @@ describe('ADR-0116 E4: Live run activity registry, WS/HTTP delivery, and worker/
         onLivenessClear: (runId) => clearedRuns.push(runId),
         workerRegistry,
         workerRuntimeRegistry,
-        onPresentation: (req) => ({
-          deliverToChat: true,
-          action: req.runtimeAction,
-          safeSummaryKey: req.runtimeSafeSummaryKey,
-          presentationText: '已经为你整理好了。',
-          includeDeliverables: false,
-        }),
       });
 
       const run = store.spawnRun({
@@ -384,118 +375,6 @@ describe('ADR-0116 E4: Live run activity registry, WS/HTTP delivery, and worker/
       const findings = observer.listFindingsForRun(run.id);
       expect(findings).toHaveLength(1);
       expect(findings[0]?.status).toBe('resolved');
-    } finally {
-      db.close();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('maps clean-room evaluator progress onto verifying phase on the root subject run without exposing hidden verifier run IDs', async () => {
-    const db = openAiloraDatabase({ dbPath: ':memory:' });
-    const dir = mkdtempSync(join(tmpdir(), 'ailora-e4-eval-'));
-    try {
-      runMigrations(db);
-      const store = new RunStore(db);
-      const broadcasts: RunLiveActivity[] = [];
-      const registry = new RunLiveActivityRegistry({
-        throttleMs: 0,
-        onBroadcast: (activity) => broadcasts.push(activity),
-      });
-
-      const subjectRun = store.spawnRun({
-        schema_version: '1.0',
-        idempotency_key: 'e4-eval-subject',
-        trace_id: 'tr-e4-eval',
-        thread_id: 'thread_main',
-        session_key: 'ailora:web:thread_main',
-        title: '制作专注计时器',
-        intent: '制作专注计时器',
-        acceptance_criteria: ['计时器可用'],
-        mode: 'react',
-        credential_scope: [],
-        constraints: { max_rounds: 5, max_cost_usd: 2.0, timeout_ms: 120_000, durability: 'async' },
-        input_refs: [],
-      }).run;
-      store.transitionRun(subjectRun.id, 'running');
-
-      const artifactFile = join(dir, 'note.md');
-      writeFileSync(artifactFile, '# 计时器说明\n\n完整内容。\n', 'utf8');
-
-      const mockGateway = {
-        isTierReady: () => true,
-        getBindingForScenario: () => ({ contextWindow: 128_000 }),
-        generateText: async (req: {
-          readonly onStreamProgress?: ((event: LlmStreamActivityEvent) => void) | undefined;
-          readonly onToolExecutionStart?:
-            ((info: { readonly toolName: string }) => void) | undefined;
-        }) => {
-          req.onStreamProgress?.({
-            phase: 'thinking',
-            stepIndex: 0,
-            streamedChars: 300,
-            streamedBytes: 600,
-            elapsedMs: 4500,
-          });
-          req.onToolExecutionStart?.({ toolName: 'verify_browser' });
-          return {
-            text: '',
-            responseMessages: [],
-            toolCalls: [],
-            toolResults: [],
-          };
-        },
-      } as unknown as ModelGateway;
-
-      const outcome = await runCleanRoomEvaluator({
-        db,
-        dataDir: dir,
-        store,
-        gateway: mockGateway,
-        subjectRun,
-        handoffId: 'ho_eval_1',
-        goal: '验证文档完整',
-        criteria: ['内容完整'],
-        artifacts: [
-          {
-            artifactId: 'art_1',
-            title: 'note.md',
-            kind: 'markdown_document',
-            artifactKind: 'markdown_document',
-            storagePath: 'note.md',
-            mimeType: 'text/markdown',
-            bytes: 32,
-          },
-        ],
-        carrierEvidence: [],
-        verificationRoute: 'independent_eval',
-        routeDecision: {
-          route: 'independent_eval',
-          matched_rule_id: 'R-EVAL-01',
-          mapping_version: ROUTE_MAPPING_VERSION,
-          reason_codes: [],
-          human_checkpoint_required: false,
-          human_checkpoint_reasons: [],
-          criterion_check_ids: [],
-          artifact_kind: 'markdown_document',
-        },
-        brief: { deliverable_count: 1 },
-        workspaceSubdir: `tasks/${subjectRun.id}`,
-        attempt: 0,
-        threadId: subjectRun.thread_id,
-        traceId: subjectRun.trace_id,
-        abortSignal: new AbortController().signal,
-        liveActivityRegistry: registry,
-      });
-
-      expect(outcome.verifierRunId).toBeTruthy();
-      expect(broadcasts.length).toBeGreaterThanOrEqual(2);
-      // Every verifying tick maps strictly onto the root subject run ID — never the hidden verifier run ID!
-      expect(broadcasts.every((entry) => entry.run_id === subjectRun.id)).toBe(true);
-      expect(broadcasts.every((entry) => entry.phase === 'verifying')).toBe(true);
-      expect(broadcasts.some((entry) => entry.run_id === outcome.verifierRunId)).toBe(false);
-      expect(broadcasts.some((entry) => entry.streamed_bytes === 600)).toBe(true);
-      expect(broadcasts.some((entry) => entry.tool_name === 'verify_browser')).toBe(true);
-      expect(registry.getLastActivityMs(subjectRun.id)).not.toBeNull();
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

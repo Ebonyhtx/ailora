@@ -22,8 +22,8 @@ import { LocalAudioTranscriber, type AudioTranscriberLike } from '../../capabili
 import { SYSTEM_META_KEYS, readSystemMeta } from '../../config/system-meta.js';
 import { projectModelText } from '../../llm/projection.js';
 import { resolveWorkerFile } from '../builtin-tool-utils.js';
-import { analyzeImage, detectImageFormat } from '../evaluator/image.js';
-import { safeReadUnderRoot, safeWriteUnderRoot } from '../evaluator/session/fs-guard.js';
+import { analyzeImage, detectImageFormat } from '../lib/image.js';
+import { safeReadUnderRoot, safeWriteUnderRoot } from '../lib/fs-guard.js';
 import type { WorkerToolsContext } from './context.js';
 import { workerDisplayPath } from './skill-scope.js';
 
@@ -276,12 +276,11 @@ export function createMediaTools(toolsCtx: WorkerToolsContext): MediaToolsSet {
           .digest('hex');
 
         const allAttempts: Array<{
-          readonly tier: 'balanced' | 'deep' | 'fast_cheap';
-          readonly scenario: 'dialogue' | 'creation' | 'quick';
+          readonly tier: 'balanced' | 'deep';
+          readonly scenario: 'dialogue' | 'creation';
         }> = [
           { tier: 'balanced', scenario: 'dialogue' },
           { tier: 'deep', scenario: 'creation' },
-          { tier: 'fast_cheap', scenario: 'quick' },
         ];
         const readyAttempts =
           typeof ctx.gateway.isTierReady === 'function'

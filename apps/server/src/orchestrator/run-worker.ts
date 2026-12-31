@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_SANDBOX_IMAGE,
+  MAX_ACTIVE_CRON_SUBAGENTS,
   canonicalSpendFingerprint,
   normalizeEmailAddress,
   USER_PAUSE_ABORT_REASON,
@@ -69,30 +70,23 @@ import {
   type RunLiveActivityRegistry,
 } from './live-activity.js';
 import {
-  ACCEPTANCE_BUDGET_RESUME_DELIVERABLES_KEY,
-  ACCEPTANCE_PENDING_GATE_DELIVERABLES_KEY,
-  parseBrief,
+  parseRunDeliveryMode,
   persistApprovalBlockedHandoff,
   persistBrowserTakeoverBlockedHandoff,
   persistCheckpointBlockedHandoff,
-  recordToolDispatchedVerifierDecision,
-  runAcceptancePipeline,
-  type AcceptancePresentationCallback,
-} from './acceptance/index.js';
-import { retirePendingHandoffsForRun } from './acceptance/handoff.js';
+  persistCompletedRunHandoff,
+  retirePendingHandoffsForRun,
+} from './run-worker/handoff.js';
+import {
+  ROUTINE_PRESETS,
+  RoutineInboxEmitter,
+  type RoutinePresetCatalogItem,
+  type RoutinePresetId,
+} from './routine-inbox-emitter.js';
 import { enqueueSteer } from './signal-bus.js';
 import { normalizeRunAgentRole } from './agent-roles.js';
 import { ConcurrentRunPool } from './pool.js';
 import type { RuntimeProgressCallback } from './progress-events.js';
-import {
-  BUILT_IN_SOPS,
-  executeBuiltInSop,
-  lookupBuiltInSop,
-  type BuiltInSopCatalogItem,
-  type BuiltInSopId,
-  type BuiltInSopStep,
-  type BuiltInSopStepKind,
-} from './run-worker/builtin-sops.js';
 import {
   RUN_BUILD_PROFILE_CONTEXT_KEY,
   RUN_PACKAGE_PROFILE_CONTEXT_KEY,
@@ -120,18 +114,13 @@ import {
   type GoalRunAutoCommitResult,
 } from './run-worker/goal-commit.js';
 import {
-  loadReplayDeliverables,
-  shouldSkipWorkerModelOnApprovedCheckpointResume,
-  shouldSkipWorkerModelOnBudgetCheckpointResume,
-} from './run-worker/resume-helpers.js';
-import {
   createSqliteFallbackDeskBridge,
   formatApprovalCardDestination,
 } from './run-worker/sqlite-desk-bridge.js';
 import { RouterSignalBus } from './signal-bus.js';
 
 export {
-  BUILT_IN_SOPS,
+  ROUTINE_PRESETS,
   RUN_BUILD_PROFILE_CONTEXT_KEY,
   RUN_PACKAGE_PROFILE_CONTEXT_KEY,
   RUN_SANDBOX_AVAILABLE_CONTEXT_KEY,
@@ -154,17 +143,13 @@ export {
   resolveFrozenRunSandboxExecutionModeAsync,
   type FrozenSandboxExecutionMode,
   sanitizeBoardHtml,
-  shouldSkipWorkerModelOnApprovedCheckpointResume,
-  shouldSkipWorkerModelOnBudgetCheckpointResume,
-  type BuiltInSopCatalogItem,
-  type BuiltInSopId,
-  type BuiltInSopStep,
-  type BuiltInSopStepKind,
   type FrozenRunBuildProfile,
   type FrozenRunPackageProfile,
   type GoalCommitAttentionCandidate,
   type GoalCommitAttentionGate,
   type GoalRunAutoCommitResult,
+  type RoutinePresetCatalogItem,
+  type RoutinePresetId,
 };
 
 export interface RunWorkerOptions {
@@ -196,9 +181,9 @@ export interface RunWorkerOptions {
   /** ADR-0071: new Runs execute exclusively through Builtin/Acp/A2a worker runtimes. */
   readonly workerRuntimeRegistry?: WorkerRuntimeRegistry | undefined;
   readonly watchObserver?:
-    | (Pick<WatchObserver, 'inspectCarrierFloor'> & {
+    | {
         readonly resolveLivenessForRun?: ((runId: string, nowIso?: string) => number) | undefined;
-      })
+      }
     | undefined;
   readonly liveActivityRegistry?: RunLiveActivityRegistry | undefined;
   readonly onLivenessClear?: ((runId: string) => void) | undefined;
@@ -206,7 +191,8 @@ export interface RunWorkerOptions {
   readonly onSlotAvailable?: (() => void) | undefined;
   readonly onRunReplyDelivered?: ((runId: string, nowIso: string) => void) | undefined;
   readonly onSkillOutcome?: ((slug: string, ok: boolean) => void) | undefined;
-  readonly onPresentation?: AcceptancePresentationCallback | undefined;
+  /** Lane 3 RoutineInboxEmitter for zero-deferral reminders & cron outcome delivery. */
+  readonly routineInboxEmitter?: RoutineInboxEmitter | undefined;
   /** Main-owned presentation exit for runtime approval slips (never emitted by worker code). */
   readonly onApprovalPresentation?:
     ((input: Parameters<WorkerDeskBridge['emitApprovalCard']>[0]) => void) | undefined;
@@ -229,9 +215,11 @@ export class RunWorker {
   private readonly deskBridge: WorkerDeskBridge;
   private readonly signalBus: RouterSignalBus;
   private readonly pool: ConcurrentRunPool;
-  private readonly watchObserver: Pick<WatchObserver, 'inspectCarrierFloor'> & {
+  private readonly watchObserver: {
     readonly resolveLivenessForRun?: ((runId: string, nowIso?: string) => number) | undefined;
   };
+  private readonly routineInboxEmitter: RoutineInboxEmitter;
+  private readonly activeCronControllers = new Map<string, AbortController>();
   private readonly liveActivityRegistry?: RunLiveActivityRegistry | undefined;
   private readonly onLivenessClear?: ((runId: string) => void) | undefined;
 
@@ -265,6 +253,11 @@ export class RunWorker {
       options?.onSlotAvailable,
     );
     this.watchObserver = options?.watchObserver ?? new WatchObserver(db);
+    this.routineInboxEmitter =
+      options?.routineInboxEmitter ??
+      new RoutineInboxEmitter(db, {
+        ...(options?.attentionGate ? { attentionGate: options.attentionGate } : {}),
+      });
     this.liveActivityRegistry = options?.liveActivityRegistry;
     this.onLivenessClear = options?.onLivenessClear;
   }
@@ -303,6 +296,7 @@ export class RunWorker {
     readonly nowIso: string;
   }): void {
     this.pool.cancelRun(input.run.id);
+    this.activeCronControllers.get(input.run.id)?.abort();
     this.clearLiveActivityAndLiveness(input.run.id, input.nowIso);
     const nowMs = Date.parse(input.nowIso) || Date.now();
     const createdMs = Date.parse(input.run.created_at);
@@ -380,7 +374,8 @@ export class RunWorker {
   }
 
   async drainQueuedRuns(limit = 3): Promise<number> {
-    return this.pool.drainOnce(async (run, helpers) => {
+    const cronDrained = await this.drainQueuedCronRuns();
+    const interactiveDrained = await this.pool.drainOnce(async (run, helpers) => {
       await this.executeRun(run, helpers);
       const latest = this.store.getRunById(run.id);
       return {
@@ -389,6 +384,56 @@ export class RunWorker {
           : undefined,
       };
     }, limit);
+    return cronDrained + interactiveDrained;
+  }
+
+  /**
+   * Drains Lane 3 scheduled Cron runs (`runs.lane = 'cron'`) using a dedicated reserved
+   * pool capped at `MAX_ACTIVE_CRON_SUBAGENTS` (`2`), bypassing interactive Lane 2 slots.
+   */
+  async drainQueuedCronRuns(): Promise<number> {
+    const available = Math.max(0, MAX_ACTIVE_CRON_SUBAGENTS - this.activeCronControllers.size);
+    if (available === 0) return 0;
+    let queued: RunRow[];
+    try {
+      queued = this.db
+        .prepare(
+          `SELECT * FROM runs
+           WHERE lane = 'cron'
+             AND (status = 'queued' OR (status = 'running' AND lease_owner = 'resume_pending'))
+           ORDER BY created_at ASC LIMIT ?`,
+        )
+        .all(available) as unknown as RunRow[];
+    } catch {
+      return 0;
+    }
+    const toRun = queued.filter((r) => !this.activeCronControllers.has(r.id));
+    if (toRun.length === 0) return 0;
+    await Promise.all(
+      toRun.map(async (run) => {
+        const ac = new AbortController();
+        this.activeCronControllers.set(run.id, ac);
+        try {
+          const current = this.store.getRunById(run.id);
+          if (
+            ac.signal.aborted ||
+            !current ||
+            (current.status !== 'queued' && current.status !== 'running')
+          ) {
+            return;
+          }
+          await this.executeRun(current, {
+            abortSignal: ac.signal,
+            drainSteers: () => this.pool.drainSteers(current.id),
+          });
+        } finally {
+          if (this.activeCronControllers.get(run.id) === ac) {
+            this.activeCronControllers.delete(run.id);
+          }
+        }
+      }),
+    );
+    return toRun.length;
   }
 
   /**
@@ -398,6 +443,7 @@ export class RunWorker {
    * refuses to copy a still-written workspace.
    */
   async quiesceRunSandboxJobs(runId: string): Promise<void> {
+    this.activeCronControllers.get(runId)?.abort();
     this.clearLiveActivityAndLiveness(runId);
     const runStatusRow = this.db.prepare('SELECT status FROM runs WHERE id = ?').get(runId) as
       { status: string } | undefined;
@@ -439,9 +485,9 @@ export class RunWorker {
       readonly drainSteers?: (() => readonly WorkerSteerMessage[]) | undefined;
     },
   ): Promise<void> {
-    if (run.agent_role === 'coordinator') {
-      // ADR-0047: the coordinator role is retired. Historical coordinator runs are read-only;
-      // never execute them as workers and never pick them up again from the durable queue.
+    if (run.agent_role === 'coordinator' || run.agent_role === 'verifier') {
+      // ADR-0047 / ADR-0123: coordinator and Clean-Room Verifier roles are retired. Historical
+      // rows remain read-only; never execute them or pick them up again from the durable queue.
       const activeStatuses = new Set([
         'queued',
         'running',
@@ -460,57 +506,61 @@ export class RunWorker {
       this.onEventsFlushed?.();
       return;
     }
-    const agentRole = normalizeRunAgentRole(run.agent_role);
     this.emitRunProgress(run, 'working', 'run_started');
-    if (run.mode === 'sop' && (run.parent_run_id || agentRole !== 'worker')) {
-      // ADR-0040 Phase 1: only root worker runs may enter built-in SOP fast paths
-      // (reminders/digest/library workflows write user-visible output or artifacts).
-      if (run.status !== 'running') {
-        this.store.transitionRun(run.id, 'running', {
-          leaseOwner: 'worker-pool',
-          leaseExpiresAt: new Date(Date.now() + 180_000).toISOString(),
-        });
-      }
+    if (run.mode === 'sop' && run.parent_run_id) {
+      // Defense-in-depth: a malformed legacy child SOP row fails closed without surfacing output.
       this.store.transitionRun(run.id, 'failed', {
-        reason: `role_sop_forbidden:${run.parent_run_id ? 'child:' : ''}${agentRole}`,
+        reason: 'child_sop_forbidden',
         acceptanceStatus: 'not_applicable',
       });
-      this.emitRunProgress(
-        run,
-        run.parent_run_id ? 'idle' : 'needs_attention',
-        run.parent_run_id ? 'child_failed' : 'run_failed',
-        { terminal: true },
-      );
+      this.emitRunProgress(run, 'idle', 'child_failed', { terminal: true });
       this.clearLiveActivityAndLiveness(run.id);
       this.onEventsFlushed?.();
       return;
     }
-    const sopItem = run.sop_id ? lookupBuiltInSop(run.sop_id) : undefined;
-    if (run.mode === 'sop' && sopItem) {
+    if (run.sop_id === 'sop.reminder.deliver') {
+      // ADR-0123 Lane 3: explicit reminders bypass SOP shells and enqueue directly into
+      // thread_inbox with REMINDER_INBOX_PRIORITY = 100 and zero deferral.
       try {
-        await executeBuiltInSop(
-          {
-            db: this.db,
-            dataDir: this.dataDir,
-            store: this.store,
-            gateway: this.gateway,
-            ...(this.options?.onPresentation
-              ? { onPresentation: this.options.onPresentation }
-              : {}),
-            emitRunProgress: (targetRun, state, reason, options) => {
-              this.emitRunProgress(targetRun, state, reason, options);
-            },
-            onEventsFlushed: () => {
-              this.onEventsFlushed?.();
-            },
-            postRunReplyToThread: (threadId, runId, text, nowIso, options) => {
-              this.postRunReplyToThread(threadId, runId, text, nowIso, options);
-            },
-          },
-          run,
-          sopItem,
-          helpers,
-        );
+        if (run.status === 'queued' || run.status === 'failed') {
+          this.store.transitionRun(run.id, 'running', {
+            leaseOwner: 'worker-pool',
+            leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        const cp = this.store.getLatestCheckpoint(run.id);
+        const rawIntent = cp?.state?.['intent'];
+        const detail =
+          typeof rawIntent === 'string' && rawIntent.trim() ? rawIntent.trim() : run.title;
+        let deliveryThreadId = run.thread_id;
+        const metaRow = this.db
+          .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+          .get(run.id) as { value_json: string } | undefined;
+        let routineId: string | null = null;
+        if (metaRow) {
+          try {
+            const meta = JSON.parse(metaRow.value_json) as Record<string, unknown>;
+            if (typeof meta['delivery_thread_id'] === 'string' && meta['delivery_thread_id']) {
+              deliveryThreadId = meta['delivery_thread_id'];
+            }
+            if (typeof meta['routine_id'] === 'string') routineId = meta['routine_id'];
+          } catch {
+            // fall back to run.thread_id
+          }
+        }
+        this.routineInboxEmitter.emitReminderToInbox({
+          threadId: deliveryThreadId,
+          routineId,
+          runId: run.id,
+          title: run.title,
+          detail,
+        });
+        this.store.transitionRun(run.id, 'completed', {
+          reason: 'reminder_enqueued_to_inbox',
+          acceptanceStatus: 'passed',
+        });
+        this.emitRunProgress(run, 'idle', 'reminder_complete', { terminal: true });
+        this.onEventsFlushed?.();
       } finally {
         this.clearLiveActivityAndLiveness(run.id);
       }
@@ -559,8 +609,6 @@ export class RunWorker {
       (typeof taskMeta['intent'] === 'string' && taskMeta['intent']) ||
       (typeof checkpoint?.state['intent'] === 'string' && checkpoint.state['intent']) ||
       run.title;
-
-    let criteria: string[] = parseAcceptanceCriteriaJson(run.acceptance_criteria_json);
 
     const adapterKind = (run.worker_adapter ?? 'builtin') as WorkerAdapterKind;
     const agentRole = normalizeRunAgentRole(run.agent_role);
@@ -973,65 +1021,10 @@ export class RunWorker {
     };
 
     let res: WorkerRunResult;
-    let roundsSeen = run.current_round ?? 0;
+    const roundsSeen = run.current_round ?? 0;
     try {
       const firstContext = await buildContext();
-      const resumedCheckpoints = firstContext.resumedCheckpoints ?? [];
-      const pendingGateDeliverables = shouldSkipWorkerModelOnApprovedCheckpointResume({
-        db: this.db,
-        runId: run.id,
-        resumedCheckpoints,
-      })
-        ? loadReplayDeliverables(this.db, run.id, ACCEPTANCE_PENDING_GATE_DELIVERABLES_KEY)
-        : null;
-      const budgetReplayDeliverables = shouldSkipWorkerModelOnBudgetCheckpointResume({
-        db: this.db,
-        runId: run.id,
-        resumedCheckpoints,
-      })
-        ? loadReplayDeliverables(this.db, run.id, ACCEPTANCE_BUDGET_RESUME_DELIVERABLES_KEY)
-        : null;
-      if (!pendingGateDeliverables && !budgetReplayDeliverables) {
-        // Any leftover replay payload is stale (e.g. a steer/brief revision arrived); never let
-        // it survive into a later resume.
-        withImmediateTx(this.db, () => {
-          this.db
-            .prepare('DELETE FROM run_context WHERE run_id = ? AND key = ?')
-            .run(run.id, ACCEPTANCE_BUDGET_RESUME_DELIVERABLES_KEY);
-        });
-      }
-      if (pendingGateDeliverables) {
-        firstContext.markCheckpointInjected?.(resumedCheckpoints.map((item) => item.id));
-        const latestForSummary = this.store.getRunById(run.id);
-        res = {
-          status: 'completed',
-          summary: latestForSummary?.summary_md ?? '',
-          artifacts: pendingGateDeliverables,
-          acceptancePassed: true,
-        };
-        // Consume the suspended-gate snapshot so a stale replay payload can never be reused.
-        withImmediateTx(this.db, () => {
-          this.db
-            .prepare('DELETE FROM run_context WHERE run_id = ? AND key = ?')
-            .run(run.id, ACCEPTANCE_PENDING_GATE_DELIVERABLES_KEY);
-        });
-      } else if (budgetReplayDeliverables) {
-        const latestForSummary = this.store.getRunById(run.id);
-        res = {
-          status: 'completed',
-          summary: latestForSummary?.summary_md ?? '',
-          artifacts: budgetReplayDeliverables,
-          acceptancePassed: true,
-        };
-        // Consume the replay payload; another budget pause will persist fresh deliverables.
-        withImmediateTx(this.db, () => {
-          this.db
-            .prepare('DELETE FROM run_context WHERE run_id = ? AND key = ?')
-            .run(run.id, ACCEPTANCE_BUDGET_RESUME_DELIVERABLES_KEY);
-        });
-      } else {
-        res = await adapter.execute(buildSpec(), firstContext);
-      }
+      res = await adapter.execute(buildSpec(), firstContext);
       const emitTerminalNonRunningExit = (
         target: Pick<RunRow, 'id' | 'thread_id' | 'agent_role' | 'parent_run_id'>,
         fallbackReason: string,
@@ -1068,7 +1061,6 @@ export class RunWorker {
       }
       persistSummary(res.summary);
       const activeRun = latestRun;
-      criteria = parseAcceptanceCriteriaJson(activeRun.acceptance_criteria_json);
 
       const handleApprovalInterruption = async (): Promise<boolean> => {
         if (!(res.status === 'interrupted' && res.interruption?.awaiting === 'approval')) {
@@ -1531,130 +1523,26 @@ export class RunWorker {
         res.status === 'completed' &&
         adapterKind !== 'builtin' &&
         !abortSignal.aborted &&
-        parseBrief(activeRun).delivery_mode !== 'conclusion_only'
+        parseRunDeliveryMode(activeRun) !== 'conclusion_only'
       ) {
         this.publishUnpublishedArtifacts(run.id, workspaceSubdir, res.artifacts);
       }
 
-      const role = normalizeRunAgentRole(activeRun.agent_role);
-      if (role === 'verifier') {
-        // Verifier runs are bounded read-only subagents; they never enter the user-facing
-        // acceptance/presentation pipeline and never produce user bubbles/cards. Their verdict
-        // is persisted as a unified VerificationDecision consumed by the dispatcher.
-        const decision = recordToolDispatchedVerifierDecision({
-          db: this.db,
-          verifierRun: activeRun,
-          status:
-            res.status === 'completed'
-              ? 'completed'
-              : res.status === 'cancelled'
-                ? 'cancelled'
-                : 'failed',
-          summary: res.summary ?? '',
-          ...(res.errorCode ? { errorCode: res.errorCode } : {}),
-        });
-        if (res.status === 'completed' && decision.verdict !== 'unavailable') {
-          persistSummary(`verifier_decision:${decision.verdict}`);
-          this.store.transitionRun(run.id, 'completed', {
-            currentRound: Math.max(1, roundsSeen),
-            reason: 'evaluator_completed',
-            acceptanceStatus: decision.verdict === 'pass' ? 'verified_pass' : 'failed',
-          });
-        } else if (res.status === 'cancelled') {
-          this.store.transitionRun(run.id, 'cancelled', {
-            reason: 'evaluator_cancelled',
-            acceptanceStatus: 'not_applicable',
-          });
-        } else {
-          this.store.transitionRun(run.id, 'failed', {
-            reason:
-              res.errorMessage ??
-              (decision.verdict === 'unavailable' ? 'evaluator_unavailable' : 'evaluator_failed'),
-            acceptanceStatus: decision.verdict === 'unavailable' ? 'env_unavailable' : 'failed',
-          });
-        }
-        if (activeRun.parent_run_id) {
-          withImmediateTx(this.db, () => {
-            appendEventLog(this.db, {
-              eventType: 'run.updated',
-              entityType: 'run',
-              entityId: activeRun.parent_run_id!,
-              payload: {
-                run_id: activeRun.parent_run_id,
-                child_run_id: run.id,
-                status: res.status,
-              },
-              createdAt: new Date().toISOString(),
-            });
-          });
-        }
-        this.onEventsFlushed?.();
+      if (abortSignal.aborted) {
+        emitTerminalNonRunningExit(activeRun, 'run_aborted');
         return;
       }
 
+      const role = normalizeRunAgentRole(activeRun.agent_role);
       const isRoutineRun = Boolean(run.idempotency_key?.startsWith('routine:'));
       const isReminderRun = run.sop_id === 'sop.reminder.deliver';
-      const pipelineResult = await runAcceptancePipeline({
-        db: this.db,
-        dataDir: this.dataDir,
-        store: this.store,
-        gateway: this.gateway,
-        run: activeRun,
-        agentRole: 'worker',
-        adapter,
-        adapterKind,
-        executeAttempt: async (attemptOptions) => {
-          const spec = buildSpec();
-          if (attemptOptions?.idempotencyKey) {
-            return adapter.execute(
-              {
-                ...spec,
-                metadata: {
-                  ...(spec.metadata ?? {}),
-                  repair_idempotency_key: attemptOptions.idempotencyKey,
-                },
-              },
-              await buildContext(),
-            );
-          }
-          return adapter.execute(spec, await buildContext());
-        },
-        persistSummary,
-        res,
-        criteria,
-        taskMeta,
-        workspaceSubdir,
-        abortSignal,
-        onProgress: (event) => {
-          this.emitRunProgress(activeRun, event.state, event.reason, {
-            ...(event.terminal !== undefined ? { terminal: event.terminal } : {}),
-          });
-        },
-        watchObserver: this.watchObserver,
-        ...(this.options?.browserSessionManager
-          ? { browserPort: this.options.browserSessionManager }
-          : {}),
-        ...(this.options?.sandboxClient ? { sandboxClient: this.options.sandboxClient } : {}),
-        ...(this.options?.sandboxImage ? { sandboxImage: this.options.sandboxImage } : {}),
-        workerRegistry: this.workerRegistry,
-        ...(this.options?.approvalGate ? { approvalGate: this.options.approvalGate } : {}),
-        ...(this.options?.onPresentation ? { onPresentation: this.options.onPresentation } : {}),
-        isRoutine: isRoutineRun,
-        isReminder: isReminderRun,
-      });
-      roundsSeen += pipelineResult.roundsDelta;
-      const goalCommitEligibleAcceptance =
-        pipelineResult.acceptanceStatus === 'verified_pass' ||
-        pipelineResult.acceptanceStatus === 'surface_only_unverified';
+      const nowIso = new Date().toISOString();
+
       if (
         boundGoalId &&
         boundGoalBaseRev !== null &&
         agentRole === 'worker' &&
-        pipelineResult.runStatus === 'completed' &&
-        pipelineResult.res.status === 'completed' &&
-        pipelineResult.action === 'deliver' &&
-        !pipelineResult.interruption &&
-        goalCommitEligibleAcceptance &&
+        res.status === 'completed' &&
         !abortSignal.aborted &&
         this.store.getRunById(run.id)?.status === 'running'
       ) {
@@ -1671,194 +1559,81 @@ export class RunWorker {
             goalId: boundGoalId,
             baseRev: boundGoalBaseRev,
             runId: run.id,
-            artifacts: pipelineResult.res.artifacts ?? [],
-            summary: pipelineResult.errorState
-              ? run.title
-              : pipelineResult.presentationText || pipelineResult.res.summary,
+            artifacts: res.artifacts ?? [],
+            summary: res.summary,
             attentionGate: this.options?.attentionGate,
           });
         }
       }
-      if (abortSignal.aborted) {
-        emitTerminalNonRunningExit(activeRun, 'run_aborted');
-        return;
-      }
-      if (pipelineResult.interruption) {
-        res = pipelineResult.interruption;
-        latestRun = this.store.getRunById(run.id);
-        if (!latestRun || latestRun.status !== 'running') {
-          emitTerminalNonRunningExit(activeRun, 'run_no_longer_running');
-          return;
-        }
-        if (await handleHumanInterruption()) return;
-        res = {
-          ...res,
-          status: 'failed' as const,
-          summary: res.summary || '任务已中断。',
-          acceptancePassed: false,
-          errorCode: 'ERR_INTERRUPTED',
-        };
-      }
+
       latestRun = this.store.getRunById(run.id);
       if (!latestRun || latestRun.status !== 'running') {
         emitTerminalNonRunningExit(activeRun, 'run_no_longer_running');
         return;
       }
-      const nowIso = new Date().toISOString();
-      const presentationError = pipelineResult.errorState;
-      const finalSummary = pipelineResult.presentationText || pipelineResult.res.summary;
-      if (finalSummary && !presentationError) persistSummary(finalSummary);
-      const preserveCompletedOnPresentationError =
-        pipelineResult.runStatus === 'completed' &&
-        pipelineResult.action === 'deliver' &&
-        pipelineResult.res.status === 'completed';
-      const isBudgetCheckpointPause =
-        pipelineResult.safeSummaryKey === 'budget_checkpoint' && !latestRun.parent_run_id;
-      let settledStatus: 'completed' | 'paused' | 'cancelled' | 'failed';
-      if (
-        pipelineResult.runStatus === 'completed' &&
-        (!presentationError || preserveCompletedOnPresentationError)
-      ) {
-        // ADR-0089: a presentation prose failure never retroactively fails an already-completed
-        // verified deliverable run; keep the true completion/acceptance status and still deliver
-        // deterministic deliverable cards below, while clearing raw worker summary_md so
-        // unvetted subagent prose never leaks to Goal/Footprint surfaces.
+
+      const finalSummary = projectModelText(res.summary ?? '').trim();
+      if (finalSummary) persistSummary(finalSummary);
+
+      if (res.status === 'completed') {
+        persistCompletedRunHandoff({
+          db: this.db,
+          run: activeRun,
+          workspaceSubdir,
+          summaryMd: finalSummary || `已完成「${run.title}」。`,
+          status: 'completed',
+          nowIso,
+        });
         this.store.transitionRun(run.id, 'completed', {
           currentRound: Math.max(1, roundsSeen),
-          reason: presentationError
-            ? 'worker_completed_presentation_unavailable'
-            : 'worker_completed',
-          acceptanceStatus: pipelineResult.acceptanceStatus,
+          reason: 'worker_completed',
+          acceptanceStatus: 'passed',
         });
-        settledStatus = 'completed';
-        if (presentationError) {
-          this.db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run('', run.id);
-        }
-      } else if (isBudgetCheckpointPause) {
-        // Hoisted above `presentationError`: a presentation hiccup must never kill a legitimate
-        // budget checkpoint pause as `failed`; keep `paused` so the user can add budget and resume.
-        this.store.transitionRun(run.id, 'paused', {
-          currentRound: Math.max(1, roundsSeen),
-          reason: 'budget_checkpoint',
-          acceptanceStatus: pipelineResult.acceptanceStatus,
-          nextStep: 'resume_worker',
-          checkpointState: {
-            paused_reason: 'budget_checkpoint',
-            paused_at: nowIso,
-          },
-        });
-        settledStatus = 'paused';
-        if (presentationError) {
-          this.db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run('', run.id);
-        }
-      } else if (presentationError) {
-        this.store.transitionRun(run.id, 'failed', {
-          currentRound: Math.max(1, roundsSeen),
-          reason: 'presentation_unavailable',
-          acceptanceStatus:
-            pipelineResult.acceptanceStatus === 'env_unavailable' ? 'env_unavailable' : 'failed',
-        });
-        settledStatus = 'failed';
-        this.db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run('', run.id);
-        retirePendingHandoffsForRun(this.db, run.id, nowIso, 'archive');
-      } else if (pipelineResult.res.status === 'cancelled') {
+      } else if (res.status === 'cancelled') {
         this.store.transitionRun(run.id, 'cancelled', {
           reason: 'worker_cancelled',
           acceptanceStatus: 'not_applicable',
         });
-        settledStatus = 'cancelled';
         retirePendingHandoffsForRun(this.db, run.id, nowIso, 'archive');
       } else {
         this.store.transitionRun(run.id, 'failed', {
           currentRound: Math.max(1, roundsSeen),
-          reason: pipelineResult.res.errorMessage ?? 'worker_failed',
-          acceptanceStatus: pipelineResult.acceptanceStatus,
+          reason: res.errorMessage ?? 'worker_failed',
+          acceptanceStatus: 'failed',
         });
-        settledStatus = 'failed';
         retirePendingHandoffsForRun(this.db, run.id, nowIso, 'archive');
       }
+
       const isChildRun = Boolean(latestRun.parent_run_id);
       const rootWorkerRun = !latestRun.parent_run_id && role === 'worker';
-      let postedChatReply = false;
-      if (
-        !presentationError &&
-        pipelineResult.deliverToChat &&
-        finalSummary &&
-        !isReminderRun &&
-        rootWorkerRun
-      ) {
-        this.postRunReplyToThread(deliveryThreadId, run.id, finalSummary, nowIso, {
-          includeDeliverables: pipelineResult.includeDeliverables,
-          messageRunId: rootWorkerRun ? run.id : null,
-          acceptanceStatus: pipelineResult.acceptanceStatus,
+      if (res.status === 'completed' && isRoutineRun && rootWorkerRun) {
+        const routineId =
+          typeof taskMeta['routine_id'] === 'string' ? taskMeta['routine_id'] : null;
+        this.routineInboxEmitter.emitRoutineOutcomeToInbox({
+          threadId: deliveryThreadId,
+          routineId,
+          runId: run.id,
+          title: run.title,
+          summary: finalSummary || `已完成「${run.title}」。`,
+          isReminder: isReminderRun,
+          nowIso,
         });
-        postedChatReply = true;
       } else if (
-        presentationError &&
-        preserveCompletedOnPresentationError &&
-        pipelineResult.includeDeliverables &&
+        res.status === 'completed' &&
+        finalSummary &&
         !isReminderRun &&
         !isRoutineRun &&
         rootWorkerRun
       ) {
-        // Deliver deterministic board_preview / delivery_group blocks with zero fabricated prose.
-        this.postRunReplyToThread(deliveryThreadId, run.id, '', nowIso, {
-          includeDeliverables: true,
+        const includeDeliverables =
+          parseRunDeliveryMode(activeRun) !== 'conclusion_only' && this.runHasDeliverables(run.id);
+        this.postRunReplyToThread(deliveryThreadId, run.id, finalSummary, nowIso, {
+          includeDeliverables,
           messageRunId: run.id,
-          acceptanceStatus: pipelineResult.acceptanceStatus,
+          acceptanceStatus: 'passed',
         });
-        postedChatReply = true;
       }
-      if (presentationError && !postedChatReply && !isReminderRun && rootWorkerRun) {
-        // ADR-0061/0089: never fabricate an assistant prose bubble on presentation failure; emit
-        // a structured non-bubble system error notice (`chat.error` + durable event_log + run_alert)
-        // so the chat window never silently swallows the failure.
-        this.options?.onTurnError?.({
-          threadId: deliveryThreadId,
-          runId: run.id,
-          error: presentationError,
-        });
-        withImmediateTx(this.db, () => {
-          appendEventLog(this.db, {
-            eventType: 'run.updated',
-            entityType: 'run',
-            entityId: run.id,
-            payload: {
-              run_id: run.id,
-              thread_id: deliveryThreadId,
-              status: settledStatus,
-              notice_kind: 'chat.error',
-              error: {
-                code: presentationError.code,
-                retryable: presentationError.retryable,
-              },
-            },
-            createdAt: nowIso,
-          });
-        });
-        if (this.options?.attentionGate) {
-          try {
-            const safeTitle =
-              projectModelText(run.title || '这项任务')
-                .trim()
-                .slice(0, 80) || '这项任务';
-            this.options.attentionGate.evaluateAndEnqueue({
-              kind: 'run_alert',
-              refId: run.id,
-              title: isBudgetCheckpointPause
-                ? `「${safeTitle}」已到达预算检查点，暂时停在这里，确认追加预算后可继续。`
-                : `「${safeTitle}」这次结果没能整理成回复，暂时没有写入对话，请重试。`,
-              urgency: 0.8,
-              actionability: 0.8,
-              requiresExplicitApproval: true,
-              dedupeKey: `${isBudgetCheckpointPause ? 'budget_checkpoint_notice' : 'presentation_error'}:${run.id}`,
-              nowIso,
-            });
-          } catch {
-            // Best-effort attention alert; never mask run lifecycle settlement.
-          }
-        }
-      }
+
       if (isChildRun && latestRun.parent_run_id) {
         withImmediateTx(this.db, () => {
           appendEventLog(this.db, {
@@ -1868,40 +1643,21 @@ export class RunWorker {
             payload: {
               run_id: latestRun.parent_run_id,
               child_run_id: run.id,
-              status: pipelineResult.res.status,
+              status: res.status,
             },
             createdAt: nowIso,
           });
         });
       }
+
       if (isChildRun) {
-        // Child/subagent outcomes are internal; only root Runs drive user-facing attention states.
         this.emitRunProgress(activeRun, 'idle', 'child_settled', { terminal: true });
+      } else if (res.status === 'cancelled') {
+        this.emitRunProgress(activeRun, 'idle', 'run_cancelled', { terminal: true });
+      } else if (res.status === 'completed') {
+        this.emitRunProgress(activeRun, 'idle', 'delivery_complete', { terminal: true });
       } else {
-        const finalKey = pipelineResult.safeSummaryKey;
-        if (finalKey === 'budget_checkpoint') {
-          this.emitRunProgress(activeRun, 'needs_attention', 'budget_checkpoint');
-        } else if (presentationError) {
-          this.emitRunProgress(activeRun, 'needs_attention', 'presentation_unavailable');
-        } else if (finalKey === 'billing_pause') {
-          this.emitRunProgress(activeRun, 'needs_attention', 'billing_pause');
-        } else if (finalKey === 'verifier_unavailable' || finalKey === 'env_unavailable') {
-          this.emitRunProgress(activeRun, 'needs_attention', 'env_unavailable');
-        } else if (finalKey === 'human_changes_requested') {
-          this.emitRunProgress(activeRun, 'awaiting_user', 'human_changes_requested');
-        } else if (finalKey === 'delivery_failed') {
-          this.emitRunProgress(activeRun, 'needs_attention', 'delivery_failed');
-        } else if (finalKey === 'needs_user_decision' || finalKey === 'approval_required') {
-          this.emitRunProgress(
-            activeRun,
-            'awaiting_user',
-            finalKey === 'approval_required' ? 'approval_required' : 'user_decision_required',
-          );
-        } else if (pipelineResult.res.status === 'cancelled') {
-          this.emitRunProgress(activeRun, 'idle', 'run_cancelled', { terminal: true });
-        } else {
-          this.emitRunProgress(activeRun, 'idle', 'delivery_complete', { terminal: true });
-        }
+        this.emitRunProgress(activeRun, 'needs_attention', 'run_failed');
       }
       this.onEventsFlushed?.();
     } catch (err) {

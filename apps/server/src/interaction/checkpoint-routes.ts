@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Hono } from 'hono';
 import {
@@ -18,7 +19,6 @@ import {
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import {
   enqueueSteer,
-  incrementHumanChangesRequested,
   parseRunRecoveryState,
   type RunRow,
   type RunStore,
@@ -377,6 +377,29 @@ export function decideHumanCheckpoint(
           checkpointId: checkpoint.id,
           nowIso,
         });
+        try {
+          deps.db
+            .prepare(
+              `INSERT INTO agent_messages (
+                 id, thread_id, run_id, from_role, from_agent_id, to_role, to_agent_id,
+                 kind, content, deliverables_json, metadata_json, created_at, delivered_at
+               ) VALUES (?, ?, ?, 'main', 'main', 'subagent', ?, 'instruction', ?, '[]', ?, ?, NULL)`,
+            )
+            .run(
+              `amsg_${randomUUID()}`,
+              run.thread_id,
+              run.id,
+              run.id,
+              instruction,
+              JSON.stringify({
+                via: 'checkpoint_changes_requested',
+                checkpoint_id: checkpoint.id,
+              }),
+              nowIso,
+            );
+        } catch {
+          // Legacy DB fixtures without migration 0010 still rely on enqueueSteer above.
+        }
       }
       appendEventLog(deps.db, {
         eventType: 'checkpoint.decided',
@@ -409,19 +432,6 @@ export function decideHumanCheckpoint(
     }
     return { checkpoint: checkpointRecord, run: updatedRun };
   });
-
-  if (input.decision.decision === 'changes_requested') {
-    let rootRunId = outcome.run.id;
-    const seen = new Set<string>();
-    while (!seen.has(rootRunId)) {
-      seen.add(rootRunId);
-      const row = deps.db.prepare('SELECT parent_run_id FROM runs WHERE id = ?').get(rootRunId) as
-        { parent_run_id: string | null } | undefined;
-      if (!row?.parent_run_id) break;
-      rootRunId = row.parent_run_id;
-    }
-    incrementHumanChangesRequested(deps.db, rootRunId);
-  }
 
   const isRoot = !outcome.run.parent_run_id;
   if (input.decision.decision === 'rejected') {

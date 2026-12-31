@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -17,13 +16,21 @@ import {
   writeSync,
 } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { resolveSafeDataPath } from '../../../config/workspace-fs.js';
-import { codedFsError, evidencePathViolation, MAX_EVIDENCE_LOG_READ_BYTES } from './types.js';
 
 const HAS_PROC_FD = process.platform === 'linux' && existsSync('/proc/self/fd');
 const NOFOLLOW_FLAG = constants.O_NOFOLLOW ?? 0;
 const DIR_OPEN_FLAGS =
   constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0);
+
+function codedFsError(code: string, message: string): NodeJS.ErrnoException {
+  const err = new Error(message) as NodeJS.ErrnoException;
+  err.code = code;
+  return err;
+}
+
+function pathViolation(message: string): NodeJS.ErrnoException {
+  return codedFsError('ERR_PATH_VIOLATION', message);
+}
 
 function procFdChild(dirFd: number, name: string): string {
   return `/proc/self/fd/${dirFd}/${name}`;
@@ -71,7 +78,7 @@ export function normalizeRelPath(
 export function resolveSafeFile(
   rootAbs: string,
   rawPath: string,
-  rootPrefixes: readonly string[],
+  rootPrefixes: readonly string[] = [],
 ):
   | { readonly ok: true; readonly rel: string; readonly absPath: string }
   | {
@@ -82,9 +89,8 @@ export function resolveSafeFile(
   if (!normalized.ok) return normalized;
   const resolved = resolve(rootAbs, normalized.rel);
   if (resolved !== rootAbs && !resolved.startsWith(rootAbs + sep)) {
-    return { ok: false, error: 'path escapes evaluator root' };
+    return { ok: false, error: 'path escapes workspace root' };
   }
-  // Reject any symlink in the path chain, even if the final target stays inside the root.
   let cursor = rootAbs;
   for (const segment of normalized.rel.split('/').filter(Boolean)) {
     cursor = join(cursor, segment);
@@ -110,16 +116,16 @@ function assertSafeDirectoryChainLegacy(rootAbs: string, relDir: string, create:
   try {
     rootStat = lstatSync(root);
   } catch {
-    throw evidencePathViolation('Evaluator root directory is unavailable');
+    throw pathViolation('Trusted root directory is unavailable');
   }
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    throw evidencePathViolation('Evaluator root is not a safe directory');
+    throw pathViolation('Trusted root is not a safe directory');
   }
   const segments = relDir.split(/[\\/]+/).filter((segment) => segment.length > 0);
   let cursor = root;
   for (const segment of segments) {
     if (segment === '.' || segment === '..' || segment.includes('\0')) {
-      throw evidencePathViolation('Evaluator evidence path is invalid');
+      throw pathViolation('Workspace path is invalid');
     }
     cursor = join(cursor, segment);
     let st;
@@ -127,7 +133,7 @@ function assertSafeDirectoryChainLegacy(rootAbs: string, relDir: string, create:
       st = lstatSync(cursor);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw evidencePathViolation('Evaluator evidence path could not be inspected safely');
+        throw pathViolation('Workspace path could not be inspected safely');
       }
       if (!create) {
         throw error;
@@ -140,12 +146,12 @@ function assertSafeDirectoryChainLegacy(rootAbs: string, relDir: string, create:
       try {
         st = lstatSync(cursor);
       } catch {
-        throw evidencePathViolation('Evaluator evidence directory could not be verified');
+        throw pathViolation('Workspace directory could not be verified');
       }
     }
     if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw evidencePathViolation(
-        'Evaluator evidence path cannot be or traverse a symbolic link or non-directory',
+      throw pathViolation(
+        'Workspace path cannot be or traverse a symbolic link or non-directory',
       );
     }
   }
@@ -153,10 +159,9 @@ function assertSafeDirectoryChainLegacy(rootAbs: string, relDir: string, create:
 }
 
 /**
- * Anchors a directory chain to open directory descriptors (Linux /proc/self/fd), so an
- * untrusted sandbox process cannot swap a parent directory for a symlink between validation
- * and file open/rename. On platforms without procfs it falls back to the lstat walk plus
- * post-open identity verification.
+ * Anchors a directory chain to open directory descriptors (Linux `/proc/self/fd`), closing
+ * parent-symlink TOCTOU races against concurrent sandbox processes. Falls back to lstat
+ * walk + post-open inode verification on platforms without procfs.
  */
 function openSafeDirFd(
   rootAbs: string,
@@ -171,18 +176,18 @@ function openSafeDirFd(
   try {
     fd = openSync(root, DIR_OPEN_FLAGS);
   } catch {
-    throw evidencePathViolation('Evaluator root directory is unavailable');
+    throw pathViolation('Trusted root directory is unavailable');
   }
   try {
     const rootStat = fstatSync(fd);
     if (!rootStat.isDirectory()) {
-      throw evidencePathViolation('Evaluator root is not a safe directory');
+      throw pathViolation('Trusted root is not a safe directory');
     }
     let absDir = root;
     const segments = relDir.split(/[\\/]+/).filter((segment) => segment.length > 0);
     for (const segment of segments) {
       if (segment === '.' || segment === '..' || segment.includes('\0')) {
-        throw evidencePathViolation('Evaluator evidence path is invalid');
+        throw pathViolation('Workspace path is invalid');
       }
       const childPath = procFdChild(fd, segment);
       let childFd: number;
@@ -195,30 +200,28 @@ function openSafeDirFd(
             mkdirSync(childPath, { mode: 0o770 });
           } catch (mkdirError) {
             if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST') {
-              throw evidencePathViolation(
-                'Evaluator evidence directory could not be created safely',
-              );
+              throw pathViolation('Workspace directory could not be created safely');
             }
           }
           try {
             childFd = openSync(childPath, DIR_OPEN_FLAGS);
           } catch (retryError) {
             if ((retryError as NodeJS.ErrnoException).code === 'ENOENT') throw retryError;
-            throw evidencePathViolation('Evaluator evidence directory could not be verified');
+            throw pathViolation('Workspace directory could not be verified');
           }
         } else if (code === 'ENOENT') {
           throw error;
         } else {
-          throw evidencePathViolation(
-            'Evaluator evidence path cannot be or traverse a symbolic link or non-directory',
+          throw pathViolation(
+            'Workspace path cannot be or traverse a symbolic link or non-directory',
           );
         }
       }
       const childStat = fstatSync(childFd);
       if (!childStat.isDirectory()) {
         closeSync(childFd);
-        throw evidencePathViolation(
-          'Evaluator evidence path cannot be or traverse a symbolic link or non-directory',
+        throw pathViolation(
+          'Workspace path cannot be or traverse a symbolic link or non-directory',
         );
       }
       closeSync(fd);
@@ -236,11 +239,6 @@ function openSafeDirFd(
   }
 }
 
-/**
- * Walks an existing directory chain under a trusted root without following symlinks, creating
- * missing components only when requested. Sandbox-writable mounts can contain planted links;
- * host-side reads/writes must never traverse them.
- */
 export function assertSafeDirectoryChain(rootAbs: string, relDir: string, create: boolean): string {
   if (!HAS_PROC_FD) {
     return assertSafeDirectoryChainLegacy(rootAbs, relDir, create);
@@ -250,33 +248,6 @@ export function assertSafeDirectoryChain(rootAbs: string, relDir: string, create
   return opened.absDir;
 }
 
-export function prepareEvidenceDirectories(dataDir: string, evidenceSubdir: string): string {
-  const safe = resolveSafeDataPath(dataDir, evidenceSubdir);
-  const abs = safe.absPath;
-  assertSafeDirectoryChain(dataDir, evidenceSubdir, true);
-  for (const sub of ['logs', 'jobs', 'scripts', 'screenshots']) {
-    assertSafeDirectoryChain(abs, sub, true);
-  }
-  for (const dir of [
-    abs,
-    join(abs, 'logs'),
-    join(abs, 'jobs'),
-    join(abs, 'scripts'),
-    join(abs, 'screenshots'),
-  ]) {
-    try {
-      chmodSync(dir, 0o770);
-    } catch {
-      // Best-effort on Windows/non-POSIX mounts.
-    }
-  }
-  return abs;
-}
-
-/**
- * Post-open verification for platforms without dirfd anchoring: the opened descriptor must
- * still resolve inside the trusted root and match the on-disk path's inode identity.
- */
 function assertOpenedFileSafe(
   rootAbs: string,
   absPath: string,
@@ -288,24 +259,22 @@ function assertOpenedFileSafe(
     realRoot = realpathSync(resolve(rootAbs));
     realFile = realpathSync(absPath);
   } catch {
-    throw evidencePathViolation('Evaluator file path changed during validation');
+    throw pathViolation('Workspace file path changed during validation');
   }
   if (realFile !== realRoot && !realFile.startsWith(realRoot + sep)) {
-    throw evidencePathViolation('Evaluator file path escaped its trusted root during validation');
+    throw pathViolation('Workspace file path escaped its trusted root during validation');
   }
   let pathStat;
   try {
     pathStat = lstatSync(absPath);
   } catch {
-    throw evidencePathViolation('Evaluator file path changed during validation');
+    throw pathViolation('Workspace file path changed during validation');
   }
   if (pathStat.isSymbolicLink() || !pathStat.isFile()) {
-    throw evidencePathViolation(
-      'Evaluator file path cannot be a symbolic link or non-regular file',
-    );
+    throw pathViolation('Workspace file path cannot be a symbolic link or non-regular file');
   }
   if (pathStat.dev !== fdStat.dev || pathStat.ino !== fdStat.ino) {
-    throw evidencePathViolation('Evaluator file identity changed during validation');
+    throw pathViolation('Workspace file identity changed during validation');
   }
 }
 
@@ -320,7 +289,7 @@ function resolveUnderTrustedRoot(
   const root = resolve(rootAbs);
   const absPath = isAbsolute(pathOrRel) ? resolve(pathOrRel) : resolve(root, pathOrRel);
   if (absPath !== root && !absPath.startsWith(root + sep)) {
-    throw evidencePathViolation('Evaluator path escapes its trusted root');
+    throw pathViolation('Workspace path escapes its trusted root');
   }
   const relPath = relative(root, absPath);
   if (
@@ -328,19 +297,18 @@ function resolveUnderTrustedRoot(
     isAbsolute(relPath) ||
     relPath.split(/[\\/]+/).some((segment) => segment === '..' || segment === '.')
   ) {
-    throw evidencePathViolation('Evaluator path is invalid');
+    throw pathViolation('Workspace path is invalid');
   }
   return { root, absPath, relPath };
 }
 
-/** Reads a bounded regular file from an already-open descriptor. */
 function readBoundedFd(fd: number, maxBytes: number): Buffer {
   const fdStat = fstatSync(fd);
   if (!fdStat.isFile()) {
-    throw evidencePathViolation('Evaluator file is not a regular file');
+    throw pathViolation('Workspace file is not a regular file');
   }
   if (fdStat.size > maxBytes) {
-    throw codedFsError('ERR_FILE_TOO_LARGE', 'Evaluator file exceeds its read cap');
+    throw codedFsError('ERR_FILE_TOO_LARGE', 'Workspace file exceeds its read cap');
   }
   const chunks: Buffer[] = [];
   let total = 0;
@@ -352,7 +320,7 @@ function readBoundedFd(fd: number, maxBytes: number): Buffer {
     if (read <= 0) break;
     total += read;
     if (total > maxBytes) {
-      throw codedFsError('ERR_FILE_TOO_LARGE', 'Evaluator file exceeds its read cap');
+      throw codedFsError('ERR_FILE_TOO_LARGE', 'Workspace file exceeds its read cap');
     }
     chunks.push(Buffer.from(chunk.subarray(0, read)));
   }
@@ -360,15 +328,14 @@ function readBoundedFd(fd: number, maxBytes: number): Buffer {
 }
 
 /**
- * Host-side evidence/snapshot read anchored to an open parent directory descriptor on Linux
- * (closing the parent-symlink TOCTOU), with post-open identity verification as the portable
- * fallback. O_NOFOLLOW rejects a symlink final component; the read is size-capped.
+ * Safe bounded regular-file read anchored to an open parent directory descriptor on Linux
+ * (`O_NOFOLLOW`), with post-open inode/realpath identity verification as the portable fallback.
  */
 export function safeReadUnderRoot(rootAbs: string, pathOrRel: string, maxBytes: number): Buffer {
   const { root, absPath, relPath } = resolveUnderTrustedRoot(rootAbs, pathOrRel);
   const segments = relPath.split(/[\\/]+/).filter((segment) => segment.length > 0);
   if (segments.length === 0) {
-    throw evidencePathViolation('Evaluator file path is invalid');
+    throw pathViolation('Workspace file path is invalid');
   }
   const parentRel = segments.slice(0, -1).join(sep);
   const fileName = segments[segments.length - 1]!;
@@ -382,9 +349,7 @@ export function safeReadUnderRoot(rootAbs: string, pathOrRel: string, maxBytes: 
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === 'ENOENT') throw error;
-        throw evidencePathViolation(
-          'Evaluator file path cannot be a symbolic link or non-regular file',
-        );
+        throw pathViolation('Workspace file path cannot be a symbolic link or non-regular file');
       }
       try {
         return readBoundedFd(fd, maxBytes);
@@ -401,15 +366,13 @@ export function safeReadUnderRoot(rootAbs: string, pathOrRel: string, maxBytes: 
     st = lstatSync(absPath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw error;
-    throw evidencePathViolation('Evaluator file could not be inspected safely');
+    throw pathViolation('Workspace file could not be inspected safely');
   }
   if (st.isSymbolicLink() || !st.isFile()) {
-    throw evidencePathViolation(
-      'Evaluator file path cannot be a symbolic link or non-regular file',
-    );
+    throw pathViolation('Workspace file path cannot be a symbolic link or non-regular file');
   }
   if (st.size > maxBytes) {
-    throw codedFsError('ERR_FILE_TOO_LARGE', 'Evaluator file exceeds its read cap');
+    throw codedFsError('ERR_FILE_TOO_LARGE', 'Workspace file exceeds its read cap');
   }
   const fd = openSync(absPath, constants.O_RDONLY | NOFOLLOW_FLAG);
   try {
@@ -434,7 +397,7 @@ export function safeReadUnderRootIfExists(
   }
 }
 
-/** Atomically writes a host-generated evidence file anchored to its validated parent dir. */
+/** Atomically writes a regular file under a trusted root anchored to its validated parent dir. */
 export function safeWriteUnderRoot(
   rootAbs: string,
   relPath: string,
@@ -444,7 +407,7 @@ export function safeWriteUnderRoot(
   const { root, absPath, relPath: normalizedRel } = resolveUnderTrustedRoot(rootAbs, relPath);
   const segments = normalizedRel.split(/[\\/]+/).filter((segment) => segment.length > 0);
   if (segments.length === 0) {
-    throw evidencePathViolation('Evaluator output path is invalid');
+    throw pathViolation('Workspace output path is invalid');
   }
   const dirRel = segments.slice(0, -1).join(sep);
   const fileName = segments[segments.length - 1]!;
@@ -464,12 +427,12 @@ export function safeWriteUnderRoot(
       );
       const fdStat = fstatSync(fd);
       if (!fdStat.isFile()) {
-        throw evidencePathViolation('Evaluator write target is not a regular file');
+        throw pathViolation('Workspace write target is not a regular file');
       }
       let written = 0;
       while (written < buffer.length) {
         const count = writeSync(fd, buffer, written, buffer.length - written);
-        if (count <= 0) throw new Error('Evaluator evidence write made no progress');
+        if (count <= 0) throw new Error('Workspace atomic write made no progress');
         written += count;
       }
       try {
@@ -482,8 +445,8 @@ export function safeWriteUnderRoot(
       try {
         const existing = lstatSync(targetPath);
         if (existing.isSymbolicLink() || !existing.isFile()) {
-          throw evidencePathViolation(
-            'Evaluator write target cannot be a symbolic link or non-regular file',
+          throw pathViolation(
+            'Workspace write target cannot be a symbolic link or non-regular file',
           );
         }
       } catch (error) {
@@ -521,14 +484,14 @@ export function safeWriteUnderRoot(
   try {
     const fdStat = fstatSync(fd);
     if (!fdStat.isFile()) {
-      throw evidencePathViolation('Evaluator write target is not a regular file');
+      throw pathViolation('Workspace write target is not a regular file');
     }
     assertOpenedFileSafe(root, tempAbs, fdStat);
     tempIdentity = { dev: fdStat.dev, ino: fdStat.ino };
     let written = 0;
     while (written < buffer.length) {
       const count = writeSync(fd, buffer, written, buffer.length - written);
-      if (count <= 0) throw new Error('Evaluator evidence write made no progress');
+      if (count <= 0) throw new Error('Workspace atomic write made no progress');
       written += count;
     }
     try {
@@ -538,15 +501,11 @@ export function safeWriteUnderRoot(
     }
     closeSync(fd);
     closed = true;
-    // Revalidate the parent chain immediately before rename; the temp file itself is already
-    // pinned inside the trusted root by the post-open identity check above.
     assertSafeDirectoryChainLegacy(root, dirRel, true);
     try {
       const existing = lstatSync(absPath);
       if (existing.isSymbolicLink() || !existing.isFile()) {
-        throw evidencePathViolation(
-          'Evaluator write target cannot be a symbolic link or non-regular file',
-        );
+        throw pathViolation('Workspace write target cannot be a symbolic link or non-regular file');
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -560,12 +519,12 @@ export function safeWriteUnderRoot(
         renamed.dev !== tempIdentity.dev ||
         renamed.ino !== tempIdentity.ino
       ) {
-        throw evidencePathViolation('Evaluator write target changed during validation');
+        throw pathViolation('Workspace write target changed during validation');
       }
       const realRoot = realpathSync(root);
       const realTarget = realpathSync(absPath);
       if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
-        throw evidencePathViolation('Evaluator write target escaped its trusted root');
+        throw pathViolation('Workspace write target escaped its trusted root');
       }
     }
   } catch (error) {
@@ -585,55 +544,7 @@ export function safeWriteUnderRoot(
   }
 }
 
-export function safeWriteEvidence(
-  evidenceDirAbs: string,
-  relPath: string,
-  data: string | Buffer,
-  mode = 0o660,
-): void {
-  safeWriteUnderRoot(evidenceDirAbs, relPath, data, mode);
-}
-
-export function safeReadEvidenceIfExists(
-  evidenceDirAbs: string,
-  relPath: string,
-  maxBytes = MAX_EVIDENCE_LOG_READ_BYTES,
-): Buffer | null {
-  return safeReadUnderRootIfExists(evidenceDirAbs, relPath, maxBytes);
-}
-
-export function rootFor(
-  artifactDirAbs: string,
-  evidenceDirAbs: string,
-  input: 'artifact' | 'evidence' | 'scratch_logs',
-): {
-  readonly rootAbs: string;
-  readonly prefixes: readonly string[];
-} {
-  if (input === 'artifact') {
-    return { rootAbs: artifactDirAbs, prefixes: ['/artifact'] };
-  }
-  if (input === 'evidence') {
-    return { rootAbs: evidenceDirAbs, prefixes: ['/evidence'] };
-  }
-  return {
-    rootAbs: join(evidenceDirAbs, 'logs'),
-    prefixes: ['/scratch/logs', '/evidence/logs'],
-  };
-}
-
-export function dataRelativeFor(
-  artifactSubdir: string,
-  evidenceSubdir: string,
-  root: 'artifact' | 'evidence' | 'scratch_logs',
-  rel: string,
-): string {
-  if (root === 'artifact') return `${artifactSubdir}/${rel}`;
-  if (root === 'evidence') return `${evidenceSubdir}/${rel}`;
-  return `${evidenceSubdir}/logs/${rel}`;
-}
-
-export function walkArtifactFiles(rootAbs: string, limit = 5_000): string[] {
+export function walkWorkspaceRegularFiles(rootAbs: string, limit = 5_000): string[] {
   const out: string[] = [];
   const visit = (dirAbs: string, relDir: string): void => {
     if (out.length >= limit) return;

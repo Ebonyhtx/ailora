@@ -32,8 +32,6 @@ export function testPresentationText(input: {
       return input.isInteractiveApp
         ? `这次「${title}」我还没能稳妥地做完，不想把没整理好的东西直接塞给你。我先停在这里；你说一声，我再重新整理一版。`
         : `这次「${title}」没能顺利完成。我先停在这里，没把半成品当成结果交给你；你说一声，我再接着处理。`;
-    case 'verifier_unavailable':
-      return `这次「${title}」我没能完成最后一道核对，所以暂时不把它当作已经确认好的成品交给你；你愿意先收下，还是等我稍后再试一次？`;
     case 'billing_pause':
       return `这次「${title}」停在额度不足这里了，已经完成的部分我都留着；充值后跟我说一声，我就接着做。`;
     case 'needs_user_decision':
