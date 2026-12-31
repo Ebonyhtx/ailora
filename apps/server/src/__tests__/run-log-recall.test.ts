@@ -108,7 +108,7 @@ describe('ADR-0078 recall_run_logs registry and schema', () => {
     expect(toolsForProfileNames('main')).toContain('recall_episodes');
     expect(toolsForProfileNames('main')).toContain('recall_run_logs');
     expect(toolsForProfileNames('main')).toContain('present_setup_card');
-    expect(toolsForProfileNames('worker')).toHaveLength(32);
+    expect(toolsForProfileNames('worker')).toHaveLength(34);
     expect(toolsForProfileNames('worker')).not.toContain('recall_run_logs');
     expect(toolsForProfileNames('verifier')).toHaveLength(11);
     expect(toolsForProfileNames('verifier')).not.toContain('recall_run_logs');

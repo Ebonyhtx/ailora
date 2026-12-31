@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { CheckpointKindSchema } from './checkpoints.js';
 import { AiloraError } from './errors.js';
 import {
+  DeliveryModeSchema,
   KnownArtifactKindSchema,
   RouteBriefFlagsSchema,
   VerifyDepthSchema,
@@ -159,6 +160,7 @@ export type ProjectAppSpec = z.infer<typeof ProjectAppSpecSchema>;
 export const DelegateWorkerInputSchema = z
   .object({
     goal: z.string().min(1).max(4000),
+    delivery_mode: DeliveryModeSchema.optional(),
     project_apps: z.array(ProjectAppSpecSchema).min(1).max(8).optional(),
     constraints: z.array(z.string().min(1).max(300)).max(12).optional(),
     acceptance_criteria: z.array(z.string().min(1).max(300)).max(8).optional(),
@@ -167,11 +169,9 @@ export const DelegateWorkerInputSchema = z
     artifact_kinds: z.array(KnownArtifactKindSchema).max(24).optional(),
     style_notes: z.array(z.string().min(1).max(500)).max(12).optional(),
     external_commitment: z.boolean().optional(),
-    verify_depth: VerifyDepthSchema.optional().describe(
-      "Default 'auto' (Layer-0 + headless Chromium check). Set 'deep' ONLY for multi-file codebases/bundles or explicit user audit requests; omit/'auto' for single-file apps or docs.",
-    ),
+    verify_depth: VerifyDepthSchema.optional().describe("'auto'|'deep'"),
     route_flags: RouteBriefFlagsSchema.optional().describe(
-      'Set ONLY for multi-deliverable cross_artifact_consistency or external_fact_check; omit for single-file apps/docs.',
+      'cross_artifact_consistency|external_fact_check',
     ),
     human_judgment_criteria: z.array(z.string().min(1).max(500)).max(24).optional(),
     human_checkpoints: z

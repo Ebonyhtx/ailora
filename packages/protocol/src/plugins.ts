@@ -174,11 +174,37 @@ export const AgentPluginMcpFileSchema = z
 
 export type AgentPluginMcpFile = z.infer<typeof AgentPluginMcpFileSchema>;
 
+export const PluginPackageFormatSchema = z.enum(['agent_plugin_v1', 'agentskills_dir_v1']);
+export type PluginPackageFormat = z.infer<typeof PluginPackageFormatSchema>;
+
+/**
+ * Open-standard `agentskills.io` `SKILL.md` YAML frontmatter contract (ADR-0122).
+ * Structural safety (directory-tree SHA-256, non-wildcard allowed tools, explicit egress domains)
+ * is enforced by the host vetting pipeline on top of this schema.
+ */
+export const AgentSkillFrontmatterSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    description: z.string().trim().min(1).max(1024),
+    license: z.string().trim().min(1).max(120).optional(),
+    compatibility: z.string().trim().min(1).max(500).optional(),
+    metadata: z.record(z.string().min(1).max(80), z.string().max(500)).optional(),
+    'allowed-tools': z
+      .union([z.string().trim().min(1).max(2000), z.array(z.string().min(1).max(80)).max(64)])
+      .optional(),
+    allowed_tools: z.array(z.string().min(1).max(80)).max(64).optional(),
+    'egress-domains': z.array(z.string().min(1).max(253)).max(32).optional(),
+    egress_domains: z.array(z.string().min(1).max(253)).max(32).optional(),
+  })
+  .passthrough();
+export type AgentSkillFrontmatter = z.infer<typeof AgentSkillFrontmatterSchema>;
+
 export const PluginSourceTypeSchema = z.enum([
   'builtin',
   'url',
   'upload',
   'directory',
+  'git',
   'conversation',
   'direct_mcp',
   'legacy-mcp',
@@ -212,8 +238,10 @@ const DirectMcpOAuthSchema = z
   })
   .strict();
 
+const DirectMcpEnvKeySchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/);
+
 const DirectMcpEnvSchema = z
-  .record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/), z.string().max(4096))
+  .record(DirectMcpEnvKeySchema, z.string().max(4096))
   .refine((env) => Object.entries(env).every(([key, value]) => isSafeMcpEnvValue(key, value)), {
     message: 'MCP env may contain only non-secret values or cred:// credential handles',
   });
@@ -224,6 +252,132 @@ const DirectMcpHeadersSchema = z
     (headers) => Object.entries(headers).every(([key, value]) => isSafeMcpHeaderValue(key, value)),
     { message: 'MCP headers may contain only non-secret values or cred:// credential handles' },
   );
+
+/** Lookahead-free server name pattern safe for model-facing tool JSON schemas. */
+const DIRECT_MCP_PROPOSAL_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,79}$/;
+
+export const DirectMcpProposalNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(80)
+  .regex(
+    DIRECT_MCP_PROPOSAL_NAME_PATTERN,
+    'MCP server name must start with a letter or digit and contain only letters, digits, spaces, ., _, or -',
+  );
+
+const SHELL_METACHAR_RE = /[;&|`$<>]/;
+
+const DirectMcpCommandSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(512)
+  .refine(
+    (value) => !value.includes('\0') && !value.includes('\r') && !value.includes('\n'),
+    'MCP command must not contain NUL or newline characters',
+  )
+  .refine(
+    (value) => !SHELL_METACHAR_RE.test(value),
+    'MCP stdio command must be an executable path/name without shell metacharacters (shell: false)',
+  );
+
+const DirectMcpRemoteUrlSchema = z
+  .string()
+  .url()
+  .max(2048)
+  .refine(
+    (value) => value.startsWith('https://') || value.startsWith('http://'),
+    'MCP remote URL must use http:// or https://',
+  );
+
+const DirectMcpProposalAuthSchema = z
+  .object({
+    mode: z.enum(['none', 'surrogate_header', 'oauth2_pkce']).default('none'),
+    credential_handle: CredentialHandleSchema.optional(),
+    oauth: DirectMcpOAuthSchema.optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.mode === 'oauth2_pkce' && !val.oauth) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['oauth'],
+        message: 'oauth config with pkce_s256=true is required when auth.mode is oauth2_pkce',
+      });
+    }
+  });
+
+export const DirectMcpStdioProposalSchema = z
+  .object({
+    transport: z.literal('stdio'),
+    name: DirectMcpProposalNameSchema,
+    command: DirectMcpCommandSchema,
+    args: z.array(z.string().max(4096)).max(64).default([]),
+    cwd: z
+      .string()
+      .min(1)
+      .max(1024)
+      .refine((v) => !v.includes('\0'), 'Invalid cwd')
+      .optional(),
+    env: DirectMcpEnvSchema.optional(),
+    env_handles: z.record(DirectMcpEnvKeySchema, CredentialHandleSchema).optional(),
+    default_risk_tier: RiskTierSchema.default('medium'),
+    elicitation_policy: z.enum(['deny', 'approval_gated']).default('approval_gated'),
+  })
+  .strict();
+export type DirectMcpStdioProposal = z.infer<typeof DirectMcpStdioProposalSchema>;
+
+export const DirectMcpStreamableHttpProposalSchema = z
+  .object({
+    transport: z.literal('streamable_http'),
+    name: DirectMcpProposalNameSchema,
+    url: DirectMcpRemoteUrlSchema,
+    headers: DirectMcpHeadersSchema.optional(),
+    headers_handles: z.record(z.string().min(1).max(120), CredentialHandleSchema).optional(),
+    auth: DirectMcpProposalAuthSchema.optional(),
+    allowlist: z.array(z.string().min(1).max(200)).max(24).optional(),
+    protocol_version: z
+      .string()
+      .regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)
+      .optional(),
+    stateless: z.boolean().optional(),
+    default_risk_tier: RiskTierSchema.default('medium'),
+    elicitation_policy: z.enum(['deny', 'approval_gated']).default('approval_gated'),
+  })
+  .strict();
+export type DirectMcpStreamableHttpProposal = z.infer<typeof DirectMcpStreamableHttpProposalSchema>;
+
+export const DirectMcpSseProposalSchema = z
+  .object({
+    transport: z.literal('sse'),
+    name: DirectMcpProposalNameSchema,
+    url: DirectMcpRemoteUrlSchema,
+    headers: DirectMcpHeadersSchema.optional(),
+    headers_handles: z.record(z.string().min(1).max(120), CredentialHandleSchema).optional(),
+    auth: DirectMcpProposalAuthSchema.optional(),
+    allowlist: z.array(z.string().min(1).max(200)).max(24).optional(),
+    protocol_version: z
+      .string()
+      .regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)
+      .optional(),
+    default_risk_tier: RiskTierSchema.default('medium'),
+    elicitation_policy: z.enum(['deny', 'approval_gated']).default('approval_gated'),
+  })
+  .strict();
+export type DirectMcpSseProposal = z.infer<typeof DirectMcpSseProposalSchema>;
+
+/**
+ * ADR-0122 strict chat proposal contract for registering a direct MCP server via a single
+ * out-of-band confirmation card (`manage_plugin(action="register_mcp")`). Raw secrets are
+ * structurally rejected: sensitive credentials may only be referenced via `cred://` handles.
+ */
+export const DirectMcpProposalSchema = z.discriminatedUnion('transport', [
+  DirectMcpStdioProposalSchema,
+  DirectMcpStreamableHttpProposalSchema,
+  DirectMcpSseProposalSchema,
+]);
+export type DirectMcpProposal = z.infer<typeof DirectMcpProposalSchema>;
 
 /**
  * Direct user-configured MCP server create payload (ADR-0093).
@@ -369,6 +523,7 @@ export const PluginRecordSchema = z
     display_name: z.string().min(1).max(160),
     description: z.string().max(4000),
     version: z.string().min(1).max(64),
+    package_format: PluginPackageFormatSchema.optional(),
     source_type: PluginSourceTypeSchema,
     source_ref: z.string().nullable().optional(),
     archive_sha256: z.string().nullable().optional(),
@@ -391,7 +546,8 @@ export type PluginDetail = z.infer<typeof PluginDetailSchema>;
 
 export const PluginImportRequestSchema = z
   .object({
-    source: z.enum(['url', 'upload', 'directory']),
+    source: z.enum(['url', 'upload', 'directory', 'git']),
+    package_format: PluginPackageFormatSchema.optional(),
     url: z.string().url().max(2048).optional(),
     sha256: z
       .string()
@@ -400,6 +556,30 @@ export const PluginImportRequestSchema = z
     filename: z.string().min(1).max(255).optional(),
     archive_base64: z.string().min(1).optional(),
     directory_path: z.string().min(1).max(2048).optional(),
+    git_url: z
+      .string()
+      .url()
+      .max(2048)
+      .refine((value) => value.startsWith('https://'), 'Git import URL must use HTTPS')
+      .optional(),
+    git_ref: z.string().min(1).max(200).optional(),
+    git_subpath: z
+      .string()
+      .min(1)
+      .max(500)
+      .refine(
+        (value) =>
+          !value.startsWith('/') &&
+          !value.includes('\\') &&
+          !value.includes('\0') &&
+          !value.split('/').some((seg) => seg === '' || seg === '.' || seg === '..'),
+        'git_subpath must be a clean relative path',
+      )
+      .optional(),
+    commit_sha: z
+      .string()
+      .regex(/^[a-f0-9]{7,40}$/)
+      .optional(),
   })
   .strict();
 export type PluginImportRequest = z.infer<typeof PluginImportRequestSchema>;
@@ -476,10 +656,74 @@ export const PluginInstallSourceSchema = z.discriminatedUnion('kind', [
 ]);
 export type PluginInstallSource = z.infer<typeof PluginInstallSourceSchema>;
 
+/**
+ * ADR-0122 single-card chat install source for open-standard `agentskills.io` directory skills
+ * (local directory, HTTPS git repository, or HTTPS skill archive/SKILL.md URL).
+ */
+export const SkillInstallSourceSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('directory'),
+      local_path: z
+        .string()
+        .min(1)
+        .max(2048)
+        .refine((v) => !v.includes('\0'), 'Invalid local_path'),
+      skill_name: PluginNameSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('git'),
+      git_url: z
+        .string()
+        .url()
+        .max(2048)
+        .refine((value) => value.startsWith('https://'), 'Git skill URL must use HTTPS'),
+      ref: z.string().min(1).max(200).optional(),
+      subpath: z
+        .string()
+        .min(1)
+        .max(500)
+        .refine(
+          (value) =>
+            !value.startsWith('/') &&
+            !value.includes('\\') &&
+            !value.includes('\0') &&
+            !value.split('/').some((seg) => seg === '' || seg === '.' || seg === '..'),
+          'subpath must be a clean relative path',
+        )
+        .optional(),
+      commit_sha: z
+        .string()
+        .regex(/^[a-f0-9]{7,40}$/)
+        .optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('https_skill'),
+      url: z
+        .string()
+        .url()
+        .max(2048)
+        .refine((value) => value.startsWith('https://'), 'Skill URL must use HTTPS'),
+      sha256: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional(),
+      skill_name: PluginNameSchema.optional(),
+    })
+    .strict(),
+]);
+export type SkillInstallSource = z.infer<typeof SkillInstallSourceSchema>;
+
 export const ManagePluginActionSchema = z.enum([
   'list',
   'inspect',
   'request_install',
+  'install_skill',
+  'register_mcp',
   'set_enabled',
   'remove',
   'request_component_approval',
@@ -496,6 +740,8 @@ export const ManagePluginInputSchema = z
     component_key: z.string().min(1).max(120).optional(),
     enabled: z.boolean().optional(),
     source: PluginInstallSourceSchema.optional(),
+    skill_source: SkillInstallSourceSchema.optional(),
+    direct_mcp: DirectMcpProposalSchema.optional(),
   })
   .strict();
 export type ManagePluginInput = z.infer<typeof ManagePluginInputSchema>;

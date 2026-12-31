@@ -126,7 +126,7 @@ describe('ADR-0120 recall_episodes registry, schema, and role boundaries', () =>
 
     expect(toolsForProfileNames('main')).toHaveLength(18);
     expect(toolsForProfileNames('main')).toContain('recall_episodes');
-    expect(toolsForProfileNames('worker')).toHaveLength(32);
+    expect(toolsForProfileNames('worker')).toHaveLength(34);
     expect(toolsForProfileNames('worker')).not.toContain('recall_episodes');
     expect(toolsForProfileNames('verifier')).toHaveLength(11);
     expect(toolsForProfileNames('verifier')).not.toContain('recall_episodes');

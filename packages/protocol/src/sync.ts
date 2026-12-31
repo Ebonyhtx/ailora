@@ -189,6 +189,25 @@ export const SystemNoticeSchema = z
   .strict();
 export type SystemNotice = z.infer<typeof SystemNoticeSchema>;
 
+/** ADR-0122: Direct WS client heartbeat defaults for mobile/proxy liveness detection. */
+export const WS_CLIENT_PING_INTERVAL_MS = 25_000;
+export const WS_CLIENT_PONG_TIMEOUT_MS = 10_000;
+
+/** Client -> Server frames on `/ws` (heartbeat ping). */
+export const WsClientFrameSchema = z.discriminatedUnion('type', [
+  z
+    .object({
+      type: z.literal('ping'),
+      ts: z.number().int().nonnegative().optional(),
+    })
+    .strict(),
+]);
+export type WsClientFrame = z.infer<typeof WsClientFrameSchema>;
+
+/** ADR-0122: Explicit terminal close reason for a `chat.delta` (`done: true`) stream frame. */
+export const ChatStreamCloseReasonSchema = z.enum(['completed', 'stopped', 'superseded', 'error']);
+export type ChatStreamCloseReason = z.infer<typeof ChatStreamCloseReasonSchema>;
+
 export const WsServerFrameSchema = z.discriminatedUnion('kind', [
   z
     .object({
@@ -219,6 +238,7 @@ export const WsServerFrameSchema = z.discriminatedUnion('kind', [
       chunk_seq: z.number().int().nonnegative(),
       text: z.string(),
       done: z.boolean(),
+      reason: ChatStreamCloseReasonSchema.optional(),
     })
     .strict(),
   z

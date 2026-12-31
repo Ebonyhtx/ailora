@@ -33,3 +33,4 @@ export * from './worker-runtime.js';
 export * from './a2a.js';
 export * from './recall.js';
 export * from './voice.js';
+export * from './media.js';

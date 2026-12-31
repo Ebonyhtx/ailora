@@ -95,6 +95,36 @@ import {
   SubmitVerdictSchema,
   InspectImageCheckSchema,
   InspectImageFindingSchema,
+  InspectImageToolInputSchema,
+  WorkerInspectImageInputSchema,
+  TranscribeAudioInputSchema,
+  TranscribeAudioResultSchema,
+  DeliveryModeSchema,
+  MAIN_PRESENTATION_MAX_OUTPUT_TOKENS,
+  MAIN_PRESENTATION_TIMEOUT_MS,
+  SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS,
+  WORKER_SANDBOX_INLINE_MAX_LINES,
+  WORKER_SANDBOX_INLINE_MAX_BYTES,
+  WORKER_SANDBOX_INLINE_BUDGET,
+  WORKER_FINISH_SUMMARY_MAX_CHARS,
+  WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS,
+  PluginPackageFormatSchema,
+  AgentSkillFrontmatterSchema,
+  DirectMcpProposalSchema,
+  SkillInstallSourceSchema,
+  ManagePluginActionSchema,
+  ManagePluginInputSchema,
+  SkillMountSchema,
+  SANDBOX_SKILLS_MOUNT_ROOT,
+  SANDBOX_SKILLS_ENV_VAR,
+  BrokerExecRequestSchema,
+  buildBrokerExecApprovalPayload,
+  buildBrokerJobStartApprovalPayload,
+  WsClientFrameSchema,
+  ChatStreamCloseReasonSchema,
+  WS_CLIENT_PING_INTERVAL_MS,
+  WS_CLIENT_PONG_TIMEOUT_MS,
+  CANONICAL_SKILL_TOOL_NAMES,
   isActiveVerificationRoute,
   isLegacyVerificationRoute,
   RouteDecisionSchema,
@@ -1055,10 +1085,14 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
         'browser',
         'mcp_call',
         'mcp_list_tools',
+        'inspect_image',
+        'transcribe_audio',
         'update_plan',
         'finish',
       ]),
     );
+    expect(mainTools).toHaveLength(18);
+    expect(workerTools).toHaveLength(34);
     for (const denied of [
       'spawn_subagent',
       'list_children',
@@ -4057,5 +4091,378 @@ describe('@ailora/protocol ADR-0116 contract tightening, source_code, compact ic
     expect(text).toContain('window.ailoraBoard.storage');
     expect(text).toContain('persists across reloads');
     expect(text).toContain('isolated verification browser');
+  });
+});
+
+describe('@ailora/protocol ADR-0122 coherent presentation, multimodal CodeAct, skills & transport contracts', () => {
+  it('validates DeliveryModeSchema, SubagentHandoff internal_findings, and worker finish schema (Pillar A)', () => {
+    expect(DeliveryModeSchema.options).toEqual(['conclusion_only', 'deliverables']);
+    expect(MAIN_PRESENTATION_MAX_OUTPUT_TOKENS).toBe(4_096);
+    expect(MAIN_PRESENTATION_TIMEOUT_MS).toBe(60_000);
+    expect(SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS).toBe(24_000);
+    expect(WORKER_FINISH_SUMMARY_MAX_CHARS).toBe(24_000);
+    expect(WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS).toBe(24_000);
+
+    expect(
+      DelegateWorkerInputSchema.safeParse({
+        goal: 'Research topic and summarize key findings in chat',
+        delivery_mode: 'conclusion_only',
+      }).success,
+    ).toBe(true);
+    expect(
+      DelegateWorkerInputSchema.safeParse({
+        goal: 'Bad mode',
+        delivery_mode: 'auto_publish',
+      }).success,
+    ).toBe(false);
+
+    const brief = buildVerificationBrief({
+      deliveryMode: 'conclusion_only',
+      deliverableCount: 0,
+    });
+    expect(brief.delivery_mode).toBe('conclusion_only');
+    expect(VerificationBriefSchema.safeParse({ delivery_mode: 'deliverables' }).success).toBe(true);
+
+    const handoff = {
+      handoff_id: 'ho_adr0122',
+      run_id: 'run_adr0122',
+      role: 'worker' as const,
+      status: 'completed' as const,
+      brief: {
+        goal: 'Investigate video claims',
+        constraints: [],
+        expected_deliverables: [],
+        acceptance_criteria: [],
+        workspace_ref: 'tasks/run_adr0122',
+        verification_route: 'none' as const,
+        trigger_reasons: ['no_deliverable_no_external_commitment' as const],
+      },
+      artifacts: [],
+      acceptance_evidence: [],
+      unresolved: [],
+      retry: { attempt: 0, max_attempts: 2, cost_usd: 0.02, idempotency_keys: [] },
+      resume_state: { completed_steps: [], artifacts_so_far: [] },
+      internal_findings: '## Findings\n- Verified source A\n- Verified source B',
+      delivery_mode: 'conclusion_only' as const,
+      presentation_context: {
+        title: 'Video analysis',
+        deliverable_titles: [],
+        has_deliverables: false,
+        is_interactive_app: false,
+        user_safe_notes: [],
+      },
+    };
+    expect(SubagentHandoffSchema.safeParse(handoff).success).toBe(true);
+    expect(
+      SubagentHandoffSchema.safeParse({
+        ...handoff,
+        internal_findings: 'x'.repeat(SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS + 1),
+      }).success,
+    ).toBe(false);
+
+    const finishDef = getToolDefinition('finish')!;
+    expect(
+      finishDef.inputSchema.safeParse({
+        summary: 'a'.repeat(5_000),
+        internal_findings: 'b'.repeat(8_000),
+      }).success,
+    ).toBe(true);
+    expect(
+      finishDef.inputSchema.safeParse({
+        summary: 'a'.repeat(WORKER_FINISH_SUMMARY_MAX_CHARS + 1),
+      }).success,
+    ).toBe(false);
+  });
+
+  it('opens inspect_image to worker+verifier, registers local transcribe_audio, and sets 200-line/12KiB sandbox inline budget (Pillar B)', () => {
+    expect(toolsForProfileNames('main')).toHaveLength(18);
+    expect(toolsForProfileNames('worker')).toHaveLength(34);
+    expect(toolsForProfileNames('verifier')).toHaveLength(11);
+
+    expect(isToolAllowedForRole('worker', 'inspect_image')).toBe(true);
+    expect(isToolAllowedForRole('verifier', 'inspect_image')).toBe(true);
+    expect(isToolAllowedForRole('main', 'inspect_image')).toBe(false);
+
+    expect(isToolAllowedForRole('worker', 'transcribe_audio')).toBe(true);
+    expect(isToolAllowedForRole('verifier', 'transcribe_audio')).toBe(false);
+    expect(isToolAllowedForRole('main', 'transcribe_audio')).toBe(false);
+
+    expect(CANONICAL_SKILL_TOOL_NAMES.has('inspect_image')).toBe(true);
+    expect(CANONICAL_SKILL_TOOL_NAMES.has('transcribe_audio')).toBe(true);
+
+    expect(WORKER_SANDBOX_INLINE_MAX_LINES).toBe(200);
+    expect(WORKER_SANDBOX_INLINE_MAX_BYTES).toBe(12_288);
+    expect(WORKER_SANDBOX_INLINE_BUDGET).toEqual({ max_lines: 200, max_bytes: 12_288 });
+
+    // Worker image input succeeds cleanly while verifier objective-only defect strictness stays intact.
+    expect(
+      WorkerInspectImageInputSchema.safeParse({
+        path: 'frames/keyframe_01.jpg',
+        question: 'Read the chart axes and visible title text.',
+      }).success,
+    ).toBe(true);
+    expect(
+      InspectImageToolInputSchema.safeParse({
+        path: 'frames/keyframe_01.jpg',
+        question: 'OCR slide text',
+      }).success,
+    ).toBe(true);
+    expect(
+      InspectImageToolInputSchema.safeParse({
+        source: { artifact_path: 'screenshot.png' },
+        checks: ['blank', 'layout_overflow'],
+      }).success,
+    ).toBe(true);
+    expect(
+      InspectImageToolInputSchema.safeParse({
+        source: { artifact_path: 'screenshot.png' },
+        checks: ['aesthetic'],
+      }).success,
+    ).toBe(false);
+    expect(InspectImageToolInputSchema.safeParse({}).success).toBe(false);
+
+    const transcribeParsed = TranscribeAudioInputSchema.parse({
+      path: 'media/clip.mp4',
+      language: 'zh',
+      output_path: 'transcripts/clip.txt',
+    });
+    expect(transcribeParsed.segment_seconds).toBe(60);
+    expect(transcribeParsed.max_duration_seconds).toBe(1800);
+    expect(
+      TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', segment_seconds: 2 }).success,
+    ).toBe(false);
+    expect(
+      TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', max_duration_seconds: 7200 })
+        .success,
+    ).toBe(false);
+    expect(
+      TranscribeAudioResultSchema.safeParse({
+        ok: true,
+        path: 'media/clip.mp4',
+        duration_sec: 124.5,
+        engine: 'local_sherpa_onnx',
+        segments: [{ start_sec: 0, end_sec: 60, text: '你好世界' }],
+        transcript: '[00:00-01:00] 你好世界',
+      }).success,
+    ).toBe(true);
+    expect(
+      TranscribeAudioResultSchema.safeParse({
+        ok: false,
+        unavailable: true,
+        unavailable_reason: 'asr_models_missing',
+        error: 'Local ASR models are not installed.',
+      }).success,
+    ).toBe(true);
+  });
+
+  it('validates agentskills.io skills, DirectMcpProposal cred:// isolation, manage_plugin extensions, and skill_mounts signing (Pillar C)', () => {
+    expect(PluginPackageFormatSchema.options).toEqual(['agent_plugin_v1', 'agentskills_dir_v1']);
+    expect(
+      AgentSkillFrontmatterSchema.safeParse({
+        name: 'media-understanding',
+        description: 'Inspect images and transcribe local media.',
+        'allowed-tools': 'read glob grep shell inspect_image transcribe_audio',
+      }).success,
+    ).toBe(true);
+
+    expect(ManagePluginActionSchema.options).toContain('install_skill');
+    expect(ManagePluginActionSchema.options).toContain('register_mcp');
+
+    expect(
+      SkillInstallSourceSchema.safeParse({
+        kind: 'directory',
+        local_path: 'skills/media-understanding',
+      }).success,
+    ).toBe(true);
+    expect(
+      SkillInstallSourceSchema.safeParse({
+        kind: 'git',
+        git_url: 'https://github.com/example/skills.git',
+        ref: 'main',
+        subpath: 'skills/pdf',
+      }).success,
+    ).toBe(true);
+    expect(
+      SkillInstallSourceSchema.safeParse({
+        kind: 'git',
+        git_url: 'http://insecure.example.com/repo.git',
+      }).success,
+    ).toBe(false);
+    expect(
+      SkillInstallSourceSchema.safeParse({
+        kind: 'git',
+        git_url: 'https://github.com/example/skills.git',
+        subpath: '../escape',
+      }).success,
+    ).toBe(false);
+
+    // DirectMcpProposal accepts stdio/streamable_http/sse with cred:// handles and rejects raw secrets & shell metachars.
+    expect(
+      DirectMcpProposalSchema.safeParse({
+        transport: 'stdio',
+        name: 'local-notes',
+        command: 'npx',
+        args: ['-y', '@example/notes-mcp'],
+        env: { NODE_ENV: 'production' },
+        env_handles: { NOTES_API_KEY: 'cred://mcp_notes_key' },
+      }).success,
+    ).toBe(true);
+    expect(
+      DirectMcpProposalSchema.safeParse({
+        transport: 'stdio',
+        name: 'bad-cmd',
+        command: 'sh -c "rm -rf /" && echo hi',
+      }).success,
+    ).toBe(false);
+    expect(
+      DirectMcpProposalSchema.safeParse({
+        transport: 'stdio',
+        name: 'bad-secret',
+        command: 'npx',
+        env_handles: { API_KEY: 'sk-1234567890abcdefghijklmnopqrstuv' },
+      }).success,
+    ).toBe(false);
+    expect(
+      DirectMcpProposalSchema.safeParse({
+        transport: 'streamable_http',
+        name: 'remote-docs',
+        url: 'https://mcp.example.com/v1',
+        headers_handles: { Authorization: 'cred://mcp_remote_docs' },
+        auth: { mode: 'surrogate_header', credential_handle: 'cred://mcp_remote_docs' },
+      }).success,
+    ).toBe(true);
+    expect(
+      DirectMcpProposalSchema.safeParse({
+        transport: 'sse',
+        name: 'raw-secret-rejected',
+        url: 'https://mcp.example.com/sse',
+        api_key: 'sk-raw-secret',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      ManagePluginInputSchema.safeParse({
+        action: 'install_skill',
+        skill_source: { kind: 'https_skill', url: 'https://example.com/skill.zip' },
+      }).success,
+    ).toBe(true);
+    expect(
+      ManagePluginInputSchema.safeParse({
+        action: 'register_mcp',
+        direct_mcp: {
+          transport: 'streamable_http',
+          name: 'docs',
+          url: 'https://mcp.example.com/http',
+        },
+      }).success,
+    ).toBe(true);
+
+    // SkillMountSchema + conditional HMAC payload binding (legacy payloads remain byte-identical).
+    expect(SANDBOX_SKILLS_MOUNT_ROOT).toBe('/skills');
+    expect(SANDBOX_SKILLS_ENV_VAR).toBe('AILORA_SKILLS_DIR');
+    expect(
+      SkillMountSchema.safeParse({
+        plugin_name: 'media-pack',
+        skill_key: 'media-understanding',
+      }).success,
+    ).toBe(true);
+    expect(
+      SkillMountSchema.safeParse({
+        plugin_name: 'media-pack',
+        skill_key: '../escape',
+      }).success,
+    ).toBe(false);
+    expect(
+      SkillMountSchema.safeParse({
+        plugin_name: 'media-pack',
+        skill_key: 'media-understanding',
+        read_only: false,
+      }).success,
+    ).toBe(false);
+
+    const baseReq = {
+      job_id: 'job_skill_1',
+      run_id: 'run_skill_1',
+      image: 'ghcr.io/ebonyhtx/ailora-sandbox:latest',
+      command: ['sh', '-c', 'ls /skills'],
+      env_safe: {},
+      workspace_subdir: 'tasks/run_skill_1',
+      use_case: 'worker_shell_exec',
+      approval_id: 'apr_1',
+      approval_expires_at_ms: 1_900_000_000_000,
+    };
+    const withoutSkills = buildBrokerExecApprovalPayload(baseReq);
+    expect(withoutSkills).not.toContain('skill_mounts');
+    const withSkillsA = buildBrokerExecApprovalPayload({
+      ...baseReq,
+      skill_mounts: [
+        { plugin_name: 'b-plug', skill_key: 's2', read_only: true },
+        { plugin_name: 'a-plug', skill_key: 's1', read_only: true },
+      ],
+    });
+    const withSkillsB = buildBrokerExecApprovalPayload({
+      ...baseReq,
+      skill_mounts: [
+        { plugin_name: 'a-plug', skill_key: 's1', read_only: true },
+        { plugin_name: 'b-plug', skill_key: 's2', read_only: true },
+      ],
+    });
+    expect(withSkillsA).toContain('skill_mounts');
+    expect(withSkillsA).toBe(withSkillsB);
+    expect(
+      BrokerExecRequestSchema.safeParse({
+        ...baseReq,
+        approval_token: 'a'.repeat(64),
+        skill_mounts: [{ plugin_name: 'a-plug', skill_key: 's1' }],
+      }).success,
+    ).toBe(true);
+    expect(
+      buildBrokerJobStartApprovalPayload({
+        ...baseReq,
+        skill_mounts: [{ plugin_name: 'a-plug', skill_key: 's1', read_only: true }],
+      }),
+    ).toContain('skill_mounts');
+  });
+
+  it('validates WS client ping, chat.delta superseded close reason, and retryable ERR_TURN_RESPONSE_INVALID (Pillar D)', () => {
+    expect(WS_CLIENT_PING_INTERVAL_MS).toBe(25_000);
+    expect(WS_CLIENT_PONG_TIMEOUT_MS).toBe(10_000);
+    expect(WsClientFrameSchema.safeParse({ type: 'ping' }).success).toBe(true);
+    expect(WsClientFrameSchema.safeParse({ type: 'ping', ts: 1735600000000 }).success).toBe(true);
+    expect(WsClientFrameSchema.safeParse({ type: 'unknown' }).success).toBe(false);
+
+    expect(ChatStreamCloseReasonSchema.options).toEqual([
+      'completed',
+      'stopped',
+      'superseded',
+      'error',
+    ]);
+    expect(
+      WsServerFrameSchema.safeParse({
+        kind: 'chat.delta',
+        stream_id: 'stm_1',
+        thread_id: 'thread_main',
+        chunk_seq: 4,
+        text: '',
+        done: true,
+        reason: 'superseded',
+      }).success,
+    ).toBe(true);
+    expect(
+      WsServerFrameSchema.safeParse({
+        kind: 'chat.delta',
+        stream_id: 'stm_1',
+        thread_id: 'thread_main',
+        chunk_seq: 4,
+        text: '',
+        done: true,
+        reason: 'bogus',
+      }).success,
+    ).toBe(false);
+
+    expect(AiloraErrorCodeSchema.safeParse('ERR_TURN_RESPONSE_INVALID').success).toBe(true);
+    const err = new AiloraError('ERR_TURN_RESPONSE_INVALID', 'Empty invalid turn response');
+    expect(err.retryable).toBe(true);
+    expect(err.httpStatus).toBe(502);
   });
 });

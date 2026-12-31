@@ -12,6 +12,11 @@ export const MAIN_SIMPLE_PRESENTATION_TIMEOUT_MS = 30_000;
 export const MAIN_SIMPLE_PRESENTATION_MAX_OUTPUT_TOKENS = 300;
 export const MAIN_ACCEPTANCE_TIMEOUT_MS = 60_000;
 export const MAIN_ACCEPTANCE_MAX_OUTPUT_TOKENS = 600;
+/** ADR-0122: Main-thread contextual presentation takeover budget (replaces 800-char sidecar cap). */
+export const MAIN_PRESENTATION_TIMEOUT_MS = 60_000;
+export const MAIN_PRESENTATION_MAX_OUTPUT_TOKENS = 4_096;
+/** ADR-0122: Structured private internal findings cap carried inside SubagentHandoff for main. */
+export const SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS = 24_000;
 export const WORKER_HEARTBEAT_INTERVAL_MS = 30_000;
 export const WORKER_STALL_TIMEOUT_MS = 120_000;
 export const PREVIOUS_ROUTE_MAPPING_VERSION = '2026-12-16.v1' as const;
@@ -651,12 +656,21 @@ export const VerifyDepthSchema = z.enum(['auto', 'deep']);
 export type VerifyDepth = z.infer<typeof VerifyDepthSchema>;
 
 /**
+ * ADR-0122 explicit separation between conclusion-only research/analysis runs (answered directly
+ * in main dialogue without publishing workspace scratch files into Collection) and explicit
+ * deliverable-producing runs (files or interactive apps).
+ */
+export const DeliveryModeSchema = z.enum(['conclusion_only', 'deliverables']);
+export type DeliveryMode = z.infer<typeof DeliveryModeSchema>;
+
+/**
  * Structured brief persisted with a Run and passed to the server route derivation. Structured
  * criteria are deliberately loose here so malformed declared predicates reach route derivation
  * and map to R-COMPLEX-FC-01 (fail-closed) instead of being silently ignored.
  */
 export const VerificationBriefSchema = z
   .object({
+    delivery_mode: DeliveryModeSchema.optional(),
     deliverable_count: z.number().int().min(0).max(24).optional(),
     artifact_kind: z.string().max(64).optional(),
     artifact_kinds: z.array(z.string().max(64)).max(24).optional(),
@@ -678,6 +692,7 @@ export type VerificationBrief = z.infer<typeof VerificationBriefSchema>;
  */
 export const SteerVerificationBriefSchema = z
   .object({
+    delivery_mode: DeliveryModeSchema.optional(),
     deliverable_count: z.number().int().min(0).max(24).optional(),
     artifact_kind: z.string().max(64).optional(),
     artifact_kinds: z.array(z.string().max(64)).max(24).optional(),
@@ -779,6 +794,7 @@ export const RouteDecisionSchema = z
 export type RouteDecision = z.infer<typeof RouteDecisionSchema>;
 
 export interface RouteBriefInput {
+  readonly delivery_mode?: DeliveryMode | undefined;
   readonly deliverable_count?: number | undefined;
   readonly artifact_kind?: string | undefined;
   readonly artifact_kinds?: readonly (string | null | undefined)[] | undefined;
@@ -1078,6 +1094,7 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
 }
 
 export function buildVerificationBrief(input: {
+  readonly deliveryMode?: DeliveryMode | undefined;
   readonly deliverableCount: number;
   readonly artifactKind?: string | undefined;
   readonly artifactKinds?: readonly string[] | undefined;
@@ -1090,6 +1107,9 @@ export function buildVerificationBrief(input: {
   readonly humanCheckpoints?: readonly HumanCheckpointDeclaration[] | undefined;
 }): VerificationBrief {
   const brief: Record<string, unknown> = { deliverable_count: input.deliverableCount };
+  if (input.deliveryMode !== undefined) {
+    brief['delivery_mode'] = input.deliveryMode;
+  }
   if (input.artifactKind !== undefined && input.artifactKind.trim()) {
     brief['artifact_kind'] = input.artifactKind.trim();
   }
@@ -1334,6 +1354,10 @@ export const SubagentHandoffSchema = z
     verification_refs: z.array(z.string().max(120)).max(64).optional(),
     checkpoint_refs: z.array(z.string().max(120)).max(16).optional(),
     internal_report_ref: z.string().max(400).optional(),
+    /** ADR-0122: Thorough evidence-backed private findings passed canonically from worker to main. */
+    internal_findings: z.string().max(SUBAGENT_INTERNAL_FINDINGS_MAX_CHARS).optional(),
+    /** ADR-0122: Conclusion-only vs explicit deliverables contract echoed on handoff. */
+    delivery_mode: DeliveryModeSchema.optional(),
     presentation_context: z
       .object({
         title: z.string().min(1).max(240),

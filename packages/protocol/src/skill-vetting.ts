@@ -42,6 +42,8 @@ export const CANONICAL_SKILL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'github',
   'read_skill',
   'save_skill',
+  'inspect_image',
+  'transcribe_audio',
   'finish',
 ]);
 

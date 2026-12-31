@@ -28,6 +28,7 @@ import {
 import { EmailSendInputSchema, PlainEmailAddressSchema } from './email.js';
 import { formatAppDeliveryContractForMain } from './board-html.js';
 import { WorkerRuntimeKindSchema } from './worker-runtime.js';
+import { InspectImageToolInputSchema, TranscribeAudioInputSchema } from './media.js';
 
 /**
  * Unified tool registry (`docs/adr/0034-toolchain-hardening-unified-registry-and-long-horizon-runtime.md`
@@ -75,6 +76,18 @@ export interface WorkerToolContract {
 }
 
 const WORKER_MAX_OUTPUT_BYTES = 51_200;
+
+/** ADR-0122: Worker sandbox inline stdout/stderr budget (full output still spills to `tool-outputs/*`). */
+export const WORKER_SANDBOX_INLINE_MAX_LINES = 200;
+export const WORKER_SANDBOX_INLINE_MAX_BYTES = 12_288;
+export const WORKER_SANDBOX_INLINE_BUDGET: RegistryResultBudget = Object.freeze({
+  max_lines: WORKER_SANDBOX_INLINE_MAX_LINES,
+  max_bytes: WORKER_SANDBOX_INLINE_MAX_BYTES,
+});
+
+/** ADR-0122: Worker `finish` structured internal findings caps for main-thread presentation takeover. */
+export const WORKER_FINISH_SUMMARY_MAX_CHARS = 24_000;
+export const WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS = 24_000;
 
 const DEFAULT_RESULT_BUDGET: RegistryResultBudget = {
   max_lines: 2000,
@@ -193,7 +206,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   // ---------------------------------------------------------------------------
   present_question: conversationTool({
     name: 'present_question',
-    description: 'Show 1 slip (1-4 Qs, >=2 opts). Max 1/turn.',
+    description: '1 slip (1-4 Qs, >=2 opts).',
     inputSchema: z.object({
       card_kind: z.enum(['question', 'form', 'theme']).default('question'),
       title: z.string().min(1).max(120).optional(),
@@ -327,7 +340,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   recall_messages: conversationTool({
     name: 'recall_messages',
-    description: 'Read-only recall of earlier dialogue messages.',
+    description: 'Recall earlier messages.',
     inputSchema: z.object({
       query: z.string().min(1).max(200).optional(),
       message_id: z.string().min(1).max(128).optional(),
@@ -376,7 +389,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   manage_collection_trash: conversationTool({
     name: 'manage_collection_trash',
-    description: 'List/restore trashed Collection items.',
+    description: 'List/restore trash.',
     inputSchema: z.object({
       action: z.enum(['list', 'restore']).default('list'),
       query: z.string().max(120).optional(),
@@ -417,7 +430,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   manage_commitment: conversationTool({
     name: 'manage_commitment',
-    description: 'Manage reminders/agent routines (`auto` shows slip; `track_in_watch` if asked).',
+    description: 'Reminders/routines (`auto` asks; `track_in_watch` if asked).',
     inputSchema: z.object({
       action: z.enum(['create_once', 'create_recurring', 'pause', 'resume']).default('create_once'),
       kind: z.enum(['reminder', 'agent']).default('reminder'),
@@ -449,7 +462,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   manage_plugin: conversationTool({
     name: 'manage_plugin',
-    description: 'Manage skills/MCP plugins (writes ask).',
+    description: 'Manage skills/plugins/MCP (writes ask).',
     inputSchema: z.object({
       action: ManagePluginActionSchema,
       plugin_name: PluginNameSchema.optional(),
@@ -457,6 +470,8 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
       component_key: z.string().min(1).max(120).optional(),
       enabled: z.boolean().optional(),
       source: z.record(z.unknown()).optional(),
+      skill_source: z.record(z.unknown()).optional(),
+      direct_mcp: z.record(z.unknown()).optional(),
     }),
     execution: 'inline',
     read_only: false,
@@ -520,7 +535,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   propose_personality_edit: conversationTool({
     name: 'propose_personality_edit',
-    description: 'Edit IDENTITY/SOUL/USER.md (card if off).',
+    description: 'Edit IDENTITY/SOUL/USER.md.',
     inputSchema: z.object({
       doc_key: z.enum(['IDENTITY.md', 'SOUL.md', 'USER.md']).default('SOUL.md'),
       proposed_content_md: z.string().min(1).max(20_000),
@@ -858,15 +873,30 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   inspect_image: workerTool({
     name: 'inspect_image',
-    description: EVALUATOR_TOOL_DESCRIPTIONS.inspect_image,
-    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.inspect_image,
+    description:
+      'Inspect an image using the configured vision model. For `worker`, pass `{ path, question? }` to read workspace images, screenshots, charts, slides, or video keyframes (OCR/comprehension). For `verifier`, pass `{ source: { artifact_path | evidence_ref }, checks? }` for objective visible defect checks only (never subjective aesthetics). Returns `model_unavailable` honestly when vision is unsupported.',
+    inputSchema: InspectImageToolInputSchema,
     read_only: true,
     mutating: false,
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
     idempotency: 'optional',
-    profiles: ['verifier'],
+    profiles: ['worker', 'verifier'],
+  }),
+
+  transcribe_audio: workerTool({
+    name: 'transcribe_audio',
+    description:
+      'Transcribe a workspace audio or video file locally using host `ffmpeg` and local `sherpa-onnx` ASR into timestamped segments (zero silent cloud fallback). Optionally writes the full transcript to `output_path` inside the workspace. Returns honest `unavailable` when local `ffmpeg` or ASR models are missing.',
+    inputSchema: TranscribeAudioInputSchema,
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    idempotency: 'optional',
+    profiles: ['worker'],
   }),
 
   submit_verdict: workerTool({
@@ -1445,16 +1475,30 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   finish: workerTool({
     name: 'finish',
     description:
-      'Finalize task deliverables, run acceptance self-check, and mark the run ready to conclude. `summary` is a short natural note to the user (one or two sentences about what is ready and where) — never a report, word count, test summary, or process narration. Deliverable files must contain only the finished content the user asked for.',
+      'Finalize task execution and hand thorough, evidence-backed private internal findings back to the main companion (never shown raw to the user). Put complete conclusions, verified facts, key figures, citations/URLs, and caveats in `summary` (or `internal_findings`). Pass `deliverable_paths` ONLY for explicit user-requested deliverable files to publish into Collection (omit for conclusion-only research/analysis; never include scratch scripts, intermediate JSON, logs, or raw downloaded source media); pass `publish_boards` ONLY for verified interactive HTML apps.',
     inputSchema: z.object({
       summary: z
         .string()
         .min(1)
-        .max(2000)
+        .max(WORKER_FINISH_SUMMARY_MAX_CHARS)
         .describe(
-          'One or two natural sentences for the user about what is ready; no word counts, internal bookkeeping, or engineering report.',
+          'Thorough, evidence-backed private internal findings and conclusions for the main companion to synthesize naturally for the user.',
         ),
-      deliverable_paths: z.array(z.string().min(1)).max(24).optional(),
+      internal_findings: z
+        .string()
+        .min(1)
+        .max(WORKER_FINISH_INTERNAL_FINDINGS_MAX_CHARS)
+        .optional()
+        .describe(
+          'Optional extended structured findings, citations, data tables, or caveats handed privately to the main companion.',
+        ),
+      deliverable_paths: z
+        .array(z.string().min(1))
+        .max(24)
+        .optional()
+        .describe(
+          'Workspace-relative paths of final user-requested deliverable files for Collection; omit when no files were requested and never include scratch scripts, temp JSON, or raw downloads.',
+        ),
       publish_boards: z.array(publishBoardTargetSchema).min(1).max(8).optional(),
     }),
     read_only: false,

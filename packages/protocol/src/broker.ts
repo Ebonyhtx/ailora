@@ -124,6 +124,45 @@ export const PluginMountSchema = z
   .strict();
 export type PluginMount = z.infer<typeof PluginMountSchema>;
 
+/** ADR-0122: Canonical read-only skill mount root inside sandboxes and non-bwrap env mapping. */
+export const SANDBOX_SKILLS_MOUNT_ROOT = '/skills' as const;
+export const SANDBOX_SKILLS_ENV_VAR = 'AILORA_SKILLS_DIR' as const;
+
+const SKILL_MOUNT_KEY_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
+
+/**
+ * ADR-0122: Cross-run persistent read-only skill asset mount descriptor.
+ * Mounted read-only (`--ro-bind` / Docker `:ro`) under `/skills/<mount_name>` (or safe read-only
+ * `AILORA_SKILLS_DIR` mapping on non-bwrap hosts) without ever exposing vault, DB, or other runs.
+ */
+export const SkillMountSchema = z
+  .object({
+    plugin_name: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(
+        /^(?=.{1,64}$)(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/,
+        'Invalid plugin name',
+      ),
+    skill_key: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(SKILL_MOUNT_KEY_PATTERN, 'Invalid skill key')
+      .refine((v) => !v.includes('..'), 'Invalid skill key'),
+    mount_name: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(SKILL_MOUNT_KEY_PATTERN, 'Invalid mount name')
+      .refine((v) => !v.includes('..'), 'Invalid mount name')
+      .optional(),
+    read_only: z.literal(true).default(true),
+  })
+  .strict();
+export type SkillMount = z.infer<typeof SkillMountSchema>;
+
 export const SandboxUseCaseSchema = z.string().regex(/^[a-z][a-z0-9_]{2,63}$/);
 
 export const SafeSandboxEnvSchema = z.record(
@@ -170,6 +209,8 @@ export const BrokerExecRequestSchema = z
     egress_allowlist: EgressAllowlistSchema.optional(),
     package_cache: z.boolean().optional(),
     plugin_mount: PluginMountSchema.optional(),
+    /** ADR-0122: Persistent read-only mounted skill directories shared across worker runs. */
+    skill_mounts: z.array(SkillMountSchema).max(32).optional(),
     /** ADR-0069 Phase 3: no /workspace:rw mount; only /artifact:ro, /scratch, /evidence + network none. */
     clean_room: z.boolean().optional(),
     ...BrokerApprovalEnvelopeSchema.shape,
@@ -313,6 +354,20 @@ export function buildBrokerExecApprovalPayload(
           data_quota_mb: resolved.plugin_mount.data_quota_mb ?? null,
         }
       : null,
+    ...(resolved.skill_mounts && resolved.skill_mounts.length > 0
+      ? {
+          skill_mounts: [...resolved.skill_mounts]
+            .map((mount) => ({
+              plugin_name: mount.plugin_name,
+              skill_key: mount.skill_key,
+              mount_name: mount.mount_name ?? mount.skill_key,
+              read_only: true as const,
+            }))
+            .sort((a, b) =>
+              `${a.plugin_name}/${a.skill_key}`.localeCompare(`${b.plugin_name}/${b.skill_key}`),
+            ),
+        }
+      : {}),
     ...(resolved.clean_room === true ? { clean_room: true } : {}),
     use_case: resolved.use_case,
     approval_id: resolved.approval_id,
@@ -354,6 +409,8 @@ export const BrokerJobStartRequestSchema = z
     egress_allowlist: EgressAllowlistSchema.optional(),
     package_cache: z.boolean().optional(),
     plugin_mount: PluginMountSchema.optional(),
+    /** ADR-0122: Persistent read-only mounted skill directories shared across worker runs. */
+    skill_mounts: z.array(SkillMountSchema).max(32).optional(),
     /** ADR-0069 Phase 3: no /workspace:rw mount; only /artifact:ro, /scratch, /evidence + network none. */
     clean_room: z.boolean().optional(),
     ...BrokerApprovalEnvelopeSchema.shape,
@@ -439,6 +496,20 @@ export function buildBrokerJobStartApprovalPayload(
           data_quota_mb: resolved.plugin_mount.data_quota_mb ?? null,
         }
       : null,
+    ...(resolved.skill_mounts && resolved.skill_mounts.length > 0
+      ? {
+          skill_mounts: [...resolved.skill_mounts]
+            .map((mount) => ({
+              plugin_name: mount.plugin_name,
+              skill_key: mount.skill_key,
+              mount_name: mount.mount_name ?? mount.skill_key,
+              read_only: true as const,
+            }))
+            .sort((a, b) =>
+              `${a.plugin_name}/${a.skill_key}`.localeCompare(`${b.plugin_name}/${b.skill_key}`),
+            ),
+        }
+      : {}),
     ...(resolved.clean_room === true ? { clean_room: true } : {}),
     use_case: resolved.use_case,
     approval_id: resolved.approval_id,
