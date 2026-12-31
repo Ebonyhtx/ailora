@@ -51,6 +51,8 @@ export const InspectImageToolInputSchema = z.union([
 ]);
 export type InspectImageToolInput = z.infer<typeof InspectImageToolInputSchema>;
 
+export const TRANSCRIBE_AUDIO_LANGUAGE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{1,15}$/;
+
 export const TranscribeAudioInputSchema = z
   .object({
     path: z.string().min(1).max(512).describe('Workspace-relative path to an audio or video file.'),
@@ -58,6 +60,10 @@ export const TranscribeAudioInputSchema = z
       .string()
       .min(2)
       .max(16)
+      .regex(
+        TRANSCRIBE_AUDIO_LANGUAGE_RE,
+        'Language hint must start with an alphanumeric character',
+      )
       .optional()
       .describe('Optional language hint (e.g. "zh", "en", "auto").'),
     segment_seconds: z

@@ -18,6 +18,11 @@ import {
   type DnsLookupFn,
   type TransportFetchFn,
 } from '../vault/index.js';
+import {
+  resolveHostHttpProxyUrl,
+  startLocalBrowserSsrfProxy,
+  type BrowserSsrfProxyHandle,
+} from './browser-ssrf-proxy.js';
 
 const execFileAsync = promisify(execFile);
 const MAX_PLUGIN_DOWNLOAD_BYTES = 50 * 1024 * 1024;
@@ -289,13 +294,41 @@ export async function fetchSkillFromGitRepo(
     dnsLookup: options.dnsLookup,
   });
 
+  // Route git HTTPS traffic through an ephemeral DNS-pinned SSRF proxy so HTTP redirects or
+  // DNS rebinding cannot reach loopback, link-local metadata, or RFC1918 targets pre-approval.
+  let ssrfProxy: BrowserSsrfProxyHandle | null = null;
+  const hasAllowPrivateHosts = Boolean(
+    options.allowPrivateHosts && options.allowPrivateHosts.length > 0,
+  );
+  if (!hasAllowPrivateHosts) {
+    const upstreamProxyUrl = resolveHostHttpProxyUrl(process.env);
+    ssrfProxy = await startLocalBrowserSsrfProxy({
+      host: '127.0.0.1',
+      port: 0,
+      ...(options.dnsLookup ? { dnsLookup: options.dnsLookup } : {}),
+      ...(upstreamProxyUrl ? { upstreamProxyUrl } : {}),
+    });
+  }
+
+  const proxyUrl = ssrfProxy ? `http://127.0.0.1:${ssrfProxy.port}` : undefined;
   const gitBin = options.gitBin ?? 'git';
   const safeEnv: NodeJS.ProcessEnv = {
     ...buildWorkerChildEnv(),
     GIT_TERMINAL_PROMPT: '0',
     GIT_ALLOW_PROTOCOL: 'https',
+    GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_ASKPASS: 'echo',
+    ...(proxyUrl
+      ? {
+          HTTP_PROXY: proxyUrl,
+          HTTPS_PROXY: proxyUrl,
+          http_proxy: proxyUrl,
+          https_proxy: proxyUrl,
+          NO_PROXY: '',
+          no_proxy: '',
+        }
+      : {}),
   };
   const runGit = async (args: readonly string[], cwd?: string) => {
     if (options.execGit) {
@@ -323,6 +356,12 @@ export async function fetchSkillFromGitRepo(
       'core.symlinks=false',
       '-c',
       'core.hooksPath=/dev/null',
+      '-c',
+      'credential.helper=',
+      '-c',
+      'http.followRedirects=false',
+      '-c',
+      'protocol.http.allow=never',
       '-c',
       'protocol.file.allow=never',
       '-c',
@@ -419,6 +458,9 @@ export async function fetchSkillFromGitRepo(
       resolvedCommitSha,
     };
   } finally {
+    if (ssrfProxy) {
+      await ssrfProxy.close().catch(() => undefined);
+    }
     rmSync(tempDir, { recursive: true, force: true });
   }
 }

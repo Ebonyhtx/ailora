@@ -8,6 +8,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { connect as netConnect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
@@ -23,6 +24,7 @@ import {
   buildBwrapReadOnlySkillMountArgs,
   buildOsSandboxRuntimeConfig,
   injectBwrapReadOnlyBinds,
+  wrapSpawnSpecWithOsSandbox,
 } from '../capabilities/os-sandbox.js';
 import { fetchSkillFromGitRepo, fetchSkillFromHttpsUrl } from '../capabilities/plugin-fetch.js';
 import {
@@ -547,30 +549,95 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
     expect(allowReadPaths.some((p) => p.includes('vault'))).toBe(false);
     expect(allowReadPaths.some((p) => p.includes('ailora.db'))).toBe(false);
 
-    const bwrapArgs = buildBwrapReadOnlySkillMountArgs([
-      { source: '/var/lib/ailora/workspace/plugins/csv-analyzer', mountName: 'csv-analyzer' },
-    ]);
+    const skillsMountRoot = '/var/lib/ailora/cache/local-exec-skills/job1-skills';
+    const bwrapArgs = buildBwrapReadOnlySkillMountArgs(
+      [{ source: '/var/lib/ailora/workspace/plugins/csv-analyzer', mountName: 'csv-analyzer' }],
+      skillsMountRoot,
+    );
     expect(bwrapArgs).toEqual([
-      '--tmpfs',
-      '/skills',
       '--ro-bind',
       '/var/lib/ailora/workspace/plugins/csv-analyzer',
-      '/skills/csv-analyzer',
+      `${skillsMountRoot}/csv-analyzer`,
     ]);
-    const injected = injectBwrapReadOnlyBinds(
-      'bwrap --ro-bind / / --dev /dev --unshare-pid -- /bin/sh -c echo',
-      [
+    // Never emit nonexistent root-level mountpoints (e.g. `--tmpfs /skills`, `/skills/*`, `/plugin-root`)
+    // after `--ro-bind / /` which crash Linux bwrap with EROFS.
+    expect(() =>
+      buildBwrapReadOnlySkillMountArgs(
+        [{ source: '/var/lib/ailora/workspace/plugins/csv-analyzer', mountName: 'csv-analyzer' }],
+        '/skills',
+      ),
+    ).toThrow(/Unsupported skill mount root/i);
+    expect(() =>
+      injectBwrapReadOnlyBinds('bwrap --ro-bind / / --dev /dev -- /bin/sh -c echo', [
         {
           source: '/var/lib/ailora/workspace/plugins/csv-analyzer',
           target: '/skills/csv-analyzer',
         },
+      ]),
+    ).toThrow(/Disallowed root-level bwrap bind target/i);
+    expect(() =>
+      injectBwrapReadOnlyBinds('bwrap --ro-bind / / --dev /dev -- /bin/sh -c echo', [
+        {
+          source: '/var/lib/ailora/workspace/plugins/csv-analyzer',
+          target: '/plugin-root',
+        },
+      ]),
+    ).toThrow(/Disallowed root-level bwrap bind target/i);
+
+    const injected = injectBwrapReadOnlyBinds(
+      'bwrap --ro-bind / / --tmpfs /var/lib/ailora/cache --ro-bind /var/lib/ailora/cache/local-exec-skills/job1-skills /var/lib/ailora/cache/local-exec-skills/job1-skills --dev /dev --unshare-pid -- /bin/sh -c echo',
+      [
+        {
+          source: '/var/lib/ailora/workspace/plugins/csv-analyzer',
+          target: `${skillsMountRoot}/csv-analyzer`,
+        },
       ],
-      ['/skills'],
+      { allowedTargetRoot: '/var/lib/ailora/cache/local-exec-skills' },
     );
     expect(injected.applied).toBe(true);
+    expect(injected.command).not.toContain('--tmpfs /skills');
+    expect(injected.command).not.toContain('/plugin-root');
     expect(injected.command).toContain(
-      '--tmpfs /skills --ro-bind /var/lib/ailora/workspace/plugins/csv-analyzer /skills/csv-analyzer --dev /dev',
+      `--ro-bind /var/lib/ailora/workspace/plugins/csv-analyzer ${skillsMountRoot}/csv-analyzer --dev /dev`,
     );
+
+    // End-to-end wrapSpawnSpecWithOsSandbox consistency under simulated Linux bwrap:
+    // allowReadPaths, readOnlyBinds, chdir, and command args all share the exact host mountpoint root.
+    let capturedRuntimeAllowRead: unknown = null;
+    const simulatedBwrap = await wrapSpawnSpecWithOsSandbox({
+      executable: '/bin/sh',
+      args: ['-c', `node "${skillsMountRoot}/csv-analyzer/scripts/summarize.mjs"`],
+      dataDir: '/var/lib/ailora',
+      allowWritePaths: ['/var/lib/ailora/tasks/run_1'],
+      allowReadPaths: [skillsMountRoot],
+      readOnlyBinds: [
+        {
+          source: '/var/lib/ailora/workspace/plugins/csv-analyzer',
+          target: `${skillsMountRoot}/csv-analyzer`,
+        },
+      ],
+      readOnlyBindChdir: `${skillsMountRoot}/csv-analyzer`,
+      networkProfile: 'none',
+      probeOverride: {
+        mode: 'auto',
+        supported: true,
+        active: true,
+        platform: 'linux',
+        reason: 'linux_bubblewrap_ready',
+      },
+      wrapCommandFn: async (cmd, _shell, cfg) => {
+        capturedRuntimeAllowRead = cfg.filesystem?.allowRead;
+        return `bwrap --ro-bind / / --dev /dev -- /bin/sh -c ${cmd}`;
+      },
+    });
+    expect(simulatedBwrap.sandboxed).toBe(true);
+    expect(simulatedBwrap.appliedReadOnlyBinds).toBe(true);
+    expect(simulatedBwrap.args[1]).toContain(
+      `--ro-bind /var/lib/ailora/workspace/plugins/csv-analyzer ${skillsMountRoot}/csv-analyzer --chdir ${skillsMountRoot}/csv-analyzer --dev /dev`,
+    );
+    expect(simulatedBwrap.args[1]).not.toContain('--tmpfs /skills');
+    expect(JSON.stringify(capturedRuntimeAllowRead)).toMatch(/local-exec-skills[/\\]+job1-skills/);
+    simulatedBwrap.cleanup();
   });
 
   it('supports single-card chat install_skill (directory, https_skill, git) approved via POST /api/approvals/:id/decide and rejects SSRF & inbound_email writes', async () => {
@@ -716,8 +783,38 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
       ),
     ).rejects.toMatchObject({ code: 'ERR_SSRF_BLOCKED' });
 
-    // 4. Git skill fetch enforces SSRF guard + safe git flags + subpath extraction.
+    // 4. Git skill fetch enforces SSRF proxy + hardened git flags/env (no redirects, no ~/.gitconfig) + subpath extraction.
+    const probeConnectViaProxy = (proxyPort: number, targetHostPort: string): Promise<string> =>
+      new Promise((resolveResp, rejectResp) => {
+        const sock = netConnect({ host: '127.0.0.1', port: proxyPort });
+        let data = '';
+        sock.setTimeout(3_000, () => {
+          sock.destroy();
+          rejectResp(new Error('proxy CONNECT timed out'));
+        });
+        sock.once('connect', () => {
+          sock.write(
+            `CONNECT ${targetHostPort} HTTP/1.1\r\nHost: ${targetHostPort}\r\nConnection: close\r\n\r\n`,
+          );
+        });
+        sock.on('data', (chunk) => {
+          data += chunk.toString('utf8');
+          if (data.includes('\r\n\r\n')) {
+            sock.end();
+            resolveResp(data.split('\r\n')[0] ?? '');
+          }
+        });
+        sock.once('end', () => resolveResp(data.split('\r\n')[0] ?? ''));
+        sock.once('error', rejectResp);
+      });
+
     const gitCalls: Array<readonly string[]> = [];
+    const gitEnvs: NodeJS.ProcessEnv[] = [];
+    let observedProxyPort = 0;
+    let loopbackConnectStatus = '';
+    let metadataConnectStatus = '';
+    let rebindConnectStatus = '';
+    let dnsLookupCount = 0;
     const fetchedGit = await fetchSkillFromGitRepo(
       {
         git_url: 'https://github.com/example/skills.git',
@@ -725,10 +822,28 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
         subpath: 'skills/csv-analyzer',
       },
       {
-        dnsLookup: async () => [{ address: '140.82.121.4', family: 4 }],
-        execGit: async (args) => {
+        dnsLookup: async (hostname) => {
+          dnsLookupCount += 1;
+          if (hostname === 'rebind.evil.test') {
+            return [{ address: '10.0.0.8', family: 4 }];
+          }
+          return [{ address: '140.82.121.4', family: 4 }];
+        },
+        execGit: async (args, opts) => {
           gitCalls.push(args);
+          gitEnvs.push(opts.env);
           if (args.includes('clone')) {
+            const proxyUrl = String(opts.env['HTTPS_PROXY'] ?? '');
+            observedProxyPort = Number(new URL(proxyUrl).port);
+            loopbackConnectStatus = await probeConnectViaProxy(observedProxyPort, '127.0.0.1:443');
+            metadataConnectStatus = await probeConnectViaProxy(
+              observedProxyPort,
+              '169.254.169.254:443',
+            );
+            rebindConnectStatus = await probeConnectViaProxy(
+              observedProxyPort,
+              'rebind.evil.test:443',
+            );
             const cloneTarget = args[args.length - 1]!;
             const sub = join(cloneTarget, 'skills', 'csv-analyzer', 'scripts');
             mkdirSync(sub, { recursive: true });
@@ -750,7 +865,22 @@ describe('ADR-0122 Workstream C: agentskills.io skills, persistent read-only mou
     expect(fetchedGit.files.has('scripts/summarize.mjs')).toBe(true);
     expect(gitCalls[0]).toContain('core.symlinks=false');
     expect(gitCalls[0]).toContain('core.hooksPath=/dev/null');
+    expect(gitCalls[0]).toContain('credential.helper=');
+    expect(gitCalls[0]).toContain('http.followRedirects=false');
+    expect(gitCalls[0]).toContain('protocol.http.allow=never');
     expect(gitCalls[0]).toContain('protocol.file.allow=never');
+    expect(gitEnvs[0]!['GIT_CONFIG_GLOBAL']).toBe('/dev/null');
+    expect(gitEnvs[0]!['GIT_CONFIG_NOSYSTEM']).toBe('1');
+    expect(gitEnvs[0]!['NO_PROXY']).toBe('');
+    expect(gitEnvs[0]!['HTTPS_PROXY']).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(gitEnvs[0]!['HTTP_PROXY']).toBe(gitEnvs[0]!['HTTPS_PROXY']);
+    expect(observedProxyPort).toBeGreaterThan(0);
+    expect(dnsLookupCount).toBeGreaterThanOrEqual(2);
+    expect(loopbackConnectStatus).toContain('403');
+    expect(metadataConnectStatus).toContain('403');
+    expect(rebindConnectStatus).toContain('403');
+    // Ephemeral SSRF proxy is torn down in finally.
+    await expect(probeConnectViaProxy(observedProxyPort, '127.0.0.1:443')).rejects.toThrow();
 
     // Git SSRF guard blocks private/loopback IPs before spawning git.
     await expect(

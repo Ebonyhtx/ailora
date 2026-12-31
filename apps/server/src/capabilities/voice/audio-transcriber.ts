@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import {
   TRANSCRIBE_AUDIO_DEFAULT_MAX_DURATION_SECONDS,
   TRANSCRIBE_AUDIO_DEFAULT_SEGMENT_SECONDS,
+  TRANSCRIBE_AUDIO_LANGUAGE_RE,
   TRANSCRIBE_AUDIO_MAX_DURATION_SECONDS,
   TRANSCRIBE_AUDIO_MAX_SEGMENT_SECONDS,
   TRANSCRIBE_AUDIO_MIN_MAX_DURATION_SECONDS,
@@ -558,6 +559,17 @@ export class LocalAudioTranscriber implements AudioTranscriberLike {
         PYTHONIOENCODING: 'utf-8',
         AILORA_VOICE_MODELS_DIR: this.modelsDir,
       };
+      const safeLanguage =
+        request.language && TRANSCRIBE_AUDIO_LANGUAGE_RE.test(request.language.trim())
+          ? request.language.trim()
+          : undefined;
+      if (request.language !== undefined && !safeLanguage) {
+        return {
+          ok: false,
+          error_code: 'ERR_VALIDATION',
+          error: `Invalid transcription language hint "${request.language.slice(0, 32)}"`,
+        };
+      }
       const pyBin = runtimeProbe.pythonBin;
       const pyArgs = [
         ...(isPyLauncherBin(pyBin) ? ['-3'] : []),
@@ -570,7 +582,7 @@ export class LocalAudioTranscriber implements AudioTranscriberLike {
         String(segmentSeconds),
         '--max-duration-seconds',
         String(maxDurationSeconds),
-        ...(request.language ? ['--language', request.language] : []),
+        ...(safeLanguage ? ['--language', safeLanguage] : []),
       ];
 
       const asrRes = await this.execFileFn(pyBin, pyArgs, {

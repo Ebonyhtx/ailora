@@ -400,6 +400,7 @@ interface ResolvedLocalMounts {
   readonly pluginWorkdirViewAbs?: string | undefined;
   readonly pluginDataAbs?: string | undefined;
   readonly pluginDataQuotaMb?: number | undefined;
+  readonly materializeFallbackCopies: () => void;
   readonly cleanupViews: () => void;
 }
 
@@ -952,18 +953,21 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     }
   }
 
-  private resolveMounts(input: {
-    readonly job_id: string;
-    readonly workspace_subdir: string;
-    readonly mounts?:
-      | {
-          readonly artifact_subdir?: string | undefined;
-          readonly evidence_subdir?: string | undefined;
-        }
-      | undefined;
-    readonly plugin_mount?: PluginMount | undefined;
-    readonly skill_mounts?: readonly SkillMount[] | undefined;
-  }): ResolvedLocalMounts {
+  private resolveMounts(
+    input: {
+      readonly job_id: string;
+      readonly workspace_subdir: string;
+      readonly mounts?:
+        | {
+            readonly artifact_subdir?: string | undefined;
+            readonly evidence_subdir?: string | undefined;
+          }
+        | undefined;
+      readonly plugin_mount?: PluginMount | undefined;
+      readonly skill_mounts?: readonly SkillMount[] | undefined;
+    },
+    options: { readonly useEmptyMountpointsForBwrap?: boolean | undefined } = {},
+  ): ResolvedLocalMounts {
     const scratchAbs = prepareSandboxWorkspaceDir(this.dataDir, input.workspace_subdir);
     // Never call prepareSandboxWorkspaceDir on frozen artifact snapshots or evidence mounts:
     // resolve safely within dataDir without mutating permissions or creating sibling dirs.
@@ -1055,16 +1059,25 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
           });
         }
 
-        // Materialize an isolated, strictly read-only skills root for non-bwrap hosts and fallback.
+        // Create isolated per-job host directory under `<dataDir>/cache/local-exec-skills/`.
+        // On Linux with active `bwrap`, create real empty mountpoint directories so `--ro-bind`
+        // mounts directly onto existing host directories (zero `mkdir` on read-only `/`, zero copy
+        // overhead). On non-bwrap hosts, materialize locked read-only copies immediately.
         mkdirSync(viewsBaseDir, { recursive: true });
         skillsViewAbs = join(viewsBaseDir, `${safeJobTag}-${Date.now().toString(36)}-skills`);
         tempViewDirs.push(skillsViewAbs);
         mkdirSync(skillsViewAbs, { recursive: true });
-        for (const item of validatedSkills) {
-          const targetDir = join(skillsViewAbs, item.mountName);
-          materializeReadOnlyCopy(item.hostDir, targetDir, { skipRootHistory: true });
+        if (options.useEmptyMountpointsForBwrap) {
+          for (const item of validatedSkills) {
+            mkdirSync(join(skillsViewAbs, item.mountName), { recursive: true });
+          }
+        } else {
+          for (const item of validatedSkills) {
+            const targetDir = join(skillsViewAbs, item.mountName);
+            materializeReadOnlyCopy(item.hostDir, targetDir, { skipRootHistory: true });
+          }
+          lockDirectoryReadOnly(skillsViewAbs);
         }
-        lockDirectoryReadOnly(skillsViewAbs);
       }
 
       let pluginRootHostAbs: string | undefined;
@@ -1131,11 +1144,32 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         mkdirSync(viewsBaseDir, { recursive: true });
         pluginRootViewAbs = join(viewsBaseDir, `${safeJobTag}-${Date.now().toString(36)}-plugin`);
         tempViewDirs.push(pluginRootViewAbs);
-        materializeReadOnlyCopy(pluginRootHostAbs, pluginRootViewAbs, { skipRootHistory: true });
-        lockDirectoryReadOnly(pluginRootViewAbs);
         pluginWorkdirViewAbs =
           cwdSegments.length > 0 ? join(pluginRootViewAbs, ...cwdSegments) : pluginRootViewAbs;
+        if (options.useEmptyMountpointsForBwrap) {
+          mkdirSync(pluginWorkdirViewAbs, { recursive: true });
+        } else {
+          materializeReadOnlyCopy(pluginRootHostAbs, pluginRootViewAbs, { skipRootHistory: true });
+          lockDirectoryReadOnly(pluginRootViewAbs);
+        }
       }
+
+      let copiesMaterialized = !options.useEmptyMountpointsForBwrap;
+      const materializeFallbackCopies = (): void => {
+        if (copiesMaterialized) return;
+        copiesMaterialized = true;
+        if (skillsViewAbs && validatedSkills.length > 0) {
+          for (const item of validatedSkills) {
+            const targetDir = join(skillsViewAbs, item.mountName);
+            materializeReadOnlyCopy(item.hostDir, targetDir, { skipRootHistory: true });
+          }
+          lockDirectoryReadOnly(skillsViewAbs);
+        }
+        if (pluginRootViewAbs && pluginRootHostAbs) {
+          materializeReadOnlyCopy(pluginRootHostAbs, pluginRootViewAbs, { skipRootHistory: true });
+          lockDirectoryReadOnly(pluginRootViewAbs);
+        }
+      };
 
       return {
         scratchAbs,
@@ -1149,6 +1183,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         pluginWorkdirViewAbs,
         pluginDataAbs,
         pluginDataQuotaMb,
+        materializeFallbackCopies,
         cleanupViews,
       };
     } catch (err) {
@@ -1548,7 +1583,11 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     let sandboxCleanup: (() => void) | null = null;
     let mountsCleanup: (() => void) | null = null;
     try {
-      const mounts = this.resolveMounts(input);
+      const osProbe = await probeOsSandboxSupport({ env: this.baseEnv });
+      const useLinuxBwrapMountpoints = osProbe.active && osProbe.platform === 'linux';
+      const mounts = this.resolveMounts(input, {
+        useEmptyMountpointsForBwrap: useLinuxBwrapMountpoints,
+      });
       mountsCleanup = mounts.cleanupViews;
       const spawnSpec = this.resolveSpawnSpec(input.command, mounts);
       const built = await this.buildChildEnvironment({
@@ -1570,21 +1609,25 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
       }
 
+      // Bind directly onto existing per-job host mountpoint directories under
+      // `<dataDir>/cache/local-exec-skills/` so Linux `bwrap` NEVER attempts `mkdir` on read-only
+      // `/` and `AILORA_SKILLS_DIR`, `AILORA_PLUGIN_ROOT`, `resolveSpawnSpec`, and `allowReadPaths`
+      // all share the exact same canonical path.
       const readOnlyBinds: ReadOnlyBindMount[] = [
-        ...mounts.validatedSkills.map((s) => ({
-          source: s.hostDir,
-          target: `${SANDBOX_SKILLS_MOUNT_ROOT}/${s.mountName}`,
-        })),
-        ...(mounts.pluginRootHostAbs
-          ? [{ source: mounts.pluginRootHostAbs, target: '/plugin-root' }]
+        ...(mounts.skillsViewAbs
+          ? mounts.validatedSkills.map((s) => ({
+              source: s.hostDir,
+              target: toPosixPath(join(mounts.skillsViewAbs!, s.mountName)),
+            }))
+          : []),
+        ...(mounts.pluginRootHostAbs && mounts.pluginRootViewAbs
+          ? [{ source: mounts.pluginRootHostAbs, target: toPosixPath(mounts.pluginRootViewAbs) }]
           : []),
       ];
       const allowReadPaths = [
         ...(mounts.artifactAbs ? [mounts.artifactAbs] : []),
         ...(mounts.skillsViewAbs ? [mounts.skillsViewAbs] : []),
-        ...(mounts.pluginRootHostAbs ? [mounts.pluginRootHostAbs] : []),
         ...(mounts.pluginRootViewAbs ? [mounts.pluginRootViewAbs] : []),
-        ...mounts.validatedSkills.map((s) => s.hostDir),
       ];
 
       const startMs = this.now();
@@ -1601,28 +1644,21 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         ],
         allowReadPaths,
         ...(readOnlyBinds.length > 0 ? { readOnlyBinds } : {}),
-        ...(mounts.validatedSkills.length > 0
-          ? { readOnlyBindTmpfsRoots: [SANDBOX_SKILLS_MOUNT_ROOT] }
+        ...(mounts.pluginWorkdirViewAbs
+          ? { readOnlyBindChdir: toPosixPath(mounts.pluginWorkdirViewAbs) }
           : {}),
         networkProfile: input.network_profile,
         abortSignal: signal,
         baseEnv: this.baseEnv,
       });
       sandboxCleanup = effectiveSpec.cleanup;
-      if (effectiveSpec.sandboxed && effectiveSpec.appliedReadOnlyBinds) {
-        if (mounts.validatedSkills.length > 0) {
-          built.env[SANDBOX_SKILLS_ENV_VAR] = SANDBOX_SKILLS_MOUNT_ROOT;
-        }
-        if (mounts.pluginRootHostAbs) {
-          built.env['AILORA_PLUGIN_ROOT'] = '/plugin-root';
-        }
+      if (
+        useLinuxBwrapMountpoints &&
+        (!effectiveSpec.sandboxed || !effectiveSpec.appliedReadOnlyBinds)
+      ) {
+        mounts.materializeFallbackCopies();
       }
-      const effectiveCwd =
-        mounts.pluginWorkdirViewAbs && mounts.pluginWorkdirHostAbs
-          ? effectiveSpec.sandboxed && effectiveSpec.appliedReadOnlyBinds
-            ? mounts.pluginWorkdirHostAbs
-            : mounts.pluginWorkdirViewAbs
-          : mounts.scratchAbs;
+      const effectiveCwd = mounts.pluginWorkdirViewAbs ?? mounts.scratchAbs;
       // Re-check cancellation/shutdown AFTER async sandbox wrap before spawning a child.
       if (this.disposed || this.cancelEpoch !== epoch) {
         throw new AiloraError(
@@ -1877,7 +1913,11 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     let sandboxCleanup: (() => void) | null = null;
     let mountsCleanup: (() => void) | null = null;
     try {
-      const mounts = this.resolveMounts(input);
+      const osProbe = await probeOsSandboxSupport({ env: this.baseEnv });
+      const useLinuxBwrapMountpoints = osProbe.active && osProbe.platform === 'linux';
+      const mounts = this.resolveMounts(input, {
+        useEmptyMountpointsForBwrap: useLinuxBwrapMountpoints,
+      });
       mountsCleanup = mounts.cleanupViews;
       const spawnSpec = this.resolveSpawnSpec(input.command, mounts);
       const built = await this.buildChildEnvironment({
@@ -1903,20 +1943,20 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       }
 
       const readOnlyBinds: ReadOnlyBindMount[] = [
-        ...mounts.validatedSkills.map((s) => ({
-          source: s.hostDir,
-          target: `${SANDBOX_SKILLS_MOUNT_ROOT}/${s.mountName}`,
-        })),
-        ...(mounts.pluginRootHostAbs
-          ? [{ source: mounts.pluginRootHostAbs, target: '/plugin-root' }]
+        ...(mounts.skillsViewAbs
+          ? mounts.validatedSkills.map((s) => ({
+              source: s.hostDir,
+              target: toPosixPath(join(mounts.skillsViewAbs!, s.mountName)),
+            }))
+          : []),
+        ...(mounts.pluginRootHostAbs && mounts.pluginRootViewAbs
+          ? [{ source: mounts.pluginRootHostAbs, target: toPosixPath(mounts.pluginRootViewAbs) }]
           : []),
       ];
       const allowReadPaths = [
         ...(mounts.artifactAbs ? [mounts.artifactAbs] : []),
         ...(mounts.skillsViewAbs ? [mounts.skillsViewAbs] : []),
-        ...(mounts.pluginRootHostAbs ? [mounts.pluginRootHostAbs] : []),
         ...(mounts.pluginRootViewAbs ? [mounts.pluginRootViewAbs] : []),
-        ...mounts.validatedSkills.map((s) => s.hostDir),
       ];
 
       const effectiveSpec = await wrapSpawnSpecWithOsSandbox({
@@ -1932,28 +1972,21 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         ],
         allowReadPaths,
         ...(readOnlyBinds.length > 0 ? { readOnlyBinds } : {}),
-        ...(mounts.validatedSkills.length > 0
-          ? { readOnlyBindTmpfsRoots: [SANDBOX_SKILLS_MOUNT_ROOT] }
+        ...(mounts.pluginWorkdirViewAbs
+          ? { readOnlyBindChdir: toPosixPath(mounts.pluginWorkdirViewAbs) }
           : {}),
         networkProfile: input.network_profile,
         abortSignal: signal,
         baseEnv: this.baseEnv,
       });
       sandboxCleanup = effectiveSpec.cleanup;
-      if (effectiveSpec.sandboxed && effectiveSpec.appliedReadOnlyBinds) {
-        if (mounts.validatedSkills.length > 0) {
-          built.env[SANDBOX_SKILLS_ENV_VAR] = SANDBOX_SKILLS_MOUNT_ROOT;
-        }
-        if (mounts.pluginRootHostAbs) {
-          built.env['AILORA_PLUGIN_ROOT'] = '/plugin-root';
-        }
+      if (
+        useLinuxBwrapMountpoints &&
+        (!effectiveSpec.sandboxed || !effectiveSpec.appliedReadOnlyBinds)
+      ) {
+        mounts.materializeFallbackCopies();
       }
-      const effectiveCwd =
-        mounts.pluginWorkdirViewAbs && mounts.pluginWorkdirHostAbs
-          ? effectiveSpec.sandboxed && effectiveSpec.appliedReadOnlyBinds
-            ? mounts.pluginWorkdirHostAbs
-            : mounts.pluginWorkdirViewAbs
-          : mounts.scratchAbs;
+      const effectiveCwd = mounts.pluginWorkdirViewAbs ?? mounts.scratchAbs;
       // Re-check cancellation/shutdown/duplicate ID AFTER async sandbox wrap before spawning.
       if (this.disposed || this.cancelEpoch !== epoch) {
         throw new AiloraError(

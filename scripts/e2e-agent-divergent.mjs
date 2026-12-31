@@ -863,6 +863,17 @@ export async function runDivergentAgentScenarios({
           `A27 skill a27-release-probe not installed after approving ${approvedCount} card(s): ${JSON.stringify(pluginsRes.body?.items?.map((p) => p.name))}`,
         );
       }
+      const mcpRes = await apiGet(page, '/api/mcp-servers');
+      const registeredMcp = (mcpRes.body?.items ?? []).find(
+        (s) =>
+          String(s.name ?? '') === 'a27-docs-mcp' ||
+          String(s.url ?? '').includes('docs.example.com/mcp'),
+      );
+      if (!registeredMcp) {
+        throw new Error(
+          `A27 direct MCP a27-docs-mcp not registered in /api/mcp-servers after approving ${approvedCount} card(s): ${JSON.stringify(mcpRes.body?.items ?? [])}`,
+        );
+      }
 
       // 2. Fresh next Run executes mounted skill script via $AILORA_SKILLS_DIR.
       const before2 = await messageStats(page);

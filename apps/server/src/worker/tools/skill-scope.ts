@@ -12,7 +12,7 @@ import { withImmediateTx } from '../../db/index.js';
 import type { WorkerApprovalRequest, WorkerDeliverable } from '../adapter.js';
 import { resolveSkillAccessScope, type SkillAccessScope } from '../skill-catalog.js';
 
-// ADR-0122: Manus-style dual-representation CodeAct shell output budget (200 lines / 12 KiB
+// ADR-0122: dual-representation CodeAct shell output budget (200 lines / 12 KiB
 // inline; oversized output spills in full to `tasks/<run-id>/tool-outputs/*` for targeted `read`).
 export const WORKER_SANDBOX_OUTPUT_BUDGET = {
   maxLines: WORKER_SANDBOX_INLINE_MAX_LINES,

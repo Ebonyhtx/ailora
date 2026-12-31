@@ -295,17 +295,32 @@ function loadRecentThreadHistory(
         !Array.isArray(rawEmailSource);
       const emailSource = parseInboundEmailTurnSource(rawEmailSource);
       if (emailSource || hasRawEmailSourceObj) {
-        const safeEmailSource: InboundEmailTurnSource = emailSource ?? {
+        const rawSafeEmail: InboundEmailTurnSource = emailSource ?? {
           inbound_id: row.id,
           account_address: '(unknown mailbox)',
           from: '(unknown sender)',
           subject: '',
           verified_owner: false,
         };
-        const emailBlock = clipUntrustedText(
-          buildInboundEmailPromptBlock(safeEmailSource),
-          RECENT_HISTORY_PER_MESSAGE_MAX_CHARS,
-        );
+        // ADR-0045: clip untrusted email fields BEFORE wrapping inside `<external_data>` so the
+        // closing `</external_data>` delimiter is never truncated on long inbound messages.
+        const maxEmailFieldChars = Math.max(400, RECENT_HISTORY_PER_MESSAGE_MAX_CHARS - 600);
+        const clippedEmailSource: InboundEmailTurnSource = {
+          ...rawSafeEmail,
+          subject: clipUntrustedText(rawSafeEmail.subject, 240),
+          ...(rawSafeEmail.body_text !== undefined
+            ? { body_text: clipUntrustedText(rawSafeEmail.body_text, maxEmailFieldChars) }
+            : {}),
+          ...(rawSafeEmail.forwarded_excerpt !== undefined
+            ? {
+                forwarded_excerpt: clipUntrustedText(
+                  rawSafeEmail.forwarded_excerpt,
+                  maxEmailFieldChars,
+                ),
+              }
+            : {}),
+        };
+        const emailBlock = buildInboundEmailPromptBlock(clippedEmailSource);
         if (emailBlock.trim()) {
           collected.push({ role: 'user', content: emailBlock });
         }

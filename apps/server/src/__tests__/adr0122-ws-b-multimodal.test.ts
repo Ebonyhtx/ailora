@@ -744,6 +744,50 @@ describe('ADR-0122 Workstream B — Worker Multimodal CodeAct, Local-First ASR &
       expect(resNoAudio.unavailable).toBe(true);
       expect(resNoAudio.unavailable_reason).toBe('no_audio_track');
 
+      // 6. Reject leading-dash language hints defensively inside LocalAudioTranscriber (argparse guard).
+      let sidecarInvokedWithBadLang = false;
+      const badLangTranscriber = new LocalAudioTranscriber({
+        dataDir: h.dir,
+        execFileFn: async (bin, args) => {
+          if (bin === 'ffmpeg' && args[0] === '-version') {
+            return { ok: true, stdout: 'ffmpeg version 7.0', stderr: '' };
+          }
+          if (bin === 'ffprobe') {
+            return {
+              ok: true,
+              stdout: JSON.stringify({
+                format: { duration: '2.0' },
+                streams: [{ codec_type: 'audio' }],
+              }),
+              stderr: '',
+            };
+          }
+          if (bin === 'ffmpeg') {
+            const outWav = args[args.length - 1]!;
+            writeFileSync(outWav, Buffer.alloc(44 + 32_000));
+            return { ok: true, stdout: '', stderr: '' };
+          }
+          sidecarInvokedWithBadLang = true;
+          return { ok: true, stdout: '{}', stderr: '' };
+        },
+        probeRuntimeFn: async () => ({
+          pythonAvailable: true,
+          sherpaAvailable: true,
+          pythonBin: 'python3',
+          customSidecarConfigured: false,
+          detail: null,
+        }),
+      });
+      writeFakeModelBundle(h.dir, 'sensevoice-small');
+      const badLangRes = await badLangTranscriber.transcribe({
+        workspaceRootAbs: h.workspaceDir,
+        relativePath: 'talk.mp4',
+        language: '--models-dir',
+      });
+      expect(badLangRes.ok).toBe(false);
+      expect(badLangRes.error_code).toBe('ERR_VALIDATION');
+      expect(sidecarInvokedWithBadLang).toBe(false);
+
       // 6. Honest unavailable: voice_disabled (via BuiltinWorkerBackend / DB config)
       writeSystemMeta(
         h.db,

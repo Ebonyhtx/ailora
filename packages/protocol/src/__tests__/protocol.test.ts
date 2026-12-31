@@ -4235,6 +4235,22 @@ describe('@ailora/protocol ADR-0122 coherent presentation, multimodal CodeAct, s
       TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', max_duration_seconds: 7200 })
         .success,
     ).toBe(false);
+    // Block leading `-` and shell/whitespace chars on language hints (argparse injection guard).
+    expect(
+      TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', language: '--models-dir' }).success,
+    ).toBe(false);
+    expect(TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', language: '-v' }).success).toBe(
+      false,
+    );
+    expect(
+      TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', language: 'zh;id' }).success,
+    ).toBe(false);
+    expect(
+      TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', language: 'zh-CN' }).success,
+    ).toBe(true);
+    expect(
+      TranscribeAudioInputSchema.safeParse({ path: 'clip.mp3', language: 'en_US' }).success,
+    ).toBe(true);
     expect(
       TranscribeAudioResultSchema.safeParse({
         ok: true,
