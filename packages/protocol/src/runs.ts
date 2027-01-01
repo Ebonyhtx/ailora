@@ -82,6 +82,44 @@ export const RunRecoveryReasonSchema = z.enum([
 export type RunRecoveryReason = z.infer<typeof RunRecoveryReasonSchema>;
 
 /**
+ * ADR-0124 WS1: Canonical pause reasons for resumable subagent runs (replacing hard `maxSteps=30`
+ * terminal failures with soft step checkpoints and generalized stagnation pauses).
+ */
+export const SUBAGENT_PAUSED_REASONS = [
+  'user_paused',
+  'step_checkpoint',
+  'stagnation',
+  'approval_required',
+  'human_checkpoint',
+  'browser_takeover',
+  'budget_checkpoint',
+] as const;
+export const SubagentPausedReasonSchema = z.enum(SUBAGENT_PAUSED_REASONS);
+export type SubagentPausedReason = z.infer<typeof SubagentPausedReasonSchema>;
+
+/** ADR-0124 WS1: Generalized stagnation classes detected by `AgentLoop`. */
+export const SUBAGENT_STAGNATION_KINDS = [
+  'repeat_call',
+  'period2_cycle',
+  'consecutive_errors',
+] as const;
+export const SubagentStagnationKindSchema = z.enum(SUBAGENT_STAGNATION_KINDS);
+export type SubagentStagnationKind = z.infer<typeof SubagentStagnationKindSchema>;
+
+/** ADR-0124 WS1: Structured soft-checkpoint progress metadata for resumable subagent runs. */
+export const SubagentCheckpointMetadataSchema = z
+  .object({
+    paused_reason: SubagentPausedReasonSchema.optional(),
+    cumulative_steps: z.number().int().nonnegative().optional(),
+    resume_segments: z.number().int().nonnegative().optional(),
+    step_budget_segment: z.number().int().positive().optional(),
+    stagnation_kind: SubagentStagnationKindSchema.optional(),
+    paused_at: z.string().datetime({ offset: true }).optional(),
+  })
+  .strict();
+export type SubagentCheckpointMetadata = z.infer<typeof SubagentCheckpointMetadataSchema>;
+
+/**
  * Persisted in `runs.recovery_state_json`; runtime-only and never written by a model.
  * `previous_status` records the pre-interruption state so the UI can explain what stopped.
  */
@@ -95,6 +133,13 @@ export const RunRecoveryStateSchema = z
     resume_instruction: z.string().max(4000).optional(),
     redo_of_run_id: z.string().min(1).max(80).optional(),
     redone_as_run_id: z.string().min(1).max(80).optional(),
+    /** ADR-0124 WS1: Soft step checkpoint & generalized stagnation pause telemetry. */
+    paused_reason: SubagentPausedReasonSchema.optional(),
+    cumulative_steps: z.number().int().nonnegative().optional(),
+    resume_segments: z.number().int().nonnegative().optional(),
+    step_budget_segment: z.number().int().positive().optional(),
+    stagnation_kind: SubagentStagnationKindSchema.optional(),
+    paused_at: z.string().datetime({ offset: true }).optional(),
   })
   .strict();
 
@@ -389,8 +434,12 @@ export const SubagentRunSummarySchema = z
     isolation: SubagentIsolationSchema.nullable().optional(),
     workspace_cwd: z.string().max(400).nullable().optional(),
     status: RunStatusSchema,
+    paused_reason: SubagentPausedReasonSchema.nullable().optional(),
     current_round: z.number().int().nonnegative(),
     max_rounds: z.number().int().positive(),
+    cumulative_steps: z.number().int().nonnegative().optional(),
+    resume_segments: z.number().int().nonnegative().optional(),
+    step_budget_segment: z.number().int().positive().optional(),
     summary_md: z.string().nullable().optional(),
     error_summary: z.string().max(400).nullable().optional(),
     created_at: z.string().datetime({ offset: true }),
@@ -411,8 +460,12 @@ export const SubagentInspectSummarySchema = z
     template: SubagentTemplateSchema.nullable().optional(),
     lane: RunLaneSchema.default('interactive'),
     status: SubagentLifecycleStateSchema,
+    paused_reason: SubagentPausedReasonSchema.nullable().optional(),
     steps_completed: z.number().int().nonnegative(),
     max_rounds: z.number().int().positive(),
+    cumulative_steps: z.number().int().nonnegative().optional(),
+    resume_segments: z.number().int().nonnegative().optional(),
+    step_budget_segment: z.number().int().positive().optional(),
     elapsed_ms: z.number().int().nonnegative(),
     workspace_cwd: z.string().max(400).nullable().optional(),
     written_files: z.array(z.string().min(1).max(512)).max(64).default([]),

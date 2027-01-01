@@ -421,7 +421,7 @@ export const ManagePluginsToolInputSchema = z
   .object({
     action: ManagePluginActionSchema,
     plugin_name: z.string().optional(),
-    component_type: z.enum(['skill', 'mcp']).optional(),
+    component_type: z.enum(['skill', 'mcp', 'agent', 'hook']).optional(),
     component_key: z.string().optional(),
     enabled: z.boolean().optional(),
     source: z.record(z.unknown()).optional(),
@@ -703,7 +703,8 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   memory: conversationTool({
     name: 'memory',
-    description: 'Memory & persona: set_preference, rename, edit_doc (4 standing docs), or tidy.',
+    description:
+      'Memory & persona: set_preference, rename, edit_doc (4 standing docs), tidy, or set_avatar.',
     inputSchema: MemoryToolInputSchema,
     execution: 'inline_memory',
     read_only: false,
@@ -775,7 +776,8 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   manage_plugins: conversationTool({
     name: 'manage_plugins',
-    description: 'Manage skills, plugins & MCP servers (writes stage confirmation card).',
+    description:
+      'Manage skills, plugins (.claude-plugin/agentskills/agent-plugins) & MCP servers (writes stage confirmation card).',
     inputSchema: ManagePluginsToolInputSchema,
     execution: 'inline',
     read_only: false,
@@ -790,7 +792,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   spawn_subagent: conversationTool({
     name: 'spawn_subagent',
     description:
-      'Spawn async subagent (research|worker|browser|email or workspace/agents/<slug>.md; fresh|fork; shared|git_worktree; builtin|acp|a2a).',
+      'Spawn async subagent (research|worker|browser|email or workspace/agents/<slug>.md; fresh|fork; shared|git_worktree; builtin|acp|a2a). Returns immediately; subagent wakes you via inbox on completion, checkpoint pause, question, or block—do not poll in a loop.',
     inputSchema: SpawnSubagentInputSchema,
     execution: 'inline',
     read_only: false,
@@ -818,7 +820,8 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
 
   manage_subagents: conversationTool({
     name: 'manage_subagents',
-    description: 'Subagents: list|inspect|pause|resume|stop.',
+    description:
+      'On-demand subagent control (list|inspect|pause|resume|stop). Use only when user asks or to intervene; never poll after spawning.',
     inputSchema: ManageSubagentsInputSchema,
     execution: 'inline',
     read_only: false,

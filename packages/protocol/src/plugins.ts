@@ -1,11 +1,16 @@
 import { z } from 'zod';
 import { CredentialHandleSchema, RiskTierSchema } from './runs.js';
+import { isValidEgressDomain, MAX_SKILL_EGRESS_DOMAINS } from './skill-vetting.js';
 
 export const PLUGIN_CONSECUTIVE_FAILURE_QUARANTINE_THRESHOLD = 3;
 
 export const AGENT_PLUGIN_SCHEMA_URL = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json';
 export const AGENT_PLUGIN_MCP_SCHEMA_URL =
   'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json';
+
+/** ADR-0124 WS2: Standard manifest relative path and sandbox env var for `.claude-plugin` packages. */
+export const CLAUDE_PLUGIN_MANIFEST_REL_PATH = '.claude-plugin/plugin.json' as const;
+export const CLAUDE_PLUGIN_ROOT_ENV_VAR = 'CLAUDE_PLUGIN_ROOT' as const;
 
 /** Agent Plugins 1.0.0 plugin name: 1–64 chars, a-z0-9-., alnum ends, no `--` / `..`. */
 export const PLUGIN_NAME_PATTERN =
@@ -174,8 +179,113 @@ export const AgentPluginMcpFileSchema = z
 
 export type AgentPluginMcpFile = z.infer<typeof AgentPluginMcpFileSchema>;
 
-export const PluginPackageFormatSchema = z.enum(['agent_plugin_v1', 'agentskills_dir_v1']);
+export const PluginPackageFormatSchema = z.enum([
+  'agent_plugin_v1',
+  'agentskills_dir_v1',
+  'claude_plugin_v1',
+]);
 export type PluginPackageFormat = z.infer<typeof PluginPackageFormatSchema>;
+
+/**
+ * ADR-0124 WS2: Standard 2026 `.claude-plugin/plugin.json` manifest contract unifying
+ * `skills/<name>/SKILL.md`, `.mcp.json`, `agents/`, and `hooks/` inside one plugin package.
+ * Unknown community metadata keys are preserved via `.passthrough()`.
+ */
+export const ClaudePluginManifestSchema = z
+  .object({
+    name: PluginNameSchema,
+    version: z.string().min(1).max(64).optional(),
+    description: z.string().max(4000).optional(),
+    displayName: z.string().min(1).max(120).optional(),
+    author: z
+      .union([
+        z.string().min(1).max(200),
+        z
+          .object({
+            name: z.string().min(1).max(120),
+            email: z.string().email().max(200).optional(),
+            url: z.string().url().max(500).optional(),
+          })
+          .strict(),
+      ])
+      .optional(),
+    homepage: z.string().url().max(500).optional(),
+    repository: z.string().max(500).optional(),
+    license: z.string().max(120).optional(),
+    keywords: z.array(z.string().min(1).max(64)).max(32).optional(),
+    skills: z
+      .union([z.string().min(1).max(500), z.array(z.string().min(1).max(500)).max(64)])
+      .optional(),
+    agents: z
+      .union([z.string().min(1).max(500), z.array(z.string().min(1).max(500)).max(64)])
+      .optional(),
+    hooks: z
+      .union([
+        z.string().min(1).max(500),
+        z.array(z.string().min(1).max(500)).max(32),
+        z.record(z.string(), z.unknown()),
+      ])
+      .optional(),
+    mcpServers: z
+      .union([
+        z.string().min(1).max(500),
+        z.array(z.string().min(1).max(500)).max(32),
+        z.record(z.string().min(1).max(64), PluginMcpServerConfigSchema),
+      ])
+      .optional(),
+  })
+  .passthrough();
+export type ClaudePluginManifest = z.infer<typeof ClaudePluginManifestSchema>;
+
+/**
+ * ADR-0124 WS2: Fail-closed security isolation state for plugin `hooks/`.
+ * Host shell commands in third-party plugin hooks are NEVER executed on the host and NEVER
+ * silently dropped: they are recorded as `host_command_disabled` with an explicit notice
+ * shown in approval cards and plugin detail views.
+ */
+export const PluginHookIsolationStatusSchema = z.enum([
+  'declarative_allowed',
+  'host_command_disabled',
+  'unsupported_disabled',
+]);
+export type PluginHookIsolationStatus = z.infer<typeof PluginHookIsolationStatusSchema>;
+
+export const PluginHookIsolationNoticeSchema = z
+  .object({
+    hook_key: z.string().min(1).max(120),
+    event: z.string().min(1).max(80).optional(),
+    status: PluginHookIsolationStatusSchema,
+    host_command_disabled: z.boolean(),
+    isolation_notice: z.string().min(1).max(500),
+  })
+  .strict();
+export type PluginHookIsolationNotice = z.infer<typeof PluginHookIsolationNoticeSchema>;
+
+/**
+ * ADR-0124 WS2: Structured static permission suggestion surfaced on the single out-of-band
+ * plugin confirmation card (scripts -> `sandbox_shell`, explicit non-wildcard hostnames ->
+ * `egress_domains`). Never auto-granted by the model.
+ */
+export const PluginSuggestedPermissionsSchema = z
+  .object({
+    sandbox_shell: z.boolean().default(false),
+    egress_domains: z
+      .array(
+        z
+          .string()
+          .min(3)
+          .max(253)
+          .refine(
+            (domain) => isValidEgressDomain(domain),
+            'Suggested egress domains must be explicit non-wildcard hostnames',
+          ),
+      )
+      .max(MAX_SKILL_EGRESS_DOMAINS)
+      .default([]),
+    reasons: z.array(z.string().min(1).max(240)).max(24).default([]),
+  })
+  .strict();
+export type PluginSuggestedPermissions = z.infer<typeof PluginSuggestedPermissionsSchema>;
 
 /**
  * Open-standard `agentskills.io` `SKILL.md` YAML frontmatter contract (ADR-0122).
@@ -459,7 +569,7 @@ export const PluginStatusSchema = z.enum([
 ]);
 export type PluginStatus = z.infer<typeof PluginStatusSchema>;
 
-export const PluginComponentTypeSchema = z.enum(['skill', 'mcp', 'unsupported']);
+export const PluginComponentTypeSchema = z.enum(['skill', 'mcp', 'agent', 'hook', 'unsupported']);
 export type PluginComponentType = z.infer<typeof PluginComponentTypeSchema>;
 
 export const PluginComponentStatusSchema = z.enum([
@@ -489,6 +599,10 @@ export const PluginComponentRecordSchema = z
     config: z.record(z.unknown()),
     allowed_tools: z.array(z.string()).default([]),
     egress_domains: z.array(z.string()).default([]),
+    hook_isolation_status: PluginHookIsolationStatusSchema.nullable().optional(),
+    host_command_disabled: z.boolean().optional(),
+    isolation_notice: z.string().max(500).nullable().optional(),
+    suggested_permissions: PluginSuggestedPermissionsSchema.optional(),
     vetting_status: z.enum(['verified', 'untrusted_quarantined']).nullable().optional(),
     quarantine_reason: z.string().nullable().optional(),
     approval_state: PluginApprovalStateSchema,
@@ -534,6 +648,8 @@ export const PluginRecordSchema = z
     installed_at: z.string(),
     updated_at: z.string(),
     built_in: z.boolean().optional(),
+    hook_isolation_notices: z.array(PluginHookIsolationNoticeSchema).max(64).optional(),
+    suggested_permissions: PluginSuggestedPermissionsSchema.optional(),
     components: z.array(PluginComponentRecordSchema).optional(),
   })
   .strict();
@@ -736,7 +852,7 @@ export const ManagePluginInputSchema = z
   .object({
     action: ManagePluginActionSchema,
     plugin_name: PluginNameSchema.optional(),
-    component_type: z.enum(['skill', 'mcp']).optional(),
+    component_type: z.enum(['skill', 'mcp', 'agent', 'hook']).optional(),
     component_key: z.string().min(1).max(120).optional(),
     enabled: z.boolean().optional(),
     source: PluginInstallSourceSchema.optional(),
@@ -749,6 +865,21 @@ export type ManagePluginInput = z.infer<typeof ManagePluginInputSchema>;
 export const PluginCardDecideSchema = z
   .object({
     decision: z.enum(['confirm', 'cancel']),
+    /** ADR-0124 WS2: Explicit out-of-band user confirmation choices for suggested plugin permissions. */
+    approve_sandbox_shell: z.boolean().optional(),
+    approved_egress_domains: z
+      .array(
+        z
+          .string()
+          .min(3)
+          .max(253)
+          .refine(
+            (domain) => isValidEgressDomain(domain),
+            'Approved egress domains must be explicit non-wildcard hostnames',
+          ),
+      )
+      .max(MAX_SKILL_EGRESS_DOMAINS)
+      .optional(),
   })
   .strict();
 export type PluginCardDecide = z.infer<typeof PluginCardDecideSchema>;

@@ -62,6 +62,35 @@ import {
   CheckStatusSchema,
   PluginComponentActionSchema,
   PluginComponentRecordSchema,
+  PluginComponentTypeSchema,
+  PluginRecordSchema,
+  PluginCardDecideSchema,
+  ClaudePluginManifestSchema,
+  PluginHookIsolationStatusSchema,
+  PluginHookIsolationNoticeSchema,
+  PluginSuggestedPermissionsSchema,
+  CLAUDE_PLUGIN_MANIFEST_REL_PATH,
+  CLAUDE_PLUGIN_ROOT_ENV_VAR,
+  SANDBOX_CLAUDE_PLUGIN_ROOT_ENV_VAR,
+  SandboxRuntimeStatusSchema,
+  AVATAR_PRESENCE_STATES,
+  MemoryAvatarStatesInputSchema,
+  READ_IMAGE_MAX_LONG_EDGE_PX,
+  IN_LOOP_INLINE_MEDIA_MAX_BYTES,
+  IN_LOOP_INLINE_IMAGE_MAX_COUNT,
+  MAIN_STEP_BUDGET_SEGMENT_DEFAULT,
+  SUBAGENT_STEP_BUDGET_SEGMENT_DEFAULT,
+  SUBAGENT_MAX_RESUME_SEGMENTS,
+  MAX_PAUSED_SUBAGENTS_PER_THREAD,
+  PAUSED_SUBAGENT_TTL_MS,
+  STAGNATION_CONSECUTIVE_ERROR_STEPS,
+  STAGNATION_PERIOD2_MIN_CYCLES,
+  HEARTBEAT_INBOX_PRIORITY,
+  SubagentPausedReasonSchema,
+  SubagentStagnationKindSchema,
+  SubagentCheckpointMetadataSchema,
+  TwoTierModelRoutingSchema,
+  resolveTwoTierModelSelection,
   DirectMcpServerCreateSchema,
   DirectMcpServerPatchSchema,
   McpToolScopeSchema,
@@ -3406,7 +3435,11 @@ describe('@ailora/protocol ADR-0122/0123 coherent presentation, multimodal CodeA
   });
 
   it('validates agentskills.io skills, DirectMcpProposal cred:// isolation, manage_plugin extensions, and skill_mounts signing (Pillar C)', () => {
-    expect(PluginPackageFormatSchema.options).toEqual(['agent_plugin_v1', 'agentskills_dir_v1']);
+    expect(PluginPackageFormatSchema.options).toEqual([
+      'agent_plugin_v1',
+      'agentskills_dir_v1',
+      'claude_plugin_v1',
+    ]);
     expect(
       AgentSkillFrontmatterSchema.safeParse({
         name: 'media-understanding',
@@ -4060,6 +4093,7 @@ describe('@ailora/protocol ADR-0123 Stage 0.2 deep convergence contracts (adapti
       'rename',
       'edit_doc',
       'tidy',
+      'set_avatar',
     ]);
     expect(
       MemoryToolInputSchema.safeParse({
@@ -4638,5 +4672,378 @@ describe('@ailora/protocol ADR-0123 Stage 0.2 deep convergence contracts (adapti
         updated_at: '2026-12-31T12:02:00.000Z',
       }).success,
     ).toBe(true);
+  });
+});
+
+describe('ADR-0124 architecture consolidation, performance & UX root-cause contracts', () => {
+  it('locks WS1 async-return tool descriptions, soft step checkpoints, stagnation, and media ceilings', () => {
+    expect(toolsForMainAgent({ hasEnabledMcpServers: false })).toHaveLength(19);
+    expect(toolsForMainAgent({ hasEnabledMcpServers: true })).toHaveLength(20);
+    expect(TOOL_REGISTRY['spawn_subagent']?.description).toContain('Returns immediately');
+    expect(TOOL_REGISTRY['spawn_subagent']?.description).toContain('inbox');
+    expect(TOOL_REGISTRY['manage_subagents']?.description).toContain('never poll');
+    expect(TOOL_REGISTRY['memory']?.description).toContain('set_avatar');
+
+    expect(MAIN_STEP_BUDGET_SEGMENT_DEFAULT).toBe(24);
+    expect(SUBAGENT_STEP_BUDGET_SEGMENT_DEFAULT).toBe(30);
+    expect(SUBAGENT_MAX_RESUME_SEGMENTS).toBe(10);
+    expect(MAX_PAUSED_SUBAGENTS_PER_THREAD).toBe(12);
+    expect(PAUSED_SUBAGENT_TTL_MS).toBe(24 * 60 * 60 * 1000);
+    expect(STAGNATION_CONSECUTIVE_ERROR_STEPS).toBe(4);
+    expect(STAGNATION_PERIOD2_MIN_CYCLES).toBe(2);
+    expect(HEARTBEAT_INBOX_PRIORITY).toBe(-10);
+
+    expect(READ_IMAGE_MAX_LONG_EDGE_PX).toBe(1_568);
+    expect(IN_LOOP_INLINE_MEDIA_MAX_BYTES).toBe(16 * 1024 * 1024);
+    expect(IN_LOOP_INLINE_IMAGE_MAX_COUNT).toBe(32);
+
+    expect(SubagentPausedReasonSchema.options).toContain('step_checkpoint');
+    expect(SubagentPausedReasonSchema.options).toContain('stagnation');
+    expect(SubagentStagnationKindSchema.options).toEqual([
+      'repeat_call',
+      'period2_cycle',
+      'consecutive_errors',
+    ]);
+
+    const checkpoint = SubagentCheckpointMetadataSchema.parse({
+      paused_reason: 'step_checkpoint',
+      cumulative_steps: 60,
+      resume_segments: 2,
+      step_budget_segment: 30,
+      paused_at: '2027-01-01T10:00:00.000Z',
+    });
+    expect(checkpoint.paused_reason).toBe('step_checkpoint');
+
+    expect(
+      RunRecoveryStateSchema.safeParse({
+        previous_status: 'running',
+        paused_reason: 'stagnation',
+        stagnation_kind: 'period2_cycle',
+        cumulative_steps: 14,
+        resume_segments: 0,
+        step_budget_segment: 30,
+        paused_at: '2027-01-01T10:00:00.000Z',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      SubagentRunSummarySchema.safeParse({
+        run_id: 'run_sub_cp',
+        thread_id: 'thread_main',
+        title: 'Long research pass',
+        status: 'paused',
+        paused_reason: 'step_checkpoint',
+        current_round: 30,
+        max_rounds: 30,
+        cumulative_steps: 30,
+        resume_segments: 0,
+        step_budget_segment: 30,
+        created_at: '2027-01-01T09:50:00.000Z',
+        updated_at: '2027-01-01T10:00:00.000Z',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      SubagentInspectSummarySchema.safeParse({
+        run_id: 'run_sub_cp',
+        status: 'paused',
+        paused_reason: 'step_checkpoint',
+        steps_completed: 30,
+        max_rounds: 30,
+        cumulative_steps: 60,
+        resume_segments: 1,
+        step_budget_segment: 30,
+        elapsed_ms: 42_000,
+        updated_at: '2027-01-01T10:00:00.000Z',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      WsServerFrameSchema.safeParse({
+        kind: 'subagent.status',
+        thread_id: 'thread_main',
+        run_id: 'run_sub_cp',
+        status: 'paused',
+        paused_reason: 'step_checkpoint',
+        cumulative_steps: 30,
+        resume_segments: 0,
+        step_budget_segment: 30,
+        active_count: 0,
+        updated_at: '2027-01-01T10:00:00.000Z',
+      }).success,
+    ).toBe(true);
+  });
+
+  it('locks WS2 unified 2026 plugin contracts (.claude-plugin, agent/hook components, hook isolation, suggested permissions, egress_profile)', () => {
+    expect(CLAUDE_PLUGIN_MANIFEST_REL_PATH).toBe('.claude-plugin/plugin.json');
+    expect(CLAUDE_PLUGIN_ROOT_ENV_VAR).toBe('CLAUDE_PLUGIN_ROOT');
+    expect(SANDBOX_CLAUDE_PLUGIN_ROOT_ENV_VAR).toBe('CLAUDE_PLUGIN_ROOT');
+    expect(PluginComponentTypeSchema.options).toEqual([
+      'skill',
+      'mcp',
+      'agent',
+      'hook',
+      'unsupported',
+    ]);
+    expect(PluginHookIsolationStatusSchema.options).toEqual([
+      'declarative_allowed',
+      'host_command_disabled',
+      'unsupported_disabled',
+    ]);
+
+    const manifest = ClaudePluginManifestSchema.parse({
+      name: 'acme-toolkit',
+      version: '1.2.0',
+      description: 'Unified community plugin with skills, agents, MCP, and hooks.',
+      skills: './skills',
+      agents: './agents',
+      hooks: './hooks/hooks.json',
+      mcpServers: './.mcp.json',
+      custom_community_field: true,
+    });
+    expect(manifest.name).toBe('acme-toolkit');
+
+    const hookNotice = PluginHookIsolationNoticeSchema.parse({
+      hook_key: 'post-tool-lint',
+      event: 'PostToolUse',
+      status: 'host_command_disabled',
+      host_command_disabled: true,
+      isolation_notice:
+        'Host shell hook disabled for security isolation; declarative metadata preserved.',
+    });
+    expect(hookNotice.host_command_disabled).toBe(true);
+
+    const suggested = PluginSuggestedPermissionsSchema.parse({
+      sandbox_shell: true,
+      egress_domains: ['api.github.com', 'pypi.org'],
+      reasons: ['Plugin ships scripts/fetch.py', 'Manifest references api.github.com'],
+    });
+    expect(suggested.egress_domains).toEqual(['api.github.com', 'pypi.org']);
+
+    // Wildcard domains must be rejected fail-closed
+    expect(
+      PluginSuggestedPermissionsSchema.safeParse({
+        sandbox_shell: false,
+        egress_domains: ['*.github.com'],
+        reasons: ['wildcard'],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      PluginCardDecideSchema.safeParse({
+        decision: 'confirm',
+        approve_sandbox_shell: true,
+        approved_egress_domains: ['api.github.com'],
+      }).success,
+    ).toBe(true);
+    expect(
+      PluginCardDecideSchema.safeParse({
+        decision: 'confirm',
+        approved_egress_domains: ['*'],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      ManagePluginInputSchema.safeParse({
+        action: 'set_enabled',
+        plugin_name: 'acme-toolkit',
+        component_type: 'agent',
+        component_key: 'reviewer',
+        enabled: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      ManagePluginInputSchema.safeParse({
+        action: 'set_enabled',
+        plugin_name: 'acme-toolkit',
+        component_type: 'hook',
+        component_key: 'post-tool-lint',
+        enabled: false,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      PluginComponentRecordSchema.safeParse({
+        plugin_name: 'acme-toolkit',
+        component_type: 'hook',
+        component_key: 'post-tool-lint',
+        source_path: 'hooks/hooks.json',
+        display_name: 'PostToolUse Lint Hook',
+        digest: 'a'.repeat(64),
+        enabled: false,
+        status: 'unsupported',
+        config: { event: 'PostToolUse' },
+        hook_isolation_status: 'host_command_disabled',
+        host_command_disabled: true,
+        isolation_notice: 'Host shell command hook disabled for security isolation.',
+        approval_state: 'not_required',
+        created_at: '2027-01-01T10:00:00.000Z',
+        updated_at: '2027-01-01T10:00:00.000Z',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      PluginRecordSchema.safeParse({
+        name: 'acme-toolkit',
+        display_name: 'Acme Toolkit',
+        description: 'Unified plugin package',
+        version: '1.2.0',
+        package_format: 'claude_plugin_v1',
+        source_type: 'git',
+        manifest_sha256: 'b'.repeat(64),
+        enabled: true,
+        status: 'ready',
+        hook_isolation_notices: [hookNotice],
+        suggested_permissions: suggested,
+        installed_at: '2027-01-01T10:00:00.000Z',
+        updated_at: '2027-01-01T10:00:00.000Z',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      SandboxRuntimeStatusSchema.safeParse({
+        configured: true,
+        sandbox_ready: true,
+        broker_status: 'ready',
+        docker_ready: false,
+        sandbox_image_present: null,
+        degraded_reasons: [],
+        build_profile: { enabled: false, mode: 'disabled', cache_dir: null },
+        egress_profile: {
+          enabled: true,
+          network_name: null,
+          proxy_container: null,
+          proxy_running: true,
+          active_tokens: 0,
+        },
+        package_profile: null,
+        last_checked_at: '2027-01-01T10:00:00.000Z',
+      }).success,
+    ).toBe(true);
+  });
+
+  it('locks WS3 2-tier model routing & inheritance without silent downgrade', () => {
+    const routing = TwoTierModelRoutingSchema.parse({
+      mainModelRef: 'prv_1:main-model',
+      mainReasoningEffort: 'high',
+      subagentDefaultModelRef: 'prv_1:sub-default',
+      subagentDefaultReasoningEffort: 'medium',
+      templateOverrides: {
+        research: { modelRef: 'prv_2:deep-research', reasoningEffort: 'xhigh' },
+        email: { reasoningEffort: 'low' },
+      },
+    });
+
+    // Main & maintenance strictly honor Tier 1 Main (zero silent downgrade)
+    expect(resolveTwoTierModelSelection(routing, { role: 'main' })).toEqual({
+      modelRef: 'prv_1:main-model',
+      reasoningEffort: 'high',
+      source: 'main',
+      inheritedFromMain: true,
+    });
+    expect(resolveTwoTierModelSelection(routing, { role: 'maintenance' })).toEqual({
+      modelRef: 'prv_1:main-model',
+      reasoningEffort: 'high',
+      source: 'main',
+      inheritedFromMain: true,
+    });
+
+    // Subagent without template override uses unified subagent override
+    expect(resolveTwoTierModelSelection(routing, { role: 'subagent', template: 'worker' })).toEqual(
+      {
+        modelRef: 'prv_1:sub-default',
+        reasoningEffort: 'medium',
+        source: 'subagent_default',
+        inheritedFromMain: false,
+      },
+    );
+
+    // Subagent with per-template model + reasoning override
+    expect(
+      resolveTwoTierModelSelection(routing, { role: 'subagent', template: 'research' }),
+    ).toEqual({
+      modelRef: 'prv_2:deep-research',
+      reasoningEffort: 'xhigh',
+      source: 'template_override',
+      inheritedFromMain: false,
+    });
+
+    // Subagent with reasoning-only template override inherits subagentDefaultModelRef
+    expect(resolveTwoTierModelSelection(routing, { role: 'subagent', template: 'email' })).toEqual({
+      modelRef: 'prv_1:sub-default',
+      reasoningEffort: 'low',
+      source: 'template_override',
+      inheritedFromMain: false,
+    });
+
+    // Default follow-Main when no subagent override is configured
+    const followMain = TwoTierModelRoutingSchema.parse({
+      mainModelRef: 'prv_1:main-model',
+      mainReasoningEffort: 'high',
+    });
+    expect(
+      resolveTwoTierModelSelection(followMain, { role: 'subagent', template: 'browser' }),
+    ).toEqual({
+      modelRef: 'prv_1:main-model',
+      reasoningEffort: 'high',
+      source: 'main',
+      inheritedFromMain: true,
+    });
+  });
+
+  it('locks WS4 headless memory(action="set_avatar") contract', () => {
+    expect(AVATAR_PRESENCE_STATES).toEqual([
+      'idle',
+      'listening',
+      'thinking',
+      'working',
+      'wait',
+      'done',
+      'quiet',
+    ]);
+    expect(
+      MemoryAvatarStatesInputSchema.safeParse({
+        idle: 'files/avatar-idle.png',
+        working: 'files/avatar-working.mp4',
+      }).success,
+    ).toBe(true);
+    expect(
+      MemoryToolInputSchema.safeParse({
+        action: 'set_avatar',
+        path: 'files/new-avatar.webp',
+        style_note: 'Warm monochrome ink portrait',
+      }).success,
+    ).toBe(true);
+    expect(
+      MemoryToolInputSchema.safeParse({
+        action: 'set_avatar',
+        states: {
+          idle: 'files/idle.png',
+          thinking: 'files/thinking.png',
+        },
+        style_note: 'Seven-state desk companion',
+      }).success,
+    ).toBe(true);
+    expect(
+      MemoryToolInputSchema.safeParse({
+        action: 'set_avatar',
+        restore_default: true,
+      }).success,
+    ).toBe(true);
+    // Reject missing payload or conflicting restore_default + path/states
+    expect(MemoryToolInputSchema.safeParse({ action: 'set_avatar' }).success).toBe(false);
+    expect(
+      MemoryToolInputSchema.safeParse({
+        action: 'set_avatar',
+        restore_default: true,
+        path: 'files/a.png',
+      }).success,
+    ).toBe(false);
+    expect(
+      MemoryToolInputSchema.safeParse({
+        action: 'set_avatar',
+        path: 'files/bad\0.png',
+      }).success,
+    ).toBe(false);
   });
 });

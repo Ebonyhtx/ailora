@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AgentMessageKindSchema, AgentMessageRoleSchema, SubagentTemplateSchema } from './agent.js';
-import { RunLaneSchema, RunStatusSchema } from './runs.js';
+import { RunLaneSchema, RunStatusSchema, SubagentPausedReasonSchema } from './runs.js';
 
 export const PresenceStateSchema = z.enum([
   'idle',
@@ -328,6 +328,10 @@ export const WsServerFrameSchema = z.discriminatedUnion('kind', [
       template: SubagentTemplateSchema.nullable().optional(),
       lane: RunLaneSchema.optional(),
       status: RunStatusSchema,
+      paused_reason: SubagentPausedReasonSchema.nullable().optional(),
+      cumulative_steps: z.number().int().nonnegative().optional(),
+      resume_segments: z.number().int().nonnegative().optional(),
+      step_budget_segment: z.number().int().positive().optional(),
       active_count: z.number().int().nonnegative(),
       error_summary: z.string().max(400).optional(),
       updated_at: z.string().datetime({ offset: true }),

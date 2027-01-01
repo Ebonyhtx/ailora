@@ -124,9 +124,10 @@ export const PluginMountSchema = z
   .strict();
 export type PluginMount = z.infer<typeof PluginMountSchema>;
 
-/** ADR-0122: Canonical read-only skill mount root inside sandboxes and non-bwrap env mapping. */
+/** ADR-0122 + ADR-0124 WS2: Canonical read-only skill/plugin mount roots and env vars inside sandboxes. */
 export const SANDBOX_SKILLS_MOUNT_ROOT = '/skills' as const;
 export const SANDBOX_SKILLS_ENV_VAR = 'AILORA_SKILLS_DIR' as const;
+export const SANDBOX_CLAUDE_PLUGIN_ROOT_ENV_VAR = 'CLAUDE_PLUGIN_ROOT' as const;
 
 const SKILL_MOUNT_KEY_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 
@@ -729,6 +730,7 @@ export const SandboxRuntimeStatusSchema = z
     sandbox_image_present: z.boolean().nullable(),
     degraded_reasons: z.array(z.string()),
     build_profile: BrokerBuildProfileSchema.nullable().optional(),
+    egress_profile: BrokerEgressProfileSchema.nullable().optional(),
     package_profile: BrokerPackageProfileSchema.nullable(),
     last_checked_at: z.string().nullable(),
   })

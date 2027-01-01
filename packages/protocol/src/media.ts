@@ -21,6 +21,20 @@ export const ReadModalitySchema = z.enum(READ_MODALITIES);
 export type ReadModality = z.infer<typeof ReadModalitySchema>;
 
 /**
+ * ADR-0124 WS1: One-time deterministic ingest resize ceiling for images encoded into model
+ * observations (`multimodal-read.ts`). Original files on disk and in Collection are never mutated.
+ */
+export const READ_IMAGE_MAX_LONG_EDGE_PX = 1_568;
+
+/**
+ * ADR-0124 WS1: High-water inline binary/image ceilings across an active `AgentLoop` trajectory
+ * to prevent provider HTTP 413 payload-too-large rejections while preserving Append-Only caching
+ * below threshold.
+ */
+export const IN_LOOP_INLINE_MEDIA_MAX_BYTES = 16 * 1024 * 1024;
+export const IN_LOOP_INLINE_IMAGE_MAX_COUNT = 32;
+
+/**
  * Local-first audio transcription runtime bounds (`ffmpeg` + `<dataDir>/voice/venv` `sherpa-onnx`
  * with zero silent cloud fallback), backing adaptive `read` for audio/video files.
  */

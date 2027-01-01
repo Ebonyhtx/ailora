@@ -55,6 +55,33 @@ export const MAX_ACTIVE_CRON_SUBAGENTS = 2;
 /** ADR-0123 Lane 3: Zero-deferral inbox priority for explicit user reminders. */
 export const REMINDER_INBOX_PRIORITY = 100;
 
+/**
+ * ADR-0124 WS3: Low inbox priority for non-urgent Steward heartbeat wakeups so explicit
+ * user messages (`0`) and user reminders (`REMINDER_INBOX_PRIORITY = 100`) always preempt.
+ */
+export const HEARTBEAT_INBOX_PRIORITY = -10;
+
+/** ADR-0124 WS1: Default per-segment step budget for Main `AgentLoop` turns. */
+export const MAIN_STEP_BUDGET_SEGMENT_DEFAULT = 24;
+
+/** ADR-0124 WS1: Default per-segment step budget for Subagent `AgentLoop` runs before soft checkpoint pause. */
+export const SUBAGENT_STEP_BUDGET_SEGMENT_DEFAULT = 30;
+
+/** ADR-0124 WS1: Safety ceiling on resumable soft-checkpoint segments per subagent run. */
+export const SUBAGENT_MAX_RESUME_SEGMENTS = 10;
+
+/** ADR-0124 WS1: Bounded per-thread retention cap for static `'paused'` subagents (decoupled from Lane 2 active cap). */
+export const MAX_PAUSED_SUBAGENTS_PER_THREAD = 12;
+
+/** ADR-0124 WS1: Steward housekeeping TTL (24h) for unclaimed paused checkpoint subagents. */
+export const PAUSED_SUBAGENT_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** ADR-0124 WS1: Consecutive all-error steps before generalized stagnation fuse triggers. */
+export const STAGNATION_CONSECUTIVE_ERROR_STEPS = 4;
+
+/** ADR-0124 WS1: Minimum full period-2 alternating cycles (`A->B->A->B`) before stagnation fuse triggers. */
+export const STAGNATION_PERIOD2_MIN_CYCLES = 2;
+
 /** ADR-0123 Lane 4: Maximum deferral ceiling for scheduled Steward heartbeat windows (5 min). */
 export const HEARTBEAT_WINDOW_MAX_DEFER_MS = 5 * 60_000;
 
@@ -626,17 +653,48 @@ export type InlineMemoryDocument = (typeof INLINE_MEMORY_DOCUMENTS)[number];
 export const PERSONALITY_PROPOSAL_DOCUMENTS = ['IDENTITY.md', 'SOUL.md', 'USER.md'] as const;
 export type PersonalityProposalDocument = (typeof PERSONALITY_PROPOSAL_DOCUMENTS)[number];
 
-/** ADR-0123 Stage 0.2: Consolidated `memory` tool actions replacing 4 separate inline memory tools. */
-export const MEMORY_TOOL_ACTIONS = ['set_preference', 'rename', 'edit_doc', 'tidy'] as const;
+/** ADR-0124 WS4: Canonical 7 presence states supported by `memory(action="set_avatar")`. */
+export const AVATAR_PRESENCE_STATES = [
+  'idle',
+  'listening',
+  'thinking',
+  'working',
+  'wait',
+  'done',
+  'quiet',
+] as const;
+export type AvatarPresenceState = (typeof AVATAR_PRESENCE_STATES)[number];
+
+/** ADR-0124 WS4: Optional per-state workspace-relative media paths for `memory(action="set_avatar")`. */
+export const MemoryAvatarStatesInputSchema = z
+  .object({
+    idle: z.string().optional(),
+    listening: z.string().optional(),
+    thinking: z.string().optional(),
+    working: z.string().optional(),
+    wait: z.string().optional(),
+    done: z.string().optional(),
+    quiet: z.string().optional(),
+  })
+  .strict();
+export type MemoryAvatarStatesInput = z.infer<typeof MemoryAvatarStatesInputSchema>;
+
+/** ADR-0123 Stage 0.2 + ADR-0124 WS4: Consolidated `memory` tool actions including headless `set_avatar`. */
+export const MEMORY_TOOL_ACTIONS = [
+  'set_preference',
+  'rename',
+  'edit_doc',
+  'tidy',
+  'set_avatar',
+] as const;
 export const MemoryToolActionSchema = z.enum(MEMORY_TOOL_ACTIONS);
 export type MemoryToolAction = z.infer<typeof MemoryToolActionSchema>;
 
 /**
- * ADR-0123 Stage 0.2: Unified `memory` tool contract consolidating `update_preference`,
- * `update_companion_name`, `propose_personality_edit`, and `tidy_memory`.
+ * ADR-0123 Stage 0.2 + ADR-0124 WS4: Unified `memory` tool contract consolidating
+ * `set_preference`, `rename`, `edit_doc`, `tidy`, and vendor-neutral headless `set_avatar`.
  * Preserves the 4 standing persona/user docs (`IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md`),
- * `PROACTIVE_PREFERENCES.md` isolation (via `set_preference` only), `auto_approve_personality_edits`,
- * and out-of-band `proposal` approval cards.
+ * `PROACTIVE_PREFERENCES.md` isolation (via `set_preference` only), and out-of-band `proposal` cards.
  */
 export const MemoryToolInputSchema = z
   .object({
@@ -649,6 +707,10 @@ export const MemoryToolInputSchema = z
     content_md: z.string().optional(),
     reason: z.string().optional(),
     dry_run: z.boolean().optional(),
+    path: z.string().optional(),
+    states: MemoryAvatarStatesInputSchema.optional(),
+    style_note: z.string().optional(),
+    restore_default: z.boolean().optional(),
   })
   .strict()
   .superRefine((val, ctx) => {
@@ -696,6 +758,38 @@ export const MemoryToolInputSchema = z
         message: 'reason max 1000 chars',
       });
     }
+    if (
+      val.path !== undefined &&
+      (val.path.length < 1 || val.path.length > 512 || val.path.includes('\0'))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['path'],
+        message: 'path must be 1-512 chars without null bytes',
+      });
+    }
+    if (val.style_note !== undefined && val.style_note.length > 200) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['style_note'],
+        message: 'style_note max 200 chars',
+      });
+    }
+    let hasStatePaths = false;
+    if (val.states !== undefined) {
+      for (const stateKey of AVATAR_PRESENCE_STATES) {
+        const entry = val.states[stateKey];
+        if (entry === undefined) continue;
+        hasStatePaths = true;
+        if (entry.length < 1 || entry.length > 512 || entry.includes('\0')) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['states', stateKey],
+            message: `${stateKey} path must be 1-512 chars without null bytes`,
+          });
+        }
+      }
+    }
     if (val.action === 'set_preference') {
       if (!val.key) {
         ctx.addIssue({
@@ -725,6 +819,23 @@ export const MemoryToolInputSchema = z
         path: ['content_md'],
         message: 'content_md is required when action is "edit_doc"',
       });
+    }
+    if (val.action === 'set_avatar') {
+      if (val.restore_default === true) {
+        if (val.path !== undefined || hasStatePaths) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['restore_default'],
+            message: 'restore_default cannot be combined with path or states',
+          });
+        }
+      } else if (val.path === undefined && !hasStatePaths) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['path'],
+          message: 'set_avatar requires path, states, or restore_default=true',
+        });
+      }
     }
   });
 export type MemoryToolInput = z.infer<typeof MemoryToolInputSchema>;
