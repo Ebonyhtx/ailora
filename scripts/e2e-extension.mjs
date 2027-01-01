@@ -362,11 +362,17 @@ async function launchExtensionContext(opts) {
     `--load-extension=${EXTENSION_DIR}`,
     '--no-first-run',
     '--no-default-browser-check',
+    ...(!opts.headed && process.platform === 'win32'
+      ? ['--window-position=-2400,-2400', '--disable-gpu']
+      : []),
   ];
   const candidates = [];
   if (opts.executablePath) candidates.push({ executablePath: opts.executablePath });
   if (opts.browserChannel) candidates.push({ channel: opts.browserChannel });
-  for (const channel of ['msedge', 'chromium', 'chrome']) {
+  // Prefer Playwright's bundled Chromium over system Edge so Windows 10/11 Alt+Tab shell
+  // integration never leaks ghost msedge --headless=new entries into explorer.exe.
+  for (const channel of ['chromium', 'msedge', 'chrome']) {
+    if (opts.browserChannel === channel) continue;
     if (!opts.browserChannel && channel === 'chrome') {
       // Branded Chrome 137+ ignores --load-extension; keep as last fallback for older builds.
     }

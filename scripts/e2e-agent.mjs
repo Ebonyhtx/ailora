@@ -364,17 +364,24 @@ function parseStoredZip(buf) {
 }
 
 async function launchBrowser(headed) {
-  const linuxArgs = process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : [];
+  const platformArgs = [
+    ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+    ...(!headed && process.platform === 'win32' ? ['--window-position=-2400,-2400'] : []),
+  ];
   const customExe = process.env['AILORA_E2E_BROWSER_EXECUTABLE']?.trim();
   if (customExe && existsSync(customExe)) {
-    return await chromium.launch({ executablePath: customExe, headless: !headed, args: linuxArgs });
+    return await chromium.launch({
+      executablePath: customExe,
+      headless: !headed,
+      args: platformArgs,
+    });
   }
   try {
-    return await chromium.launch({ headless: !headed, args: linuxArgs });
+    return await chromium.launch({ headless: !headed, args: platformArgs });
   } catch {
-    for (const channel of ['msedge', 'chrome']) {
+    for (const channel of ['chrome', 'msedge']) {
       try {
-        return await chromium.launch({ channel, headless: !headed, args: linuxArgs });
+        return await chromium.launch({ channel, headless: !headed, args: platformArgs });
       } catch {
         // try next install
       }
@@ -383,20 +390,63 @@ async function launchBrowser(headed) {
   }
 }
 
+function findPlaywrightChromiumExecutable() {
+  try {
+    const exe = chromium.executablePath();
+    return exe && existsSync(exe) ? exe : null;
+  } catch {
+    return null;
+  }
+}
+
 function findBrowserExecutable() {
-  const override = process.env['AILORA_E2E_BROWSER_EXECUTABLE'];
+  const override = process.env['AILORA_E2E_BROWSER_EXECUTABLE']?.trim();
+  const playwrightExe = findPlaywrightChromiumExecutable();
   const candidates = [
     override,
-    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-    'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+    // Prefer Playwright's isolated Chromium over system Edge on Windows to avoid leaking
+    // branded msedge --headless=new ghost shells into Windows Explorer's Alt+Tab switcher.
+    playwrightExe,
     'C:/Program Files/Google/Chrome/Application/chrome.exe',
     'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
     '/usr/bin/google-chrome',
     '/usr/bin/microsoft-edge',
   ].filter(Boolean);
   return candidates.find((candidate) => existsSync(String(candidate))) ?? null;
+}
+
+async function stopBrowserSidecarProcess(child, cdpUrl) {
+  if (child.exitCode !== null) return;
+  // Close cleanly via CDP before resorting to TerminateProcess/SIGTERM so Windows DWM and
+  // explorer.exe receive normal window-teardown notifications.
+  try {
+    const remote = await chromium.connectOverCDP(cdpUrl, { timeout: 2_000 });
+    try {
+      const cdp = await remote.newBrowserCDPSession();
+      await cdp.send('Browser.close');
+    } finally {
+      await remote.close().catch(() => undefined);
+    }
+  } catch {
+    // fall through to wait / signal termination
+  }
+  if (child.exitCode === null) {
+    await Promise.race([
+      new Promise((resolveExit) => child.once('exit', resolveExit)),
+      sleep(2_500),
+    ]);
+  }
+  if (child.exitCode === null) {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+  }
 }
 
 async function startBrowserSidecar(outDir, port) {
@@ -415,11 +465,14 @@ async function startBrowserSidecar(outDir, port) {
       '--disable-gpu',
       '--no-sandbox',
       '--disable-dev-shm-usage',
+      '--no-first-run',
+      '--no-default-browser-check',
+      ...(process.platform === 'win32' ? ['--window-position=-2400,-2400'] : []),
       `--remote-debugging-port=${port}`,
       `--user-data-dir=${profileDir}`,
       'about:blank',
     ],
-    { stdio: 'ignore' },
+    { stdio: 'ignore', windowsHide: true },
   );
   const cdpUrl = `http://127.0.0.1:${port}`;
   const deadline = Date.now() + 15_000;
@@ -443,12 +496,8 @@ async function startBrowserSidecar(outDir, port) {
   return {
     cdpUrl,
     executable,
-    stop: () => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
+    stop: async () => {
+      await stopBrowserSidecarProcess(child, cdpUrl);
     },
   };
 }
@@ -7498,7 +7547,7 @@ async function main() {
     if (browser) await browser.close().catch(() => undefined);
     child.kill('SIGTERM');
     await sleep(500);
-    browserSidecar?.stop();
+    if (browserSidecar) await browserSidecar.stop();
     await sandboxBroker?.stop();
     sandboxBroker?.writeLogs();
     writeRedactedArtifact(serverJsonlPath, serverLogChunks.join(''), 'server.jsonl');

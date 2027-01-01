@@ -214,17 +214,24 @@ async function buildTestVideoFixture(browser, fixturesDir) {
 }
 
 async function launchBrowser(headed) {
-  const linuxArgs = process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : [];
+  const platformArgs = [
+    ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+    ...(!headed && process.platform === 'win32' ? ['--window-position=-2400,-2400'] : []),
+  ];
   const customExe = process.env['AILORA_E2E_BROWSER_EXECUTABLE']?.trim();
   if (customExe && existsSync(customExe)) {
-    return await chromium.launch({ executablePath: customExe, headless: !headed, args: linuxArgs });
+    return await chromium.launch({
+      executablePath: customExe,
+      headless: !headed,
+      args: platformArgs,
+    });
   }
   try {
-    return await chromium.launch({ headless: !headed, args: linuxArgs });
+    return await chromium.launch({ headless: !headed, args: platformArgs });
   } catch {
-    for (const channel of ['msedge', 'chrome']) {
+    for (const channel of ['chrome', 'msedge']) {
       try {
-        return await chromium.launch({ channel, headless: !headed, args: linuxArgs });
+        return await chromium.launch({ channel, headless: !headed, args: platformArgs });
       } catch {
         // try next channel
       }

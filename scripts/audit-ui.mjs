@@ -87,12 +87,14 @@ function parseArgs(argv) {
 }
 
 async function launchBrowser(headed) {
+  const platformArgs =
+    !headed && process.platform === 'win32' ? ['--window-position=-2400,-2400'] : [];
   try {
-    return await chromium.launch({ headless: !headed });
+    return await chromium.launch({ headless: !headed, args: platformArgs });
   } catch {
-    for (const channel of ['msedge', 'chrome']) {
+    for (const channel of ['chrome', 'msedge']) {
       try {
-        return await chromium.launch({ channel, headless: !headed });
+        return await chromium.launch({ channel, headless: !headed, args: platformArgs });
       } catch {
         // try next channel
       }
