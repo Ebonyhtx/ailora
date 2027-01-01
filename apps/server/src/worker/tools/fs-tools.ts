@@ -108,6 +108,12 @@ export function createFsTools(
   const isInboundEmailOrigin =
     ctx.originChannel === 'inbound_email' || spec.metadata?.['origin_channel'] === 'inbound_email';
   const isMainCaller = spec.metadata?.['caller_role'] === 'main' || spec.runId.startsWith('main_');
+  const sharedWorkspaceRootAbs = resolve(join(ctx.dataDir, 'workspace'));
+  const normalizedWorkspaceSubdir = spec.workspaceSubdir
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '');
+  const isSubagentInSharedWorkspace =
+    normalizedWorkspaceSubdir.startsWith('workspace/') && normalizedWorkspaceSubdir !== 'workspace';
   const sharedToolsRootAbs = resolve(join(ctx.dataDir, 'workspace', 'tools'));
   const sharedAgentsRootAbs = resolve(join(ctx.dataDir, 'workspace', 'agents'));
   const isInboundEmailControlDir = (absPath: string): boolean => {
@@ -293,6 +299,7 @@ export function createFsTools(
           },
         );
         let effectivePath = input.path;
+        let readRootAbs = workspaceDir;
         let resolvedRelPosix: string | undefined;
         let resolvedAbsPath: string | undefined;
 
@@ -300,6 +307,19 @@ export function createFsTools(
           let resolved: ReturnType<typeof resolveWorkerFile>;
           try {
             resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, input.path);
+            if (!existsSync(resolved.absPath) && isSubagentInSharedWorkspace) {
+              const sharedCandidate = input.path
+                .replace(/\\/g, '/')
+                .replace(/^\/+/, '')
+                .replace(/^workspace\//i, '');
+              if (sharedCandidate) {
+                const sharedResolved = resolveWorkerFile(ctx.dataDir, 'workspace', sharedCandidate);
+                if (existsSync(sharedResolved.absPath)) {
+                  resolved = sharedResolved;
+                  readRootAbs = sharedWorkspaceRootAbs;
+                }
+              }
+            }
           } catch (err) {
             if (err instanceof AiloraError && err.code === 'ERR_AUTH_FORBIDDEN') {
               const denial = localPathPolicyDenial('read', err, input.path);
@@ -328,7 +348,7 @@ export function createFsTools(
           }
           resolvedRelPosix = resolved.relPosix;
           resolvedAbsPath = resolved.absPath;
-          effectivePath = relative(workspaceDir, resolved.absPath).replace(/\\/g, '/');
+          effectivePath = relative(readRootAbs, resolved.absPath).replace(/\\/g, '/');
 
           // One-shot prompt-cache protection: a text file authored or edited by this run is
           // authoritative; allow tiny targeted peeks (<=20 lines) for real edits/debugging but
@@ -434,7 +454,7 @@ export function createFsTools(
         const result = await executeUnifiedRead(
           { ...input, path: effectivePath },
           {
-            workspaceRoot: workspaceDir,
+            workspaceRoot: readRootAbs,
             dataDir: ctx.dataDir,
             db: ctx.db,
             ...(toolsCtx.spillDir ? { spillDir: toolsCtx.spillDir } : {}),
@@ -1252,10 +1272,42 @@ export function createFsTools(
         const roots = [spec.workspaceSubdir];
         const rx = globToRegExp(pattern);
         const matches: string[] = [];
+        const seenMatches = new Set<string>();
         for (const r of roots) {
           for (const rel of walkSafeFiles(ctx.dataDir, r, 300)) {
             if (rx.test(rel) || rx.test(rel.split('/').at(-1) ?? rel)) {
-              matches.push(`/${rel}`);
+              const formatted = `/${rel}`;
+              if (!seenMatches.has(formatted)) {
+                seenMatches.add(formatted);
+                matches.push(formatted);
+              }
+            }
+          }
+        }
+        if (isSubagentInSharedWorkspace) {
+          const normPattern = pattern.replace(/\\/g, '/').replace(/^\/+/, '');
+          const targetsSharedDir = /^(?:files|projects|tools|goals|runs|workspace)\//i.test(
+            normPattern,
+          );
+          if (matches.length === 0 || targetsSharedDir) {
+            const sharedPattern = normPattern.replace(/^workspace\//i, '') || '*';
+            const sharedRx = globToRegExp(sharedPattern);
+            for (const rawRel of walkSafeFiles(ctx.dataDir, 'workspace', 300)) {
+              const rel = rawRel.replace(/^workspace\//, '');
+              if (
+                rel === 'plugins' ||
+                rel.startsWith('plugins/') ||
+                rel === 'plugin-data' ||
+                rel.startsWith('plugin-data/')
+              ) {
+                continue;
+              }
+              if (sharedRx.test(rel) || sharedRx.test(rel.split('/').at(-1) ?? rel)) {
+                if (!seenMatches.has(rel)) {
+                  seenMatches.add(rel);
+                  matches.push(rel);
+                }
+              }
             }
           }
         }
@@ -1337,7 +1389,7 @@ export function createFsTools(
           );
           return { ...denial, hits: [] };
         }
-        const res = await searchWorkspace({
+        let res = await searchWorkspace({
           workspaceDir,
           query,
           ...(include ? { include } : {}),
@@ -1350,6 +1402,41 @@ export function createFsTools(
           literal: !is_regex,
           symbols: symbols_only,
         });
+        const includeTargetsShared =
+          Array.isArray(include) &&
+          include.some((inc) =>
+            /^(?:files|projects|tools|goals|runs|workspace)\//i.test(
+              inc.replace(/\\/g, '/').replace(/^\/+/, ''),
+            ),
+          );
+        if (
+          !res.error &&
+          isSubagentInSharedWorkspace &&
+          (res.hits.length === 0 || includeTargetsShared)
+        ) {
+          const normalizedInclude = include?.map((inc) =>
+            inc
+              .replace(/\\/g, '/')
+              .replace(/^\/+/, '')
+              .replace(/^workspace\//i, ''),
+          );
+          const sharedRes = await searchWorkspace({
+            workspaceDir: sharedWorkspaceRootAbs,
+            query,
+            ...(normalizedInclude ? { include: normalizedInclude } : {}),
+            exclude: [...(exclude ?? []), 'plugins/**', 'plugin-data/**', '.scratch/**'],
+            contextLines: context_lines,
+            multiline,
+            maxHits: max_hits,
+            caseSensitive: case_sensitive,
+            regex: is_regex,
+            literal: !is_regex,
+            symbols: symbols_only,
+          });
+          if (!sharedRes.error && sharedRes.hits.length > 0) {
+            res = sharedRes;
+          }
+        }
         if (res.error) {
           endStep(sid, `搜索 ${query}`, 'worker.grep', false, res.error, { query }, { query });
           return { ok: false, error: res.error };

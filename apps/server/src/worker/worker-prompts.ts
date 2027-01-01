@@ -1229,8 +1229,8 @@ export function buildSubagentDynamicEnvBlock(input: SubagentDynamicEnvInput): st
     : (input.baseTemplate ?? 'worker');
   const lines: string[] = [
     `<subagent_env template="${input.template}" isolation="${input.isolation}">`,
-    `AILORA_WORKSPACE=${input.workspaceRootRel ?? 'workspace'}`,
-    `AILORA_CWD=${input.workspaceCwd}`,
+    `AILORA_WORKSPACE=${input.workspaceRootRel ?? 'workspace'} (readable shared roots: files/, projects/, tools/, goals/, runs/)`,
+    `AILORA_CWD=${input.workspaceCwd} (default writable cwd for relative writes)`,
   ];
   if (effectiveBase === 'worker' || effectiveBase === 'research') {
     lines.push(

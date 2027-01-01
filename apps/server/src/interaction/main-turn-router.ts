@@ -741,11 +741,19 @@ export class MainTurnRouter {
       }
     }
 
+    const turnSource: 'subagent_wakeup' | 'routine_event' | undefined =
+      userItems.length === 0 && nonUserItems.length > 0
+        ? nonUserItems.some((item) => item.kind === 'subagent_message')
+          ? 'subagent_wakeup'
+          : 'routine_event'
+        : undefined;
+
     await this.executeUnifiedMainTurn({
       threadId,
       traceId,
       userMsg: syntheticMessage,
       isPersistedUserMessage: Boolean(persistedUserMsg),
+      ...(turnSource ? { turnSource } : {}),
       cleanText: combinedPromptText,
       displayFallbackText:
         combinedPromptText ||
@@ -1019,6 +1027,7 @@ export class MainTurnRouter {
     readonly quote?: MessageQuote | undefined;
     readonly emailSource?: InboundEmailTurnSource | undefined;
     readonly coalescedSupplementalText?: string | undefined;
+    readonly turnSource?: 'subagent_wakeup' | 'routine_event' | undefined;
     readonly claimerId?: string | undefined;
     readonly externalSignal?: AbortSignal | undefined;
     readonly pollInbox?:
@@ -1784,6 +1793,7 @@ export class MainTurnRouter {
 
       let replyMsg: MessageRow | undefined;
       const hasVisibleReply = replyText.trim().length > 0 || emittedBlocks.length > 0;
+      const compactToolTrace = Array.from(new Set(executedTools)).slice(0, 12);
       if (!turnError && !wasAborted && hasVisibleReply) {
         replyMsg = this.insertMessage(
           threadId,
@@ -1791,6 +1801,8 @@ export class MainTurnRouter {
           {
             text: replyText,
             ...(emittedBlocks.length > 0 ? { blocks: emittedBlocks } : {}),
+            ...(params.turnSource ? { turn_source: params.turnSource } : {}),
+            ...(compactToolTrace.length > 0 ? { tool_trace: compactToolTrace } : {}),
           },
           {
             nowIso: doneIso,
@@ -1803,7 +1815,12 @@ export class MainTurnRouter {
         replyMsg = this.insertMessage(
           threadId,
           'ailora',
-          { text: '', blocks: emittedBlocks },
+          {
+            text: '',
+            blocks: emittedBlocks,
+            ...(params.turnSource ? { turn_source: params.turnSource } : {}),
+            ...(compactToolTrace.length > 0 ? { tool_trace: compactToolTrace } : {}),
+          },
           {
             nowIso: doneIso,
             runId: recordedRunId,

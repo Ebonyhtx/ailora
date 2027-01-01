@@ -23,6 +23,7 @@ import {
 } from '../config/context-masking.js';
 import { ensureSharedWorkspaceLayout } from '../config/shared-workspace.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
+import { loadTurnAgentContext } from '../interaction/agent-core.js';
 import { MainTurnRouter } from '../interaction/main-turn-router.js';
 import { RealtimeWsHub } from '../interaction/ws-hub.js';
 import {
@@ -1572,5 +1573,192 @@ describe('ADR-0123 secondary-review rework (Workstream 2: loop, media, prompts, 
     expect(presentSetupResult?.['error_code']).toBe('ERR_POLICY_DENIED');
     // 4. Main toolset was assembled under inbound_email restrictions
     expect(observedToolNames).toContain('present');
+  });
+
+  // ---------------------------------------------------------------------------
+  // 8. Real-model E2E catches: shared-workspace cross-dir read for subagents &
+  //    separated subagent_wakeup / tool_trace history replay in agent-core
+  // ---------------------------------------------------------------------------
+  it('allows subagents in workspace/runs/<slug> to read/glob/grep shared workspace files while blocking vault/data/.git traversal', async () => {
+    const h = createHarness('ailora-subagent-shared-read-');
+    mkdirSync(join(h.workspaceRoot, 'files'), { recursive: true });
+    writeFileSync(
+      join(h.workspaceRoot, 'files', 'a29-notes.md'),
+      '# Notes\n- Secret token A29_SEC_CHECK_7741 confirms security section.\n',
+      'utf8',
+    );
+    mkdirSync(join(h.workspaceRoot, 'runs', 'a29-probe'), { recursive: true });
+    writeFileSync(
+      join(h.workspaceRoot, 'runs', 'a29-probe', 'local.txt'),
+      'local-cwd-only',
+      'utf8',
+    );
+
+    const gateway = new ModelGateway({
+      db: h.db,
+      vault: h.vault,
+      catalog: {},
+    });
+    const spec: WorkerTaskSpec = {
+      runId: 'run_a29_probe_shared',
+      threadId: 'thread_main',
+      traceId: 'tr_a29_shared',
+      title: 'A29 research probe',
+      intent: 'Read shared files/a29-notes.md',
+      mode: 'react',
+      adapter: 'builtin',
+      acceptanceCriteria: [],
+      inputRefs: [],
+      workspaceSubdir: 'workspace/runs/a29-probe',
+      maxRounds: 4,
+      maxCostUsd: 1,
+      timeoutMs: 30_000,
+      agentRole: 'worker',
+      metadata: { template: 'research', read_only: true },
+    };
+    const execCtx: WorkerExecutionContext = {
+      db: h.db,
+      dataDir: h.dir,
+      gateway,
+      approvalGate: new ApprovalGate(h.db),
+      preapprovalStore: new PreapprovalStore(h.db),
+      sandboxAvailable: false,
+      deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir),
+      abortSignal: new AbortController().signal,
+      drainSteers: () => [],
+    };
+    const { tools } = createBuiltinWorkerTools(spec, execCtx, {
+      template: 'research',
+      readOnly: true,
+    });
+
+    const readTool = tools['read'] as {
+      execute: (input: Record<string, unknown>, ctx: unknown) => Promise<Record<string, unknown>>;
+    };
+    const globTool = tools['glob'] as {
+      execute: (input: Record<string, unknown>, ctx: unknown) => Promise<Record<string, unknown>>;
+    };
+    const grepTool = tools['grep'] as {
+      execute: (input: Record<string, unknown>, ctx: unknown) => Promise<Record<string, unknown>>;
+    };
+
+    // 1. Local cwd file still resolves directly
+    const localRes = await readTool.execute({ path: 'local.txt' }, {});
+    expect(localRes['ok']).toBe(true);
+    expect(String(localRes['content'])).toContain('local-cwd-only');
+
+    // 2. Shared workspace files/a29-notes.md (and workspace/files/a29-notes.md) resolve cleanly
+    const sharedRes = await readTool.execute({ path: 'files/a29-notes.md' }, {});
+    expect(sharedRes['ok']).toBe(true);
+    expect(String(sharedRes['content'])).toContain('A29_SEC_CHECK_7741');
+
+    const prefixedRes = await readTool.execute({ path: 'workspace/files/a29-notes.md' }, {});
+    expect(prefixedRes['ok']).toBe(true);
+    expect(String(prefixedRes['content'])).toContain('A29_SEC_CHECK_7741');
+
+    // 3. glob & grep discover shared workspace files
+    const globRes = await globTool.execute({ pattern: 'files/*', scope: 'task' }, {});
+    expect(globRes['ok']).toBe(true);
+    expect(globRes['files']).toEqual(expect.arrayContaining(['files/a29-notes.md']));
+
+    const grepRes = await grepTool.execute(
+      {
+        query: 'A29_SEC_CHECK_7741',
+        is_regex: false,
+        scope: 'task',
+        context_lines: 0,
+        multiline: false,
+        case_sensitive: false,
+        max_hits: 20,
+        symbols_only: false,
+      },
+      {},
+    );
+    expect(grepRes['ok']).toBe(true);
+    expect(String(grepRes['output'])).toContain('A29_SEC_CHECK_7741');
+
+    // 4. Security boundaries remain fail-closed: vault/data/.git traversal is blocked
+    const vaultRes = await readTool.execute({ path: '../vault/vault.enc' }, {});
+    expect(vaultRes['ok']).toBe(false);
+    expect(vaultRes['error_code']).toBe('ERR_POLICY_DENIED');
+
+    const dbRes = await readTool.execute({ path: '../../../data/ailora.db' }, {});
+    expect(dbRes['ok']).toBe(false);
+    expect(dbRes['error_code']).toBe('ERR_POLICY_DENIED');
+
+    const gitRes = await readTool.execute({ path: '.git/config' }, {});
+    expect(gitRes['ok']).toBe(false);
+    expect(gitRes['error_code']).toBe('ERR_POLICY_DENIED');
+  });
+
+  it('replays tool_trace and separates subagent_wakeup assistant messages in agent-core history', () => {
+    const h = createHarness('ailora-agent-core-wakeup-');
+    const gateway = new ModelGateway({ db: h.db, vault: h.vault, catalog: {} });
+    const steward = new MemorySteward(h.db, gateway);
+
+    const t1 = '2027-01-01T03:00:01.000Z';
+    const t2 = '2027-01-01T03:00:02.000Z';
+    const t3 = '2027-01-01T03:00:05.000Z';
+    h.db
+      .prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+         VALUES (?, 'thread_main', ?, ?, ?)`,
+      )
+      .run('m_u1', 'user', JSON.stringify({ text: '派发一个 browser 子代理检查 example.com' }), t1);
+    h.db
+      .prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+         VALUES (?, 'thread_main', ?, ?, ?)`,
+      )
+      .run(
+        'm_a1',
+        'ailora',
+        JSON.stringify({
+          text: '已派发 browser 子代理检查 example.com。',
+          tool_trace: ['spawn_subagent'],
+        }),
+        t2,
+      );
+    h.db
+      .prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+         VALUES (?, 'thread_main', ?, ?, ?)`,
+      )
+      .run(
+        'm_a2',
+        'ailora',
+        JSON.stringify({
+          text: 'browser 子代理已回报：页面标题是 Example Domain。',
+          turn_source: 'subagent_wakeup',
+        }),
+        t3,
+      );
+
+    const ctx = loadTurnAgentContext(
+      h.db,
+      steward,
+      h.dir,
+      '现在派发一个 email 子代理发邮件',
+      'thread_main',
+      '现在派发一个 email 子代理发邮件',
+      '{}',
+      undefined,
+      'm_u_current',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      'openai_chat',
+    );
+
+    const roles = ctx.modelMessages.map((m) => m.role);
+    expect(roles).toEqual(['user', 'assistant', 'user', 'assistant', 'user']);
+    expect(String(ctx.modelMessages[1]?.content)).toContain('[executed_tools: spawn_subagent]');
+    expect(String(ctx.modelMessages[2]?.content)).toContain(
+      '[internal_event: subagent_message received in main inbox]',
+    );
+    expect(String(ctx.modelMessages[3]?.content)).toContain('Example Domain');
   });
 });
