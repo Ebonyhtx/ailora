@@ -802,7 +802,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(prefState.ui_prefs.motion_intensity).toBe('soft');
       expect(prefState.ui_prefs.quiet_hours_start).toBe('22:30');
       expect(prefState.ui_prefs.max_proactive_per_day).toBe(6);
-      expect(prefState.ui_prefs.heartbeat_enabled).toBe(false);
+      // ADR-0124 WS3: legacy heartbeat_enabled=false is accepted for schema compat and normalized always-on.
+      expect(prefState.ui_prefs.heartbeat_enabled).toBe(true);
       expect(prefState.ui_prefs.heartbeat_checks_per_day).toBe(2);
       expect(
         (prefState.ui_prefs as Record<string, unknown>)['auto_approve_local_checkpoints'],

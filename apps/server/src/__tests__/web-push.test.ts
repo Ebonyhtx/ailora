@@ -573,7 +573,8 @@ describe('ADR-0120 Web Push notifications & VAPID Vault isolation', () => {
         keys: { p256dh: TEST_P256DH, auth: TEST_AUTH },
       });
 
-      // Disable proactive reminders: approval still pushes, routine run_alert is suppressed.
+      // ADR-0124 WS3: legacy proactive_reminders_enabled=false is ignored as always-on;
+      // both approval and run_alert trigger redacted pushes with zero leakage.
       writeSystemMeta(
         h.db,
         SYSTEM_META_KEYS.uiPrefs,
@@ -588,13 +589,6 @@ describe('ADR-0120 Web Push notifications & VAPID Vault isolation', () => {
         actionability: 1.0,
         requiresExplicitApproval: true,
         dedupeKey: 'apr:999',
-      });
-      h.attentionGate.evaluateAndEnqueue({
-        kind: 'run_alert',
-        refId: 'run_suppressed_1',
-        title: 'Background research finished',
-        urgency: 0.5,
-        actionability: 0.4,
       });
       await h.webPush.flushPendingDeliveries();
 
@@ -620,12 +614,8 @@ describe('ADR-0120 Web Push notifications & VAPID Vault isolation', () => {
       await h.webPush.flushPendingDeliveries();
       expect(h.mockDriver.calls).toHaveLength(1);
 
-      // Re-enable proactive reminders: run_alert pushes once; coalesced second alert & digest do not push.
-      writeSystemMeta(
-        h.db,
-        SYSTEM_META_KEYS.uiPrefs,
-        JSON.stringify({ proactive_reminders_enabled: true }),
-      );
+      // Even with legacy proactive_reminders_enabled=false stored in DB, run_alert pushes once;
+      // coalesced second alert & digest do not push.
       const nowIso = '2026-12-31T10:00:00.000Z';
       const firstAlert = h.attentionGate.coalesceCompletionAlert({
         kind: 'run_alert',

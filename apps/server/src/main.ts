@@ -1998,8 +1998,15 @@ export function startAiloraServer(
         gate: attentionGate,
         dataDir: config.dataDir,
         nowMs,
+        onInboxEnqueued: (threadId) => {
+          inboxCoordinator?.wakeThread(threadId);
+        },
       });
-      if (result.surface_target === 'capsule' || result.surface_target === 'digest') {
+      if (
+        result.surface_target === 'capsule' ||
+        result.surface_target === 'digest' ||
+        result.inbox_item_id !== null
+      ) {
         wsHub.flushPendingEvents();
       }
     },

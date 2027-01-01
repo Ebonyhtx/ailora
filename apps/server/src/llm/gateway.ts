@@ -1,5 +1,15 @@
 import type { EmbeddingModel, LanguageModel } from 'ai';
-import { AiloraError, CredentialHandleSchema, type ModelModalCapabilities } from '@ailora/protocol';
+import {
+  AiloraError,
+  CredentialHandleSchema,
+  resolveTwoTierModelSelection as resolveProtocolTwoTierModelSelection,
+  type BuiltinSubagentTemplate,
+  type ModelModalCapabilities,
+  type ModelRoutingTarget,
+  type ResolvedTwoTierModelSelection,
+  type SubagentTemplate,
+  type TwoTierModelRouting,
+} from '@ailora/protocol';
 
 import { appendAuditLog } from '../db/index.js';
 import {
@@ -16,9 +26,11 @@ import {
   type TierCatalog,
 } from './catalog.js';
 import {
+  extractTwoTierModelRouting,
   loadModelConfigFromSingleSource,
   migrateLegacyModelConfig,
   profileToCandidate,
+  resolveProfileIdFromModelRef,
   synthesizeProvidersV2FromStudio,
   synthesizeStudioFromCatalog,
   validateAndPersistProvidersV2,
@@ -47,6 +59,7 @@ import {
   type ModelLayer,
   type StreamChatHandle,
   type TestProfileInput,
+  type TwoTierRouteLookupOptions,
   type UsageRowEntry,
 } from './gateway-helpers.js';
 import {
@@ -63,6 +76,8 @@ import {
   type GenerateAttemptExecutionState,
 } from './gateway-stream-exec.js';
 import {
+  resolveBindingWithExplicitReasoning,
+  resolveExplicitReasoningBindings,
   resolveScenarioBindings,
   resolveTierBindings,
   type ResolvedModelBinding,
@@ -90,6 +105,7 @@ export type {
   ServerPlane,
   StreamChatHandle,
   TestProfileInput,
+  TwoTierRouteLookupOptions,
   UsageScope,
 } from './gateway-helpers.js';
 export type { ModelScenario };
@@ -168,6 +184,16 @@ export class ModelGateway {
 
   getProvidersV2Config(): ProvidersConfigV2 {
     return this.modelConfig.providersV2;
+  }
+
+  /** ADR-0124 WS3: Projects canonical `llm_providers_v2` into the 2-tier routing contract. */
+  getTwoTierModelRouting(): TwoTierModelRouting {
+    return extractTwoTierModelRouting(this.modelConfig.providersV2);
+  }
+
+  /** ADR-0124 WS3: Deterministically resolves effective 2-tier model & reasoning selection. */
+  resolveTwoTierModelSelection(target: ModelRoutingTarget): ResolvedTwoTierModelSelection {
+    return resolveProtocolTwoTierModelSelection(this.getTwoTierModelRouting(), target);
   }
 
   private clearConfigDerivedCaches(clearPersistedUnfit = false): void {
@@ -258,14 +284,34 @@ export class ModelGateway {
     return candidates.some((c) => configured.has(c.credentialHandle));
   }
 
-  isScenarioReady(scenario: ModelScenario): boolean {
-    const tier: Exclude<ModelTier, 'embedding'> =
+  isScenarioReady(
+    scenario: ModelScenario,
+    options?: TwoTierRouteLookupOptions | undefined,
+  ): boolean {
+    if (this.modelConfigError) return false;
+    const fallbackTier: Exclude<ModelTier, 'embedding'> =
       scenario === 'creation'
         ? 'deep'
         : scenario === 'quick' || scenario === 'steward' || scenario === 'watch'
           ? 'fast_cheap'
           : 'balanced';
-    return this.isTierReady(tier);
+    try {
+      const bindings =
+        options?.subagentTemplate !== undefined || options?.subagentBaseTemplate !== undefined
+          ? this.getBindingsForSubagentTemplate(
+              options.subagentTemplate,
+              options.subagentBaseTemplate,
+              fallbackTier,
+            )
+          : this.getBindingsForScenario(scenario, fallbackTier);
+      if (bindings.length === 0) return false;
+      if (this.options.resolveLanguageModel) return true;
+      if (!this.options.vault.isUnlocked) return false;
+      const configured = new Set(this.options.vault.listHandles());
+      return bindings.some((b) => configured.has(b.candidate.credentialHandle));
+    } catch {
+      return this.isTierReady(fallbackTier);
+    }
   }
 
   /**
@@ -306,8 +352,9 @@ export class ModelGateway {
   getModelModalCapabilities(
     scenario: ModelScenario = 'dialogue',
     fallbackTier: Exclude<ModelTier, 'embedding'> = 'balanced',
+    options?: TwoTierRouteLookupOptions | undefined,
   ): ModelModalCapabilities {
-    const { inferred } = this.getPrimaryRouteMeta(scenario, fallbackTier);
+    const { inferred } = this.getPrimaryRouteMeta(scenario, fallbackTier, options);
     return {
       vision: Boolean(inferred.capabilities.vision),
       pdf: Boolean(inferred.capabilities.pdf),
@@ -352,13 +399,22 @@ export class ModelGateway {
   getPrimaryRouteMeta(
     scenario: ModelScenario,
     fallbackTier: Exclude<ModelTier, 'embedding'> = 'balanced',
+    options?: TwoTierRouteLookupOptions | undefined,
   ): {
     readonly route: ModelRouteCandidate | null;
     readonly inferred: InferredModelMeta;
   } {
     let route: ModelRouteCandidate | undefined;
     try {
-      route = this.getBindingsForScenario(scenario, fallbackTier)[0]?.candidate;
+      const bindings =
+        options?.subagentTemplate !== undefined || options?.subagentBaseTemplate !== undefined
+          ? this.getBindingsForSubagentTemplate(
+              options.subagentTemplate,
+              options.subagentBaseTemplate,
+              fallbackTier,
+            )
+          : this.getBindingsForScenario(scenario, fallbackTier);
+      route = bindings[0]?.candidate;
     } catch {
       route = undefined;
     }
@@ -537,9 +593,16 @@ export class ModelGateway {
   }
 
   private resolveChatCandidates(req: GenerateChatRequest): readonly ResolvedModelBinding[] {
-    const rawBindings = req.scenario
-      ? this.getBindingsForScenario(req.scenario, req.tier)
-      : resolveTierBindings(this.getCandidates(req.tier));
+    const rawBindings =
+      req.subagentTemplate !== undefined || req.subagentBaseTemplate !== undefined
+        ? this.getBindingsForSubagentTemplate(
+            req.subagentTemplate,
+            req.subagentBaseTemplate,
+            req.tier,
+          )
+        : req.scenario
+          ? this.getBindingsForScenario(req.scenario, req.tier)
+          : resolveTierBindings(this.getCandidates(req.tier));
     const visionBindings = req.requireVision
       ? rawBindings.filter(
           (binding) => inferModelCapabilities(binding.candidate).capabilities.vision,
@@ -740,32 +803,188 @@ export class ModelGateway {
     return computeUsageBreakdown(this.options.db, sinceIso, timeZone);
   }
 
-  private getBindingsForScenario(
-    scenario: ModelScenario,
+  private buildCandidateListForProfileId(
+    assignedId: string | null | undefined,
     fallbackTier: Exclude<ModelTier, 'embedding'>,
-  ): readonly ResolvedModelBinding[] {
-    const assignedId =
-      this.modelConfig.studio.assignments[scenario] ?? this.modelConfig.studio.defaultProfileId;
-    let rawCandidates: readonly ModelRouteCandidate[];
+  ): readonly ModelRouteCandidate[] {
+    let fallbackCandidates: readonly ModelRouteCandidate[] = [];
+    try {
+      fallbackCandidates = this.getCandidates(fallbackTier);
+    } catch {
+      for (const altTier of ['balanced', 'deep', 'fast_cheap'] as const) {
+        if (altTier === fallbackTier) continue;
+        try {
+          fallbackCandidates = this.getCandidates(altTier);
+          if (fallbackCandidates.length > 0) break;
+        } catch {
+          // Try next tier
+        }
+      }
+    }
     if (assignedId && this.modelConfig.studio.profiles.length > 0) {
       const assigned = this.modelConfig.studio.profiles.find((p) => p.id === assignedId);
       if (assigned) {
         const primary = profileToCandidate(assigned);
-        rawCandidates = [
+        return [
           primary,
-          ...this.getCandidates(fallbackTier).filter(
+          ...fallbackCandidates.filter(
             (c) =>
               c.modelId !== primary.modelId ||
               c.provider !== primary.provider ||
               c.credentialHandle !== primary.credentialHandle,
           ),
         ];
-      } else {
-        rawCandidates = this.getCandidates(fallbackTier);
       }
-    } else {
-      rawCandidates = this.getCandidates(fallbackTier);
     }
+    if (fallbackCandidates.length > 0) return fallbackCandidates;
+    return this.getCandidates(fallbackTier);
+  }
+
+  /**
+   * ADR-0124 WS3: Resolves candidate bindings for a depth-1 subagent template using the
+   * 2-tier model config (`template_override -> subagent_default -> main`) with zero silent
+   * downgrade of user-configured `reasoning_effort`.
+   */
+  getBindingsForSubagentTemplate(
+    template?: SubagentTemplate | undefined,
+    baseTemplate?: BuiltinSubagentTemplate | undefined,
+    fallbackTier: Exclude<ModelTier, 'embedding'> = 'deep',
+  ): readonly ResolvedModelBinding[] {
+    const routing = this.getTwoTierModelRouting();
+    const selection = resolveProtocolTwoTierModelSelection(routing, {
+      role: 'subagent',
+      ...(template !== undefined ? { template } : {}),
+      ...(baseTemplate !== undefined ? { baseTemplate } : {}),
+    });
+    const assignedId =
+      resolveProfileIdFromModelRef(this.modelConfig.providersV2, selection.modelRef) ??
+      this.modelConfig.studio.assignments.creation ??
+      this.modelConfig.studio.defaultProfileId;
+    const rawCandidates = this.buildCandidateListForProfileId(assignedId, fallbackTier);
+    const targetLabel = template ? `subagent:${template}` : 'subagent';
+
+    // Determine whether `selection.reasoningEffort` was explicitly chosen for THIS model
+    // vs inherited from a parent tier (Main or unified Subagent) onto a distinct chosen model
+    // (e.g. a non-reasoning specialist model like `gpt-4o-mini` assigned to `email`).
+    const v2 = this.modelConfig.providersV2;
+    const tplKey =
+      template &&
+      (template === 'research' ||
+        template === 'worker' ||
+        template === 'browser' ||
+        template === 'email')
+        ? template
+        : baseTemplate;
+    const tplOverride = tplKey ? v2.subagentTemplateOverrides?.[tplKey] : undefined;
+    const hasTplExplicitModel = Boolean(tplOverride?.modelRef);
+    const hasTplExplicitReasoning =
+      tplOverride?.reasoningEffort !== undefined && tplOverride.reasoningEffort !== 'default';
+    const hasSubagentExplicitModel = Boolean(routing.subagentDefaultModelRef);
+    const hasSubagentExplicitReasoning =
+      v2.scenarioReasoning?.creation !== undefined && v2.scenarioReasoning.creation !== 'default';
+
+    const parentModelForTemplate = routing.subagentDefaultModelRef ?? routing.mainModelRef;
+    const usingDistinctModelWithoutOwnReasoning =
+      (hasTplExplicitModel &&
+        tplOverride?.modelRef !== parentModelForTemplate &&
+        !hasTplExplicitReasoning) ||
+      (!hasTplExplicitModel &&
+        hasSubagentExplicitModel &&
+        routing.subagentDefaultModelRef !== routing.mainModelRef &&
+        !hasSubagentExplicitReasoning &&
+        !hasTplExplicitReasoning);
+
+    if (usingDistinctModelWithoutOwnReasoning && selection.reasoningEffort !== 'default') {
+      const primary = rawCandidates[0];
+      if (
+        primary &&
+        resolveBindingWithExplicitReasoning(primary, 'creation', selection.reasoningEffort) === null
+      ) {
+        // The user explicitly chose a different model (e.g. a non-reasoning model) for this
+        // subagent tier/template without setting a reasoning override for it; honor that
+        // model's own configured reasoningEffort rather than dropping the chosen model.
+        return resolveExplicitReasoningBindings({
+          scenario: 'creation',
+          candidates: rawCandidates,
+          explicitReasoningEffort: 'default',
+          label: targetLabel,
+        });
+      }
+    }
+
+    return resolveExplicitReasoningBindings({
+      scenario: 'creation',
+      candidates: rawCandidates,
+      explicitReasoningEffort: selection.reasoningEffort,
+      label: targetLabel,
+    });
+  }
+
+  private hasExplicitLegacyMaintenanceOverride(scenario: 'steward' | 'watch' | 'quick'): boolean {
+    const v2 = this.modelConfig.providersV2;
+    const sr = v2.scenarioReasoning;
+    const hasExplicitReasoning =
+      scenario === 'quick'
+        ? sr?.quick !== undefined
+        : sr?.[scenario] !== undefined ||
+          sr?.[scenario === 'watch' ? 'steward' : 'watch'] !== undefined;
+    if (hasExplicitReasoning) return true;
+
+    const mainId =
+      resolveProfileIdFromModelRef(v2, v2.assignments.dialogue) ??
+      resolveProfileIdFromModelRef(v2, v2.assignments.primaryModelRef);
+    const rawSlotRef =
+      scenario === 'steward'
+        ? (v2.assignments.attention ?? v2.assignments.lightweightModelRef)
+        : scenario === 'watch'
+          ? (v2.assignments.watch ?? v2.assignments.lightweightModelRef)
+          : (v2.assignments.router ?? v2.assignments.quick ?? v2.assignments.lightweightModelRef);
+    const slotId = resolveProfileIdFromModelRef(v2, rawSlotRef);
+    return Boolean(slotId && slotId !== mainId);
+  }
+
+  private getBindingsForScenario(
+    scenario: ModelScenario,
+    fallbackTier: Exclude<ModelTier, 'embedding'>,
+  ): readonly ResolvedModelBinding[] {
+    if (scenario === 'dialogue') {
+      const selection = this.resolveTwoTierModelSelection({ role: 'main' });
+      const assignedId =
+        resolveProfileIdFromModelRef(this.modelConfig.providersV2, selection.modelRef) ??
+        this.modelConfig.studio.assignments.dialogue ??
+        this.modelConfig.studio.defaultProfileId;
+      const rawCandidates = this.buildCandidateListForProfileId(assignedId, fallbackTier);
+      return resolveExplicitReasoningBindings({
+        scenario: 'dialogue',
+        candidates: rawCandidates,
+        explicitReasoningEffort: selection.reasoningEffort,
+      });
+    }
+
+    if (scenario === 'creation') {
+      return this.getBindingsForSubagentTemplate(undefined, undefined, fallbackTier);
+    }
+
+    // Maintenance scenarios (`steward`, `watch`, `quick`): default strictly to Follow Main
+    // (both model and `reasoning_effort`, zero silent downgrade) unless a legacy v2 config
+    // explicitly specifies a distinct maintenance model or scenario reasoning override.
+    if (!this.hasExplicitLegacyMaintenanceOverride(scenario)) {
+      const selection = this.resolveTwoTierModelSelection({ role: 'maintenance' });
+      const assignedId =
+        resolveProfileIdFromModelRef(this.modelConfig.providersV2, selection.modelRef) ??
+        this.modelConfig.studio.assignments.dialogue ??
+        this.modelConfig.studio.defaultProfileId;
+      const rawCandidates = this.buildCandidateListForProfileId(assignedId, fallbackTier);
+      return resolveExplicitReasoningBindings({
+        scenario,
+        candidates: rawCandidates,
+        explicitReasoningEffort: selection.reasoningEffort,
+      });
+    }
+
+    const assignedId =
+      this.modelConfig.studio.assignments[scenario] ?? this.modelConfig.studio.defaultProfileId;
+    const rawCandidates = this.buildCandidateListForProfileId(assignedId, fallbackTier);
     return resolveScenarioBindings({
       scenario,
       candidates: rawCandidates,

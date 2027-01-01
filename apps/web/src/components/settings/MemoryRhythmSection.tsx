@@ -7,6 +7,7 @@ import { ailoraApi } from '../../lib/api.js';
 import { formatDeskDate } from '../../lib/i18n.js';
 import type { LocaleCode, ThreadContextStatus, UiPrefs } from '../../lib/types.js';
 import { SettingsConfirmDialog } from './SettingsConfirmDialog.js';
+import { VoiceInputCard } from './VoiceInputCard.js';
 
 export interface MemoryRhythmSectionProps {
   readonly copy: SettingsCopyBundle;
@@ -43,11 +44,7 @@ function formatRatioPercent(ratio: number): string {
   return pct.toFixed(pct >= 10 || Number.isInteger(pct) ? 0 : 1);
 }
 
-type PendingToggle =
-  | { readonly kind: 'familiar'; readonly nextValue: boolean }
-  | { readonly kind: 'memoryPause'; readonly nextValue: boolean }
-  | { readonly kind: 'proactiveReminders'; readonly nextValue: boolean }
-  | { readonly kind: 'heartbeat'; readonly nextValue: boolean };
+type PendingToggle = { readonly kind: 'memoryPause'; readonly nextValue: boolean };
 
 export function MemoryRhythmSection({
   copy,
@@ -64,6 +61,7 @@ export function MemoryRhythmSection({
   isActive = true,
 }: MemoryRhythmSectionProps) {
   const [pendingToggle, setPendingToggle] = useState<PendingToggle | null>(null);
+  const [pendingReceipt, setPendingReceipt] = useState(false);
   const [contextStatus, setContextStatus] = useState<ThreadContextStatus | null>(null);
   const [contextError, setContextError] = useState(false);
   const [contextLoading, setContextLoading] = useState(true);
@@ -111,78 +109,27 @@ export function MemoryRhythmSection({
 
   const confirmCopy = (() => {
     if (!pendingToggle) return null;
-    if (pendingToggle.kind === 'familiar') {
-      if (pendingToggle.nextValue) {
-        return {
-          title: copy.models.familiarOnTitle,
-          body: copy.models.familiarOnBody,
-          confirmLabel: copy.models.familiarOnConfirm,
-        };
-      }
+    if (pendingToggle.nextValue) {
       return {
-        title: copy.models.familiarOffTitle,
-        body: copy.models.familiarOffBody,
-        confirmLabel: copy.models.familiarOffConfirm,
+        title: copy.models.memoryPauseOnTitle,
+        body: copy.models.memoryPauseOnBody,
+        confirmLabel: copy.models.memoryPauseOnConfirm,
       };
     }
-    if (pendingToggle.kind === 'memoryPause') {
-      if (pendingToggle.nextValue) {
-        return {
-          title: copy.models.memoryPauseOnTitle,
-          body: copy.models.memoryPauseOnBody,
-          confirmLabel: copy.models.memoryPauseOnConfirm,
-        };
-      }
-      return {
-        title: copy.models.memoryResumeTitle,
-        body: copy.models.memoryResumeBody,
-        confirmLabel: copy.models.memoryResumeConfirm,
-      };
-    }
-    if (pendingToggle.kind === 'proactiveReminders') {
-      if (pendingToggle.nextValue) {
-        return {
-          title: copy.models.proactiveOnTitle,
-          body: copy.models.proactiveOnBody,
-          confirmLabel: copy.models.proactiveOnConfirm,
-        };
-      }
-      return {
-        title: copy.models.proactiveOffTitle,
-        body: copy.models.proactiveOffBody,
-        confirmLabel: copy.models.proactiveOffConfirm,
-      };
-    }
-    if (pendingToggle.kind === 'heartbeat') {
-      if (pendingToggle.nextValue) {
-        return {
-          title: copy.models.heartbeatOnTitle,
-          body: copy.models.heartbeatOnBody,
-          confirmLabel: copy.models.heartbeatOnConfirm,
-        };
-      }
-      return {
-        title: copy.models.heartbeatOffTitle,
-        body: copy.models.heartbeatOffBody,
-        confirmLabel: copy.models.heartbeatOffConfirm,
-      };
-    }
-    return null;
+    return {
+      title: copy.models.memoryResumeTitle,
+      body: copy.models.memoryResumeBody,
+      confirmLabel: copy.models.memoryResumeConfirm,
+    };
   })();
 
   const confirmPendingToggle = () => {
     const toggle = pendingToggle;
     if (!toggle) return;
     setPendingToggle(null);
-    const task =
-      toggle.kind === 'familiar'
-        ? onPatchUiPrefs({ auto_approve_personality_edits: toggle.nextValue })
-        : toggle.kind === 'memoryPause'
-          ? onToggleMemoryPaused(toggle.nextValue)
-          : toggle.kind === 'proactiveReminders'
-            ? onPatchUiPrefs({ proactive_reminders_enabled: toggle.nextValue })
-            : onPatchUiPrefs({ heartbeat_enabled: toggle.nextValue });
-    void Promise.resolve(task).catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
+    void Promise.resolve(onToggleMemoryPaused(toggle.nextValue)).catch((err) =>
+      onNotify(formatLocalizedError(err, locale), 'error'),
+    );
   };
 
   return (
@@ -198,18 +145,6 @@ export function MemoryRhythmSection({
         <div className="settings-row-list">
           <div className="settings-row">
             <div className="settings-row-copy">
-              <div className="settings-row-title">{copy.models.familiarRowTitle}</div>
-              <div className="settings-row-desc">{copy.models.familiarRowDesc}</div>
-            </div>
-            <Switch
-              checked={uiPrefs.auto_approve_personality_edits}
-              onCheckedChange={(next) => setPendingToggle({ kind: 'familiar', nextValue: next })}
-              ariaLabel={copy.models.familiarSwitchAria}
-            />
-          </div>
-
-          <div className="settings-row">
-            <div className="settings-row-copy">
               <div className="settings-row-title">{copy.memoryPauseTitle}</div>
               <div className="settings-row-desc">{copy.models.memoryPauseRowDesc}</div>
             </div>
@@ -219,45 +154,29 @@ export function MemoryRhythmSection({
               ariaLabel={copy.memoryPauseTitle}
             />
           </div>
-        </div>
-      </section>
-
-      <section className="settings-card">
-        <div className="settings-card-head">
-          <div>
-            <div className="settings-eyebrow">{copy.models.proactiveCardEyebrow}</div>
-            <h4 className="settings-card-title">{copy.models.proactiveCardTitle}</h4>
-          </div>
-        </div>
-
-        <div className="settings-row-list">
-          <div className="settings-row">
-            <div className="settings-row-copy">
-              <div className="settings-row-title">{copy.models.proactiveRemindersTitle}</div>
-              <div className="settings-row-desc">{copy.models.proactiveRemindersDesc}</div>
-            </div>
-            <Switch
-              checked={uiPrefs.proactive_reminders_enabled}
-              onCheckedChange={(next) =>
-                setPendingToggle({ kind: 'proactiveReminders', nextValue: next })
-              }
-              ariaLabel={copy.models.proactiveRemindersTitle}
-            />
-          </div>
 
           <div className="settings-row">
             <div className="settings-row-copy">
-              <div className="settings-row-title">{copy.heartbeatTitle}</div>
-              <div className="settings-row-desc">{copy.heartbeatDesc}</div>
+              <div className="settings-row-title">{copy.settings.appearance.receiptEntryTitle}</div>
+              <div className="settings-row-desc">{copy.settings.appearance.receiptEntryDesc}</div>
             </div>
             <Switch
-              checked={uiPrefs.heartbeat_enabled}
-              onCheckedChange={(next) => setPendingToggle({ kind: 'heartbeat', nextValue: next })}
-              ariaLabel={copy.heartbeatTitle}
+              checked={uiPrefs.show_receipt_entry}
+              onCheckedChange={(next) => {
+                if (pendingReceipt) return;
+                setPendingReceipt(true);
+                void Promise.resolve(onPatchUiPrefs({ show_receipt_entry: next }))
+                  .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
+                  .finally(() => setPendingReceipt(false));
+              }}
+              ariaLabel={copy.settings.appearance.receiptEntryTitle}
+              disabled={pendingReceipt}
             />
           </div>
         </div>
       </section>
+
+      <VoiceInputCard locale={locale} onNotify={onNotify} />
 
       <section className="settings-card space-y-3" data-testid="memory-context-status">
         <div className="settings-card-head settings-context-card-head">

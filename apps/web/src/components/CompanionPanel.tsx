@@ -17,7 +17,6 @@ import {
   AnimatedClock,
   AnimatedCompass,
   AnimatedFootprints,
-  AnimatedPencil,
   AnimatedSparkle,
   AnimatedX,
   type MotionIconProps,
@@ -102,7 +101,8 @@ export interface CompanionPanelProps {
   readonly onDismissAttention?: (() => void | Promise<void>) | undefined;
   readonly onDismissReminder?: ((item: CapsuleItemRecord) => void | Promise<void>) | undefined;
   readonly onDismissAllReminders?: (() => void | Promise<void>) | undefined;
-  readonly onWhisperEditPortrait: () => void;
+  /** @deprecated Removed in ADR-0124 WS3 (conversational `memory(action="set_avatar")` replaces `.companion-edit-pen`). */
+  readonly onWhisperEditPortrait?: (() => void) | undefined;
   readonly onRestoreDefaultAvatar?: (() => void) | undefined;
   readonly onInspectRun: (runId: string) => void;
   readonly onInspectRoutine?: ((routineId: string) => void) | undefined;
@@ -197,7 +197,6 @@ export function CompanionPanel({
   onDismissAttention,
   onDismissReminder,
   onDismissAllReminders,
-  onWhisperEditPortrait,
   onRestoreDefaultAvatar,
   onInspectRun,
   onInspectRoutine,
@@ -589,7 +588,7 @@ export function CompanionPanel({
         >
           <div className="companion-sheet-grabber" />
         </div>
-        {/* Enlarged Left Companion Portrait + bottom-right Edit Pen */}
+        {/* Enlarged Left Companion Portrait */}
         <div className="relative flex flex-col items-center pt-5 pb-4 px-4">
           <button
             type="button"
@@ -612,17 +611,6 @@ export function CompanionPanel({
                 alt={displayName}
               />
             </div>
-            <Tooltip label={copy.whisperEditPortrait}>
-              <button
-                type="button"
-                onClick={onWhisperEditPortrait}
-                aria-label={copy.whisperEditPortrait}
-
-                className="companion-edit-pen"
-              >
-                <AnimatedPencil size={18} weight="regular" />
-              </button>
-            </Tooltip>
           </div>
 
           <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">

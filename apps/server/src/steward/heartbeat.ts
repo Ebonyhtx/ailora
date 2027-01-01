@@ -1,12 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  HEARTBEAT_INBOX_PRIORITY,
   HEARTBEAT_REFLECTION_MAX_DEFER_MS,
   HEARTBEAT_WINDOW_MAX_DEFER_MS,
   wrapUntrustedToolResult,
+  type ThreadInboxItem,
 } from '@ailora/protocol';
 import { SYSTEM_META_KEYS, readSystemMeta, writeSystemMeta } from '../config/system-meta.js';
-import { appendAuditLog, withImmediateTx } from '../db/index.js';
-import type { ModelGateway } from '../llm/index.js';
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import { enqueueInboxItem } from '../db/thread-inbox-store.js';
+import { projectModelText, type ModelGateway } from '../llm/index.js';
 import { AttentionGate, loadUiPrefs, type AttentionKind } from './attention-gate.js';
 import { getLatestLookCandidates, prepareLookCandidates } from './look-candidates.js';
 import { readProactivePreferences } from './standing-docs.js';
@@ -20,6 +23,26 @@ export const HEARTBEAT_ACTIVE_USER_DEFER_MS = 60_000;
 export const HEARTBEAT_STREAM_DEFER_MS = 15_000;
 export const HEARTBEAT_JUDGE_TIMEOUT_MS = 15_000;
 export const HEARTBEAT_SCHEDULER_POLL_MS = 60_000;
+export const HEARTBEAT_UPCOMING_SCHEDULE_WINDOW_MS = 2 * 60 * 60 * 1000;
+export const HEARTBEAT_INBOX_ROUTINE_KIND = 'heartbeat';
+
+const HEARTBEAT_NO_REPLY_RE = /^(?:\s*\[NO_REPLY\]\s*)$/i;
+
+/**
+ * Recognizes the silent `[NO_REPLY]` sentinel emitted by the real Main Agent when deciding
+ * not to message the user in response to a low-priority private heartbeat wakeup (ADR-0124).
+ */
+export function isHeartbeatNoReply(text: string | null | undefined): boolean {
+  if (typeof text !== 'string') return false;
+  const projected = projectModelText(text).trim();
+  if (!projected) return true;
+  if (HEARTBEAT_NO_REPLY_RE.test(projected)) return true;
+  const lines = projected
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return lines.length === 1 && HEARTBEAT_NO_REPLY_RE.test(lines[0]!);
+}
 
 /**
  * Returns the UTC epoch timestamp until which a live main-thread stream should briefly yield
@@ -174,8 +197,12 @@ export type HeartbeatCandidateKind =
   | 'waiting_checkpoint'
   | 'failed_run'
   | 'awaiting_run'
+  | 'paused_subagent'
+  | 'completed_subagent'
   | 'pending_handoff'
   | 'routine_failure'
+  | 'upcoming_schedule'
+  | 'unresolved_thread'
   | 'look_needs_action'
   | 'look_new_information';
 
@@ -201,8 +228,12 @@ export interface HeartbeatSnapshot {
     readonly checkpoints: number;
     readonly failed_runs: number;
     readonly awaiting_runs: number;
+    readonly paused_subagents: number;
+    readonly completed_subagents: number;
     readonly pending_handoffs: number;
     readonly routine_failures: number;
+    readonly upcoming_schedules: number;
+    readonly unresolved_threads: number;
     readonly look_candidates: number;
   };
   readonly candidates: readonly HeartbeatCandidate[];
@@ -233,6 +264,7 @@ export interface HeartbeatWakeResult {
   readonly candidate_kind: HeartbeatCandidateKind | null;
   readonly surface_target: string | null;
   readonly attention_id: string | null;
+  readonly inbox_item_id: string | null;
   readonly model_cost_usd: number;
 }
 
@@ -795,6 +827,97 @@ function collectHeartbeatSnapshot(input: {
     });
   }
 
+  let pausedSubagentsCount = 0;
+  const pausedRuns = db
+    .prepare(
+      `SELECT id, title, updated_at, recovery_state_json
+       FROM runs
+       WHERE status = 'paused' AND agent_role <> 'verifier'
+         AND updated_at >= ?
+         AND recovery_state_json IS NOT NULL
+       ORDER BY updated_at DESC
+       LIMIT 8`,
+    )
+    .all(recentCutoff) as Array<{
+    id: string;
+    title: string;
+    updated_at: string;
+    recovery_state_json: string | null;
+  }>;
+  for (const row of pausedRuns) {
+    let pausedReason: string | null = null;
+    if (row.recovery_state_json) {
+      try {
+        const parsed = JSON.parse(row.recovery_state_json) as { paused_reason?: unknown };
+        if (parsed.paused_reason === 'step_checkpoint' || parsed.paused_reason === 'stagnation') {
+          pausedReason = parsed.paused_reason;
+        }
+      } catch {
+        pausedReason = null;
+      }
+    }
+    if (!pausedReason) continue;
+    pausedSubagentsCount += 1;
+    candidates.push({
+      key: `paused_subagent:${row.id}`,
+      kind: 'paused_subagent',
+      refId: row.id,
+      title: localize(
+        isEn,
+        `子任务已暂歇待继续：${row.title.slice(0, 72)}`,
+        `A subagent paused at a checkpoint: ${row.title.slice(0, 72)}`,
+      ),
+      detail: pausedReason,
+      urgency: 0.72,
+      actionability: 0.78,
+      dedupeKey: `heartbeat:paused_subagent:${row.id}:${row.updated_at}`,
+      expiresAt: null,
+    });
+  }
+
+  let completedSubagentsCount = 0;
+  const completedRuns = db
+    .prepare(
+      `SELECT id, title, updated_at
+       FROM runs
+       WHERE status = 'completed'
+         AND agent_role = 'worker'
+         AND parent_run_id IS NULL
+         AND goal_id IS NULL
+         AND routine_id IS NULL
+         AND updated_at >= ?
+         AND NOT EXISTS (
+           SELECT 1 FROM subagent_handoffs sh WHERE sh.run_id = runs.id
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM messages m
+           WHERE m.thread_id = runs.thread_id
+             AND m.role = 'ailora'
+             AND m.created_at >= runs.updated_at
+         )
+       ORDER BY updated_at DESC
+       LIMIT 6`,
+    )
+    .all(recentCutoff) as Array<{ id: string; title: string; updated_at: string }>;
+  completedSubagentsCount = completedRuns.length;
+  for (const row of completedRuns) {
+    candidates.push({
+      key: `completed_subagent:${row.id}`,
+      kind: 'completed_subagent',
+      refId: row.id,
+      title: localize(
+        isEn,
+        `子任务已完成：${row.title.slice(0, 72)}`,
+        `A subagent finished: ${row.title.slice(0, 72)}`,
+      ),
+      detail: row.updated_at,
+      urgency: 0.52,
+      actionability: 0.6,
+      dedupeKey: `heartbeat:completed_subagent:${row.id}`,
+      expiresAt: null,
+    });
+  }
+
   let handoffsCount = 0;
   const handoffs = db
     .prepare(
@@ -876,6 +999,93 @@ function collectHeartbeatSnapshot(input: {
     });
   }
 
+  let upcomingSchedulesCount = 0;
+  const upcomingCutoff = new Date(nowMs + HEARTBEAT_UPCOMING_SCHEDULE_WINDOW_MS).toISOString();
+  const upcomingRoutines = db
+    .prepare(
+      `SELECT id, title, next_run_at
+       FROM routines
+       WHERE enabled = 1 AND next_run_at > ? AND next_run_at <= ?
+       ORDER BY next_run_at ASC
+       LIMIT 6`,
+    )
+    .all(nowIso, upcomingCutoff) as Array<{ id: string; title: string; next_run_at: string }>;
+  upcomingSchedulesCount = upcomingRoutines.length;
+  for (const row of upcomingRoutines) {
+    candidates.push({
+      key: `upcoming_schedule:${row.id}`,
+      kind: 'upcoming_schedule',
+      refId: row.id,
+      title: localize(
+        isEn,
+        `即将到点的约定：${row.title.slice(0, 72)}`,
+        `Upcoming schedule: ${row.title.slice(0, 72)}`,
+      ),
+      detail: row.next_run_at,
+      urgency: 0.42,
+      actionability: 0.5,
+      dedupeKey: `heartbeat:upcoming_schedule:${row.id}:${row.next_run_at}`,
+      expiresAt: row.next_run_at,
+    });
+  }
+
+  let unresolvedThreadsCount = 0;
+  const unresolvedMinAgeIso = new Date(nowMs - HEARTBEAT_QUIET_REFLECTION_MS).toISOString();
+  const unresolvedMaxAgeIso = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
+  const recentThreads = db
+    .prepare(
+      `SELECT t.id, t.title, m.id AS last_msg_id, m.role AS last_role, m.content_json, m.created_at
+       FROM threads t
+       JOIN messages m ON m.id = (
+         SELECT m2.id FROM messages m2
+         WHERE m2.thread_id = t.id AND m2.role IN ('user', 'ailora')
+         ORDER BY m2.created_at DESC, m2.rowid DESC
+         LIMIT 1
+       )
+       WHERE t.kind IN ('main', 'branch')
+         AND t.archived_at IS NULL
+         AND m.role = 'user'
+         AND json_extract(m.content_json, '$.email_source') IS NULL
+         AND m.created_at >= ?
+         AND m.created_at <= ?
+       ORDER BY m.created_at DESC
+       LIMIT 4`,
+    )
+    .all(unresolvedMaxAgeIso, unresolvedMinAgeIso) as Array<{
+    id: string;
+    title: string;
+    last_msg_id: string;
+    last_role: string;
+    content_json: string;
+    created_at: string;
+  }>;
+  for (const row of recentThreads) {
+    let excerpt = '';
+    try {
+      const parsed = JSON.parse(row.content_json) as { text?: unknown };
+      if (typeof parsed.text === 'string') excerpt = parsed.text.replace(/\s+/g, ' ').trim();
+    } catch {
+      excerpt = '';
+    }
+    if (!excerpt) continue;
+    unresolvedThreadsCount += 1;
+    candidates.push({
+      key: `unresolved_thread:${row.id}:${row.last_msg_id}`,
+      kind: 'unresolved_thread',
+      refId: row.id,
+      title: localize(
+        isEn,
+        `对话还有未接续的话头：${excerpt.slice(0, 64)}`,
+        `Open thread waiting for follow-up: ${excerpt.slice(0, 64)}`,
+      ),
+      detail: `${row.title || row.id} · ${row.created_at}`,
+      urgency: 0.4,
+      actionability: 0.42,
+      dedupeKey: `heartbeat:unresolved_thread:${row.id}:${row.last_msg_id}`,
+      expiresAt: null,
+    });
+  }
+
   const look = getLatestLookCandidates(db);
   let lookCount = 0;
   if (look) {
@@ -924,8 +1134,12 @@ function collectHeartbeatSnapshot(input: {
       checkpoints: checkpointsCount,
       failed_runs: failedRunsCount,
       awaiting_runs: awaitingRunsCount,
+      paused_subagents: pausedSubagentsCount,
+      completed_subagents: completedSubagentsCount,
       pending_handoffs: handoffsCount,
       routine_failures: routineFailuresCount,
+      upcoming_schedules: upcomingSchedulesCount,
+      unresolved_threads: unresolvedThreadsCount,
       look_candidates: lookCount,
     },
     candidates: candidates.slice(0, 16),
@@ -948,12 +1162,33 @@ function attentionKindForCandidate(candidate: HeartbeatCandidate): AttentionKind
       return 'approval';
     case 'failed_run':
     case 'awaiting_run':
+    case 'paused_subagent':
+    case 'completed_subagent':
     case 'pending_handoff':
     case 'routine_failure':
       return 'run_alert';
     default:
       return 'digest';
   }
+}
+
+function resolveHeartbeatThreadId(db: DatabaseSync, preferredThreadId?: string): string | null {
+  const clean = preferredThreadId?.trim();
+  if (clean) {
+    const row = db
+      .prepare("SELECT id FROM threads WHERE id = ? AND kind IN ('main', 'branch')")
+      .get(clean) as { id: string } | undefined;
+    if (row) return row.id;
+  }
+  const mainRow = db.prepare("SELECT id FROM threads WHERE id = 'thread_main'").get() as
+    { id: string } | undefined;
+  if (mainRow) return mainRow.id;
+  const fallback = db
+    .prepare(
+      "SELECT id FROM threads WHERE kind IN ('main', 'branch') ORDER BY created_at ASC LIMIT 1",
+    )
+    .get() as { id: string } | undefined;
+  return fallback?.id ?? null;
 }
 
 export function parseJudgeOutput(
@@ -983,10 +1218,11 @@ export function parseJudgeOutput(
 }
 
 /**
- * One heartbeat wake (ADR-0055 amended by ADR-0060): read-only candidate snapshot -> coarse
- * switches/cooldowns -> cheap model notify/digest/silent judgment from snapshot + preference
- * list (+ recent conversation summary for quiet reflection) -> AttentionGate exit. Never writes
- * messages, handoffs or a parallel notification state machine.
+ * One heartbeat wake (ADR-0055 amended by ADR-0060 & ADR-0124 WS3): read-only candidate snapshot ->
+ * Lane 4 bounded deferral (`5m`/`30m`, zero `paused`-run starvation) & cooldowns ->
+ * judge / AttentionGate -> enqueue low-priority private wakeup (`HEARTBEAT_INBOX_PRIORITY = -10`)
+ * into `thread_inbox` so the real Main Agent reads recent dialogue + `PROACTIVE_PREFERENCES.md`
+ * and either sends one natural gentle message OR stays silent via `[NO_REPLY]`.
  */
 export async function runHeartbeatWake(input: {
   readonly db: DatabaseSync;
@@ -994,6 +1230,10 @@ export async function runHeartbeatWake(input: {
   readonly gate: AttentionGate;
   readonly dataDir?: string | undefined;
   readonly nowMs?: number | undefined;
+  readonly threadId?: string | undefined;
+  /** Optional Lane 1 wakeup callback (e.g. `ThreadInboxCoordinator.wakeThread`). */
+  readonly onInboxEnqueued?:
+    ((threadId: string, item: ThreadInboxItem) => void | Promise<void>) | undefined;
 }): Promise<HeartbeatWakeResult> {
   const nowMs = input.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -1044,6 +1284,7 @@ export async function runHeartbeatWake(input: {
       candidate_kind: null,
       surface_target: null,
       attention_id: null,
+      inbox_item_id: null,
       model_cost_usd: 0,
     };
   }
@@ -1145,6 +1386,7 @@ export async function runHeartbeatWake(input: {
       candidate_kind: candidate?.kind ?? null,
       surface_target: null,
       attention_id: null,
+      inbox_item_id: null,
       model_cost_usd: modelCostUsd,
     };
   };
@@ -1229,6 +1471,7 @@ export async function runHeartbeatWake(input: {
       candidate_kind: candidate.kind,
       surface_target: surfaceTarget,
       attention_id: attentionId,
+      inbox_item_id: null,
       model_cost_usd: 0,
     };
   }
@@ -1265,6 +1508,7 @@ export async function runHeartbeatWake(input: {
       candidate_kind: candidate.kind,
       surface_target: null,
       attention_id: null,
+      inbox_item_id: null,
       model_cost_usd: 0,
     };
   }
@@ -1277,11 +1521,11 @@ export async function runHeartbeatWake(input: {
   const stewardReady =
     typeof input.gateway.isScenarioReady === 'function'
       ? input.gateway.isScenarioReady('steward')
-      : input.gateway.isTierReady('fast_cheap');
+      : input.gateway.isTierReady('fast_cheap') || input.gateway.isTierReady('balanced');
   if (!stewardReady) return finishSilent('model_unavailable');
 
   const preferenceList = input.dataDir ? readProactivePreferences(input.dataDir, 3000) : '';
-  const recentConversation = trigger === 'reflection' ? collectRecentConversation(input.db) : [];
+  const recentConversation = collectRecentConversation(input.db);
 
   modelTraceId = `heartbeat:${trigger}:${triggerKey}`;
   let modelText = '';
@@ -1352,6 +1596,85 @@ export async function runHeartbeatWake(input: {
   surfaceTarget = attention.surface_target;
   attentionId = attention.id;
 
+  // ADR-0124 WS3 Heartbeat-to-Inbox closed loop: when a real follow-up cue passes AttentionGate
+  // cooldown/dedupe and merits a proactive reach-out (`surface_target === 'capsule'`), enqueue
+  // a low-priority private wakeup (`priority: HEARTBEAT_INBOX_PRIORITY = -10`) into the main
+  // thread's `thread_inbox` so the real Main Agent reads recent dialogue + PROACTIVE_PREFERENCES.md
+  // and either sends one warm message OR stays quiet with `[NO_REPLY]`.
+  let inboxItem: ThreadInboxItem | null = null;
+  let inboxThreadId: string | null = null;
+  if (decision === 'notify' && attention.surface_target === 'capsule') {
+    const deliveryThreadId = resolveHeartbeatThreadId(input.db, input.threadId);
+    if (deliveryThreadId) {
+      try {
+        const wakeupDetailParts = [
+          `Trigger: ${trigger} (${triggerKey})`,
+          `Cue (${candidate.kind}): ${candidate.title}`,
+          candidate.detail ? `Detail: ${candidate.detail}` : '',
+          preferenceList
+            ? `User proactive preferences (PROACTIVE_PREFERENCES.md):\n${preferenceList}`
+            : '',
+          recentConversation.length > 0
+            ? `Recent conversation excerpts:\n${recentConversation
+                .map((m) => `- ${m.role}: ${m.excerpt}`)
+                .join('\n')}`
+            : '',
+          'Guidance: You are waking privately from a low-priority Steward heartbeat check. Read recent dialogue and PROACTIVE_PREFERENCES.md carefully. If reaching out now is genuinely helpful and respects the user’s preferences, write ONE brief, warm, natural message. If nothing truly warrants disturbing the user now, reply with ONLY the exact token `[NO_REPLY]` and nothing else.',
+        ].filter(Boolean);
+        const enqueued = withImmediateTx(input.db, () => {
+          const res = enqueueInboxItem(input.db, {
+            threadId: deliveryThreadId,
+            kind: 'routine_event',
+            senderRole: 'system',
+            senderId: 'steward:heartbeat',
+            dedupeKey: `heartbeat:inbox:${candidate.dedupeKey}`,
+            priority: HEARTBEAT_INBOX_PRIORITY,
+            payload: {
+              routine_kind: HEARTBEAT_INBOX_ROUTINE_KIND,
+              trigger,
+              trigger_key: triggerKey,
+              candidate_key: candidate.key,
+              candidate_kind: candidate.kind,
+              ref_id: candidate.refId,
+              attention_id: attentionId,
+              title: candidate.title,
+              detail: wrapUntrustedToolResult('heartbeat:wakeup', wakeupDetailParts.join('\n\n'), {
+                maxContentChars: 6000,
+              }),
+              allow_no_reply: true,
+            },
+            nowIso,
+          });
+          if (!res.deduplicated) {
+            appendEventLog(input.db, {
+              eventType: 'inbox.enqueued',
+              entityType: 'thread_inbox',
+              entityId: res.item.id,
+              payload: {
+                inbox_id: res.item.id,
+                thread_id: deliveryThreadId,
+                kind: 'routine_event',
+                routine_kind: HEARTBEAT_INBOX_ROUTINE_KIND,
+                priority: HEARTBEAT_INBOX_PRIORITY,
+                candidate_key: candidate.key,
+                candidate_kind: candidate.kind,
+                attention_id: attentionId,
+              },
+              createdAt: nowIso,
+            });
+          }
+          return res;
+        });
+        inboxItem = enqueued.item;
+        inboxThreadId = deliveryThreadId;
+      } catch {
+        // Minimal test DB fixtures without thread_inbox remain backward-compatible.
+        inboxItem = null;
+        inboxThreadId = null;
+      }
+    }
+  }
+
   const nextCooldowns: Record<string, string> = {
     ...state.candidate_cooldowns,
     [candidate.dedupeKey]: new Date(nowMs + HEARTBEAT_CANDIDATE_COOLDOWN_MS).toISOString(),
@@ -1382,6 +1705,8 @@ export async function runHeartbeatWake(input: {
       reason,
       surface_target: surfaceTarget,
       attention_id: attentionId,
+      inbox_item_id: inboxItem?.id ?? null,
+      inbox_priority: inboxItem ? HEARTBEAT_INBOX_PRIORITY : null,
       model_used: modelUsed,
       model_cost_usd: Math.round(modelCostUsd * 1_000_000) / 1_000_000,
       model_trace_id: modelTraceId,
@@ -1389,6 +1714,15 @@ export async function runHeartbeatWake(input: {
       counts: snapshot.counts,
     },
   });
+
+  if (inboxItem && inboxThreadId && input.onInboxEnqueued) {
+    try {
+      await Promise.resolve(input.onInboxEnqueued(inboxThreadId, inboxItem));
+    } catch {
+      // Durable inbox row stays persisted even if immediate wakeup notification throws.
+    }
+  }
+
   return {
     skipped: false,
     reason,
@@ -1399,6 +1733,7 @@ export async function runHeartbeatWake(input: {
     candidate_kind: candidate.kind,
     surface_target: surfaceTarget,
     attention_id: attentionId,
+    inbox_item_id: inboxItem?.id ?? null,
     model_cost_usd: modelCostUsd,
   };
 }

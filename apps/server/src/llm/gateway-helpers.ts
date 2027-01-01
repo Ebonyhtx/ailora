@@ -9,7 +9,12 @@ import {
   type ToolSet,
 } from 'ai';
 import type { ZodTypeAny } from 'zod';
-import { AiloraError, type LlmStreamActivityEvent } from '@ailora/protocol';
+import {
+  AiloraError,
+  type BuiltinSubagentTemplate,
+  type LlmStreamActivityEvent,
+  type SubagentTemplate,
+} from '@ailora/protocol';
 import type { ExplicitReasoningLevel } from '@ailora/model-option-map';
 import type { SealedVault } from '../vault/index.js';
 import {
@@ -62,9 +67,26 @@ export interface ModelGatewayOptions {
     ((route: ModelRouteCandidate) => Promise<EmbeddingModel> | EmbeddingModel) | undefined;
 }
 
+export interface TwoTierRouteLookupOptions {
+  /**
+   * ADR-0124 WS3: Subagent template slug (`'research' | 'worker' | 'browser' | 'email'` or
+   * custom workspace template slug) used by `resolveTwoTierModelSelection`.
+   */
+  readonly subagentTemplate?: SubagentTemplate | undefined;
+  /**
+   * Optional built-in base template for custom workspace subagent templates so per-template
+   * model/reasoning overrides inherit cleanly from the underlying built-in template.
+   */
+  readonly subagentBaseTemplate?: BuiltinSubagentTemplate | undefined;
+}
+
 export interface GenerateChatRequest {
   readonly tier: Exclude<ModelTier, 'embedding'>;
   readonly scenario?: ModelScenario | undefined;
+  /** ADR-0124 WS3: Optional subagent template slug for 2-tier model & reasoning resolution. */
+  readonly subagentTemplate?: SubagentTemplate | undefined;
+  /** ADR-0124 WS3: Optional built-in base template for custom workspace subagent templates. */
+  readonly subagentBaseTemplate?: BuiltinSubagentTemplate | undefined;
   readonly plane: ServerPlane;
   readonly layer?: ModelLayer | undefined;
   /** Cache/usage attribution context (ADR-0075); derived from plane/layer when omitted. */

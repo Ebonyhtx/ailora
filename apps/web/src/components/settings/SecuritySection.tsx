@@ -171,13 +171,11 @@ function describeGrantDetail(
 
 export function SecuritySection({
   locale,
-  approvalPolicy,
   authorizations = [],
   personalVault,
   browserSiteStates = [],
   onDeleteBrowserSiteState,
   emailAccounts,
-  onPatchApprovalPolicy,
   onRevokeAuthorization,
   onResetPermissions,
   onCreatePersonalVaultItem,
@@ -205,8 +203,6 @@ export function SecuritySection({
   const [showSecret, setShowSecret] = useState(false);
   const [saving, setSaving] = useState(false);
   const [vaultInvalid, setVaultInvalid] = useState(false);
-  const [pendingWeb, setPendingWeb] = useState(false);
-  const [webConfirmNext, setWebConfirmNext] = useState<boolean | null>(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [pendingDeleteBrowserSite, setPendingDeleteBrowserSite] =
     useState<BrowserSiteStateRecord | null>(null);
@@ -672,7 +668,6 @@ export function SecuritySection({
     }
   };
 
-  const webEnabled = approvalPolicy?.web_fetch !== 'ask';
   const authorizationRows = [...authorizations]
     .filter((row) => row.kind !== 'package_set')
     .sort(
@@ -783,48 +778,8 @@ export function SecuritySection({
     }
   };
 
-  const confirmWebToggle = () => {
-    const next = webConfirmNext;
-    if (next === null) return;
-    setWebConfirmNext(null);
-    if (!onPatchApprovalPolicy) return;
-    setPendingWeb(true);
-    void onPatchApprovalPolicy({ web_fetch: next ? 'auto' : 'ask' })
-      .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
-      .finally(() => setPendingWeb(false));
-  };
-
   return (
     <div className="settings-pane">
-      <section className="settings-card">
-        <div className="settings-card-head">
-          <div>
-            <h4 className="settings-card-title">{copy.settings.security.defaultPolicyTitle}</h4>
-          </div>
-        </div>
-
-        <div className="settings-row-list">
-          <div className="settings-row">
-            <div className="settings-row-copy">
-              <div className="settings-row-title">{copy.settings.security.webReadingTitle}</div>
-              <div className="settings-row-desc">
-                {webEnabled
-                  ? copy.settings.security.webReadingDescOn
-                  : copy.settings.security.webReadingDescOff}
-              </div>
-            </div>
-            <Switch
-              checked={webEnabled}
-              onCheckedChange={(next) => setWebConfirmNext(next)}
-              ariaLabel={copy.settings.security.webReadingTitle}
-              disabled={pendingWeb || !onPatchApprovalPolicy}
-            />
-          </div>
-        </div>
-
-        <p className="settings-footnote">{copy.settings.security.webReadingFootnote}</p>
-      </section>
-
       <section className="settings-card">
         <div className="settings-card-head settings-card-head-row">
           <div>
@@ -1774,27 +1729,6 @@ export function SecuritySection({
         }}
       />
 
-      <SettingsConfirmDialog
-        open={webConfirmNext !== null}
-        title={
-          webConfirmNext
-            ? copy.settings.security.webConfirmOnTitle
-            : copy.settings.security.webConfirmOffTitle
-        }
-        body={
-          webConfirmNext
-            ? copy.settings.security.webConfirmOnBody
-            : copy.settings.security.webConfirmOffBody
-        }
-        confirmLabel={
-          webConfirmNext
-            ? copy.settings.security.webConfirmOnConfirm
-            : copy.settings.security.webConfirmOffConfirm
-        }
-        cancelLabel={copy.cancelAction}
-        onCancel={() => setWebConfirmNext(null)}
-        onConfirm={confirmWebToggle}
-      />
       <SettingsConfirmDialog
         open={pendingRevoke !== null}
         title={copy.settings.security.revokeGrantConfirmTitle}

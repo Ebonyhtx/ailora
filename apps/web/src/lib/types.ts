@@ -3,6 +3,7 @@ import type {
   AppIconSpec,
   AutonomyGrantView,
   AutonomyOffer,
+  BuiltinSubagentTemplate,
   ContentBlock,
   DecisionPortConfig,
   DeliveryIntent,
@@ -12,6 +13,8 @@ import type {
   PresenceState,
   RunActivityPhase,
   RunLiveActivity,
+  SubagentTemplateModelOverride,
+  SubagentTemplateOverridesMap,
   WorkerAdapterKind,
 } from '@ailora/protocol';
 
@@ -20,12 +23,15 @@ export type { AppDeclaredAction, AppIconSpec, RunActivityPhase, RunLiveActivity 
 export type {
   AutonomyGrantView,
   AutonomyOffer,
+  BuiltinSubagentTemplate,
   ContentBlock,
   DecisionPortConfig,
   DeliveryIntent,
   InteractionQuestion,
   MessageReceipt,
   PermissionActivityView,
+  SubagentTemplateModelOverride,
+  SubagentTemplateOverridesMap,
   WorkerAdapterKind,
 };
 
@@ -1974,6 +1980,7 @@ export interface ProvidersConfigV2 {
   readonly assignments: LayerAssignmentsV2;
   readonly scenarioReasoning?:
     Readonly<Partial<Record<ModelScenario, ReasoningEffort>>> | undefined;
+  readonly subagentTemplateOverrides?: SubagentTemplateOverridesMap | undefined;
   readonly mediaGeneration?: MediaGenerationConfig | null | undefined;
 }
 

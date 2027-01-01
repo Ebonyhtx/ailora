@@ -217,3 +217,89 @@ export function resolveTierBindings(
   }
   return bindings;
 }
+
+/**
+ * ADR-0124 WS3: Resolves a single candidate using an explicit 2-tier resolved reasoning effort
+ * (`resolveTwoTierModelSelection`) with zero silent downgrade:
+ * - Explicit non-`'default'` levels MUST be declared by the candidate (returns `null` to skip).
+ * - `'default'` or omitted honors the candidate's own configured `reasoningEffort` (fail-closed if corrupt).
+ */
+export function resolveBindingWithExplicitReasoning(
+  candidate: ModelRouteCandidate,
+  scenario: ModelScenario | null,
+  explicitReasoningEffort?: ReasoningEffort | undefined,
+): ResolvedModelBinding | null {
+  const meta = inferredMetaFor(candidate);
+  const declaredLevels = meta.reasoningLevels;
+  const modelMaxOutputTokens = meta.maxOutputTokens;
+
+  if (explicitReasoningEffort !== undefined && explicitReasoningEffort !== 'default') {
+    const canonical = canonicalizeReasoningLevel(explicitReasoningEffort, declaredLevels);
+    if (canonical === undefined) return null;
+    return buildBinding({
+      candidate,
+      scenario,
+      level: canonical,
+      declaredLevels,
+      modelMaxOutputTokens,
+      source: 'scenario_explicit',
+    });
+  }
+
+  const modelDefault = candidate.reasoningEffort;
+  if (modelDefault !== undefined && modelDefault !== 'default') {
+    const canonical = canonicalizeReasoningLevel(modelDefault, declaredLevels);
+    if (canonical === undefined) {
+      throw invalidModelDefaultError(candidate, modelDefault, declaredLevels);
+    }
+    return buildBinding({
+      candidate,
+      scenario,
+      level: canonical,
+      declaredLevels,
+      modelMaxOutputTokens,
+      source: 'model_default',
+    });
+  }
+
+  return buildBinding({
+    candidate,
+    scenario,
+    level: 'default',
+    declaredLevels,
+    modelMaxOutputTokens,
+    source: 'none',
+  });
+}
+
+export function resolveExplicitReasoningBindings(params: {
+  readonly scenario: ModelScenario | null;
+  readonly candidates: readonly ModelRouteCandidate[];
+  readonly explicitReasoningEffort?: ReasoningEffort | undefined;
+  readonly label?: string | undefined;
+}): readonly ResolvedModelBinding[] {
+  const { scenario, candidates, explicitReasoningEffort, label } = params;
+  const bindings: ResolvedModelBinding[] = [];
+  for (const candidate of candidates) {
+    const binding = resolveBindingWithExplicitReasoning(
+      candidate,
+      scenario,
+      explicitReasoningEffort,
+    );
+    if (binding !== null) bindings.push(binding);
+  }
+  if (bindings.length === 0) {
+    const targetLabel = label ?? scenario ?? 'active';
+    if (explicitReasoningEffort !== undefined && explicitReasoningEffort !== 'default') {
+      throw new AiloraError(
+        'ERR_LLM_INVALID',
+        `No configured model route for "${targetLabel}" declares reasoning level "${explicitReasoningEffort}"`,
+      );
+    }
+    throw new AiloraError(
+      'ERR_LLM_INVALID',
+      `No configured model route could resolve a valid reasoning binding for "${targetLabel}"`,
+    );
+  }
+  return bindings;
+}

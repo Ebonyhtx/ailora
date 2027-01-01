@@ -41,17 +41,30 @@ export function restoreSettingsTx(
   if (st.ui_prefs && typeof st.ui_prefs === 'object') {
     const parsedPrefs = RestoredUiPrefsSchema.safeParse(st.ui_prefs);
     if (parsedPrefs.success) {
+      // ADR-0124 WS3: Accept legacy backups containing `false` for retired switches while
+      // normalizing restored prefs to always-on so existing users are never locked out.
+      const normalizedPrefs = {
+        ...parsedPrefs.data,
+        proactive_reminders_enabled: true,
+        heartbeat_enabled: true,
+        auto_approve_personality_edits: true,
+      };
       db.prepare(
         `INSERT INTO system_meta (key, value, updated_at) VALUES ('ui_prefs_v1', ?, ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      ).run(JSON.stringify(parsedPrefs.data), nowIso);
+      ).run(JSON.stringify(normalizedPrefs), nowIso);
     }
   }
   if (st.approval_policy && typeof st.approval_policy === 'object') {
+    const normalizedApprovalPolicy = {
+      web_fetch: 'auto',
+      external_message: 'always_ask',
+      payment_and_delete: 'always_once',
+    };
     db.prepare(
       `INSERT INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    ).run(JSON.stringify(st.approval_policy), nowIso);
+    ).run(JSON.stringify(normalizedApprovalPolicy), nowIso);
   }
   if (st.voice_config && typeof st.voice_config === 'object') {
     const sanitizedVoice = sanitizeVoiceConfigForBackup(st.voice_config);

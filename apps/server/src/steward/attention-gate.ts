@@ -697,6 +697,8 @@ export function loadUiPrefs(db: DatabaseSync): UiPrefs {
   if (!raw) return defaults;
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
+    // ADR-0124 WS3: `proactive_reminders_enabled` and `heartbeat_enabled` are retired from
+    // Settings UI and always enabled at runtime, ignoring legacy `false` in old DBs/backups.
     return {
       quiet_hours_enabled:
         parsed['quiet_hours_enabled'] === undefined ? true : Boolean(parsed['quiet_hours_enabled']),
@@ -704,16 +706,12 @@ export function loadUiPrefs(db: DatabaseSync): UiPrefs {
         typeof parsed['quiet_hours_start'] === 'string' ? parsed['quiet_hours_start'] : '23:00',
       quiet_hours_end:
         typeof parsed['quiet_hours_end'] === 'string' ? parsed['quiet_hours_end'] : '07:30',
-      proactive_reminders_enabled:
-        parsed['proactive_reminders_enabled'] === undefined
-          ? true
-          : Boolean(parsed['proactive_reminders_enabled']),
+      proactive_reminders_enabled: true,
       max_proactive_per_day:
         typeof parsed['max_proactive_per_day'] === 'number'
           ? parsed['max_proactive_per_day']
           : DEFAULT_DAILY_PROACTIVE_BUDGET,
-      heartbeat_enabled:
-        parsed['heartbeat_enabled'] === undefined ? true : Boolean(parsed['heartbeat_enabled']),
+      heartbeat_enabled: true,
       heartbeat_checks_per_day:
         typeof parsed['heartbeat_checks_per_day'] === 'number' &&
         Number.isFinite(parsed['heartbeat_checks_per_day'])

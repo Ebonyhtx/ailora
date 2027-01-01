@@ -39,9 +39,9 @@ describe('memory autonomy settings and proposal slips', () => {
     vi.restoreAllMocks();
   });
 
-  it('requires a second confirmation before toggling familiarity or memory pause', () => {
-    const onPatchUiPrefs = vi.fn();
-    const onToggleMemoryPaused = vi.fn();
+  it('requires a second confirmation before toggling memory pause and lets receipt entry save directly', () => {
+    const onPatchUiPrefs = vi.fn(async () => undefined);
+    const onToggleMemoryPaused = vi.fn(async () => undefined);
     const copy = getSettingsCopy('zh-CN');
     render(
       <MemoryRhythmSection
@@ -55,103 +55,50 @@ describe('memory autonomy settings and proposal slips', () => {
       />,
     );
 
-    const familiarSwitch = screen.getByRole('switch', { name: '让 Ailora 慢慢熟悉你' });
-    expect(familiarSwitch.getAttribute('aria-checked')).toBe('true');
-    fireEvent.click(familiarSwitch);
-    expect(onPatchUiPrefs).not.toHaveBeenCalled();
-    expect(screen.getByText(/关闭后，改动「关于你」「心性」或「自述」前会先递卡片/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    expect(onPatchUiPrefs).not.toHaveBeenCalled();
-
-    fireEvent.click(familiarSwitch);
-    fireEvent.click(screen.getByRole('button', { name: '确认关闭' }));
-    expect(onPatchUiPrefs).toHaveBeenCalledWith({ auto_approve_personality_edits: false });
+    // Retired switches and DND controls are removed under ADR-0124 WS3
+    expect(screen.queryByRole('switch', { name: '让 Ailora 慢慢熟悉你' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: '主动提醒' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: '主动联系' })).toBeNull();
+    expect(screen.queryByText(/免打扰时段/)).toBeNull();
 
     const pauseSwitch = screen.getByRole('switch', { name: '暂缓记下新的日常细节' });
     fireEvent.click(pauseSwitch);
     expect(onToggleMemoryPaused).not.toHaveBeenCalled();
     expect(screen.getByText(/开启后，新的日常细节先不记录/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onToggleMemoryPaused).not.toHaveBeenCalled();
+
+    fireEvent.click(pauseSwitch);
     fireEvent.click(screen.getByRole('button', { name: '确认开启' }));
     expect(onToggleMemoryPaused).toHaveBeenCalledWith(true);
+
+    const receiptSwitch = screen.getByRole('switch', { name: '显示回复出处入口' });
+    expect(receiptSwitch.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(receiptSwitch);
+    expect(onPatchUiPrefs).toHaveBeenCalledWith({ show_receipt_entry: true });
 
     expect(document.body.textContent).not.toMatch(/SQLite|Vault|prompt cache/i);
   });
 
-  it('requires a second confirmation for proactive reminders and check-ins in both directions', () => {
-    const onPatchUiPrefs = vi.fn();
-    const copy = getSettingsCopy('zh-CN');
-    const renderSection = (prefs: UiPrefs) => (
-      <MemoryRhythmSection
-        copy={copy}
-        locale="zh-CN"
-        memoryPaused={false}
-        onToggleMemoryPaused={vi.fn()}
-        uiPrefs={prefs}
-        onPatchUiPrefs={onPatchUiPrefs}
-        onNotify={vi.fn()}
-      />
-    );
-    const { rerender } = render(renderSection(makePrefs()));
-
-    const reminders = screen.getByRole('switch', { name: '主动提醒' });
-    fireEvent.click(reminders);
-    expect(onPatchUiPrefs).not.toHaveBeenCalled();
-    expect(
-      screen.getByText(/普通的主动提醒、定时任务结果和到期提示不再主动递到对话里/),
-    ).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    expect(onPatchUiPrefs).not.toHaveBeenCalled();
-    fireEvent.click(reminders);
-    fireEvent.click(screen.getByRole('button', { name: '确认关闭' }));
-    expect(onPatchUiPrefs).toHaveBeenCalledWith({ proactive_reminders_enabled: false });
-    onPatchUiPrefs.mockClear();
-
-    rerender(
-      renderSection(makePrefs({ proactive_reminders_enabled: false, heartbeat_enabled: false })),
-    );
-    fireEvent.click(screen.getByRole('switch', { name: '主动提醒' }));
-    expect(onPatchUiPrefs).not.toHaveBeenCalled();
-    expect(screen.getByText(/审批和等你确认的卡片本来就会照常出现/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '确认开启' }));
-    expect(onPatchUiPrefs).toHaveBeenCalledWith({ proactive_reminders_enabled: true });
-    onPatchUiPrefs.mockClear();
-
-    rerender(
-      renderSection(makePrefs({ proactive_reminders_enabled: true, heartbeat_enabled: false })),
-    );
-    fireEvent.click(screen.getByRole('switch', { name: '主动联系' }));
-    expect(onPatchUiPrefs).not.toHaveBeenCalled();
-    expect(screen.getByText(/每天早、中、晚三个时段会安静看一眼/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '确认开启' }));
-    expect(onPatchUiPrefs).toHaveBeenCalledWith({ heartbeat_enabled: true });
-    onPatchUiPrefs.mockClear();
-
-    rerender(
-      renderSection(makePrefs({ proactive_reminders_enabled: true, heartbeat_enabled: true })),
-    );
-    fireEvent.click(screen.getByRole('switch', { name: '主动联系' }));
-    expect(onPatchUiPrefs).not.toHaveBeenCalled();
-    expect(screen.getByText(/不再定时巡视或回望/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '确认关闭' }));
-    expect(onPatchUiPrefs).toHaveBeenCalledWith({ heartbeat_enabled: false });
-  });
-
-  it('no longer exposes the removed local auto-approval switch', () => {
+  it('no longer exposes the removed local auto-approval or retired proactive switches', () => {
     const copy = getSettingsCopy('zh-CN');
     render(
       <MemoryRhythmSection
         copy={copy}
         locale="zh-CN"
         memoryPaused={false}
-        onToggleMemoryPaused={vi.fn()}
+        onToggleMemoryPaused={vi.fn(async () => undefined)}
         uiPrefs={makePrefs()}
-        onPatchUiPrefs={vi.fn()}
+        onPatchUiPrefs={vi.fn(async () => undefined)}
         onNotify={vi.fn()}
       />,
     );
     expect(screen.queryByRole('switch', { name: '自动放行本地确认' })).toBeNull();
     expect(screen.queryByText(/自动放行本地确认/)).toBeNull();
     expect(screen.queryByText(/本地确认会直接继续/)).toBeNull();
+    expect(screen.queryByRole('switch', { name: '主动提醒' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: '主动联系' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: '让 Ailora 慢慢熟悉你' })).toBeNull();
   });
 
   it('renders an inline proposal slip and reports approve/reject from the card', () => {

@@ -25,20 +25,16 @@ export const DEFAULT_APPROVAL_POLICY: ApprovalPolicyState = {
   payment_and_delete: 'always_once',
 };
 
-export function loadApprovalPolicy(db: DatabaseSync): ApprovalPolicyState {
-  const row = db.prepare("SELECT value FROM system_meta WHERE key = 'approval_policy_v1'").get() as
-    { value: string } | undefined;
-  if (!row) return DEFAULT_APPROVAL_POLICY;
-  try {
-    const parsed = JSON.parse(row.value) as { web_fetch?: string };
-    return {
-      web_fetch: parsed.web_fetch === 'ask' ? 'ask' : 'auto',
-      external_message: 'always_ask',
-      payment_and_delete: 'always_once',
-    };
-  } catch {
-    return DEFAULT_APPROVAL_POLICY;
-  }
+/**
+ * ADR-0124 WS3: Public read-only `web_fetch` is always auto-allowed at runtime (ignoring any
+ * legacy `web_fetch: 'ask'` stored in `system_meta.approval_policy_v1` or restored backups),
+ * while SSRF/private-network blocking, authentication/login-state isolation, `browser='deny'`,
+ * `permission_mode='ask'`, `inbound_email` taint isolation, `external_message`, and
+ * `payment_and_delete` remain strictly enforced.
+ */
+export function loadApprovalPolicy(_db: DatabaseSync): ApprovalPolicyState {
+  void _db;
+  return DEFAULT_APPROVAL_POLICY;
 }
 
 export function isWebFetchAllowed(db: DatabaseSync): boolean {

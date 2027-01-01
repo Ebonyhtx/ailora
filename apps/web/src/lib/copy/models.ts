@@ -50,19 +50,27 @@ export interface ModelsCopy {
   readonly removeModelAria: string;
   readonly tierSectionTitle: string;
   readonly tierSectionDesc: string;
-  readonly tierDialogueTitle: string;
-  readonly tierDialogueDesc: string;
-  readonly tierDialogueEmpty: string;
-  readonly tierCreationTitle: string;
-  readonly tierCreationDesc: string;
-  readonly tierCreationEmpty: string;
-  readonly tierLightweightTitle: string;
-  readonly tierLightweightDesc: string;
-  readonly tierLightweightEmpty: string;
+  readonly tierMainTitle: string;
+  readonly tierMainDesc: string;
+  readonly tierMainEmpty: string;
+  readonly tierSubagentTitle: string;
+  readonly tierSubagentDesc: string;
+  readonly tierSubagentFollowMain: string;
   readonly thinkingIntensitySuffix: string;
   readonly reasoningDefaultModel: string;
-  readonly reasoningAutoEconomy: string;
+  readonly reasoningFollowMain: string;
+  readonly reasoningFollowInherited: string;
   readonly standardOutput: string;
+  readonly subagentTemplateDisclosureTitle: string;
+  readonly subagentTemplateDisclosureDesc: string;
+  readonly subagentTemplateCustomizedTemplate: string;
+  readonly subagentTemplateFollowParent: string;
+  readonly subagentTemplates: Readonly<{
+    readonly research: { readonly label: string; readonly desc: string };
+    readonly worker: { readonly label: string; readonly desc: string };
+    readonly browser: { readonly label: string; readonly desc: string };
+    readonly email: { readonly label: string; readonly desc: string };
+  }>;
 
   // Protocol choices and provider template groups
   readonly protocolOptionOpenAiChat: string;
@@ -399,21 +407,30 @@ export const MODELS_ZH: ModelsCopy = {
   toggleModelAriaPrefix: '开关 ',
   editModelAria: '编辑模型',
   removeModelAria: '删除模型',
-  tierSectionTitle: '三档模型与思考强度',
-  tierSectionDesc: '按事情轻重，选好每档的模型与思考深度。',
-  tierDialogueTitle: '日常与主谈',
-  tierDialogueDesc: '平时聊天沟通、随手问事与日常陪伴',
-  tierDialogueEmpty: '自动挑选',
-  tierCreationTitle: '深度与创作',
-  tierCreationDesc: '长文撰写、构建交互应用与多步复杂任务',
-  tierCreationEmpty: '跟随日常与主谈',
-  tierLightweightTitle: '轻快与后台',
-  tierLightweightDesc: '后台记忆梳理、支线拟题与关注巡检',
-  tierLightweightEmpty: '跟随日常与主谈',
+  tierSectionTitle: '主智能体与子智能体模型',
+  tierSectionDesc:
+    '分别设定主智能体与子智能体的模型和思考强度；后台记忆整理与巡视默认跟随主智能体。',
+  tierMainTitle: '主智能体',
+  tierMainDesc: '平时主对话、工具协同，以及后台记忆整理与日常巡视',
+  tierMainEmpty: '自动挑选',
+  tierSubagentTitle: '子智能体',
+  tierSubagentDesc: '后台并行调研、工程执行、网页浏览与邮件任务；默认跟随主智能体',
+  tierSubagentFollowMain: '跟随主智能体',
   thinkingIntensitySuffix: '思考强度',
   reasoningDefaultModel: '跟随模型默认',
-  reasoningAutoEconomy: '自动省流',
+  reasoningFollowMain: '跟随主智能体',
+  reasoningFollowInherited: '跟随上级设置',
   standardOutput: '常规直出',
+  subagentTemplateDisclosureTitle: '按子智能体类型微调（可选）',
+  subagentTemplateDisclosureDesc: '未单独指定的类型会自动继承上方子智能体（或主智能体）设置。',
+  subagentTemplateCustomizedTemplate: '已单独指定 {count} 项',
+  subagentTemplateFollowParent: '跟随子智能体默认',
+  subagentTemplates: {
+    research: { label: '调研', desc: '只读资料检索与网页查证' },
+    worker: { label: '工程执行', desc: '代码编写、命令运行与交付物生成' },
+    browser: { label: '网页浏览', desc: '云端或本机浏览器页面操作' },
+    email: { label: '邮件收发', desc: '撰写与发送外发邮件' },
+  },
 
   // Protocol choices and provider template groups
   protocolOptionOpenAiChat: 'OpenAI Chat 接口 (/v1/chat/completions)',
@@ -547,7 +564,7 @@ export const MODELS_ZH: ModelsCopy = {
   memoryResumeBody: '恢复后，会在相处中重新记下新的日常细节；删除对话，仍然不会抹掉已经记住的事。',
   memoryResumeConfirm: '确认恢复',
   memoryCardEyebrow: '相处',
-  memoryCardTitle: '记忆与熟悉',
+  memoryCardTitle: '记忆与出处',
   familiarRowTitle: '让 Ailora 慢慢熟悉你',
   familiarRowDesc: '相处里了解到的你，会直接写进手稿，不必次次先问。',
   familiarSwitchAria: '让 Ailora 慢慢熟悉你',
@@ -680,7 +697,7 @@ export const MODELS_ZH: ModelsCopy = {
   voiceBundleRoleFinal: '精准终稿',
   voiceBundleSizeTemplate: '{role} · {size} MB',
   voicePostCorrectLabel: '大模型轻度润色',
-  voicePostCorrectDesc: '复用已配置的轻快或对话模型修正同音字与标点，绝不扩写改意。',
+  voicePostCorrectDesc: '复用已配置的模型修正同音字与标点，绝不扩写改意。',
   voiceIdleUnloadLabel: '闲置自动释放内存',
   voiceIdleUnloadDesc: '一段时间未听写时自动卸载本地模型，让内存回到零占用。',
   voiceIdleMinutesTemplate: '{minutes} 分钟',
@@ -760,21 +777,32 @@ export const MODELS_EN: ModelsCopy = {
   toggleModelAriaPrefix: 'Toggle ',
   editModelAria: 'Edit model',
   removeModelAria: 'Remove model',
-  tierSectionTitle: '3-Tier Model & Thinking Preferences',
-  tierSectionDesc: 'Pick the model and thinking depth for each kind of work.',
-  tierDialogueTitle: 'Daily & Main Chat',
-  tierDialogueDesc: 'Everyday conversation, companion care & quick Q&A',
-  tierDialogueEmpty: 'Auto select best match',
-  tierCreationTitle: 'Deep Work & Creation',
-  tierCreationDesc: 'Writing essays, building apps & complex multi-step tasks',
-  tierCreationEmpty: 'Follow Daily & Main',
-  tierLightweightTitle: 'Quiet Housekeeping',
-  tierLightweightDesc: 'Background memory tidying, branch naming & calm check-ins',
-  tierLightweightEmpty: 'Follow Daily & Main',
+  tierSectionTitle: 'Main & Subagent Models',
+  tierSectionDesc:
+    'Pick the model and thinking intensity for the Main Agent and subagents. Background upkeep follows the Main Agent by default.',
+  tierMainTitle: 'Main Agent',
+  tierMainDesc: 'Main conversation, tool coordination, and background upkeep',
+  tierMainEmpty: 'Auto select best match',
+  tierSubagentTitle: 'Subagents',
+  tierSubagentDesc:
+    'Background research, coding, browsing, and email tasks; follows Main Agent by default',
+  tierSubagentFollowMain: 'Follow Main Agent',
   thinkingIntensitySuffix: ' Thinking Intensity',
   reasoningDefaultModel: 'Model Default',
-  reasoningAutoEconomy: 'Auto · Economy',
+  reasoningFollowMain: 'Follow Main Agent',
+  reasoningFollowInherited: 'Follow inherited',
   standardOutput: 'Standard output',
+  subagentTemplateDisclosureTitle: 'Per-type subagent overrides (optional)',
+  subagentTemplateDisclosureDesc:
+    'Types left unset inherit the Subagents (or Main Agent) setting above.',
+  subagentTemplateCustomizedTemplate: '{count} customized',
+  subagentTemplateFollowParent: 'Follow Subagents default',
+  subagentTemplates: {
+    research: { label: 'Research', desc: 'Read-only lookup and web verification' },
+    worker: { label: 'Worker', desc: 'Coding, workspace tools, and deliverables' },
+    browser: { label: 'Browser', desc: 'Cloud or connected browser tasks' },
+    email: { label: 'Email', desc: 'Drafting and sending outbound emails' },
+  },
 
   // Protocol choices and provider template groups
   protocolOptionOpenAiChat: 'OpenAI Chat (/v1/chat/completions)',
@@ -913,7 +941,7 @@ export const MODELS_EN: ModelsCopy = {
     'Ailora will note new daily details again. Deleting a conversation still never erases what she remembers.',
   memoryResumeConfirm: 'Resume',
   memoryCardEyebrow: 'Company',
-  memoryCardTitle: 'Memory & familiarity',
+  memoryCardTitle: 'Memory & receipts',
   familiarRowTitle: 'Know you over time',
   familiarRowDesc: 'What she learns can settle quietly into your notes without asking each time.',
   familiarSwitchAria: 'Let Ailora get to know you',

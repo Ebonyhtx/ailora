@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BUNDLED_CATALOG, lookupModelPrice } from '@ailora/model-option-map';
-import { LoaderCircle as Loader2 } from 'lucide-react';
+import { BUILTIN_SUBAGENT_TEMPLATES } from '@ailora/protocol';
+import { ChevronDown, LoaderCircle as Loader2 } from 'lucide-react';
 import {
   AnimatedLock,
   AnimatedCheck as Check,
@@ -9,6 +10,11 @@ import {
   AnimatedSparkle as Sparkles,
   AnimatedTrash as Trash2,
 } from '../motion/icons/index.js';
+import {
+  Disclosure,
+  DisclosureContent,
+  DisclosureTrigger,
+} from '../motion-primitives/disclosure.js';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { Select } from '../ui/Select.js';
 import { Switch } from '../ui/Switch.js';
@@ -16,8 +22,10 @@ import { ConfirmDialog } from '../ui/ConfirmDialog.js';
 
 import { formatLocalizedError } from '../../lib/errors.js';
 import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
+import { formatSettingsCopy } from '../../lib/copy/settings.js';
 import type {
   ApiProtocol,
+  BuiltinSubagentTemplate,
   BundledCatalogPayload,
   CatalogTemplateItem,
   LocaleCode,
@@ -28,6 +36,8 @@ import type {
   ProviderKind,
   ProvidersConfigV2,
   ReasoningEffort,
+  SubagentTemplateModelOverride,
+  SubagentTemplateOverridesMap,
 } from '../../lib/types.js';
 import { ModelEditModal, resolveModelMetaForUi } from './ModelEditModal.js';
 import {
@@ -42,7 +52,6 @@ import {
   withUpdatedProviderFields,
 } from './model-section-helpers.js';
 import { ModelProviderPicker } from './ModelProviderPicker.js';
-import { VoiceInputCard } from './VoiceInputCard.js';
 import { ProviderLogo } from '../ProviderLogo.js';
 
 export function scrubReasoningLevelForChoices(
@@ -119,6 +128,7 @@ export function ModelsSection({
     | null
   >(null);
   const [testingProvider, setTestingProvider] = useState(false);
+  const [subagentTemplatesOpen, setSubagentTemplatesOpen] = useState(false);
   const [syncState, setSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const inFlightCountRef = useRef(0);
@@ -275,20 +285,21 @@ export function ModelsSection({
   );
 
   const primaryRef = normalizeRef(draft.assignments.dialogue ?? draft.assignments.primaryModelRef);
-  const creationRef = normalizeRef(draft.assignments.worker);
-  const lightweightRef = normalizeRef(
-    draft.assignments.quick ?? draft.assignments.lightweightModelRef,
-  );
+  const subagentRef = normalizeRef(draft.assignments.worker);
 
-  const findEffectiveModelItem = (explicitRef: string) =>
+  const findEffectiveModelItem = (explicitRef: string, fallbackRef = '') =>
     allModelRefs.find((r) => r.canonicalRef === explicitRef) ??
+    allModelRefs.find((r) => r.canonicalRef === fallbackRef) ??
     allModelRefs.find((r) => r.canonicalRef === primaryRef) ??
     chatModelRefs[0] ??
     allModelRefs[0] ??
     null;
 
-  const resolveReasoningChoicesForTier = (explicitRef: string): readonly ReasoningEffort[] => {
-    const item = findEffectiveModelItem(explicitRef);
+  const resolveReasoningChoicesForRef = (
+    explicitRef: string,
+    fallbackRef = '',
+  ): readonly ReasoningEffort[] => {
+    const item = findEffectiveModelItem(explicitRef, fallbackRef);
     if (!item) return [];
     if (item.model.reasoningLevels !== undefined) {
       return item.model.reasoningLevels;
@@ -302,6 +313,20 @@ export function ModelsSection({
       catalogModels: catalogModelsList,
     }).reasoningLevels;
   };
+
+  const customizedTemplateCount = useMemo(() => {
+    const overrides = draft.subagentTemplateOverrides;
+    if (!overrides) return 0;
+    let count = 0;
+    for (const tpl of BUILTIN_SUBAGENT_TEMPLATES) {
+      const entry = overrides[tpl];
+      if (!entry) continue;
+      const hasModel = Boolean(normalizeRef(entry.modelRef));
+      const hasReasoning = Boolean(entry.reasoningEffort && entry.reasoningEffort !== 'default');
+      if (hasModel || hasReasoning) count += 1;
+    }
+    return count;
+  }, [draft.subagentTemplateOverrides, normalizeRef]);
 
   const updateSelectedProviderAndPersist = (
     id: string,
@@ -411,21 +436,47 @@ export function ModelsSection({
     }
 
     const nextPrimary = scrub(cur.assignments.primaryModelRef) ?? fallbackRef;
+    const nextTemplateOverrides: Partial<
+      Record<BuiltinSubagentTemplate, SubagentTemplateModelOverride>
+    > = {};
+    if (nextPrimary !== null && cur.subagentTemplateOverrides) {
+      for (const tpl of BUILTIN_SUBAGENT_TEMPLATES) {
+        const entry = cur.subagentTemplateOverrides[tpl];
+        if (!entry) continue;
+        const nextModelRef = scrub(entry.modelRef);
+        const nextEffort =
+          entry.reasoningEffort && entry.reasoningEffort !== 'default'
+            ? entry.reasoningEffort
+            : undefined;
+        if (nextModelRef || nextEffort) {
+          nextTemplateOverrides[tpl] = {
+            ...(nextModelRef ? { modelRef: nextModelRef } : {}),
+            ...(nextEffort ? { reasoningEffort: nextEffort } : {}),
+          };
+        }
+      }
+    }
     const nextDraft: ProvidersConfigV2 = {
       ...cur,
       providers: remaining,
       assignments: {
         ...cur.assignments,
         primaryModelRef: nextPrimary,
-        lightweightModelRef: scrub(cur.assignments.lightweightModelRef),
+        lightweightModelRef: null,
         dialogue: scrub(cur.assignments.dialogue) ?? nextPrimary,
         worker: scrub(cur.assignments.worker),
-        router: scrub(cur.assignments.router),
-        watch: scrub(cur.assignments.watch),
-        attention: scrub(cur.assignments.attention),
-        quick: scrub(cur.assignments.quick),
+        router: null,
+        watch: null,
+        attention: null,
+        quick: null,
       },
+      ...(Object.keys(nextTemplateOverrides).length > 0
+        ? { subagentTemplateOverrides: nextTemplateOverrides as SubagentTemplateOverridesMap }
+        : {}),
     };
+    if (Object.keys(nextTemplateOverrides).length === 0) {
+      delete (nextDraft as { subagentTemplateOverrides?: unknown }).subagentTemplateOverrides;
+    }
     // With no model left, stale per-tier reasoning intensities must not survive into
     // the next provider the user adds.
     if (nextPrimary === null) {
@@ -499,72 +550,164 @@ export function ModelsSection({
     }
   };
 
-  const updateTierAssignment = (
-    tier: 'dialogue' | 'creation' | 'lightweight',
-    nextCanonicalRef: string,
-  ) => {
+  const buildCleanedTemplateOverrides = (
+    raw: Partial<Record<BuiltinSubagentTemplate, SubagentTemplateModelOverride | undefined>>,
+  ): SubagentTemplateOverridesMap | undefined => {
+    const out: Partial<Record<BuiltinSubagentTemplate, SubagentTemplateModelOverride>> = {};
+    for (const tpl of BUILTIN_SUBAGENT_TEMPLATES) {
+      const entry = raw[tpl];
+      if (!entry) continue;
+      const modelRef = entry.modelRef ? entry.modelRef : null;
+      const reasoningEffort =
+        entry.reasoningEffort && entry.reasoningEffort !== 'default'
+          ? entry.reasoningEffort
+          : undefined;
+      if (modelRef || reasoningEffort) {
+        out[tpl] = {
+          ...(modelRef ? { modelRef } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+        };
+      }
+    }
+    return Object.keys(out).length > 0 ? (out as SubagentTemplateOverridesMap) : undefined;
+  };
+
+  const updateTierAssignment = (tier: 'main' | 'subagent', nextCanonicalRef: string) => {
     const cur = draftRef.current;
     const val = nextCanonicalRef || null;
     const prevSr = cur.scenarioReasoning ?? {};
-    const tierModelChoices = resolveReasoningChoicesForTier(val ?? '');
-    const scrubInvalidReasoning = (lvl: ReasoningEffort | undefined): ReasoningEffort | undefined =>
-      scrubReasoningLevelForChoices(lvl, tierModelChoices);
-
     const nextAssignments =
-      tier === 'dialogue'
-        ? { ...cur.assignments, primaryModelRef: val, dialogue: val }
-        : tier === 'creation'
-          ? { ...cur.assignments, worker: val }
-          : {
-              ...cur.assignments,
-              lightweightModelRef: val,
-              router: val,
-              watch: val,
-              attention: val,
-              quick: val,
-            };
+      tier === 'main'
+        ? {
+            ...cur.assignments,
+            primaryModelRef: val,
+            dialogue: val,
+            // ADR-0124 WS3: maintenance defaults follow Main; drop legacy lightweight overrides.
+            lightweightModelRef: null,
+            router: null,
+            watch: null,
+            attention: null,
+            quick: null,
+          }
+        : {
+            ...cur.assignments,
+            worker: val,
+          };
+
+    const nextMainRef = tier === 'main' ? (val ?? '') : primaryRef;
+    const nextSubagentRef = tier === 'subagent' ? (val ?? '') : subagentRef;
 
     const nextSrMap: Partial<Record<ModelScenario, ReasoningEffort>> = { ...prevSr };
-    if (tier === 'dialogue') {
-      const nextDialogue = scrubInvalidReasoning(prevSr.dialogue);
+    if (tier === 'main') {
+      const mainChoices = resolveReasoningChoicesForRef(nextMainRef);
+      const nextDialogue = scrubReasoningLevelForChoices(prevSr.dialogue, mainChoices);
       if (nextDialogue === undefined) delete nextSrMap.dialogue;
       else nextSrMap.dialogue = nextDialogue;
-    } else if (tier === 'creation') {
-      const nextCreation = scrubInvalidReasoning(prevSr.creation);
-      if (nextCreation === undefined) delete nextSrMap.creation;
-      else nextSrMap.creation = nextCreation;
-    } else {
-      for (const key of ['quick', 'watch', 'steward'] as const) {
-        const nextVal = scrubInvalidReasoning(prevSr[key]);
-        if (nextVal === undefined) delete nextSrMap[key];
-        else nextSrMap[key] = nextVal;
+      // Clear retired lightweight/maintenance overrides so background follows Main cleanly.
+      delete nextSrMap.quick;
+      delete nextSrMap.watch;
+      delete nextSrMap.steward;
+      if (!nextSubagentRef && prevSr.creation !== undefined) {
+        const nextCreation = scrubReasoningLevelForChoices(prevSr.creation, mainChoices);
+        if (nextCreation === undefined || nextCreation === 'default') delete nextSrMap.creation;
+        else nextSrMap.creation = nextCreation;
       }
+    } else {
+      const subagentChoices = resolveReasoningChoicesForRef(nextSubagentRef, nextMainRef);
+      const nextCreation = scrubReasoningLevelForChoices(prevSr.creation, subagentChoices);
+      if (nextCreation === undefined || nextCreation === 'default') delete nextSrMap.creation;
+      else nextSrMap.creation = nextCreation;
     }
 
-    void persistV2({
+    const nextOverridesDraft: Partial<
+      Record<BuiltinSubagentTemplate, SubagentTemplateModelOverride | undefined>
+    > = { ...(cur.subagentTemplateOverrides ?? {}) };
+    for (const tpl of BUILTIN_SUBAGENT_TEMPLATES) {
+      const entry = nextOverridesDraft[tpl];
+      if (!entry?.reasoningEffort || entry.reasoningEffort === 'default') continue;
+      if (entry.modelRef) continue;
+      const effectiveChoices = resolveReasoningChoicesForRef(nextSubagentRef, nextMainRef);
+      const scrubbed = scrubReasoningLevelForChoices(entry.reasoningEffort, effectiveChoices);
+      nextOverridesDraft[tpl] = {
+        ...(entry.modelRef ? { modelRef: entry.modelRef } : {}),
+        ...(scrubbed && scrubbed !== 'default' ? { reasoningEffort: scrubbed } : {}),
+      };
+    }
+    const cleanedOverrides = buildCleanedTemplateOverrides(nextOverridesDraft);
+
+    const nextDraft: ProvidersConfigV2 = {
       ...cur,
       assignments: nextAssignments,
       scenarioReasoning: nextSrMap,
-    }).catch(() => undefined);
+      ...(cleanedOverrides ? { subagentTemplateOverrides: cleanedOverrides } : {}),
+    };
+    if (!cleanedOverrides) {
+      delete (nextDraft as { subagentTemplateOverrides?: unknown }).subagentTemplateOverrides;
+    }
+
+    void persistV2(nextDraft).catch(() => undefined);
   };
 
-  const updateTierReasoning = (
-    tier: 'dialogue' | 'creation' | 'lightweight',
-    effort: ReasoningEffort,
-  ) => {
+  const updateTierReasoning = (tier: 'main' | 'subagent', effort: ReasoningEffort) => {
     const cur = draftRef.current;
     const prevSr = cur.scenarioReasoning ?? {};
-    const nextSr =
-      tier === 'dialogue'
-        ? { ...prevSr, dialogue: effort }
-        : tier === 'creation'
-          ? { ...prevSr, creation: effort }
-          : { ...prevSr, quick: effort, watch: effort, steward: effort };
+    const nextSr: Partial<Record<ModelScenario, ReasoningEffort>> = { ...prevSr };
+    if (tier === 'main') {
+      nextSr.dialogue = effort;
+      delete nextSr.quick;
+      delete nextSr.watch;
+      delete nextSr.steward;
+    } else if (effort === 'default') {
+      delete nextSr.creation;
+    } else {
+      nextSr.creation = effort;
+    }
 
     void persistV2({
       ...cur,
       scenarioReasoning: nextSr,
     }).catch(() => undefined);
+  };
+
+  const updateSubagentTemplateOverride = (
+    template: BuiltinSubagentTemplate,
+    patch: { readonly modelRef?: string | null; readonly reasoningEffort?: ReasoningEffort },
+  ) => {
+    const cur = draftRef.current;
+    const prevEntry = cur.subagentTemplateOverrides?.[template];
+    const nextModelRef =
+      patch.modelRef !== undefined ? patch.modelRef || null : (prevEntry?.modelRef ?? null);
+    const effectiveChoices = resolveReasoningChoicesForRef(
+      nextModelRef ?? subagentRef,
+      nextModelRef ? '' : primaryRef,
+    );
+    const rawEffort =
+      patch.reasoningEffort !== undefined ? patch.reasoningEffort : prevEntry?.reasoningEffort;
+    const scrubbedEffort =
+      patch.modelRef !== undefined
+        ? scrubReasoningLevelForChoices(rawEffort, effectiveChoices)
+        : rawEffort;
+
+    const nextOverridesDraft: Partial<
+      Record<BuiltinSubagentTemplate, SubagentTemplateModelOverride | undefined>
+    > = {
+      ...(cur.subagentTemplateOverrides ?? {}),
+      [template]: {
+        ...(nextModelRef ? { modelRef: nextModelRef } : {}),
+        ...(scrubbedEffort && scrubbedEffort !== 'default'
+          ? { reasoningEffort: scrubbedEffort }
+          : {}),
+      },
+    };
+    const cleanedOverrides = buildCleanedTemplateOverrides(nextOverridesDraft);
+    const nextDraft: ProvidersConfigV2 = {
+      ...cur,
+      ...(cleanedOverrides ? { subagentTemplateOverrides: cleanedOverrides } : {}),
+    };
+    if (!cleanedOverrides) {
+      delete (nextDraft as { subagentTemplateOverrides?: unknown }).subagentTemplateOverrides;
+    }
+    void persistV2(nextDraft).catch(() => undefined);
   };
 
   const selectedTemplate = selectedProvider?.templateId
@@ -1186,10 +1329,11 @@ export function ModelsSection({
         </div>
       )}
 
-      {/* Simple 3-Tier Scheduling with Per-Tier Thinking Intensity */}
+      {/* 2-Tier Model & Thinking Intensity Configuration (ADR-0124 WS3) */}
       {allModelRefs.length > 0 ? (
         <section
           className="rounded-2xl p-4 space-y-3"
+          data-testid="models-two-tier-section"
           style={{
             background: 'var(--ailora-surface-elevated)',
             border: '1px solid var(--ailora-border-subtle)',
@@ -1208,57 +1352,32 @@ export function ModelsSection({
           </div>
 
           <div className="space-y-2 text-xs">
-            {(
-              [
-                {
-                  tier: 'dialogue' as const,
-                  title: copy.models.tierDialogueTitle,
-                  desc: copy.models.tierDialogueDesc,
-                  value: primaryRef,
-                  emptyLabel: copy.models.tierDialogueEmpty,
-                  reasoningVal: draft.scenarioReasoning?.dialogue ?? 'default',
-                },
-                {
-                  tier: 'creation' as const,
-                  title: copy.models.tierCreationTitle,
-                  desc: copy.models.tierCreationDesc,
-                  value: creationRef,
-                  emptyLabel: copy.models.tierCreationEmpty,
-                  reasoningVal: draft.scenarioReasoning?.creation ?? 'default',
-                },
-                {
-                  tier: 'lightweight' as const,
-                  title: copy.models.tierLightweightTitle,
-                  desc: copy.models.tierLightweightDesc,
-                  value: lightweightRef,
-                  emptyLabel: copy.models.tierLightweightEmpty,
-                  reasoningVal: draft.scenarioReasoning?.quick ?? 'default',
-                },
-              ] as const
-            ).map((row) => {
-              const supportedLevels = resolveReasoningChoicesForTier(row.value);
-              const selectReasoningValue = supportedLevels.includes(row.reasoningVal)
-                ? row.reasoningVal
+            {/* Tier 1: Main Agent */}
+            {(() => {
+              const supportedMainLevels = resolveReasoningChoicesForRef(primaryRef);
+              const rawMainReasoning = draft.scenarioReasoning?.dialogue ?? 'default';
+              const mainReasoningValue = supportedMainLevels.includes(rawMainReasoning)
+                ? rawMainReasoning
                 : 'default';
               return (
                 <div
-                  key={row.tier}
                   className="rounded-xl p-3.5 space-y-2.5"
+                  data-testid="model-tier-main"
                   style={{ background: 'var(--ailora-surface-paper)' }}
                 >
                   <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-                    <span className="font-medium text-xs">{row.title}</span>
+                    <span className="font-medium text-xs">{copy.models.tierMainTitle}</span>
                     <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                      {row.desc}
+                      {copy.models.tierMainDesc}
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] gap-2 items-center">
                     <Select
-                      ariaLabel={row.title}
-                      value={row.value}
-                      onChange={(nextValue) => updateTierAssignment(row.tier, nextValue)}
+                      ariaLabel={copy.models.tierMainTitle}
+                      value={primaryRef}
+                      onChange={(nextValue) => updateTierAssignment('main', nextValue)}
                       options={[
-                        { value: '', label: row.emptyLabel },
+                        { value: '', label: copy.models.tierMainEmpty },
                         ...chatModelRefs.map((m) => ({
                           value: m.canonicalRef,
                           label: m.label,
@@ -1266,22 +1385,19 @@ export function ModelsSection({
                       ]}
                     />
 
-                    {supportedLevels.length > 0 ? (
+                    {supportedMainLevels.length > 0 ? (
                       <Select
-                        ariaLabel={`${row.title}${copy.models.thinkingIntensitySuffix}`}
-                        value={selectReasoningValue}
+                        ariaLabel={`${copy.models.tierMainTitle}${copy.models.thinkingIntensitySuffix}`}
+                        value={mainReasoningValue}
                         onChange={(nextValue) =>
-                          updateTierReasoning(row.tier, nextValue as ReasoningEffort)
+                          updateTierReasoning('main', nextValue as ReasoningEffort)
                         }
                         options={[
                           {
                             value: 'default',
-                            label:
-                              row.tier === 'lightweight'
-                                ? copy.models.reasoningAutoEconomy
-                                : copy.models.reasoningDefaultModel,
+                            label: copy.models.reasoningDefaultModel,
                           },
-                          ...supportedLevels.map((lvl) => ({
+                          ...supportedMainLevels.map((lvl) => ({
                             value: lvl,
                             label: formatReasoningLabel(lvl, copy),
                           })),
@@ -1301,12 +1417,220 @@ export function ModelsSection({
                   </div>
                 </div>
               );
-            })}
+            })()}
+
+            {/* Tier 2: Subagents (Follow Main by default + collapsed per-template overrides) */}
+            {(() => {
+              const supportedSubagentLevels = resolveReasoningChoicesForRef(
+                subagentRef,
+                primaryRef,
+              );
+              const rawSubagentReasoning = draft.scenarioReasoning?.creation ?? 'default';
+              const subagentReasoningValue = supportedSubagentLevels.includes(rawSubagentReasoning)
+                ? rawSubagentReasoning
+                : 'default';
+              return (
+                <div
+                  className="rounded-xl p-3.5 space-y-2.5"
+                  data-testid="model-tier-subagent"
+                  style={{ background: 'var(--ailora-surface-paper)' }}
+                >
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                    <span className="font-medium text-xs">{copy.models.tierSubagentTitle}</span>
+                    <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                      {copy.models.tierSubagentDesc}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] gap-2 items-center">
+                    <Select
+                      ariaLabel={copy.models.tierSubagentTitle}
+                      value={subagentRef}
+                      onChange={(nextValue) => updateTierAssignment('subagent', nextValue)}
+                      options={[
+                        { value: '', label: copy.models.tierSubagentFollowMain },
+                        ...chatModelRefs.map((m) => ({
+                          value: m.canonicalRef,
+                          label: m.label,
+                        })),
+                      ]}
+                    />
+
+                    {supportedSubagentLevels.length > 0 ? (
+                      <Select
+                        ariaLabel={`${copy.models.tierSubagentTitle}${copy.models.thinkingIntensitySuffix}`}
+                        value={subagentReasoningValue}
+                        onChange={(nextValue) =>
+                          updateTierReasoning('subagent', nextValue as ReasoningEffort)
+                        }
+                        options={[
+                          {
+                            value: 'default',
+                            label: copy.models.reasoningFollowMain,
+                          },
+                          ...supportedSubagentLevels.map((lvl) => ({
+                            value: lvl,
+                            label: formatReasoningLabel(lvl, copy),
+                          })),
+                        ]}
+                      />
+                    ) : (
+                      <span
+                        className="rounded-xl px-2.5 py-1.5 text-xs text-center"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          color: 'var(--ailora-text-muted)',
+                        }}
+                      >
+                        {copy.models.standardOutput}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Default-collapsed L2 per-template overrides across 4 built-in templates */}
+                  <div
+                    className="pt-1 border-t"
+                    style={{ borderColor: 'var(--ailora-border-subtle)' }}
+                    data-testid="subagent-template-overrides-disclosure"
+                  >
+                    <Disclosure
+                      className="settings-email-advanced"
+                      open={subagentTemplatesOpen}
+                      onOpenChange={setSubagentTemplatesOpen}
+                    >
+                      <DisclosureTrigger
+                        className="settings-email-advanced-toggle"
+                        data-testid="subagent-template-overrides-trigger"
+                      >
+                        {({ open }) => (
+                          <>
+                            <span className="settings-email-advanced-label flex items-center gap-2 min-w-0">
+                              <span>{copy.models.subagentTemplateDisclosureTitle}</span>
+                              {customizedTemplateCount > 0 ? (
+                                <span
+                                  className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap"
+                                  style={{
+                                    background: 'var(--ailora-surface-elevated)',
+                                    color: 'var(--ailora-text-secondary)',
+                                  }}
+                                >
+                                  {formatSettingsCopy(
+                                    copy.models.subagentTemplateCustomizedTemplate,
+                                    {
+                                      count: customizedTemplateCount,
+                                    },
+                                  )}
+                                </span>
+                              ) : null}
+                            </span>
+                            <ChevronDown
+                              size={16}
+                              aria-hidden="true"
+                              style={{ transform: open ? 'rotate(180deg)' : undefined }}
+                            />
+                          </>
+                        )}
+                      </DisclosureTrigger>
+                      <DisclosureContent>
+                        <div className="space-y-2 pt-2">
+                          <p
+                            className="text-xs m-0 leading-relaxed"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            {copy.models.subagentTemplateDisclosureDesc}
+                          </p>
+                          {BUILTIN_SUBAGENT_TEMPLATES.map((tpl) => {
+                            const metaCopy = copy.models.subagentTemplates[tpl];
+                            const entry = draft.subagentTemplateOverrides?.[tpl];
+                            const tplModelRef = normalizeRef(entry?.modelRef);
+                            const tplLevels = resolveReasoningChoicesForRef(
+                              tplModelRef || subagentRef,
+                              tplModelRef ? '' : primaryRef,
+                            );
+                            const rawTplReasoning = entry?.reasoningEffort ?? 'default';
+                            const tplReasoningVal = tplLevels.includes(rawTplReasoning)
+                              ? rawTplReasoning
+                              : 'default';
+                            return (
+                              <div
+                                key={tpl}
+                                className="rounded-xl p-2.5 space-y-2"
+                                data-testid={`subagent-template-override-${tpl}`}
+                                style={{ background: 'var(--ailora-surface-elevated)' }}
+                              >
+                                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                                  <span className="font-medium text-xs">{metaCopy.label}</span>
+                                  <span
+                                    className="text-xs"
+                                    style={{ color: 'var(--ailora-text-muted)' }}
+                                  >
+                                    {metaCopy.desc}
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] gap-2 items-center">
+                                  <Select
+                                    ariaLabel={metaCopy.label}
+                                    value={tplModelRef}
+                                    onChange={(nextValue) =>
+                                      updateSubagentTemplateOverride(tpl, {
+                                        modelRef: nextValue || null,
+                                      })
+                                    }
+                                    options={[
+                                      {
+                                        value: '',
+                                        label: copy.models.subagentTemplateFollowParent,
+                                      },
+                                      ...chatModelRefs.map((m) => ({
+                                        value: m.canonicalRef,
+                                        label: m.label,
+                                      })),
+                                    ]}
+                                  />
+                                  {tplLevels.length > 0 ? (
+                                    <Select
+                                      ariaLabel={`${metaCopy.label}${copy.models.thinkingIntensitySuffix}`}
+                                      value={tplReasoningVal}
+                                      onChange={(nextValue) =>
+                                        updateSubagentTemplateOverride(tpl, {
+                                          reasoningEffort: nextValue as ReasoningEffort,
+                                        })
+                                      }
+                                      options={[
+                                        {
+                                          value: 'default',
+                                          label: copy.models.reasoningFollowInherited,
+                                        },
+                                        ...tplLevels.map((lvl) => ({
+                                          value: lvl,
+                                          label: formatReasoningLabel(lvl, copy),
+                                        })),
+                                      ]}
+                                    />
+                                  ) : (
+                                    <span
+                                      className="rounded-xl px-2.5 py-1.5 text-xs text-center"
+                                      style={{
+                                        background: 'var(--ailora-surface-paper)',
+                                        color: 'var(--ailora-text-muted)',
+                                      }}
+                                    >
+                                      {copy.models.standardOutput}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </DisclosureContent>
+                    </Disclosure>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </section>
       ) : null}
-
-      <VoiceInputCard locale={locale} onNotify={onNotify} />
 
       <ModelProviderPicker
         open={pickerOpen}
@@ -1389,11 +1713,37 @@ export function ModelsSection({
               ['dialogue'],
               cur.assignments.dialogue ?? cur.assignments.primaryModelRef,
             );
-            scrubAssignedTier(['creation'], cur.assignments.worker);
+            scrubAssignedTier(
+              ['creation'],
+              cur.assignments.worker ?? cur.assignments.dialogue ?? cur.assignments.primaryModelRef,
+            );
             scrubAssignedTier(
               ['quick', 'watch', 'steward'],
               cur.assignments.quick ?? cur.assignments.lightweightModelRef,
             );
+            let nextTemplateOverrides: SubagentTemplateOverridesMap | undefined =
+              cur.subagentTemplateOverrides;
+            if (cur.subagentTemplateOverrides) {
+              const updatedOverrides: Partial<
+                Record<BuiltinSubagentTemplate, SubagentTemplateModelOverride | undefined>
+              > = { ...cur.subagentTemplateOverrides };
+              for (const tpl of BUILTIN_SUBAGENT_TEMPLATES) {
+                const entry = updatedOverrides[tpl];
+                if (!entry?.reasoningEffort || entry.reasoningEffort === 'default') continue;
+                const effectiveTplRef =
+                  entry.modelRef ??
+                  cur.assignments.worker ??
+                  cur.assignments.dialogue ??
+                  cur.assignments.primaryModelRef;
+                if (!matchesSaved(effectiveTplRef)) continue;
+                const scrubbed = scrubReasoningLevelForChoices(entry.reasoningEffort, savedChoices);
+                updatedOverrides[tpl] = {
+                  ...(entry.modelRef ? { modelRef: entry.modelRef } : {}),
+                  ...(scrubbed && scrubbed !== 'default' ? { reasoningEffort: scrubbed } : {}),
+                };
+              }
+              nextTemplateOverrides = buildCleanedTemplateOverrides(updatedOverrides);
+            }
             const nextDraft: ProvidersConfigV2 = {
               ...cur,
               providers: updatedProviders,
@@ -1403,7 +1753,14 @@ export function ModelsSection({
                 dialogue: cur.assignments.dialogue || defaultRef,
               },
               ...(cur.scenarioReasoning !== undefined ? { scenarioReasoning: nextSrMap } : {}),
+              ...(nextTemplateOverrides
+                ? { subagentTemplateOverrides: nextTemplateOverrides }
+                : {}),
             };
+            if (!nextTemplateOverrides) {
+              delete (nextDraft as { subagentTemplateOverrides?: unknown })
+                .subagentTemplateOverrides;
+            }
             setEditingModel(null);
             if (pendingKey) {
               setKeyDraftInput('');

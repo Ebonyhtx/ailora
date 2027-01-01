@@ -809,11 +809,10 @@ describe('Ailora v9.0 Web App', () => {
     // Main dialogue column remains visible (panel never squeezes/replaces dialogue)
     expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
 
-    // Panel edit-pen idempotently seeds '请把虚拟形象改成 ' (twice -> still once)
-    const editPen = within(panel).getByRole('button', { name: /请把虚拟形象改成/ });
-    fireEvent.click(editPen);
-    fireEvent.click(editPen);
-    expect(composer.value).toBe('请把虚拟形象改成 ');
+    // ADR-0124 WS3: legacy .companion-edit-pen shortcut is removed (avatar edits go through conversation)
+    expect(panel.querySelector('.companion-edit-pen')).toBeNull();
+    expect(within(panel).queryByRole('button', { name: /请把虚拟形象改成/ })).toBeNull();
+    expect(composer.value).toBe('');
 
     // Panel Tab 1 (足迹): shows 约定 and runs without '行迹记录'
     expect(within(panel).getByText('约定')).toBeTruthy();
@@ -1045,12 +1044,11 @@ describe('Ailora v9.0 Web App', () => {
       },
       { timeout: 5000 },
     );
-    expect(within(settingsDlg).getAllByRole('switch').length).toBe(2);
-    expect(
-      (
-        within(settingsDlg).getByRole('switch', { name: '显示回复出处入口' }) as HTMLElement
-      ).getAttribute('aria-checked'),
-    ).toBe('false');
+    // ADR-0124 WS3: Appearance keeps 动态桌面肖像 & skin picker; show_receipt_entry moved to 分寸
+    expect(within(settingsDlg).getAllByRole('switch').length).toBe(1);
+    expect(within(settingsDlg).getByRole('switch', { name: '动态桌面肖像' })).toBeTruthy();
+    expect(within(settingsDlg).getByText('形象画风')).toBeTruthy();
+    expect(within(settingsDlg).queryByRole('switch', { name: '显示回复出处入口' })).toBeNull();
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /宽大/ }));
     expect(document.documentElement.dataset.fontScale).toBe('large');
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /舒展/ }));
@@ -1069,8 +1067,16 @@ describe('Ailora v9.0 Web App', () => {
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '分寸' }));
     expect(within(settingsDlg).queryByText('夜间静谧时段')).toBeNull();
-    expect(within(settingsDlg).getByRole('switch', { name: '主动提醒' })).toBeTruthy();
-    expect(within(settingsDlg).getByRole('switch', { name: '主动联系' })).toBeTruthy();
+    expect(within(settingsDlg).queryByText('免打扰时段')).toBeNull();
+    expect(within(settingsDlg).queryByRole('switch', { name: '让 Ailora 慢慢熟悉你' })).toBeNull();
+    expect(within(settingsDlg).queryByRole('switch', { name: '主动提醒' })).toBeNull();
+    expect(within(settingsDlg).queryByRole('switch', { name: '主动联系' })).toBeNull();
+    expect(
+      (
+        within(settingsDlg).getByRole('switch', { name: '显示回复出处入口' }) as HTMLElement
+      ).getAttribute('aria-checked'),
+    ).toBe('false');
+    expect(within(settingsDlg).getByRole('switch', { name: '暂缓记下新的日常细节' })).toBeTruthy();
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '设备与备份' }));
     await waitFor(() => {
@@ -1136,11 +1142,12 @@ describe('Ailora v9.0 Web App', () => {
     });
   }, 20_000);
 
-  it('maps settings search terms for heartbeat, model pricing, authorizations, and backup accurately', () => {
-    expect(filterSettingsTabs('心跳', 'zh-CN').matchedTabs.has('memory')).toBe(true);
+  it('maps settings search terms for voice, receipt, model pricing, authorizations, and backup accurately', () => {
+    expect(filterSettingsTabs('语音', 'zh-CN').matchedTabs.has('memory')).toBe(true);
+    expect(filterSettingsTabs('出处', 'zh-CN').matchedTabs.has('memory')).toBe(true);
+    expect(filterSettingsTabs('子智能体', 'zh-CN').matchedTabs.has('models')).toBe(true);
     expect(filterSettingsTabs('自动放行', 'zh-CN').matchedTabs.size).toBe(0);
     expect(filterSettingsTabs('auto approve', 'en-US').matchedTabs.size).toBe(0);
-    expect(filterSettingsTabs('巡检', 'zh-CN').matchedTabs.has('memory')).toBe(true);
     expect(filterSettingsTabs('计费', 'zh-CN').matchedTabs.has('models')).toBe(true);
     expect(filterSettingsTabs('托付', 'zh-CN').matchedTabs.has('security')).toBe(true);
     expect(filterSettingsTabs('保留模型', 'zh-CN').matchedTabs.has('devices')).toBe(true);
@@ -1799,26 +1806,11 @@ describe('Ailora v9.0 Web App', () => {
     } catch {
       // ignore
     }
-    // Receipt entry defaults off; failed saves roll back and a later save restores it.
+    // Appearance preserves 动态桌面肖像 & skin picker; receipt switch moved to 分寸.
     expect(screen.queryAllByRole('button', { name: '出处' })).toHaveLength(0);
-    const receiptSwitch = within(dlg).getByRole('switch', { name: '显示回复出处入口' });
-    expect(receiptSwitch.getAttribute('aria-checked')).toBe('false');
-    fireEvent.click(receiptSwitch);
-    await waitFor(() => {
-      expect(settingsPatchBodies.some((p) => p.show_receipt_entry === true)).toBe(true);
-    });
-    await waitFor(() => {
-      expect(receiptSwitch.getAttribute('aria-checked')).toBe('false');
-    });
-    expect(screen.queryAllByRole('button', { name: '出处' })).toHaveLength(0);
-    failReceiptPatch = false;
-    fireEvent.click(receiptSwitch);
-    await waitFor(() => {
-      expect(receiptSwitch.getAttribute('aria-checked')).toBe('true');
-    });
-    await waitFor(() => {
-      expect(screen.getAllByRole('button', { name: '出处' }).length).toBeGreaterThanOrEqual(1);
-    });
+    expect(within(dlg).getByRole('switch', { name: '动态桌面肖像' })).toBeTruthy();
+    expect(within(dlg).getByText('形象画风')).toBeTruthy();
+    expect(within(dlg).queryByRole('switch', { name: '显示回复出处入口' })).toBeNull();
     // Selected tab icon uses accent seal tone, never a black fill block.
     const activeTab = within(dlg).getByRole('tab', { selected: true });
     expect(activeTab.className).not.toContain('accent-ink');
@@ -1839,7 +1831,7 @@ describe('Ailora v9.0 Web App', () => {
     expect(dlg.querySelector('.settings-empty-search')).toBeNull();
     fireEvent.change(searchInput, { target: { value: '' } });
 
-    // Models v2: 3-tier scheduling + per-tier thinking intensity + auto-save + sealed API keys + Smart Config
+    // Models v2 (ADR-0124 WS3): 2-tier Main + Subagents (Follow Main + collapsed per-template Disclosure)
     fireEvent.click(within(dlg).getByRole('tab', { name: '模型' }));
     await waitFor(() => {
       expect(within(dlg).getByText('模型提供方与密钥')).toBeTruthy();
@@ -1850,9 +1842,12 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(dlg).queryByText(/深度思索/)).toBeNull();
     expect(within(dlg).queryByRole('button', { name: '保存模型配置' })).toBeNull();
     expect(within(dlg).queryByText(/高级分工/)).toBeNull();
-    expect(within(dlg).getByText('日常与主谈')).toBeTruthy();
-    expect(within(dlg).getByText('深度与创作')).toBeTruthy();
-    expect(within(dlg).getByText('轻快与后台')).toBeTruthy();
+    expect(within(dlg).getByText('主智能体')).toBeTruthy();
+    expect(within(dlg).getByText('子智能体')).toBeTruthy();
+    expect(within(dlg).queryByText('轻快与后台')).toBeNull();
+    expect(within(dlg).queryByText('日常与主谈')).toBeNull();
+    const tplDisclosure = within(dlg).getByTestId('subagent-template-overrides-trigger');
+    expect(tplDisclosure.getAttribute('aria-expanded')).toBe('false');
     // Saved key is sealed cleanly without plaintext eye icon
     expect(within(dlg).queryByRole('button', { name: /显示密钥/ })).toBeNull();
 
@@ -1861,9 +1856,10 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(dlg).getByText('官方直连')).toBeTruthy();
     fireEvent.click(within(dlg).getByRole('button', { name: '关闭' }));
 
-    // Memory & Rhythm: only the two coarse proactive/heartbeat switches remain (ADR-0060).
+    // Memory & Rhythm (ADR-0124 WS3): zero DND UI, zero retired switches; hosts memoryPause + show_receipt_entry + VoiceInputCard + context gauge
     fireEvent.click(within(dlg).getByRole('tab', { name: '分寸' }));
     expect(within(dlg).queryByText('夜间静谧时段')).toBeNull();
+    expect(within(dlg).queryByText('免打扰时段')).toBeNull();
     expect(within(dlg).queryByText('每日主动提醒')).toBeNull();
     expect(within(dlg).queryByText('低频巡视')).toBeNull();
     expect(dlg.querySelectorAll('input[type="time"]')).toHaveLength(0);
@@ -1871,15 +1867,28 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(dlg).queryByLabelText('每日低频巡视次数')).toBeNull();
     expect(within(dlg).queryByText('现在轻整理')).toBeNull();
     expect(within(dlg).queryByText('轻整理记忆与文稿')).toBeNull();
-    const proactiveSwitch = within(dlg).getByRole('switch', { name: '主动提醒' });
-    expect(proactiveSwitch.getAttribute('aria-checked')).toBe('true');
-    const heartbeatSwitch = within(dlg).getByRole('switch', { name: '主动联系' });
-    expect(heartbeatSwitch.getAttribute('aria-checked')).toBe('true');
-    fireEvent.click(heartbeatSwitch);
-    expect(settingsPatchBodies.some((p) => p.heartbeat_enabled === false)).toBe(false);
-    fireEvent.click(await screen.findByRole('button', { name: '确认关闭' }));
+    expect(within(dlg).queryByRole('switch', { name: '让 Ailora 慢慢熟悉你' })).toBeNull();
+    expect(within(dlg).queryByRole('switch', { name: '主动提醒' })).toBeNull();
+    expect(within(dlg).queryByRole('switch', { name: '主动联系' })).toBeNull();
+    expect(within(dlg).getByRole('switch', { name: '暂缓记下新的日常细节' })).toBeTruthy();
+    // Receipt entry moved to 分寸; defaults off; failed saves roll back and a later save restores it.
+    const receiptSwitch = within(dlg).getByRole('switch', { name: '显示回复出处入口' });
+    expect(receiptSwitch.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(receiptSwitch);
     await waitFor(() => {
-      expect(settingsPatchBodies.some((p) => p.heartbeat_enabled === false)).toBe(true);
+      expect(settingsPatchBodies.some((p) => p.show_receipt_entry === true)).toBe(true);
+    });
+    await waitFor(() => {
+      expect(receiptSwitch.getAttribute('aria-checked')).toBe('false');
+    });
+    expect(screen.queryAllByRole('button', { name: '出处' })).toHaveLength(0);
+    failReceiptPatch = false;
+    fireEvent.click(receiptSwitch);
+    await waitFor(() => {
+      expect(receiptSwitch.getAttribute('aria-checked')).toBe('true');
+    });
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: '出处' }).length).toBeGreaterThanOrEqual(1);
     });
     expect(
       settingsPatchBodies.some((p) => 'quiet_hours_start' in p || 'max_proactive_per_day' in p),
@@ -1889,7 +1898,7 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(dlg).queryByRole('switch', { name: '自动放行本地确认' })).toBeNull();
     expect(settingsPatchBodies.some((p) => 'auto_approve_local_checkpoints' in p)).toBe(false);
 
-    // Security & isolated Safe Storage list + sub-view (never shows cred://custom model key)
+    // Security & isolated Safe Storage list + sub-view (never shows cred://custom model key or retired 自动读网页)
     fireEvent.click(within(dlg).getByRole('tab', { name: '权限与凭据' }));
     await waitFor(() => {
       expect(within(dlg).getByText('安全存储')).toBeTruthy();
@@ -1897,6 +1906,7 @@ describe('Ailora v9.0 Web App', () => {
       expect(within(dlg).getByText('Ailora 自己会做的事')).toBeTruthy();
       expect(within(dlg).getByText(/只读 · example\.com/)).toBeTruthy();
       expect(within(dlg).getAllByText(/已用 2\/200 次 · 剩余 198 次/).length).toBeGreaterThan(0);
+      expect(within(dlg).queryByRole('switch', { name: '自动读网页' })).toBeNull();
       // ADR-0110: Settings strictly shows standing grants, not duplicated recent activity logs.
       expect(within(dlg).queryByText('最近自己做过的事')).toBeNull();
       expect(within(dlg).queryByText('长期放行')).toBeNull();

@@ -132,6 +132,7 @@ export function ExternalAgentsCard({
 }: ExternalAgentsCardProps) {
   const d = copy.settings.devices;
   const [manualPairingOpen, setManualPairingOpen] = useState(false);
+  const [hostAgentsOpen, setHostAgentsOpen] = useState(false);
   const [creatingRunnerPairing, setCreatingRunnerPairing] = useState(false);
   const [confirmRunnerRevokeId, setConfirmRunnerRevokeId] = useState<string | null>(null);
   const [revokingRunnerId, setRevokingRunnerId] = useState<string | null>(null);
@@ -964,770 +965,475 @@ export function ExternalAgentsCard({
           ) : null}
 
           {onRefreshHostAgents || (hostAgents && hostAgents.length > 0) ? (
-            <div
-              className="rounded-xl px-3 py-3 space-y-2.5 border"
-              style={{
-                background: 'var(--ailora-surface-paper)',
-                borderColor: 'var(--ailora-border-subtle)',
-              }}
-              data-testid="host-agents-panel"
-            >
-              <div className="flex items-start justify-between gap-2 flex-wrap">
-                <div className="min-w-0 space-y-0.5">
-                  <div
-                    className="text-xs font-medium"
-                    style={{ color: 'var(--ailora-text-primary)' }}
-                  >
-                    {d.runnerHostCliTitle}
-                  </div>
-                  <p
-                    className="text-xs m-0 leading-relaxed"
-                    style={{ color: 'var(--ailora-text-muted)' }}
-                  >
-                    {d.runnerHostCliDesc}
-                  </p>
-                </div>
-                {onRefreshHostAgents ? (
-                  <button
-                    type="button"
-                    disabled={hostAgentsLoading}
-                    onClick={() => {
-                      void onRefreshHostAgents(true).catch((err) =>
-                        onNotify(formatLocalizedError(err, locale), 'error'),
-                      );
-                    }}
-                    className="settings-btn settings-btn-quiet settings-btn-small shrink-0"
-                  >
-                    {hostAgentsLoading ? (
-                      <Loader2
-                        size={16}
-                        className="animate-spin motion-reduce:animate-none"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <RefreshCw size={16} aria-hidden="true" />
-                    )}
-                    <span>{d.runnerHostCliRefreshBtn}</span>
-                  </button>
-                ) : null}
-              </div>
-
-              {hostAgentsError ? (
-                <div
-                  role="alert"
-                  className="text-xs"
-                  style={{ color: 'var(--ailora-accent-danger)' }}
+            <div data-testid="host-agents-panel" className="space-y-2">
+              <Disclosure
+                className="settings-email-advanced"
+                open={hostAgentsOpen}
+                onOpenChange={setHostAgentsOpen}
+              >
+                <DisclosureTrigger
+                  className="settings-email-advanced-toggle"
+                  data-testid="host-agents-disclosure-trigger"
                 >
-                  {d.runnerHostCliError}
-                </div>
-              ) : null}
-
-              {hostAgentsLoading && (!hostAgents || hostAgents.length === 0) ? (
-                <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                  {d.runnerHostCliLoading}
-                </div>
-              ) : sortedHostAgents && sortedHostAgents.length > 0 ? (
-                <ul className="space-y-2 m-0 p-0 list-none">
-                  {sortedHostAgents.map((item) => {
-                    const statusLabel =
-                      item.status === 'ready'
-                        ? d.runnerHostCliStatusReady
-                        : item.status === 'needs_bridge'
-                          ? d.runnerHostCliStatusNeedsBridge
-                          : d.runnerHostCliStatusMissing;
-                    const statusColor =
-                      item.status === 'ready'
-                        ? 'var(--ailora-accent-sage)'
-                        : item.status === 'needs_bridge'
-                          ? 'var(--ailora-accent-amber)'
-                          : 'var(--ailora-text-muted)';
-                    const actionCmd =
-                      item.status === 'needs_bridge'
-                        ? item.bridge_install_command
-                        : item.status === 'not_installed'
-                          ? item.install_command
-                          : null;
-                    const actionPrefix =
-                      item.status === 'needs_bridge'
-                        ? d.runnerHostCliBridgePrefix
-                        : d.runnerHostCliInstallPrefix;
-                    const copyKey = `host_cli_${item.id}`;
-                    const installJob = installJobs[item.id];
-                    const isInstalling = installJob?.status === 'running';
-                    const canAutoInstall =
-                      Boolean(onInstallHostAgent) &&
-                      item.auto_installable === true &&
-                      item.status !== 'ready';
-                    const loginModes = item.login_modes ?? [];
-                    const canInAppLogin =
-                      Boolean(onStartHostAgentLogin && onSubmitHostAgentLogin) &&
-                      item.status !== 'not_installed' &&
-                      loginModes.length > 0;
-                    const loginOpen = openLoginAgentId === item.id;
-                    const activeLoginMode = loginModeByAgent[item.id] ?? loginModes[0] ?? 'api_key';
-                    const loginSession = loginSessionByAgent[item.id] ?? null;
-                    const safeAuthUrl =
-                      loginSession?.mode === activeLoginMode
-                        ? isSafeHttpsUrl(loginSession.auth_url)
-                        : null;
-                    const loginBusy = Boolean(loginBusyByAgent[item.id]);
-
-                    return (
-                      <li
-                        key={item.id}
-                        className="rounded-lg px-3 py-2.5 border space-y-2 text-xs"
-                        style={{
-                          background: 'var(--ailora-surface-elevated)',
-                          borderColor: 'var(--ailora-border-subtle)',
-                        }}
-                        data-testid={`host-agent-row-${item.id}`}
+                  {({ open }) => (
+                    <>
+                      <span className="settings-email-advanced-label flex items-center gap-2 min-w-0">
+                        <span>{d.runnerHostCliTitle}</span>
+                        {hostAgentsLoading && (!hostAgents || hostAgents.length === 0) ? (
+                          <span
+                            className="text-xs font-normal"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            {d.runnerHostCliLoading}
+                          </span>
+                        ) : hostAgents && hostAgents.length > 0 ? (
+                          <span
+                            className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap"
+                            data-testid="host-agents-summary-badge"
+                            style={{
+                              background: 'var(--ailora-surface-elevated)',
+                              color:
+                                readyHostCount > 0
+                                  ? 'var(--ailora-accent-sage)'
+                                  : 'var(--ailora-text-muted)',
+                            }}
+                          >
+                            {formatSettingsCopy(d.runnerHostCliSummaryTemplate, {
+                              ready: readyHostCount,
+                              total: hostAgents.length,
+                            })}
+                          </span>
+                        ) : null}
+                      </span>
+                      <ChevronDown
+                        size={16}
+                        aria-hidden="true"
+                        style={{ transform: open ? 'rotate(180deg)' : undefined }}
+                      />
+                    </>
+                  )}
+                </DisclosureTrigger>
+                <DisclosureContent>
+                  <div className="settings-email-advanced-panel space-y-2.5">
+                    <div className="flex items-start justify-between gap-2 flex-wrap">
+                      <p
+                        className="text-xs m-0 leading-relaxed flex-1 min-w-0"
+                        style={{ color: 'var(--ailora-text-muted)' }}
                       >
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                            <span
-                              className="font-medium"
-                              style={{ color: 'var(--ailora-text-primary)' }}
-                            >
-                              {item.display_name}
-                            </span>
-                            <span
-                              className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                        {d.runnerHostCliDesc}
+                      </p>
+                      {onRefreshHostAgents ? (
+                        <button
+                          type="button"
+                          disabled={hostAgentsLoading}
+                          onClick={() => {
+                            void onRefreshHostAgents(true).catch((err) =>
+                              onNotify(formatLocalizedError(err, locale), 'error'),
+                            );
+                          }}
+                          className="settings-btn settings-btn-quiet settings-btn-small shrink-0"
+                        >
+                          {hostAgentsLoading ? (
+                            <Loader2
+                              size={16}
+                              className="animate-spin motion-reduce:animate-none"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <RefreshCw size={16} aria-hidden="true" />
+                          )}
+                          <span>{d.runnerHostCliRefreshBtn}</span>
+                        </button>
+                      ) : null}
+                    </div>
+
+                    {hostAgentsLoading && (!hostAgents || hostAgents.length === 0) ? (
+                      <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                        {d.runnerHostCliLoading}
+                      </div>
+                    ) : sortedHostAgents && sortedHostAgents.length > 0 ? (
+                      <ul className="space-y-2 m-0 p-0 list-none">
+                        {sortedHostAgents.map((item) => {
+                          const statusLabel =
+                            item.status === 'ready'
+                              ? d.runnerHostCliStatusReady
+                              : item.status === 'needs_bridge'
+                                ? d.runnerHostCliStatusNeedsBridge
+                                : d.runnerHostCliStatusMissing;
+                          const statusColor =
+                            item.status === 'ready'
+                              ? 'var(--ailora-accent-sage)'
+                              : item.status === 'needs_bridge'
+                                ? 'var(--ailora-accent-amber)'
+                                : 'var(--ailora-text-muted)';
+                          const actionCmd =
+                            item.status === 'needs_bridge'
+                              ? item.bridge_install_command
+                              : item.status === 'not_installed'
+                                ? item.install_command
+                                : null;
+                          const actionPrefix =
+                            item.status === 'needs_bridge'
+                              ? d.runnerHostCliBridgePrefix
+                              : d.runnerHostCliInstallPrefix;
+                          const copyKey = `host_cli_${item.id}`;
+                          const installJob = installJobs[item.id];
+                          const isInstalling = installJob?.status === 'running';
+                          const canAutoInstall =
+                            Boolean(onInstallHostAgent) &&
+                            item.auto_installable === true &&
+                            item.status !== 'ready';
+                          const loginModes = item.login_modes ?? [];
+                          const canInAppLogin =
+                            Boolean(onStartHostAgentLogin && onSubmitHostAgentLogin) &&
+                            item.status !== 'not_installed' &&
+                            loginModes.length > 0;
+                          const loginOpen = openLoginAgentId === item.id;
+                          const activeLoginMode =
+                            loginModeByAgent[item.id] ?? loginModes[0] ?? 'api_key';
+                          const loginSession = loginSessionByAgent[item.id] ?? null;
+                          const safeAuthUrl =
+                            loginSession?.mode === activeLoginMode
+                              ? isSafeHttpsUrl(loginSession.auth_url)
+                              : null;
+                          const loginBusy = Boolean(loginBusyByAgent[item.id]);
+
+                          return (
+                            <li
+                              key={item.id}
+                              className="rounded-lg px-3 py-2.5 border space-y-2 text-xs"
                               style={{
-                                background: 'var(--ailora-surface-paper)',
-                                color: statusColor,
+                                background: 'var(--ailora-surface-elevated)',
+                                borderColor: 'var(--ailora-border-subtle)',
                               }}
+                              data-testid={`host-agent-row-${item.id}`}
                             >
-                              {statusLabel}
-                            </span>
-                            {item.auth_status === 'signed_in' ? (
-                              <span
-                                className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
-                                style={{
-                                  background: 'var(--ailora-surface-paper)',
-                                  color: 'var(--ailora-accent-sage)',
-                                }}
-                              >
-                                {d.hostAuthSignedIn}
-                              </span>
-                            ) : item.auth_status === 'signed_out' ? (
-                              <span
-                                className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
-                                style={{
-                                  background: 'var(--ailora-surface-paper)',
-                                  color: 'var(--ailora-accent-amber)',
-                                }}
-                              >
-                                {d.hostAuthSignedOut}
-                              </span>
-                            ) : null}
-                            {item.version ? (
-                              <span
-                                className="truncate max-w-[14rem]"
-                                style={{ color: 'var(--ailora-text-muted)' }}
-                                title={item.version}
-                              >
-                                {item.version}
-                              </span>
-                            ) : null}
-                          </div>
-
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {canAutoInstall ? (
-                              <button
-                                type="button"
-                                disabled={isInstalling || anyInstalling}
-                                onClick={() =>
-                                  setConfirmInstallId((cur) => (cur === item.id ? null : item.id))
-                                }
-                                className="settings-btn settings-btn-small"
-                              >
-                                {isInstalling ? (
-                                  <Loader2
-                                    size={14}
-                                    className="animate-spin motion-reduce:animate-none"
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <Download size={14} aria-hidden="true" />
-                                )}
-                                <span>
-                                  {isInstalling
-                                    ? d.hostInstallingBtn
-                                    : item.status === 'needs_bridge'
-                                      ? d.hostInstallBridgeBtn
-                                      : d.hostInstallBtn}
-                                </span>
-                              </button>
-                            ) : null}
-
-                            {canInAppLogin ? (
-                              <button
-                                type="button"
-                                aria-expanded={loginOpen}
-                                onClick={() => openLoginForAgent(item)}
-                                className="settings-btn settings-btn-quiet settings-btn-small"
-                              >
-                                {loginOpen ? (
-                                  <X size={14} aria-hidden="true" />
-                                ) : (
-                                  <KeyRound size={14} aria-hidden="true" />
-                                )}
-                                <span>
-                                  {loginOpen
-                                    ? d.hostLoginCloseBtn
-                                    : item.auth_status === 'signed_in'
-                                      ? d.hostReloginBtn
-                                      : d.hostLoginBtn}
-                                </span>
-                              </button>
-                            ) : item.status === 'not_installed' &&
-                              item.auto_installable === true ? null : (
-                              <span style={{ color: 'var(--ailora-text-muted)' }}>
-                                {d.runnerHostCliLoginPrefix}
-                                <code>{item.login_command}</code>
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Inline 1-click install confirmation */}
-                        {confirmInstallId === item.id &&
-                        canAutoInstall &&
-                        !anyInstalling &&
-                        onInstallHostAgent ? (
-                          <div
-                            className="rounded-lg px-2.5 py-2 border flex items-center justify-between gap-2 flex-wrap"
-                            style={{
-                              background: 'var(--ailora-surface-paper)',
-                              borderColor: 'var(--ailora-border-strong)',
-                            }}
-                          >
-                            <span style={{ color: 'var(--ailora-text-secondary)' }}>
-                              {d.hostInstallConfirmPrompt}
-                            </span>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const bridgeOnly = item.status === 'needs_bridge';
-                                  setConfirmInstallId(null);
-                                  void onInstallHostAgent(item.id, bridgeOnly)
-                                    .then((job) => {
-                                      if (!mountedRef.current) return;
-                                      setInstallJobs((prev) => ({ ...prev, [item.id]: job }));
-                                    })
-                                    .catch((err) =>
-                                      onNotify(formatLocalizedError(err, locale), 'error'),
-                                    );
-                                }}
-                                className="settings-btn settings-btn-primary settings-btn-small"
-                              >
-                                {d.hostInstallConfirmBtn}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmInstallId(null)}
-                                className="settings-btn settings-btn-quiet settings-btn-small"
-                              >
-                                {d.cancelBtn}
-                              </button>
-                            </div>
-                          </div>
-                        ) : null}
-
-                        {/* Install failure / output log disclosure */}
-                        {installJob && installJob.status === 'failed' ? (
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span style={{ color: 'var(--ailora-accent-danger)' }}>
-                                {displayLocalizedError(
-                                  installJob.error_message,
-                                  formatSettingsCopy(d.hostInstallFailedToastTemplate, {
-                                    name: item.display_name,
-                                  }),
-                                )}
-                              </span>
-                              {installJob.log_tail ? (
-                                <button
-                                  type="button"
-                                  aria-expanded={expandedLogId === item.id}
-                                  onClick={() =>
-                                    setExpandedLogId((cur) => (cur === item.id ? null : item.id))
-                                  }
-                                  className="settings-btn settings-btn-quiet settings-btn-small"
-                                >
-                                  {d.hostInstallShowLog}
-                                </button>
-                              ) : null}
-                            </div>
-                            {!installJob.log_tail &&
-                            rawErrorDetailForZh(installJob.error_message) ? (
-                              <details
-                                className="text-xs"
-                                style={{ color: 'var(--ailora-text-muted)' }}
-                              >
-                                <summary className="cursor-pointer select-none">
-                                  {d.errorDetailsToggle}
-                                </summary>
-                                <div className="mt-1 break-words [overflow-wrap:anywhere]">
-                                  {rawErrorDetailForZh(installJob.error_message)}
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                                  <span
+                                    className="font-medium"
+                                    style={{ color: 'var(--ailora-text-primary)' }}
+                                  >
+                                    {item.display_name}
+                                  </span>
+                                  <span
+                                    className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                                    style={{
+                                      background: 'var(--ailora-surface-paper)',
+                                      color: statusColor,
+                                    }}
+                                  >
+                                    {statusLabel}
+                                  </span>
+                                  {item.auth_status === 'signed_in' ? (
+                                    <span
+                                      className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                                      style={{
+                                        background: 'var(--ailora-surface-paper)',
+                                        color: 'var(--ailora-accent-sage)',
+                                      }}
+                                    >
+                                      {d.hostAuthSignedIn}
+                                    </span>
+                                  ) : item.auth_status === 'signed_out' ? (
+                                    <span
+                                      className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                                      style={{
+                                        background: 'var(--ailora-surface-paper)',
+                                        color: 'var(--ailora-accent-amber)',
+                                      }}
+                                    >
+                                      {d.hostAuthSignedOut}
+                                    </span>
+                                  ) : null}
+                                  {item.version ? (
+                                    <span
+                                      className="truncate max-w-[14rem]"
+                                      style={{ color: 'var(--ailora-text-muted)' }}
+                                      title={item.version}
+                                    >
+                                      {item.version}
+                                    </span>
+                                  ) : null}
                                 </div>
-                              </details>
-                            ) : null}
-                            {expandedLogId === item.id && installJob.log_tail ? (
-                              <pre
-                                className="rounded-md p-2 text-xs whitespace-pre-wrap break-words max-h-36 overflow-auto m-0 border"
-                                style={{
-                                  background: 'var(--ailora-surface-paper)',
-                                  borderColor: 'var(--ailora-border-subtle)',
-                                  color: 'var(--ailora-text-secondary)',
-                                }}
-                              >
-                                {installJob.log_tail}
-                              </pre>
-                            ) : null}
-                          </div>
-                        ) : null}
 
-                        {/* Non-auto-installable gentle guidance (e.g. AGY CLI when absent) */}
-                        {item.status === 'not_installed' && item.auto_installable === false ? (
-                          <p className="m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                            {d.hostInstallManualNote}
-                          </p>
-                        ) : null}
-
-                        {/* Inline In-App Headless Login Drawer */}
-                        {loginOpen && canInAppLogin ? (
-                          <div
-                            className="rounded-lg p-3 border space-y-2.5"
-                            style={{
-                              background: 'var(--ailora-surface-paper)',
-                              borderColor: 'var(--ailora-border-strong)',
-                            }}
-                            data-testid="host-agent-login-drawer"
-                          >
-                            {loginModes.length > 1 ? (
-                              <div
-                                className="settings-segmented"
-                                role="group"
-                                aria-label={d.hostLoginBtn}
-                              >
-                                {loginModes.map((mode) => {
-                                  const selected = activeLoginMode === mode;
-                                  return (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {canAutoInstall ? (
                                     <button
-                                      key={mode}
                                       type="button"
-                                      aria-pressed={selected}
-                                      data-active={selected ? 'true' : 'false'}
+                                      disabled={isInstalling || anyInstalling}
                                       onClick={() =>
-                                        setLoginModeByAgent((prev) => ({
-                                          ...prev,
-                                          [item.id]: mode,
-                                        }))
+                                        setConfirmInstallId((cur) =>
+                                          cur === item.id ? null : item.id,
+                                        )
                                       }
-                                      className="settings-seg text-xs"
+                                      className="settings-btn settings-btn-small"
                                     >
-                                      {loginModeLabel(mode)}
+                                      {isInstalling ? (
+                                        <Loader2
+                                          size={14}
+                                          className="animate-spin motion-reduce:animate-none"
+                                          aria-hidden="true"
+                                        />
+                                      ) : (
+                                        <Download size={14} aria-hidden="true" />
+                                      )}
+                                      <span>
+                                        {isInstalling
+                                          ? d.hostInstallingBtn
+                                          : item.status === 'needs_bridge'
+                                            ? d.hostInstallBridgeBtn
+                                            : d.hostInstallBtn}
+                                      </span>
                                     </button>
-                                  );
-                                })}
-                              </div>
-                            ) : null}
-
-                            {activeLoginMode === 'api_key' ? (
-                              <div className="space-y-2">
-                                {item.credential_env_options &&
-                                item.credential_env_options.length > 1 ? (
-                                  <select
-                                    aria-label={d.hostLoginModeKey}
-                                    value={loginEnvVar || item.credential_env_options[0]!.env_var}
-                                    onChange={(e) =>
-                                      setLoginEnvVar(e.target.value as HostAgentCredentialEnvVar)
-                                    }
-                                    className="ailora-select w-full px-3 py-2 text-xs"
-                                    style={{
-                                      background: 'var(--ailora-surface-elevated)',
-                                      borderColor: 'var(--ailora-border-strong)',
-                                    }}
-                                  >
-                                    {item.credential_env_options.map((opt) => (
-                                      <option key={opt.env_var} value={opt.env_var}>
-                                        {opt.label}
-                                      </option>
-                                    ))}
-                                  </select>
-                                ) : null}
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <input
-                                    type="password"
-                                    autoComplete="off"
-                                    aria-label={d.hostLoginKeyPlaceholder}
-                                    value={loginKeyInput}
-                                    onChange={(e) => setLoginKeyInput(e.target.value)}
-                                    placeholder={d.hostLoginKeyPlaceholder}
-                                    className="ailora-field flex-1 min-w-[10rem] w-full sm:w-auto px-3 py-2 text-xs"
-                                    style={{
-                                      background: 'var(--ailora-surface-elevated)',
-                                      borderColor: 'var(--ailora-border-strong)',
-                                    }}
-                                  />
-                                  <button
-                                    type="button"
-                                    disabled={loginBusy || !loginKeyInput.trim()}
-                                    onClick={() => {
-                                      const secret = loginKeyInput.trim();
-                                      if (!secret || !onSubmitHostAgentLogin) return;
-                                      const envVar = (loginEnvVar ||
-                                        item.credential_env_options?.[0]?.env_var) as
-                                        HostAgentCredentialEnvVar | undefined;
-                                      const seq = beginAgentLoginOp(item.id);
-                                      void onSubmitHostAgentLogin(item.id, {
-                                        mode: 'api_key',
-                                        api_key: secret,
-                                        ...(envVar ? { env_var: envVar } : {}),
-                                      })
-                                        .then((session) => {
-                                          if (
-                                            !mountedRef.current ||
-                                            loginOpSeqRef.current[item.id] !== seq
-                                          ) {
-                                            return;
-                                          }
-                                          setLoginKeyInput('');
-                                          setLoginSessionByAgent((prev) => ({
-                                            ...prev,
-                                            [item.id]: session,
-                                          }));
-                                          onNotify(
-                                            formatSettingsCopy(d.hostLoginDoneToastTemplate, {
-                                              name: item.display_name,
-                                            }),
-                                            'info',
-                                          );
-                                          setOpenLoginAgentId((cur) =>
-                                            cur === item.id ? null : cur,
-                                          );
-                                          void onRefreshHostAgents?.(true).catch(() => undefined);
-                                        })
-                                        .catch((err) => {
-                                          if (
-                                            !mountedRef.current ||
-                                            loginOpSeqRef.current[item.id] !== seq
-                                          ) {
-                                            return;
-                                          }
-                                          onNotify(formatLocalizedError(err, locale), 'error');
-                                        })
-                                        .finally(() => {
-                                          endAgentLoginOp(item.id, seq);
-                                        });
-                                    }}
-                                    className="settings-btn settings-btn-primary text-xs"
-                                  >
-                                    {loginBusy ? (
-                                      <Loader2
-                                        size={14}
-                                        className="animate-spin motion-reduce:animate-none"
-                                        aria-hidden="true"
-                                      />
-                                    ) : null}
-                                    <span>
-                                      {loginBusy ? d.hostLoginSubmittingBtn : d.hostLoginSubmitBtn}
-                                    </span>
-                                  </button>
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="space-y-2">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <button
-                                    type="button"
-                                    disabled={loginBusy}
-                                    onClick={() => {
-                                      if (!onStartHostAgentLogin) return;
-                                      const seq = beginAgentLoginOp(item.id);
-                                      void onStartHostAgentLogin(item.id, activeLoginMode)
-                                        .then((session) => {
-                                          if (
-                                            !mountedRef.current ||
-                                            loginOpSeqRef.current[item.id] !== seq
-                                          ) {
-                                            return;
-                                          }
-                                          setSubmittedPollingByAgent((prev) => {
-                                            if (!(item.id in prev)) return prev;
-                                            const next = { ...prev };
-                                            delete next[item.id];
-                                            return next;
-                                          });
-                                          setLoginSessionByAgent((prev) => ({
-                                            ...prev,
-                                            [item.id]: session,
-                                          }));
-                                        })
-                                        .catch((err) => {
-                                          if (
-                                            !mountedRef.current ||
-                                            loginOpSeqRef.current[item.id] !== seq
-                                          ) {
-                                            return;
-                                          }
-                                          onNotify(formatLocalizedError(err, locale), 'error');
-                                        })
-                                        .finally(() => {
-                                          endAgentLoginOp(item.id, seq);
-                                        });
-                                    }}
-                                    className="settings-btn settings-btn-small"
-                                  >
-                                    {loginBusy ? (
-                                      <Loader2
-                                        size={14}
-                                        className="animate-spin motion-reduce:animate-none"
-                                        aria-hidden="true"
-                                      />
-                                    ) : null}
-                                    <span>
-                                      {loginBusy ? d.hostLoginStartingBtn : d.hostLoginStartBtn}
-                                    </span>
-                                  </button>
-
-                                  {safeAuthUrl ? (
-                                    <a
-                                      href={safeAuthUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="settings-btn settings-btn-primary settings-btn-small no-underline"
-                                    >
-                                      <span>{d.hostLoginOpenUrlBtn}</span>
-                                      <ExternalLink size={13} aria-hidden="true" />
-                                    </a>
                                   ) : null}
 
-                                  {loginSession &&
-                                  (loginSession.status === 'starting' ||
-                                    loginSession.status === 'awaiting_browser' ||
-                                    loginSession.status === 'awaiting_code' ||
-                                    loginSession.status === 'awaiting_callback') &&
-                                  onCancelHostAgentLogin ? (
+                                  {canInAppLogin ? (
                                     <button
                                       type="button"
-                                      disabled={loginBusy}
+                                      aria-expanded={loginOpen}
+                                      onClick={() => openLoginForAgent(item)}
+                                      className="settings-btn settings-btn-quiet settings-btn-small"
+                                    >
+                                      {loginOpen ? (
+                                        <X size={14} aria-hidden="true" />
+                                      ) : (
+                                        <KeyRound size={14} aria-hidden="true" />
+                                      )}
+                                      <span>
+                                        {loginOpen
+                                          ? d.hostLoginCloseBtn
+                                          : item.auth_status === 'signed_in'
+                                            ? d.hostReloginBtn
+                                            : d.hostLoginBtn}
+                                      </span>
+                                    </button>
+                                  ) : item.status === 'not_installed' &&
+                                    item.auto_installable === true ? null : (
+                                    <span style={{ color: 'var(--ailora-text-muted)' }}>
+                                      {d.runnerHostCliLoginPrefix}
+                                      <code>{item.login_command}</code>
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Inline 1-click install confirmation */}
+                              {confirmInstallId === item.id &&
+                              canAutoInstall &&
+                              !anyInstalling &&
+                              onInstallHostAgent ? (
+                                <div
+                                  className="rounded-lg px-2.5 py-2 border flex items-center justify-between gap-2 flex-wrap"
+                                  style={{
+                                    background: 'var(--ailora-surface-paper)',
+                                    borderColor: 'var(--ailora-border-strong)',
+                                  }}
+                                >
+                                  <span style={{ color: 'var(--ailora-text-secondary)' }}>
+                                    {d.hostInstallConfirmPrompt}
+                                  </span>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
                                       onClick={() => {
-                                        const cancelledId = loginSession.session_id;
-                                        const seq = beginAgentLoginOp(item.id);
-                                        cancelledLoginSessionIdsRef.current.add(cancelledId);
-                                        setSubmittedPollingByAgent((prev) => {
-                                          if (!(item.id in prev)) return prev;
-                                          const next = { ...prev };
-                                          delete next[item.id];
-                                          return next;
-                                        });
-                                        setLoginSessionByAgent((prev) => {
-                                          if (prev[item.id]?.session_id !== cancelledId) {
-                                            return prev;
-                                          }
-                                          const next = { ...prev };
-                                          delete next[item.id];
-                                          return next;
-                                        });
-                                        void onCancelHostAgentLogin(item.id, cancelledId)
-                                          .then(() => {
-                                            if (
-                                              !mountedRef.current ||
-                                              loginOpSeqRef.current[item.id] !== seq
-                                            ) {
-                                              return;
-                                            }
-                                            onNotify(d.hostLoginCancelledToast, 'info');
+                                        const bridgeOnly = item.status === 'needs_bridge';
+                                        setConfirmInstallId(null);
+                                        void onInstallHostAgent(item.id, bridgeOnly)
+                                          .then((job) => {
+                                            if (!mountedRef.current) return;
+                                            setInstallJobs((prev) => ({ ...prev, [item.id]: job }));
                                           })
-                                          .catch(() => undefined)
-                                          .finally(() => {
-                                            endAgentLoginOp(item.id, seq);
-                                          });
+                                          .catch((err) =>
+                                            onNotify(formatLocalizedError(err, locale), 'error'),
+                                          );
                                       }}
+                                      className="settings-btn settings-btn-primary settings-btn-small"
+                                    >
+                                      {d.hostInstallConfirmBtn}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmInstallId(null)}
                                       className="settings-btn settings-btn-quiet settings-btn-small"
                                     >
                                       {d.cancelBtn}
                                     </button>
-                                  ) : null}
+                                  </div>
                                 </div>
+                              ) : null}
 
-                                {activeLoginMode === 'device_code' &&
-                                loginSession?.mode === 'device_code' &&
-                                loginSession.user_code ? (
-                                  <div className="space-y-1.5">
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                      <code
-                                        className="rounded-md px-2.5 py-1 text-sm font-semibold tracking-wider border select-all"
-                                        style={{
-                                          background: 'var(--ailora-surface-elevated)',
-                                          borderColor: 'var(--ailora-border-subtle)',
-                                          color: 'var(--ailora-text-primary)',
-                                        }}
-                                      >
-                                        {loginSession.user_code}
-                                      </code>
+                              {/* Install failure / output log disclosure */}
+                              {installJob && installJob.status === 'failed' ? (
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span style={{ color: 'var(--ailora-accent-danger)' }}>
+                                      {displayLocalizedError(
+                                        installJob.error_message,
+                                        formatSettingsCopy(d.hostInstallFailedToastTemplate, {
+                                          name: item.display_name,
+                                        }),
+                                      )}
+                                    </span>
+                                    {installJob.log_tail ? (
                                       <button
                                         type="button"
+                                        aria-expanded={expandedLogId === item.id}
                                         onClick={() =>
-                                          onCopyText(
-                                            `login_code_${item.id}`,
-                                            loginSession.user_code!,
+                                          setExpandedLogId((cur) =>
+                                            cur === item.id ? null : item.id,
                                           )
                                         }
                                         className="settings-btn settings-btn-quiet settings-btn-small"
                                       >
-                                        {copiedField === `login_code_${item.id}` ? (
-                                          <Check size={14} aria-hidden="true" />
-                                        ) : (
-                                          <Copy size={14} aria-hidden="true" />
-                                        )}
-                                        <span>
-                                          {copiedField === `login_code_${item.id}`
-                                            ? d.copiedBtn
-                                            : d.hostLoginCopyCodeBtn}
-                                        </span>
+                                        {d.hostInstallShowLog}
                                       </button>
-                                    </div>
-                                    <p
-                                      className="m-0"
+                                    ) : null}
+                                  </div>
+                                  {!installJob.log_tail &&
+                                  rawErrorDetailForZh(installJob.error_message) ? (
+                                    <details
+                                      className="text-xs"
                                       style={{ color: 'var(--ailora-text-muted)' }}
                                     >
-                                      {d.hostLoginWaitingDevice}
-                                    </p>
-                                  </div>
-                                ) : null}
-
-                                {activeLoginMode === 'oauth_code_paste' &&
-                                loginSession?.mode === 'oauth_code_paste' &&
-                                loginSession.status === 'awaiting_code' ? (
-                                  <div className="flex items-center gap-2 flex-wrap">
-                                    <input
-                                      type="text"
-                                      autoComplete="off"
-                                      aria-label={d.hostLoginCodePlaceholder}
-                                      value={loginCodeInput}
-                                      onChange={(e) => setLoginCodeInput(e.target.value)}
-                                      placeholder={d.hostLoginCodePlaceholder}
-                                      className="ailora-field flex-1 min-w-[10rem] w-full sm:w-auto px-3 py-2 text-xs"
+                                      <summary className="cursor-pointer select-none">
+                                        {d.errorDetailsToggle}
+                                      </summary>
+                                      <div className="mt-1 break-words [overflow-wrap:anywhere]">
+                                        {rawErrorDetailForZh(installJob.error_message)}
+                                      </div>
+                                    </details>
+                                  ) : null}
+                                  {expandedLogId === item.id && installJob.log_tail ? (
+                                    <pre
+                                      className="rounded-md p-2 text-xs whitespace-pre-wrap break-words max-h-36 overflow-auto m-0 border"
                                       style={{
-                                        background: 'var(--ailora-surface-elevated)',
-                                        borderColor: 'var(--ailora-border-strong)',
+                                        background: 'var(--ailora-surface-paper)',
+                                        borderColor: 'var(--ailora-border-subtle)',
+                                        color: 'var(--ailora-text-secondary)',
                                       }}
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={loginBusy || !loginCodeInput.trim()}
-                                      onClick={() => {
-                                        if (!onSubmitHostAgentLogin || !loginCodeInput.trim())
-                                          return;
-                                        const seq = beginAgentLoginOp(item.id);
-                                        void onSubmitHostAgentLogin(item.id, {
-                                          session_id: loginSession.session_id,
-                                          code: loginCodeInput.trim(),
-                                        })
-                                          .then((done) => {
-                                            if (
-                                              !mountedRef.current ||
-                                              loginOpSeqRef.current[item.id] !== seq
-                                            ) {
-                                              return;
-                                            }
-                                            setLoginCodeInput('');
-                                            setLoginSessionByAgent((prev) => ({
-                                              ...prev,
-                                              [item.id]: done,
-                                            }));
-                                            if (done.status === 'completed') {
-                                              onNotify(
-                                                formatSettingsCopy(d.hostLoginDoneToastTemplate, {
-                                                  name: item.display_name,
-                                                }),
-                                                'info',
-                                              );
-                                              setOpenLoginAgentId((cur) =>
-                                                cur === item.id ? null : cur,
-                                              );
-                                              void onRefreshHostAgents?.(true).catch(
-                                                () => undefined,
-                                              );
-                                            } else if (done.status === 'awaiting_code') {
-                                              setSubmittedPollingByAgent((prev) => ({
-                                                ...prev,
-                                                [item.id]: done.session_id,
-                                              }));
-                                            }
-                                          })
-                                          .catch((err) => {
-                                            if (
-                                              !mountedRef.current ||
-                                              loginOpSeqRef.current[item.id] !== seq
-                                            ) {
-                                              return;
-                                            }
-                                            onNotify(formatLocalizedError(err, locale), 'error');
-                                          })
-                                          .finally(() => {
-                                            endAgentLoginOp(item.id, seq);
-                                          });
-                                      }}
-                                      className="settings-btn settings-btn-primary text-xs"
                                     >
-                                      {loginBusy ? d.hostLoginSubmittingBtn : d.hostLoginSubmitBtn}
-                                    </button>
-                                  </div>
-                                ) : null}
+                                      {installJob.log_tail}
+                                    </pre>
+                                  ) : null}
+                                </div>
+                              ) : null}
 
-                                {activeLoginMode === 'oauth_callback_replay' &&
-                                loginSession?.mode === 'oauth_callback_replay' &&
-                                loginSession.status === 'awaiting_callback' ? (
-                                  <div className="space-y-1.5">
-                                    <p
-                                      className="m-0 leading-relaxed"
-                                      style={{ color: 'var(--ailora-text-muted)' }}
+                              {/* Non-auto-installable gentle guidance (e.g. AGY CLI when absent) */}
+                              {item.status === 'not_installed' &&
+                              item.auto_installable === false ? (
+                                <p className="m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                                  {d.hostInstallManualNote}
+                                </p>
+                              ) : null}
+
+                              {/* Inline In-App Headless Login Drawer */}
+                              {loginOpen && canInAppLogin ? (
+                                <div
+                                  className="rounded-lg p-3 border space-y-2.5"
+                                  style={{
+                                    background: 'var(--ailora-surface-paper)',
+                                    borderColor: 'var(--ailora-border-strong)',
+                                  }}
+                                  data-testid="host-agent-login-drawer"
+                                >
+                                  {loginModes.length > 1 ? (
+                                    <div
+                                      className="settings-segmented"
+                                      role="group"
+                                      aria-label={d.hostLoginBtn}
                                     >
-                                      {d.hostLoginCallbackHint}
-                                    </p>
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                      <input
-                                        type="text"
-                                        autoComplete="off"
-                                        aria-label={d.hostLoginCallbackPlaceholder}
-                                        value={loginCallbackInput}
-                                        onChange={(e) => setLoginCallbackInput(e.target.value)}
-                                        placeholder={d.hostLoginCallbackPlaceholder}
-                                        className="ailora-field flex-1 min-w-[10rem] w-full sm:w-auto px-3 py-2 text-xs"
-                                        style={{
-                                          background: 'var(--ailora-surface-elevated)',
-                                          borderColor: 'var(--ailora-border-strong)',
-                                        }}
-                                      />
-                                      <button
-                                        type="button"
-                                        disabled={loginBusy || !loginCallbackInput.trim()}
-                                        onClick={() => {
-                                          if (!onSubmitHostAgentLogin || !loginCallbackInput.trim())
-                                            return;
-                                          const seq = beginAgentLoginOp(item.id);
-                                          void onSubmitHostAgentLogin(item.id, {
-                                            session_id: loginSession.session_id,
-                                            callback_url: loginCallbackInput.trim(),
-                                          })
-                                            .then((done) => {
-                                              if (
-                                                !mountedRef.current ||
-                                                loginOpSeqRef.current[item.id] !== seq
-                                              ) {
-                                                return;
-                                              }
-                                              setLoginCallbackInput('');
-                                              setLoginSessionByAgent((prev) => ({
+                                      {loginModes.map((mode) => {
+                                        const selected = activeLoginMode === mode;
+                                        return (
+                                          <button
+                                            key={mode}
+                                            type="button"
+                                            aria-pressed={selected}
+                                            data-active={selected ? 'true' : 'false'}
+                                            onClick={() =>
+                                              setLoginModeByAgent((prev) => ({
                                                 ...prev,
-                                                [item.id]: done,
-                                              }));
-                                              if (done.status === 'completed') {
+                                                [item.id]: mode,
+                                              }))
+                                            }
+                                            className="settings-seg text-xs"
+                                          >
+                                            {loginModeLabel(mode)}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  ) : null}
+
+                                  {activeLoginMode === 'api_key' ? (
+                                    <div className="space-y-2">
+                                      {item.credential_env_options &&
+                                      item.credential_env_options.length > 1 ? (
+                                        <select
+                                          aria-label={d.hostLoginModeKey}
+                                          value={
+                                            loginEnvVar || item.credential_env_options[0]!.env_var
+                                          }
+                                          onChange={(e) =>
+                                            setLoginEnvVar(
+                                              e.target.value as HostAgentCredentialEnvVar,
+                                            )
+                                          }
+                                          className="ailora-select w-full px-3 py-2 text-xs"
+                                          style={{
+                                            background: 'var(--ailora-surface-elevated)',
+                                            borderColor: 'var(--ailora-border-strong)',
+                                          }}
+                                        >
+                                          {item.credential_env_options.map((opt) => (
+                                            <option key={opt.env_var} value={opt.env_var}>
+                                              {opt.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      ) : null}
+                                      <div className="flex items-center gap-2 flex-wrap">
+                                        <input
+                                          type="password"
+                                          autoComplete="off"
+                                          aria-label={d.hostLoginKeyPlaceholder}
+                                          value={loginKeyInput}
+                                          onChange={(e) => setLoginKeyInput(e.target.value)}
+                                          placeholder={d.hostLoginKeyPlaceholder}
+                                          className="ailora-field flex-1 min-w-[10rem] w-full sm:w-auto px-3 py-2 text-xs"
+                                          style={{
+                                            background: 'var(--ailora-surface-elevated)',
+                                            borderColor: 'var(--ailora-border-strong)',
+                                          }}
+                                        />
+                                        <button
+                                          type="button"
+                                          disabled={loginBusy || !loginKeyInput.trim()}
+                                          onClick={() => {
+                                            const secret = loginKeyInput.trim();
+                                            if (!secret || !onSubmitHostAgentLogin) return;
+                                            const envVar = (loginEnvVar ||
+                                              item.credential_env_options?.[0]?.env_var) as
+                                              HostAgentCredentialEnvVar | undefined;
+                                            const seq = beginAgentLoginOp(item.id);
+                                            void onSubmitHostAgentLogin(item.id, {
+                                              mode: 'api_key',
+                                              api_key: secret,
+                                              ...(envVar ? { env_var: envVar } : {}),
+                                            })
+                                              .then((session) => {
+                                                if (
+                                                  !mountedRef.current ||
+                                                  loginOpSeqRef.current[item.id] !== seq
+                                                ) {
+                                                  return;
+                                                }
+                                                setLoginKeyInput('');
+                                                setLoginSessionByAgent((prev) => ({
+                                                  ...prev,
+                                                  [item.id]: session,
+                                                }));
                                                 onNotify(
                                                   formatSettingsCopy(d.hostLoginDoneToastTemplate, {
                                                     name: item.display_name,
@@ -1740,144 +1446,521 @@ export function ExternalAgentsCard({
                                                 void onRefreshHostAgents?.(true).catch(
                                                   () => undefined,
                                                 );
-                                              } else if (done.status === 'awaiting_callback') {
-                                                setSubmittedPollingByAgent((prev) => ({
+                                              })
+                                              .catch((err) => {
+                                                if (
+                                                  !mountedRef.current ||
+                                                  loginOpSeqRef.current[item.id] !== seq
+                                                ) {
+                                                  return;
+                                                }
+                                                onNotify(
+                                                  formatLocalizedError(err, locale),
+                                                  'error',
+                                                );
+                                              })
+                                              .finally(() => {
+                                                endAgentLoginOp(item.id, seq);
+                                              });
+                                          }}
+                                          className="settings-btn settings-btn-primary text-xs"
+                                        >
+                                          {loginBusy ? (
+                                            <Loader2
+                                              size={14}
+                                              className="animate-spin motion-reduce:animate-none"
+                                              aria-hidden="true"
+                                            />
+                                          ) : null}
+                                          <span>
+                                            {loginBusy
+                                              ? d.hostLoginSubmittingBtn
+                                              : d.hostLoginSubmitBtn}
+                                          </span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="space-y-2">
+                                      <div className="flex items-center gap-2 flex-wrap">
+                                        <button
+                                          type="button"
+                                          disabled={loginBusy}
+                                          onClick={() => {
+                                            if (!onStartHostAgentLogin) return;
+                                            const seq = beginAgentLoginOp(item.id);
+                                            void onStartHostAgentLogin(item.id, activeLoginMode)
+                                              .then((session) => {
+                                                if (
+                                                  !mountedRef.current ||
+                                                  loginOpSeqRef.current[item.id] !== seq
+                                                ) {
+                                                  return;
+                                                }
+                                                setSubmittedPollingByAgent((prev) => {
+                                                  if (!(item.id in prev)) return prev;
+                                                  const next = { ...prev };
+                                                  delete next[item.id];
+                                                  return next;
+                                                });
+                                                setLoginSessionByAgent((prev) => ({
                                                   ...prev,
-                                                  [item.id]: done.session_id,
+                                                  [item.id]: session,
                                                 }));
+                                              })
+                                              .catch((err) => {
+                                                if (
+                                                  !mountedRef.current ||
+                                                  loginOpSeqRef.current[item.id] !== seq
+                                                ) {
+                                                  return;
+                                                }
+                                                onNotify(
+                                                  formatLocalizedError(err, locale),
+                                                  'error',
+                                                );
+                                              })
+                                              .finally(() => {
+                                                endAgentLoginOp(item.id, seq);
+                                              });
+                                          }}
+                                          className="settings-btn settings-btn-small"
+                                        >
+                                          {loginBusy ? (
+                                            <Loader2
+                                              size={14}
+                                              className="animate-spin motion-reduce:animate-none"
+                                              aria-hidden="true"
+                                            />
+                                          ) : null}
+                                          <span>
+                                            {loginBusy
+                                              ? d.hostLoginStartingBtn
+                                              : d.hostLoginStartBtn}
+                                          </span>
+                                        </button>
+
+                                        {safeAuthUrl ? (
+                                          <a
+                                            href={safeAuthUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="settings-btn settings-btn-primary settings-btn-small no-underline"
+                                          >
+                                            <span>{d.hostLoginOpenUrlBtn}</span>
+                                            <ExternalLink size={13} aria-hidden="true" />
+                                          </a>
+                                        ) : null}
+
+                                        {loginSession &&
+                                        (loginSession.status === 'starting' ||
+                                          loginSession.status === 'awaiting_browser' ||
+                                          loginSession.status === 'awaiting_code' ||
+                                          loginSession.status === 'awaiting_callback') &&
+                                        onCancelHostAgentLogin ? (
+                                          <button
+                                            type="button"
+                                            disabled={loginBusy}
+                                            onClick={() => {
+                                              const cancelledId = loginSession.session_id;
+                                              const seq = beginAgentLoginOp(item.id);
+                                              cancelledLoginSessionIdsRef.current.add(cancelledId);
+                                              setSubmittedPollingByAgent((prev) => {
+                                                if (!(item.id in prev)) return prev;
+                                                const next = { ...prev };
+                                                delete next[item.id];
+                                                return next;
+                                              });
+                                              setLoginSessionByAgent((prev) => {
+                                                if (prev[item.id]?.session_id !== cancelledId) {
+                                                  return prev;
+                                                }
+                                                const next = { ...prev };
+                                                delete next[item.id];
+                                                return next;
+                                              });
+                                              void onCancelHostAgentLogin(item.id, cancelledId)
+                                                .then(() => {
+                                                  if (
+                                                    !mountedRef.current ||
+                                                    loginOpSeqRef.current[item.id] !== seq
+                                                  ) {
+                                                    return;
+                                                  }
+                                                  onNotify(d.hostLoginCancelledToast, 'info');
+                                                })
+                                                .catch(() => undefined)
+                                                .finally(() => {
+                                                  endAgentLoginOp(item.id, seq);
+                                                });
+                                            }}
+                                            className="settings-btn settings-btn-quiet settings-btn-small"
+                                          >
+                                            {d.cancelBtn}
+                                          </button>
+                                        ) : null}
+                                      </div>
+
+                                      {activeLoginMode === 'device_code' &&
+                                      loginSession?.mode === 'device_code' &&
+                                      loginSession.user_code ? (
+                                        <div className="space-y-1.5">
+                                          <div className="flex items-center gap-2 flex-wrap">
+                                            <code
+                                              className="rounded-md px-2.5 py-1 text-sm font-semibold tracking-wider border select-all"
+                                              style={{
+                                                background: 'var(--ailora-surface-elevated)',
+                                                borderColor: 'var(--ailora-border-subtle)',
+                                                color: 'var(--ailora-text-primary)',
+                                              }}
+                                            >
+                                              {loginSession.user_code}
+                                            </code>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onCopyText(
+                                                  `login_code_${item.id}`,
+                                                  loginSession.user_code!,
+                                                )
                                               }
-                                            })
-                                            .catch((err) => {
-                                              if (
-                                                !mountedRef.current ||
-                                                loginOpSeqRef.current[item.id] !== seq
-                                              ) {
+                                              className="settings-btn settings-btn-quiet settings-btn-small"
+                                            >
+                                              {copiedField === `login_code_${item.id}` ? (
+                                                <Check size={14} aria-hidden="true" />
+                                              ) : (
+                                                <Copy size={14} aria-hidden="true" />
+                                              )}
+                                              <span>
+                                                {copiedField === `login_code_${item.id}`
+                                                  ? d.copiedBtn
+                                                  : d.hostLoginCopyCodeBtn}
+                                              </span>
+                                            </button>
+                                          </div>
+                                          <p
+                                            className="m-0"
+                                            style={{ color: 'var(--ailora-text-muted)' }}
+                                          >
+                                            {d.hostLoginWaitingDevice}
+                                          </p>
+                                        </div>
+                                      ) : null}
+
+                                      {activeLoginMode === 'oauth_code_paste' &&
+                                      loginSession?.mode === 'oauth_code_paste' &&
+                                      loginSession.status === 'awaiting_code' ? (
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                          <input
+                                            type="text"
+                                            autoComplete="off"
+                                            aria-label={d.hostLoginCodePlaceholder}
+                                            value={loginCodeInput}
+                                            onChange={(e) => setLoginCodeInput(e.target.value)}
+                                            placeholder={d.hostLoginCodePlaceholder}
+                                            className="ailora-field flex-1 min-w-[10rem] w-full sm:w-auto px-3 py-2 text-xs"
+                                            style={{
+                                              background: 'var(--ailora-surface-elevated)',
+                                              borderColor: 'var(--ailora-border-strong)',
+                                            }}
+                                          />
+                                          <button
+                                            type="button"
+                                            disabled={loginBusy || !loginCodeInput.trim()}
+                                            onClick={() => {
+                                              if (!onSubmitHostAgentLogin || !loginCodeInput.trim())
                                                 return;
+                                              const seq = beginAgentLoginOp(item.id);
+                                              void onSubmitHostAgentLogin(item.id, {
+                                                session_id: loginSession.session_id,
+                                                code: loginCodeInput.trim(),
+                                              })
+                                                .then((done) => {
+                                                  if (
+                                                    !mountedRef.current ||
+                                                    loginOpSeqRef.current[item.id] !== seq
+                                                  ) {
+                                                    return;
+                                                  }
+                                                  setLoginCodeInput('');
+                                                  setLoginSessionByAgent((prev) => ({
+                                                    ...prev,
+                                                    [item.id]: done,
+                                                  }));
+                                                  if (done.status === 'completed') {
+                                                    onNotify(
+                                                      formatSettingsCopy(
+                                                        d.hostLoginDoneToastTemplate,
+                                                        {
+                                                          name: item.display_name,
+                                                        },
+                                                      ),
+                                                      'info',
+                                                    );
+                                                    setOpenLoginAgentId((cur) =>
+                                                      cur === item.id ? null : cur,
+                                                    );
+                                                    void onRefreshHostAgents?.(true).catch(
+                                                      () => undefined,
+                                                    );
+                                                  } else if (done.status === 'awaiting_code') {
+                                                    setSubmittedPollingByAgent((prev) => ({
+                                                      ...prev,
+                                                      [item.id]: done.session_id,
+                                                    }));
+                                                  }
+                                                })
+                                                .catch((err) => {
+                                                  if (
+                                                    !mountedRef.current ||
+                                                    loginOpSeqRef.current[item.id] !== seq
+                                                  ) {
+                                                    return;
+                                                  }
+                                                  onNotify(
+                                                    formatLocalizedError(err, locale),
+                                                    'error',
+                                                  );
+                                                })
+                                                .finally(() => {
+                                                  endAgentLoginOp(item.id, seq);
+                                                });
+                                            }}
+                                            className="settings-btn settings-btn-primary text-xs"
+                                          >
+                                            {loginBusy
+                                              ? d.hostLoginSubmittingBtn
+                                              : d.hostLoginSubmitBtn}
+                                          </button>
+                                        </div>
+                                      ) : null}
+
+                                      {activeLoginMode === 'oauth_callback_replay' &&
+                                      loginSession?.mode === 'oauth_callback_replay' &&
+                                      loginSession.status === 'awaiting_callback' ? (
+                                        <div className="space-y-1.5">
+                                          <p
+                                            className="m-0 leading-relaxed"
+                                            style={{ color: 'var(--ailora-text-muted)' }}
+                                          >
+                                            {d.hostLoginCallbackHint}
+                                          </p>
+                                          <div className="flex items-center gap-2 flex-wrap">
+                                            <input
+                                              type="text"
+                                              autoComplete="off"
+                                              aria-label={d.hostLoginCallbackPlaceholder}
+                                              value={loginCallbackInput}
+                                              onChange={(e) =>
+                                                setLoginCallbackInput(e.target.value)
                                               }
-                                              onNotify(formatLocalizedError(err, locale), 'error');
-                                            })
-                                            .finally(() => {
-                                              endAgentLoginOp(item.id, seq);
-                                            });
-                                        }}
-                                        className="settings-btn settings-btn-primary text-xs"
+                                              placeholder={d.hostLoginCallbackPlaceholder}
+                                              className="ailora-field flex-1 min-w-[10rem] w-full sm:w-auto px-3 py-2 text-xs"
+                                              style={{
+                                                background: 'var(--ailora-surface-elevated)',
+                                                borderColor: 'var(--ailora-border-strong)',
+                                              }}
+                                            />
+                                            <button
+                                              type="button"
+                                              disabled={loginBusy || !loginCallbackInput.trim()}
+                                              onClick={() => {
+                                                if (
+                                                  !onSubmitHostAgentLogin ||
+                                                  !loginCallbackInput.trim()
+                                                )
+                                                  return;
+                                                const seq = beginAgentLoginOp(item.id);
+                                                void onSubmitHostAgentLogin(item.id, {
+                                                  session_id: loginSession.session_id,
+                                                  callback_url: loginCallbackInput.trim(),
+                                                })
+                                                  .then((done) => {
+                                                    if (
+                                                      !mountedRef.current ||
+                                                      loginOpSeqRef.current[item.id] !== seq
+                                                    ) {
+                                                      return;
+                                                    }
+                                                    setLoginCallbackInput('');
+                                                    setLoginSessionByAgent((prev) => ({
+                                                      ...prev,
+                                                      [item.id]: done,
+                                                    }));
+                                                    if (done.status === 'completed') {
+                                                      onNotify(
+                                                        formatSettingsCopy(
+                                                          d.hostLoginDoneToastTemplate,
+                                                          {
+                                                            name: item.display_name,
+                                                          },
+                                                        ),
+                                                        'info',
+                                                      );
+                                                      setOpenLoginAgentId((cur) =>
+                                                        cur === item.id ? null : cur,
+                                                      );
+                                                      void onRefreshHostAgents?.(true).catch(
+                                                        () => undefined,
+                                                      );
+                                                    } else if (
+                                                      done.status === 'awaiting_callback'
+                                                    ) {
+                                                      setSubmittedPollingByAgent((prev) => ({
+                                                        ...prev,
+                                                        [item.id]: done.session_id,
+                                                      }));
+                                                    }
+                                                  })
+                                                  .catch((err) => {
+                                                    if (
+                                                      !mountedRef.current ||
+                                                      loginOpSeqRef.current[item.id] !== seq
+                                                    ) {
+                                                      return;
+                                                    }
+                                                    onNotify(
+                                                      formatLocalizedError(err, locale),
+                                                      'error',
+                                                    );
+                                                  })
+                                                  .finally(() => {
+                                                    endAgentLoginOp(item.id, seq);
+                                                  });
+                                              }}
+                                              className="settings-btn settings-btn-primary text-xs"
+                                            >
+                                              {loginBusy
+                                                ? d.hostLoginSubmittingBtn
+                                                : d.hostLoginSubmitBtn}
+                                            </button>
+                                          </div>
+                                        </div>
+                                      ) : null}
+
+                                      {loginSession?.status === 'failed' ? (
+                                        <div className="space-y-1">
+                                          <div
+                                            role="alert"
+                                            style={{ color: 'var(--ailora-accent-danger)' }}
+                                          >
+                                            {displayLocalizedError(
+                                              loginSession.message,
+                                              d.hostLoginFailedFallback,
+                                            )}
+                                          </div>
+                                          {rawErrorDetailForZh(loginSession.message) ? (
+                                            <details
+                                              className="text-xs"
+                                              style={{ color: 'var(--ailora-text-muted)' }}
+                                            >
+                                              <summary className="cursor-pointer select-none">
+                                                {d.errorDetailsToggle}
+                                              </summary>
+                                              <div className="mt-1 break-words [overflow-wrap:anywhere]">
+                                                {rawErrorDetailForZh(loginSession.message)}
+                                              </div>
+                                            </details>
+                                          ) : null}
+                                        </div>
+                                      ) : null}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : null}
+
+                              {/* Manual terminal command fallback: tucked into L2 disclosure when 1-click install is available */}
+                              {actionCmd ? (
+                                canAutoInstall ? (
+                                  <details
+                                    className="text-xs"
+                                    style={{ color: 'var(--ailora-text-muted)' }}
+                                  >
+                                    <summary className="cursor-pointer select-none min-h-[44px] py-3 leading-snug">
+                                      {d.hostManualInstallToggle}
+                                    </summary>
+                                    <div className="mt-1.5 flex items-center justify-between gap-2 flex-wrap">
+                                      <span
+                                        className="min-w-0 break-words [overflow-wrap:anywhere]"
+                                        style={{ color: 'var(--ailora-text-secondary)' }}
                                       >
-                                        {loginBusy
-                                          ? d.hostLoginSubmittingBtn
-                                          : d.hostLoginSubmitBtn}
+                                        {actionPrefix}
+                                        <code className="select-all">{actionCmd}</code>
+                                      </span>
+                                      <button
+                                        type="button"
+                                        aria-label={formatSettingsCopy(
+                                          d.runnerHostCliCopyCmdAriaTemplate,
+                                          {
+                                            name: item.display_name,
+                                          },
+                                        )}
+                                        onClick={() => onCopyText(copyKey, actionCmd)}
+                                        className="settings-btn settings-btn-quiet settings-btn-small shrink-0"
+                                      >
+                                        {copiedField === copyKey ? (
+                                          <Check size={16} aria-hidden="true" />
+                                        ) : (
+                                          <Copy size={16} aria-hidden="true" />
+                                        )}
+                                        <span>
+                                          {copiedField === copyKey
+                                            ? d.copiedBtn
+                                            : d.runnerHostCliCopyCmdBtn}
+                                        </span>
                                       </button>
                                     </div>
-                                  </div>
-                                ) : null}
-
-                                {loginSession?.status === 'failed' ? (
-                                  <div className="space-y-1">
-                                    <div
-                                      role="alert"
-                                      style={{ color: 'var(--ailora-accent-danger)' }}
-                                    >
-                                      {displayLocalizedError(
-                                        loginSession.message,
-                                        d.hostLoginFailedFallback,
-                                      )}
-                                    </div>
-                                    {rawErrorDetailForZh(loginSession.message) ? (
-                                      <details
-                                        className="text-xs"
-                                        style={{ color: 'var(--ailora-text-muted)' }}
-                                      >
-                                        <summary className="cursor-pointer select-none">
-                                          {d.errorDetailsToggle}
-                                        </summary>
-                                        <div className="mt-1 break-words [overflow-wrap:anywhere]">
-                                          {rawErrorDetailForZh(loginSession.message)}
-                                        </div>
-                                      </details>
-                                    ) : null}
-                                  </div>
-                                ) : null}
-                              </div>
-                            )}
-                          </div>
-                        ) : null}
-
-                        {/* Manual terminal command fallback: tucked into L2 disclosure when 1-click install is available */}
-                        {actionCmd ? (
-                          canAutoInstall ? (
-                            <details
-                              className="text-xs"
-                              style={{ color: 'var(--ailora-text-muted)' }}
-                            >
-                              <summary className="cursor-pointer select-none min-h-[44px] py-3 leading-snug">
-                                {d.hostManualInstallToggle}
-                              </summary>
-                              <div className="mt-1.5 flex items-center justify-between gap-2 flex-wrap">
-                                <span
-                                  className="min-w-0 break-words [overflow-wrap:anywhere]"
-                                  style={{ color: 'var(--ailora-text-secondary)' }}
-                                >
-                                  {actionPrefix}
-                                  <code className="select-all">{actionCmd}</code>
-                                </span>
-                                <button
-                                  type="button"
-                                  aria-label={formatSettingsCopy(
-                                    d.runnerHostCliCopyCmdAriaTemplate,
-                                    {
-                                      name: item.display_name,
-                                    },
-                                  )}
-                                  onClick={() => onCopyText(copyKey, actionCmd)}
-                                  className="settings-btn settings-btn-quiet settings-btn-small shrink-0"
-                                >
-                                  {copiedField === copyKey ? (
-                                    <Check size={16} aria-hidden="true" />
-                                  ) : (
-                                    <Copy size={16} aria-hidden="true" />
-                                  )}
-                                  <span>
-                                    {copiedField === copyKey
-                                      ? d.copiedBtn
-                                      : d.runnerHostCliCopyCmdBtn}
-                                  </span>
-                                </button>
-                              </div>
-                            </details>
-                          ) : (
-                            <div className="flex items-center justify-between gap-2 flex-wrap">
-                              <span
-                                className="min-w-0 break-words [overflow-wrap:anywhere]"
-                                style={{ color: 'var(--ailora-text-secondary)' }}
-                              >
-                                {actionPrefix}
-                                <code className="select-all">{actionCmd}</code>
-                              </span>
-                              <button
-                                type="button"
-                                aria-label={formatSettingsCopy(d.runnerHostCliCopyCmdAriaTemplate, {
-                                  name: item.display_name,
-                                })}
-                                onClick={() => onCopyText(copyKey, actionCmd)}
-                                className="settings-btn settings-btn-quiet settings-btn-small shrink-0"
-                              >
-                                {copiedField === copyKey ? (
-                                  <Check size={16} aria-hidden="true" />
+                                  </details>
                                 ) : (
-                                  <Copy size={16} aria-hidden="true" />
-                                )}
-                                <span>
-                                  {copiedField === copyKey
-                                    ? d.copiedBtn
-                                    : d.runnerHostCliCopyCmdBtn}
-                                </span>
-                              </button>
-                            </div>
-                          )
-                        ) : null}
-                      </li>
-                    );
-                  })}
-                </ul>
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span
+                                      className="min-w-0 break-words [overflow-wrap:anywhere]"
+                                      style={{ color: 'var(--ailora-text-secondary)' }}
+                                    >
+                                      {actionPrefix}
+                                      <code className="select-all">{actionCmd}</code>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      aria-label={formatSettingsCopy(
+                                        d.runnerHostCliCopyCmdAriaTemplate,
+                                        {
+                                          name: item.display_name,
+                                        },
+                                      )}
+                                      onClick={() => onCopyText(copyKey, actionCmd)}
+                                      className="settings-btn settings-btn-quiet settings-btn-small shrink-0"
+                                    >
+                                      {copiedField === copyKey ? (
+                                        <Check size={16} aria-hidden="true" />
+                                      ) : (
+                                        <Copy size={16} aria-hidden="true" />
+                                      )}
+                                      <span>
+                                        {copiedField === copyKey
+                                          ? d.copiedBtn
+                                          : d.runnerHostCliCopyCmdBtn}
+                                      </span>
+                                    </button>
+                                  </div>
+                                )
+                              ) : null}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : null}
+                  </div>
+                </DisclosureContent>
+              </Disclosure>
+              {hostAgentsError ? (
+                <div
+                  role="alert"
+                  className="text-xs"
+                  style={{ color: 'var(--ailora-accent-danger)' }}
+                >
+                  {d.runnerHostCliError}
+                </div>
               ) : null}
             </div>
           ) : null}

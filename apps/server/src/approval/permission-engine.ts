@@ -556,7 +556,9 @@ export class PermissionEngine {
       useCase === 'browser_screenshot';
     const isCompanionInteractionUseCase = useCase === 'browser_click' || useCase === 'browser_type';
     const isDefaultReadSource =
-      classification.capability === 'read_source' && request.detail?.allow_default_read === true;
+      classification.capability === 'read_source' &&
+      (request.permission_mode ?? 'auto') !== 'ask' &&
+      request.detail?.allow_default_read === true;
     const isExtensionTabReadOnly =
       connector === 'browser' &&
       classification.capability === 'site' &&

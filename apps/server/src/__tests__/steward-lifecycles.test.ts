@@ -305,7 +305,8 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
       ) as Record<string, unknown>;
       expect(syncedPrefs['max_proactive_per_day']).toBeUndefined();
 
-      // Approval-required candidates stay capsules even with proactive reminders switched off.
+      // ADR-0124 WS3: retired proactive_reminders_enabled=false is ignored as always-on;
+      // approval-required candidates continue to surface as capsules unconditionally.
       withImmediateTx(h.db, () => {
         h.db
           .prepare(
@@ -321,8 +322,8 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         actionability: 0.8,
         nowIso: '2026-12-14T11:04:00.000Z',
       });
-      expect(templateReview.surface_target).toBe('archive');
-      expect(templateReview.suppressed_reason).toBe('proactive_preferences');
+      expect(templateReview.surface_target).toBe('capsule');
+      expect(templateReview.suppressed_reason).toBeNull();
       const approvalOff = gate.evaluateAndEnqueue({
         kind: 'approval',
         refId: 'approval_off',

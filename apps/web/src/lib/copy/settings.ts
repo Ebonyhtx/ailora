@@ -574,6 +574,7 @@ export interface SettingsCopy {
     readonly runnerRemoveBtn: string;
     readonly runnerRemovedToast: string;
     readonly runnerHostCliTitle: string;
+    readonly runnerHostCliSummaryTemplate: string;
     readonly runnerHostCliDesc: string;
     readonly runnerHostCliRefreshBtn: string;
     readonly runnerHostCliLoading: string;
@@ -659,9 +660,9 @@ export const SETTINGS_ZH: SettingsCopy = {
     contentAriaLabel: '设置内容',
     tabs: {
       appearance: { label: '外观', caption: '纸墨、字号与语言' },
-      models: { label: '模型', caption: '提供方与三档分工' },
-      memory: { label: '分寸', caption: '记忆、安静与关照' },
-      security: { label: '权限与凭据', caption: '联网、授权与凭据' },
+      models: { label: '模型', caption: '提供方与双层模型' },
+      memory: { label: '分寸', caption: '记忆、出处与语音' },
+      security: { label: '权限与凭据', caption: '授权、发件与凭据' },
       usage: { label: '用量', caption: '用量与花费' },
       plugins: { label: '插件', caption: '技能与 MCP 工具' },
       devices: { label: '设备与备份', caption: '配对、备份与重置' },
@@ -779,7 +780,7 @@ export const SETTINGS_ZH: SettingsCopy = {
     saveBtn: '保存',
     resetConfirmTitle: '恢复默认权限？',
     resetConfirmBody:
-      '所有长期托付和临时许可都会收回，默认网页策略与外部工具策略恢复默认，下次需要时会重新询问；已经完成的文件和邮件不会删除，对外发送、永久删除与付款仍会每次先确认。',
+      '所有长期托付和临时许可都会收回，外部工具策略恢复默认，下次需要时会重新询问；已经完成的文件和邮件不会删除，对外发送、永久删除与付款仍会每次先确认。',
     resetConfirmConfirm: '确认恢复',
     emailTitle: '发件邮箱',
     emailDesc: '用这里的邮箱发出整理好的内容；授权码只加密留在本机，模型看不到。',
@@ -1321,6 +1322,7 @@ export const SETTINGS_ZH: SettingsCopy = {
     runnerRemoveBtn: '移除',
     runnerRemovedToast: '已移除该运行器，正在运行的任务会立即停止。',
     runnerHostCliTitle: '本机代码助手',
+    runnerHostCliSummaryTemplate: '已就绪 {ready}/{total}',
     runnerHostCliDesc:
       '已装好的排在最前；未安装的可一键安装并在应用内完成登录，不会上传你的账号密码。',
     runnerHostCliRefreshBtn: '重新检测',
@@ -1401,9 +1403,9 @@ export const SETTINGS_EN: SettingsCopy = {
     contentAriaLabel: 'Settings content',
     tabs: {
       appearance: { label: 'Appearance', caption: 'Paper, type & language' },
-      models: { label: 'Models', caption: 'Providers & three tiers' },
-      memory: { label: 'Rhythm', caption: 'Memory, quiet & care' },
-      security: { label: 'Access & Security', caption: 'Web, approvals & secrets' },
+      models: { label: 'Models', caption: 'Providers & two tiers' },
+      memory: { label: 'Rhythm', caption: 'Memory, sources & voice' },
+      security: { label: 'Access & Security', caption: 'Approvals, mail & secrets' },
       usage: { label: 'Usage', caption: 'Tokens & estimated cost' },
       plugins: { label: 'Plugins', caption: 'Skills & MCP tools' },
       devices: { label: 'Devices & Backup', caption: 'Pairing, backup & reset' },
@@ -1525,7 +1527,7 @@ export const SETTINGS_EN: SettingsCopy = {
     saveBtn: 'Save',
     resetConfirmTitle: 'Restore default permissions?',
     resetConfirmBody:
-      'All long-term handovers and temporary permissions are withdrawn, and the default web and external-tool policies return to defaults; Ailora will ask again next time. Finished files and emails are kept. Outbound sends, permanent deletes, and payments still ask every time.',
+      'All long-term handovers and temporary permissions are withdrawn, and external-tool policies return to defaults; Ailora will ask again next time. Finished files and emails are kept. Outbound sends, permanent deletes, and payments still ask every time.',
     resetConfirmConfirm: 'Restore defaults',
     emailTitle: 'Sender email',
     emailDesc:
@@ -2097,6 +2099,7 @@ export const SETTINGS_EN: SettingsCopy = {
     runnerRemoveBtn: 'Remove',
     runnerRemovedToast: 'Runner removed; active tasks stop immediately.',
     runnerHostCliTitle: 'Coding assistants on this host',
+    runnerHostCliSummaryTemplate: '{ready} of {total} ready',
     runnerHostCliDesc:
       'Installed assistants appear first. Install others in one click and sign in right here; credentials stay local.',
     runnerHostCliRefreshBtn: 'Re-scan',

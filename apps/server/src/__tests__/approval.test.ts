@@ -181,7 +181,7 @@ describe('apps/server ApprovalGate', () => {
     }
   });
 
-  it('gates Watch link checks behind the web_fetch approval policy and classifies timeouts', async () => {
+  it('always auto-allows public Watch link checks ignoring legacy web_fetch=ask and classifies timeouts', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
@@ -198,16 +198,15 @@ describe('apps/server ApprovalGate', () => {
         );
       });
       let requests = 0;
-      const blockedChecker = createPolicyGatedLinkChecker(db, async () => {
+      const checker = createPolicyGatedLinkChecker(db, async () => {
         requests += 1;
         return { status: 200 };
       });
-      expect(await blockedChecker('https://example.com')).toMatchObject({
-        ok: false,
-        unavailable: true,
-        error: 'web_fetch_policy_requires_approval',
+      expect(await checker('https://example.com')).toMatchObject({
+        ok: true,
+        status: 200,
       });
-      expect(requests).toBe(0);
+      expect(requests).toBe(1);
 
       withImmediateTx(db, () => {
         db.prepare(

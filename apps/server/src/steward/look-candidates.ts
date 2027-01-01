@@ -85,19 +85,37 @@ export function prepareLookCandidates(input: {
     )
     .all() as Array<{ id: string; title: string; updated_at: string }>;
   const latestRunStmt = input.db.prepare(
-    `SELECT id, status, updated_at FROM runs
-     WHERE goal_id = ? AND routine_id IS NOT NULL ORDER BY created_at DESC LIMIT 1`,
+    `SELECT id, status, updated_at, recovery_state_json FROM runs
+     WHERE goal_id = ? AND agent_role <> 'verifier'
+     ORDER BY created_at DESC LIMIT 1`,
   );
   const candidates: LookCandidate[] = [];
   for (const goal of goals) {
     const run = latestRunStmt.get(goal.id) as
-      { id: string; status: string; updated_at: string } | undefined;
+      | {
+          id: string;
+          status: string;
+          updated_at: string;
+          recovery_state_json: string | null;
+        }
+      | undefined;
+    let isCheckpointOrStagnationPaused = false;
+    if (run?.status === 'paused' && run.recovery_state_json) {
+      try {
+        const rec = JSON.parse(run.recovery_state_json) as { paused_reason?: unknown };
+        isCheckpointOrStagnationPaused =
+          rec.paused_reason === 'step_checkpoint' || rec.paused_reason === 'stagnation';
+      } catch {
+        isCheckpointOrStagnationPaused = false;
+      }
+    }
     let hint: LookCandidate['hint'] = 'quiet';
     if (
       run &&
       (run.status === 'awaiting_approval' ||
         run.status === 'awaiting_user' ||
-        run.status === 'failed')
+        run.status === 'failed' ||
+        isCheckpointOrStagnationPaused)
     ) {
       hint = 'needs_action';
     } else if (

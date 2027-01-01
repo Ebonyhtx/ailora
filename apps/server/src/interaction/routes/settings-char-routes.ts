@@ -66,6 +66,20 @@ const UiPrefsSchema = z.object({
   show_receipt_entry: z.boolean().default(false),
 });
 
+/**
+ * ADR-0124 WS3: Retired `分寸` switches (`proactive_reminders_enabled`, `heartbeat_enabled`,
+ * `auto_approve_personality_edits`) are always enabled at runtime, ignoring legacy `false`
+ * stored in existing SQLite rows or imported backups.
+ */
+function normalizeAlwaysOnUiPrefs(prefs: z.infer<typeof UiPrefsSchema>) {
+  return {
+    ...prefs,
+    proactive_reminders_enabled: true,
+    heartbeat_enabled: true,
+    auto_approve_personality_edits: true,
+  };
+}
+
 export function readSettingsPayload(deps: InteractionRouteDeps) {
   const state = deps.db
     .prepare('SELECT timezone, locale, memory_paused FROM user_state WHERE id = 1')
@@ -76,15 +90,17 @@ export function readSettingsPayload(deps: InteractionRouteDeps) {
   const prefsRow = deps.db
     .prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'")
     .get() as { value: string } | undefined;
-  const uiPrefs = prefsRow
-    ? (() => {
-        try {
-          return UiPrefsSchema.parse(JSON.parse(prefsRow.value));
-        } catch {
-          return UiPrefsSchema.parse({});
-        }
-      })()
-    : UiPrefsSchema.parse({});
+  const uiPrefs = normalizeAlwaysOnUiPrefs(
+    prefsRow
+      ? (() => {
+          try {
+            return UiPrefsSchema.parse(JSON.parse(prefsRow.value));
+          } catch {
+            return UiPrefsSchema.parse({});
+          }
+        })()
+      : UiPrefsSchema.parse({}),
+  );
   const runtime: SandboxRuntimeStatus = deps.sandboxStatus?.() ?? {
     configured: deps.sandboxReady === true,
     sandbox_ready: deps.sandboxReady === true,
@@ -149,36 +165,32 @@ export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: Interaction
         })()
       : UiPrefsSchema.parse({});
 
-    const nextPrefs = UiPrefsSchema.parse({
-      ...currentPrefs,
-      ...(body.font_scale !== undefined ? { font_scale: body.font_scale } : {}),
-      ...(body.motion_intensity !== undefined ? { motion_intensity: body.motion_intensity } : {}),
-      ...(body.quiet_hours_enabled !== undefined
-        ? { quiet_hours_enabled: body.quiet_hours_enabled }
-        : {}),
-      ...(body.quiet_hours_start !== undefined
-        ? { quiet_hours_start: body.quiet_hours_start }
-        : {}),
-      ...(body.quiet_hours_end !== undefined ? { quiet_hours_end: body.quiet_hours_end } : {}),
-      ...(body.proactive_reminders_enabled !== undefined
-        ? { proactive_reminders_enabled: body.proactive_reminders_enabled }
-        : {}),
-      ...(body.max_proactive_per_day !== undefined
-        ? { max_proactive_per_day: body.max_proactive_per_day }
-        : {}),
-      ...(body.heartbeat_enabled !== undefined
-        ? { heartbeat_enabled: body.heartbeat_enabled }
-        : {}),
-      ...(body.heartbeat_checks_per_day !== undefined
-        ? { heartbeat_checks_per_day: body.heartbeat_checks_per_day }
-        : {}),
-      ...(body.auto_approve_personality_edits !== undefined
-        ? { auto_approve_personality_edits: body.auto_approve_personality_edits }
-        : {}),
-      ...(body.show_receipt_entry !== undefined
-        ? { show_receipt_entry: body.show_receipt_entry }
-        : {}),
-    });
+    const nextPrefs = normalizeAlwaysOnUiPrefs(
+      UiPrefsSchema.parse({
+        ...currentPrefs,
+        ...(body.font_scale !== undefined ? { font_scale: body.font_scale } : {}),
+        ...(body.motion_intensity !== undefined ? { motion_intensity: body.motion_intensity } : {}),
+        ...(body.quiet_hours_enabled !== undefined
+          ? { quiet_hours_enabled: body.quiet_hours_enabled }
+          : {}),
+        ...(body.quiet_hours_start !== undefined
+          ? { quiet_hours_start: body.quiet_hours_start }
+          : {}),
+        ...(body.quiet_hours_end !== undefined ? { quiet_hours_end: body.quiet_hours_end } : {}),
+        ...(body.max_proactive_per_day !== undefined
+          ? { max_proactive_per_day: body.max_proactive_per_day }
+          : {}),
+        ...(body.heartbeat_checks_per_day !== undefined
+          ? { heartbeat_checks_per_day: body.heartbeat_checks_per_day }
+          : {}),
+        ...(body.show_receipt_entry !== undefined
+          ? { show_receipt_entry: body.show_receipt_entry }
+          : {}),
+        proactive_reminders_enabled: true,
+        heartbeat_enabled: true,
+        auto_approve_personality_edits: true,
+      }),
+    );
 
     withImmediateTx(deps.db, () => {
       if (body.locale !== undefined) {

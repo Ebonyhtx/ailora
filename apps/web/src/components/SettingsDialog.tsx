@@ -325,7 +325,6 @@ export function SettingsDialog({
   plugins = [],
   mcpServers,
   backupPreview = null,
-  approvalPolicy = null,
   authorizations = [],
   usageBreakdown = null,
   usageLoading = false,
@@ -382,7 +381,6 @@ export function SettingsDialog({
   onReconnectMcpServer,
   onPatchPluginComponent,
   onAuditPlugins,
-  onPatchApprovalPolicy,
   onRevokeAuthorization,
   onResetPermissions,
   onChangeUsageRange,
@@ -569,13 +567,11 @@ export function SettingsDialog({
         'security',
         <SecuritySection
           locale={locale}
-          approvalPolicy={approvalPolicy}
           authorizations={authorizations}
           personalVault={personalVault}
           browserSiteStates={browserSiteStates}
           onDeleteBrowserSiteState={onDeleteBrowserSiteState}
           emailAccounts={emailAccounts}
-          onPatchApprovalPolicy={onPatchApprovalPolicy}
           onRevokeAuthorization={onRevokeAuthorization}
           onResetPermissions={onResetPermissions}
           onCreatePersonalVaultItem={onCreatePersonalVaultItem}

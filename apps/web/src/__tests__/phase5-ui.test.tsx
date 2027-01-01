@@ -172,7 +172,17 @@ describe('ADR-0071 Settings → 设备与备份 external runner UI', () => {
       />,
     );
     const hostPanel = screen.getByTestId('host-agents-panel');
+    // Error stays visible at L1 while hostAgents disclosure starts collapsed with readiness summary
     expect(within(hostPanel).getByRole('alert')).toBeTruthy();
+    const hostTrigger = within(hostPanel).getByTestId('host-agents-disclosure-trigger');
+    expect(hostTrigger.getAttribute('aria-expanded')).toBe('false');
+    expect(within(hostPanel).getByTestId('host-agents-summary-badge').textContent).toContain(
+      '已就绪 1/2',
+    );
+    expect(within(hostPanel).queryByText('Claude Code')).toBeNull();
+    // Expanding shows the full agent list, install commands, and refresh action
+    fireEvent.click(hostTrigger);
+    expect(hostTrigger.getAttribute('aria-expanded')).toBe('true');
     expect(within(hostPanel).getByText('Claude Code')).toBeTruthy();
     expect(within(hostPanel).getByText('需装桥接')).toBeTruthy();
     expect(
@@ -562,6 +572,9 @@ describe('ADR-0071 Settings → 设备与备份 external runner UI', () => {
     fireEvent.click(within(localCard).getByRole('button', { name: '一键启用本机代理' }));
     await vi.waitFor(() => expect(onEnableLocalHostRunner).toHaveBeenCalledTimes(1));
 
+    // Expand collapsed hostAgents disclosure before interacting with individual assistant rows
+    fireEvent.click(screen.getByTestId('host-agents-disclosure-trigger'));
+
     // 1-click install with explicit confirmation for Codex
     const codexRow = screen.getByTestId('host-agent-row-codex');
     fireEvent.click(within(codexRow).getByRole('button', { name: '一键安装' }));
@@ -696,6 +709,7 @@ describe('ADR-0071 Settings → 设备与备份 external runner UI', () => {
       expect(within(localCard).getByRole('alert').textContent).not.toContain('Raw English stack');
 
       // Start device_code login, trigger an in-flight poll, cancel BEFORE poll resolves, then resolve poll
+      fireEvent.click(screen.getByTestId('host-agents-disclosure-trigger'));
       const codexRow = screen.getByTestId('host-agent-row-codex');
       fireEvent.click(within(codexRow).getByRole('button', { name: '应用内登录' }));
       const drawer = within(codexRow).getByTestId('host-agent-login-drawer');
@@ -813,6 +827,7 @@ describe('ADR-0071 Settings → 设备与备份 external runner UI', () => {
         />,
       );
 
+      fireEvent.click(screen.getByTestId('host-agents-disclosure-trigger'));
       const agyRow = screen.getByTestId('host-agent-row-agy');
       fireEvent.click(within(agyRow).getByRole('button', { name: '应用内登录' }));
       const drawer = within(agyRow).getByTestId('host-agent-login-drawer');
@@ -899,6 +914,7 @@ describe('ADR-0071 Settings → 设备与备份 external runner UI', () => {
         })}
       />,
     );
+    fireEvent.click(screen.getByTestId('host-agents-disclosure-trigger'));
     const agyRow = screen.getByTestId('host-agent-row-agy');
     const loginToggle = within(agyRow).getByRole('button', { name: '应用内登录' });
     expect(loginToggle.getAttribute('aria-expanded')).toBe('false');

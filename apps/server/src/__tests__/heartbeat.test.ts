@@ -393,26 +393,15 @@ describe('ADR-0060 heartbeat steward', () => {
       result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
       expect(result.reason).toBe('model_silent:nothing_new');
 
+      // ADR-0124 WS3: legacy proactive_reminders_enabled=false & heartbeat_enabled=false are
+      // retired and ignored as always-on so upgraded desks are never permanently silenced.
       resetHeartbeatState(db);
-      setPrefs(db, { proactive_reminders_enabled: false });
-      stub = stubGateway('{"decision":"notify","reason":"x"}');
-      result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
-      expect(result.reason).toBe('proactive_preferences');
-      expect(stub.calls).toHaveLength(0);
-
-      resetHeartbeatState(db);
-      setPrefs(db, { proactive_reminders_enabled: true, heartbeat_enabled: false });
-      stub = stubGateway('{"decision":"notify","reason":"x"}');
-      result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
-      expect(result.reason).toBe('disabled');
-      expect(stub.calls).toHaveLength(0);
-
-      resetHeartbeatState(db);
-      setPrefs(db, { heartbeat_enabled: true });
+      setPrefs(db, { proactive_reminders_enabled: false, heartbeat_enabled: false });
       stub = stubGateway('{"decision":"digest","reason":"worth_noting"}');
       result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
       expect(result.decision).toBe('digest');
       expect(result.surface_target).toBe('digest');
+      expect(stub.calls).toHaveLength(1);
       const row = db
         .prepare('SELECT suppressed_reason FROM attention_queue WHERE id = ?')
         .get(result.attention_id) as { suppressed_reason: string };

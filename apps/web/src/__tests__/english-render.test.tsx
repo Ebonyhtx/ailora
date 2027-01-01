@@ -72,10 +72,12 @@ describe('English (en-US) rendering (ADR-0068)', () => {
       />,
     );
     expect(screen.getByText(copy.models.memoryCardTitle)).toBeTruthy();
-    expect(screen.getByText(copy.models.familiarRowTitle)).toBeTruthy();
-    expect(screen.getByRole('switch', { name: copy.models.familiarSwitchAria })).toBeTruthy();
-    expect(screen.getByText(copy.models.proactiveCardTitle)).toBeTruthy();
-    expect(document.body.textContent).not.toMatch(/让 Ailora|主动联系|记忆与熟悉/);
+    expect(screen.getByRole('switch', { name: copy.memoryPauseTitle })).toBeTruthy();
+    expect(
+      screen.getByRole('switch', { name: copy.settings.appearance.receiptEntryTitle }),
+    ).toBeTruthy();
+    expect(screen.queryByRole('switch', { name: copy.models.familiarSwitchAria })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/让 Ailora|主动联系|记忆与熟悉|[\u3400-\u9fff]/);
   });
 
   it('renders the Plugins Settings page in English', async () => {
@@ -457,7 +459,10 @@ describe('English (en-US) rendering (ADR-0068)', () => {
         onNotify={vi.fn()}
       />,
     );
-    expect(security.container.textContent).toContain(copy.settings.security.defaultPolicyTitle);
+    expect(security.container.textContent).not.toContain(copy.settings.security.webReadingTitle);
+    expect(security.container.textContent).toContain(
+      copy.settings.security.allowedCapabilitiesTitle,
+    );
     expect(security.container.textContent).toContain(
       copy.settings.security.allowedCapabilitiesEmpty,
     );

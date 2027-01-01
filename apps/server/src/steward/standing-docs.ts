@@ -9,7 +9,6 @@ import {
   type InlineMemoryDocument,
   type PersonalityProposalDocument,
 } from '@ailora/protocol';
-import { SYSTEM_META_KEYS, readSystemMeta } from '../config/system-meta.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import type { IdentityDocKey, IdentityDocRow, IdentityAndMarkdownProjector } from './projector.js';
 
@@ -258,18 +257,13 @@ function isProposalDocKey(value: string): value is PersonalityProposalDocument {
 }
 
 /**
- * Familiarity updates are on by default and govern the three conversational manuscripts
- * (USER.md / SOUL.md / IDENTITY.md). MEMORY.md keeps its own automatic lifecycle.
+ * ADR-0124 WS3: Familiarity updates (`auto_approve_personality_edits`) are always enabled at
+ * runtime for USER.md / SOUL.md / IDENTITY.md, ignoring any legacy `false` stored in old DBs
+ * or restored backups. MEMORY.md keeps its own automatic lifecycle.
  */
-export function isPersonalityAutoApproveEnabled(db: DatabaseSync): boolean {
-  try {
-    const raw = readSystemMeta(db, SYSTEM_META_KEYS.uiPrefs);
-    if (!raw) return true;
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    return parsed['auto_approve_personality_edits'] !== false;
-  } catch {
-    return true;
-  }
+export function isPersonalityAutoApproveEnabled(_db: DatabaseSync): boolean {
+  void _db;
+  return true;
 }
 
 export function shouldAutoApprovePersonalityDoc(db: DatabaseSync, docKey: string): boolean {

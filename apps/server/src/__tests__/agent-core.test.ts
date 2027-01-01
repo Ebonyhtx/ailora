@@ -1969,6 +1969,8 @@ describe('Wave 1 — One Agent Core, Turn profile, spawn_subagent & post-turn va
     });
     try {
       const headers = await getAuthHeaders(pendingCtx.app);
+      // ADR-0124 WS3: legacy auto_approve_personality_edits=false is ignored (always-on),
+      // so SOUL.md edit auto-applies cleanly and records an ok receipt.
       const offRes = await pendingCtx.app.request('/api/settings', {
         method: 'PATCH',
         headers,
@@ -1981,8 +1983,6 @@ describe('Wave 1 — One Agent Core, Turn profile, spawn_subagent & post-turn va
       });
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
       expect(reply.text).toBe('我写了一份提案，等你确认后才会生效。');
-      expect(reply.text).not.toContain('这处修改还在等你确认');
-      expect(reply.text).not.toContain('已经把这处想法写进手稿');
       const receipt = pendingCtx.db
         .prepare('SELECT tool_name, status, effect_kind, safe_summary_key FROM action_receipts')
         .get() as {
@@ -1993,9 +1993,9 @@ describe('Wave 1 — One Agent Core, Turn profile, spawn_subagent & post-turn va
       };
       expect(receipt).toEqual({
         tool_name: 'memory',
-        status: 'awaiting_approval',
+        status: 'ok',
         effect_kind: 'personality_proposed',
-        safe_summary_key: 'personality_pending',
+        safe_summary_key: 'memory_updated',
       });
     } finally {
       pendingCtx.cleanup();
@@ -2539,6 +2539,9 @@ describe('Wave 1 — One Agent Core, Turn profile, spawn_subagent & post-turn va
     });
     try {
       const headers = await getAuthHeaders(ctx.app);
+      // ADR-0124 WS3: legacy auto_approve_personality_edits=false is ignored at runtime, so
+      // inline memory(edit_doc) auto-applies SOUL.md directly without creating a pending card,
+      // while historical/explicit pending proposals still support out-of-band /decide.
       const offRes = await ctx.app.request('/api/settings', {
         method: 'PATCH',
         headers,
@@ -2550,6 +2553,56 @@ describe('Wave 1 — One Agent Core, Turn profile, spawn_subagent & post-turn va
         text: '把你的心性改得更安静一点，少说教。',
       });
       expect(outcome.kind).toBe('direct_reply');
+      const soulAfterAuto = ctx.db
+        .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'SOUL.md'")
+        .get() as { content_md: string };
+      expect(soulAfterAuto.content_md).toContain('更愿意先问一句');
+      const pendingCountAfterTurn = ctx.db
+        .prepare("SELECT COUNT(*) AS cnt FROM personality_proposals WHERE status = 'pending'")
+        .get() as { cnt: number };
+      expect(pendingCountAfterTurn.cnt).toBe(0);
+
+      // Explicit pending proposal still resolves cleanly via the out-of-band decision endpoint.
+      const { createPersonalityProposal, linkPersonalityProposalCard } =
+        await import('../steward/standing-docs.js');
+      const created = createPersonalityProposal({
+        db: ctx.db,
+        docKey: 'SOUL.md',
+        proposedContentMd: '# 心性\n\n更沉静，也更体贴。\n',
+        reason: '人工复核提案测试',
+        threadId: 'thread_main',
+      });
+      expect(created.ok).toBe(true);
+      const cardId = 'crd_prop_legacy_1';
+      const cardMsgId = 'msg_prop_legacy_1';
+      const nowIso = new Date().toISOString();
+      ctx.db
+        .prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, unread, created_at)
+           VALUES (?, 'thread_main', 'card', ?, 1, ?)`,
+        )
+        .run(
+          cardMsgId,
+          JSON.stringify({
+            id: cardMsgId,
+            card_id: cardId,
+            kind: 'proposal',
+            proposal_id: created.proposal_id,
+            doc_key: 'SOUL.md',
+            status: 'pending',
+          }),
+          nowIso,
+        );
+      ctx.db
+        .prepare(
+          `INSERT INTO interaction_cards (
+             id, thread_id, message_id, run_id, approval_id, card_kind, title,
+             questions_json, status, blocks_presence, expires_at, created_at, updated_at
+           ) VALUES (?, 'thread_main', ?, NULL, NULL, 'proposal', 'SOUL.md 提案', '[]', 'pending', 0, NULL, ?, ?)`,
+        )
+        .run(cardId, cardMsgId, nowIso, nowIso);
+      linkPersonalityProposalCard(ctx.db, created.proposal_id!, cardId, cardMsgId);
+
       const proposal = ctx.db
         .prepare("SELECT * FROM personality_proposals WHERE status = 'pending'")
         .get() as {
@@ -2568,29 +2621,20 @@ describe('Wave 1 — One Agent Core, Turn profile, spawn_subagent & post-turn va
       expect(cardRow.card_kind).toBe('proposal');
       expect(cardRow.status).toBe('pending');
       expect(cardRow.message_id).toBe(proposal.card_message_id);
-      const cardMsg = ctx.db
-        .prepare('SELECT role, content_json FROM messages WHERE id = ?')
-        .get(proposal.card_message_id) as { role: string; content_json: string };
-      expect(cardMsg.role).toBe('card');
-      const cardPayload = JSON.parse(cardMsg.content_json) as {
-        kind: string;
-        proposal_id: string;
-        doc_key: string;
-      };
-      expect(cardPayload.kind).toBe('proposal');
-      expect(cardPayload.proposal_id).toBe(proposal.id);
-      expect(cardPayload.doc_key).toBe('SOUL.md');
-
-      const soulBefore = ctx.db
-        .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'SOUL.md'")
-        .get() as { content_md: string };
-      expect(soulBefore.content_md).not.toContain('更愿意先问一句');
 
       const requestsRes = await ctx.app.request('/api/requests', { headers });
       const requestsJson = (await requestsRes.json()) as {
-        items: Array<{ id: string; source_kind: string; message_id?: string; card_kind?: string }>;
+        items: Array<{
+          id: string;
+          source_kind: string;
+          status?: string;
+          message_id?: string;
+          card_kind?: string;
+        }>;
       };
-      const proposalEntries = requestsJson.items.filter((i) => i.source_kind === 'proposal');
+      const proposalEntries = requestsJson.items.filter(
+        (i) => i.source_kind === 'proposal' && i.status === 'pending',
+      );
       expect(proposalEntries).toHaveLength(1);
       expect(proposalEntries[0]?.id).toBe(proposal.id);
       expect(proposalEntries[0]?.message_id).toBe(proposal.card_message_id);
@@ -2612,7 +2656,7 @@ describe('Wave 1 — One Agent Core, Turn profile, spawn_subagent & post-turn va
       const soulAfter = ctx.db
         .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'SOUL.md'")
         .get() as { content_md: string };
-      expect(soulAfter.content_md).toContain('更愿意先问一句');
+      expect(soulAfter.content_md).toContain('更沉静，也更体贴');
       const decided = ctx.db
         .prepare('SELECT status FROM personality_proposals WHERE id = ?')
         .get(proposal.id) as { status: string };
@@ -2730,17 +2774,15 @@ describe('Wave 1 — One Agent Core, Turn profile, spawn_subagent & post-turn va
         text: '再把气息改成墨香。',
       });
       expect(third.kind).toBe('direct_reply');
-      const identityProposal = ctx.db
-        .prepare(
-          "SELECT status, card_id FROM personality_proposals WHERE doc_key = 'IDENTITY.md' ORDER BY created_at DESC LIMIT 1",
-        )
-        .get() as { status: string; card_id: string | null };
-      expect(identityProposal.status).toBe('pending');
-      expect(identityProposal.card_id).toMatch(/^crd_/);
+      // ADR-0124 WS3: legacy auto_approve_personality_edits=false is ignored as always-on.
+      const identityDocAfterOff = ctx.db
+        .prepare("SELECT content_md FROM identity_docs WHERE doc_key = 'IDENTITY.md'")
+        .get() as { content_md: string };
+      expect(identityDocAfterOff.content_md).toContain('墨香');
       const cardsAfterOff = ctx.db
         .prepare("SELECT COUNT(*) AS cnt FROM interaction_cards WHERE card_kind = 'proposal'")
         .get() as { cnt: number };
-      expect(cardsAfterOff.cnt).toBe(1);
+      expect(cardsAfterOff.cnt).toBe(0);
 
       // MEMORY.md stays on its existing automatic update path regardless of the setting.
       ctx.projector.reconcileUserEdit(

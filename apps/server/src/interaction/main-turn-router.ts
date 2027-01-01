@@ -19,7 +19,7 @@ import {
   type ThreadInboxItem,
   type TurnErrorState,
 } from '@ailora/protocol';
-import { appendEventLog, withImmediateTx } from '../db/index.js';
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import {
   buildProviderOptionsForRoute,
   resolveApiProtocol,
@@ -38,6 +38,7 @@ import {
 } from '../orchestrator/index.js';
 import {
   ThreadCompactor,
+  isHeartbeatNoReply,
   loadCharacterState,
   type IdentityAndMarkdownProjector,
   type MemorySteward,
@@ -960,6 +961,17 @@ export class MainTurnRouter {
           ? 'subagent_wakeup'
           : 'routine_event'
         : undefined;
+    const allowNoReply =
+      userItems.length === 0 &&
+      nonUserItems.length > 0 &&
+      nonUserItems.every(
+        (item) => item.kind === 'routine_event' && item.payload['allow_no_reply'] === true,
+      );
+    const heartbeatAttentionIds = allowNoReply
+      ? nonUserItems
+          .map((item) => item.payload['attention_id'])
+          .filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : [];
 
     await this.executeUnifiedMainTurn({
       threadId,
@@ -967,6 +979,7 @@ export class MainTurnRouter {
       userMsg: syntheticMessage,
       isPersistedUserMessage: Boolean(persistedUserMsg),
       ...(turnSource ? { turnSource } : {}),
+      ...(allowNoReply ? { allowNoReply: true, heartbeatAttentionIds } : {}),
       cleanText: combinedPromptText,
       displayFallbackText:
         combinedPromptText ||
@@ -1241,6 +1254,8 @@ export class MainTurnRouter {
     readonly emailSource?: InboundEmailTurnSource | undefined;
     readonly coalescedSupplementalText?: string | undefined;
     readonly turnSource?: 'subagent_wakeup' | 'routine_event' | undefined;
+    readonly allowNoReply?: boolean | undefined;
+    readonly heartbeatAttentionIds?: readonly string[] | undefined;
     readonly claimerId?: string | undefined;
     readonly externalSignal?: AbortSignal | undefined;
     readonly pollInbox?:
@@ -1676,6 +1691,34 @@ export class MainTurnRouter {
       };
 
       const sanitizer = createReplyTextProjector({ allowReplacementChar });
+      const NO_REPLY_SENTINEL = '[no_reply]';
+      let noReplyHoldActive = params.allowNoReply === true;
+      let noReplyHoldBuffer = '';
+      let suppressedNoReply = false;
+      const releaseNoReplyHold = (): void => {
+        if (!noReplyHoldActive) return;
+        noReplyHoldActive = false;
+        const buffered = noReplyHoldBuffer;
+        noReplyHoldBuffer = '';
+        if (buffered) emitVisibleDelta(buffered);
+      };
+      const emitVisibleOrHold = (chunk: string): void => {
+        if (!chunk) return;
+        if (!noReplyHoldActive) {
+          emitVisibleDelta(chunk);
+          return;
+        }
+        noReplyHoldBuffer += chunk;
+        const trimmedLower = noReplyHoldBuffer.trim().toLowerCase();
+        if (!trimmedLower) return;
+        if (
+          trimmedLower.length <= NO_REPLY_SENTINEL.length &&
+          NO_REPLY_SENTINEL.startsWith(trimmedLower)
+        ) {
+          return;
+        }
+        releaseNoReplyHold();
+      };
       let pendingWhitespace = '';
       const emitProjectedChunk = (chunk: string) => {
         if (!chunk) return;
@@ -1688,21 +1731,22 @@ export class MainTurnRouter {
         }
         if (!combined) return;
         combined = normalizeReplyWhitespace(combined);
-        if (!replyText) {
+        if (!replyText && !noReplyHoldBuffer) {
           combined = combined.replace(/^\s+/, '');
         } else if (needsStepParagraphBreak) {
           combined = combined.replace(/^\s+/, '');
           if (combined) {
-            const separator = replyText.endsWith('\n\n')
+            const existingText = replyText || noReplyHoldBuffer;
+            const separator = existingText.endsWith('\n\n')
               ? ''
-              : replyText.endsWith('\n')
+              : existingText.endsWith('\n')
                 ? '\n'
                 : '\n\n';
             combined = `${separator}${combined}`;
             needsStepParagraphBreak = false;
           }
         }
-        if (combined) emitVisibleDelta(combined);
+        if (combined) emitVisibleOrHold(combined);
       };
 
       const currentTurnStepMessages: ModelMessage[] = [];
@@ -1757,14 +1801,29 @@ export class MainTurnRouter {
 
       if (!abortController.signal.aborted) {
         emitProjectedChunk(sanitizer.flush());
-        if (!replyText.trim() && loopResult.text.trim()) {
+        if (noReplyHoldActive) {
+          const candidateFinal = noReplyHoldBuffer.trim() ? noReplyHoldBuffer : loopResult.text;
+          if (isHeartbeatNoReply(candidateFinal)) {
+            suppressedNoReply = true;
+            noReplyHoldActive = false;
+            noReplyHoldBuffer = '';
+          } else {
+            releaseNoReplyHold();
+          }
+        }
+        if (!suppressedNoReply && !replyText.trim() && loopResult.text.trim()) {
           const projected = projectReplyText(loopResult.text, { allowReplacementChar });
-          if (projected.trim()) emitVisibleDelta(projected);
+          if (params.allowNoReply && isHeartbeatNoReply(projected)) {
+            suppressedNoReply = true;
+          } else if (projected.trim()) {
+            emitVisibleDelta(projected);
+          }
         }
       }
 
       const needsToolLessRescue =
         !abortController.signal.aborted &&
+        !suppressedNoReply &&
         ((loopResult.status === 'failed' && loopResult.errorCode === 'ERR_FUSE_REPEAT_CALL') ||
           (loopResult.status !== 'failed' &&
             !replyText.trim() &&
@@ -1902,6 +1961,7 @@ export class MainTurnRouter {
       } else if (
         !abortController.signal.aborted &&
         !turnError &&
+        !suppressedNoReply &&
         !replyText.trim() &&
         emittedBlocks.length === 0 &&
         pendingTurnCards.length === 0
@@ -1917,9 +1977,35 @@ export class MainTurnRouter {
           ? 'error'
           : 'completed';
 
+      if (suppressedNoReply && !wasAborted && !turnError) {
+        withImmediateTx(this.db, () => {
+          appendAuditLog(this.db, {
+            actor: 'system:steward',
+            plane: 'interaction',
+            action: 'steward.heartbeat.main_no_reply',
+            targetRef: threadId,
+            metadata: {
+              trace_id: traceId,
+              attention_ids: params.heartbeatAttentionIds ?? [],
+            },
+            timestamp: doneIso,
+          });
+          for (const attId of params.heartbeatAttentionIds ?? []) {
+            this.db
+              .prepare(
+                `UPDATE attention_queue
+                 SET resolved_at = COALESCE(resolved_at, ?),
+                     suppressed_reason = 'main_no_reply'
+                 WHERE id = ?`,
+              )
+              .run(doneIso, attId);
+          }
+        });
+      }
+
       if (turnError) {
         this.chatErrorOutcome(userMsg, threadId, streamId, turnError);
-      } else {
+      } else if (!(suppressedNoReply && chunkSeq === 0)) {
         this.wsHub?.broadcastFrame({
           kind: 'chat.delta',
           stream_id: streamId,

@@ -1,7 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { AiloraError, CredentialHandleSchema, safeJsonParse } from '@ailora/protocol';
+import {
+  AiloraError,
+  BUILTIN_SUBAGENT_TEMPLATES,
+  CredentialHandleSchema,
+  SubagentTemplateOverridesMapSchema,
+  TwoTierModelRoutingSchema,
+  safeJsonParse,
+  type BuiltinSubagentTemplate,
+  type SubagentTemplateOverridesMap,
+  type TwoTierModelRouting,
+} from '@ailora/protocol';
 import {
   BUNDLED_CATALOG,
   canonicalizeReasoningLevel,
@@ -278,6 +288,8 @@ const ProvidersConfigV2BaseSchema = z
     providers: z.array(ProviderEntryV2Schema).max(32),
     assignments: LayerAssignmentsV2Schema,
     scenarioReasoning: ScenarioReasoningSchema.optional(),
+    /** ADR-0124 WS3: Optional per-template model/reasoning overrides for built-in subagent templates. */
+    subagentTemplateOverrides: SubagentTemplateOverridesMapSchema.optional(),
     /** Canonical media-generation settings; null/omitted means none configured. */
     mediaGeneration: MediaGenerationConfigSchema.nullable().optional(),
   })
@@ -703,18 +715,22 @@ export function synthesizeProvidersV2FromStudio(studio: ModelStudioConfig): Prov
     }
   }
 
+  const mainProfileId = studio.assignments.dialogue ?? studio.defaultProfileId;
+  const distinctRef = (pid: string | null | undefined): string | null =>
+    pid && pid !== mainProfileId ? mapRef(pid) : null;
+
   return {
     version: 2,
     providers,
     assignments: {
       primaryModelRef: mapRef(studio.defaultProfileId ?? studio.assignments.dialogue),
-      lightweightModelRef: mapRef(studio.assignments.quick ?? studio.assignments.steward),
+      lightweightModelRef: distinctRef(studio.assignments.quick ?? studio.assignments.steward),
       dialogue: mapRef(studio.assignments.dialogue),
-      worker: mapRef(studio.assignments.creation),
-      router: mapRef(studio.assignments.quick),
-      watch: mapRef(studio.assignments.watch),
-      attention: mapRef(studio.assignments.steward),
-      quick: mapRef(studio.assignments.quick),
+      worker: distinctRef(studio.assignments.creation),
+      router: distinctRef(studio.assignments.quick),
+      watch: distinctRef(studio.assignments.watch),
+      attention: distinctRef(studio.assignments.steward),
+      quick: distinctRef(studio.assignments.quick),
       media: mediaRef,
     },
     ...(studio.scenarioReasoning ? { scenarioReasoning: studio.scenarioReasoning } : {}),
@@ -786,8 +802,13 @@ export function compileProvidersV2ToStudio(v2: ProvidersConfigV2): ModelStudioCo
   const resolveRef = (ref: string | null | undefined): string | null =>
     ref ? (profileIdByRef.get(ref) ?? null) : null;
 
-  const primaryId = resolveRef(v2.assignments.primaryModelRef) ?? profiles[0]?.id ?? null;
-  const lightId = resolveRef(v2.assignments.lightweightModelRef) ?? primaryId;
+  const firstChatId =
+    profiles.find((p) => p.modelKind === undefined || p.modelKind === 'chat')?.id ??
+    profiles[0]?.id ??
+    null;
+  const primaryId = resolveRef(v2.assignments.primaryModelRef) ?? firstChatId;
+  const mainId = resolveRef(v2.assignments.dialogue) ?? primaryId;
+  const lightId = resolveRef(v2.assignments.lightweightModelRef) ?? mainId;
 
   let mediaGeneration: MediaGenerationConfig | null;
   if (v2.mediaGeneration !== undefined) {
@@ -814,8 +835,8 @@ export function compileProvidersV2ToStudio(v2: ProvidersConfigV2): ModelStudioCo
     profiles,
     defaultProfileId: primaryId,
     assignments: {
-      dialogue: resolveRef(v2.assignments.dialogue) ?? primaryId,
-      creation: resolveRef(v2.assignments.worker) ?? primaryId,
+      dialogue: mainId,
+      creation: resolveRef(v2.assignments.worker) ?? mainId,
       steward: resolveRef(v2.assignments.attention) ?? lightId,
       watch: resolveRef(v2.assignments.watch) ?? lightId,
       quick: resolveRef(v2.assignments.router ?? v2.assignments.quick) ?? lightId,
@@ -823,6 +844,105 @@ export function compileProvidersV2ToStudio(v2: ProvidersConfigV2): ModelStudioCo
     ...(v2.scenarioReasoning ? { scenarioReasoning: v2.scenarioReasoning } : {}),
     mediaGeneration,
   };
+}
+
+function buildEnabledModelRefLookup(v2: ProvidersConfigV2): {
+  readonly canonicalByRef: ReadonlyMap<string, string>;
+  readonly profileIdByRef: ReadonlyMap<string, string>;
+  readonly firstChatRef: string | null;
+} {
+  const canonicalByRef = new Map<string, string>();
+  const profileIdByRef = new Map<string, string>();
+  let firstChatRef: string | null = null;
+  let firstAnyRef: string | null = null;
+
+  for (const prv of v2.providers) {
+    if (!prv.enabled) continue;
+    for (const mdl of prv.models) {
+      if (!mdl.enabled) continue;
+      const canonical = `${prv.id}:${mdl.id}`;
+      const legacy = `${prv.id}:${mdl.modelId}`;
+      canonicalByRef.set(canonical, canonical);
+      profileIdByRef.set(canonical, mdl.id);
+      if (!canonicalByRef.has(legacy)) canonicalByRef.set(legacy, canonical);
+      if (!profileIdByRef.has(legacy)) profileIdByRef.set(legacy, mdl.id);
+      if (!canonicalByRef.has(mdl.id)) canonicalByRef.set(mdl.id, canonical);
+      if (!profileIdByRef.has(mdl.id)) profileIdByRef.set(mdl.id, mdl.id);
+      if (firstAnyRef === null) firstAnyRef = canonical;
+      if (firstChatRef === null && (mdl.kind === undefined || mdl.kind === 'chat')) {
+        firstChatRef = canonical;
+      }
+    }
+  }
+  return { canonicalByRef, profileIdByRef, firstChatRef: firstChatRef ?? firstAnyRef };
+}
+
+/**
+ * Resolves a stored canonical (`providerId:modelEntryId`), legacy (`providerId:modelId`),
+ * or bare profile ID reference into an active enabled `ModelProfile.id`, or `null`.
+ */
+export function resolveProfileIdFromModelRef(
+  v2: ProvidersConfigV2,
+  ref: string | null | undefined,
+): string | null {
+  if (!ref) return null;
+  return buildEnabledModelRefLookup(v2).profileIdByRef.get(ref) ?? null;
+}
+
+/**
+ * Projects canonical `ProvidersConfigV2` into ADR-0124's 2-tier routing model
+ * (`TwoTierModelRouting`) losslessly:
+ * - Tier 1 (Main): `assignments.dialogue ?? assignments.primaryModelRef` + `scenarioReasoning.dialogue`
+ * - Tier 2 (Subagents): optional unified `assignments.worker` + `scenarioReasoning.creation`,
+ *   plus optional `subagentTemplateOverrides` (`research`/`worker`/`browser`/`email`).
+ */
+export function extractTwoTierModelRouting(v2: ProvidersConfigV2): TwoTierModelRouting {
+  const { canonicalByRef, firstChatRef } = buildEnabledModelRefLookup(v2);
+  const resolveCanonical = (ref: string | null | undefined): string | null =>
+    ref ? (canonicalByRef.get(ref) ?? null) : null;
+
+  const mainModelRef =
+    resolveCanonical(v2.assignments.dialogue) ??
+    resolveCanonical(v2.assignments.primaryModelRef) ??
+    firstChatRef;
+  const subagentDefaultModelRef = resolveCanonical(v2.assignments.worker);
+  const mainReasoningEffort = v2.scenarioReasoning?.dialogue;
+  const subagentDefaultReasoningEffort = v2.scenarioReasoning?.creation;
+
+  let templateOverrides: SubagentTemplateOverridesMap | undefined;
+  if (v2.subagentTemplateOverrides) {
+    const mapped: Partial<
+      Record<
+        BuiltinSubagentTemplate,
+        {
+          readonly modelRef?: string | null | undefined;
+          readonly reasoningEffort?: TwoTierModelRouting['mainReasoningEffort'];
+        }
+      >
+    > = {};
+    for (const tpl of BUILTIN_SUBAGENT_TEMPLATES) {
+      const raw = v2.subagentTemplateOverrides[tpl];
+      if (!raw) continue;
+      const resolvedModel = raw.modelRef !== undefined ? resolveCanonical(raw.modelRef) : undefined;
+      if (resolvedModel !== undefined || raw.reasoningEffort !== undefined) {
+        mapped[tpl] = {
+          ...(resolvedModel !== undefined ? { modelRef: resolvedModel } : {}),
+          ...(raw.reasoningEffort !== undefined ? { reasoningEffort: raw.reasoningEffort } : {}),
+        };
+      }
+    }
+    if (Object.keys(mapped).length > 0) {
+      templateOverrides = mapped;
+    }
+  }
+
+  return TwoTierModelRoutingSchema.parse({
+    mainModelRef,
+    ...(mainReasoningEffort !== undefined ? { mainReasoningEffort } : {}),
+    ...(subagentDefaultModelRef !== null ? { subagentDefaultModelRef } : {}),
+    ...(subagentDefaultReasoningEffort !== undefined ? { subagentDefaultReasoningEffort } : {}),
+    ...(templateOverrides !== undefined ? { templateOverrides } : {}),
+  });
 }
 
 function normalizeLegacyStudioProfileIds(studio: ModelStudioConfig): ModelStudioConfig {
@@ -1021,7 +1141,29 @@ function repairProvidersV2DuplicateIds(v2: ProvidersConfigV2): {
     ...(v2.assignments.quick !== undefined ? { quick: remapRef(v2.assignments.quick) } : {}),
     ...(v2.assignments.media !== undefined ? { media: remapRef(v2.assignments.media) } : {}),
   };
-  const value = { ...v2, providers, assignments };
+  let remappedTemplateOverrides: SubagentTemplateOverridesMap | undefined;
+  if (v2.subagentTemplateOverrides) {
+    const nextOverrides: Record<string, unknown> = {};
+    for (const tpl of BUILTIN_SUBAGENT_TEMPLATES) {
+      const entry = v2.subagentTemplateOverrides[tpl];
+      if (!entry) continue;
+      nextOverrides[tpl] = {
+        ...entry,
+        ...(entry.modelRef !== undefined ? { modelRef: remapRef(entry.modelRef) } : {}),
+      };
+    }
+    if (Object.keys(nextOverrides).length > 0) {
+      remappedTemplateOverrides = nextOverrides as SubagentTemplateOverridesMap;
+    }
+  }
+  const value = {
+    ...v2,
+    providers,
+    assignments,
+    ...(remappedTemplateOverrides !== undefined
+      ? { subagentTemplateOverrides: remappedTemplateOverrides }
+      : {}),
+  };
   const validated = ProvidersConfigV2Schema.safeParse(value);
   return {
     value: validated.success ? validated.data : v2,
@@ -1504,6 +1646,34 @@ function validateProvidersV2Reasoning(v2: ProvidersConfigV2): void {
           requested.level +
           '"',
       });
+    }
+  }
+
+  if (v2.subagentTemplateOverrides) {
+    for (const tpl of BUILTIN_SUBAGENT_TEMPLATES) {
+      const override = v2.subagentTemplateOverrides[tpl];
+      if (!override?.reasoningEffort || override.reasoningEffort === 'default') continue;
+      const targetId =
+        resolveProfileIdFromModelRef(v2, override.modelRef) ??
+        studio.assignments.creation ??
+        studio.assignments.dialogue ??
+        studio.defaultProfileId;
+      const profile = (targetId ? profileById.get(targetId) : undefined) ?? fallbackProfile;
+      if (!profile) continue;
+      const levels = levelsForProfile(profile);
+      if (canonicalizeReasoningLevel(override.reasoningEffort, levels) === undefined) {
+        issues.push({
+          path: ['subagentTemplateOverrides', tpl, 'reasoningEffort'],
+          message:
+            'Assigned model "' +
+            profile.modelId +
+            '" for subagent template "' +
+            tpl +
+            '" does not declare reasoning level "' +
+            override.reasoningEffort +
+            '"',
+        });
+      }
     }
   }
   if (issues.length > 0) {
