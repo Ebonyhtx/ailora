@@ -138,14 +138,23 @@
     box-shadow: var(--ailora-shadow-card);
   }
   @media (max-width: 639px) {
+    .top-portrait-cluster {
+      gap: var(--ailora-space-2);
+    }
     .top-companion-caption {
-      max-width: min(70vw, 260px);
-      gap: var(--ailora-space-6);
-      padding: var(--ailora-space-2) var(--ailora-space-4);
+      max-width: min(74vw, 276px);
+      gap: var(--ailora-space-4);
+      padding: var(--ailora-space-2) var(--ailora-space-6);
+    }
+    .top-companion-caption:has(.mobile-thread-pill) {
+      padding: 0 var(--ailora-space-4) 0 var(--ailora-space-12);
     }
     .top-companion-caption[data-live='true'] {
       padding: var(--ailora-space-4) var(--ailora-space-10) var(--ailora-space-4)
         var(--ailora-space-10);
+    }
+    .top-companion-caption[data-live='true']:has(.mobile-thread-pill) {
+      padding: 0 var(--ailora-space-6) 0 var(--ailora-space-12);
     }
     .top-companion-caption-ribbon {
       margin-right: 0;

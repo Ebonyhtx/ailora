@@ -838,10 +838,10 @@ export function FootprintDetailDialog({
       {...dialogProps}
     >
       {run ? (
-        <div className="flex flex-col h-full min-h-0">
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
           {/* Header — calm editorial two-tier layout (no pill collision with title) */}
           <div
-            className="px-6 py-4 space-y-2.5 shrink-0"
+            className="px-4 md:px-6 py-4 space-y-2.5 shrink-0"
             style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
           >
             <div className="flex items-center justify-between gap-3">
@@ -1042,10 +1042,10 @@ export function FootprintDetailDialog({
           </div>
 
           {/* Two-column body */}
-          <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+          <div className="flex-1 min-h-0 overflow-hidden flex flex-col md:flex-row">
             {/* Left: plan checklist (new) or raw execution timeline (legacy fallback) */}
             <aside
-              className="w-full md:w-[292px] max-h-[240px] md:max-h-none shrink-0 overflow-y-auto px-4 py-3.5 ailora-scroll border-b md:border-b-0 md:border-r"
+              className="w-full md:w-[292px] max-h-[220px] md:max-h-none shrink-0 overflow-y-auto overscroll-contain px-4 py-3.5 ailora-scroll border-b md:border-b-0 md:border-r"
               style={{
                 borderColor: 'var(--ailora-border-subtle)',
                 background: 'var(--ailora-surface-subtle)',
@@ -1250,7 +1250,7 @@ export function FootprintDetailDialog({
 
             {/* Right reading detail canvas */}
             <section
-              className="flex-1 min-h-0 overflow-y-auto px-6 py-5 ailora-scroll space-y-4"
+              className="footprint-detail-pane flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden ailora-scroll space-y-3.5"
               style={{ background: 'var(--ailora-surface-paper)' }}
             >
               <div className="flex items-center justify-between gap-2 min-w-0">
@@ -1843,15 +1843,14 @@ export function FootprintDetailDialog({
               {/* Quiet L3 hairline disclosure at bottom (never blocks the main reading area) */}
               {selectedKey === 'summary' && threadIdForContext ? (
                 <div
-                  className="pt-4 mt-6"
+                  className="footprint-context-disclosure"
                   data-testid="footprint-context-episodes"
-                  style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
                 >
                   <button
                     type="button"
                     aria-expanded={episodesOpen}
                     onClick={toggleContextEpisodes}
-                    className="ailora-hit inline-flex items-center gap-1.5 border-0 bg-transparent p-0 py-1 cursor-pointer text-xs"
+                    className="ailora-hit inline-flex items-center gap-1.5 border-0 bg-transparent px-0 py-2 cursor-pointer text-xs leading-normal"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
                     {episodesOpen ? (
@@ -1939,9 +1938,9 @@ export function FootprintDetailDialog({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col h-full min-h-0">
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
           <div
-            className="flex items-center justify-end px-6 py-4 shrink-0"
+            className="flex items-center justify-end px-4 md:px-6 py-4 shrink-0"
             style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
           >
             <button
@@ -1953,7 +1952,7 @@ export function FootprintDetailDialog({
               <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
             </button>
           </div>
-          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 ailora-scroll">
+          <div className="footprint-detail-pane flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden ailora-scroll">
             {loading ? (
               <div
                 role="status"

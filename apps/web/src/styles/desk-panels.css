@@ -807,8 +807,24 @@
 
   .ailora-dialog.ailora-dialog-footprint {
     width: min(860px, calc(100vw - 24px));
-    height: min(640px, 84dvh);
-    max-height: 84dvh;
+    height: min(760px, 88dvh);
+    max-height: min(760px, 88dvh);
+  }
+  dialog.ailora-dialog.ailora-dialog-footprint[open] {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .footprint-detail-pane {
+    padding: var(--ailora-space-20) var(--ailora-space-24) var(--ailora-space-32);
+    scroll-padding-bottom: var(--ailora-space-24);
+    overscroll-behavior: contain;
+  }
+  .footprint-context-disclosure {
+    margin-top: var(--ailora-space-12);
+    padding-top: var(--ailora-space-8);
+    padding-bottom: var(--ailora-space-4);
+    border-top: 1px solid var(--ailora-border-subtle);
   }
 
   .footprint-plan-item {
@@ -1252,8 +1268,11 @@
   @media (max-width: 767px) {
     .ailora-dialog.ailora-dialog-footprint {
       width: min(96vw, var(--ailora-layout-dialog-compact-max));
-      height: 84dvh;
-      max-height: 84dvh;
+      height: 86dvh;
+      max-height: 86dvh;
+    }
+    .footprint-detail-pane {
+      padding: var(--ailora-space-16) var(--ailora-space-16) var(--ailora-space-32);
     }
 
     .ailora-dialog.ailora-dialog-request {
