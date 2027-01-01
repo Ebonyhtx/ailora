@@ -1716,6 +1716,30 @@ describe('ADR-0123 secondary-review rework (Workstream 2: loop, media, prompts, 
         JSON.stringify({
           text: '已派发 browser 子代理检查 example.com。',
           tool_trace: ['spawn_subagent'],
+          tool_messages: [
+            {
+              role: 'assistant',
+              content: [
+                {
+                  type: 'tool-call',
+                  toolCallId: 'tc_spawn_browser_1',
+                  toolName: 'spawn_subagent',
+                  input: { template: 'browser', goal: '检查 example.com 标题' },
+                },
+              ],
+            },
+            {
+              role: 'tool',
+              content: [
+                {
+                  type: 'tool-result',
+                  toolCallId: 'tc_spawn_browser_1',
+                  toolName: 'spawn_subagent',
+                  output: { type: 'text', value: '{"ok":true,"run_id":"run_b1"}' },
+                },
+              ],
+            },
+          ],
         }),
         t2,
       );
@@ -1741,7 +1765,7 @@ describe('ADR-0123 secondary-review rework (Workstream 2: loop, media, prompts, 
       '现在派发一个 email 子代理发邮件',
       'thread_main',
       '现在派发一个 email 子代理发邮件',
-      '{}',
+      JSON.stringify(['spawn_subagent', 'send_message', 'read']),
       undefined,
       'm_u_current',
       undefined,
@@ -1754,14 +1778,49 @@ describe('ADR-0123 secondary-review rework (Workstream 2: loop, media, prompts, 
     );
 
     const roles = ctx.modelMessages.map((m) => m.role);
-    expect(roles).toEqual(['user', 'assistant', 'user', 'assistant', 'user']);
-    // Never inject synthetic bracket prefixes into assistant history text (models imitate them
-    // instead of invoking real tools), while strictly separating async wakeup turns.
-    expect(String(ctx.modelMessages[1]?.content)).not.toContain('[executed_tools:');
-    expect(String(ctx.modelMessages[1]?.content)).toContain('已派发 browser 子代理');
-    expect(String(ctx.modelMessages[2]?.content)).toContain(
+    expect(roles).toEqual(['user', 'assistant', 'tool', 'assistant', 'user', 'assistant', 'user']);
+    // Real native tool-call/tool-result pairs are replayed (never synthetic text brackets!),
+    // and async subagent wakeup replies are cleanly separated by an internal event bridge.
+    expect(Array.isArray(ctx.modelMessages[1]?.content)).toBe(true);
+    expect(ctx.modelMessages[2]?.role).toBe('tool');
+    expect(String(ctx.modelMessages[3]?.content)).not.toContain('[executed_tools:');
+    expect(String(ctx.modelMessages[3]?.content)).toContain('已派发 browser 子代理');
+    expect(String(ctx.modelMessages[4]?.content)).toContain(
       '[internal_event: subagent_message received in main inbox]',
     );
-    expect(String(ctx.modelMessages[3]?.content)).toContain('Example Domain');
+    expect(String(ctx.modelMessages[5]?.content)).toContain('Example Domain');
+    expect(
+      assertPairedToolMessagesIntegrity(
+        ctx.modelMessages as unknown as readonly MaskableModelMessage[],
+      ).ok,
+    ).toBe(true);
+
+    // Fail-closed anti-400 check: when active toolset excludes `spawn_subagent`, historical
+    // `tool_messages` referencing it are NOT replayed (zero unknown-tool 400).
+    const restrictedCtx = loadTurnAgentContext(
+      h.db,
+      steward,
+      h.dir,
+      '仅读取文本',
+      'thread_main',
+      '仅读取文本',
+      JSON.stringify(['read']),
+      undefined,
+      'm_u_current',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+      'openai_chat',
+    );
+    expect(restrictedCtx.modelMessages.map((m) => m.role)).toEqual([
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+      'user',
+    ]);
   });
 });

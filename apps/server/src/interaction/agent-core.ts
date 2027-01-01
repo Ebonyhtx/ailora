@@ -1467,6 +1467,79 @@ export function loadTurnAgentContext(
     return inboundId;
   };
 
+  const parsedToolSchemaList = safeJsonParse<unknown>(toolSchemasJson);
+  const activeToolNameSet: ReadonlySet<string> | null = Array.isArray(parsedToolSchemaList)
+    ? new Set(
+        parsedToolSchemaList.filter(
+          (entry): entry is string => typeof entry === 'string' && entry.length > 0,
+        ),
+      )
+    : null;
+
+  const extractReplayableToolMessages = (raw: unknown): ModelMessage[] => {
+    if (!Array.isArray(raw) || raw.length === 0 || raw.length % 2 !== 0) return [];
+    const pairs: ModelMessage[] = [];
+    for (let i = 0; i < raw.length; i += 2) {
+      const aMsg = raw[i];
+      const tMsg = raw[i + 1];
+      if (
+        !aMsg ||
+        typeof aMsg !== 'object' ||
+        !tMsg ||
+        typeof tMsg !== 'object' ||
+        (aMsg as { role?: unknown }).role !== 'assistant' ||
+        (tMsg as { role?: unknown }).role !== 'tool'
+      ) {
+        return [];
+      }
+      const aContent = (aMsg as { content?: unknown }).content;
+      const tContent = (tMsg as { content?: unknown }).content;
+      if (!Array.isArray(aContent) || !Array.isArray(tContent) || aContent.length === 0) {
+        return [];
+      }
+      const callIds = new Set<string>();
+      for (const part of aContent) {
+        if (
+          !part ||
+          typeof part !== 'object' ||
+          (part as { type?: unknown }).type !== 'tool-call' ||
+          typeof (part as { toolCallId?: unknown }).toolCallId !== 'string' ||
+          typeof (part as { toolName?: unknown }).toolName !== 'string'
+        ) {
+          return [];
+        }
+        const toolName = (part as { toolName: string }).toolName;
+        if (activeToolNameSet && activeToolNameSet.size > 0 && !activeToolNameSet.has(toolName)) {
+          return [];
+        }
+        callIds.add((part as { toolCallId: string }).toolCallId);
+      }
+      const resultIds = new Set<string>();
+      for (const part of tContent) {
+        if (
+          !part ||
+          typeof part !== 'object' ||
+          (part as { type?: unknown }).type !== 'tool-result' ||
+          typeof (part as { toolCallId?: unknown }).toolCallId !== 'string' ||
+          typeof (part as { toolName?: unknown }).toolName !== 'string'
+        ) {
+          return [];
+        }
+        const toolName = (part as { toolName: string }).toolName;
+        if (activeToolNameSet && activeToolNameSet.size > 0 && !activeToolNameSet.has(toolName)) {
+          return [];
+        }
+        resultIds.add((part as { toolCallId: string }).toolCallId);
+      }
+      if (callIds.size !== resultIds.size) return [];
+      for (const id of callIds) {
+        if (!resultIds.has(id)) return [];
+      }
+      pairs.push(aMsg as ModelMessage, tMsg as ModelMessage);
+    }
+    return pairs;
+  };
+
   for (let index = 0; index < parsedHistory.length; index += 1) {
     const entry = parsedHistory[index];
     const projection = observations[index];
@@ -1547,6 +1620,10 @@ export function loadTurnAgentContext(
         rawTurnSource === 'subagent_wakeup' || rawTurnSource === 'routine_event'
           ? rawTurnSource
           : undefined;
+      const replayableToolMsgs =
+        row.role === 'ailora'
+          ? extractReplayableToolMessages(parsedAssistantContent?.['tool_messages'])
+          : [];
       historyTextLines.push(
         `Ailora: ${historyQuoteLine ? `${historyQuoteLine} ` : ''}${refSummary}${displayText}`,
       );
@@ -1559,10 +1636,16 @@ export function loadTurnAgentContext(
               ? '[internal_event: subagent_message received in main inbox]'
               : '[internal_event: routine_event received in main inbox]',
         });
+        if (replayableToolMsgs.length > 0) {
+          modelMessages.push(...replayableToolMsgs);
+        }
         modelMessages.push({ role: 'assistant', content: displayText });
       } else if (prev && prev.role === 'assistant' && typeof prev.content === 'string') {
         prev.content = prev.content ? `${prev.content}\n${displayText}` : displayText;
       } else {
+        if (replayableToolMsgs.length > 0) {
+          modelMessages.push(...replayableToolMsgs);
+        }
         modelMessages.push({ role: 'assistant', content: displayText });
       }
     }

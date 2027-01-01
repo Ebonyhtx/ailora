@@ -331,6 +331,121 @@ function turnErrorForCode(errorCode: string, error?: unknown): TurnErrorState {
   return { code: 'internal_error', retryable: true };
 }
 
+function extractCompactTurnToolMessages(
+  generatedMessages: readonly ModelMessage[],
+): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  const compactValue = (val: unknown, depth = 0): unknown => {
+    if (typeof val === 'string') {
+      return val.length > 320 ? `${val.slice(0, 320)}…` : val;
+    }
+    if (val === null || typeof val !== 'object') return val;
+    if (depth >= 2) return '[…]';
+    if (Array.isArray(val)) {
+      return val.slice(0, 8).map((item) => compactValue(item, depth + 1));
+    }
+    const obj: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>).slice(0, 12)) {
+      obj[k] = compactValue(v, depth + 1);
+    }
+    return obj;
+  };
+  const compactToolOutputText = (output: unknown): string => {
+    if (typeof output === 'string') {
+      return output.length > 360 ? `${output.slice(0, 360)}…` : output;
+    }
+    if (output && typeof output === 'object') {
+      const rec = output as Record<string, unknown>;
+      if (rec['type'] === 'text' && typeof rec['value'] === 'string') {
+        const s = rec['value'];
+        return s.length > 360 ? `${s.slice(0, 360)}…` : s;
+      }
+      if (rec['type'] === 'json') {
+        const s = JSON.stringify(rec['value'] ?? null);
+        return s.length > 360 ? `${s.slice(0, 360)}…` : s;
+      }
+      if (rec['type'] === 'content' && Array.isArray(rec['value'])) {
+        const parts = rec['value']
+          .map((p) => {
+            if (p && typeof p === 'object') {
+              const pr = p as Record<string, unknown>;
+              if (pr['type'] === 'text' && typeof pr['text'] === 'string') return pr['text'];
+              if (pr['type'] === 'media' || pr['type'] === 'image' || pr['type'] === 'file') {
+                return '[media omitted]';
+              }
+            }
+            return '';
+          })
+          .filter(Boolean)
+          .join(' ');
+        return parts.length > 360 ? `${parts.slice(0, 360)}…` : parts || '{"ok":true}';
+      }
+    }
+    const raw = JSON.stringify(output ?? null);
+    return raw.length > 360 ? `${raw.slice(0, 360)}…` : raw;
+  };
+
+  for (let i = 0; i < generatedMessages.length - 1; i += 1) {
+    const msg = generatedMessages[i];
+    const next = generatedMessages[i + 1];
+    if (!msg || !next || msg.role !== 'assistant' || next.role !== 'tool') continue;
+    if (!Array.isArray(msg.content) || !Array.isArray(next.content)) continue;
+
+    const toolCalls = msg.content.filter(
+      (part): part is Extract<(typeof msg.content)[number], { type: 'tool-call' }> =>
+        Boolean(part) &&
+        typeof part === 'object' &&
+        (part as { type?: unknown }).type === 'tool-call' &&
+        typeof (part as { toolCallId?: unknown }).toolCallId === 'string' &&
+        typeof (part as { toolName?: unknown }).toolName === 'string',
+    );
+    const toolResults = next.content.filter(
+      (part): part is Extract<(typeof next.content)[number], { type: 'tool-result' }> =>
+        Boolean(part) &&
+        typeof part === 'object' &&
+        (part as { type?: unknown }).type === 'tool-result' &&
+        typeof (part as { toolCallId?: unknown }).toolCallId === 'string' &&
+        typeof (part as { toolName?: unknown }).toolName === 'string',
+    );
+    if (toolCalls.length === 0 || toolResults.length === 0) continue;
+
+    const resultById = new Map<string, (typeof toolResults)[number]>();
+    for (const tr of toolResults) {
+      resultById.set(tr.toolCallId, tr);
+    }
+    const matchedCalls = toolCalls.filter((tc) => resultById.has(tc.toolCallId));
+    if (matchedCalls.length === 0) continue;
+
+    out.push({
+      role: 'assistant',
+      content: matchedCalls.map((tc) => ({
+        type: 'tool-call',
+        toolCallId: tc.toolCallId,
+        toolName: tc.toolName,
+        input: compactValue(tc.input ?? {}),
+        ...((tc as { providerOptions?: unknown }).providerOptions
+          ? { providerOptions: (tc as { providerOptions?: unknown }).providerOptions }
+          : {}),
+      })),
+    });
+    out.push({
+      role: 'tool',
+      content: matchedCalls.map((tc) => {
+        const tr = resultById.get(tc.toolCallId)!;
+        return {
+          type: 'tool-result',
+          toolCallId: tc.toolCallId,
+          toolName: tc.toolName,
+          output: { type: 'text', value: compactToolOutputText(tr.output) },
+        };
+      }),
+    });
+    i += 1;
+  }
+  // Cap at last 6 paired tool exchanges (12 messages) per turn so history stays compact.
+  return out.length > 12 ? out.slice(-12) : out;
+}
+
 function formatInboxItemForPrompt(item: ThreadInboxItem): string {
   const payload = item.payload;
   if (item.kind === 'subagent_message') {
@@ -1794,6 +1909,10 @@ export class MainTurnRouter {
       let replyMsg: MessageRow | undefined;
       const hasVisibleReply = replyText.trim().length > 0 || emittedBlocks.length > 0;
       const compactToolTrace = Array.from(new Set(executedTools)).slice(0, 12);
+      const compactToolMessages =
+        compactToolTrace.length > 0
+          ? extractCompactTurnToolMessages(loopResult.messages.slice(context.modelMessages.length))
+          : [];
       if (!turnError && !wasAborted && hasVisibleReply) {
         replyMsg = this.insertMessage(
           threadId,
@@ -1803,6 +1922,7 @@ export class MainTurnRouter {
             ...(emittedBlocks.length > 0 ? { blocks: emittedBlocks } : {}),
             ...(params.turnSource ? { turn_source: params.turnSource } : {}),
             ...(compactToolTrace.length > 0 ? { tool_trace: compactToolTrace } : {}),
+            ...(compactToolMessages.length > 0 ? { tool_messages: compactToolMessages } : {}),
           },
           {
             nowIso: doneIso,
@@ -1820,6 +1940,7 @@ export class MainTurnRouter {
             blocks: emittedBlocks,
             ...(params.turnSource ? { turn_source: params.turnSource } : {}),
             ...(compactToolTrace.length > 0 ? { tool_trace: compactToolTrace } : {}),
+            ...(compactToolMessages.length > 0 ? { tool_messages: compactToolMessages } : {}),
           },
           {
             nowIso: doneIso,
