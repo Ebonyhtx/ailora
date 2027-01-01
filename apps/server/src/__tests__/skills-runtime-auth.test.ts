@@ -35,10 +35,10 @@ describe('Skill runtime read/save authorization', () => {
   it('reads system playbooks with declared scopes and exposes interactive-app scope', () => {
     const h = createHarness();
     try {
-      const sys = readSkillForWorker({ dataDir: h.dir, db: h.db, slug: 'companion-avatar' });
+      const sys = readSkillForWorker({ dataDir: h.dir, db: h.db, slug: 'interactive-app' });
       expect(sys.ok).toBe(true);
       expect(sys.manifest).toBeUndefined();
-      expect(sys.content).toContain('Companion Avatar');
+      expect(sys.content).toContain('Interactive App');
       expect(sys.scope?.custom).toBe(false);
       expect(sys.scope?.verified).toBe(true);
       expect(sys.scope?.allowed_tools).not.toContain('present_media');
@@ -225,7 +225,6 @@ describe('Skill runtime read/save authorization', () => {
         { input: { ...base, egressDomains: ['*'] }, match: /egress_domains/i },
         { input: { ...base, egressDomains: ['bad domain'] }, match: /egress_domains/i },
         { input: { ...base, egressDomains: [''] }, match: /egress_domains/i },
-        { input: { ...base, slug: 'companion-avatar' }, match: /reserved/i },
         { input: { ...base, slug: 'interactive-app' }, match: /reserved/i },
       ];
 

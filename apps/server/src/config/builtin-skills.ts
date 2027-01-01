@@ -44,19 +44,6 @@ export const DEFAULT_SYSTEM_SKILL_ALLOWED_TOOLS: readonly string[] = [
 ];
 
 export const SYSTEM_SKILL_SCOPE_OVERRIDES: Readonly<Record<string, SystemSkillScopeOverride>> = {
-  'companion-avatar': {
-    allowed_tools: [
-      'read',
-      'write',
-      'edit',
-      'apply_patch',
-      'glob',
-      'grep',
-      'publish',
-      'send_message',
-    ],
-    egress_domains: [],
-  },
   'interactive-app': {
     allowed_tools: [
       'read',
@@ -72,22 +59,6 @@ export const SYSTEM_SKILL_SCOPE_OVERRIDES: Readonly<Record<string, SystemSkillSc
       'shell_job',
       'run_tests',
       'run_build',
-      'update_plan',
-      'publish',
-      'send_message',
-    ],
-    egress_domains: [],
-  },
-  'media-understanding': {
-    allowed_tools: [
-      'read',
-      'write',
-      'edit',
-      'apply_patch',
-      'glob',
-      'grep',
-      'shell',
-      'shell_job',
       'update_plan',
       'publish',
       'send_message',

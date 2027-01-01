@@ -4,16 +4,23 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
   AGENT_PLUGIN_SCHEMA_URL,
+  CLAUDE_PLUGIN_MANIFEST_REL_PATH,
   PLUGIN_NAME_PATTERN,
+  PluginHookIsolationNoticeSchema,
+  PluginHookIsolationStatusSchema,
   PluginNameSchema,
+  PluginSuggestedPermissionsSchema,
   type PluginApprovalState,
   type PluginComponentRecord,
   type PluginComponentStatus,
   type PluginComponentType,
   type PluginDetail,
+  type PluginHookIsolationNotice,
+  type PluginHookIsolationStatus,
   type PluginPackageFormat,
   type PluginSourceType,
   type PluginStatus,
+  type PluginSuggestedPermissions,
 } from '@ailora/protocol';
 import {
   computeAggregatePluginStatus,
@@ -106,8 +113,37 @@ export function historySnapshotDir(dataDir: string, name: string, digest: string
   return target;
 }
 
+export function isHookIsolationBlocked(config: Readonly<Record<string, unknown>>): boolean {
+  const status = config['hook_isolation_status'];
+  return (
+    config['host_command_disabled'] === true ||
+    status === 'host_command_disabled' ||
+    status === 'unsupported_disabled'
+  );
+}
+
 export function rowToComponent(row: ComponentRow): PluginComponentRecord {
   const error = parseJson<Record<string, unknown>>(row.error_json, {});
+  const config = parseJson<Record<string, unknown>>(row.config_json, {});
+  const parsedHookStatus = PluginHookIsolationStatusSchema.safeParse(
+    config['hook_isolation_status'],
+  );
+  const hookIsolationStatus: PluginHookIsolationStatus | null = parsedHookStatus.success
+    ? parsedHookStatus.data
+    : null;
+  const hostCommandDisabled =
+    typeof config['host_command_disabled'] === 'boolean'
+      ? config['host_command_disabled']
+      : hookIsolationStatus === 'host_command_disabled'
+        ? true
+        : undefined;
+  const isolationNotice =
+    typeof config['isolation_notice'] === 'string' && config['isolation_notice'].trim().length > 0
+      ? config['isolation_notice'].trim().slice(0, 500)
+      : null;
+  const parsedSuggested = PluginSuggestedPermissionsSchema.safeParse(
+    config['suggested_permissions'],
+  );
   return {
     plugin_name: row.plugin_name,
     component_type: row.component_type,
@@ -117,9 +153,13 @@ export function rowToComponent(row: ComponentRow): PluginComponentRecord {
     digest: row.digest,
     enabled: row.enabled === 1,
     status: isComponentStatus(row.status) ? row.status : 'invalid',
-    config: parseJson<Record<string, unknown>>(row.config_json, {}),
+    config,
     allowed_tools: parseJson<string[]>(row.allowed_tools_json, []),
     egress_domains: parseJson<string[]>(row.egress_domains_json, []),
+    ...(hookIsolationStatus !== null ? { hook_isolation_status: hookIsolationStatus } : {}),
+    ...(hostCommandDisabled !== undefined ? { host_command_disabled: hostCommandDisabled } : {}),
+    ...(isolationNotice !== null ? { isolation_notice: isolationNotice } : {}),
+    ...(parsedSuggested.success ? { suggested_permissions: parsedSuggested.data } : {}),
     vetting_status: row.vetting_status,
     quarantine_reason: row.quarantine_reason,
     approval_state: isApprovalState(row.approval_state) ? row.approval_state : 'not_required',
@@ -229,6 +269,13 @@ export function baseComponentStatus(
     if (row.approval_state === 'approved' && row.approved_digest === row.digest) return 'ready';
     return 'needs_approval';
   }
+  if (row.component_type === 'hook') {
+    if (isHookIsolationBlocked(config)) return 'disabled';
+    return 'ready';
+  }
+  if (row.component_type === 'agent') {
+    return 'ready';
+  }
   return 'ready';
 }
 
@@ -246,6 +293,12 @@ export function previewFromParsed(
     approval_state: c.approvalState,
     allowed_tools: [...c.allowedTools],
     egress_domains: [...c.egressDomains],
+    ...(c.hookIsolationStatus ? { hook_isolation_status: c.hookIsolationStatus } : {}),
+    ...(c.hostCommandDisabled !== undefined
+      ? { host_command_disabled: c.hostCommandDisabled }
+      : {}),
+    ...(c.isolationNotice ? { isolation_notice: c.isolationNotice } : {}),
+    ...(c.suggestedPermissions ? { suggested_permissions: c.suggestedPermissions } : {}),
     vetting_status: c.vettingStatus,
     quarantine_reason: c.quarantineReason,
     error: c.error,
@@ -394,14 +447,80 @@ export function mapPluginDetail(
     const rollbackAvailable = Boolean(snapshotDir && existsSync(snapshotDir));
     return { ...record, rollback_available: rollbackAvailable };
   });
-  const isAgentSkillsDir = mappedComponents.some(
-    (c) =>
-      c.component_type === 'skill' &&
-      (c.config['package_format'] === 'agentskills_dir_v1' || c.source_path === 'SKILL.md'),
-  );
-  const packageFormat: PluginPackageFormat = isAgentSkillsDir
-    ? 'agentskills_dir_v1'
-    : 'agent_plugin_v1';
+  const isClaudePlugin =
+    mappedComponents.some((c) => c.config['package_format'] === 'claude_plugin_v1') ||
+    (p.source_type !== 'builtin' &&
+      p.source_type !== 'direct_mcp' &&
+      p.source_type !== 'legacy-mcp' &&
+      existsSync(join(pluginRoot(dataDir, p.name), CLAUDE_PLUGIN_MANIFEST_REL_PATH)));
+  const isAgentSkillsDir =
+    !isClaudePlugin &&
+    mappedComponents.some(
+      (c) =>
+        c.component_type === 'skill' &&
+        (c.config['package_format'] === 'agentskills_dir_v1' || c.source_path === 'SKILL.md'),
+    );
+  const packageFormat: PluginPackageFormat = isClaudePlugin
+    ? 'claude_plugin_v1'
+    : isAgentSkillsDir
+      ? 'agentskills_dir_v1'
+      : 'agent_plugin_v1';
+
+  const hookIsolationNotices: PluginHookIsolationNotice[] = [];
+  let suggestedSandboxShell = false;
+  const suggestedDomains: string[] = [];
+  const suggestedDomainSet = new Set<string>();
+  const suggestedReasons: string[] = [];
+  const suggestedReasonSet = new Set<string>();
+  let hasSuggested = false;
+
+  for (const comp of mappedComponents) {
+    if (
+      comp.component_type === 'hook' &&
+      comp.hook_isolation_status &&
+      comp.hook_isolation_status !== 'declarative_allowed' &&
+      comp.isolation_notice
+    ) {
+      const event = typeof comp.config['event'] === 'string' ? comp.config['event'] : undefined;
+      const parsedNotice = PluginHookIsolationNoticeSchema.safeParse({
+        hook_key: comp.component_key,
+        ...(event ? { event: event.slice(0, 80) } : {}),
+        status: comp.hook_isolation_status,
+        host_command_disabled: comp.host_command_disabled === true,
+        isolation_notice: comp.isolation_notice,
+      });
+      if (parsedNotice.success && hookIsolationNotices.length < 64) {
+        hookIsolationNotices.push(parsedNotice.data);
+      }
+    }
+    if (comp.suggested_permissions) {
+      hasSuggested = true;
+      if (comp.suggested_permissions.sandbox_shell) suggestedSandboxShell = true;
+      for (const d of comp.suggested_permissions.egress_domains) {
+        if (!suggestedDomainSet.has(d)) {
+          suggestedDomainSet.add(d);
+          suggestedDomains.push(d);
+        }
+      }
+      for (const r of comp.suggested_permissions.reasons) {
+        if (!suggestedReasonSet.has(r) && suggestedReasons.length < 24) {
+          suggestedReasonSet.add(r);
+          suggestedReasons.push(r);
+        }
+      }
+    }
+  }
+
+  let suggestedPermissions: PluginSuggestedPermissions | undefined;
+  if (hasSuggested) {
+    const parsed = PluginSuggestedPermissionsSchema.safeParse({
+      sandbox_shell: suggestedSandboxShell,
+      egress_domains: suggestedDomains,
+      reasons: suggestedReasons,
+    });
+    if (parsed.success) suggestedPermissions = parsed.data;
+  }
+
   return {
     name: p.name,
     display_name: p.display_name,
@@ -418,14 +537,25 @@ export function mapPluginDetail(
     installed_at: p.installed_at,
     updated_at: p.updated_at,
     built_in: p.source_type === 'builtin',
+    ...(hookIsolationNotices.length > 0 ? { hook_isolation_notices: hookIsolationNotices } : {}),
+    ...(suggestedPermissions ? { suggested_permissions: suggestedPermissions } : {}),
     components: mappedComponents,
   };
 }
 
-export function readPluginDetails(db: DatabaseSync, dataDir: string): readonly PluginDetail[] {
-  const plugins = db
-    .prepare("SELECT * FROM plugins ORDER BY source_type = 'builtin' DESC, display_name ASC")
-    .all() as unknown as PluginRow[];
+export function readPluginDetails(
+  db: DatabaseSync,
+  dataDir: string,
+  options?: { readonly includeBuiltin?: boolean | undefined },
+): readonly PluginDetail[] {
+  const includeBuiltin = options?.includeBuiltin === true;
+  const plugins = (includeBuiltin
+    ? db
+        .prepare("SELECT * FROM plugins ORDER BY source_type = 'builtin' DESC, display_name ASC")
+        .all()
+    : db
+        .prepare("SELECT * FROM plugins WHERE source_type <> 'builtin' ORDER BY display_name ASC")
+        .all()) as unknown as PluginRow[];
   const comps = db
     .prepare('SELECT * FROM plugin_components ORDER BY component_type ASC, component_key ASC')
     .all() as unknown as ComponentRow[];

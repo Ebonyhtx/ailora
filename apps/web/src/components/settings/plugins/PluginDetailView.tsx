@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import {
   AnimatedArrowLeft as ArrowLeft,
+  AnimatedPlay as Play,
+  AnimatedRefreshCw as RefreshCw,
   AnimatedTrash as Trash2,
 } from '../../motion/icons/index.js';
 import { Select } from '../../ui/Select.js';
@@ -11,14 +13,21 @@ import { getSettingsCopy } from '../../../lib/copy/settings-bundle.js';
 import { formatSettingsCopy } from '../../../lib/copy/settings.js';
 import type {
   LocaleCode,
+  McpInspectPayload,
+  McpServerRecord,
+  McpToolOverride,
   PluginComponentRecord,
   PluginComponentType,
+  PluginHookIsolationNotice,
   PluginRecord,
 } from '../../../lib/types.js';
+import type { PatchDirectMcpInput } from './McpServersCard.js';
 
 export interface PluginDetailViewProps {
   readonly locale: LocaleCode;
   readonly detail: PluginRecord;
+  readonly mcpServers?: readonly McpServerRecord[] | undefined;
+  readonly directMcpOnly?: boolean | undefined;
   readonly onBack: () => void;
   readonly onTogglePlugin?: ((name: string, enabled: boolean) => Promise<void>) | undefined;
   readonly onDeletePlugin?: ((name: string) => Promise<void>) | undefined;
@@ -40,6 +49,11 @@ export interface PluginDetailViewProps {
         },
       ) => Promise<void>)
     | undefined;
+  readonly onPatchMcpServer?:
+    ((id: string, patch: PatchDirectMcpInput) => Promise<McpServerRecord>) | undefined;
+  readonly onDeleteMcpServer?: ((id: string) => Promise<void>) | undefined;
+  readonly onTestMcpServer?: ((id: string) => Promise<McpInspectPayload>) | undefined;
+  readonly onReconnectMcpServer?: ((id: string) => Promise<McpInspectPayload>) | undefined;
   readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
@@ -48,18 +62,71 @@ function readString(rec: Readonly<Record<string, unknown>>, key: string): string
   return typeof value === 'string' ? value : '';
 }
 
+function isHookHostCommandBlocked(comp: PluginComponentRecord): boolean {
+  if (comp.component_type !== 'hook') return false;
+  return (
+    comp.host_command_disabled === true ||
+    comp.hook_isolation_status === 'host_command_disabled' ||
+    comp.hook_isolation_status === 'unsupported_disabled' ||
+    comp.config['host_command_disabled'] === true ||
+    comp.config['hook_isolation_status'] === 'host_command_disabled' ||
+    comp.config['hook_isolation_status'] === 'unsupported_disabled'
+  );
+}
+
+function collectHookIsolationNotices(
+  detail: PluginRecord,
+  fallbackNotice: string,
+): readonly PluginHookIsolationNotice[] {
+  const seen = new Set<string>();
+  const notices: PluginHookIsolationNotice[] = [];
+  for (const item of detail.hook_isolation_notices ?? []) {
+    if (seen.has(item.hook_key)) continue;
+    seen.add(item.hook_key);
+    notices.push(item);
+  }
+  for (const comp of detail.components ?? []) {
+    if (comp.component_type !== 'hook') continue;
+    const blocked = isHookHostCommandBlocked(comp);
+    const noticeText =
+      comp.isolation_notice ||
+      readString(comp.config, 'isolation_notice') ||
+      (blocked ? fallbackNotice : '');
+    if (!noticeText || seen.has(comp.component_key)) continue;
+    seen.add(comp.component_key);
+    notices.push({
+      hook_key: comp.component_key,
+      display_name: comp.display_name,
+      status:
+        comp.hook_isolation_status ?? (blocked ? 'host_command_disabled' : 'declarative_allowed'),
+      host_command_disabled: blocked,
+      isolation_notice: noticeText,
+    });
+  }
+  return notices;
+}
+
 export function PluginDetailView({
   locale,
   detail,
+  mcpServers = [],
+  directMcpOnly = false,
   onBack,
   onTogglePlugin,
   onDeletePlugin,
   onPluginComponentAction,
   onPatchPluginComponent,
+  onPatchMcpServer,
+  onDeleteMcpServer,
+  onTestMcpServer,
+  onReconnectMcpServer,
   onNotify,
 }: PluginDetailViewProps) {
   const copy = getSettingsCopy(locale);
+  const mcpCopy = copy.settings.plugins.mcp;
   const [busy, setBusy] = useState(false);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, McpInspectPayload>>({});
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [pendingToggle, setPendingToggle] = useState<{
     readonly name: string;
@@ -73,6 +140,7 @@ export function PluginDetailView({
     readonly key: string;
     readonly componentDisplay: string;
     readonly action: 'approve' | 'revoke' | 'enable' | 'disable' | 'rollback' | 'restore';
+    readonly directMcpServerId?: string | undefined;
   } | null>(null);
   const [pendingPatch, setPendingPatch] = useState<{
     readonly name: string;
@@ -89,9 +157,30 @@ export function PluginDetailView({
   const sourceLabel = (source: string): string => copy.settings.plugins.sources[source] ?? source;
   const componentTypeLabel = (type: string): string => {
     if (type === 'skill') return copy.settings.plugins.componentTypeSkill;
-    if (type === 'mcp') return copy.settings.plugins.componentTypeExternalTool;
+    if (type === 'mcp') return copy.settings.plugins.componentTypeMcp;
+    if (type === 'agent') return copy.settings.plugins.componentTypeAgent;
+    if (type === 'hook') return copy.settings.plugins.componentTypeHook;
     if (type === 'unsupported') return copy.settings.plugins.componentTypeUnsupported;
     return type;
+  };
+
+  const hookNotices = collectHookIsolationNotices(
+    detail,
+    copy.settings.plugins.hookIsolationDefaultNotice,
+  );
+  const primaryDirectMcp = mcpServers[0];
+
+  const findMatchedMcpServer = (comp: PluginComponentRecord): McpServerRecord | undefined => {
+    if (comp.component_type !== 'mcp') return undefined;
+    const cfgId = readString(comp.config, 'id');
+    return (
+      mcpServers.find(
+        (srv) =>
+          (srv.plugin_name === detail.name && srv.component_key === comp.component_key) ||
+          (cfgId !== '' && srv.id === cfgId) ||
+          srv.id === comp.component_key,
+      ) ?? (mcpServers.length === 1 ? mcpServers[0] : undefined)
+    );
   };
 
   const runAction = async (fn: () => Promise<void>, okMessage?: string) => {
@@ -106,8 +195,93 @@ export function PluginDetailView({
     }
   };
 
-  const renderComponentActions = (plugin: PluginRecord, comp: PluginComponentRecord) => {
-    if (plugin.built_in === true || !onPluginComponentAction) return null;
+  const handleTestMcp = async (srv: McpServerRecord, reconnect = false) => {
+    const fn = reconnect ? (onReconnectMcpServer ?? onTestMcpServer) : onTestMcpServer;
+    if (!fn) return;
+    setTestingId(srv.id);
+    try {
+      const result = await fn(srv.id);
+      setTestResults((prev) => ({ ...prev, [srv.id]: result }));
+      onNotify(
+        formatSettingsCopy(mcpCopy.testOkToastTemplate, {
+          count: result.tools.length,
+          ms: result.latency_ms ?? 0,
+        }),
+        'info',
+      );
+    } catch (err) {
+      onNotify(formatLocalizedError(err, locale), 'error');
+    } finally {
+      setTestingId(null);
+    }
+  };
+
+  const handleToolOverrideChange = async (
+    srv: McpServerRecord,
+    toolName: string,
+    patch: Partial<McpToolOverride>,
+  ) => {
+    if (!onPatchMcpServer) return;
+    const current = srv.tool_overrides?.[toolName] ?? {
+      risk_tier: srv.default_risk_tier ?? 'medium',
+      disabled: false,
+    };
+    const nextOverrides: Record<string, McpToolOverride> = {
+      ...(srv.tool_overrides ?? {}),
+      [toolName]: {
+        risk_tier: patch.risk_tier ?? current.risk_tier,
+        disabled: patch.disabled ?? current.disabled,
+      },
+    };
+    setBusy(true);
+    try {
+      await onPatchMcpServer(srv.id, { tool_overrides: nextOverrides });
+      onNotify(mcpCopy.updatedToast, 'info');
+    } catch (err) {
+      onNotify(formatLocalizedError(err, locale), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const renderComponentActions = (
+    plugin: PluginRecord,
+    comp: PluginComponentRecord,
+    matchedMcp?: McpServerRecord,
+  ) => {
+    if (plugin.built_in === true) return null;
+    // Fail-closed: host-command hooks can NEVER be approved or enabled in the UI.
+    if (isHookHostCommandBlocked(comp)) return null;
+    if (directMcpOnly) {
+      if (!matchedMcp || !onPatchMcpServer) return null;
+      const needsConfirm =
+        matchedMcp.approval_state !== undefined && matchedMcp.approval_state !== 'approved';
+      return (
+        <div className="settings-row-actions">
+          {needsConfirm ? (
+            <button
+              type="button"
+              className="settings-btn settings-btn-primary settings-btn-small"
+              disabled={busy}
+              onClick={() =>
+                setPendingComponentAction({
+                  name: plugin.name,
+                  displayName: plugin.display_name,
+                  type: 'mcp',
+                  key: comp.component_key,
+                  componentDisplay: comp.display_name,
+                  action: 'approve',
+                  directMcpServerId: matchedMcp.id,
+                })
+              }
+            >
+              {copy.settings.plugins.approveBtn}
+            </button>
+          ) : null}
+        </div>
+      );
+    }
+    if (!onPluginComponentAction) return null;
     const canApprove =
       comp.status !== 'invalid' &&
       comp.status !== 'unsupported' &&
@@ -229,21 +403,45 @@ export function PluginDetailView({
     const command = readString(config, 'command');
     const policy = readString(config, 'elicitation_policy') || 'approval_gated';
     const risk = readString(config, 'default_risk_tier') || 'medium';
+    const hookBlocked = isHookHostCommandBlocked(comp);
+    const hookNoticeText =
+      comp.isolation_notice ||
+      readString(config, 'isolation_notice') ||
+      (hookBlocked ? copy.settings.plugins.hookIsolationDefaultNotice : '');
+    const matchedMcp = findMatchedMcpServer(comp);
+    const mcpState = matchedMcp?.runtime_status?.state;
+    const mcpNeedsApproval =
+      matchedMcp?.approval_state !== undefined && matchedMcp.approval_state !== 'approved';
+    const isTestingMcp = matchedMcp ? testingId === matchedMcp.id : false;
+    const mcpTestResult = matchedMcp ? testResults[matchedMcp.id] : undefined;
+
     return (
       <li
         key={`${comp.component_type}:${comp.component_key}`}
         className="settings-plugin-component"
+        data-testid={`plugin-component-${comp.component_type}-${comp.component_key}`}
       >
         <div className="settings-list-row">
           <div className="settings-row-copy">
             <div className="settings-row-title">
               {comp.display_name}
               <span className="settings-plugin-tag">{componentTypeLabel(comp.component_type)}</span>
-              <span className={`settings-plugin-status is-${comp.status}`}>
-                {statusLabel(comp.status)}
-              </span>
-              {comp.approval_state !== 'not_required' ? (
+              {hookBlocked ? (
+                <span className="settings-plugin-status is-disabled">
+                  {copy.settings.plugins.hookHostCommandDisabledTag}
+                </span>
+              ) : (
+                <span className={`settings-plugin-status is-${comp.status}`}>
+                  {statusLabel(comp.status)}
+                </span>
+              )}
+              {!hookBlocked && comp.approval_state !== 'not_required' ? (
                 <span className="settings-plugin-tag">{statusLabel(comp.approval_state)}</span>
+              ) : null}
+              {mcpState ? (
+                <span className={`settings-plugin-status is-${mcpState}`}>
+                  {mcpCopy.statusLabels[mcpState] ?? mcpState}
+                </span>
               ) : null}
             </div>
             <div className="settings-row-desc settings-row-desc-mono">
@@ -254,10 +452,20 @@ export function PluginDetailView({
                 {[transport, url || command].filter(Boolean).join(' · ')}
               </div>
             ) : null}
-            {comp.allowed_tools.length > 0 ? (
-              <div className="settings-row-desc">
-                {copy.settings.plugins.toolsPrefix}
-                {comp.allowed_tools.join(', ')}
+            {matchedMcp?.runtime_status?.last_error ? (
+              <div className="settings-row-desc settings-plugin-error">
+                {matchedMcp.runtime_status.last_error}
+              </div>
+            ) : null}
+            {comp.component_type === 'agent' ? (
+              <div className="settings-row-desc">{copy.settings.plugins.agentDepthNotice}</div>
+            ) : null}
+            {hookNoticeText ? (
+              <div
+                className="settings-row-desc settings-plugin-error"
+                data-testid={`hook-isolation-notice-${comp.component_key}`}
+              >
+                {hookNoticeText}
               </div>
             ) : null}
             {comp.egress_domains.length > 0 ? (
@@ -266,18 +474,20 @@ export function PluginDetailView({
                 {comp.egress_domains.join(', ')}
               </div>
             ) : null}
-            <div className="settings-row-desc" data-testid="plugin-component-usage">
-              {formatSettingsCopy(copy.settings.plugins.usageTemplate, {
-                used: comp.usage_count,
-                ok: comp.success_count,
-                failed: comp.failure_count,
-              })}
-              {comp.last_used_at
-                ? formatSettingsCopy(copy.settings.plugins.lastUsedTemplate, {
-                    date: new Date(comp.last_used_at).toLocaleDateString(locale),
-                  })
-                : ''}
-            </div>
+            {!hookBlocked ? (
+              <div className="settings-row-desc" data-testid="plugin-component-usage">
+                {formatSettingsCopy(copy.settings.plugins.usageTemplate, {
+                  used: comp.usage_count,
+                  ok: comp.success_count,
+                  failed: comp.failure_count,
+                })}
+                {comp.last_used_at
+                  ? formatSettingsCopy(copy.settings.plugins.lastUsedTemplate, {
+                      date: new Date(comp.last_used_at).toLocaleDateString(locale),
+                    })
+                  : ''}
+              </div>
+            ) : null}
             {(comp.consecutive_failures ?? 0) > 0 ? (
               <div className="settings-row-desc" data-testid="plugin-component-failures">
                 {formatSettingsCopy(copy.settings.plugins.consecutiveFailuresTemplate, {
@@ -293,8 +503,35 @@ export function PluginDetailView({
                   : comp.quarantine_reason}
               </div>
             ) : null}
+            {matchedMcp && (onTestMcpServer || onReconnectMcpServer) ? (
+              <div className="settings-row-actions">
+                {onTestMcpServer ? (
+                  <button
+                    type="button"
+                    className="settings-btn settings-btn-quiet settings-btn-small"
+                    disabled={busy || isTestingMcp || !matchedMcp.enabled || mcpNeedsApproval}
+                    onClick={() => void handleTestMcp(matchedMcp, false)}
+                  >
+                    <Play size={14} aria-hidden="true" />
+                    <span>{isTestingMcp ? mcpCopy.testingBtn : mcpCopy.testBtn}</span>
+                  </button>
+                ) : null}
+                {matchedMcp.transport === 'stdio' && (onReconnectMcpServer || onTestMcpServer) ? (
+                  <button
+                    type="button"
+                    className="settings-btn settings-btn-quiet settings-btn-small"
+                    disabled={busy || isTestingMcp || !matchedMcp.enabled || mcpNeedsApproval}
+                    onClick={() => void handleTestMcp(matchedMcp, true)}
+                  >
+                    <RefreshCw size={14} aria-hidden="true" />
+                    <span>{mcpCopy.reconnectBtn}</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             {comp.component_type === 'mcp' &&
             plugin.built_in !== true &&
+            !directMcpOnly &&
             onPatchPluginComponent &&
             comp.status !== 'invalid' &&
             comp.status !== 'unsupported' &&
@@ -360,11 +597,97 @@ export function PluginDetailView({
               </div>
             ) : null}
           </div>
-          {renderComponentActions(plugin, comp)}
+          {renderComponentActions(plugin, comp, matchedMcp)}
         </div>
+        {matchedMcp && mcpTestResult ? (
+          <div
+            className="settings-mcp-tools-panel"
+            data-testid={`mcp-tools-panel-${matchedMcp.id}`}
+          >
+            <div className="settings-row-desc">
+              {formatSettingsCopy(mcpCopy.toolListSummaryTemplate, {
+                count: mcpTestResult.tools.length,
+                ms: mcpTestResult.latency_ms ?? 0,
+              })}
+            </div>
+            {mcpTestResult.tools.length > 0 ? (
+              <ul className="settings-mcp-tools-list">
+                {mcpTestResult.tools.map((toolItem) => {
+                  const override = matchedMcp.tool_overrides?.[toolItem.name];
+                  const currentRisk: 'low' | 'medium' | 'high' =
+                    override?.risk_tier ??
+                    (toolItem.risk_tier === 'low' || toolItem.risk_tier === 'high'
+                      ? toolItem.risk_tier
+                      : 'medium');
+                  const isEnabled = !(override?.disabled ?? toolItem.disabled ?? false);
+                  return (
+                    <li key={toolItem.name} className="settings-mcp-tool-row">
+                      <div className="settings-row-copy">
+                        <div className="settings-row-title settings-row-desc-mono">
+                          {toolItem.name}
+                          {toolItem.read_only_hint ? (
+                            <span className="settings-plugin-tag">{mcpCopy.toolReadOnlyTag}</span>
+                          ) : null}
+                          {toolItem.destructive_hint ? (
+                            <span className="settings-plugin-status is-error">
+                              {mcpCopy.toolDestructiveTag}
+                            </span>
+                          ) : null}
+                        </div>
+                        {toolItem.description ? (
+                          <div className="settings-row-desc">{toolItem.description}</div>
+                        ) : null}
+                      </div>
+                      {onPatchMcpServer ? (
+                        <div className="settings-mcp-tool-controls">
+                          <Select
+                            value={currentRisk}
+                            disabled={busy}
+                            ariaLabel={formatSettingsCopy(mcpCopy.toolPolicyAriaTemplate, {
+                              tool: toolItem.name,
+                            })}
+                            onChange={(next) =>
+                              void handleToolOverrideChange(matchedMcp, toolItem.name, {
+                                risk_tier: next === 'low' || next === 'high' ? next : 'medium',
+                              })
+                            }
+                            options={[
+                              { value: 'low', label: mcpCopy.toolPolicyLow },
+                              { value: 'medium', label: mcpCopy.toolPolicyMedium },
+                              { value: 'high', label: mcpCopy.toolPolicyHigh },
+                            ]}
+                          />
+                          <Switch
+                            checked={isEnabled}
+                            disabled={busy}
+                            ariaLabel={formatSettingsCopy(mcpCopy.toolEnableAriaTemplate, {
+                              tool: toolItem.name,
+                            })}
+                            onCheckedChange={(next) =>
+                              void handleToolOverrideChange(matchedMcp, toolItem.name, {
+                                disabled: !next,
+                              })
+                            }
+                          />
+                        </div>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
       </li>
     );
   };
+
+  const canToggleTop = directMcpOnly
+    ? Boolean(onPatchMcpServer && primaryDirectMcp)
+    : detail.built_in !== true && Boolean(onTogglePlugin);
+  const canDeleteTop = directMcpOnly
+    ? Boolean(onDeleteMcpServer && primaryDirectMcp)
+    : detail.built_in !== true && Boolean(onDeletePlugin);
 
   return (
     <div className="settings-pane">
@@ -398,7 +721,7 @@ export function PluginDetailView({
               </p>
             ) : null}
           </div>
-          {detail.built_in !== true && onTogglePlugin ? (
+          {canToggleTop ? (
             <Switch
               checked={detail.enabled}
               disabled={busy}
@@ -413,8 +736,23 @@ export function PluginDetailView({
             />
           ) : null}
         </div>
-        {detail.built_in === true ? (
-          <p className="settings-footnote">{copy.settings.plugins.builtinReadOnlyNote}</p>
+        {hookNotices.length > 0 ? (
+          <div
+            className="settings-plugin-audit"
+            role="note"
+            data-testid="plugin-hook-isolation-notice"
+          >
+            <div className="settings-row-title settings-plugin-error">
+              {copy.settings.plugins.hookIsolationTitle}
+            </div>
+            <ul className="settings-list">
+              {hookNotices.map((notice) => (
+                <li key={notice.hook_key} className="settings-row-desc">
+                  <strong>{notice.display_name}</strong>: {notice.isolation_notice}
+                </li>
+              ))}
+            </ul>
+          </div>
         ) : null}
         {(detail.components ?? []).length === 0 ? (
           <div className="settings-empty">{copy.settings.plugins.noComponentsYet}</div>
@@ -423,7 +761,7 @@ export function PluginDetailView({
             {(detail.components ?? []).map((comp) => renderComponentCard(detail, comp))}
           </ul>
         )}
-        {detail.built_in !== true && onDeletePlugin ? (
+        {canDeleteTop ? (
           <div className="settings-form-actions">
             <button
               type="button"
@@ -464,7 +802,24 @@ export function PluginDetailView({
         onConfirm={() => {
           const target = pendingToggle;
           setPendingToggle(null);
-          if (!target || !onTogglePlugin) return;
+          if (!target) return;
+          if (directMcpOnly && primaryDirectMcp && onPatchMcpServer) {
+            const needsApproval =
+              primaryDirectMcp.approval_state !== undefined &&
+              primaryDirectMcp.approval_state !== 'approved';
+            void runAction(
+              () =>
+                onPatchMcpServer(primaryDirectMcp.id, {
+                  enabled: target.enabled,
+                  ...(target.enabled && needsApproval ? { confirmed: true } : {}),
+                }).then(() => undefined),
+              target.enabled
+                ? copy.settings.plugins.pluginEnabledToast
+                : copy.settings.plugins.pluginDisabledToast,
+            );
+            return;
+          }
+          if (!onTogglePlugin) return;
           void runAction(
             () => onTogglePlugin(target.name, target.enabled),
             target.enabled
@@ -484,7 +839,15 @@ export function PluginDetailView({
         onConfirm={() => {
           const name = pendingDelete;
           setPendingDelete(null);
-          if (!name || !onDeletePlugin) return;
+          if (!name) return;
+          if (directMcpOnly && primaryDirectMcp && onDeleteMcpServer) {
+            void runAction(async () => {
+              await onDeleteMcpServer(primaryDirectMcp.id);
+              onBack();
+            }, copy.settings.plugins.pluginRemovedToast);
+            return;
+          }
+          if (!onDeletePlugin) return;
           void runAction(async () => {
             await onDeletePlugin(name);
             onBack();
@@ -550,7 +913,19 @@ export function PluginDetailView({
         onConfirm={() => {
           const target = pendingComponentAction;
           setPendingComponentAction(null);
-          if (!target || !onPluginComponentAction) return;
+          if (!target) return;
+          if (target.directMcpServerId && onPatchMcpServer) {
+            void runAction(
+              () =>
+                onPatchMcpServer(target.directMcpServerId!, {
+                  enabled: true,
+                  confirmed: true,
+                }).then(() => undefined),
+              copy.settings.plugins.componentApprovedToast,
+            );
+            return;
+          }
+          if (!onPluginComponentAction) return;
           void runAction(
             () => onPluginComponentAction(target.name, target.type, target.key, target.action),
             target.action === 'approve'

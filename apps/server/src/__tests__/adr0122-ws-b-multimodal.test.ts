@@ -1067,13 +1067,16 @@ print(json.dumps({"sv": res_sv, "sv_calls": sv_calls, "pf": res_pf, "pf_calls": 
     }
   });
 
-  it('ships generic platform-agnostic media-understanding built-in skill conforming to agentskills.io frontmatter', () => {
-    expect(scanSystemSkillSlugs()).toContain('media-understanding');
-    const file = readSystemSkillFile('media-understanding');
+  it('retires obsolete media-understanding pseudo-skill in favor of native 5-modality read while keeping interactive-app internal guide (ADR-0124 WS2)', () => {
+    expect(scanSystemSkillSlugs()).toEqual(['interactive-app']);
+    expect(readSystemSkillFile('media-understanding')).toBeNull();
+    expect(readSystemSkillFile('companion-avatar')).toBeNull();
+    expect(SYSTEM_SKILL_SCOPE_OVERRIDES['media-understanding']).toBeUndefined();
+    expect(SYSTEM_SKILL_ACCESS_SCOPES.get('media-understanding')).toBeUndefined();
+
+    const file = readSystemSkillFile('interactive-app');
     expect(file).not.toBeNull();
     const content = file!.content;
-
-    // Validate YAML frontmatter against AgentSkillFrontmatterSchema
     const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
     expect(fmMatch?.[1]).toBeTruthy();
     const fmObj: Record<string, string> = {};
@@ -1081,44 +1084,22 @@ print(json.dumps({"sv": res_sv, "sv_calls": sv_calls, "pf": res_pf, "pf_calls": 
       const m = /^([a-zA-Z0-9_-]+)\s*:\s*(.+)$/.exec(line.trim());
       if (m) fmObj[m[1]!] = m[2]!.trim();
     }
-    const parsedFm = AgentSkillFrontmatterSchema.safeParse(fmObj);
-    expect(parsedFm.success).toBe(true);
-    expect(parseSkillFrontmatter(content, 'media-understanding').name).toBe('media-understanding');
+    expect(AgentSkillFrontmatterSchema.safeParse(fmObj).success).toBe(true);
+    expect(parseSkillFrontmatter(content, 'interactive-app').name).toBe('Interactive App Craft');
 
-    // Registered scope uses converged ADR-0123 canonical tools (unified read + shell_job + publish + send_message)
-    const scope = SYSTEM_SKILL_SCOPE_OVERRIDES['media-understanding'];
+    const scope = SYSTEM_SKILL_SCOPE_OVERRIDES['interactive-app'];
     expect(scope).toBeDefined();
-    expect(scope!.allowed_tools).toEqual(
-      expect.arrayContaining(['read', 'shell', 'shell_job', 'publish', 'send_message']),
-    );
     for (const toolName of scope!.allowed_tools) {
       expect(CANONICAL_SKILL_TOOL_NAMES.has(toolName)).toBe(true);
     }
-    expect(SYSTEM_SKILL_ACCESS_SCOPES.get('media-understanding')?.allowed_tools).toEqual(
-      scope!.allowed_tools,
-    );
-
-    // Readable via worker skill catalog
     const h = setupHarness();
     try {
-      const loaded = readSkillForWorker({ dataDir: h.dir, db: h.db, slug: 'media-understanding' });
+      const loaded = readSkillForWorker({ dataDir: h.dir, db: h.db, slug: 'interactive-app' });
       expect(loaded.ok).toBe(true);
       expect(loaded.scope?.allowed_tools).toContain('read');
-      expect(loaded.scope?.allowed_tools).toContain('shell');
-      expect(loaded.scope?.allowed_tools).toContain('shell_job');
-      expect(loaded.scope?.allowed_tools).toContain('send_message');
+      expect(loaded.scope?.allowed_tools).toContain('publish');
     } finally {
       h.cleanup();
     }
-
-    // Zero hardcoded platform names or site-specific hacks
-    expect(content).not.toMatch(
-      /\b(?:douyin|tiktok|bilibili|youtube|xiaohongshu|kuaishou|weibo)\b/i,
-    );
-    expect(content).toContain('ffprobe');
-    expect(content).toContain('ffmpeg');
-    expect(content).toContain('inspect_image');
-    expect(content).toContain('transcribe_audio');
-    expect(content).toContain('internal_findings');
   });
 });

@@ -1,6 +1,7 @@
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import {
+  SANDBOX_CLAUDE_PLUGIN_ROOT_ENV_VAR,
   SANDBOX_SKILLS_ENV_VAR,
   SANDBOX_SKILLS_MOUNT_ROOT,
   wrapUntrustedExternalContent,
@@ -111,6 +112,9 @@ export function createSkillTools(toolsCtx: WorkerToolsContext): ToolSet {
                 mount_name: res.mountName,
                 sandbox_mount_path: `${SANDBOX_SKILLS_MOUNT_ROOT}/${res.mountName}`,
                 sandbox_skills_env_var: SANDBOX_SKILLS_ENV_VAR,
+                ...(res.packageFormat === 'claude_plugin_v1'
+                  ? { sandbox_claude_plugin_root_env_var: SANDBOX_CLAUDE_PLUGIN_ROOT_ENV_VAR }
+                  : {}),
               }
             : {}),
           ...(res.scriptFiles && res.scriptFiles.length > 0

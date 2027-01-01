@@ -1255,11 +1255,14 @@ export type PluginSourceType =
   | 'url'
   | 'upload'
   | 'directory'
+  | 'git'
   | 'conversation'
   | 'direct_mcp'
   | 'legacy-mcp'
   | 'legacy-skill'
   | 'legacy';
+
+export type PluginPackageFormat = 'agent_plugin_v1' | 'agentskills_dir_v1' | 'claude_plugin_v1';
 
 export type PluginStatus =
   | 'ready'
@@ -1271,7 +1274,29 @@ export type PluginStatus =
   | 'unavailable'
   | 'error';
 
-export type PluginComponentType = 'skill' | 'mcp' | 'unsupported';
+export type PluginComponentType = 'skill' | 'mcp' | 'agent' | 'hook' | 'unsupported';
+
+export type PluginHookIsolationStatus =
+  'host_command_disabled' | 'declarative_allowed' | 'unsupported_disabled';
+
+export interface PluginHookIsolationNotice {
+  readonly hook_key: string;
+  readonly display_name: string;
+  readonly status: PluginHookIsolationStatus;
+  readonly host_command_disabled: boolean;
+  readonly isolation_notice: string;
+}
+
+export interface PluginSuggestedPermissions {
+  readonly sandbox_shell: boolean;
+  readonly egress_domains: readonly string[];
+  readonly reasons: readonly string[];
+}
+
+export interface PluginCardDecideOptions {
+  readonly approve_sandbox_shell?: boolean | undefined;
+  readonly approved_egress_domains?: readonly string[] | undefined;
+}
 
 export type PluginComponentStatus =
   | 'ready'
@@ -1296,6 +1321,9 @@ export interface PluginComponentRecord {
   readonly config: Readonly<Record<string, unknown>>;
   readonly allowed_tools: readonly string[];
   readonly egress_domains: readonly string[];
+  readonly hook_isolation_status?: PluginHookIsolationStatus | undefined;
+  readonly host_command_disabled?: boolean | undefined;
+  readonly isolation_notice?: string | undefined;
   readonly vetting_status?: string | null | undefined;
   readonly quarantine_reason?: string | null | undefined;
   readonly approval_state: PluginApprovalState;
@@ -1327,6 +1355,7 @@ export interface PluginRecord {
   readonly source_ref?: string | null | undefined;
   readonly archive_sha256?: string | null | undefined;
   readonly manifest_sha256: string;
+  readonly package_format?: PluginPackageFormat | undefined;
   readonly enabled: boolean;
   readonly status: PluginStatus;
   readonly error?: Readonly<Record<string, unknown>> | null | undefined;
@@ -1334,6 +1363,8 @@ export interface PluginRecord {
   readonly updated_at: string;
   readonly built_in?: boolean | undefined;
   readonly components?: readonly PluginComponentRecord[] | undefined;
+  readonly hook_isolation_notices?: readonly PluginHookIsolationNotice[] | undefined;
+  readonly suggested_permissions?: PluginSuggestedPermissions | undefined;
 }
 
 export interface PluginStagePreview {
@@ -1346,7 +1377,10 @@ export interface PluginStagePreview {
   readonly source_ref?: string | null | undefined;
   readonly archive_sha256: string;
   readonly manifest_sha256: string;
+  readonly package_format?: PluginPackageFormat | undefined;
   readonly warnings: readonly string[];
+  readonly hook_isolation_notices?: readonly PluginHookIsolationNotice[] | undefined;
+  readonly suggested_permissions?: PluginSuggestedPermissions | undefined;
   readonly components: readonly Readonly<Record<string, unknown>>[];
   readonly requires_confirmation: true;
 }

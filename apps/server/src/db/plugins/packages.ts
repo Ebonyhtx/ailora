@@ -11,6 +11,10 @@ import {
 import { dirname, join, resolve, sep } from 'node:path';
 import {
   AiloraError,
+  CANONICAL_SKILL_TOOL_NAMES,
+  MAX_SKILL_EGRESS_DOMAINS,
+  isValidEgressDomain,
+  normalizeEgressDomain,
   type PluginComponentStatus,
   type PluginComponentType,
   type PluginDetail,
@@ -35,6 +39,8 @@ import {
   componentRowFromParsed,
   getComponentRow,
   isApprovalState,
+  isHookIsolationBlocked,
+  parseJson,
   previewFromParsed,
   refreshPluginStatus,
   secureDir,
@@ -152,6 +158,14 @@ export function upsertParsedComponents(
         status = 'needs_approval';
         approvalState = 'pending';
       }
+    }
+    if (comp.componentType === 'hook' && isHookIsolationBlocked(comp.config)) {
+      enabled = false;
+      status = 'disabled';
+      approvalState = 'not_required';
+      approvalId = null;
+      approvedAt = null;
+      approvedDigest = null;
     }
     if (comp.componentType === 'skill') {
       const broader = Boolean(comp.config['broader_scope']);
@@ -491,6 +505,8 @@ export function stageFiles(
     manifest_sha256: parsed.manifestSha256,
     file_list: fileList,
     script_files: scriptFiles,
+    hook_isolation_notices: parsed.hookIsolationNotices ?? [],
+    ...(parsed.suggestedPermissions ? { suggested_permissions: parsed.suggestedPermissions } : {}),
     warnings: parsed.warnings,
     components: previewFromParsed(parsed),
     requires_confirmation: true,
@@ -581,6 +597,8 @@ export function confirmStagedImport(
   nowIso = new Date().toISOString(),
   options?: {
     readonly approveSkillsOnConfirm?: boolean | undefined;
+    readonly approveSandboxShell?: boolean | undefined;
+    readonly approvedEgressDomains?: readonly string[] | undefined;
     readonly approvalId?: string | undefined;
     readonly expectedManifestSha256?: string | undefined;
   },
@@ -613,6 +631,29 @@ export function confirmStagedImport(
       'Staged skill/plugin digest changed before confirmation; please re-stage and inspect again',
     );
   }
+  const validatedApprovedDomains: string[] = [];
+  if (options?.approvedEgressDomains !== undefined) {
+    const seen = new Set<string>();
+    for (const rawDomain of options.approvedEgressDomains) {
+      const clean = normalizeEgressDomain(rawDomain);
+      if (!clean || clean.includes('*') || !isValidEgressDomain(clean)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Invalid approved egress domain "${rawDomain}" (wildcards and non-hostnames are forbidden)`,
+        );
+      }
+      if (!seen.has(clean)) {
+        seen.add(clean);
+        validatedApprovedDomains.push(clean);
+      }
+    }
+    if (validatedApprovedDomains.length > MAX_SKILL_EGRESS_DOMAINS) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `At most ${MAX_SKILL_EGRESS_DOMAINS} approved egress domains are allowed`,
+      );
+    }
+  }
   let detail: PluginDetail = commitPackage(
     ctx,
     parsed,
@@ -624,23 +665,67 @@ export function confirmStagedImport(
     actor,
     nowIso,
   );
-  if (options?.approveSkillsOnConfirm) {
+  const hasExplicitPermissionGrants =
+    options?.approveSandboxShell === true || validatedApprovedDomains.length > 0;
+  if (options?.approveSkillsOnConfirm || hasExplicitPermissionGrants) {
     const skillApprovalId =
-      options.approvalId ?? `psa_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      options?.approvalId ?? `psa_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     withImmediateTxIfNeeded(ctx.db, () => {
       for (const comp of detail.components) {
         if (comp.component_type !== 'skill') continue;
         if (comp.status === 'quarantined' || comp.status === 'invalid') continue;
-        if (comp.approval_state === 'pending' || comp.status === 'needs_approval') {
+        const nextAllowedTools = [...comp.allowed_tools];
+        let scopeExpanded = false;
+        if (options?.approveSandboxShell === true && !nextAllowedTools.includes('shell')) {
+          for (const shellTool of ['shell', 'shell_job'] as const) {
+            if (
+              CANONICAL_SKILL_TOOL_NAMES.has(shellTool) &&
+              !nextAllowedTools.includes(shellTool)
+            ) {
+              nextAllowedTools.push(shellTool);
+              scopeExpanded = true;
+            }
+          }
+        }
+        const nextEgressDomains = [...comp.egress_domains];
+        for (const domain of validatedApprovedDomains) {
+          if (
+            !nextEgressDomains.includes(domain) &&
+            nextEgressDomains.length < MAX_SKILL_EGRESS_DOMAINS
+          ) {
+            nextEgressDomains.push(domain);
+            scopeExpanded = true;
+          }
+        }
+        const needsApprovalUpdate =
+          scopeExpanded || comp.approval_state === 'pending' || comp.status === 'needs_approval';
+        if (needsApprovalUpdate) {
+          const nextConfig = scopeExpanded
+            ? {
+                ...parseJson<Record<string, unknown>>(JSON.stringify(comp.config), {}),
+                broader_scope: true,
+              }
+            : comp.config;
           ctx.db
             .prepare(
               `UPDATE plugin_components
-               SET approval_state = 'approved', approved_digest = ?, approval_id = ?,
+               SET allowed_tools_json = ?, egress_domains_json = ?, config_json = ?,
+                   approval_state = 'approved', approved_digest = ?, approval_id = ?,
                    approved_at = ?, enabled = 1, status = 'ready', error_json = '{}',
                    updated_at = ?
                WHERE plugin_name = ? AND component_type = 'skill' AND component_key = ?`,
             )
-            .run(comp.digest, skillApprovalId, nowIso, nowIso, detail.name, comp.component_key);
+            .run(
+              JSON.stringify(nextAllowedTools),
+              JSON.stringify(nextEgressDomains),
+              JSON.stringify(nextConfig),
+              comp.digest,
+              skillApprovalId,
+              nowIso,
+              nowIso,
+              detail.name,
+              comp.component_key,
+            );
           appendAuditLog(ctx.db, {
             actor,
             plane: 'capabilities',
@@ -652,6 +737,8 @@ export function confirmStagedImport(
               component_key: comp.component_key,
               digest: comp.digest,
               via_single_card_install: true,
+              approve_sandbox_shell: options?.approveSandboxShell === true,
+              approved_egress_domains: validatedApprovedDomains,
             },
             timestamp: nowIso,
           });

@@ -19,22 +19,36 @@ import {
   AgentPluginMcpFileSchema,
   AgentSkillFrontmatterSchema,
   AiloraError,
-  DEFAULT_PLUGIN_SKILL_ALLOWED_TOOLS,
+  BuiltinSubagentTemplateSchema,
   CANONICAL_SKILL_TOOL_NAMES,
+  CLAUDE_PLUGIN_MANIFEST_REL_PATH,
+  ClaudePluginManifestSchema,
+  CustomSubagentTemplateSlugSchema,
+  DEFAULT_PLUGIN_SKILL_ALLOWED_TOOLS,
   MAX_SKILL_EGRESS_DOMAINS,
+  MAX_SUBAGENT_DEPTH,
   PLUGIN_NAME_PATTERN,
+  PluginHookIsolationNoticeSchema,
   PluginMcpServerConfigSchema,
   PluginNameSchema,
+  PluginSuggestedPermissionsSchema,
+  TOOL_GROUPS,
   isValidEgressDomain,
   normalizeEgressDomain,
+  resolveCustomSubagentTools,
   type AgentPluginManifest,
   type AgentSkillFrontmatter,
+  type BuiltinSubagentTemplate,
   type PluginApprovalState,
   type PluginComponentStatus,
   type PluginComponentType,
+  type PluginHookIsolationNotice,
+  type PluginHookIsolationStatus,
   type PluginMcpServerConfig,
   type PluginPackageFormat,
   type PluginStatus,
+  type PluginSuggestedPermissions,
+  type ToolGroupName,
 } from '@ailora/protocol';
 
 /** Single source of truth for aggregate `plugins.status` across PluginService and McpServerStore. */
@@ -81,6 +95,10 @@ export interface ParsedPluginComponent {
   readonly config: Record<string, unknown>;
   readonly allowedTools: readonly string[];
   readonly egressDomains: readonly string[];
+  readonly hookIsolationStatus?: PluginHookIsolationStatus | null | undefined;
+  readonly hostCommandDisabled?: boolean | undefined;
+  readonly isolationNotice?: string | null | undefined;
+  readonly suggestedPermissions?: PluginSuggestedPermissions | undefined;
   readonly vettingStatus: 'verified' | 'untrusted_quarantined' | null;
   readonly quarantineReason: string | null;
   readonly approvalState: PluginApprovalState;
@@ -98,6 +116,8 @@ export interface ParsedPluginPackage {
   readonly description: string;
   readonly version: string;
   readonly components: readonly ParsedPluginComponent[];
+  readonly hookIsolationNotices?: readonly PluginHookIsolationNotice[] | undefined;
+  readonly suggestedPermissions?: PluginSuggestedPermissions | undefined;
   readonly warnings: readonly string[];
 }
 
@@ -1094,7 +1114,7 @@ export function deriveMcpEntryId(input: {
 /** Rejects obvious plaintext secrets in non-secret component configuration fields. */
 export function containsPlaintextSecretValue(value: string): boolean {
   const text = String(value);
-  if (/\b(?:cred:\/\/|\$\{PLUGIN_(?:ROOT|DATA)\})/.test(text)) return false;
+  if (/\b(?:cred:\/\/|\$\{(?:PLUGIN_(?:ROOT|DATA)|CLAUDE_PLUGIN_ROOT)\})/.test(text)) return false;
   if (/\/\/[^\s/@:]+:[^\s/@:]+@/.test(text)) return true;
   if (/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}\b/.test(text)) return true;
   if (/\bgh[pousr]_[A-Za-z0-9]{20,}\b/.test(text)) return true;
@@ -1269,7 +1289,7 @@ function parseMcpConfigEntry(
   }
   const args = config.args ?? [];
   for (const arg of args) {
-    if (arg.includes('${') && !/\$\{(?:PLUGIN_ROOT|PLUGIN_DATA)\}/.test(arg)) {
+    if (arg.includes('${') && !/\$\{(?:PLUGIN_ROOT|PLUGIN_DATA|CLAUDE_PLUGIN_ROOT)\}/.test(arg)) {
       return { status: 'invalid', reason: 'unsupported_plugin_placeholder' };
     }
     if (arg.startsWith('/') && !arg.startsWith('/plugin-')) {
@@ -1498,6 +1518,198 @@ function summarizeSkillDirectoryAssets(
   };
 }
 
+const SUGGESTED_EGRESS_SKIP_DOMAINS: ReadonlySet<string> = new Set([
+  'example.com',
+  'example.org',
+  'example.net',
+  'localhost',
+  'test.local',
+  'w3.org',
+  'www.w3.org',
+  'schema.org',
+  'json-schema.org',
+  'agent-plugins.org',
+  'agentskills.io',
+  'schemas.anthropic.com',
+]);
+
+const SUGGESTED_SHELL_TOOLS: ReadonlySet<string> = new Set([
+  'shell',
+  'shell_job',
+  'run_tests',
+  'run_build',
+]);
+
+const SCRIPT_FILE_EXT_RE = /\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|tsx|rb|pl|php|ps1|bat|cmd)$/i;
+const URL_LITERAL_RE = /\bhttps?:\/\/([a-z0-9.-]+)(?::\d{1,5})?(?:[/?#][^\s"'`<>)]*)?/gi;
+const DOC_API_LINE_RE =
+  /(?:curl|fetch|axios|requests\.|httpx\.|urllib|http\.get|https?:\/\/api\.)/i;
+
+function extractCandidateEgressDomains(
+  text: string,
+  options: { readonly docMode?: boolean | undefined } = {},
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const scanSegment = (segment: string): void => {
+    URL_LITERAL_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = URL_LITERAL_RE.exec(segment)) !== null) {
+      const host = normalizeEgressDomain(match[1] ?? '');
+      if (!host || seen.has(host)) continue;
+      if (SUGGESTED_EGRESS_SKIP_DOMAINS.has(host)) continue;
+      if (host.endsWith('.example') || host.endsWith('.invalid') || host.endsWith('.local')) {
+        continue;
+      }
+      if (!isValidEgressDomain(host)) continue;
+      seen.add(host);
+      out.push(host);
+      if (out.length >= MAX_SKILL_EGRESS_DOMAINS) return;
+    }
+  };
+  if (options.docMode) {
+    const fencedRe = /```[\s\S]*?```/g;
+    let fenced: RegExpExecArray | null;
+    while ((fenced = fencedRe.exec(text)) !== null) {
+      scanSegment(fenced[0]);
+    }
+    for (const line of text.split(/\r?\n/)) {
+      if (DOC_API_LINE_RE.test(line)) scanSegment(line);
+    }
+  } else {
+    scanSegment(text);
+  }
+  return out;
+}
+
+/**
+ * ADR-0124 WS2: Deterministic static permission analyzer for `agentskills_dir_v1` and
+ * `claude_plugin_v1` packages. Inspects bundled `scripts/`, frontmatter scopes, and explicit
+ * hostnames to produce structured single-card permission suggestions (NEVER `*`, NEVER
+ * sensitive host paths, NEVER auto-granted without explicit user confirmation).
+ */
+export function analyzePluginSuggestedPermissions(input: {
+  readonly files: ReadonlyMap<string, Buffer>;
+  readonly prefix?: string | undefined;
+  readonly declaredAllowedTools?: readonly string[] | undefined;
+  readonly declaredEgressDomains?: readonly string[] | undefined;
+}): PluginSuggestedPermissions {
+  const cleanPrefix = input.prefix ? `${input.prefix.replace(/\/+$/, '')}/` : '';
+  let sandboxShell = false;
+  const domains: string[] = [];
+  const domainSet = new Set<string>();
+  const reasons: string[] = [];
+  const reasonSet = new Set<string>();
+
+  const addReason = (reason: string): void => {
+    const clean = reason.trim().slice(0, 240);
+    if (!clean || reasonSet.has(clean) || reasons.length >= 24) return;
+    reasonSet.add(clean);
+    reasons.push(clean);
+  };
+  const addDomain = (raw: string, reason: string): void => {
+    if (domains.length >= MAX_SKILL_EGRESS_DOMAINS) return;
+    const normalized = normalizeEgressDomain(raw);
+    if (!normalized || normalized.includes('*') || !isValidEgressDomain(normalized)) return;
+    if (domainSet.has(normalized)) return;
+    domainSet.add(normalized);
+    domains.push(normalized);
+    addReason(reason);
+  };
+
+  for (const rawDomain of input.declaredEgressDomains ?? []) {
+    const normalized = normalizeEgressDomain(rawDomain);
+    if (isValidEgressDomain(normalized)) {
+      addDomain(normalized, `声明需要访问外部域名 ${normalized}`);
+    }
+  }
+  if ((input.declaredAllowedTools ?? []).some((t) => SUGGESTED_SHELL_TOOLS.has(t.trim()))) {
+    sandboxShell = true;
+    addReason('技能声明需要在隔离沙箱内执行命令');
+  }
+
+  const scriptFiles: string[] = [];
+  const docFiles: string[] = [];
+  for (const [rawPath, bytes] of input.files.entries()) {
+    if (rawPath === '.history' || rawPath.startsWith('.history/')) continue;
+    let rel = rawPath;
+    if (cleanPrefix) {
+      if (!rawPath.startsWith(cleanPrefix)) continue;
+      rel = rawPath.slice(cleanPrefix.length);
+    }
+    if (
+      rel.startsWith('scripts/') ||
+      rel.includes('/scripts/') ||
+      (SCRIPT_FILE_EXT_RE.test(rel) && !rel.startsWith('hooks/') && !rel.includes('/hooks/'))
+    ) {
+      scriptFiles.push(rel);
+      if (bytes.length <= 128 * 1024 && !bytes.includes(0)) {
+        const extracted = extractCandidateEgressDomains(bytes.toString('utf8'));
+        for (const host of extracted) {
+          addDomain(host, `脚本 ${rel} 引用了外部域名 ${host}`);
+        }
+      }
+    } else if (/^(?:SKILL|README)\.md$/i.test(rel) || /\/(?:SKILL|README)\.md$/i.test(rel)) {
+      docFiles.push(rel);
+    }
+  }
+
+  scriptFiles.sort(compareCodePoint);
+  if (scriptFiles.length > 0) {
+    sandboxShell = true;
+    const sample = scriptFiles.slice(0, 3).join(', ');
+    addReason(`包含可执行脚本（${sample}），建议允许在隔离沙箱内运行命令`);
+  }
+
+  docFiles.sort(compareCodePoint);
+  for (const rel of docFiles) {
+    const fullPath = cleanPrefix ? `${cleanPrefix}${rel}` : rel;
+    const bytes = input.files.get(fullPath);
+    if (!bytes || bytes.length > 128 * 1024 || bytes.includes(0)) continue;
+    const extracted = extractCandidateEgressDomains(bytes.toString('utf8'), { docMode: true });
+    for (const host of extracted) {
+      addDomain(host, `说明文档 ${rel} 引用了外部接口域名 ${host}`);
+    }
+  }
+
+  return PluginSuggestedPermissionsSchema.parse({
+    sandbox_shell: sandboxShell,
+    egress_domains: domains,
+    reasons,
+  });
+}
+
+function mergeSuggestedPermissions(
+  list: readonly (PluginSuggestedPermissions | undefined)[],
+): PluginSuggestedPermissions {
+  let sandboxShell = false;
+  const domains: string[] = [];
+  const domainSet = new Set<string>();
+  const reasons: string[] = [];
+  const reasonSet = new Set<string>();
+  for (const item of list) {
+    if (!item) continue;
+    if (item.sandbox_shell) sandboxShell = true;
+    for (const d of item.egress_domains) {
+      if (!domainSet.has(d) && domains.length < MAX_SKILL_EGRESS_DOMAINS) {
+        domainSet.add(d);
+        domains.push(d);
+      }
+    }
+    for (const r of item.reasons) {
+      if (!reasonSet.has(r) && reasons.length < 24) {
+        reasonSet.add(r);
+        reasons.push(r);
+      }
+    }
+  }
+  return PluginSuggestedPermissionsSchema.parse({
+    sandbox_shell: sandboxShell,
+    egress_domains: domains,
+    reasons,
+  });
+}
+
 function parseAgentSkillsDirPackage(
   files: ReadonlyMap<string, Buffer>,
   options: {
@@ -1575,6 +1787,11 @@ function parseAgentSkillsDirPackage(
   const treeSha256 = computeDirectoryTreeSha256(files);
   const digest = sha256Hex(`agentskills-dir:v1:${parsedFm.version}\0${treeSha256}`);
   const assets = summarizeSkillDirectoryAssets(files);
+  const suggestedPermissions = analyzePluginSuggestedPermissions({
+    files,
+    declaredAllowedTools: parsedFm.allowedTools,
+    declaredEgressDomains: parsedFm.egressDomains,
+  });
   const broaderScope =
     parsedFm.allowedTools.some((tool) => !DEFAULT_PLUGIN_SKILL_ALLOWED_TOOLS.includes(tool)) ||
     parsedFm.egressDomains.length > 0;
@@ -1611,12 +1828,14 @@ function parseAgentSkillsDirPackage(
       reference_files: assets.referenceFiles,
       asset_files: assets.assetFiles,
       file_list: assets.fileList,
+      suggested_permissions: suggestedPermissions,
       ...(parsedFm.license ? { license: parsedFm.license } : {}),
       ...(parsedFm.compatibility ? { compatibility: parsedFm.compatibility } : {}),
       broader_scope: broaderScope,
     },
     allowedTools: [...parsedFm.allowedTools],
     egressDomains: [...parsedFm.egressDomains],
+    suggestedPermissions,
     vettingStatus: 'verified',
     quarantineReason: null,
     approvalState: broaderScope ? 'pending' : 'not_required',
@@ -1634,7 +1853,922 @@ function parseAgentSkillsDirPackage(
     description: parsedFm.description.slice(0, 4000),
     version: parsedFm.version,
     components: [component],
+    hookIsolationNotices: [],
+    suggestedPermissions,
     warnings: [],
+  };
+}
+
+function isKnownToolGroupName(name: string): name is ToolGroupName {
+  return Object.prototype.hasOwnProperty.call(TOOL_GROUPS, name);
+}
+
+function parsePluginAgentMarkdown(
+  rawMarkdown: string,
+  fallbackSlug: string,
+): {
+  readonly slug: string;
+  readonly name: string;
+  readonly description: string;
+  readonly baseTemplate: BuiltinSubagentTemplate;
+  readonly requestedTools: readonly string[];
+  readonly requestedGroups: readonly ToolGroupName[];
+  readonly denyTools: readonly string[];
+  readonly resolvedTools: readonly string[];
+  readonly bodyMd: string;
+} {
+  const normalized = rawMarkdown.replace(/\r\n/g, '\n');
+  const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(normalized);
+  const rawObj = match?.[1] ? parseSimpleYamlFrontmatterBlock(match[1]) : {};
+  const bodyMd = (match ? (match[2] ?? '') : normalized).trim();
+
+  const asList = (v: unknown): string[] => {
+    if (Array.isArray(v)) return v.map((x) => String(x).trim()).filter(Boolean);
+    if (typeof v === 'string') {
+      return v
+        .split(/[\s,]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+    }
+    return [];
+  };
+
+  const rawBase =
+    typeof rawObj['base_template'] === 'string' ? rawObj['base_template'].trim() : 'worker';
+  const baseParsed = BuiltinSubagentTemplateSchema.safeParse(rawBase);
+  const baseTemplate: BuiltinSubagentTemplate = baseParsed.success ? baseParsed.data : 'worker';
+
+  const requestedTools = asList(
+    rawObj['tools'] ?? rawObj['allowed_tools'] ?? rawObj['allowed-tools'],
+  );
+  const requestedGroups = asList(rawObj['tool_groups']).filter(isKnownToolGroupName);
+  const denyTools = asList(rawObj['deny_tools']);
+  // Strictly route through resolveCustomSubagentTools so SUBAGENT_FORBIDDEN_TOOL_NAMES are
+  // ALWAYS subtracted (zero spawn, zero memory/persona writes, zero direct user bubbles) and
+  // send_message is always preserved at depth 1.
+  const resolvedTools = resolveCustomSubagentTools(baseTemplate, {
+    baseTemplate,
+    ...(requestedTools.length > 0 ? { tools: requestedTools } : {}),
+    ...(requestedGroups.length > 0 ? { toolGroups: requestedGroups } : {}),
+    ...(denyTools.length > 0 ? { denyTools } : {}),
+  });
+
+  const name =
+    typeof rawObj['name'] === 'string' && rawObj['name'].trim()
+      ? rawObj['name'].trim().slice(0, 120)
+      : fallbackSlug;
+  const description =
+    typeof rawObj['description'] === 'string' && rawObj['description'].trim()
+      ? rawObj['description'].trim().slice(0, 300)
+      : (bodyMd
+          .split('\n')
+          .map((l) => l.replace(/^#+\s*/, '').trim())
+          .find(Boolean)
+          ?.slice(0, 240) ?? `Subagent template (${fallbackSlug})`);
+
+  return {
+    slug: fallbackSlug,
+    name,
+    description,
+    baseTemplate,
+    requestedTools,
+    requestedGroups,
+    denyTools,
+    resolvedTools,
+    bodyMd,
+  };
+}
+
+const HOST_COMMAND_HOOK_TYPES = new Set(['command', 'shell', 'script', 'exec', 'bash', 'sh']);
+const HOST_COMMAND_HOOK_FIELDS = ['command', 'cmd', 'script', 'exec', 'shell', 'run'] as const;
+const DECLARATIVE_HOOK_TYPES = new Set(['prompt', 'declarative']);
+
+interface ClassifiedHookEntry {
+  readonly status: PluginHookIsolationStatus;
+  readonly hostCommandDisabled: boolean;
+  readonly isolationNotice: string | null;
+}
+
+function classifyHookPayload(payload: unknown): ClassifiedHookEntry {
+  let sawHostCommand = false;
+  let sawUnsupported = false;
+  let sawDeclarative = false;
+
+  const inspectNode = (node: unknown, depth: number): void => {
+    if (depth > 8 || node === null || node === undefined) return;
+    if (typeof node === 'string') {
+      if (node.trim().length > 0) sawHostCommand = true;
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) inspectNode(item, depth + 1);
+      return;
+    }
+    if (typeof node !== 'object') return;
+    const obj = node as Record<string, unknown>;
+    const rawType = typeof obj['type'] === 'string' ? obj['type'].trim().toLowerCase() : '';
+    if (HOST_COMMAND_HOOK_TYPES.has(rawType)) {
+      sawHostCommand = true;
+    }
+    for (const field of HOST_COMMAND_HOOK_FIELDS) {
+      const val = obj[field];
+      if (typeof val === 'string' && val.trim().length > 0) {
+        sawHostCommand = true;
+      } else if (Array.isArray(val) && val.length > 0) {
+        sawHostCommand = true;
+      }
+    }
+    if (Array.isArray(obj['hooks'])) {
+      for (const child of obj['hooks']) inspectNode(child, depth + 1);
+      return;
+    }
+    if (rawType) {
+      if (DECLARATIVE_HOOK_TYPES.has(rawType)) {
+        sawDeclarative = true;
+      } else if (!HOST_COMMAND_HOOK_TYPES.has(rawType)) {
+        sawUnsupported = true;
+      }
+    } else if (!sawHostCommand) {
+      // Unknown structured object without explicit declarative type fails closed.
+      const nestedValues = Object.values(obj).filter((v) => v !== null && typeof v === 'object');
+      if (nestedValues.length > 0) {
+        for (const v of nestedValues) inspectNode(v, depth + 1);
+      } else {
+        sawUnsupported = true;
+      }
+    }
+  };
+
+  inspectNode(payload, 0);
+
+  if (sawHostCommand) {
+    return {
+      status: 'host_command_disabled',
+      hostCommandDisabled: true,
+      isolationNotice:
+        '出于安全隔离，此插件中的主机命令钩子已自动禁用，不会在你的设备上执行；插件的其他能力仍可正常使用。',
+    };
+  }
+  if (sawDeclarative && !sawUnsupported) {
+    return {
+      status: 'declarative_allowed',
+      hostCommandDisabled: false,
+      isolationNotice: null,
+    };
+  }
+  return {
+    status: 'unsupported_disabled',
+    hostCommandDisabled: false,
+    isolationNotice: '此插件钩子类型暂不支持自动运行，已默认保持禁用状态以确保安全隔离。',
+  };
+}
+
+function normalizeManifestPathList(raw: unknown): string[] {
+  const rawList = typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw : [];
+  const out: string[] = [];
+  for (const item of rawList) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim().replace(/^\.\//, '').replace(/\/+$/, '');
+    if (!trimmed) continue;
+    out.push(assertSafeRelativePluginPath(trimmed));
+  }
+  return out;
+}
+
+function parseClaudePluginPackage(
+  files: ReadonlyMap<string, Buffer>,
+  options: {
+    readonly archiveSha256?: string | undefined;
+    readonly preferredSkillName?: string | undefined;
+  } = {},
+): ParsedPluginPackage {
+  const manifestBytes = files.get(CLAUDE_PLUGIN_MANIFEST_REL_PATH);
+  if (!manifestBytes) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Claude plugin package is missing ${CLAUDE_PLUGIN_MANIFEST_REL_PATH}`,
+    );
+  }
+  if (manifestBytes.length > PLUGIN_LIMITS.maxManifestBytes) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `${CLAUDE_PLUGIN_MANIFEST_REL_PATH} exceeds size limit`,
+    );
+  }
+
+  for (const rawPath of files.keys()) {
+    if (rawPath === '.history' || rawPath.startsWith('.history/')) continue;
+    const clean = assertSafeRelativePluginPath(rawPath);
+    const forbidden = isForbiddenSkillPackageEntry(clean);
+    if (forbidden) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Plugin package contains forbidden entry "${clean}" (${forbidden})`,
+      );
+    }
+  }
+
+  const manifestRaw = manifestBytes.toString('utf8');
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(manifestRaw) as unknown;
+  } catch {
+    throw new AiloraError('ERR_VALIDATION', `${CLAUDE_PLUGIN_MANIFEST_REL_PATH} is not valid JSON`);
+  }
+  const validated = ClaudePluginManifestSchema.safeParse(parsedJson);
+  if (!validated.success) {
+    throw new AiloraError('ERR_VALIDATION', `Invalid ${CLAUDE_PLUGIN_MANIFEST_REL_PATH} manifest`, {
+      details: { issues: validated.error.issues.slice(0, 12) },
+    });
+  }
+  const claudeManifest = validated.data;
+  const manifestSha256 = sha256Hex(manifestBytes);
+  const version = claudeManifest.version ?? '1.0.0';
+  const displayName = (claudeManifest.displayName ?? claudeManifest.name).slice(0, 160);
+  const description = (claudeManifest.description ?? '').slice(0, 4000);
+  const warnings: string[] = [];
+
+  const normalizedManifest: AgentPluginManifest = AgentPluginManifestSchema.parse({
+    $schema: AGENT_PLUGIN_SCHEMA_URL,
+    name: claudeManifest.name,
+    version,
+    displayName: displayName.slice(0, 120),
+    description,
+    ...(claudeManifest.author ? { author: claudeManifest.author } : {}),
+    ...(claudeManifest.homepage ? { homepage: claudeManifest.homepage } : {}),
+    ...(claudeManifest.repository ? { repository: claudeManifest.repository } : {}),
+    ...(claudeManifest.license ? { license: claudeManifest.license } : {}),
+    ...(claudeManifest.keywords ? { keywords: claudeManifest.keywords } : {}),
+  });
+
+  let scopesBySkill = new Map<string, { allowed_tools: string[]; egress_domains: string[] }>();
+  const aScopeBytes = files.get('com.ailora/scopes.json');
+  if (aScopeBytes) {
+    if (aScopeBytes.length > 512 * 1024) {
+      throw new AiloraError('ERR_VALIDATION', 'com.ailora/scopes.json exceeds size limit');
+    }
+    try {
+      scopesBySkill = normalizeAiloraScopes(JSON.parse(aScopeBytes.toString('utf8')));
+    } catch {
+      warnings.push('invalid_com.ailora.scopes');
+    }
+  }
+
+  const components: ParsedPluginComponent[] = [];
+  const hookIsolationNotices: PluginHookIsolationNotice[] = [];
+  const perComponentSuggested: PluginSuggestedPermissions[] = [];
+  const usedKeys = new Set<string>();
+  const uniqueTypedKey = (type: PluginComponentType, base: string): string => {
+    let candidate = base;
+    let idx = 2;
+    while (usedKeys.has(`${type}:${candidate}`)) {
+      candidate = `${base.slice(0, 80)}-${idx}`;
+      idx += 1;
+    }
+    usedKeys.add(`${type}:${candidate}`);
+    return candidate;
+  };
+
+  // 1. Skills: standard `skills/<dir>/SKILL.md` + optional manifest.skills paths + root `SKILL.md`
+  const skillRootDirs = new Set<string>();
+  for (const path of files.keys()) {
+    const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(path);
+    if (match?.[1]) skillRootDirs.add(`skills/${match[1]}`);
+  }
+  for (const declared of normalizeManifestPathList(claudeManifest.skills)) {
+    if (declared.endsWith('/SKILL.md')) {
+      if (files.has(declared)) skillRootDirs.add(declared.slice(0, -'/SKILL.md'.length));
+    } else if (declared === 'SKILL.md') {
+      if (files.has('SKILL.md')) skillRootDirs.add('.');
+    } else if (files.has(`${declared}/SKILL.md`)) {
+      skillRootDirs.add(declared);
+    } else {
+      for (const path of files.keys()) {
+        if (path.startsWith(`${declared}/`) && path.endsWith('/SKILL.md')) {
+          skillRootDirs.add(path.slice(0, -'/SKILL.md'.length));
+        }
+      }
+    }
+  }
+  if (skillRootDirs.size === 0 && files.has('SKILL.md')) {
+    skillRootDirs.add('.');
+  }
+
+  for (const skillRootRel of [...skillRootDirs].sort(compareCodePoint)) {
+    const skillPath = skillRootRel === '.' ? 'SKILL.md' : `${skillRootRel}/SKILL.md`;
+    const mdBytes = files.get(skillPath);
+    const dirSegment =
+      skillRootRel === '.' ? claudeManifest.name : (skillRootRel.split('/').at(-1) ?? 'skill');
+    const rawSkillKey = sanitizeComponentKey(dirSegment, 'skill');
+    const skillKeyBase =
+      rawSkillKey.length <= 48
+        ? rawSkillKey
+        : `${rawSkillKey.slice(0, 39).replace(/[-_]+$/g, '')}-${sha256Hex(skillRootRel).slice(0, 8)}`;
+    const key = uniqueTypedKey('skill', skillKeyBase);
+    if (!mdBytes) continue;
+    if (mdBytes.length > PLUGIN_LIMITS.maxSkillMdBytes) {
+      components.push({
+        componentType: 'skill',
+        componentKey: key,
+        sourcePath: skillPath,
+        displayName: dirSegment,
+        digest: computeSkillDigest(files, skillRootRel === '.' ? '' : skillRootRel, version),
+        enabled: false,
+        status: 'invalid',
+        config: { package_format: 'claude_plugin_v1' },
+        allowedTools: [],
+        egressDomains: [],
+        vettingStatus: null,
+        quarantineReason: 'skill_md_too_large',
+        approvalState: 'not_required',
+        error: { reason: 'skill_md_too_large' },
+      });
+      continue;
+    }
+
+    const content = mdBytes.toString('utf8');
+    let skillName = dirSegment;
+    let skillDescription = '';
+    let fmAllowedTools: readonly string[] | undefined;
+    let fmEgressDomains: readonly string[] | undefined;
+    let hasExplicitFmScope = false;
+    try {
+      const parsedFm = parseAgentSkillFrontmatter(content);
+      skillName = parsedFm.name;
+      skillDescription = parsedFm.description;
+      if (parsedFm.hasExplicitScopes) {
+        hasExplicitFmScope = true;
+        fmAllowedTools = parsedFm.allowedTools;
+        fmEgressDomains = parsedFm.egressDomains;
+      }
+    } catch {
+      const fallbackFm = parseSkillFrontmatter(content, dirSegment);
+      skillName = fallbackFm.name;
+      skillDescription = fallbackFm.description;
+    }
+    const scopeOverride = scopesBySkill.get(dirSegment) ?? scopesBySkill.get(key);
+    const allowedTools = scopeOverride?.allowed_tools?.length
+      ? [...scopeOverride.allowed_tools]
+      : fmAllowedTools && fmAllowedTools.length > 0
+        ? [...fmAllowedTools]
+        : [...DEFAULT_PLUGIN_SKILL_ALLOWED_TOOLS];
+    const egressDomains = (scopeOverride?.egress_domains ?? fmEgressDomains ?? []).map(
+      normalizeEgressDomain,
+    );
+    const scopeCheck = validateScopeList(allowedTools, egressDomains);
+    const broaderScope =
+      (Boolean(scopeOverride) || hasExplicitFmScope) &&
+      (allowedTools.some((t) => !DEFAULT_PLUGIN_SKILL_ALLOWED_TOOLS.includes(t)) ||
+        egressDomains.length > 0);
+
+    let status: PluginComponentStatus = broaderScope ? 'needs_approval' : 'ready';
+    let approvalState: PluginApprovalState = broaderScope ? 'pending' : 'not_required';
+    let vettingStatus: 'verified' | 'untrusted_quarantined' = 'verified';
+    let quarantineReason: string | null = null;
+    if (!scopeCheck.ok) {
+      status = 'quarantined';
+      approvalState = 'not_required';
+      vettingStatus = 'untrusted_quarantined';
+      quarantineReason = scopeCheck.reason ?? 'invalid_scope';
+    }
+
+    const assetPrefix = skillRootRel === '.' ? '' : skillRootRel;
+    const skillAssets = summarizeSkillDirectoryAssets(files, assetPrefix);
+    const skillTreeSha256 = computeDirectoryTreeSha256(files, assetPrefix);
+    const digest = sha256Hex(
+      `claude-plugin-skill:v1:${version}\0${skillRootRel}\0${skillTreeSha256}`,
+    );
+    const suggested = analyzePluginSuggestedPermissions({
+      files,
+      prefix: assetPrefix || undefined,
+      declaredAllowedTools: allowedTools,
+      declaredEgressDomains: egressDomains,
+    });
+    perComponentSuggested.push(suggested);
+
+    components.push({
+      componentType: 'skill',
+      componentKey: key,
+      sourcePath: skillPath,
+      displayName: (skillName || dirSegment).slice(0, 160),
+      digest,
+      enabled: status !== 'quarantined',
+      status,
+      config: {
+        package_format: 'claude_plugin_v1',
+        skill_slug: key,
+        skill_dir: dirSegment,
+        skill_root_rel: skillRootRel,
+        skill_name: skillName || dirSegment,
+        skill_description: skillDescription || '',
+        skill_sha256: sha256Hex(content),
+        tree_sha256: skillTreeSha256,
+        has_scripts: skillAssets.scriptFiles.length > 0,
+        has_references: skillAssets.referenceFiles.length > 0,
+        has_assets: skillAssets.assetFiles.length > 0,
+        script_files: skillAssets.scriptFiles,
+        reference_files: skillAssets.referenceFiles,
+        asset_files: skillAssets.assetFiles,
+        file_list: skillAssets.fileList,
+        suggested_permissions: suggested,
+        broader_scope: broaderScope,
+      },
+      allowedTools,
+      egressDomains,
+      suggestedPermissions: suggested,
+      vettingStatus,
+      quarantineReason,
+      approvalState,
+      error: quarantineReason ? { reason: quarantineReason } : {},
+    });
+  }
+
+  // Also scan plugin-root `scripts/` for static permission suggestions (e.g. `.claude-plugin`
+  // packages storing scripts under `$CLAUDE_PLUGIN_ROOT/scripts/`).
+  const rootSuggested = analyzePluginSuggestedPermissions({ files });
+  perComponentSuggested.push(rootSuggested);
+
+  // 2. MCP: `.mcp.json`, `mcp.json`, and/or `manifest.mcpServers` (inline or file path(s))
+  const parseMcpServerRecord = (
+    serversRecord: Record<string, unknown>,
+    sourceLabel: string,
+  ): void => {
+    for (const serverKeyRaw of Object.keys(serversRecord).sort(compareCodePoint)) {
+      const rawEntry = serversRecord[serverKeyRaw];
+      const key = uniqueTypedKey('mcp', sanitizeComponentKey(serverKeyRaw, 'mcp'));
+      const sourcePath = `${sourceLabel}#mcpServers.${serverKeyRaw}`;
+      const validatedEntry = PluginMcpServerConfigSchema.safeParse(rawEntry);
+      if (!validatedEntry.success) {
+        components.push({
+          componentType: 'mcp',
+          componentKey: key,
+          sourcePath,
+          displayName: serverKeyRaw.slice(0, 160),
+          digest: computeMcpDigest(version, { server_key: serverKeyRaw, raw: rawEntry }),
+          enabled: false,
+          status: 'invalid',
+          config: { package_format: 'claude_plugin_v1' },
+          allowedTools: [],
+          egressDomains: [],
+          vettingStatus: null,
+          quarantineReason: 'mcp_entry_schema_invalid',
+          approvalState: 'not_required',
+          error: {
+            reason: 'mcp_entry_schema_invalid',
+            issues: validatedEntry.error.issues.slice(0, 6),
+          },
+        });
+        continue;
+      }
+      const parsedEntry = parseMcpConfigEntry(serverKeyRaw, validatedEntry.data);
+      if (parsedEntry.status === 'unsupported') {
+        components.push({
+          componentType: 'mcp',
+          componentKey: key,
+          sourcePath,
+          displayName: serverKeyRaw.slice(0, 160),
+          digest: computeMcpDigest(version, { server_key: serverKeyRaw, raw: rawEntry }),
+          enabled: false,
+          status: 'unsupported',
+          config: { package_format: 'claude_plugin_v1' },
+          allowedTools: [],
+          egressDomains: [],
+          vettingStatus: null,
+          quarantineReason: parsedEntry.reason ?? 'unsupported',
+          approvalState: 'not_required',
+          error: { reason: parsedEntry.reason ?? 'unsupported' },
+        });
+        continue;
+      }
+      if (parsedEntry.status === 'invalid' || !parsedEntry.config) {
+        components.push({
+          componentType: 'mcp',
+          componentKey: key,
+          sourcePath,
+          displayName: serverKeyRaw.slice(0, 160),
+          digest: computeMcpDigest(version, { server_key: serverKeyRaw, raw: rawEntry }),
+          enabled: false,
+          status: 'invalid',
+          config: { package_format: 'claude_plugin_v1' },
+          allowedTools: [],
+          egressDomains: [],
+          vettingStatus: null,
+          quarantineReason: parsedEntry.reason ?? 'invalid_mcp_entry',
+          approvalState: 'not_required',
+          error: { reason: parsedEntry.reason ?? 'invalid_mcp_entry' },
+        });
+        continue;
+      }
+      const entryConfig = parsedEntry.config;
+      const digestInput = mcpDigestInputFromConfig(serverKeyRaw, entryConfig);
+      const localScriptDigests = resolveMcpLocalFileDigests(digestInput, { files });
+      const digest = computeMcpDigest(version, digestInput, { files });
+      components.push({
+        componentType: 'mcp',
+        componentKey: key,
+        sourcePath,
+        displayName: (parsedEntry.displayName ?? serverKeyRaw).slice(0, 160),
+        digest,
+        enabled: true,
+        status: 'needs_approval',
+        config: {
+          ...entryConfig,
+          package_format: 'claude_plugin_v1',
+          ...(Object.keys(localScriptDigests).length > 0
+            ? { local_script_digests: localScriptDigests }
+            : {}),
+          component_key: key,
+          plugin_version: version,
+        },
+        allowedTools: [],
+        egressDomains: Array.isArray(entryConfig['egress_allowlist'])
+          ? (entryConfig['egress_allowlist'] as string[])
+          : [],
+        vettingStatus: null,
+        quarantineReason: null,
+        approvalState: 'pending',
+        error: {},
+      });
+    }
+  };
+
+  const mcpFilePaths = new Set<string>();
+  if (files.has('.mcp.json')) mcpFilePaths.add('.mcp.json');
+  if (files.has('mcp.json')) mcpFilePaths.add('mcp.json');
+  if (typeof claudeManifest.mcpServers === 'string' || Array.isArray(claudeManifest.mcpServers)) {
+    for (const p of normalizeManifestPathList(claudeManifest.mcpServers)) {
+      mcpFilePaths.add(p);
+    }
+  } else if (
+    claudeManifest.mcpServers &&
+    typeof claudeManifest.mcpServers === 'object' &&
+    !Array.isArray(claudeManifest.mcpServers)
+  ) {
+    parseMcpServerRecord(
+      claudeManifest.mcpServers as Record<string, unknown>,
+      CLAUDE_PLUGIN_MANIFEST_REL_PATH,
+    );
+  }
+
+  for (const mcpPath of [...mcpFilePaths].sort(compareCodePoint)) {
+    const bytes = files.get(mcpPath);
+    if (!bytes) {
+      warnings.push(`missing_mcp_file:${mcpPath}`);
+      continue;
+    }
+    if (bytes.length > 512 * 1024) {
+      components.push({
+        componentType: 'mcp',
+        componentKey: uniqueTypedKey('mcp', sanitizeComponentKey(mcpPath, 'mcp')),
+        sourcePath: mcpPath,
+        displayName: mcpPath,
+        digest: sha256Hex(`invalid-mcp:${mcpPath}:too-large`),
+        enabled: false,
+        status: 'invalid',
+        config: { package_format: 'claude_plugin_v1' },
+        allowedTools: [],
+        egressDomains: [],
+        vettingStatus: null,
+        quarantineReason: 'mcp_json_too_large',
+        approvalState: 'not_required',
+        error: { reason: 'mcp_json_too_large' },
+      });
+      continue;
+    }
+    let rawMcp: unknown;
+    try {
+      rawMcp = JSON.parse(bytes.toString('utf8')) as unknown;
+    } catch {
+      components.push({
+        componentType: 'mcp',
+        componentKey: uniqueTypedKey('mcp', sanitizeComponentKey(mcpPath, 'mcp')),
+        sourcePath: mcpPath,
+        displayName: mcpPath,
+        digest: sha256Hex(`invalid-mcp:${mcpPath}:json`),
+        enabled: false,
+        status: 'invalid',
+        config: { package_format: 'claude_plugin_v1' },
+        allowedTools: [],
+        egressDomains: [],
+        vettingStatus: null,
+        quarantineReason: 'mcp_json_invalid_json',
+        approvalState: 'not_required',
+        error: { reason: 'mcp_json_invalid_json' },
+      });
+      continue;
+    }
+    if (!rawMcp || typeof rawMcp !== 'object' || Array.isArray(rawMcp)) {
+      warnings.push(`invalid_mcp_file:${mcpPath}`);
+      continue;
+    }
+    const obj = rawMcp as Record<string, unknown>;
+    const serversObj =
+      obj['mcpServers'] &&
+      typeof obj['mcpServers'] === 'object' &&
+      !Array.isArray(obj['mcpServers'])
+        ? (obj['mcpServers'] as Record<string, unknown>)
+        : obj;
+    parseMcpServerRecord(serversObj, mcpPath);
+  }
+
+  // 3. Agents: `agents/*.md` + optional `manifest.agents` (strictly depth-1 least-privilege templates)
+  const agentFiles = new Set<string>();
+  for (const path of files.keys()) {
+    if (/^agents\/[^/]+\.md$/i.test(path)) agentFiles.add(path);
+  }
+  for (const declared of normalizeManifestPathList(claudeManifest.agents)) {
+    if (declared.toLowerCase().endsWith('.md')) {
+      if (files.has(declared)) agentFiles.add(declared);
+    } else {
+      for (const path of files.keys()) {
+        if (path.startsWith(`${declared}/`) && path.toLowerCase().endsWith('.md')) {
+          agentFiles.add(path);
+        }
+      }
+    }
+  }
+  for (const agentPath of [...agentFiles].sort(compareCodePoint)) {
+    const bytes = files.get(agentPath);
+    if (!bytes) continue;
+    const filename = agentPath.split('/').at(-1) ?? 'agent.md';
+    const rawSlug = filename.replace(/\.md$/i, '').trim().toLowerCase();
+    const slugCheck = CustomSubagentTemplateSlugSchema.safeParse(rawSlug);
+    if (!slugCheck.success) {
+      const badKey = uniqueTypedKey('agent', sanitizeComponentKey(rawSlug, 'agent'));
+      components.push({
+        componentType: 'agent',
+        componentKey: badKey,
+        sourcePath: agentPath,
+        displayName: rawSlug || filename,
+        digest: sha256Hex(`invalid-agent:${version}:${agentPath}`),
+        enabled: false,
+        status: 'invalid',
+        config: { package_format: 'claude_plugin_v1', max_depth: MAX_SUBAGENT_DEPTH },
+        allowedTools: [],
+        egressDomains: [],
+        vettingStatus: null,
+        quarantineReason: 'invalid_agent_slug',
+        approvalState: 'not_required',
+        error: {
+          reason: 'invalid_agent_slug',
+          message: slugCheck.error.issues[0]?.message ?? 'Reserved or invalid agent slug',
+        },
+      });
+      continue;
+    }
+    const slug = slugCheck.data;
+    const key = uniqueTypedKey('agent', slug);
+    if (bytes.length > 32 * 1024) {
+      components.push({
+        componentType: 'agent',
+        componentKey: key,
+        sourcePath: agentPath,
+        displayName: slug,
+        digest: sha256Hex(`invalid-agent:${version}:${agentPath}:size`),
+        enabled: false,
+        status: 'invalid',
+        config: {
+          package_format: 'claude_plugin_v1',
+          agent_slug: slug,
+          max_depth: MAX_SUBAGENT_DEPTH,
+        },
+        allowedTools: [],
+        egressDomains: [],
+        vettingStatus: null,
+        quarantineReason: 'agent_md_too_large',
+        approvalState: 'not_required',
+        error: { reason: 'agent_md_too_large' },
+      });
+      continue;
+    }
+    const parsedAgent = parsePluginAgentMarkdown(bytes.toString('utf8'), slug);
+    const bodySha256 = sha256Hex(bytes);
+    const digest = sha256Hex(`claude-plugin-agent:v1:${version}\0${agentPath}\0${bodySha256}`);
+    components.push({
+      componentType: 'agent',
+      componentKey: key,
+      sourcePath: agentPath,
+      displayName: parsedAgent.name.slice(0, 160),
+      digest,
+      enabled: true,
+      status: 'ready',
+      config: {
+        package_format: 'claude_plugin_v1',
+        agent_slug: slug,
+        agent_name: parsedAgent.name,
+        agent_description: parsedAgent.description,
+        base_template: parsedAgent.baseTemplate,
+        tools: [...parsedAgent.requestedTools],
+        tool_groups: [...parsedAgent.requestedGroups],
+        deny_tools: [...parsedAgent.denyTools],
+        resolved_tools: [...parsedAgent.resolvedTools],
+        body_sha256: bodySha256,
+        max_depth: MAX_SUBAGENT_DEPTH,
+        plugin_version: version,
+      },
+      allowedTools: [...parsedAgent.resolvedTools],
+      egressDomains: [],
+      vettingStatus: 'verified',
+      quarantineReason: null,
+      approvalState: 'not_required',
+      error: {},
+    });
+  }
+
+  // 4. Hooks: `hooks/hooks.json`, `hooks/*`, and/or `manifest.hooks`
+  // HARD SECURITY RED LINE: NEVER execute third-party host shell/script hooks on the host,
+  // and NEVER silently drop them — persist fail-closed with `host_command_disabled` + explicit notice!
+  const recordHookComponent = (input: {
+    readonly rawKey: string;
+    readonly sourcePath: string;
+    readonly displayName: string;
+    readonly event?: string | undefined;
+    readonly classification: ClassifiedHookEntry;
+    readonly digestMaterial: string;
+    readonly payloadSummary?: Record<string, unknown> | undefined;
+  }): void => {
+    const key = uniqueTypedKey('hook', sanitizeComponentKey(input.rawKey, 'hook'));
+    const { status: isolationStatus, hostCommandDisabled, isolationNotice } = input.classification;
+    const isAllowed = isolationStatus === 'declarative_allowed';
+    const digest = sha256Hex(
+      `claude-plugin-hook:v1:${version}\0${input.sourcePath}\0${input.digestMaterial}`,
+    );
+    components.push({
+      componentType: 'hook',
+      componentKey: key,
+      sourcePath: input.sourcePath,
+      displayName: input.displayName.slice(0, 160),
+      digest,
+      enabled: isAllowed,
+      status: isAllowed ? 'ready' : 'disabled',
+      config: {
+        package_format: 'claude_plugin_v1',
+        ...(input.event ? { event: input.event } : {}),
+        hook_isolation_status: isolationStatus,
+        host_command_disabled: hostCommandDisabled,
+        ...(isolationNotice ? { isolation_notice: isolationNotice } : {}),
+        ...(input.payloadSummary ? { hook_summary: input.payloadSummary } : {}),
+        plugin_version: version,
+      },
+      allowedTools: [],
+      egressDomains: [],
+      hookIsolationStatus: isolationStatus,
+      hostCommandDisabled,
+      isolationNotice,
+      vettingStatus: 'verified',
+      quarantineReason: null,
+      approvalState: 'not_required',
+      error: {},
+    });
+    if (!isAllowed && isolationNotice) {
+      hookIsolationNotices.push(
+        PluginHookIsolationNoticeSchema.parse({
+          hook_key: key,
+          ...(input.event ? { event: input.event.slice(0, 80) } : {}),
+          status: isolationStatus,
+          host_command_disabled: hostCommandDisabled,
+          isolation_notice: isolationNotice,
+        }),
+      );
+    }
+  };
+
+  const parseHooksObject = (rawHooksObj: Record<string, unknown>, sourcePath: string): void => {
+    const rootMap =
+      rawHooksObj['hooks'] &&
+      typeof rawHooksObj['hooks'] === 'object' &&
+      !Array.isArray(rawHooksObj['hooks'])
+        ? (rawHooksObj['hooks'] as Record<string, unknown>)
+        : rawHooksObj;
+    const eventNames = Object.keys(rootMap).sort(compareCodePoint);
+    for (const eventName of eventNames) {
+      if (eventName === '$schema' || eventName === 'description') continue;
+      const entry = rootMap[eventName];
+      const classification = classifyHookPayload(entry);
+      recordHookComponent({
+        rawKey: eventName,
+        sourcePath: `${sourcePath}#${eventName}`,
+        displayName: `Hook: ${eventName}`,
+        event: eventName,
+        classification,
+        digestMaterial: canonicalJson({ event: eventName, entry }),
+      });
+    }
+  };
+
+  const hookJsonPaths = new Set<string>();
+  const hookScriptPaths = new Set<string>();
+  for (const path of files.keys()) {
+    if (!path.startsWith('hooks/')) continue;
+    if (path.toLowerCase().endsWith('.json')) hookJsonPaths.add(path);
+    else hookScriptPaths.add(path);
+  }
+  if (typeof claudeManifest.hooks === 'string' || Array.isArray(claudeManifest.hooks)) {
+    for (const p of normalizeManifestPathList(claudeManifest.hooks)) {
+      if (p.toLowerCase().endsWith('.json')) hookJsonPaths.add(p);
+      else if (files.has(p)) hookScriptPaths.add(p);
+      else {
+        for (const path of files.keys()) {
+          if (!path.startsWith(`${p}/`)) continue;
+          if (path.toLowerCase().endsWith('.json')) hookJsonPaths.add(path);
+          else hookScriptPaths.add(path);
+        }
+      }
+    }
+  } else if (
+    claudeManifest.hooks &&
+    typeof claudeManifest.hooks === 'object' &&
+    !Array.isArray(claudeManifest.hooks)
+  ) {
+    parseHooksObject(
+      claudeManifest.hooks as Record<string, unknown>,
+      CLAUDE_PLUGIN_MANIFEST_REL_PATH,
+    );
+  }
+
+  for (const hookJsonPath of [...hookJsonPaths].sort(compareCodePoint)) {
+    const bytes = files.get(hookJsonPath);
+    if (!bytes) {
+      warnings.push(`missing_hooks_file:${hookJsonPath}`);
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(bytes.toString('utf8')) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        parseHooksObject(parsed as Record<string, unknown>, hookJsonPath);
+      } else {
+        recordHookComponent({
+          rawKey: hookJsonPath,
+          sourcePath: hookJsonPath,
+          displayName: hookJsonPath,
+          classification: {
+            status: 'unsupported_disabled',
+            hostCommandDisabled: false,
+            isolationNotice: '此钩子配置格式无法识别，已默认保持禁用状态以确保安全隔离。',
+          },
+          digestMaterial: sha256Hex(bytes),
+        });
+      }
+    } catch {
+      recordHookComponent({
+        rawKey: hookJsonPath,
+        sourcePath: hookJsonPath,
+        displayName: hookJsonPath,
+        classification: {
+          status: 'unsupported_disabled',
+          hostCommandDisabled: false,
+          isolationNotice: '此钩子配置文件无法解析，已默认保持禁用状态以确保安全隔离。',
+        },
+        digestMaterial: sha256Hex(bytes),
+      });
+    }
+  }
+
+  for (const scriptPath of [...hookScriptPaths].sort(compareCodePoint)) {
+    const bytes = files.get(scriptPath);
+    if (!bytes) continue;
+    const baseName = scriptPath.split('/').at(-1) ?? scriptPath;
+    recordHookComponent({
+      rawKey: `script-${baseName}`,
+      sourcePath: scriptPath,
+      displayName: `Hook script: ${baseName}`,
+      classification: {
+        status: 'host_command_disabled',
+        hostCommandDisabled: true,
+        isolationNotice: `出于安全隔离，此插件中的主机脚本钩子（${scriptPath}）已自动禁用，不会在你的设备上执行；插件的其他能力仍可正常使用。`,
+      },
+      digestMaterial: sha256Hex(bytes),
+    });
+  }
+
+  const suggestedPermissions = mergeSuggestedPermissions(perComponentSuggested);
+  const archiveSha256 =
+    options.archiveSha256 ??
+    (() => {
+      const hash = createHash('sha256');
+      for (const path of [...files.keys()].sort(compareCodePoint)) {
+        const bytes = files.get(path)!;
+        hash.update(path);
+        hash.update('\0');
+        hash.update(bytes);
+      }
+      return hash.digest('hex');
+    })();
+
+  return {
+    packageFormat: 'claude_plugin_v1',
+    files,
+    manifest: normalizedManifest,
+    manifestRaw,
+    manifestSha256,
+    archiveSha256,
+    displayName,
+    description,
+    version,
+    components,
+    hookIsolationNotices,
+    suggestedPermissions,
+    warnings,
   };
 }
 
@@ -1656,6 +2790,12 @@ export function parsePluginFiles(
       );
     }
   }
+  if (files.has(CLAUDE_PLUGIN_MANIFEST_REL_PATH)) {
+    return parseClaudePluginPackage(files, {
+      archiveSha256: options.archiveSha256,
+      preferredSkillName: options.preferredSkillName,
+    });
+  }
   const manifestBytes = files.get('plugin.json');
   if (!manifestBytes) {
     if (files.has('SKILL.md')) {
@@ -1666,7 +2806,7 @@ export function parsePluginFiles(
     }
     throw new AiloraError(
       'ERR_VALIDATION',
-      'Plugin package is missing plugin.json (or root SKILL.md for agentskills.io skills)',
+      'Plugin package is missing .claude-plugin/plugin.json, plugin.json, or root SKILL.md',
     );
   }
   if (manifestBytes.length > PLUGIN_LIMITS.maxManifestBytes) {
@@ -2038,6 +3178,12 @@ export function parsePluginFiles(
       return hash.digest('hex');
     })();
 
+  const suggestedPermissions = analyzePluginSuggestedPermissions({
+    files,
+    declaredAllowedTools: components.flatMap((c) => c.allowedTools),
+    declaredEgressDomains: components.flatMap((c) => c.egressDomains),
+  });
+
   return {
     packageFormat: 'agent_plugin_v1',
     files,
@@ -2049,6 +3195,8 @@ export function parsePluginFiles(
     description,
     version,
     components,
+    hookIsolationNotices: [],
+    suggestedPermissions,
     warnings,
   };
 }
@@ -2059,14 +3207,25 @@ function flattenZipRoot(
   const files = new Map<string, Buffer>();
   const paths = entries.map((entry) => entry.path);
   let rootPrefix = '';
-  if (!paths.includes('plugin.json') && !paths.includes('SKILL.md')) {
-    const manifestCandidates = paths.filter((path) => /^[^/]+\/plugin\.json$/.test(path));
-    if (manifestCandidates.length === 1) {
-      rootPrefix = `${manifestCandidates[0]!.split('/')[0]!}/`;
+  if (
+    !paths.includes(CLAUDE_PLUGIN_MANIFEST_REL_PATH) &&
+    !paths.includes('plugin.json') &&
+    !paths.includes('SKILL.md')
+  ) {
+    const claudeCandidates = paths.filter((path) =>
+      /^[^/]+\/\.claude-plugin\/plugin\.json$/.test(path),
+    );
+    if (claudeCandidates.length === 1) {
+      rootPrefix = `${claudeCandidates[0]!.split('/')[0]!}/`;
     } else {
-      const skillCandidates = paths.filter((path) => /^[^/]+\/SKILL\.md$/.test(path));
-      if (skillCandidates.length === 1) {
-        rootPrefix = `${skillCandidates[0]!.split('/')[0]!}/`;
+      const manifestCandidates = paths.filter((path) => /^[^/]+\/plugin\.json$/.test(path));
+      if (manifestCandidates.length === 1) {
+        rootPrefix = `${manifestCandidates[0]!.split('/')[0]!}/`;
+      } else {
+        const skillCandidates = paths.filter((path) => /^[^/]+\/SKILL\.md$/.test(path));
+        if (skillCandidates.length === 1) {
+          rootPrefix = `${skillCandidates[0]!.split('/')[0]!}/`;
+        }
       }
     }
   }
@@ -2184,18 +3343,18 @@ export function expandPluginRuntimeValue(
   paths: { readonly pluginRoot: string; readonly pluginData: string },
 ): string {
   const expanded = value
-    .replace(/\$\{PLUGIN_ROOT\}/g, paths.pluginRoot)
+    .replace(/\$\{(?:PLUGIN_ROOT|CLAUDE_PLUGIN_ROOT)\}/g, paths.pluginRoot)
     .replace(/\$\{PLUGIN_DATA\}/g, paths.pluginData);
   if (expanded.includes('${')) {
     throw new AiloraError('ERR_VALIDATION', 'Unsupported unresolved plugin placeholder');
   }
   // Validate literal plugin-root / data references stay under the mounted roots.
   for (const token of [
-    value.match(/\$\{PLUGIN_ROOT\}\/[^\s"']*/)?.[0],
+    value.match(/\$\{(?:PLUGIN_ROOT|CLAUDE_PLUGIN_ROOT)\}\/[^\s"']*/)?.[0],
     value.match(/\$\{PLUGIN_DATA\}\/[^\s"']*/)?.[0],
   ]) {
     if (!token) continue;
-    const rest = token.replace(/\$\{PLUGIN_(?:ROOT|DATA)\}\/?/, '');
+    const rest = token.replace(/\$\{(?:PLUGIN_(?:ROOT|DATA)|CLAUDE_PLUGIN_ROOT)\}\/?/, '');
     if (rest.split('/').includes('..')) {
       throw new AiloraError('ERR_VALIDATION', 'Plugin placeholder path traversal blocked');
     }

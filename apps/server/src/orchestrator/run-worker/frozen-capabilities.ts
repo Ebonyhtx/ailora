@@ -1,18 +1,38 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { BuildProfileCapability, PackageProfileCapability } from '../../capabilities/index.js';
+import type {
+  BuildProfileCapability,
+  EgressProfileCapability,
+  PackageProfileCapability,
+} from '../../capabilities/index.js';
 import type { WorkerExecutionContext } from '../../worker/index.js';
 
 export const RUN_SANDBOX_AVAILABLE_CONTEXT_KEY = 'worker.sandbox_available.v1';
 export const RUN_SANDBOX_EXECUTION_MODE_CONTEXT_KEY = 'worker.sandbox_execution_mode.v1';
 export const RUN_BUILD_PROFILE_CONTEXT_KEY = 'worker.build_profile.v1';
+export const RUN_EGRESS_PROFILE_CONTEXT_KEY = 'worker.egress_profile.v1';
 export const RUN_PACKAGE_PROFILE_CONTEXT_KEY = 'worker.package_profile.v1';
 
 export interface FrozenRunBuildProfile extends BuildProfileCapability {
   readonly frozen_at?: string | undefined;
 }
 
+export interface FrozenRunEgressProfile extends EgressProfileCapability {
+  readonly frozen_at?: string | undefined;
+}
+
 export interface FrozenRunPackageProfile extends PackageProfileCapability {
   readonly frozen_at?: string | undefined;
+}
+
+export function combineRunEgressCapability(
+  sandboxAvailable: boolean,
+  profile: FrozenRunEgressProfile | null,
+): Pick<WorkerExecutionContext, 'egressProfileAvailable'> {
+  if (!sandboxAvailable) {
+    return { egressProfileAvailable: false };
+  }
+  if (!profile) return {};
+  return { egressProfileAvailable: profile.available };
 }
 
 export function combineRunBuildCapability(
@@ -315,6 +335,66 @@ export async function resolveFrozenRunBuildProfileAsync(
     // keep fail-closed default
   }
   return resolveFrozenRunBuildProfile(db, runId, () => live);
+}
+
+export function readStoredFrozenEgressProfile(
+  db: DatabaseSync,
+  runId: string,
+): FrozenRunEgressProfile | null {
+  const raw = readRunContextValue(db, runId, RUN_EGRESS_PROFILE_CONTEXT_KEY);
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed['available'] !== 'boolean') {
+      return null;
+    }
+    const code =
+      parsed['unavailable_code'] === 'ERR_SANDBOX_BROKER_UNAVAILABLE'
+        ? ('ERR_SANDBOX_BROKER_UNAVAILABLE' as const)
+        : undefined;
+    return {
+      available: parsed['available'],
+      enabled: parsed['enabled'] === true,
+      ...(code ? { unavailable_code: code } : {}),
+      ...(typeof parsed['frozen_at'] === 'string' ? { frozen_at: parsed['frozen_at'] } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveFrozenRunEgressProfileAsync(
+  db: DatabaseSync,
+  runId: string,
+  computeLive: () => EgressProfileCapability | Promise<EgressProfileCapability>,
+): Promise<FrozenRunEgressProfile> {
+  const stored = readStoredFrozenEgressProfile(db, runId);
+  if (stored !== null) return stored;
+  let live: EgressProfileCapability = {
+    available: false,
+    enabled: false,
+    unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+  };
+  try {
+    live = await computeLive();
+  } catch {
+    // keep fail-closed default
+  }
+  try {
+    db.prepare(
+      `INSERT INTO run_context (run_id, key, value_json, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(run_id, key) DO NOTHING`,
+    ).run(
+      runId,
+      RUN_EGRESS_PROFILE_CONTEXT_KEY,
+      JSON.stringify({ ...live, frozen_at: new Date().toISOString() }),
+      new Date().toISOString(),
+    );
+  } catch {
+    // Minimal migration fixtures fall back to live value.
+  }
+  return readStoredFrozenEgressProfile(db, runId) ?? live;
 }
 
 export function resolveFrozenRunPackageProfile(

@@ -372,19 +372,14 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
         avatarPath: string | null;
         scopeSlugs: string[];
       };
-      expect(result.slugs).toEqual(['companion-avatar', 'interactive-app', 'media-understanding']);
-      expect(result.scopeSlugs).toEqual([
-        'companion-avatar',
-        'interactive-app',
-        'media-understanding',
-      ]);
+      // ADR-0124 WS2 retired companion-avatar & media-understanding; interactive-app stays as internal guide.
+      expect(result.slugs).toEqual(['interactive-app']);
+      expect(result.scopeSlugs).toEqual(['interactive-app']);
       expect(result.interactivePath).toBe(
         join(deployedDist, 'docs', 'skills', 'interactive-app', 'SKILL.md'),
       );
       expect(result.interactiveContent).toContain('Interactive App Craft');
-      expect(result.avatarPath).toBe(
-        join(deployedDist, 'docs', 'skills', 'companion-avatar', 'SKILL.md'),
-      );
+      expect(result.avatarPath).toBeNull();
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }

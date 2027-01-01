@@ -12,6 +12,7 @@ import { appendAuditLog, appendEventLog, withImmediateTxIfNeeded } from '../tx.j
 import {
   baseComponentStatus,
   getComponentRow,
+  isHookIsolationBlocked,
   parseJson,
   refreshPluginStatus,
   verifyPackagedMcpOnDiskDigest,
@@ -48,6 +49,12 @@ export function approveComponent(
     );
   }
   const config = parseJson<Record<string, unknown>>(row.config_json, {});
+  if (componentType === 'hook' && isHookIsolationBlocked(config)) {
+    throw new AiloraError(
+      'ERR_APPROVAL_DENIED',
+      'Third-party plugin host-command hooks are disabled for security isolation and cannot be approved',
+    );
+  }
   if (componentType === 'mcp') {
     verifyPackagedMcpOnDiskDigest(ctx.dataDir, plugin, row, config, key, 'approving');
   }
@@ -184,6 +191,12 @@ export function restoreComponent(
     throw new AiloraError('ERR_VALIDATION', 'Component is not quarantined by runtime failures');
   }
   const config = parseJson<Record<string, unknown>>(row.config_json, {});
+  if (componentType === 'hook' && isHookIsolationBlocked(config)) {
+    throw new AiloraError(
+      'ERR_APPROVAL_DENIED',
+      'Third-party plugin host-command hooks are disabled for security isolation and cannot be approved',
+    );
+  }
   if (componentType === 'mcp') {
     verifyPackagedMcpOnDiskDigest(ctx.dataDir, plugin, row, config, key, 'restoring');
   }
@@ -327,6 +340,12 @@ export function setComponentEnabled(
     );
   }
   const config = parseJson<Record<string, unknown>>(row.config_json, {});
+  if (enabled && componentType === 'hook' && isHookIsolationBlocked(config)) {
+    throw new AiloraError(
+      'ERR_APPROVAL_DENIED',
+      'Third-party plugin host-command hooks are disabled for security isolation and cannot be enabled',
+    );
+  }
   withImmediateTxIfNeeded(ctx.db, () => {
     const status = enabled ? baseComponentStatus({ ...row, enabled: 1 }, config) : 'disabled';
     ctx.db

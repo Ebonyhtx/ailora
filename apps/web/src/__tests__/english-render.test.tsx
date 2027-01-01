@@ -162,9 +162,9 @@ describe('English (en-US) rendering (ADR-0068)', () => {
         onNotify={vi.fn()}
       />,
     );
-    expect(screen.getByText(copy.settings.plugins.mcp.title)).toBeTruthy();
     expect(screen.getByText(copy.settings.plugins.pluginsTitle)).toBeTruthy();
     expect(screen.getByText(copy.settings.plugins.pluginsDesc)).toBeTruthy();
+    expect(screen.getByText('Local Filesystem')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Demo plugin/ }));
     await waitFor(() => {
       expect(screen.getByText(copy.settings.plugins.pluginDetailsTitle)).toBeTruthy();

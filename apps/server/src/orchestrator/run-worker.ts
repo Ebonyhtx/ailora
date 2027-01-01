@@ -27,6 +27,7 @@ import {
 } from '../approval/index.js';
 import {
   deriveBuildProfileCapability,
+  deriveEgressProfileCapability,
   type EmailConnector,
   type GitHubConnector,
   type HostHttpConnector,
@@ -96,11 +97,14 @@ import {
   RUN_SANDBOX_AVAILABLE_CONTEXT_KEY,
   RUN_SANDBOX_EXECUTION_MODE_CONTEXT_KEY,
   combineRunBuildCapability,
+  combineRunEgressCapability,
   combineRunPackageCapability,
   readStoredFrozenBuildOrLegacyProfile,
+  readStoredFrozenEgressProfile,
   readStoredFrozenSandboxExecutionMode,
   resolveFrozenRunBuildProfile,
   resolveFrozenRunBuildProfileAsync,
+  resolveFrozenRunEgressProfileAsync,
   resolveFrozenRunPackageProfile,
   resolveFrozenRunPackageProfileAsync,
   resolveFrozenRunSandboxAvailable,
@@ -867,6 +871,12 @@ export class RunWorker {
             return deriveBuildProfileCapability(status);
           })
         : readStoredFrozenBuildOrLegacyProfile(this.db, run.id);
+      const frozenEgressProfile = this.options?.sandboxStatus
+        ? await resolveFrozenRunEgressProfileAsync(this.db, run.id, async () => {
+            const status = await resolveLiveStatus();
+            return deriveEgressProfileCapability(status);
+          })
+        : readStoredFrozenEgressProfile(this.db, run.id);
       const frozenExecutionMode = this.options?.sandboxStatus
         ? await resolveFrozenRunSandboxExecutionModeAsync(this.db, run.id, async () => {
             const status = await resolveLiveStatus();
@@ -878,10 +888,14 @@ export class RunWorker {
         ? {
             buildProfileAvailable: false,
             packageProfileAvailable: false,
+            egressProfileAvailable: false,
             buildProfileUnavailableCode: 'inbound_email_network_disabled',
             packageProfileUnavailableCode: 'inbound_email_network_disabled',
           }
-        : combineRunBuildCapability(sandboxAvailable, frozenBuildProfile);
+        : {
+            ...combineRunBuildCapability(sandboxAvailable, frozenBuildProfile),
+            ...combineRunEgressCapability(sandboxAvailable, frozenEgressProfile),
+          };
       return {
         db: this.db,
         dataDir: this.dataDir,

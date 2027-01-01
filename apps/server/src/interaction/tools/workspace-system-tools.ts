@@ -109,6 +109,15 @@ export function createWorkspaceSystemTools(
         : {}),
       ...(comp.vetting_status !== undefined ? { vetting_status: comp.vetting_status } : {}),
       ...(comp.quarantine_reason ? { quarantine_reason: comp.quarantine_reason } : {}),
+      ...(typeof config['hook_isolation_status'] === 'string'
+        ? { hook_isolation_status: config['hook_isolation_status'] }
+        : {}),
+      ...(typeof config['host_command_disabled'] === 'boolean'
+        ? { host_command_disabled: config['host_command_disabled'] }
+        : {}),
+      ...(typeof config['isolation_notice'] === 'string' && config['isolation_notice'].trim()
+        ? { isolation_notice: config['isolation_notice'] }
+        : {}),
       ...(comp.error && Object.keys(comp.error).length > 0 ? { error: comp.error } : {}),
     };
     if (comp.component_type === 'mcp') {
@@ -323,14 +332,39 @@ export function createWorkspaceSystemTools(
           description: TOOL_REGISTRY['manage_plugins']!.description,
           inputSchema: ManagePluginsToolInputSchema,
           execute: async (rawInput) => {
+            const actionUsageHint = (act?: string): string => {
+              switch (act) {
+                case 'install_skill':
+                  return 'Pass skill_source: { kind: "directory", local_path } | { kind: "git", git_url, ref?, subpath? } | { kind: "https_skill", url, sha256? }. Works for .claude-plugin/plugin.json and agentskills.io directories.';
+                case 'request_install':
+                  return 'Pass source: { kind: "url", url: "https://...", sha256: "<64-hex>" } | { kind: "conversation", draft: { slug, name, description, instructions_md } }.';
+                case 'register_mcp':
+                  return 'Pass direct_mcp: { transport: "stdio"|"streamable_http"|"sse", name, command|url, args?, env_handles?, headers_handles? } (use cred:// handles for secrets).';
+                case 'set_enabled':
+                  return 'Pass plugin_name and enabled (boolean), plus optional component_type & component_key.';
+                case 'inspect':
+                case 'remove':
+                  return 'Pass plugin_name (lowercase slug from manage_plugins(action="list")).';
+                case 'request_component_approval':
+                case 'revoke_component_approval':
+                  return 'Pass plugin_name, component_type ("skill"|"mcp"|"agent"|"hook"), and component_key.';
+                default:
+                  return 'Valid actions: list, inspect, install_skill, request_install, register_mcp, set_enabled, remove, request_component_approval, revoke_component_approval, audit.';
+              }
+            };
             const parsedInput = ManagePluginInputSchema.safeParse(rawInput);
             if (!parsedInput.success) {
+              const rawAction =
+                rawInput && typeof rawInput === 'object'
+                  ? String((rawInput as Record<string, unknown>)['action'] ?? '')
+                  : '';
               return {
                 ok: false,
                 status: 'validation_error',
                 errors: parsedInput.error.issues.map(
                   (issue) => `${issue.path.join('.') || 'input'}: ${issue.message}`,
                 ),
+                hint: actionUsageHint(rawAction),
               };
             }
             const {
@@ -348,6 +382,7 @@ export function createWorkspaceSystemTools(
               ok: false,
               status: 'validation_error',
               errors,
+              hint: actionUsageHint(action),
             });
             const denied = (...errors: string[]) => ({
               ok: false,
@@ -395,7 +430,9 @@ export function createWorkspaceSystemTools(
                   );
                 }
                 const plugin = svc.getPlugin(plugin_name);
-                if (!plugin) return validationError(`Plugin "${plugin_name}" was not found.`);
+                if (!plugin || plugin.built_in) {
+                  return validationError(`Plugin "${plugin_name}" was not found.`);
+                }
                 const components = plugin.components.map((comp) =>
                   wrapComponentSummaryForModel(summarizeComponentForTool(comp), plugin.name),
                 );
@@ -407,13 +444,20 @@ export function createWorkspaceSystemTools(
                   plugin_name: plugin.name,
                   plugin: {
                     ...wrapPluginForModel(plugin),
+                    package_format: plugin.package_format,
                     source_type: plugin.source_type,
                     ...(plugin.source_ref ? {} : { source_ref: null }),
                     archive_sha256: plugin.archive_sha256,
                     manifest_sha256: plugin.manifest_sha256,
                     enabled: plugin.enabled,
                     status: plugin.status,
-                    built_in: plugin.built_in === true,
+                    built_in: false,
+                    ...(plugin.hook_isolation_notices && plugin.hook_isolation_notices.length > 0
+                      ? { hook_isolation_notices: plugin.hook_isolation_notices }
+                      : {}),
+                    ...(plugin.suggested_permissions
+                      ? { suggested_permissions: plugin.suggested_permissions }
+                      : {}),
                     installed_at: plugin.installed_at,
                     updated_at: plugin.updated_at,
                   },
@@ -494,12 +538,17 @@ export function createWorkspaceSystemTools(
                   wrapComponentSummaryForModel(comp, preview.plugin_name),
                 );
                 const displayName = preview.display_name || preview.plugin_name;
+                const hookNotices = preview.hook_isolation_notices ?? [];
+                const hookNoticeSuffix =
+                  hookNotices.length > 0
+                    ? ` 注意：该插件包含 ${hookNotices.length} 个主机钩子，出于安全隔离将保持禁用，不会在本机执行。`
+                    : '';
                 const card = createPluginCard({
                   cardKind: 'plugin_setup',
                   title: `确认安装插件「${displayName}」`,
                   prompt:
                     source.kind === 'url'
-                      ? `从已校验的地址安装「${displayName}」吗？安装后仍需在插件页逐个批准需要授权的组件。`
+                      ? `从已校验的地址安装「${displayName}」吗？${hookNoticeSuffix}`
                       : `保存这份技能「${displayName}」吗？它只会在你确认后生效。`,
                   payload: {
                     operation: 'install',
@@ -508,10 +557,15 @@ export function createWorkspaceSystemTools(
                     display_name: preview.display_name,
                     version: preview.version,
                     description: preview.description,
+                    package_format: preview.package_format,
                     source_type: preview.source_type,
                     source_ref: preview.source_ref,
                     archive_sha256: preview.archive_sha256,
                     manifest_sha256: preview.manifest_sha256,
+                    ...(hookNotices.length > 0 ? { hook_isolation_notices: hookNotices } : {}),
+                    ...(preview.suggested_permissions
+                      ? { suggested_permissions: preview.suggested_permissions }
+                      : {}),
                     warnings: preview.warnings,
                     components,
                   },
@@ -527,6 +581,11 @@ export function createWorkspaceSystemTools(
                   status: 'pending_confirmation',
                   card_id: card.cardId,
                   plugin_name: preview.plugin_name,
+                  package_format: preview.package_format,
+                  ...(hookNotices.length > 0 ? { hook_isolation_notices: hookNotices } : {}),
+                  ...(preview.suggested_permissions
+                    ? { suggested_permissions: preview.suggested_permissions }
+                    : {}),
                   components: componentsForModel,
                   note: 'An out-of-band confirmation card is shown. Nothing is installed until the user confirms; do not claim installation yet.',
                 };
@@ -631,14 +690,36 @@ export function createWorkspaceSystemTools(
                   ? (skillComp!['egress_domains'] as string[])
                   : [];
                 const displayName = preview.display_name || preview.plugin_name;
+                const hookNotices = preview.hook_isolation_notices ?? [];
+                const suggestedPermissions = preview.suggested_permissions;
                 const scriptNote =
                   preview.script_files.length > 0
                     ? `包含 ${preview.script_files.length} 个脚本文件（${preview.script_files.slice(0, 4).join(', ')}）`
                     : '不含可执行脚本';
+                const hookNoticeSuffix =
+                  hookNotices.length > 0
+                    ? ` 注意：该插件包含 ${hookNotices.length} 个主机命令钩子，出于安全隔离将保持禁用，不会在你的设备上执行。`
+                    : '';
+                const suggestedNote =
+                  suggestedPermissions &&
+                  (suggestedPermissions.sandbox_shell ||
+                    suggestedPermissions.egress_domains.length > 0)
+                    ? ` 建议同时授予：${[
+                        suggestedPermissions.sandbox_shell ? '隔离沙箱命令执行' : '',
+                        suggestedPermissions.egress_domains.length > 0
+                          ? `访问 ${suggestedPermissions.egress_domains.slice(0, 4).join(', ')}`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join('、')}。`
+                    : '';
                 const card = createPluginCard({
                   cardKind: 'plugin_setup',
-                  title: `确认安装技能「${displayName}」`,
-                  prompt: `确认安装技能「${displayName}」（${preview.file_list.length} 个文件，${scriptNote}，SHA-256 ${preview.manifest_sha256.slice(0, 12)}…）吗？确认后将立即启用并按声明权限生效。`,
+                  title:
+                    preview.package_format === 'claude_plugin_v1'
+                      ? `确认安装插件「${displayName}」`
+                      : `确认安装技能「${displayName}」`,
+                  prompt: `确认安装「${displayName}」（${preview.file_list.length} 个文件，${scriptNote}，SHA-256 ${preview.manifest_sha256.slice(0, 12)}…）吗？确认后将按你允许的权限立即生效。${suggestedNote}${hookNoticeSuffix}`,
                   payload: {
                     operation: 'install_skill',
                     ticket_id: preview.ticket_id,
@@ -654,6 +735,10 @@ export function createWorkspaceSystemTools(
                     file_list: preview.file_list,
                     script_files: preview.script_files,
                     has_scripts: preview.script_files.length > 0,
+                    ...(hookNotices.length > 0 ? { hook_isolation_notices: hookNotices } : {}),
+                    ...(suggestedPermissions
+                      ? { suggested_permissions: suggestedPermissions }
+                      : {}),
                     scopes: {
                       allowed_tools: allowedTools,
                       egress_domains: egressDomains,
@@ -683,6 +768,8 @@ export function createWorkspaceSystemTools(
                   script_files: preview.script_files.map((f) =>
                     wrapPluginMeta(`${preview.plugin_name}#script`, f, 240),
                   ),
+                  ...(hookNotices.length > 0 ? { hook_isolation_notices: hookNotices } : {}),
+                  ...(suggestedPermissions ? { suggested_permissions: suggestedPermissions } : {}),
                   allowed_tools: allowedTools,
                   egress_domains: egressDomains,
                   components: componentsForModel,
@@ -830,6 +917,17 @@ export function createWorkspaceSystemTools(
                   if (!component) {
                     return validationError(
                       `Plugin component "${plugin_name}/${component_key}" was not found.`,
+                    );
+                  }
+                  if (
+                    enabled &&
+                    component.component_type === 'hook' &&
+                    (component.host_command_disabled === true ||
+                      component.hook_isolation_status === 'host_command_disabled' ||
+                      component.hook_isolation_status === 'unsupported_disabled')
+                  ) {
+                    return denied(
+                      'Third-party plugin host-command hooks are permanently disabled for security isolation and cannot be enabled.',
                     );
                   }
                 }

@@ -34,7 +34,7 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
 
   app.get('/api/plugins/:name', (c) => {
     const detail = service().getPlugin(c.req.param('name'));
-    if (!detail)
+    if (!detail || detail.built_in)
       throw new AiloraError('ERR_NOT_FOUND', `Plugin "${c.req.param('name')}" not found`);
     return c.json(detail);
   });
@@ -248,7 +248,13 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     const type = c.req.param('type');
     const key = c.req.param('key');
     const action = PluginComponentActionSchema.parse(c.req.param('action'));
-    if (type !== 'skill' && type !== 'mcp' && type !== 'unsupported') {
+    if (
+      type !== 'skill' &&
+      type !== 'mcp' &&
+      type !== 'agent' &&
+      type !== 'hook' &&
+      type !== 'unsupported'
+    ) {
       throw new AiloraError('ERR_VALIDATION', `Invalid plugin component type "${type}"`);
     }
     const actor = actorOf(c);
@@ -341,6 +347,12 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         cardId: c.req.param('cardId'),
         decision: body.decision,
         actor: actorOf(c),
+        ...(body.approve_sandbox_shell !== undefined
+          ? { approveSandboxShell: body.approve_sandbox_shell }
+          : {}),
+        ...(body.approved_egress_domains !== undefined
+          ? { approvedEgressDomains: body.approved_egress_domains }
+          : {}),
       },
     );
     return c.json(decided);

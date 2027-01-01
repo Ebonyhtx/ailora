@@ -196,6 +196,7 @@ export interface ChatStreamProps {
     messageId: string,
     cardId: string,
     decision: 'confirm' | 'cancel',
+    options?: import('../lib/types.js').PluginCardDecideOptions,
   ) => void | Promise<void> | undefined;
   readonly onResolveSetupCard?: (
     messageId: string,
@@ -1816,7 +1817,12 @@ export const ChatStream = memo(function ChatStream({
     void runSlipAction(msgId, () => onReissueApproval(msgId, approvalId));
   };
 
-  const handlePluginCardSlip = (msgId: string, cardId: string, decision: 'confirm' | 'cancel') => {
+  const handlePluginCardSlip = (
+    msgId: string,
+    cardId: string,
+    decision: 'confirm' | 'cancel',
+    options?: import('../lib/types.js').PluginCardDecideOptions,
+  ) => {
     if (!onDecidePluginCard) {
       setSlipErrors((prev) => ({
         ...prev,
@@ -1824,7 +1830,11 @@ export const ChatStream = memo(function ChatStream({
       }));
       return;
     }
-    void runSlipAction(msgId, () => onDecidePluginCard(msgId, cardId, decision));
+    void runSlipAction(msgId, () =>
+      options
+        ? onDecidePluginCard(msgId, cardId, decision, options)
+        : onDecidePluginCard(msgId, cardId, decision),
+    );
   };
 
   const renderRow = (msg: MessageRecord, index: number, absoluteTop?: number) => {
@@ -2008,7 +2018,9 @@ export const ChatStream = memo(function ChatStream({
             busy={slipBusyId === msg.id}
             error={slipErrors[msg.id]}
             highlightStyle={highlightStyle}
-            onDecide={(decision) => handlePluginCardSlip(msg.id, cardId, decision)}
+            onDecide={(decision, options) =>
+              handlePluginCardSlip(msg.id, cardId, decision, options)
+            }
           />,
         );
       }

@@ -57,8 +57,10 @@ import {
 import {
   buildConversationSkillFiles,
   discoverSkills,
+  listEnabledPluginAgents,
   listEnabledSkillMounts,
   nextConversationPluginName,
+  readPluginAgent,
   readSkill,
   recordSkillOutcome,
   resolveSkillScope,
@@ -73,6 +75,7 @@ import {
 import {
   BUILTIN_PLUGIN_NAME,
   type ConfirmStagedImportResult,
+  type LoadedPluginAgentComponent,
   type McpComponentLookupResult,
   type PluginAuditResult,
   type PluginServiceOptions,
@@ -85,7 +88,13 @@ import {
 } from './plugins/types.js';
 
 export { BUILTIN_PLUGIN_NAME };
-export type { PluginDetail, PluginServiceOptions, PluginStagePreview, StagedImportMeta };
+export type {
+  LoadedPluginAgentComponent,
+  PluginDetail,
+  PluginServiceOptions,
+  PluginStagePreview,
+  StagedImportMeta,
+};
 
 export class PluginService {
   private schemaReadyCache = false;
@@ -165,15 +174,19 @@ export class PluginService {
     resetMigrationCacheForTests(db);
   }
 
-  listPlugins(): readonly PluginDetail[] {
+  listPlugins(options?: {
+    readonly includeBuiltin?: boolean | undefined;
+  }): readonly PluginDetail[] {
     this.ensureMigrated();
-    return readPluginDetails(this.db, this.dataDir);
+    return readPluginDetails(this.db, this.dataDir, options);
   }
 
   /** Strictly read-only listing for GET routes; never initializes schema or legacy data. */
-  listPluginsReadOnly(): readonly PluginDetail[] {
+  listPluginsReadOnly(options?: {
+    readonly includeBuiltin?: boolean | undefined;
+  }): readonly PluginDetail[] {
     try {
-      return readPluginDetails(this.db, this.dataDir);
+      return readPluginDetails(this.db, this.dataDir, options);
     } catch {
       return [];
     }
@@ -233,6 +246,8 @@ export class PluginService {
     nowIso = new Date().toISOString(),
     options?: {
       readonly approveSkillsOnConfirm?: boolean | undefined;
+      readonly approveSandboxShell?: boolean | undefined;
+      readonly approvedEgressDomains?: readonly string[] | undefined;
       readonly approvalId?: string | undefined;
       readonly expectedManifestSha256?: string | undefined;
     },
@@ -422,6 +437,14 @@ export class PluginService {
 
   listEnabledSkillMounts(): readonly SkillMount[] {
     return listEnabledSkillMounts(this.ctx);
+  }
+
+  listEnabledPluginAgents(): readonly LoadedPluginAgentComponent[] {
+    return listEnabledPluginAgents(this.ctx);
+  }
+
+  readPluginAgent(slug: string): LoadedPluginAgentComponent | null {
+    return readPluginAgent(this.ctx, slug);
   }
 
   readSkill(slugRaw: string): ReadSkillResult {

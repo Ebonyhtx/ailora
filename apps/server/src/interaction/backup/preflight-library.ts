@@ -12,6 +12,16 @@ import {
 } from '../../config/bundle-static.js';
 import type { BackupScope, RestoredBundleEntry } from './types.js';
 
+export const MAX_BACKUP_AVATAR_FILE_BYTES = 25 * 1024 * 1024;
+const BACKUP_AVATAR_REL_PATH_RE =
+  /^library\/avatars\/([a-z0-9_-]{1,36})\/([a-z0-9][a-z0-9_.-]{0,80}\.(?:png|jpg|jpeg|webp|mp4|webm|svg))$/i;
+
+export function isValidBackupAvatarPath(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (normalized.includes('..') || normalized.includes('\0')) return false;
+  return BACKUP_AVATAR_REL_PATH_RE.test(normalized);
+}
+
 export function validateRestoredLibraryFiles(
   scopeSet: ReadonlySet<BackupScope>,
   libraryItems: readonly Record<string, unknown>[],
@@ -25,6 +35,26 @@ export function validateRestoredLibraryFiles(
   const restoredBundles = new Map<string, RestoredBundleEntry>();
   const allowedBundleBlobPaths = new Set<string>();
   const allowedRevisionSnapshotPaths = new Set<string>();
+
+  if (scopeSet.has('settings') || scopeSet.has('library_files')) {
+    for (const [storagePath, data] of binaryFiles.entries()) {
+      const normalized = storagePath.replace(/\\/g, '/').replace(/^\/+/, '');
+      if (normalized === 'library/avatars' || normalized.startsWith('library/avatars/')) {
+        if (!isValidBackupAvatarPath(normalized)) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup contains invalid custom avatar path "${storagePath}"`,
+          );
+        }
+        if (data.byteLength > MAX_BACKUP_AVATAR_FILE_BYTES) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup custom avatar file "${storagePath}" exceeds size limit`,
+          );
+        }
+      }
+    }
+  }
 
   if (!scopeSet.has('library_files')) {
     return { restoredBundles, allowedBundleBlobPaths, allowedRevisionSnapshotPaths };

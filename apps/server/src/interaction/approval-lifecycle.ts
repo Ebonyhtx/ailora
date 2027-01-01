@@ -788,7 +788,7 @@ const PluginSetupCardParamsSchema = z.object({
     .regex(/^[a-f0-9]{64}$/)
     .optional(),
   enabled: z.boolean().optional(),
-  component_type: z.enum(['skill', 'mcp', 'unsupported']).optional(),
+  component_type: z.enum(['skill', 'mcp', 'agent', 'hook', 'unsupported']).optional(),
   component_key: z.string().optional(),
   direct_mcp: DirectMcpProposalSchema.optional(),
 });
@@ -797,7 +797,7 @@ const PluginComponentApprovalCardParamsSchema = z.object({
   operation: z.literal('component_approval'),
   approval_action: z.enum(['approve', 'revoke']),
   plugin_name: z.string().min(1),
-  component_type: z.enum(['skill', 'mcp', 'unsupported']),
+  component_type: z.enum(['skill', 'mcp', 'agent', 'hook', 'unsupported']),
   component_key: z.string().min(1),
   digest: z.string().regex(/^[a-f0-9]{64}$/),
   plugin_version: z.string().min(1).max(64).optional(),
@@ -893,9 +893,11 @@ export async function decidePluginSetupCard(
     readonly cardId: string;
     readonly decision: 'confirm' | 'cancel';
     readonly actor: string;
+    readonly approveSandboxShell?: boolean | undefined;
+    readonly approvedEgressDomains?: readonly string[] | undefined;
   },
 ): Promise<PluginSetupCardDecisionResult> {
-  const { cardId, decision, actor } = input;
+  const { cardId, decision, actor, approveSandboxShell, approvedEgressDomains } = input;
   const svc = new PluginService(deps.db, deps.workspaceDataDir, {
     ...(deps.deleteSecret ? { deleteSecret: deps.deleteSecret } : {}),
   });
@@ -996,13 +998,15 @@ export async function decidePluginSetupCard(
           }
           const beforeMcps = new McpServerStore(deps.db).listServers();
           const installed = svc.confirmStagedImport(params.ticket_id, 'confirm', actor, nowIso, {
+            approvalId: card.id,
             ...(params.operation === 'install_skill'
               ? {
                   approveSkillsOnConfirm: true,
-                  approvalId: card.id,
                   expectedManifestSha256: params.expected_manifest_sha256,
                 }
               : {}),
+            ...(approveSandboxShell !== undefined ? { approveSandboxShell } : {}),
+            ...(approvedEgressDomains !== undefined ? { approvedEgressDomains } : {}),
           });
           if ('cancelled' in installed) {
             throw new AiloraError(

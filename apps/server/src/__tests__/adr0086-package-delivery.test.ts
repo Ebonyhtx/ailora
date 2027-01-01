@@ -748,7 +748,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       { command: 'curl -sI https://registry.npmjs.org', timeout_sec: 15 },
       { toolCallId: 'tc_cs1', messages: [] },
     );
-    expect(rig.execRequests.at(-1)!.network_profile).toBe('build');
+    expect(rig.execRequests.at(-1)!.network_profile).toBe('egress');
     expect(rig.execRequests.at(-1)!.egress_allowlist).toEqual(['npmjs.org', '*.npmjs.org']);
     expect(rig.verifyExecToken(rig.execRequests.at(-1)!)).toBe(true);
 
@@ -2804,7 +2804,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(readRes['ok']).toBe(true);
     expect(readRes['terminated_jobs']).toBe(1);
     expect(rig.startRequests).toHaveLength(1);
-    expect(rig.startRequests[0]?.['network_profile']).toBe('build');
+    expect(rig.startRequests[0]?.['network_profile']).toBe('egress');
     expect(rig.startRequests[0]?.['egress_allowlist']).toEqual(
       expect.arrayContaining(['api.example.com', '*.api.example.com']),
     );

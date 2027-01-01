@@ -805,11 +805,11 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
       const skillSteward = new SkillSteward(h.db);
       const synced = skillSteward.syncRegistry(h.dir);
       expect(synced.some((s) => s.slug === 'weekly-review' && s.source === 'user')).toBe(true);
-      expect(synced.some((s) => s.slug === 'companion-avatar' && s.source === 'system')).toBe(true);
+      expect(synced.some((s) => s.slug === 'interactive-app' && s.source === 'system')).toBe(true);
       expect(discoverSkillCatalog(h.dir, h.db).some((s) => s.slug === 'weekly-review')).toBe(true);
 
       // System skills cannot be retired manually.
-      expect(() => skillSteward.setStatus('companion-avatar', 'deprecated')).toThrowError(
+      expect(() => skillSteward.setStatus('interactive-app', 'deprecated')).toThrowError(
         /read-only/i,
       );
 

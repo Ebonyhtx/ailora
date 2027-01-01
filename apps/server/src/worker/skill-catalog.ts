@@ -52,6 +52,7 @@ export interface SkillReadResult {
   readonly content?: string | undefined;
   readonly manifest?: SkillManifest | undefined;
   readonly scope?: SkillAccessScope | undefined;
+  readonly pluginName?: string | undefined;
   readonly mountName?: string | undefined;
   readonly packageFormat?: PluginPackageFormat | undefined;
   readonly scriptFiles?: readonly string[] | undefined;

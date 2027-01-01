@@ -93,8 +93,15 @@ export function createSandboxTools(
       ? spec.metadata['origin_channel'].trim()
       : undefined);
 
-  const resolveSkillMounts = () =>
-    resolveCanonicalHostSkillsStore({ dataDir: ctx.dataDir, db: ctx.db }).mounts;
+  const resolveSkillMounts = () => {
+    const mounts = resolveCanonicalHostSkillsStore({ dataDir: ctx.dataDir, db: ctx.db }).mounts;
+    const activeSlug = state.activeSkillScope?.slug;
+    if (!activeSlug || mounts.length <= 1) return mounts;
+    // Place the active skill's mount first so `$CLAUDE_PLUGIN_ROOT` resolves to its plugin root.
+    const idx = mounts.findIndex((m) => m.skill_key === activeSlug || m.mount_name === activeSlug);
+    if (idx <= 0) return mounts;
+    return [mounts[idx]!, ...mounts.slice(0, idx), ...mounts.slice(idx + 1)];
+  };
 
   const runSandboxToolCommand = async (input: {
     readonly toolName: string;
@@ -264,6 +271,10 @@ export function createSandboxTools(
       : ctx.packageProfileAvailable;
   const buildNetworkAvailable =
     (ctx.sandboxAvailable ?? Boolean(ctx.sandboxClient)) && resolvedBuildFlag !== false;
+  // ADR-0124 WS2: Custom skill approved egress is gated strictly by `egress_profile.enabled`
+  // (`ctx.egressProfileAvailable`), decoupled from `buildNetworkAvailable`.
+  const egressNetworkAvailable =
+    (ctx.sandboxAvailable ?? Boolean(ctx.sandboxClient)) && ctx.egressProfileAvailable !== false;
 
   const expandSkillDomainsToEgressAllowlist = (domains: readonly string[]): string[] => {
     const out = new Set<string>();
@@ -291,7 +302,7 @@ export function createSandboxTools(
     }
     const scope = state.activeSkillScope;
     if (scope?.custom) {
-      if (!buildNetworkAvailable || scope.egress_domains.length === 0) {
+      if (!egressNetworkAvailable || scope.egress_domains.length === 0) {
         return { network_profile: 'none' };
       }
       const allowlist = expandSkillDomainsToEgressAllowlist(scope.egress_domains);
@@ -299,7 +310,7 @@ export function createSandboxTools(
         return { network_profile: 'none' };
       }
       return {
-        network_profile: 'build',
+        network_profile: 'egress',
         egress_allowlist: allowlist,
       };
     }

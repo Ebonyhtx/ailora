@@ -137,7 +137,7 @@ export function inferDelegatedTaskKind(input: {
     | undefined;
   readonly artifactKind?: string | undefined;
   readonly artifactKinds?: readonly string[] | undefined;
-}): 'general' | 'interactive_app' | 'document' | 'avatar_pack' | 'research' {
+}): 'general' | 'interactive_app' | 'document' | 'research' {
   const declaredKinds = [
     ...(input.artifactKinds ?? []),
     ...(input.artifactKind ? [input.artifactKind] : []),

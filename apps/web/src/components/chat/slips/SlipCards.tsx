@@ -1,4 +1,4 @@
-import type { CSSProperties, MutableRefObject, ReactNode } from 'react';
+import { useState, type CSSProperties, type MutableRefObject, type ReactNode } from 'react';
 import { AnimatedChevronDown as ChevronDown, AnimatedX as X } from '../../motion/icons/index.js';
 import {
   Disclosure,
@@ -9,7 +9,13 @@ import { SoftScrollArea } from '../../SoftScroll.js';
 import { Tooltip } from '../../ui/Tooltip.js';
 import { pickLocaleList, pickLocaleText, type CopyBundle } from '../../../lib/i18n.js';
 import { formatChatCopy, formatElicitationPolicy, formatRiskTier } from '../../../lib/copy/chat.js';
-import type { EphemeralSlipPayload, LocaleCode } from '../../../lib/types.js';
+import type {
+  EphemeralSlipPayload,
+  LocaleCode,
+  PluginCardDecideOptions,
+  PluginHookIsolationNotice,
+  PluginSuggestedPermissions,
+} from '../../../lib/types.js';
 
 export interface SlipShellProps {
   readonly slipKind: string;
@@ -436,8 +442,79 @@ export interface PluginSlipCardProps {
   readonly copy: CopyBundle;
   readonly busy: boolean;
   readonly error?: string | undefined;
-  readonly onDecide: (decision: 'confirm' | 'cancel') => void;
+  readonly onDecide: (decision: 'confirm' | 'cancel', options?: PluginCardDecideOptions) => void;
   readonly highlightStyle?: CSSProperties | undefined;
+}
+
+function extractHookIsolationNotices(
+  raw: Record<string, unknown>,
+  components: readonly Record<string, unknown>[],
+): PluginHookIsolationNotice[] {
+  const seen = new Set<string>();
+  const out: PluginHookIsolationNotice[] = [];
+  if (Array.isArray(raw['hook_isolation_notices'])) {
+    for (const item of raw['hook_isolation_notices']) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const hookKey = typeof obj['hook_key'] === 'string' ? obj['hook_key'] : '';
+      const notice = typeof obj['isolation_notice'] === 'string' ? obj['isolation_notice'] : '';
+      if (!hookKey || !notice || seen.has(hookKey)) continue;
+      seen.add(hookKey);
+      out.push({
+        hook_key: hookKey,
+        display_name: typeof obj['display_name'] === 'string' ? obj['display_name'] : hookKey,
+        status:
+          obj['status'] === 'declarative_allowed' || obj['status'] === 'unsupported_disabled'
+            ? obj['status']
+            : 'host_command_disabled',
+        host_command_disabled: obj['host_command_disabled'] !== false,
+        isolation_notice: notice,
+      });
+    }
+  }
+  for (const comp of components) {
+    if (comp['component_type'] !== 'hook') continue;
+    const hookKey = typeof comp['component_key'] === 'string' ? comp['component_key'] : '';
+    const notice = typeof comp['isolation_notice'] === 'string' ? comp['isolation_notice'] : '';
+    const hostDisabled =
+      comp['host_command_disabled'] === true ||
+      comp['hook_isolation_status'] === 'host_command_disabled';
+    if (!hookKey || (!notice && !hostDisabled) || seen.has(hookKey)) continue;
+    seen.add(hookKey);
+    out.push({
+      hook_key: hookKey,
+      display_name: typeof comp['display_name'] === 'string' ? comp['display_name'] : hookKey,
+      status: hostDisabled ? 'host_command_disabled' : 'unsupported_disabled',
+      host_command_disabled: hostDisabled,
+      isolation_notice: notice,
+    });
+  }
+  return out;
+}
+
+function extractSuggestedPermissions(
+  raw: Record<string, unknown>,
+): PluginSuggestedPermissions | null {
+  const sp = raw['suggested_permissions'];
+  if (!sp || typeof sp !== 'object' || Array.isArray(sp)) return null;
+  const obj = sp as Record<string, unknown>;
+  const sandboxShell = obj['sandbox_shell'] === true;
+  const egressDomains = Array.isArray(obj['egress_domains'])
+    ? (obj['egress_domains'] as unknown[]).filter(
+        (d): d is string => typeof d === 'string' && d.trim().length > 0 && d.trim() !== '*',
+      )
+    : [];
+  const reasons = Array.isArray(obj['reasons'])
+    ? (obj['reasons'] as unknown[]).filter(
+        (r): r is string => typeof r === 'string' && r.length > 0,
+      )
+    : [];
+  if (!sandboxShell && egressDomains.length === 0) return null;
+  return {
+    sandbox_shell: sandboxShell,
+    egress_domains: egressDomains,
+    reasons,
+  };
 }
 
 export function PluginSlipCard({
@@ -490,26 +567,41 @@ export function PluginSlipCard({
         ? componentObj['digest']
         : '';
 
+  const hookIsolationNotices = extractHookIsolationNotices(
+    raw,
+    componentObj ? [...components, componentObj] : components,
+  );
+  const suggestedPermissions =
+    operation === 'install' || operation === 'install_skill'
+      ? extractSuggestedPermissions(raw)
+      : null;
+  const [grantSandboxShell, setGrantSandboxShell] = useState(
+    Boolean(suggestedPermissions?.sandbox_shell),
+  );
+  const [grantEgress, setGrantEgress] = useState(
+    Boolean(suggestedPermissions && suggestedPermissions.egress_domains.length > 0),
+  );
+
   const renderComponentSummary = (comp: Record<string, unknown>) => {
     const mcp =
       comp['mcp'] && typeof comp['mcp'] === 'object'
         ? (comp['mcp'] as Record<string, unknown>)
         : null;
-    const tools = Array.isArray(comp['allowed_tools'])
-      ? (comp['allowed_tools'] as unknown[]).filter((v): v is string => typeof v === 'string')
-      : [];
     const egress = Array.isArray(comp['egress_domains'])
       ? (comp['egress_domains'] as unknown[]).filter((v): v is string => typeof v === 'string')
       : [];
+    const compType = String(comp['component_type'] ?? '');
+    const hostHookDisabled =
+      compType === 'hook' &&
+      (comp['host_command_disabled'] === true ||
+        comp['hook_isolation_status'] === 'host_command_disabled');
+    const hookNotice = typeof comp['isolation_notice'] === 'string' ? comp['isolation_notice'] : '';
     const componentTypeText = (type: string): string =>
       copy.chat.pluginComponentTypeLabels[type] ?? type;
     const componentStatusText = (status: string): string =>
       copy.chat.pluginComponentStatusLabels[status] ?? status;
     return (
-      <li
-        key={`${String(comp['component_type'] ?? '')}:${String(comp['component_key'] ?? '')}`}
-        className="settings-list-row"
-      >
+      <li key={`${compType}:${String(comp['component_key'] ?? '')}`} className="settings-list-row">
         <span className="settings-list-label">
           <span>
             {String(comp['display_name'] ?? comp['component_key'] ?? '')}
@@ -517,9 +609,13 @@ export function PluginSlipCard({
           </span>
           <span className="settings-row-desc" style={{ display: 'block' }}>
             {[
-              componentTypeText(String(comp['component_type'] ?? '')),
-              componentStatusText(String(comp['status'] ?? '')),
-              comp['approval_state'] ? componentStatusText(String(comp['approval_state'])) : '',
+              componentTypeText(compType),
+              hostHookDisabled
+                ? copy.chat.pluginHookHostDisabledTag
+                : componentStatusText(String(comp['status'] ?? '')),
+              comp['approval_state'] && !hostHookDisabled
+                ? componentStatusText(String(comp['approval_state']))
+                : '',
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -544,11 +640,15 @@ export function PluginSlipCard({
                 .join(' · ')}
             </span>
           ) : null}
-          {tools.length > 0 || egress.length > 0 ? (
+          {egress.length > 0 ? (
             <span className="settings-row-desc" style={{ display: 'block' }}>
-              {copy.chat.toolsPrefix}
-              {tools.join(', ') || '—'}
-              {egress.length > 0 ? ` · ${copy.chat.sitesPrefix}${egress.join(', ')}` : ''}
+              {copy.chat.sitesPrefix}
+              {egress.join(', ')}
+            </span>
+          ) : null}
+          {hookNotice ? (
+            <span className="settings-row-desc settings-plugin-error" style={{ display: 'block' }}>
+              {hookNotice}
             </span>
           ) : null}
         </span>
@@ -569,6 +669,31 @@ export function PluginSlipCard({
             ? copy.chat.pluginEnable
             : copy.chat.pluginDisable
           : copy.chat.pluginConfirm;
+
+  const scopeHasSandboxShell =
+    scopes !== null &&
+    Array.isArray(scopes['allowed_tools']) &&
+    (scopes['allowed_tools'] as unknown[]).some(
+      (t) => t === 'sandbox_shell' || t === 'shell' || t === 'shell_job',
+    );
+  const scopeEgressDomains =
+    scopes !== null && Array.isArray(scopes['egress_domains'])
+      ? (scopes['egress_domains'] as unknown[]).filter((v): v is string => typeof v === 'string')
+      : [];
+
+  const handleConfirmClick = () => {
+    if (suggestedPermissions) {
+      onDecide('confirm', {
+        approve_sandbox_shell: suggestedPermissions.sandbox_shell ? grantSandboxShell : false,
+        approved_egress_domains:
+          grantEgress && suggestedPermissions.egress_domains.length > 0
+            ? [...suggestedPermissions.egress_domains]
+            : [],
+      });
+      return;
+    }
+    onDecide('confirm');
+  };
 
   return (
     <SlipShell
@@ -606,21 +731,23 @@ export function PluginSlipCard({
                 <div className="slip-detail-row">
                   <span className="slip-detail-label">{copy.chat.labelComponent}</span>
                   <span className="slip-detail-value">
-                    {componentDisplay} · {componentType}/{componentKey}
+                    {componentDisplay} ·{' '}
+                    {copy.chat.pluginComponentTypeLabels[componentType] ?? componentType}/
+                    {componentKey}
                   </span>
                 </div>
-                {scopes ? (
+                {scopeHasSandboxShell || scopeEgressDomains.length > 0 ? (
                   <div className="slip-detail-row">
                     <span className="slip-detail-label">{copy.chat.labelScope}</span>
                     <span className="slip-detail-value">
-                      {copy.chat.toolsPrefix}
-                      {Array.isArray(scopes['allowed_tools'])
-                        ? (scopes['allowed_tools'] as string[]).join(', ') || '—'
-                        : '—'}
-                      {Array.isArray(scopes['egress_domains']) &&
-                      (scopes['egress_domains'] as string[]).length > 0
-                        ? ` · ${copy.chat.sitesPrefix}${(scopes['egress_domains'] as string[]).join(', ')}`
-                        : ''}
+                      {[
+                        scopeHasSandboxShell ? copy.chat.pluginScopeSandboxShell : '',
+                        scopeEgressDomains.length > 0
+                          ? `${copy.chat.sitesPrefix}${scopeEgressDomains.join(', ')}`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </span>
                   </div>
                 ) : null}
@@ -638,6 +765,61 @@ export function PluginSlipCard({
               </>
             ) : null}
           </div>
+          {hookIsolationNotices.length > 0 ? (
+            <div
+              className="slip-trust-section"
+              role="note"
+              data-testid="plugin-card-hook-isolation"
+            >
+              <div className="slip-detail-label settings-plugin-error">
+                {copy.chat.pluginHookIsolationTitle}
+              </div>
+              <ul className="slip-trust-list">
+                {hookIsolationNotices.map((notice) => (
+                  <li key={notice.hook_key}>
+                    <strong>{notice.display_name}</strong>: {notice.isolation_notice}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {suggestedPermissions ? (
+            <div className="slip-trust-section" data-testid="plugin-card-suggested-permissions">
+              <div className="slip-detail-label">{copy.chat.pluginSuggestedPermissionsTitle}</div>
+              {suggestedPermissions.sandbox_shell ? (
+                <label className="settings-list-row">
+                  <input
+                    type="checkbox"
+                    checked={grantSandboxShell}
+                    disabled={busy}
+                    onChange={(e) => setGrantSandboxShell(e.target.checked)}
+                  />
+                  <span>{copy.chat.pluginSuggestedSandboxShell}</span>
+                </label>
+              ) : null}
+              {suggestedPermissions.egress_domains.length > 0 ? (
+                <label className="settings-list-row">
+                  <input
+                    type="checkbox"
+                    checked={grantEgress}
+                    disabled={busy}
+                    onChange={(e) => setGrantEgress(e.target.checked)}
+                  />
+                  <span>
+                    {copy.chat.pluginSuggestedEgressPrefix}
+                    {suggestedPermissions.egress_domains.join(', ')}
+                  </span>
+                </label>
+              ) : null}
+              {suggestedPermissions.reasons.length > 0 ? (
+                <ul className="slip-trust-list">
+                  {suggestedPermissions.reasons.map((reason) => (
+                    <li key={reason}>{reason}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
           {components.length > 0 && !isComponentApproval ? (
             <ul className="settings-list">{components.map(renderComponentSummary)}</ul>
           ) : null}
@@ -665,7 +847,7 @@ export function PluginSlipCard({
             type="button"
             className="slip-btn slip-btn-primary"
             disabled={busy}
-            onClick={() => onDecide('confirm')}
+            onClick={handleConfirmClick}
           >
             {busy ? copy.chat.pluginWorking : confirmLabel}
           </button>

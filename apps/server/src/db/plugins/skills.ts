@@ -2,13 +2,20 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import {
   AiloraError,
+  BuiltinSubagentTemplateSchema,
   CANONICAL_SKILL_TOOL_NAMES,
+  CustomSubagentTemplateSlugSchema,
   MAX_SKILL_EGRESS_DOMAINS,
   SkillMountSchema,
+  TOOL_GROUPS,
   isValidEgressDomain,
+  resolveCustomSubagentTools,
+  type BuiltinSubagentTemplate,
+  type CustomSubagentToolConfig,
   type PluginDetail,
   type PluginPackageFormat,
   type SkillMount,
+  type ToolGroupName,
 } from '@ailora/protocol';
 import {
   SKILL_SLUG_RE,
@@ -37,6 +44,7 @@ import { ensureMigrated } from './migration.js';
 import { installFiles, stageFiles } from './packages.js';
 import type {
   ComponentRow,
+  LoadedPluginAgentComponent,
   PluginRow,
   PluginStagePreview,
   PluginStoreContext,
@@ -287,12 +295,13 @@ export function listEnabledSkillMounts(ctx: PluginStoreContext): readonly SkillM
     const cfg = resolved.config;
     const isAgentSkillsDir =
       cfg['package_format'] === 'agentskills_dir_v1' || resolved.row.source_path === 'SKILL.md';
+    const isClaudePlugin = cfg['package_format'] === 'claude_plugin_v1';
     const hasAssets =
       cfg['has_scripts'] === true ||
       cfg['has_references'] === true ||
       cfg['has_assets'] === true ||
       (Array.isArray(cfg['file_list']) && cfg['file_list'].length > 1);
-    if (!isAgentSkillsDir && !hasAssets) continue;
+    if (!isAgentSkillsDir && !isClaudePlugin && !hasAssets) continue;
 
     let mountName = normalizeSkillMountName(candidate.component_key);
     if (!mountName || usedMountNames.has(mountName)) {
@@ -411,14 +420,18 @@ export function readSkill(ctx: PluginStoreContext, slugRaw: string): ReadSkillRe
   const referenceFiles = stringArray(found.config['reference_files']);
   const assetFiles = stringArray(found.config['asset_files']);
   const packageFormat: PluginPackageFormat | undefined =
-    found.config['package_format'] === 'agentskills_dir_v1' || found.row.source_path === 'SKILL.md'
-      ? 'agentskills_dir_v1'
-      : isBuiltin
-        ? undefined
-        : 'agent_plugin_v1';
+    found.config['package_format'] === 'claude_plugin_v1'
+      ? 'claude_plugin_v1'
+      : found.config['package_format'] === 'agentskills_dir_v1' ||
+          found.row.source_path === 'SKILL.md'
+        ? 'agentskills_dir_v1'
+        : isBuiltin
+          ? undefined
+          : 'agent_plugin_v1';
   const hasMountableAssets =
     !isBuiltin &&
     (packageFormat === 'agentskills_dir_v1' ||
+      packageFormat === 'claude_plugin_v1' ||
       found.config['has_scripts'] === true ||
       found.config['has_references'] === true ||
       found.config['has_assets'] === true);
@@ -429,6 +442,7 @@ export function readSkill(ctx: PluginStoreContext, slugRaw: string): ReadSkillRe
     entry,
     content: file.content,
     scope,
+    ...(!isBuiltin ? { pluginName: found.plugin.name } : {}),
     ...(mountName ? { mountName } : {}),
     ...(packageFormat ? { packageFormat } : {}),
     ...(scriptFiles && scriptFiles.length > 0 ? { scriptFiles } : {}),
@@ -721,4 +735,152 @@ export function recordSkillOutcome(
 ): void {
   const slug = slugRaw.trim().toLowerCase();
   recordRuntimeOutcome(ctx, 'skill', slug, ok, undefined, nowIso);
+}
+
+function isKnownAgentToolGroup(value: string): value is ToolGroupName {
+  return Object.prototype.hasOwnProperty.call(TOOL_GROUPS, value);
+}
+
+function loadVerifiedPluginAgentRow(
+  ctx: PluginStoreContext,
+  row: ComponentRow,
+): LoadedPluginAgentComponent | null {
+  if (row.status !== 'ready' || row.enabled !== 1) return null;
+  if (row.vetting_status === 'untrusted_quarantined') return null;
+  const config = parseJson<Record<string, unknown>>(row.config_json, {});
+  const rawSlug =
+    typeof config['agent_slug'] === 'string' ? config['agent_slug'].trim() : row.component_key;
+  const slugParsed = CustomSubagentTemplateSlugSchema.safeParse(rawSlug);
+  if (!slugParsed.success) return null;
+  const slug = slugParsed.data;
+  try {
+    const root = pluginRoot(ctx.dataDir, row.plugin_name);
+    if (!existsSync(root) || lstatSync(root).isSymbolicLink()) return null;
+    const rootReal = realpathSync(root);
+    const relPath = assertSafeRelativePluginPath(row.source_path);
+    const abs = resolve(rootReal, relPath);
+    if (!abs.startsWith(rootReal + sep) || !existsSync(abs) || lstatSync(abs).isSymbolicLink()) {
+      return null;
+    }
+    const real = realpathSync(abs);
+    if (!real.startsWith(rootReal + sep)) return null;
+    const bytes = readFileSync(real);
+    if (bytes.length > 32 * 1024) return null;
+    const expectedSha =
+      typeof config['body_sha256'] === 'string' ? config['body_sha256'].trim() : '';
+    if (!expectedSha || sha256Hex(bytes) !== expectedSha) {
+      withImmediateTxIfNeeded(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `UPDATE plugin_components
+             SET enabled = 0, status = 'quarantined', vetting_status = 'untrusted_quarantined',
+                 quarantine_reason = 'digest_mismatch', updated_at = ?
+             WHERE plugin_name = ? AND component_type = 'agent' AND component_key = ?`,
+          )
+          .run(new Date().toISOString(), row.plugin_name, row.component_key);
+        refreshPluginStatus(ctx.db, row.plugin_name, new Date().toISOString());
+      });
+      return null;
+    }
+    const rawMd = bytes.toString('utf8').replace(/\r\n/g, '\n');
+    const fmMatch = /^---\n[\s\S]*?\n---\n?([\s\S]*)$/.exec(rawMd);
+    const bodyMd = (fmMatch ? (fmMatch[1] ?? '') : rawMd).trim().slice(0, 3_200);
+    const baseParsed = BuiltinSubagentTemplateSchema.safeParse(config['base_template']);
+    const baseTemplate: BuiltinSubagentTemplate = baseParsed.success ? baseParsed.data : 'worker';
+    const tools = Array.isArray(config['tools'])
+      ? config['tools'].filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+      : [];
+    const toolGroups = Array.isArray(config['tool_groups'])
+      ? config['tool_groups'].filter(
+          (g): g is ToolGroupName => typeof g === 'string' && isKnownAgentToolGroup(g),
+        )
+      : [];
+    const denyTools = Array.isArray(config['deny_tools'])
+      ? config['deny_tools'].filter(
+          (t): t is string => typeof t === 'string' && t.trim().length > 0,
+        )
+      : [];
+    const toolConfig: CustomSubagentToolConfig = {
+      baseTemplate,
+      ...(tools.length > 0 ? { tools } : {}),
+      ...(toolGroups.length > 0 ? { toolGroups } : {}),
+      ...(denyTools.length > 0 ? { denyTools } : {}),
+    };
+    const resolvedTools = resolveCustomSubagentTools(baseTemplate, toolConfig);
+    return {
+      pluginName: row.plugin_name,
+      componentKey: row.component_key,
+      slug,
+      name: String(config['agent_name'] ?? row.display_name ?? slug).slice(0, 80),
+      description: String(
+        config['agent_description'] ?? `Plugin subagent template (${slug}).`,
+      ).slice(0, 240),
+      baseTemplate,
+      toolConfig,
+      resolvedTools,
+      bodyMd,
+      filePath: real,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * ADR-0124 WS2: Lists verified enabled plugin `agents/` components strictly as depth-1
+ * least-privilege subagent templates (`SUBAGENT_FORBIDDEN_TOOL_NAMES` always subtracted).
+ */
+export function listEnabledPluginAgents(
+  ctx: PluginStoreContext,
+): readonly LoadedPluginAgentComponent[] {
+  ensureMigrated(ctx);
+  const rows = ctx.db
+    .prepare(
+      `SELECT c.* FROM plugin_components c
+       JOIN plugins p ON p.name = c.plugin_name
+       WHERE c.component_type = 'agent'
+         AND p.source_type <> 'builtin'
+         AND p.enabled = 1
+         AND c.enabled = 1
+         AND c.status = 'ready'
+       ORDER BY p.name ASC, c.component_key ASC`,
+    )
+    .all() as unknown as ComponentRow[];
+  const out: LoadedPluginAgentComponent[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const loaded = loadVerifiedPluginAgentRow(ctx, row);
+    if (!loaded || seen.has(loaded.slug)) continue;
+    seen.add(loaded.slug);
+    out.push(loaded);
+  }
+  return out;
+}
+
+export function readPluginAgent(
+  ctx: PluginStoreContext,
+  slugRaw: string,
+): LoadedPluginAgentComponent | null {
+  const slugParsed = CustomSubagentTemplateSlugSchema.safeParse(slugRaw.trim().toLowerCase());
+  if (!slugParsed.success) return null;
+  const slug = slugParsed.data;
+  ensureMigrated(ctx);
+  const rows = ctx.db
+    .prepare(
+      `SELECT c.* FROM plugin_components c
+       JOIN plugins p ON p.name = c.plugin_name
+       WHERE c.component_type = 'agent'
+         AND c.component_key = ?
+         AND p.source_type <> 'builtin'
+         AND p.enabled = 1
+         AND c.enabled = 1
+         AND c.status = 'ready'
+       ORDER BY p.name ASC`,
+    )
+    .all(slug) as unknown as ComponentRow[];
+  for (const row of rows) {
+    const loaded = loadVerifiedPluginAgentRow(ctx, row);
+    if (loaded) return loaded;
+  }
+  return null;
 }

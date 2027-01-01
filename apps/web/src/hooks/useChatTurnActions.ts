@@ -1281,8 +1281,13 @@ export function useChatTurnActions({
   );
 
   const handleDecidePluginCard = useCallback(
-    async (_messageId: string, cardId: string, decision: 'confirm' | 'cancel') => {
-      await ailoraApi.decidePluginCard(cardId, decision);
+    async (
+      _messageId: string,
+      cardId: string,
+      decision: 'confirm' | 'cancel',
+      options?: import('../lib/types.js').PluginCardDecideOptions,
+    ) => {
+      await ailoraApi.decidePluginCard(cardId, decision, options);
       await Promise.all([
         queryClient.fetchQuery({ ...pluginsListQueryOptions(), staleTime: 0 }).catch(() => null),
         queryClient.fetchQuery({ ...mcpServersListQueryOptions(), staleTime: 0 }).catch(() => null),

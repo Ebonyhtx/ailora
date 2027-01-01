@@ -1,5 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  type Dirent,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -394,9 +402,10 @@ export function exportBackupZip(
   let packagedFilesCount = 0;
   let packagedBundleFilesCount = 0;
   let packagedSharedWorkspaceFilesCount = 0;
+  let packagedAvatarFilesCount = 0;
+  const packagedZipPaths = new Set<string>();
   if (scopeSet.has('library_files') && snapshot.library_files) {
     const MAX_SINGLE_FILE = 50 * 1024 * 1024;
-    const packagedZipPaths = new Set<string>();
     for (const row of snapshot.library_files.library_items) {
       const storagePath = typeof row['storage_path'] === 'string' ? row['storage_path'] : '';
       if (!storagePath) continue;
@@ -589,6 +598,86 @@ export function exportBackupZip(
     }
   }
 
+  // ADR-0124 WS4: Export custom companion avatars (`<dataDir>/library/avatars/<packId>/<file>`)
+  // whenever `settings` or `library_files` is included so custom avatars created via
+  // `memory(action="set_avatar")` round-trip cleanly on both settings-only and full restores.
+  if (scopeSet.has('settings') || scopeSet.has('library_files')) {
+    const avatarsRoot = resolve(dataDir, 'library', 'avatars');
+    const MAX_AVATAR_FILE = 25 * 1024 * 1024;
+    const MAX_AVATAR_TOTAL = 100 * 1024 * 1024;
+    let totalAvatarBytes = 0;
+    if (existsSync(avatarsRoot) && !pathTraversesSymlink(dataDir, avatarsRoot)) {
+      let rootStat;
+      try {
+        rootStat = lstatSync(avatarsRoot);
+      } catch {
+        rootStat = null;
+      }
+      if (rootStat && !rootStat.isSymbolicLink() && rootStat.isDirectory()) {
+        let packDirs: Dirent[] = [];
+        try {
+          packDirs = readdirSync(avatarsRoot, { withFileTypes: true }).sort((a, b) =>
+            a.name.localeCompare(b.name),
+          );
+        } catch {
+          packDirs = [];
+        }
+        for (const packEnt of packDirs) {
+          if (!/^[a-z0-9_-]{1,36}$/i.test(packEnt.name)) continue;
+          const packAbs = join(avatarsRoot, packEnt.name);
+          let packStat;
+          try {
+            packStat = lstatSync(packAbs);
+          } catch {
+            continue;
+          }
+          if (packStat.isSymbolicLink() || !packStat.isDirectory()) continue;
+          let assetEntries: Dirent[] = [];
+          try {
+            assetEntries = readdirSync(packAbs, { withFileTypes: true }).sort((a, b) =>
+              a.name.localeCompare(b.name),
+            );
+          } catch {
+            continue;
+          }
+          for (const assetEnt of assetEntries) {
+            if (
+              !/^[a-z0-9][a-z0-9_.-]{0,80}\.(?:png|jpg|jpeg|webp|mp4|webm|svg)$/i.test(
+                assetEnt.name,
+              )
+            ) {
+              continue;
+            }
+            if (assetEnt.name.includes('..')) continue;
+            const assetAbs = join(packAbs, assetEnt.name);
+            let assetStat;
+            try {
+              assetStat = lstatSync(assetAbs);
+            } catch {
+              continue;
+            }
+            if (assetStat.isSymbolicLink() || !assetStat.isFile()) continue;
+            if (assetStat.size > MAX_AVATAR_FILE) continue;
+            if (totalAvatarBytes + assetStat.size > MAX_AVATAR_TOTAL) continue;
+            try {
+              const zipPath = normalizeZipPath(
+                `files/library/avatars/${packEnt.name}/${assetEnt.name}`,
+              );
+              if (packagedZipPaths.has(zipPath)) continue;
+              packagedZipPaths.add(zipPath);
+              entries.push({ path: zipPath, data: readFileSync(assetAbs) });
+              totalAvatarBytes += assetStat.size;
+              packagedAvatarFilesCount += 1;
+              packagedFilesCount += 1;
+            } catch {
+              // Ignore unsafe filenames cleanly.
+            }
+          }
+        }
+      }
+    }
+  }
+
   let packagedWorkspaceBlobCount = 0;
   {
     const packagedCasPaths = new Set<string>();
@@ -737,6 +826,7 @@ export function exportBackupZip(
       library_binary_files: packagedFilesCount,
       library_bundle_files: packagedBundleFilesCount,
       shared_workspace_files: packagedSharedWorkspaceFilesCount,
+      avatar_files: packagedAvatarFilesCount,
       boards: snapshot.boards_apps?.boards.length ?? 0,
       routines: snapshot.routines?.routines.length ?? 0,
       plugins: snapshot.plugins?.plugins.length ?? 0,

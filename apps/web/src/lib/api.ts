@@ -1686,6 +1686,7 @@ export const ailoraApi = {
   decidePluginCard(
     cardId: string,
     decision: 'confirm' | 'cancel',
+    options?: import('./types.js').PluginCardDecideOptions,
   ): Promise<{
     readonly ok: boolean;
     readonly decision: string;
@@ -1696,7 +1697,15 @@ export const ailoraApi = {
   }> {
     return requestJson(`/api/plugins/setup/${encodeURIComponent(cardId)}/decide`, {
       method: 'POST',
-      body: JSON.stringify({ decision }),
+      body: JSON.stringify({
+        decision,
+        ...(options?.approve_sandbox_shell !== undefined
+          ? { approve_sandbox_shell: options.approve_sandbox_shell }
+          : {}),
+        ...(options?.approved_egress_domains !== undefined
+          ? { approved_egress_domains: options.approved_egress_domains }
+          : {}),
+      }),
     });
   },
 

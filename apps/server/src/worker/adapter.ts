@@ -216,6 +216,12 @@ export interface WorkerExecutionContext {
    */
   readonly buildProfileAvailable?: boolean | undefined;
   readonly buildProfileUnavailableCode?: string | undefined;
+  /**
+   * ADR-0124 WS2: Custom skill egress-profile availability (`egress_profile.enabled`), strictly
+   * decoupled from `buildProfileAvailable` so approved skill `egress_domains` route via
+   * `network_profile: 'egress'` even when ambient build network is disabled.
+   */
+  readonly egressProfileAvailable?: boolean | undefined;
   /** @deprecated Historical ADR-0086 alias retained for read/test compatibility. */
   readonly packageProfileAvailable?: boolean | undefined;
   readonly packageProfileUnavailableCode?: string | undefined;

@@ -50,7 +50,6 @@ import {
 } from './run-state.js';
 import { terminateActiveSandboxJobsForRun } from './sandbox-jobs.js';
 import { discoverSkillCatalog } from './skill-catalog.js';
-import { executeAvatarPackSkill } from './skills/avatar-pack.js';
 import {
   hydrateExistingInteractiveAppWorkspace,
   looksLikeInteractiveAppIntent,
@@ -220,35 +219,13 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       };
     }
 
-    // 1. Avatar pack domain skill
-    if (spec.metadata?.['task_kind'] === 'avatar_pack') {
-      const styleNote = spec.intent.replace(/^.*?(?:改成|换成|生成)\s*/i, '').trim() || spec.title;
-      const res = await executeAvatarPackSkill(
-        {
-          styleNote,
-          traceId: spec.traceId,
-          runId: spec.runId,
-        },
-        ctx,
-      );
-      recordWorkerStepRow(ctx, spec.runId, 0, res.summary, 'skill.avatar_pack', res.ok);
-      recordCheckpointRow(ctx, spec.runId, 0, JSON.stringify(res), null);
-      return {
-        status: res.ok ? 'completed' : 'failed',
-        summary: res.summary,
-        artifacts: [],
-        acceptancePassed: res.ok,
-        ...(res.ok ? {} : { errorMessage: res.summary }),
-      };
-    }
-
-    // 2. Interactive App secondary-edit hydration + unified loop
+    // 1. Interactive App secondary-edit hydration + unified loop
     if (looksLikeInteractiveAppIntent(spec)) {
       const effectiveSpec = await hydrateExistingInteractiveAppWorkspace(spec, ctx);
       return this.executeGeneralReActLoop(effectiveSpec, ctx, { appMode: true });
     }
 
-    // 3. General Autonomous Unified AgentLoop
+    // 2. General Autonomous Unified AgentLoop
     return this.executeGeneralReActLoop(spec, ctx);
   }
 
@@ -294,10 +271,15 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     if (isBuiltinSubagentTemplate(template)) {
       baseTemplate = template;
     } else {
-      const customLoaded = loadCustomSubagentTemplate(ctx.dataDir, template, {
-        inboundEmail: isInboundEmailOrigin,
-        sandboxAvailable,
-      });
+      const customLoaded = loadCustomSubagentTemplate(
+        join(ctx.dataDir, 'workspace'),
+        template,
+        {
+          inboundEmail: isInboundEmailOrigin,
+          sandboxAvailable,
+        },
+        ctx.db,
+      );
       if (customLoaded) {
         baseTemplate = customLoaded.baseTemplate;
         customBodyMd = customLoaded.bodyMd;

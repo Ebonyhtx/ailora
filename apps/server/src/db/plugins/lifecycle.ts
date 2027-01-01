@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import {
   AiloraError,
@@ -8,6 +8,7 @@ import {
 } from '@ailora/protocol';
 import { SKILL_SLUG_RE } from '../../config/builtin-skills.js';
 import {
+  assertSafeRelativePluginPath,
   computeDirectoryTreeSha256FromDisk,
   computeMcpComponentDigest,
   deriveMcpEntryId,
@@ -25,6 +26,7 @@ import {
   withImmediateTxIfNeeded,
 } from '../tx.js';
 import {
+  isHookIsolationBlocked,
   isPackagedPluginSource,
   parseJson,
   pluginDataDir,
@@ -142,6 +144,33 @@ export function applyRestoredComponentState(
         } else {
           nextApprovalState = broader ? 'pending' : 'not_required';
           nextStatus = broader ? 'needs_approval' : 'ready';
+        }
+      } else if (type === 'agent') {
+        if (current.status === 'invalid' || current.status === 'unsupported') continue;
+        const backupDigest = typeof backup['digest'] === 'string' ? backup['digest'].trim() : '';
+        const validBackupDigest = /^[a-f0-9]{64}$/i.test(backupDigest);
+        if (!validBackupDigest || backupDigest.toLowerCase() !== current.digest.toLowerCase()) {
+          nextEnabled = 0;
+          nextStatus = 'quarantined';
+          nextApprovalState = 'not_required';
+          nextVettingStatus = 'untrusted_quarantined';
+          nextQuarantineReason = 'digest_mismatch';
+        } else {
+          nextEnabled = desiredEnabled;
+          nextStatus = desiredEnabled === 1 ? 'ready' : 'disabled';
+          nextApprovalState = 'not_required';
+        }
+      } else if (type === 'hook') {
+        if (current.status === 'invalid' || current.status === 'unsupported') continue;
+        // Host-command hooks ALWAYS remain fail-closed disabled even if a backup marked enabled=1.
+        if (isHookIsolationBlocked(currentConfig)) {
+          nextEnabled = 0;
+          nextStatus = 'disabled';
+          nextApprovalState = 'not_required';
+        } else {
+          nextEnabled = desiredEnabled;
+          nextStatus = desiredEnabled === 1 ? 'ready' : 'disabled';
+          nextApprovalState = 'not_required';
         }
       } else {
         continue;
@@ -638,6 +667,67 @@ export function auditPlugins(
               `UPDATE plugin_components SET approval_state = 'pending', approved_digest = NULL,
                  approved_at = NULL, status = CASE WHEN enabled = 1 THEN 'needs_approval' ELSE 'disabled' END,
                  updated_at = ? WHERE plugin_name = ? AND component_type = 'mcp' AND component_key = ?`,
+            )
+            .run(nowIso, plugin.name, row.component_key);
+          refreshPluginStatus(ctx.db, plugin.name, nowIso);
+        });
+      }
+    } else if (row.component_type === 'agent' && plugin.source_type !== 'builtin') {
+      const config = parseJson<Record<string, unknown>>(row.config_json, {});
+      const expectedBodySha =
+        typeof config['body_sha256'] === 'string' ? config['body_sha256'].trim() : '';
+      let agentTampered = false;
+      try {
+        const root = pluginRoot(ctx.dataDir, plugin.name);
+        if (!existsSync(root) || lstatSync(root).isSymbolicLink()) {
+          agentTampered = true;
+        } else {
+          const rootReal = realpathSync(root);
+          const cleanRel = assertSafeRelativePluginPath(row.source_path);
+          const targetAbs = resolve(rootReal, cleanRel);
+          if (
+            !targetAbs.startsWith(rootReal + sep) ||
+            !existsSync(targetAbs) ||
+            lstatSync(targetAbs).isSymbolicLink()
+          ) {
+            agentTampered = true;
+          } else {
+            const targetReal = realpathSync(targetAbs);
+            if (!targetReal.startsWith(rootReal + sep)) {
+              agentTampered = true;
+            } else {
+              const actualSha = sha256Hex(readFileSync(targetReal));
+              if (!expectedBodySha || actualSha !== expectedBodySha) {
+                agentTampered = true;
+              }
+            }
+          }
+        }
+      } catch {
+        agentTampered = true;
+      }
+      if (agentTampered) {
+        withImmediateTxIfNeeded(ctx.db, () => {
+          ctx.db
+            .prepare(
+              `UPDATE plugin_components
+               SET enabled = 0, status = 'quarantined', vetting_status = 'untrusted_quarantined',
+                   quarantine_reason = 'digest_mismatch', updated_at = ?
+               WHERE plugin_name = ? AND component_type = 'agent' AND component_key = ?`,
+            )
+            .run(nowIso, plugin.name, row.component_key);
+          refreshPluginStatus(ctx.db, plugin.name, nowIso);
+        });
+        quarantined.push(`${row.plugin_name}/${row.component_key}`);
+      }
+    } else if (row.component_type === 'hook') {
+      const config = parseJson<Record<string, unknown>>(row.config_json, {});
+      if (isHookIsolationBlocked(config) && (row.enabled !== 0 || row.status !== 'disabled')) {
+        withImmediateTxIfNeeded(ctx.db, () => {
+          ctx.db
+            .prepare(
+              `UPDATE plugin_components SET enabled = 0, status = 'disabled', updated_at = ?
+               WHERE plugin_name = ? AND component_type = 'hook' AND component_key = ?`,
             )
             .run(nowIso, plugin.name, row.component_key);
           refreshPluginStatus(ctx.db, plugin.name, nowIso);

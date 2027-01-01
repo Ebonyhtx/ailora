@@ -122,7 +122,7 @@ describe('Batch-5 Task 5B: TopCompanionBar aria-expanded & Settings L2 geek-zone
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('folds manual MCP command/JSON and plugin URL+sha256 import forms into L2 Disclosure while keeping alerts visible at L1', async () => {
+  it('unifies installed plugins and MCP servers into one list without manual add/import forms while keeping active errors and audit alerts at L1', async () => {
     const failingServer: McpServerRecord = {
       id: 'mcp_err_1',
       name: 'Notes MCP',
@@ -176,50 +176,23 @@ describe('Batch-5 Task 5B: TopCompanionBar aria-expanded & Settings L2 geek-zone
       />,
     );
 
-    const mcpTrigger = screen.getByTestId('mcp-advanced-disclosure-trigger') as HTMLButtonElement;
-    const pluginTrigger = screen.getByTestId(
-      'plugin-import-disclosure-trigger',
-    ) as HTMLButtonElement;
-
-    // Collapsed by default with proper aria-expanded & 44px disclosure class
-    expect(mcpTrigger.getAttribute('aria-expanded')).toBe('false');
-    expect(mcpTrigger.className).toContain('settings-email-advanced-toggle');
-    expect(pluginTrigger.getAttribute('aria-expanded')).toBe('false');
-    expect(pluginTrigger.className).toContain('settings-email-advanced-toggle');
-
+    // ADR-0124 WS2 removes manual MCP add / plugin import forms in favor of chat-first install
+    expect(screen.queryByTestId('mcp-advanced-disclosure-trigger')).toBeNull();
+    expect(screen.queryByTestId('plugin-import-disclosure-trigger')).toBeNull();
     expect(screen.queryByTestId('mcp-add-form')).toBeNull();
     expect(screen.queryByTestId('plugin-import-form')).toBeNull();
 
-    // Active MCP error stays visible at L1 while disclosure is collapsed
+    // Both packaged plugins and direct MCP servers appear in ONE unified list with active errors visible at L1
+    expect(screen.getByTestId('unified-plugins-list')).toBeTruthy();
+    expect(screen.getByText('Demo 插件')).toBeTruthy();
+    expect(screen.getByText('Notes MCP')).toBeTruthy();
     expect(screen.getByText('连接超时，请检查本机命令是否可用')).toBeTruthy();
 
-    // Triggering plugin audit alert surfaces role="alert" at L1 while import disclosure stays collapsed
+    // Triggering plugin audit alert surfaces role="alert" at L1
     fireEvent.click(screen.getByRole('button', { name: '检查' }));
     await waitFor(() => {
       expect(screen.getByRole('alert')).toBeTruthy();
     });
-    expect(pluginTrigger.getAttribute('aria-expanded')).toBe('false');
-
-    // 1 click expands manual MCP form (stdio / remote / JSON) and retains focus on trigger
-    mcpTrigger.focus();
-    fireEvent.click(mcpTrigger);
-    expect(mcpTrigger.getAttribute('aria-expanded')).toBe('true');
-    expect(document.activeElement).toBe(mcpTrigger);
-    const mcpForm = screen.getByTestId('mcp-add-form');
-    expect(within(mcpForm).getByLabelText('服务名称')).toBeTruthy();
-    expect(within(mcpForm).getByLabelText('启动命令')).toBeTruthy();
-    fireEvent.click(within(mcpForm).getByText('粘贴配置'));
-    expect(within(mcpForm).getByLabelText('服务配置（JSON）')).toBeTruthy();
-
-    // 1 click expands plugin URL + sha256 import form and retains focus on trigger
-    pluginTrigger.focus();
-    fireEvent.click(pluginTrigger);
-    expect(pluginTrigger.getAttribute('aria-expanded')).toBe('true');
-    expect(document.activeElement).toBe(pluginTrigger);
-    const pluginForm = screen.getByTestId('plugin-import-form');
-    expect(within(pluginForm).getByLabelText('插件 sha256')).toBeTruthy();
-    expect(within(pluginForm).getByLabelText('插件压缩包地址')).toBeTruthy();
-    expect(within(pluginForm).getByRole('button', { name: '校验并预览' })).toBeTruthy();
   });
 
   it('folds cross-device CLI manual pairing command block into L2 Disclosure while keeping 1-click host controls and errors at L1', () => {
@@ -319,11 +292,8 @@ describe('Batch-5 Task 5B: TopCompanionBar aria-expanded & Settings L2 geek-zone
         onNotify={vi.fn()}
       />,
     );
-    expect(screen.getByTestId('mcp-advanced-disclosure-trigger').textContent).toContain(
-      enCopy.settings.plugins.mcp.advancedAddToggle,
-    );
-    expect(screen.getByTestId('plugin-import-disclosure-trigger').textContent).toContain(
-      enCopy.settings.plugins.advancedImportToggle,
+    expect(screen.getByTestId('plugins-empty-state').textContent).toContain(
+      enCopy.settings.plugins.pluginsEmpty,
     );
     expect(pluginsView.container.textContent).not.toMatch(/[\u3400-\u9fff]/);
     pluginsView.unmount();

@@ -1,6 +1,6 @@
 import { existsSync, rmSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
-import { AiloraError } from '@ailora/protocol';
+import { AiloraError, CharacterConfigSchema } from '@ailora/protocol';
 import {
   ensureSharedWorkspaceLayout,
   syncAllActiveGoalWorkspaces,
@@ -14,8 +14,10 @@ import {
   writeCasBlob,
   writeSafeRevisionFile,
 } from '../../db/index.js';
+import { CHARACTER_META_KEY, CHARACTER_STYLE_NOTE_KEY } from '../../steward/index.js';
 import { resolveSafeDataPath, writeLibraryFile } from '../library-fs.js';
 import { buildRestorePreflightPlan } from './preflight.js';
+import { isValidBackupAvatarPath } from './preflight-library.js';
 import {
   clearRunnerAndStaleGrantsTx,
   restoreConversationsTx,
@@ -39,6 +41,66 @@ import {
   type RestoreBackupOptions,
   type RestorePreflightPlan,
 } from './types.js';
+
+function isAllowedRestoredAvatarAssetPath(pathValue: string | undefined): boolean {
+  if (!pathValue) return true;
+  if (pathValue.startsWith('assets/companion/')) {
+    return !pathValue.includes('..') && !pathValue.includes('\\') && !pathValue.includes('\0');
+  }
+  return isValidBackupAvatarPath(pathValue);
+}
+
+function restoreCharacterStateTx(db: DatabaseSync, plan: RestorePreflightPlan): void {
+  if (!plan.scopeSet.has('settings') || !plan.bundle.snapshot.settings?.character) return;
+  const rawEntry = plan.bundle.snapshot.settings.character;
+  const rawCharacter =
+    rawEntry &&
+    typeof rawEntry === 'object' &&
+    !Array.isArray(rawEntry) &&
+    'character' in rawEntry &&
+    rawEntry['character'] &&
+    typeof rawEntry['character'] === 'object'
+      ? rawEntry['character']
+      : rawEntry;
+  const parsedCharacter = CharacterConfigSchema.safeParse(rawCharacter);
+  if (!parsedCharacter.success) return;
+
+  const character = parsedCharacter.data;
+  if (character.avatar.kind === 'custom_file') {
+    if (!isAllowedRestoredAvatarAssetPath(character.avatar.file_path)) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Backup custom avatar path "${character.avatar.file_path ?? ''}" is invalid`,
+      );
+    }
+    if (character.avatar.states) {
+      for (const stateAsset of Object.values(character.avatar.states)) {
+        if (!stateAsset) continue;
+        if (
+          !isAllowedRestoredAvatarAssetPath(stateAsset.poster_image) ||
+          !isAllowedRestoredAvatarAssetPath(stateAsset.loop_video)
+        ) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            'Backup custom avatar state asset path is invalid',
+          );
+        }
+      }
+    }
+  }
+
+  db.prepare(
+    `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).run(CHARACTER_META_KEY, JSON.stringify(character), plan.nowIso);
+
+  if (typeof rawEntry['style_note'] === 'string') {
+    db.prepare(
+      `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(CHARACTER_STYLE_NOTE_KEY, rawEntry['style_note'].trim(), plan.nowIso);
+  }
+}
 
 function stageRestoreFilesToDisk(
   workspaceDataDir: string,
@@ -85,6 +147,26 @@ function stageRestoreFilesToDisk(
       if (canonicalRel.startsWith('bundles/') && !allowedBundleBlobPaths.has(canonicalRel)) {
         continue;
       }
+      try {
+        writeLibraryFile(workspaceDataDir, canonicalRel, data);
+      } catch {
+        // Ignore unsafe paths cleanly
+      }
+    }
+  } else if (scopeSet.has('settings')) {
+    // ADR-0124 WS4: Settings-only restore still restores custom companion avatars referenced by
+    // `character_config_v1` under `library/avatars/<packId>/<filename>`.
+    for (const [storagePath, data] of bundle.binaryFiles.entries()) {
+      let canonicalRel: string;
+      try {
+        canonicalRel = resolveSafeDataPath(workspaceDataDir, storagePath).relPosix.replace(
+          /^\/+/,
+          '',
+        );
+      } catch {
+        continue;
+      }
+      if (!isValidBackupAvatarPath(canonicalRel)) continue;
       try {
         writeLibraryFile(workspaceDataDir, canonicalRel, data);
       } catch {
@@ -167,6 +249,7 @@ export async function planAndRestoreBackup(
       restoreRoutinesTx(db, plan, threadResolver);
       restoreGoalParentLinksTx(db, plan.goals);
       restoreSettingsTx(db, plan, options);
+      restoreCharacterStateTx(db, plan);
       restorePluginsTx(db, workspaceDataDir, plan, options);
       restoreGoalReadmesTx(db, plan);
 

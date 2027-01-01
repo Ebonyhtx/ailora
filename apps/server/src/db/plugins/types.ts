@@ -1,9 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type {
+  BuiltinSubagentTemplate,
+  CustomSubagentToolConfig,
   PluginComponentType,
   PluginDetail,
+  PluginHookIsolationNotice,
   PluginPackageFormat,
   PluginSourceType,
+  PluginSuggestedPermissions,
   SkillManifest,
 } from '@ailora/protocol';
 import type { DiscoveredSkillEntry, SkillAccessScope } from '../../config/builtin-skills.js';
@@ -87,6 +91,8 @@ export interface PluginStagePreview {
   readonly manifest_sha256: string;
   readonly file_list: readonly string[];
   readonly script_files: readonly string[];
+  readonly hook_isolation_notices: readonly PluginHookIsolationNotice[];
+  readonly suggested_permissions?: PluginSuggestedPermissions | undefined;
   readonly warnings: readonly string[];
   readonly components: ReadonlyArray<Record<string, unknown>>;
   readonly requires_confirmation: true;
@@ -148,11 +154,25 @@ export interface ReadSkillResult {
   readonly content?: string | undefined;
   readonly scope?: SkillAccessScope | undefined;
   readonly manifest?: SkillManifest | undefined;
+  readonly pluginName?: string | undefined;
   readonly mountName?: string | undefined;
   readonly packageFormat?: PluginPackageFormat | undefined;
   readonly scriptFiles?: readonly string[] | undefined;
   readonly referenceFiles?: readonly string[] | undefined;
   readonly assetFiles?: readonly string[] | undefined;
+}
+
+export interface LoadedPluginAgentComponent {
+  readonly pluginName: string;
+  readonly componentKey: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly description: string;
+  readonly baseTemplate: BuiltinSubagentTemplate;
+  readonly toolConfig: CustomSubagentToolConfig;
+  readonly resolvedTools: readonly string[];
+  readonly bodyMd: string;
+  readonly filePath: string;
 }
 
 export interface SaveConversationSkillResult {

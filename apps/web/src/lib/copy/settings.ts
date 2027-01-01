@@ -244,7 +244,15 @@ export interface SettingsCopy {
     readonly sources: Readonly<Record<string, string>>;
     readonly componentTypeSkill: string;
     readonly componentTypeExternalTool: string;
+    readonly componentTypeMcp: string;
+    readonly componentTypeAgent: string;
+    readonly componentTypeHook: string;
     readonly componentTypeUnsupported: string;
+    readonly hookIsolatedBadge: string;
+    readonly hookIsolationTitle: string;
+    readonly hookIsolationDefaultNotice: string;
+    readonly hookHostCommandDisabledTag: string;
+    readonly agentDepthNotice: string;
     readonly invalidHttpsUrl: string;
     readonly invalidSha256: string;
     readonly chooseArchiveFirst: string;
@@ -909,6 +917,7 @@ export const SETTINGS_ZH: SettingsCopy = {
       url: '网址安装',
       upload: '压缩包上传',
       directory: '本地目录',
+      git: 'Git 仓库',
       conversation: '对话创建',
       direct_mcp: '直接连接',
       'legacy-mcp': '旧版外部工具迁移',
@@ -917,7 +926,15 @@ export const SETTINGS_ZH: SettingsCopy = {
     },
     componentTypeSkill: '技能',
     componentTypeExternalTool: '外部工具',
+    componentTypeMcp: 'MCP',
+    componentTypeAgent: '代理',
+    componentTypeHook: '钩子',
     componentTypeUnsupported: '不支持的内容',
+    hookIsolatedBadge: '钩子已隔离',
+    hookIsolationTitle: '本机命令钩子已默认隔离',
+    hookIsolationDefaultNotice: '为保护本机安全，第三方插件中的本机命令钩子不会在本机执行。',
+    hookHostCommandDisabledTag: '主机命令已禁用',
+    agentDepthNotice: '作为子智能体模板运行（仅限 1 层，不改写记忆，也不直接向对话发消息）。',
     invalidHttpsUrl: '请填写 HTTPS 地址。',
     invalidSha256: '需要填好固定的 sha256（64 位小写十六进制）。',
     chooseArchiveFirst: '请先选择压缩包。',
@@ -1087,9 +1104,9 @@ export const SETTINGS_ZH: SettingsCopy = {
       '更改此设置会改变组件摘要并重置已有批准，下一个任务运行前需要重新批准。',
     confirmSaveBtn: '确认保存',
     policySavedToast: '策略已保存。',
-    pluginsTitle: '技能与插件包',
+    pluginsTitle: '已安装插件',
     pluginsDesc:
-      '按整包导入、启停、审计或回滚工作手册（Skills）与打包扩展；其中自带的 MCP 服务会同步出现在上方「MCP 工具服务」列表。',
+      '技能、MCP 工具与子智能体插件统一在此管理；在对话里发链接、目录、压缩包或说明即可安装。',
     auditHealthyToast: '插件检查完成，没有发现异常。',
     auditAttentionToast: '检查发现需要留意的插件。',
     auditBtn: '检查',
@@ -1124,7 +1141,8 @@ export const SETTINGS_ZH: SettingsCopy = {
     importFootnote: '预览确认前不会安装。外部工具组件安装后仍需逐项批准；密钥不会在对话里出现。',
     checkingBtn: '正在校验…',
     validatePreviewBtn: '校验并预览',
-    pluginsEmpty: '还没有额外插件。可以通过网址、压缩包或本地目录添加。',
+    pluginsEmpty:
+      '还没有安装插件。在对话里发送插件链接、压缩包、目录路径，或告诉 Ailora 你想接入的 MCP 服务即可安装。',
     componentCountTemplate: '{count} 个组件',
     removePluginAria: '移除插件',
     builtinTitle: '系统内置',
@@ -1654,6 +1672,7 @@ export const SETTINGS_EN: SettingsCopy = {
       url: 'From URL',
       upload: 'Uploaded archive',
       directory: 'Local folder',
+      git: 'Git repository',
       conversation: 'Created in chat',
       direct_mcp: 'Direct connection',
       'legacy-mcp': 'Migrated external tool',
@@ -1662,7 +1681,17 @@ export const SETTINGS_EN: SettingsCopy = {
     },
     componentTypeSkill: 'Skill',
     componentTypeExternalTool: 'External tool',
+    componentTypeMcp: 'MCP',
+    componentTypeAgent: 'Agent',
+    componentTypeHook: 'Hook',
     componentTypeUnsupported: 'Unsupported',
+    hookIsolatedBadge: 'Hooks isolated',
+    hookIsolationTitle: 'Host command hooks are disabled',
+    hookIsolationDefaultNotice:
+      'Host command hooks in third-party plugins are disabled and never run on this device.',
+    hookHostCommandDisabledTag: 'Host commands disabled',
+    agentDepthNotice:
+      'Runs as a depth-1 subagent template (cannot edit memory or post directly to chat).',
     invalidHttpsUrl: 'Use an HTTPS URL.',
     invalidSha256: 'A pinned lowercase sha256 (64 hex chars) is required.',
     chooseArchiveFirst: 'Choose an archive first.',
@@ -1842,9 +1871,9 @@ export const SETTINGS_EN: SettingsCopy = {
       'Changing this setting changes the component digest and resets its approval; re-approval is required before the next run.',
     confirmSaveBtn: 'Save',
     policySavedToast: 'Policy saved.',
-    pluginsTitle: 'Skills & plugin packages',
+    pluginsTitle: 'Installed plugins',
     pluginsDesc:
-      'Import, enable, audit, or roll back packaged skills and extension bundles. Any MCP tools bundled inside a package also show up under MCP tool servers above.',
+      'Manage installed skills, MCP servers, and subagent plugins in one list. Send a link, folder, archive, or description in chat to install new ones.',
     auditHealthyToast: 'All plugins look healthy.',
     auditAttentionToast: 'Some plugins need attention.',
     auditBtn: 'Audit',
@@ -1881,7 +1910,8 @@ export const SETTINGS_EN: SettingsCopy = {
       'Nothing is installed until you confirm the preview. MCP components still need per-component approval afterwards; secrets never go into chat.',
     checkingBtn: 'Checking…',
     validatePreviewBtn: 'Validate & preview',
-    pluginsEmpty: 'No extra plugins yet. Add one by URL, zip upload, or a local folder.',
+    pluginsEmpty:
+      'No plugins installed yet. Send a plugin link, archive, local folder, or describe an MCP server in chat to install one.',
     componentCountTemplate: '{count} component(s)',
     removePluginAria: 'Remove plugin',
     builtinTitle: 'Built-in',

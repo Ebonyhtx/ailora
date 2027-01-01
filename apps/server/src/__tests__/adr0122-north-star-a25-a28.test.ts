@@ -825,7 +825,7 @@ describe('ADR-0122 North Star Offline Full-Stack Contract Gates (A25–A28)', ()
     const snapshot = buildLiveWorkspaceSnapshot(db, null, 'thread_main');
     expect(snapshot).toContain('a27-metric-kit (installed, scripts)');
     expect(snapshot).toContain('a27-docs-mcp (streamable_http, direct)');
-    expect(snapshot).toContain('media-understanding (builtin)');
+    expect(snapshot).toContain('interactive-app/Interactive App Craft (builtin)');
     const afterCtx = loadTurnAgentContext(
       db,
       steward,

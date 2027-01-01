@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
   BuiltinSubagentTemplateSchema,
@@ -13,6 +14,7 @@ import {
   type SubagentToolsetOptions,
   type ToolGroupName,
 } from '@ailora/protocol';
+import { PluginService } from '../db/plugin-store.js';
 
 const MAX_CUSTOM_TEMPLATE_FILE_BYTES = 32 * 1024;
 const MAX_CUSTOM_TEMPLATE_BODY_CHARS = 3_200;
@@ -128,6 +130,7 @@ export function loadCustomSubagentTemplate(
   workspaceRoot: string,
   slug: string,
   options?: Omit<SubagentToolsetOptions, 'customConfig'> | undefined,
+  db?: DatabaseSync | undefined,
 ): LoadedCustomSubagentTemplate | null {
   const parsedSlug = CustomSubagentTemplateSlugSchema.safeParse(slug);
   if (!parsedSlug.success) {
@@ -138,12 +141,40 @@ export function loadCustomSubagentTemplate(
   }
   const cleanSlug = parsedSlug.data;
   const agentsDir = resolveWorkspaceAgentsDir(workspaceRoot);
-  if (!existsSync(agentsDir)) return null;
+  const loadFromPlugin = (): LoadedCustomSubagentTemplate | null => {
+    if (!db) return null;
+    try {
+      const dataDirCandidate =
+        workspaceRoot.endsWith('workspace') || workspaceRoot.endsWith('workspace/')
+          ? resolve(workspaceRoot, '..')
+          : resolve(workspaceRoot);
+      const pluginAgent = new PluginService(db, dataDirCandidate).readPluginAgent(cleanSlug);
+      if (!pluginAgent) return null;
+      resolveCustomSubagentTools(pluginAgent.baseTemplate, pluginAgent.toolConfig);
+      const resolvedTools = toolsForSubagentTemplate(cleanSlug, {
+        ...options,
+        customConfig: pluginAgent.toolConfig,
+      });
+      return {
+        slug: pluginAgent.slug,
+        name: pluginAgent.name,
+        description: pluginAgent.description,
+        baseTemplate: pluginAgent.baseTemplate,
+        toolConfig: pluginAgent.toolConfig,
+        resolvedTools,
+        bodyMd: pluginAgent.bodyMd,
+        filePath: pluginAgent.filePath,
+      };
+    } catch {
+      return null;
+    }
+  };
+  if (!existsSync(agentsDir)) return loadFromPlugin();
   const dirStat = lstatSync(agentsDir);
-  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return loadFromPlugin();
 
   const filePath = join(agentsDir, `${cleanSlug}.md`);
-  if (!existsSync(filePath)) return null;
+  if (!existsSync(filePath)) return loadFromPlugin();
   const fileStat = lstatSync(filePath);
   if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
     throw new AiloraError(
@@ -220,27 +251,64 @@ export function loadCustomSubagentTemplate(
 export function listCustomSubagentTemplates(
   workspaceRoot: string,
   options?: Omit<SubagentToolsetOptions, 'customConfig'> | undefined,
+  db?: DatabaseSync | undefined,
 ): readonly LoadedCustomSubagentTemplate[] {
+  const out: LoadedCustomSubagentTemplate[] = [];
+  const seen = new Set<string>();
   const agentsDir = resolveWorkspaceAgentsDir(workspaceRoot);
-  if (!existsSync(agentsDir)) return [];
-  try {
-    const dirStat = lstatSync(agentsDir);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return [];
-    const entries = readdirSync(agentsDir, { withFileTypes: true });
-    const out: LoadedCustomSubagentTemplate[] = [];
-    for (const entry of entries) {
-      if (!entry.name.endsWith('.md')) continue;
-      const slug = entry.name.slice(0, -3);
-      if (!CustomSubagentTemplateSlugSchema.safeParse(slug).success) continue;
-      try {
-        const loaded = loadCustomSubagentTemplate(workspaceRoot, slug, options);
-        if (loaded) out.push(loaded);
-      } catch {
-        // Ignore malformed/unsafe custom template files cleanly.
+  if (existsSync(agentsDir)) {
+    try {
+      const dirStat = lstatSync(agentsDir);
+      if (!dirStat.isSymbolicLink() && dirStat.isDirectory()) {
+        const entries = readdirSync(agentsDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.name.endsWith('.md')) continue;
+          const slug = entry.name.slice(0, -3);
+          if (!CustomSubagentTemplateSlugSchema.safeParse(slug).success) continue;
+          try {
+            const loaded = loadCustomSubagentTemplate(workspaceRoot, slug, options);
+            if (loaded && !seen.has(loaded.slug)) {
+              seen.add(loaded.slug);
+              out.push(loaded);
+            }
+          } catch {
+            // Ignore malformed/unsafe custom template files cleanly.
+          }
+        }
       }
+    } catch {
+      // Ignore workspace agents dir read errors cleanly.
     }
-    return out.sort((a, b) => a.slug.localeCompare(b.slug));
-  } catch {
-    return [];
   }
+  if (db) {
+    try {
+      const dataDirCandidate =
+        workspaceRoot.endsWith('workspace') || workspaceRoot.endsWith('workspace/')
+          ? resolve(workspaceRoot, '..')
+          : resolve(workspaceRoot);
+      const pluginAgents = new PluginService(db, dataDirCandidate).listEnabledPluginAgents();
+      for (const agent of pluginAgents) {
+        if (seen.has(agent.slug)) continue;
+        resolveCustomSubagentTools(agent.baseTemplate, agent.toolConfig);
+        const resolvedTools = toolsForSubagentTemplate(agent.slug, {
+          ...options,
+          customConfig: agent.toolConfig,
+        });
+        seen.add(agent.slug);
+        out.push({
+          slug: agent.slug,
+          name: agent.name,
+          description: agent.description,
+          baseTemplate: agent.baseTemplate,
+          toolConfig: agent.toolConfig,
+          resolvedTools,
+          bodyMd: agent.bodyMd,
+          filePath: agent.filePath,
+        });
+      }
+    } catch {
+      // Ignore plugin agent store errors cleanly.
+    }
+  }
+  return out.sort((a, b) => a.slug.localeCompare(b.slug));
 }

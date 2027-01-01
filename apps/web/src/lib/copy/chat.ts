@@ -105,6 +105,12 @@ export interface ChatCopy {
   readonly sitesPrefix: string;
   readonly warningsPrefix: string;
   readonly pluginWorking: string;
+  readonly pluginHookIsolationTitle: string;
+  readonly pluginHookHostDisabledTag: string;
+  readonly pluginSuggestedPermissionsTitle: string;
+  readonly pluginSuggestedSandboxShell: string;
+  readonly pluginSuggestedEgressPrefix: string;
+  readonly pluginScopeSandboxShell: string;
   readonly pluginComponentTypeLabels: Readonly<Record<string, string>>;
   readonly pluginComponentStatusLabels: Readonly<Record<string, string>>;
   readonly elicitationPolicyLabels: Readonly<Record<string, string>>;
@@ -563,9 +569,17 @@ export const CHAT_ZH: ChatCopy = {
   sitesPrefix: '站点：',
   warningsPrefix: '提示：',
   pluginWorking: '正在处理…',
+  pluginHookIsolationTitle: '安全隔离提醒：本机命令钩子已禁用',
+  pluginHookHostDisabledTag: '主机命令已禁用',
+  pluginSuggestedPermissionsTitle: '建议随安装一并授予',
+  pluginSuggestedSandboxShell: '允许在隔离沙箱中运行此技能的脚本',
+  pluginSuggestedEgressPrefix: '允许访问这些外部站点：',
+  pluginScopeSandboxShell: '隔离沙箱脚本执行',
   pluginComponentTypeLabels: {
     skill: '技能',
-    mcp: '外部工具',
+    mcp: 'MCP',
+    agent: '代理',
+    hook: '钩子',
     unsupported: '不支持的内容',
   },
   pluginComponentStatusLabels: {
@@ -1035,10 +1049,18 @@ export const CHAT_EN: ChatCopy = {
   toolsPrefix: 'Tools: ',
   sitesPrefix: 'Sites: ',
   warningsPrefix: 'Warnings: ',
-  pluginWorking: 'Working…',
+  pluginWorking: 'Working...',
+  pluginHookIsolationTitle: 'Safety notice: host command hooks disabled',
+  pluginHookHostDisabledTag: 'Host commands disabled',
+  pluginSuggestedPermissionsTitle: 'Suggested permissions to grant on install',
+  pluginSuggestedSandboxShell: 'Allow running scripts from this skill in the isolated sandbox',
+  pluginSuggestedEgressPrefix: 'Allow outbound access to these sites: ',
+  pluginScopeSandboxShell: 'Isolated sandbox script execution',
   pluginComponentTypeLabels: {
     skill: 'Skill',
-    mcp: 'External tool',
+    mcp: 'MCP',
+    agent: 'Agent',
+    hook: 'Hook',
     unsupported: 'Unsupported',
   },
   pluginComponentStatusLabels: {

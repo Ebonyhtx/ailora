@@ -20,8 +20,49 @@ export const NOT_CONFIGURED_SANDBOX_STATUS: SandboxRuntimeStatus = {
   degraded_reasons: [],
   package_profile: null,
   build_profile: null,
+  egress_profile: null,
   last_checked_at: null,
 };
+
+export interface EgressProfileCapability {
+  readonly available: boolean;
+  readonly enabled: boolean;
+  readonly unavailable_code?: 'ERR_SANDBOX_BROKER_UNAVAILABLE' | undefined;
+}
+
+/**
+ * ADR-0124 WS2: Derives custom-skill sandbox egress availability strictly from `egress_profile.enabled`
+ * and proxy health, decoupled from `build_profile.enabled`.
+ */
+export function deriveEgressProfileCapability(
+  status: SandboxRuntimeStatus | null | undefined,
+): EgressProfileCapability {
+  if (!status || !status.sandbox_ready) {
+    return {
+      available: false,
+      enabled: status?.egress_profile?.enabled === true,
+      unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+    };
+  }
+  const egressEnabled = status.egress_profile?.enabled === true;
+  if (!egressEnabled) {
+    return {
+      available: false,
+      enabled: false,
+    };
+  }
+  if (status.degraded_reasons.includes('egress_proxy_unavailable')) {
+    return {
+      available: false,
+      enabled: true,
+      unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+    };
+  }
+  return {
+    available: true,
+    enabled: true,
+  };
+}
 
 export interface BuildProfileCapability {
   readonly available: boolean;
@@ -177,6 +218,7 @@ export class SandboxStatusProbe {
           degraded_reasons: [],
           package_profile: null,
           build_profile: null,
+          egress_profile: null,
           last_checked_at: null,
         }
       : NOT_CONFIGURED_SANDBOX_STATUS;
@@ -323,6 +365,7 @@ export class SandboxStatusProbe {
           degraded_reasons: [...health.degraded_reasons],
           package_profile: health.package_profile,
           build_profile: health.build_profile ?? null,
+          egress_profile: health.egress_profile,
           last_checked_at: new Date().toISOString(),
         };
         this.snapshotValue = next;
@@ -361,6 +404,7 @@ export class SandboxStatusProbe {
           degraded_reasons: ['broker_unreachable'],
           package_profile: null,
           build_profile: null,
+          egress_profile: null,
           last_checked_at: new Date().toISOString(),
         };
         this.snapshotValue = next;

@@ -329,11 +329,7 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
     try {
       const builtin = h.service.getPlugin('ailora-builtin')!;
       expect(builtin.display_name).toBe('Ailora 内置技能');
-      expect(builtin.components.map((c) => c.component_key).sort()).toEqual([
-        'companion-avatar',
-        'interactive-app',
-        'media-understanding',
-      ]);
+      expect(builtin.components.map((c) => c.component_key).sort()).toEqual(['interactive-app']);
       const builtinSkill = builtin.components.find((c) => c.component_type === 'skill')!;
       expect(() =>
         h.service.setComponentEnabled(
@@ -1367,9 +1363,8 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
         items: Array<{ name: string; built_in: boolean; status: string }>;
       };
       expect(listed.items.some((p) => p.name === 'demo-plugin')).toBe(false);
-      const builtin = listed.items.find((p) => p.name === 'ailora-builtin');
-      expect(builtin).toBeTruthy();
-      expect(builtin?.built_in).toBe(true);
+      // ADR-0124 WS2: Synthetic `ailora-builtin` is excluded from user plugin API lists.
+      expect(listed.items.some((p) => p.name === 'ailora-builtin')).toBe(false);
       expect(service.getPlugin('demo-plugin')).toBeNull();
       const builtinDetail = service.getPlugin('ailora-builtin')!;
       const builtinComp = builtinDetail.components[0]!;

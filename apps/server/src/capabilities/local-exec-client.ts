@@ -47,6 +47,8 @@ import {
   BrokerJobStartInputSchema,
   BrokerJobStartResponseSchema,
   BrokerJobWriteResponseSchema,
+  CLAUDE_PLUGIN_MANIFEST_REL_PATH,
+  SANDBOX_CLAUDE_PLUGIN_ROOT_ENV_VAR,
   SANDBOX_SKILLS_ENV_VAR,
   SANDBOX_SKILLS_MOUNT_ROOT,
   SandboxUseCaseSchema,
@@ -198,6 +200,8 @@ export interface LocalWorkspaceExecClientOptions {
   readonly maxConcurrentJobs?: number | undefined;
   readonly startProxy?: typeof startLocalBrowserSsrfProxy | undefined;
   readonly now?: (() => number) | undefined;
+  /** Optional override for `egress_profile.enabled` (defaults to `AILORA_SANDBOX_ALLOW_EGRESS !== 'false'`). */
+  readonly egressEnabled?: boolean | undefined;
 }
 
 interface ActivePersistentJob {
@@ -415,6 +419,8 @@ interface ResolvedLocalMounts {
   readonly evidenceAbs?: string | undefined;
   readonly validatedSkills: readonly ValidatedSkillMountHost[];
   readonly skillsViewAbs?: string | undefined;
+  readonly claudePluginRootHostAbs?: string | undefined;
+  readonly claudePluginRootViewAbs?: string | undefined;
   readonly pluginRootHostAbs?: string | undefined;
   readonly pluginRootViewAbs?: string | undefined;
   readonly pluginWorkdirHostAbs?: string | undefined;
@@ -815,13 +821,21 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         idle_reap_ms: 300_000,
       },
       egress_profile: {
-        enabled: true,
+        enabled: this.isEgressProfileEnabled(),
         network_name: 'local-ssrf-proxy',
         proxy_container: null,
         proxy_running: this.proxyHandle !== null,
         active_tokens: 0,
       },
     });
+  }
+
+  private isEgressProfileEnabled(): boolean {
+    if (this.options.egressEnabled !== undefined) {
+      return this.options.egressEnabled === true;
+    }
+    const raw = this.baseEnv['AILORA_SANDBOX_ALLOW_EGRESS']?.trim().toLowerCase();
+    return raw !== 'false' && raw !== '0';
   }
 
   authorizeSandboxAction(request: {
@@ -963,6 +977,12 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       );
     }
     const allowlist = input.egress_allowlist ?? [];
+    if (input.network_profile === 'egress' && !this.isEgressProfileEnabled()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
+        'Sandbox egress network profile is disabled on this deployment',
+      );
+    }
     if (input.network_profile === 'egress' && allowlist.length === 0) {
       throw new AiloraError(
         'ERR_VALIDATION',
@@ -1023,6 +1043,8 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     try {
       const validatedSkills: ValidatedSkillMountHost[] = [];
       let skillsViewAbs: string | undefined;
+      let claudePluginRootHostAbs: string | undefined;
+      let claudePluginRootViewAbs: string | undefined;
       if (input.skill_mounts && input.skill_mounts.length > 0) {
         const pluginsRootReal = resolveContainedDirectory(
           this.dataDir,
@@ -1081,6 +1103,19 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
             `Skill "${mount.plugin_name}/${mount.skill_key}"`,
             { skipRootHistory: skillDirReal === pluginDirReal },
           );
+          // ADR-0124 WS2: If the first mounted skill comes from a `.claude-plugin/plugin.json`
+          // package and no explicit `plugin_mount` is attached, expose its plugin root read-only
+          // via `$CLAUDE_PLUGIN_ROOT`.
+          if (
+            !input.plugin_mount &&
+            !claudePluginRootHostAbs &&
+            existsSync(join(pluginDirReal, CLAUDE_PLUGIN_MANIFEST_REL_PATH))
+          ) {
+            assertTreeNoSymlinksAndMeasure(pluginDirReal, `Plugin "${mount.plugin_name}"`, {
+              skipRootHistory: true,
+            });
+            claudePluginRootHostAbs = pluginDirReal;
+          }
           seenMountNames.add(mountName);
           validatedSkills.push({
             pluginName: mount.plugin_name,
@@ -1108,6 +1143,22 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
             materializeReadOnlyCopy(item.hostDir, targetDir, { skipRootHistory: true });
           }
           lockDirectoryReadOnly(skillsViewAbs);
+        }
+
+        if (claudePluginRootHostAbs) {
+          claudePluginRootViewAbs = join(
+            viewsBaseDir,
+            `${safeJobTag}-${Date.now().toString(36)}-claude-plugin`,
+          );
+          tempViewDirs.push(claudePluginRootViewAbs);
+          if (options.useEmptyMountpointsForBwrap) {
+            mkdirSync(claudePluginRootViewAbs, { recursive: true });
+          } else {
+            materializeReadOnlyCopy(claudePluginRootHostAbs, claudePluginRootViewAbs, {
+              skipRootHistory: true,
+            });
+            lockDirectoryReadOnly(claudePluginRootViewAbs);
+          }
         }
       }
 
@@ -1200,6 +1251,12 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
           materializeReadOnlyCopy(pluginRootHostAbs, pluginRootViewAbs, { skipRootHistory: true });
           lockDirectoryReadOnly(pluginRootViewAbs);
         }
+        if (claudePluginRootViewAbs && claudePluginRootHostAbs) {
+          materializeReadOnlyCopy(claudePluginRootHostAbs, claudePluginRootViewAbs, {
+            skipRootHistory: true,
+          });
+          lockDirectoryReadOnly(claudePluginRootViewAbs);
+        }
       };
 
       return {
@@ -1208,6 +1265,8 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         evidenceAbs,
         validatedSkills,
         skillsViewAbs,
+        claudePluginRootHostAbs,
+        claudePluginRootViewAbs,
         pluginRootHostAbs,
         pluginRootViewAbs,
         pluginWorkdirHostAbs,
@@ -1254,6 +1313,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
           readonly artifactAbs?: string | undefined;
           readonly evidenceAbs?: string | undefined;
           readonly skillsViewAbs?: string | undefined;
+          readonly claudePluginRootViewAbs?: string | undefined;
           readonly pluginRootViewAbs?: string | undefined;
           readonly pluginDataAbs?: string | undefined;
           readonly pluginDataQuotaMb?: number | undefined;
@@ -1415,6 +1475,9 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       }
       if (input.mounts.pluginRootViewAbs) {
         env['AILORA_PLUGIN_ROOT'] = fmt(input.mounts.pluginRootViewAbs);
+        env[SANDBOX_CLAUDE_PLUGIN_ROOT_ENV_VAR] = fmt(input.mounts.pluginRootViewAbs);
+      } else if (input.mounts.claudePluginRootViewAbs) {
+        env[SANDBOX_CLAUDE_PLUGIN_ROOT_ENV_VAR] = fmt(input.mounts.claudePluginRootViewAbs);
       }
       if (input.mounts.pluginDataAbs) {
         env['AILORA_PLUGIN_DATA'] = fmt(input.mounts.pluginDataAbs);
@@ -1691,6 +1754,14 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
               target: toPosixPath(join(mounts.skillsViewAbs!, s.mountName)),
             }))
           : []),
+        ...(mounts.claudePluginRootHostAbs && mounts.claudePluginRootViewAbs
+          ? [
+              {
+                source: mounts.claudePluginRootHostAbs,
+                target: toPosixPath(mounts.claudePluginRootViewAbs),
+              },
+            ]
+          : []),
         ...(mounts.pluginRootHostAbs && mounts.pluginRootViewAbs
           ? [{ source: mounts.pluginRootHostAbs, target: toPosixPath(mounts.pluginRootViewAbs) }]
           : []),
@@ -1701,6 +1772,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         ...(readOnlyWorkspace ? [isSharedWorkspace ? sharedWorkspaceRoot : mounts.scratchAbs] : []),
         ...(mounts.artifactAbs ? [mounts.artifactAbs] : []),
         ...(mounts.skillsViewAbs ? [mounts.skillsViewAbs] : []),
+        ...(mounts.claudePluginRootViewAbs ? [mounts.claudePluginRootViewAbs] : []),
         ...(mounts.pluginRootViewAbs ? [mounts.pluginRootViewAbs] : []),
       ];
       const allowWritePaths = [
@@ -2034,6 +2106,14 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
               target: toPosixPath(join(mounts.skillsViewAbs!, s.mountName)),
             }))
           : []),
+        ...(mounts.claudePluginRootHostAbs && mounts.claudePluginRootViewAbs
+          ? [
+              {
+                source: mounts.claudePluginRootHostAbs,
+                target: toPosixPath(mounts.claudePluginRootViewAbs),
+              },
+            ]
+          : []),
         ...(mounts.pluginRootHostAbs && mounts.pluginRootViewAbs
           ? [{ source: mounts.pluginRootHostAbs, target: toPosixPath(mounts.pluginRootViewAbs) }]
           : []),
@@ -2045,6 +2125,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         ...(readOnlyWorkspace ? [isSharedWorkspace ? sharedWorkspaceRoot : mounts.scratchAbs] : []),
         ...(mounts.artifactAbs ? [mounts.artifactAbs] : []),
         ...(mounts.skillsViewAbs ? [mounts.skillsViewAbs] : []),
+        ...(mounts.claudePluginRootViewAbs ? [mounts.claudePluginRootViewAbs] : []),
         ...(mounts.pluginRootViewAbs ? [mounts.pluginRootViewAbs] : []),
       ];
       const allowWritePaths = [
