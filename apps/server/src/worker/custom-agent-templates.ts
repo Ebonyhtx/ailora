@@ -7,6 +7,7 @@ import {
   CustomSubagentTemplateSlugSchema,
   SHARED_WORKSPACE_AGENTS_DIR,
   TOOL_GROUPS,
+  isBuiltinSubagentTemplate,
   resolveCustomSubagentTools,
   toolsForSubagentTemplate,
   type BuiltinSubagentTemplate,
@@ -148,10 +149,15 @@ export function loadCustomSubagentTemplate(
   db?: DatabaseSync | undefined,
 ): LoadedCustomSubagentTemplate | null {
   const parsedSlug = CustomSubagentTemplateSlugSchema.safeParse(slug);
-  if (!parsedSlug.success) {
+  if (!parsedSlug.success || isBuiltinSubagentTemplate(slug)) {
     throw new AiloraError(
       'ERR_VALIDATION',
-      parsedSlug.error.issues[0]?.message ?? `Invalid custom subagent template slug "${slug}"`,
+      isBuiltinSubagentTemplate(slug)
+        ? `Built-in subagent template "${slug}" cannot be shadowed by a custom or plugin template (reserved_builtin_agent_slug)`
+        : parsedSlug.success
+          ? `Invalid custom subagent template slug "${slug}"`
+          : (parsedSlug.error.issues[0]?.message ??
+            `Invalid custom subagent template slug "${slug}"`),
     );
   }
   const cleanSlug = parsedSlug.data;
@@ -297,6 +303,12 @@ export function listCustomSubagentTemplates(
       const dataDirCandidate = resolveDataDirFromWorkspaceRoot(workspaceRoot, options?.dataDir);
       const pluginAgents = new PluginService(db, dataDirCandidate).listEnabledPluginAgents();
       for (const agent of pluginAgents) {
+        if (
+          isBuiltinSubagentTemplate(agent.slug) ||
+          !CustomSubagentTemplateSlugSchema.safeParse(agent.slug).success
+        ) {
+          continue;
+        }
         if (seen.has(agent.slug)) continue;
         resolveCustomSubagentTools(agent.baseTemplate, agent.toolConfig);
         const resolvedTools = toolsForSubagentTemplate(agent.slug, {

@@ -505,6 +505,20 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     expect(compose).toContain('AILORA_SANDBOX_CACHE_DIR:-/var/lib/ailora/cache/packages');
     expect(compose).not.toContain('registry.npmjs.org');
 
+    // ADR-0124: cloudflared global flags (--no-autoupdate, --config) must appear strictly BEFORE `tunnel`.
+    const cloudflaredSlice = compose.slice(compose.indexOf('\n  cloudflared:\n'));
+    const cloudflaredCommand = cloudflaredSlice.slice(cloudflaredSlice.indexOf('command:'));
+    const noAutoupdateIdx = cloudflaredCommand.indexOf("'--no-autoupdate'");
+    const tunnelIdx = cloudflaredCommand.indexOf("'tunnel'");
+    expect(noAutoupdateIdx).toBeGreaterThan(-1);
+    expect(tunnelIdx).toBeGreaterThan(noAutoupdateIdx);
+
+    const cloudflaredUnit = read('deploy/ailora-cloudflared.service.example');
+    expect(cloudflaredUnit).toMatch(
+      /^ExecStart=\/usr\/bin\/cloudflared\s+--no-autoupdate\s+--config\s+\/etc\/cloudflared\/config\.yml\s+tunnel\b/m,
+    );
+    expect(cloudflaredUnit).not.toMatch(/cloudflared\s+tunnel\b[^\n]*--(?:no-autoupdate|config)\b/);
+
     const sandboxDockerfile = read('deploy/docker/Dockerfile.sandbox');
     expect(sandboxDockerfile).toContain('ca-certificates curl git jq python3 python3-venv');
     expect(sandboxDockerfile).not.toContain('rm -f /usr/bin/curl');

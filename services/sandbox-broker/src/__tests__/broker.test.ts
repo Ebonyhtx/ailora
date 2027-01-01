@@ -480,6 +480,8 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
       expect(joined).toContain(`${hostDir}/workspace/plugins/demo:/plugin-root:ro`);
       expect(joined).toContain(`${hostDir}/workspace/plugin-data/demo:/plugin-data:rw`);
       expect(joined).toContain(`${hostDir}/tasks/run_001:/workspace:rw`);
+      expect(built.dockerArgs).toContain('AILORA_PLUGIN_ROOT=/plugin-root');
+      expect(built.dockerArgs).toContain('CLAUDE_PLUGIN_ROOT=/plugin-root');
       expect(joined).not.toContain(containerDir);
 
       const packageBuilt = buildHardenedDockerArgs(
@@ -2757,6 +2759,7 @@ describe('ADR-0069 Phase 2 minor browser token validation', () => {
       expect(argsStr).toContain(':/skills/pdf-extract:ro');
       expect(argsStr).toContain(':/skills/helper:ro');
       expect(built.dockerArgs).toContain('AILORA_SKILLS_DIR=/skills');
+      expect(built.dockerArgs).not.toContain('CLAUDE_PLUGIN_ROOT=/plugin-root');
 
       // Persistent job also mounts skill_mounts read-only.
       const persistReq = makeJobStartRequest({
@@ -2826,6 +2829,123 @@ describe('ADR-0069 Phase 2 minor browser token validation', () => {
         }),
       ).toThrow();
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('mounts .claude-plugin root read-only and injects CLAUDE_PLUGIN_ROOT for skill_mounts and plugin_mount (ADR-0124)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-broker-claude-plugin-'));
+    const outsideDir = mkdtempSync(join(tmpdir(), 'ailora-broker-claude-outside-'));
+    try {
+      mkdirSync(join(dir, 'tasks', 'run_001'), { recursive: true });
+      const pluginRoot = join(dir, 'workspace', 'plugins', 'unified-devkit');
+      mkdirSync(join(pluginRoot, '.claude-plugin'), { recursive: true });
+      mkdirSync(join(pluginRoot, 'skills', 'repo-report', 'scripts'), { recursive: true });
+      mkdirSync(join(pluginRoot, 'scripts'), { recursive: true });
+      writeFileSync(
+        join(pluginRoot, '.claude-plugin', 'plugin.json'),
+        JSON.stringify({ name: 'unified-devkit', version: '1.0.0' }),
+      );
+      writeFileSync(
+        join(pluginRoot, 'skills', 'repo-report', 'SKILL.md'),
+        '---\nname: repo-report\ndescription: Repo report\n---\nUse $CLAUDE_PLUGIN_ROOT/scripts/run.sh\n',
+      );
+      writeFileSync(join(pluginRoot, 'scripts', 'run.sh'), 'echo ok\n');
+
+      const hostDir = '/srv/ailora-data';
+      const skillMounts = [
+        {
+          plugin_name: 'unified-devkit',
+          skill_key: 'repo-report',
+          mount_name: 'repo-report',
+          read_only: true as const,
+        },
+      ];
+
+      // 1. Exec request with .claude-plugin skill_mounts mounts plugin root :ro and sets CLAUDE_PLUGIN_ROOT
+      const builtExec = buildHardenedDockerArgs(
+        makeExecRequest({ overrides: { job_id: 'job_claude_skill', skill_mounts: skillMounts } }),
+        {
+          allowedImages: [DEFAULT_SANDBOX_IMAGE],
+          dataHostDir: hostDir,
+          dataContainerDir: dir,
+        },
+      );
+      const execJoined = builtExec.dockerArgs.join(' ');
+      expect(execJoined).toContain(
+        `${hostDir}/workspace/plugins/unified-devkit/skills/repo-report:/skills/repo-report:ro`,
+      );
+      expect(execJoined).toContain(`${hostDir}/workspace/plugins/unified-devkit:/plugin-root:ro`);
+      expect(execJoined).not.toContain(':/plugin-root:rw');
+      expect(builtExec.dockerArgs).toContain('AILORA_SKILLS_DIR=/skills');
+      expect(builtExec.dockerArgs).toContain('CLAUDE_PLUGIN_ROOT=/plugin-root');
+
+      // 2. Persistent job also mounts .claude-plugin root :ro and injects CLAUDE_PLUGIN_ROOT
+      const builtPersist = buildHardenedPersistentDockerArgs(
+        makeJobStartRequest({
+          overrides: { job_id: 'job_claude_persist', skill_mounts: skillMounts },
+        }),
+        {
+          allowedImages: [DEFAULT_SANDBOX_IMAGE],
+          dataHostDir: hostDir,
+          dataContainerDir: dir,
+        },
+      );
+      expect(builtPersist.dockerArgs.join(' ')).toContain(
+        `${hostDir}/workspace/plugins/unified-devkit:/plugin-root:ro`,
+      );
+      expect(builtPersist.dockerArgs).toContain('CLAUDE_PLUGIN_ROOT=/plugin-root');
+
+      // 3. Explicit plugin_mount injects BOTH AILORA_PLUGIN_ROOT and CLAUDE_PLUGIN_ROOT without duplicate /plugin-root mounts
+      const builtCombined = buildHardenedDockerArgs(
+        makeExecRequest({
+          overrides: {
+            job_id: 'job_claude_combined',
+            plugin_mount: { name: 'unified-devkit', data_quota_mb: 8 },
+            skill_mounts: skillMounts,
+          },
+        }),
+        {
+          allowedImages: [DEFAULT_SANDBOX_IMAGE],
+          dataHostDir: hostDir,
+          dataContainerDir: dir,
+        },
+      );
+      const pluginRootMounts = builtCombined.dockerArgs.filter((arg) =>
+        arg.endsWith(':/plugin-root:ro'),
+      );
+      expect(pluginRootMounts).toHaveLength(1);
+      expect(builtCombined.dockerArgs).toContain('AILORA_PLUGIN_ROOT=/plugin-root');
+      expect(builtCombined.dockerArgs).toContain('CLAUDE_PLUGIN_ROOT=/plugin-root');
+
+      // 4. Symlink anywhere inside a .claude-plugin root fails closed with ERR_SANDBOX_PATH_VIOLATION
+      writeFileSync(join(outsideDir, 'secret.txt'), 'secret');
+      let symlinkCreated = false;
+      try {
+        symlinkSync(join(outsideDir, 'secret.txt'), join(pluginRoot, 'scripts', 'escape-link.txt'));
+        symlinkCreated = true;
+      } catch (err) {
+        if (process.platform !== 'win32' || err instanceof AiloraError) throw err;
+      }
+      if (symlinkCreated) {
+        const error = captureError(() =>
+          buildHardenedDockerArgs(
+            makeExecRequest({
+              overrides: { job_id: 'job_claude_symlink', skill_mounts: skillMounts },
+            }),
+            {
+              allowedImages: [DEFAULT_SANDBOX_IMAGE],
+              dataHostDir: hostDir,
+              dataContainerDir: dir,
+            },
+          ),
+        );
+        expect(error.code).toBe('ERR_SANDBOX_PATH_VIOLATION');
+      } else {
+        expect(process.platform).toBe('win32');
+      }
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
       rmSync(dir, { recursive: true, force: true });
     }
   });

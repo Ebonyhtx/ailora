@@ -10,7 +10,7 @@
 #   if UDP 7844 is blocked). Never hardcode `--protocol http2` unless UDP 7844 is blocked.
 # - For remotely managed Zero Trust dashboard tunnels (`TUNNEL_TOKEN`), replace the
 #   ExecStart command with:
-#     /usr/bin/cloudflared tunnel --no-autoupdate --protocol auto --grace-period 30s --retries 5 run
+#     /usr/bin/cloudflared --no-autoupdate tunnel --protocol auto --grace-period 30s --retries 5 run
 #   and supply `TUNNEL_TOKEN=...` in `/etc/ailora/cloudflared.env` (chmod 600 root:root).
 
 [Unit]

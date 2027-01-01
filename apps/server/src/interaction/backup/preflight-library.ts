@@ -12,14 +12,118 @@ import {
 } from '../../config/bundle-static.js';
 import type { BackupScope, RestoredBundleEntry } from './types.js';
 
-export const MAX_BACKUP_AVATAR_FILE_BYTES = 25 * 1024 * 1024;
+export const MAX_BACKUP_AVATAR_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_BACKUP_AVATAR_VIDEO_BYTES = 20 * 1024 * 1024;
+export const MAX_BACKUP_AVATAR_FILE_BYTES = MAX_BACKUP_AVATAR_VIDEO_BYTES;
 const BACKUP_AVATAR_REL_PATH_RE =
-  /^library\/avatars\/([a-z0-9_-]{1,36})\/([a-z0-9][a-z0-9_.-]{0,80}\.(?:png|jpg|jpeg|webp|mp4|webm|svg))$/i;
+  /^library\/avatars\/([a-z0-9_-]{1,36})\/([a-z0-9][a-z0-9_.-]{0,80}\.(png|jpg|jpeg|webp|mp4|webm))$/i;
+
+interface DetectedBackupAvatarMedia {
+  readonly allowedExts: readonly string[];
+  readonly mime: string;
+  readonly kind: 'image' | 'video';
+}
+
+/**
+ * Sniffs strict magic bytes aligned with `memory(action="set_avatar")`: allows only
+ * PNG, JPEG, WebP images and MP4, WebM loop videos (never SVG, HTML, or scripts).
+ */
+export function detectBackupAvatarMediaMagic(bytes: Buffer): DetectedBackupAvatarMedia | null {
+  if (bytes.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return { allowedExts: ['png'], mime: 'image/png', kind: 'image' };
+  }
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { allowedExts: ['jpg', 'jpeg'], mime: 'image/jpeg', kind: 'image' };
+  }
+  // WebP: RIFF....WEBP
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return { allowedExts: ['webp'], mime: 'image/webp', kind: 'image' };
+  }
+  // MP4 / ISO BMFF: ....ftyp
+  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    return { allowedExts: ['mp4'], mime: 'video/mp4', kind: 'video' };
+  }
+  // WebM / EBML: 1A 45 DF A3 + "webm" DocType in header
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    const headerAscii = bytes.subarray(0, Math.min(bytes.length, 64)).toString('latin1');
+    if (headerAscii.includes('webm')) {
+      return { allowedExts: ['webm'], mime: 'video/webm', kind: 'video' };
+    }
+  }
+  return null;
+}
 
 export function isValidBackupAvatarPath(relPath: string): boolean {
   const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
   if (normalized.includes('..') || normalized.includes('\0')) return false;
   return BACKUP_AVATAR_REL_PATH_RE.test(normalized);
+}
+
+export function validateBackupAvatarFile(storagePath: string, data: Buffer): void {
+  const normalized = storagePath.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (normalized.includes('..') || normalized.includes('\0')) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Backup contains invalid custom avatar path "${storagePath}"`,
+    );
+  }
+  const match = BACKUP_AVATAR_REL_PATH_RE.exec(normalized);
+  if (!match) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Backup contains invalid custom avatar path "${storagePath}"`,
+    );
+  }
+  if (data.byteLength <= 0) {
+    throw new AiloraError('ERR_VALIDATION', `Backup custom avatar file "${storagePath}" is empty`);
+  }
+  if (data.byteLength > MAX_BACKUP_AVATAR_VIDEO_BYTES) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Backup custom avatar file "${storagePath}" exceeds size limit`,
+    );
+  }
+  const detected = detectBackupAvatarMediaMagic(data);
+  if (!detected) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Backup custom avatar file "${storagePath}" failed media magic-byte validation; only PNG, JPEG, WebP, MP4, and WebM are allowed`,
+    );
+  }
+  const ext = (match[3] ?? '').toLowerCase();
+  if (!detected.allowedExts.includes(ext)) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Backup custom avatar file "${storagePath}" extension ".${ext}" does not match detected MIME type ${detected.mime}`,
+    );
+  }
+  if (detected.kind === 'image' && data.byteLength > MAX_BACKUP_AVATAR_IMAGE_BYTES) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Backup custom avatar image "${storagePath}" exceeds maximum image size limit`,
+    );
+  }
 }
 
 export function validateRestoredLibraryFiles(
@@ -40,18 +144,7 @@ export function validateRestoredLibraryFiles(
     for (const [storagePath, data] of binaryFiles.entries()) {
       const normalized = storagePath.replace(/\\/g, '/').replace(/^\/+/, '');
       if (normalized === 'library/avatars' || normalized.startsWith('library/avatars/')) {
-        if (!isValidBackupAvatarPath(normalized)) {
-          throw new AiloraError(
-            'ERR_VALIDATION',
-            `Backup contains invalid custom avatar path "${storagePath}"`,
-          );
-        }
-        if (data.byteLength > MAX_BACKUP_AVATAR_FILE_BYTES) {
-          throw new AiloraError(
-            'ERR_VALIDATION',
-            `Backup custom avatar file "${storagePath}" exceeds size limit`,
-          );
-        }
+        validateBackupAvatarFile(storagePath, data);
       }
     }
   }

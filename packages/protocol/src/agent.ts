@@ -123,15 +123,19 @@ export type BuiltinSubagentTemplate = z.infer<typeof BuiltinSubagentTemplateSche
 /** Alias for `BUILTIN_SUBAGENT_TEMPLATES`. */
 export const SUBAGENT_TEMPLATES = BUILTIN_SUBAGENT_TEMPLATES;
 
-/** Reserved system/retired role names that cannot be shadowed by custom workspace subagent templates. */
+/** Reserved system/retired role names and built-in template names that cannot be shadowed by custom or plugin subagent templates. */
 export const RESERVED_SUBAGENT_TEMPLATE_SLUGS: ReadonlySet<string> = new Set([
   'main',
   'verifier',
   'coordinator',
+  ...BUILTIN_SUBAGENT_TEMPLATES,
 ]);
 
 /**
- * Slug for a custom workspace subagent template stored at `<dataDir>/workspace/agents/<slug>.md`.
+ * Slug for a custom workspace/plugin subagent template stored at `<dataDir>/workspace/agents/<slug>.md`
+ * or plugin `agents/<slug>.md`. Built-in templates (`research`, `worker`, `browser`, `email`) and
+ * reserved system roles (`main`, `verifier`, `coordinator`) are rejected so plugins/custom templates
+ * can never shadow built-in templates.
  */
 export const CustomSubagentTemplateSlugSchema = z
   .string()
@@ -141,7 +145,7 @@ export const CustomSubagentTemplateSlugSchema = z
   )
   .refine(
     (slug) => !RESERVED_SUBAGENT_TEMPLATE_SLUGS.has(slug),
-    'Reserved system role name cannot be used as a subagent template slug',
+    'Reserved system role or built-in template name cannot be used as a custom subagent template slug',
   );
 export type CustomSubagentTemplateSlug = z.infer<typeof CustomSubagentTemplateSlugSchema>;
 

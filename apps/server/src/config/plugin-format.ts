@@ -33,6 +33,7 @@ import {
   PluginNameSchema,
   PluginSuggestedPermissionsSchema,
   TOOL_GROUPS,
+  isBuiltinSubagentTemplate,
   isValidEgressDomain,
   normalizeEgressDomain,
   resolveCustomSubagentTools,
@@ -1545,6 +1546,16 @@ const URL_LITERAL_RE = /\bhttps?:\/\/([a-z0-9.-]+)(?::\d{1,5})?(?:[/?#][^\s"'`<>
 const DOC_API_LINE_RE =
   /(?:curl|fetch|axios|requests\.|httpx\.|urllib|http\.get|https?:\/\/api\.)/i;
 
+function isPrivateOrLocalSuggestedHost(host: string): boolean {
+  return (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.local') ||
+    host.endsWith('.home.arpa')
+  );
+}
+
 function extractCandidateEgressDomains(
   text: string,
   options: { readonly docMode?: boolean | undefined } = {},
@@ -1558,7 +1569,11 @@ function extractCandidateEgressDomains(
       const host = normalizeEgressDomain(match[1] ?? '');
       if (!host || seen.has(host)) continue;
       if (SUGGESTED_EGRESS_SKIP_DOMAINS.has(host)) continue;
-      if (host.endsWith('.example') || host.endsWith('.invalid') || host.endsWith('.local')) {
+      if (
+        host.endsWith('.example') ||
+        host.endsWith('.invalid') ||
+        isPrivateOrLocalSuggestedHost(host)
+      ) {
         continue;
       }
       if (!isValidEgressDomain(host)) continue;
@@ -1610,7 +1625,14 @@ export function analyzePluginSuggestedPermissions(input: {
   const addDomain = (raw: string, reason: string): void => {
     if (domains.length >= MAX_SKILL_EGRESS_DOMAINS) return;
     const normalized = normalizeEgressDomain(raw);
-    if (!normalized || normalized.includes('*') || !isValidEgressDomain(normalized)) return;
+    if (
+      !normalized ||
+      normalized.includes('*') ||
+      isPrivateOrLocalSuggestedHost(normalized) ||
+      !isValidEgressDomain(normalized)
+    ) {
+      return;
+    }
     if (domainSet.has(normalized)) return;
     domainSet.add(normalized);
     domains.push(normalized);
@@ -2492,8 +2514,10 @@ function parseClaudePluginPackage(
     if (!bytes) continue;
     const filename = agentPath.split('/').at(-1) ?? 'agent.md';
     const rawSlug = filename.replace(/\.md$/i, '').trim().toLowerCase();
+    const isBuiltinShadow = isBuiltinSubagentTemplate(rawSlug);
     const slugCheck = CustomSubagentTemplateSlugSchema.safeParse(rawSlug);
-    if (!slugCheck.success) {
+    if (isBuiltinShadow || !slugCheck.success) {
+      const reason = isBuiltinShadow ? 'reserved_builtin_agent_slug' : 'invalid_agent_slug';
       const badKey = uniqueTypedKey('agent', sanitizeComponentKey(rawSlug, 'agent'));
       components.push({
         componentType: 'agent',
@@ -2507,11 +2531,15 @@ function parseClaudePluginPackage(
         allowedTools: [],
         egressDomains: [],
         vettingStatus: null,
-        quarantineReason: 'invalid_agent_slug',
+        quarantineReason: reason,
         approvalState: 'not_required',
         error: {
-          reason: 'invalid_agent_slug',
-          message: slugCheck.error.issues[0]?.message ?? 'Reserved or invalid agent slug',
+          reason,
+          message: isBuiltinShadow
+            ? `Plugin agent "${rawSlug}" cannot shadow built-in subagent template "${rawSlug}"`
+            : slugCheck.success
+              ? 'Reserved or invalid agent slug'
+              : (slugCheck.error.issues[0]?.message ?? 'Reserved or invalid agent slug'),
         },
       });
       continue;
@@ -3348,14 +3376,14 @@ export function expandPluginRuntimeValue(
   if (expanded.includes('${')) {
     throw new AiloraError('ERR_VALIDATION', 'Unsupported unresolved plugin placeholder');
   }
-  // Validate literal plugin-root / data references stay under the mounted roots.
-  for (const token of [
-    value.match(/\$\{(?:PLUGIN_ROOT|CLAUDE_PLUGIN_ROOT)\}\/[^\s"']*/)?.[0],
-    value.match(/\$\{PLUGIN_DATA\}\/[^\s"']*/)?.[0],
-  ]) {
-    if (!token) continue;
-    const rest = token.replace(/\$\{(?:PLUGIN_(?:ROOT|DATA)|CLAUDE_PLUGIN_ROOT)\}\/?/, '');
-    if (rest.split('/').includes('..')) {
+  // Validate ALL literal plugin-root / data placeholder references stay under the mounted roots,
+  // checking both POSIX (`/`) and Windows (`\`) separators against path traversal.
+  const placeholderTokenRe = /\$\{(?:PLUGIN_ROOT|PLUGIN_DATA|CLAUDE_PLUGIN_ROOT)\}[^\s"'`();,$:]*/g;
+  for (const match of value.matchAll(placeholderTokenRe)) {
+    const token = match[0];
+    const rest = token.replace(/^\$\{(?:PLUGIN_(?:ROOT|DATA)|CLAUDE_PLUGIN_ROOT)\}[\\/]?/, '');
+    if (!rest) continue;
+    if (rest.split(/[\\/]+/).includes('..')) {
       throw new AiloraError('ERR_VALIDATION', 'Plugin placeholder path traversal blocked');
     }
   }

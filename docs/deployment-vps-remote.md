@@ -65,7 +65,7 @@ Open **Settings → 设备与备份 (Devices & Backup) → 配对一台新设备
 - On iPhone (Safari) or Android (Chrome), choose **Add to Home Screen** to use Ailora as a full-screen PWA with working local voice input.
 
 ### Downloading Local Voice Models on the VPS
-Open **Settings → 模型 → 本地语音输入**, choose **HuggingFace 官方** (fastest on an overseas VPS) or **国内加速镜像** (`hf-mirror.com`), and click **下载本地语音模型** (~459 MB total, SHA-256 verified, auto-unloads RAM after 10 min idle).
+Open **设置 → 分寸 → 语音输入**, choose **HuggingFace 官方** (fastest on an overseas VPS) or **国内加速镜像** (`hf-mirror.com`), and click **下载本地语音模型** (~459 MB total, SHA-256 verified, auto-unloads RAM after 10 min idle).
 
 ### Optional Cloud Browser & Cloudflare Access Tuning (`/etc/ailora/ailora.env`)
 - **Display & Proxy (ADR-0105/0107)**: `AILORA_BROWSER_DISPLAY_MODE` defaults to `auto` (launches headed native Chrome inside on-demand `xvfb` on Linux for stronger site compatibility; set `xvfb` or `headless` explicitly if needed). Set `AILORA_BROWSER_PROXY_URL=http://127.0.0.1:<port>` (plus optional `AILORA_BROWSER_TIMEZONE` and `AILORA_BROWSER_LOCALE`, e.g. `Asia/Tokyo` / `ja-JP`, ADR-0107) to route cloud browser egress through a dedicated clean residential/VPS exit proxy without touching Ailora's main API traffic. Set `AILORA_BROWSER_NO_SANDBOX=true` only inside restricted containers where userns AppArmor cannot be installed.

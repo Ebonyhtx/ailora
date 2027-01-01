@@ -177,6 +177,7 @@ import {
   AGENT_MESSAGE_MAX_CONTENT_CHARS,
   BUILTIN_SUBAGENT_TEMPLATES,
   BuiltinSubagentTemplateSchema,
+  RESERVED_SUBAGENT_TEMPLATE_SLUGS,
   CustomSubagentTemplateSlugSchema,
   SubagentTemplateSchema,
   SubagentContextModeSchema,
@@ -3678,6 +3679,18 @@ describe('@ailora/protocol ADR-0123 Stage 0.2 deep convergence contracts (adapti
     expect(CustomSubagentTemplateSlugSchema.safeParse('verifier').success).toBe(false);
     expect(CustomSubagentTemplateSlugSchema.safeParse('coordinator').success).toBe(false);
     expect(CustomSubagentTemplateSlugSchema.safeParse('main').success).toBe(false);
+    for (const builtinSlug of BUILTIN_SUBAGENT_TEMPLATES) {
+      expect(RESERVED_SUBAGENT_TEMPLATE_SLUGS.has(builtinSlug)).toBe(true);
+      expect(CustomSubagentTemplateSlugSchema.safeParse(builtinSlug).success).toBe(false);
+      expect(SubagentTemplateSchema.safeParse(builtinSlug).success).toBe(true);
+      expect(
+        SpawnSubagentInputSchema.safeParse({ goal: 'run builtin', template: builtinSlug }).success,
+      ).toBe(true);
+    }
+    expect(
+      SpawnSubagentInputSchema.safeParse({ goal: 'run custom', template: 'code-reviewer_1' })
+        .success,
+    ).toBe(true);
     expect(CustomSubagentTemplateSlugSchema.safeParse('Bad Slug').success).toBe(false);
     expect(SubagentTemplateSchema.safeParse('browser').success).toBe(true);
     expect(SubagentTemplateSchema.safeParse('email').success).toBe(true);

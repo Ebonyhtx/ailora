@@ -258,8 +258,8 @@ services:
     # origin keepalive tuning on locally managed named tunnels.
     command:
       [
-        'tunnel',
         '--no-autoupdate',
+        'tunnel',
         '--protocol',
         '${CLOUDFLARED_PROTOCOL:-auto}',
         '--grace-period',

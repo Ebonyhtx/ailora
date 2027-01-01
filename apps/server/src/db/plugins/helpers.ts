@@ -115,11 +115,8 @@ export function historySnapshotDir(dataDir: string, name: string, digest: string
 
 export function isHookIsolationBlocked(config: Readonly<Record<string, unknown>>): boolean {
   const status = config['hook_isolation_status'];
-  return (
-    config['host_command_disabled'] === true ||
-    status === 'host_command_disabled' ||
-    status === 'unsupported_disabled'
-  );
+  if (config['host_command_disabled'] === true) return true;
+  return status !== 'declarative_allowed';
 }
 
 export function rowToComponent(row: ComponentRow): PluginComponentRecord {

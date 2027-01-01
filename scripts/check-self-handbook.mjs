@@ -58,7 +58,7 @@ function walkSkillFiles(dir, out = []) {
   return out;
 }
 
-function parseHandbookSource(filePath) {
+function parseHandbookSource(filePath, templateEvaluators = {}) {
   const source = readFileSync(filePath, 'utf8');
   const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 
@@ -75,6 +75,11 @@ function parseHandbookSource(filePath) {
         const exprText = span.expression.getText(sf).trim();
         if (exprText === 'AILORA_HANDBOOK_VERSION' && version) {
           out += version;
+        } else if (
+          exprText === 'formatAppDeliveryContractForMain()' &&
+          typeof templateEvaluators.formatAppDeliveryContractForMain === 'function'
+        ) {
+          out += String(templateEvaluators.formatAppDeliveryContractForMain());
         } else {
           out += '';
         }
@@ -311,7 +316,76 @@ function extractFrontmatterTools(markdown) {
   return refs;
 }
 
-function extractProseToolReferences(text, { includeToolListLines = false } = {}) {
+function hasStructuredToolReference(text, toolName) {
+  const escaped = escapeRegExp(toolName);
+  // Require backticked identifier (`read`) or backticked invocation (`read(`) so bare English prose
+  // cannot satisfy active tool documentation coverage.
+  return new RegExp(`\`${escaped}(?:\\s*\\(|\`)`).test(text);
+}
+
+function hasStructuredMemoryActionReference(text, action) {
+  const escaped = escapeRegExp(action);
+  // Accept exact backticked action (`rename`), explicit action="rename" / action: "rename", or
+  // token inside a backticked `action: ...` enum/union specification — never bare English words.
+  if (new RegExp(`\`${escaped}\``).test(text)) return true;
+  if (new RegExp(`\\baction\\s*[:=]\\s*['"]${escaped}['"]`).test(text)) return true;
+  const specRe = /`action\s*[:=]([^`]+)`/g;
+  const tokenRe = new RegExp(`(?:^|[\\s|'":=])${escaped}(?:$|[\\s|'"\\),])`);
+  for (let m = specRe.exec(text); m !== null; m = specRe.exec(text)) {
+    if (tokenRe.test(m[1])) return true;
+  }
+  return false;
+}
+
+function extractChapter2LineRange(lines, format) {
+  if (format === 'kernel') {
+    const start = lines.findIndex((line) => /^##\s+2\.\s+/.test(line.trim()));
+    if (start === -1) return null;
+    let end = lines.length;
+    for (let i = start + 1; i < lines.length; i += 1) {
+      if (/^##\s+\d+\.\s+/.test(lines[i].trim())) {
+        end = i;
+        break;
+      }
+    }
+    return { start, end };
+  }
+  if (format === 'docs') {
+    const chaptersHeading = lines.findIndex((line) =>
+      /^##\s+Handbook chapters\s*$/.test(line.trim()),
+    );
+    if (chaptersHeading === -1) return null;
+    let start = -1;
+    for (let i = chaptersHeading + 1; i < lines.length; i += 1) {
+      if (/^##\s+/.test(lines[i].trim())) break;
+      if (/^2\.\s+\*\*/.test(lines[i])) {
+        start = i;
+        break;
+      }
+    }
+    if (start === -1) return null;
+    let end = lines.length;
+    for (let i = start + 1; i < lines.length; i += 1) {
+      if (/^\d+\.\s+\*\*/.test(lines[i]) || /^##\s+/.test(lines[i].trim())) {
+        end = i;
+        break;
+      }
+    }
+    return { start, end };
+  }
+  return null;
+}
+
+function extractBacktickedIdentifiers(segment) {
+  const names = [];
+  const re = /`([a-z][a-z0-9_]*)`/g;
+  for (let m = re.exec(segment); m !== null; m = re.exec(segment)) {
+    names.push(m[1]);
+  }
+  return names;
+}
+
+function extractProseToolReferences(text, { chapter2Format = null } = {}) {
   const refs = [];
   const stripped = stripFencedCodeBlocks(text);
 
@@ -336,22 +410,64 @@ function extractProseToolReferences(text, { includeToolListLines = false } = {})
     }
   }
 
-  // 3. Explicit toolset enumeration lines in handbook / docs/18 (outside parenthetical notes):
-  // inspect each comma-separated item whose head token is a backticked lowercase identifier.
-  if (includeToolListLines) {
-    const toolListLineRe =
-      /(?:Core hands|Light perception|Converged recall|Semantic desk tools|Minimal 3-tool async subagents|Conditional deferred MCP|Explicitly excluded from `main`|Core workspace & perception:)/;
+  // 3. Sandbox tool tuples such as `in sandbox (\`shell\`/\`run_build\`)` and
+  // `sandbox work (\`shell\`, \`shell_job\`, ...)` (covers `formatAppDeliveryContractForMain()`).
+  const sandboxToolsRe =
+    /\bsandbox(?:\s+(?:work|commands?))?\s*\(\s*((?:`[a-z][a-z0-9_]*`(?:\s*[/,]\s*)?)+)\s*\)/gi;
+  for (let m = sandboxToolsRe.exec(stripped); m !== null; m = sandboxToolsRe.exec(stripped)) {
+    const lineNum = lineNumberAt(stripped, m.index);
+    for (const toolName of extractBacktickedIdentifiers(m[1])) {
+      refs.push({ tool: toolName, line: lineNum, kind: 'sandbox-tools' });
+    }
+  }
+
+  // 4. Inline explicit tool enumerations: `(4 tools: \`a\`, \`b\`)` & `strictly NO \`a\`/\`b\``
+  const inlineToolsRe = /\btools\s*:\s*([^;)\n]+)/gi;
+  for (let m = inlineToolsRe.exec(stripped); m !== null; m = inlineToolsRe.exec(stripped)) {
+    const lineNum = lineNumberAt(stripped, m.index);
+    for (const segment of m[1].split(/[,/]/)) {
+      const leading = /^\s*(?:(?:and|or)\s+)?`([a-z][a-z0-9_]*)`/.exec(segment);
+      if (leading) {
+        refs.push({ tool: leading[1], line: lineNum, kind: 'tool-list' });
+      }
+    }
+  }
+  const strictlyNoRe = /\bstrictly\s+NO\s+((?:`[a-z][a-z0-9_]*`(?:\s*[/,]\s*|\s+or\s+)?)+)/gi;
+  for (let m = strictlyNoRe.exec(stripped); m !== null; m = strictlyNoRe.exec(stripped)) {
+    const lineNum = lineNumberAt(stripped, m.index);
+    for (const toolName of extractBacktickedIdentifiers(m[1])) {
+      refs.push({ tool: toolName, line: lineNum, kind: 'tool-list' });
+    }
+  }
+
+  // 5. ALL Chapter 2 entries in self-handbook.ts & docs/18-ailora-self-handbook.md:
+  // scan both leading tool-entry bullets (`- \`tool_a\`, \`tool_b\`: ...`) and labeled tool-list
+  // bullets (`- Label: \`tool_1\`, \`tool_2\`, ...`) across the entire Chapter 2 section.
+  if (chapter2Format) {
     const lines = stripped.split(/\r?\n/);
-    for (let i = 0; i < lines.length; i += 1) {
-      const rawLine = lines[i];
-      if (!toolListLineRe.test(rawLine)) continue;
-      const colonIdx = rawLine.indexOf(':');
-      if (colonIdx === -1) continue;
-      const afterColon = stripParentheticalSegments(rawLine.slice(colonIdx + 1));
-      for (const segment of afterColon.split(',')) {
-        const leading = /^\s*(?:and\s+(?:deferred\s+)?)?`([a-z][a-z0-9_]*)`/.exec(segment);
-        if (leading) {
-          refs.push({ tool: leading[1], line: i + 1, kind: 'tool-list' });
+    const range = extractChapter2LineRange(lines, chapter2Format);
+    if (range) {
+      for (let i = range.start + 1; i < range.end; i += 1) {
+        const rawLine = lines[i];
+        const leadingEntry = /^\s*-\s+(`[^`]+`(?:\s*,\s*`[^`]+`)*)\s*:/.exec(rawLine);
+        if (leadingEntry) {
+          for (const toolName of extractBacktickedIdentifiers(leadingEntry[1])) {
+            refs.push({ tool: toolName, line: i + 1, kind: 'chapter2-entry' });
+          }
+          continue;
+        }
+        if (!/^\s*-\s+(?!\*\*)/.test(rawLine)) continue;
+        const colonIdx = rawLine.indexOf(':');
+        if (colonIdx === -1) continue;
+        const afterColon = stripParentheticalSegments(rawLine.slice(colonIdx + 1));
+        for (const segment of afterColon.split(',')) {
+          const leading =
+            /^\s*(?:(?:and|or)\s+(?:deferred\s+)?)?(`[^`]+`(?:\s*\/\s*`[^`]+`)*)/.exec(segment);
+          if (leading) {
+            for (const toolName of extractBacktickedIdentifiers(leading[1])) {
+              refs.push({ tool: toolName, line: i + 1, kind: 'chapter2-list' });
+            }
+          }
         }
       }
     }
@@ -400,15 +516,18 @@ export async function checkSelfHandbook(root, options = {}) {
 
   const protocol = await import(pathToFileURL(protocolDistPath).href);
   const { TOOL_REGISTRY, toolsForMainAgent, MEMORY_TOOL_ACTIONS } = protocol;
+  const formatAppDeliveryContractForMain =
+    options.formatAppDeliveryContractForMain ?? protocol.formatAppDeliveryContractForMain;
   if (
     !TOOL_REGISTRY ||
     typeof toolsForMainAgent !== 'function' ||
-    !Array.isArray(MEMORY_TOOL_ACTIONS)
+    !Array.isArray(MEMORY_TOOL_ACTIONS) ||
+    typeof formatAppDeliveryContractForMain !== 'function'
   ) {
     return {
       ok: false,
       errors: [
-        'Compiled @ailora/protocol is missing required exports (TOOL_REGISTRY, toolsForMainAgent, MEMORY_TOOL_ACTIONS).',
+        'Compiled @ailora/protocol is missing required exports (TOOL_REGISTRY, toolsForMainAgent, MEMORY_TOOL_ACTIONS, formatAppDeliveryContractForMain).',
       ],
       stats: null,
     };
@@ -431,8 +550,11 @@ export async function checkSelfHandbook(root, options = {}) {
     return { ok: false, errors, stats: null };
   }
 
-  const { version, handbookText } = parseHandbookSource(kernelPath);
+  const { version, handbookText } = parseHandbookSource(kernelPath, {
+    formatAppDeliveryContractForMain,
+  });
   const docsText = readFileSync(docsPath, 'utf8');
+  const appDeliveryContractText = String(formatAppDeliveryContractForMain());
 
   // 1. Version & core chapter parity
   if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
@@ -469,33 +591,35 @@ export async function checkSelfHandbook(root, options = {}) {
     }
   }
 
-  // 2. Active main tools & memory actions dynamic coverage
+  // 2. Active main tools & memory actions dynamic coverage (structured/backticked references only)
   if (handbookText) {
     for (const toolName of mainTools) {
-      const re = new RegExp(`\\b${escapeRegExp(toolName)}\\b`);
-      if (!re.test(handbookText)) {
-        errors.push(`Active main tool "${toolName}" is missing from self-handbook.ts`);
-      }
-      if (!re.test(docsText)) {
+      if (!hasStructuredToolReference(handbookText, toolName)) {
         errors.push(
-          `Active main tool "${toolName}" is missing from docs/18-ailora-self-handbook.md`,
+          `Active main tool "${toolName}" is missing a structured backticked reference in self-handbook.ts`,
+        );
+      }
+      if (!hasStructuredToolReference(docsText, toolName)) {
+        errors.push(
+          `Active main tool "${toolName}" is missing a structured backticked reference in docs/18-ailora-self-handbook.md`,
         );
       }
     }
     for (const action of memoryActions) {
-      const re = new RegExp(`\\b${escapeRegExp(action)}\\b`);
-      if (!re.test(handbookText)) {
-        errors.push(`Active memory action "${action}" is missing from self-handbook.ts`);
-      }
-      if (!re.test(docsText)) {
+      if (!hasStructuredMemoryActionReference(handbookText, action)) {
         errors.push(
-          `Active memory action "${action}" is missing from docs/18-ailora-self-handbook.md`,
+          `Active memory action "${action}" is missing a structured reference in self-handbook.ts`,
+        );
+      }
+      if (!hasStructuredMemoryActionReference(docsText, action)) {
+        errors.push(
+          `Active memory action "${action}" is missing a structured reference in docs/18-ailora-self-handbook.md`,
         );
       }
     }
   }
 
-  // 3. Dynamic unknown tool reference scan (self-handbook.ts, docs/18, docs/skills/**/SKILL.md)
+  // 3. Dynamic unknown tool reference scan (self-handbook.ts, docs/18, formatAppDeliveryContractForMain, docs/skills/**/SKILL.md)
   const validateToolRefs = (relFile, refs) => {
     const seen = new Set();
     for (const ref of refs) {
@@ -512,12 +636,16 @@ export async function checkSelfHandbook(root, options = {}) {
   if (handbookText) {
     validateToolRefs(
       'apps/server/src/interaction/self-handbook.ts',
-      extractProseToolReferences(handbookText, { includeToolListLines: true }),
+      extractProseToolReferences(handbookText, { chapter2Format: 'kernel' }),
     );
   }
   validateToolRefs(
     'docs/18-ailora-self-handbook.md',
-    extractProseToolReferences(docsText, { includeToolListLines: true }),
+    extractProseToolReferences(docsText, { chapter2Format: 'docs' }),
+  );
+  validateToolRefs(
+    'packages/protocol/src/board-html.ts (formatAppDeliveryContractForMain)',
+    extractProseToolReferences(appDeliveryContractText, { chapter2Format: null }),
   );
 
   const skillFiles = walkSkillFiles(join(root, 'docs', 'skills'));
@@ -525,7 +653,7 @@ export async function checkSelfHandbook(root, options = {}) {
     const skillText = readFileSync(skillFile, 'utf8');
     const relSkill = toPosix(relative(root, skillFile));
     const fmRefs = extractFrontmatterTools(skillText);
-    const proseRefs = extractProseToolReferences(skillText, { includeToolListLines: false });
+    const proseRefs = extractProseToolReferences(skillText, { chapter2Format: null });
     validateToolRefs(relSkill, [...fmRefs, ...proseRefs]);
   }
 
@@ -742,6 +870,109 @@ async function runSelfTest() {
       throw new Error('missing Settings tab label fixture should fail');
     }
     cases.push('missing Settings tab label fails');
+
+    // Case 9: bare English word ("read") without backticks fails active main tool check
+    const bareToolDir = seedFixture('bare-tool-word');
+    const kernelBareTool = join(
+      bareToolDir,
+      'apps',
+      'server',
+      'src',
+      'interaction',
+      'self-handbook.ts',
+    );
+    writeFileSync(
+      kernelBareTool,
+      readFileSync(kernelBareTool, 'utf8').replaceAll('`read`', 'read'),
+      'utf8',
+    );
+    const bareToolRes = await checkSelfHandbook(bareToolDir, { protocolDistPath });
+    if (bareToolRes.ok || !bareToolRes.errors.some((e) => e.includes('Active main tool "read"'))) {
+      throw new Error('bare English word "read" fixture should fail active main tool coverage');
+    }
+    cases.push('bare English word rejected for active main tool');
+
+    // Case 10: bare English word ("rename") without backticks/action spec fails memory action check
+    const bareActionDir = seedFixture('bare-action-word');
+    const docsBareAction = join(bareActionDir, 'docs', '18-ailora-self-handbook.md');
+    writeFileSync(
+      docsBareAction,
+      readFileSync(docsBareAction, 'utf8')
+        .replaceAll(
+          'set_preference|rename|edit_doc|tidy|set_avatar',
+          'set_preference|edit_doc|tidy|set_avatar',
+        )
+        .replaceAll('`rename`', 'rename'),
+      'utf8',
+    );
+    const bareActionRes = await checkSelfHandbook(bareActionDir, { protocolDistPath });
+    if (
+      bareActionRes.ok ||
+      !bareActionRes.errors.some((e) => e.includes('Active memory action "rename"'))
+    ) {
+      throw new Error('bare English word "rename" fixture should fail memory action coverage');
+    }
+    cases.push('bare English word rejected for active memory action');
+
+    // Case 11: unknown tool entry anywhere in Chapter 2 of self-handbook.ts fails
+    const ch2KernelDir = seedFixture('ch2-kernel-drift');
+    const ch2KernelPath = join(
+      ch2KernelDir,
+      'apps',
+      'server',
+      'src',
+      'interaction',
+      'self-handbook.ts',
+    );
+    writeFileSync(
+      ch2KernelPath,
+      readFileSync(ch2KernelPath, 'utf8').replace(
+        "  '## 3. Presentation law',",
+        "  '- `ghost_chapter2_tool`: drifted entry in chapter 2.',\n  '## 3. Presentation law',",
+      ),
+      'utf8',
+    );
+    const ch2KernelRes = await checkSelfHandbook(ch2KernelDir, { protocolDistPath });
+    if (ch2KernelRes.ok || !ch2KernelRes.errors.some((e) => e.includes('ghost_chapter2_tool'))) {
+      throw new Error('Chapter 2 kernel drift fixture should fail');
+    }
+    cases.push('Chapter 2 self-handbook.ts drift fails');
+
+    // Case 12: unknown tool entry or labeled list anywhere in Chapter 2 of docs/18-ailora-self-handbook.md fails
+    const ch2DocsDir = seedFixture('ch2-docs-drift');
+    const ch2DocsPath = join(ch2DocsDir, 'docs', '18-ailora-self-handbook.md');
+    writeFileSync(
+      ch2DocsPath,
+      readFileSync(ch2DocsPath, 'utf8').replace(
+        '3. **Presentation & explicit delivery boundary**',
+        '     - Extra helpers: `ghost_docs_ch2_list_tool`\n     - `ghost_docs_ch2_tool`: drifted docs chapter 2 entry.\n3. **Presentation & explicit delivery boundary**',
+      ),
+      'utf8',
+    );
+    const ch2DocsRes = await checkSelfHandbook(ch2DocsDir, { protocolDistPath });
+    if (
+      ch2DocsRes.ok ||
+      !ch2DocsRes.errors.some((e) => e.includes('ghost_docs_ch2_tool')) ||
+      !ch2DocsRes.errors.some((e) => e.includes('ghost_docs_ch2_list_tool'))
+    ) {
+      throw new Error('Chapter 2 docs/18 drift fixture should fail');
+    }
+    cases.push('Chapter 2 docs/18 drift fails');
+
+    // Case 13: unknown tool in expanded formatAppDeliveryContractForMain() fails
+    const contractDriftDir = seedFixture('app-delivery-contract-drift');
+    const contractDriftRes = await checkSelfHandbook(contractDriftDir, {
+      protocolDistPath,
+      formatAppDeliveryContractForMain: () =>
+        'App delivery: bundle deps in sandbox (`shell`/`ghost_contract_builder`), never CDN.',
+    });
+    if (
+      contractDriftRes.ok ||
+      !contractDriftRes.errors.some((e) => e.includes('ghost_contract_builder'))
+    ) {
+      throw new Error('formatAppDeliveryContractForMain drift fixture should fail');
+    }
+    cases.push('formatAppDeliveryContractForMain drift fails');
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

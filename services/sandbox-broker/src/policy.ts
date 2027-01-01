@@ -15,8 +15,10 @@ import {
   AiloraError,
   BrokerExecRequestSchema,
   BrokerJobStartRequestSchema,
+  CLAUDE_PLUGIN_MANIFEST_REL_PATH,
   DEFAULT_SANDBOX_IMAGE,
   SANDBOX_APPROVAL_TOKEN_MAX_TTL_MS,
+  SANDBOX_CLAUDE_PLUGIN_ROOT_ENV_VAR,
   SANDBOX_PROFILE_PRESETS,
   SANDBOX_SKILLS_ENV_VAR,
   SANDBOX_SKILLS_MOUNT_ROOT,
@@ -1180,6 +1182,8 @@ function buildSandboxContainerSpec(
       '-e',
       'AILORA_PLUGIN_ROOT=/plugin-root',
       '-e',
+      `${SANDBOX_CLAUDE_PLUGIN_ROOT_ENV_VAR}=/plugin-root`,
+      '-e',
       'AILORA_PLUGIN_DATA=/plugin-data',
       '-e',
       `AILORA_PLUGIN_DATA_QUOTA_MB=${quotaMb}`,
@@ -1200,6 +1204,7 @@ function buildSandboxContainerSpec(
     });
     const realPluginsRoot = realpathSync(pluginsMount.localDir);
     const seenMountNames = new Set<string>();
+    let claudePluginRootHostDir: string | undefined;
     for (const mount of req.skill_mounts) {
       const mountName = mount.mount_name ?? mount.skill_key;
       if (!/^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(mountName) || mountName.includes('..')) {
@@ -1274,6 +1279,60 @@ function buildSandboxContainerSpec(
         );
       }
       assertDirectorySafe(realSkillDir, `Skill "${mount.plugin_name}/${mount.skill_key}"`);
+      // ADR-0124 WS2: Align Docker broker with LocalWorkspaceExecClient — when the first mounted
+      // skill belongs to a `.claude-plugin/plugin.json` package and no explicit `plugin_mount` is
+      // attached, mount that plugin's root directory read-only at `/plugin-root:ro` and inject
+      // `CLAUDE_PLUGIN_ROOT=/plugin-root` after strict containment & symlink checks.
+      if (!req.plugin_mount && !claudePluginRootHostDir) {
+        const claudeMetaDir = join(realPluginDir, '.claude-plugin');
+        let metaStat: ReturnType<typeof lstatSync> | null = null;
+        try {
+          metaStat = lstatSync(claudeMetaDir);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            throw new AiloraError(
+              'ERR_SANDBOX_PATH_VIOLATION',
+              `Claude plugin "${mount.plugin_name}" metadata could not be inspected safely`,
+            );
+          }
+        }
+        if (metaStat) {
+          if (metaStat.isSymbolicLink() || !metaStat.isDirectory()) {
+            throw new AiloraError(
+              'ERR_SANDBOX_PATH_VIOLATION',
+              `Claude plugin "${mount.plugin_name}" .claude-plugin cannot be a symlink`,
+            );
+          }
+          const claudeManifestPath = join(realPluginDir, CLAUDE_PLUGIN_MANIFEST_REL_PATH);
+          let manifestStat: ReturnType<typeof lstatSync> | null = null;
+          try {
+            manifestStat = lstatSync(claudeManifestPath);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+              throw new AiloraError(
+                'ERR_SANDBOX_PATH_VIOLATION',
+                `Claude plugin "${mount.plugin_name}" manifest could not be inspected safely`,
+              );
+            }
+          }
+          if (manifestStat) {
+            if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+              throw new AiloraError(
+                'ERR_SANDBOX_PATH_VIOLATION',
+                `Claude plugin "${mount.plugin_name}" manifest cannot be a symlink`,
+              );
+            }
+            if (!realPluginDir.startsWith(realPluginsRoot + sep)) {
+              throw new AiloraError(
+                'ERR_SANDBOX_PATH_VIOLATION',
+                `Claude plugin "${mount.plugin_name}" escapes the plugins root`,
+              );
+            }
+            assertDirectorySafe(realPluginDir, `Claude plugin "${mount.plugin_name}"`);
+            claudePluginRootHostDir = pluginDir.hostDir;
+          }
+        }
+      }
       seenMountNames.add(mountName);
       volumeFlags.push(
         '-v',
@@ -1281,6 +1340,10 @@ function buildSandboxContainerSpec(
       );
     }
     envFlags.push('-e', `${SANDBOX_SKILLS_ENV_VAR}=${SANDBOX_SKILLS_MOUNT_ROOT}`);
+    if (claudePluginRootHostDir) {
+      volumeFlags.push('-v', `${claudePluginRootHostDir}:/plugin-root:ro`);
+      envFlags.push('-e', `${SANDBOX_CLAUDE_PLUGIN_ROOT_ENV_VAR}=/plugin-root`);
+    }
   }
 
   const networkArgs: string[] = [];

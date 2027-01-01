@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { AiloraError, safeJsonParse } from '@ailora/protocol';
+import { AiloraError, PLUGIN_NAME_PATTERN, safeJsonParse } from '@ailora/protocol';
 import { readZipArchive } from '../zip.js';
 import {
   BACKUP_SCOPES,
@@ -54,7 +54,7 @@ export function parseZipRestoreInput(
       if (slash <= 0 || slash === rest.length - 1) continue;
       const pluginName = rest.slice(0, slash);
       const rel = rest.slice(slash + 1);
-      if (!/^[a-z0-9][a-z0-9.-]*[a-z0-9]$/.test(pluginName) || pluginName.length > 64) continue;
+      if (!PLUGIN_NAME_PATTERN.test(pluginName)) continue;
       const map = pluginFiles.get(pluginName) ?? new Map<string, Buffer>();
       map.set(rel, entry.data);
       pluginFiles.set(pluginName, map);
