@@ -1401,10 +1401,15 @@ export function startAiloraServer(
           errorMessage: `External runtime backend "${extInput.runtimeBackend}" is unavailable.`,
         };
       }
-      const cleanRel = extInput.workspaceCwd.replace(/\\/g, '/').replace(/^\/+/, '');
-      const workspaceSubdir = cleanRel.startsWith('workspace/')
-        ? cleanRel
-        : `workspace/${cleanRel}`;
+      const cleanRel = extInput.workspaceCwd
+        .replace(/\\/g, '/')
+        .replace(/^\.\/?/, '')
+        .replace(/^\/+/, '');
+      const workspaceSubdir = !cleanRel
+        ? 'workspace'
+        : cleanRel === 'workspace' || cleanRel.startsWith('workspace/')
+          ? cleanRel
+          : `workspace/${cleanRel}`;
       const extResult = await backend.execute(
         {
           runId: extInput.run.id,

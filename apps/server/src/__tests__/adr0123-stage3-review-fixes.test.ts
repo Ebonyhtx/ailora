@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2549,5 +2550,366 @@ describe('ADR-0123 Stage 3 Review Fixes (4 BLOCK, 3 Code Major, 3 Minor)', () =>
     expect(triggeredFastApprove).toBe(true);
     expect(sentEmails).toHaveLength(1);
     expect(sentEmails[0]?.['to']).toEqual(['fast@example.com']);
+  });
+
+  // =========================================================================
+  // R3-MAJOR-1: Double-workspace/ prefix & whitespace-padded traversal bypasses
+  // =========================================================================
+  it('[R3-MAJOR-1] eliminates double-workspace/ prefix bypasses and whitespace-padded traversal across schema and runtime without split-brain or dir creation', async () => {
+    const h = createBaseHarness('ailora-s3-r3m1-');
+    const gateway = createMockGateway({
+      db: h.db,
+      vault: h.vault,
+      doGenerate: async () =>
+        toolCallResult('send_message', { to: 'main', kind: 'done', content: 'ok' }),
+    });
+    const runtime = new SubagentRuntime({
+      db: h.db,
+      runStore: h.runStore,
+      gateway,
+      dataDir: h.dir,
+      workspaceRoot: h.layout.rootAbs,
+      workspaceToolsFactory: buildLiveWorkspaceToolsFactory({
+        db: h.db,
+        dataDir: h.dir,
+        gateway,
+        approvalGate: h.approvalGate,
+        preapprovalStore: h.preapprovalStore,
+        deskBridge: h.deskBridge,
+      }),
+    });
+
+    // (a) Schema & normal runtime reject repeated workspace/ prefix targeting plugins/plugin-data and whitespace-padded `..`
+    for (const badCwd of [
+      'workspace/workspace/plugins',
+      'workspace/workspace/plugins/evil',
+      'workspace/workspace/plugin-data',
+      'workspace/workspace/plugin-data/evil',
+      'workspace/ . /plugins',
+      'projects/ .. /tools',
+    ]) {
+      expect(
+        SpawnSubagentInputSchema.safeParse({
+          goal: 'Attempt bypass',
+          template: 'worker',
+          workspace_cwd: badCwd,
+        }).success,
+        `SpawnSubagentInputSchema must reject "${badCwd}"`,
+      ).toBe(false);
+
+      const res = await runtime.spawnSubagent(
+        {
+          template: 'worker',
+          name: 'r3m1-bypass',
+          goal: 'Attempt bypass',
+          context_mode: 'fresh',
+          isolation: 'shared',
+          workspace_cwd: badCwd,
+        },
+        { threadId: 'thread_main', traceId: 'tr_r3m1_norm' },
+      );
+      expect(res.ok, `runtime must reject "${badCwd}"`).toBe(false);
+      expect(res.error_code).toBe('ERR_AUTH_FORBIDDEN');
+    }
+
+    // (b) inbound_email rejects double-workspace/ root, tools, agents, plugins, plugin-data, and padded traversal
+    for (const emailBadCwd of [
+      'workspace/workspace',
+      'workspace/workspace/tools',
+      'workspace/workspace/tools/sub',
+      'workspace/workspace/agents',
+      'workspace/workspace/agents/custom',
+      'workspace/workspace/plugins',
+      'workspace/workspace/plugin-data',
+      'projects/ .. /tools',
+    ]) {
+      const res = await runtime.spawnSubagent(
+        {
+          template: 'worker',
+          name: 'r3m1-email',
+          goal: 'Attempt inbound_email bypass',
+          context_mode: 'fresh',
+          isolation: 'shared',
+          workspace_cwd: emailBadCwd,
+        },
+        { threadId: 'thread_main', traceId: 'tr_r3m1_email', originChannel: 'inbound_email' },
+      );
+      expect(res.ok, `inbound_email runtime must reject "${emailBadCwd}"`).toBe(false);
+      expect(res.error_code).toBe('ERR_AUTH_FORBIDDEN');
+    }
+
+    // Zero DB rows and zero created directories under workspace/workspace or protected subtrees
+    expect(h.db.prepare('SELECT COUNT(*) AS c FROM runs').get()).toEqual({ c: 0 });
+    expect(existsSync(join(h.layout.rootAbs, 'workspace'))).toBe(false);
+    expect(existsSync(join(h.layout.rootAbs, 'plugins', 'evil'))).toBe(false);
+    expect(existsSync(join(h.layout.rootAbs, 'plugin-data', 'evil'))).toBe(false);
+    expect(existsSync(join(h.layout.rootAbs, 'tools', 'sub'))).toBe(false);
+    expect(existsSync(join(h.layout.rootAbs, 'agents', 'custom'))).toBe(false);
+
+    // (c) Benign double-workspace prefix canonicalizes cleanly to `foo` (zero split-brain!)
+    const benignRes = await runtime.spawnSubagent(
+      {
+        template: 'worker',
+        name: 'r3m1-benign',
+        goal: 'Work in workspace/workspace/foo',
+        context_mode: 'fresh',
+        isolation: 'shared',
+        workspace_cwd: 'workspace/workspace/foo',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r3m1_benign' },
+    );
+    expect(benignRes.ok).toBe(true);
+    expect(benignRes.workspace_cwd).toBe('foo');
+    await runtime.waitForSubagent(benignRes.run_id!);
+    expect(existsSync(join(h.layout.rootAbs, 'foo'))).toBe(true);
+    expect(existsSync(join(h.layout.rootAbs, 'workspace'))).toBe(false);
+  });
+
+  // =========================================================================
+  // R3-MAJOR-2: Structural symlink & non-directory containment before mkdirSync
+  // =========================================================================
+  it('[R3-MAJOR-2] rejects pre-existing symlinked or non-directory workspace_cwd segments before DB insert or mkdirSync (and on resume)', async () => {
+    const h = createBaseHarness('ailora-s3-r3m2-');
+    const outsideDir = makeTempDir('ailora-s3-r3m2-outside-');
+
+    const createDirLink = (target: string, linkPath: string) => {
+      try {
+        symlinkSync(target, linkPath, 'dir');
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+          symlinkSync(target, linkPath, 'junction');
+          return;
+        }
+        throw err;
+      }
+    };
+
+    const escapeLink = join(h.layout.rootAbs, 'projects', 'escape-link');
+    createDirLink(outsideDir, escapeLink);
+    expect(lstatSync(escapeLink).isSymbolicLink()).toBe(true);
+
+    const toolsLink = join(h.layout.rootAbs, 'projects', 'link-to-tools');
+    createDirLink(join(h.layout.rootAbs, 'tools'), toolsLink);
+    expect(lstatSync(toolsLink).isSymbolicLink()).toBe(true);
+
+    const regularFile = join(h.layout.rootAbs, 'projects', 'plain-file.txt');
+    writeFileSync(regularFile, 'not a directory\n', 'utf8');
+
+    const gateway = createMockGateway({
+      db: h.db,
+      vault: h.vault,
+      doGenerate: async () =>
+        toolCallResult('send_message', { to: 'main', kind: 'done', content: 'ok' }),
+    });
+    const runtime = new SubagentRuntime({
+      db: h.db,
+      runStore: h.runStore,
+      gateway,
+      dataDir: h.dir,
+      workspaceRoot: h.layout.rootAbs,
+      workspaceToolsFactory: buildLiveWorkspaceToolsFactory({
+        db: h.db,
+        dataDir: h.dir,
+        gateway,
+        approvalGate: h.approvalGate,
+        preapprovalStore: h.preapprovalStore,
+        deskBridge: h.deskBridge,
+      }),
+    });
+
+    // (a) External escape symlink: fails closed with ERR_AUTH_FORBIDDEN, 0 run rows, NO dir created in outsideDir
+    const escRes = await runtime.spawnSubagent(
+      {
+        template: 'worker',
+        name: 'symlink-escape',
+        goal: 'Try creating dir outside workspace via symlink',
+        context_mode: 'fresh',
+        isolation: 'shared',
+        workspace_cwd: 'projects/escape-link/created',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r3m2_esc' },
+    );
+    expect(escRes.ok).toBe(false);
+    expect(escRes.error_code).toBe('ERR_AUTH_FORBIDDEN');
+    expect(existsSync(join(outsideDir, 'created'))).toBe(false);
+    expect(h.db.prepare('SELECT COUNT(*) AS c FROM runs').get()).toEqual({ c: 0 });
+
+    // (b) Intra-workspace symlink to tools under inbound_email: fails closed, 0 run rows, NO dir created in tools/
+    const intraRes = await runtime.spawnSubagent(
+      {
+        template: 'worker',
+        name: 'symlink-tools',
+        goal: 'Try reaching tools via intra-workspace symlink',
+        context_mode: 'fresh',
+        isolation: 'shared',
+        workspace_cwd: 'projects/link-to-tools/injected',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r3m2_intra', originChannel: 'inbound_email' },
+    );
+    expect(intraRes.ok).toBe(false);
+    expect(intraRes.error_code).toBe('ERR_AUTH_FORBIDDEN');
+    expect(existsSync(join(h.layout.rootAbs, 'tools', 'injected'))).toBe(false);
+    expect(h.db.prepare('SELECT COUNT(*) AS c FROM runs').get()).toEqual({ c: 0 });
+
+    // (c) Non-directory existing component: fails closed, 0 run rows
+    const fileRes = await runtime.spawnSubagent(
+      {
+        template: 'worker',
+        name: 'file-as-dir',
+        goal: 'Try using regular file as workspace_cwd parent',
+        context_mode: 'fresh',
+        isolation: 'shared',
+        workspace_cwd: 'projects/plain-file.txt/sub',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r3m2_file' },
+    );
+    expect(fileRes.ok).toBe(false);
+    expect(fileRes.error_code).toBe('ERR_AUTH_FORBIDDEN');
+    expect(h.db.prepare('SELECT COUNT(*) AS c FROM runs').get()).toEqual({ c: 0 });
+
+    // (d) Resume also re-validates symlink containment if directory was swapped to a symlink while paused
+    const pausedTargetDir = join(h.layout.rootAbs, 'projects', 'swapped-on-resume');
+    mkdirSync(pausedTargetDir, { recursive: true });
+    const pausedRun = h.runStore.spawnRun({
+      schema_version: '1.0',
+      idempotency_key: 'ik_r3m2_resume',
+      trace_id: 'tr_r3m2_res',
+      thread_id: 'thread_main',
+      session_key: 'ailora:subagent:thread_main:swapped',
+      title: 'Paused run before symlink swap',
+      intent: 'Resume test',
+      acceptance_criteria: [],
+      mode: 'react',
+      credential_scope: [],
+      constraints: { max_rounds: 6, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+      input_refs: [],
+      agent_role: 'worker',
+      template: 'worker',
+      lane: 'interactive',
+      workspace_cwd: 'projects/swapped-on-resume',
+      subagent_name: 'swapped',
+    }).run;
+    h.runStore.transitionRun(pausedRun.id, 'running', { reason: 'started' });
+    h.runStore.transitionRun(pausedRun.id, 'paused', { reason: 'paused' });
+    rmSync(pausedTargetDir, { recursive: true, force: true });
+    createDirLink(outsideDir, pausedTargetDir);
+
+    const resumeRes = await runtime.controlRun({ runId: pausedRun.id, action: 'resume' });
+    expect(resumeRes.ok).toBe(false);
+    expect(h.runStore.requireRun(pausedRun.id).status).toBe('paused');
+  });
+
+  // =========================================================================
+  // R3-MINOR-1: Cancel pending human_checkpoints on explicit stop
+  // =========================================================================
+  it('[R3-MINOR-1] cancels pending human_checkpoints when a suspended subagent is stopped via manage_subagents(stop) or controlRun(cancel)', async () => {
+    const h = createBaseHarness('ailora-s3-r3min1-');
+    const gateway = createMockGateway({
+      db: h.db,
+      vault: h.vault,
+      doGenerate: async () =>
+        toolCallResult(
+          'request_human_checkpoint',
+          {
+            kind: 'direction',
+            title: 'Confirm deployment target',
+            prompt: 'Proceed with staging or production?',
+          },
+          'tc_r3min1_cp',
+        ),
+    });
+    const runtime = new SubagentRuntime({
+      db: h.db,
+      runStore: h.runStore,
+      gateway,
+      dataDir: h.dir,
+      workspaceRoot: h.layout.rootAbs,
+      approvalGate: h.approvalGate,
+      onEventsFlushed: () => h.wsHub.flushPendingEvents(),
+      workspaceToolsFactory: buildLiveWorkspaceToolsFactory({
+        db: h.db,
+        dataDir: h.dir,
+        gateway,
+        approvalGate: h.approvalGate,
+        preapprovalStore: h.preapprovalStore,
+        deskBridge: h.deskBridge,
+      }),
+    });
+
+    // (a) Stop via manageSubagents({ action: 'stop' })
+    const s1 = await runtime.spawnSubagent(
+      {
+        template: 'worker',
+        name: 'cp-stop-manage',
+        goal: 'Ask user via checkpoint then stop via manage_subagents',
+        context_mode: 'fresh',
+        isolation: 'shared',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r3min1_1' },
+    );
+    expect(s1.ok).toBe(true);
+    await runtime.waitForSubagent(s1.run_id!);
+    expect(h.runStore.requireRun(s1.run_id!).status).toBe('awaiting_user');
+    const cp1Before = h.db
+      .prepare('SELECT id, status FROM human_checkpoints WHERE run_id = ?')
+      .get(s1.run_id!) as { id: string; status: string } | undefined;
+    expect(cp1Before?.status).toBe('pending');
+
+    const manageStop = await runtime.manageSubagents(
+      {
+        action: 'stop',
+        run_id: s1.run_id!,
+        reason: 'user_changed_mind',
+        include_recent: false,
+      },
+      { threadId: 'thread_main' },
+    );
+    expect(manageStop.ok).toBe(true);
+    expect(h.runStore.requireRun(s1.run_id!).status).toBe('cancelled');
+    const cp1After = h.db
+      .prepare('SELECT status FROM human_checkpoints WHERE id = ?')
+      .get(cp1Before!.id) as { status: string };
+    expect(cp1After.status).toBe('cancelled');
+    const cardEvent1 = h.db
+      .prepare(
+        `SELECT payload_json FROM event_log
+         WHERE event_type = 'card.updated' AND entity_id = ?
+         ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get(cp1Before!.id) as { payload_json: string } | undefined;
+    expect(cardEvent1).toBeTruthy();
+    expect(JSON.parse(cardEvent1!.payload_json)['status']).toBe('cancelled');
+
+    // (b) Stop via controlRun({ action: 'cancel' })
+    const s2 = await runtime.spawnSubagent(
+      {
+        template: 'worker',
+        name: 'cp-stop-control',
+        goal: 'Ask user via checkpoint then stop via controlRun',
+        context_mode: 'fresh',
+        isolation: 'shared',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r3min1_2' },
+    );
+    expect(s2.ok).toBe(true);
+    await runtime.waitForSubagent(s2.run_id!);
+    expect(h.runStore.requireRun(s2.run_id!).status).toBe('awaiting_user');
+    const cp2Before = h.db
+      .prepare('SELECT id, status FROM human_checkpoints WHERE run_id = ?')
+      .get(s2.run_id!) as { id: string; status: string } | undefined;
+    expect(cp2Before?.status).toBe('pending');
+
+    const ctrlStop = await runtime.controlRun({
+      runId: s2.run_id!,
+      action: 'cancel',
+      reason: 'explicit_cancel',
+    });
+    expect(ctrlStop.ok).toBe(true);
+    expect(h.runStore.requireRun(s2.run_id!).status).toBe('cancelled');
+    const cp2After = h.db
+      .prepare('SELECT status FROM human_checkpoints WHERE id = ?')
+      .get(cp2Before!.id) as { status: string };
+    expect(cp2After.status).toBe('cancelled');
   });
 });

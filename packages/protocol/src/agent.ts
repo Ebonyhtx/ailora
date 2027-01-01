@@ -234,12 +234,12 @@ export function validateSubagentWorkspaceCwd(
   if (trimmed.includes(':')) {
     return { ok: false, error: 'workspace_cwd must not contain drive letters or colons' };
   }
-  const rawSegments = trimmed.split(/[\\/]+/);
+  const rawSegments = trimmed.split(/[\\/]+/).map((seg) => seg.trim());
   if (rawSegments.some((seg) => seg === '..')) {
     return { ok: false, error: 'workspace_cwd must not contain ".." path traversal segments' };
   }
   let segments = rawSegments.filter((seg) => seg.length > 0 && seg !== '.');
-  if (segments[0]?.toLowerCase() === 'workspace') {
+  while (segments[0]?.toLowerCase() === 'workspace') {
     segments = segments.slice(1);
   }
   const firstLower = segments[0]?.toLowerCase();

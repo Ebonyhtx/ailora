@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { tool, type ModelMessage, type ToolSet } from 'ai';
@@ -543,6 +543,103 @@ export class SubagentRuntime implements SubagentRuntimePort {
         error: `workspace_cwd "${candidate}" escapes workspace root.`,
       };
     }
+
+    // Structural symlink & non-directory containment BEFORE DB insert or host `mkdirSync`:
+    // walk every existing component below `resolvedRoot` via `lstatSync` (stopping on ENOENT).
+    const segments =
+      checked.canonicalRel === '.' ? [] : checked.canonicalRel.split('/').filter(Boolean);
+    let cursor = resolvedRoot;
+    let deepestExisting = resolvedRoot;
+    let firstMissingIdx = segments.length;
+    for (let i = 0; i < segments.length; i += 1) {
+      cursor = join(cursor, segments[i]!);
+      let segStat;
+      try {
+        segStat = lstatSync(cursor);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          firstMissingIdx = i;
+          break;
+        }
+        return {
+          ok: false,
+          error: `workspace_cwd "${candidate}" could not be inspected safely.`,
+        };
+      }
+      if (segStat.isSymbolicLink()) {
+        return {
+          ok: false,
+          error: `workspace_cwd "${candidate}" cannot traverse or target a symbolic link.`,
+        };
+      }
+      if (!segStat.isDirectory()) {
+        return {
+          ok: false,
+          error: `workspace_cwd "${candidate}" must target a directory.`,
+        };
+      }
+      deepestExisting = cursor;
+    }
+
+    if (existsSync(resolvedRoot)) {
+      let realRoot: string;
+      let realDeepest: string;
+      try {
+        realRoot = realpathSync(resolvedRoot);
+        realDeepest = realpathSync(deepestExisting);
+      } catch {
+        return {
+          ok: false,
+          error: `workspace_cwd "${candidate}" could not be resolved safely.`,
+        };
+      }
+      const realRel = relative(realRoot, realDeepest);
+      if (
+        realRel === '..' ||
+        realRel.startsWith('../') ||
+        realRel.startsWith('..\\') ||
+        isAbsolute(realRel)
+      ) {
+        return {
+          ok: false,
+          error: `workspace_cwd "${candidate}" escapes workspace root.`,
+        };
+      }
+      const realRelPosix = realRel.replace(/\\/g, '/');
+      const effectiveRealSegments = [
+        ...realRelPosix.split('/').filter(Boolean),
+        ...segments.slice(firstMissingIdx),
+      ];
+      const effectiveRealRel = effectiveRealSegments.join('/');
+      if (effectiveRealRel && hasBlockedFsSegment(effectiveRealRel)) {
+        return {
+          ok: false,
+          error: `workspace_cwd "${candidate}" resolves to a protected workspace segment.`,
+        };
+      }
+      const realFirstLower = effectiveRealSegments[0]?.toLowerCase();
+      if (realFirstLower === 'plugins' || realFirstLower === 'plugin-data') {
+        return {
+          ok: false,
+          error: `workspace_cwd "${candidate}" cannot target protected directory "${effectiveRealSegments[0]}".`,
+        };
+      }
+      if (inboundEmail) {
+        if (
+          effectiveRealSegments.length === 0 ||
+          realFirstLower === 'tools' ||
+          realFirstLower === 'agents' ||
+          realFirstLower === 'plugins' ||
+          realFirstLower === 'plugin-data'
+        ) {
+          return {
+            ok: false,
+            error: `Inbound email subagents cannot target workspace_cwd "${candidate}".`,
+          };
+        }
+      }
+    }
+
     return {
       ok: true,
       canonicalRel: checked.canonicalRel,
@@ -2727,6 +2824,10 @@ export class SubagentRuntime implements SubagentRuntimePort {
       refreshed.status !== 'escalated'
     ) {
       this.deps.runStore.transitionRun(target.id, 'cancelled', { reason });
+    }
+    const afterStop = this.deps.runStore.getRunById(target.id);
+    if (afterStop?.status === 'cancelled') {
+      new CheckpointStore(this.deps.db).cancelPendingForRun(target.id, { reason });
     }
 
     appendAuditLog(this.deps.db, {

@@ -157,6 +157,7 @@ import {
   AgentMessageKindSchema,
   AgentMessageDeliverableSchema,
   AgentMessageSchema,
+  validateSubagentWorkspaceCwd,
   SpawnSubagentInputSchema,
   SendMessageInputSchema,
   ManageSubagentsActionSchema,
@@ -3723,6 +3724,55 @@ describe('@ailora/protocol ADR-0123 Stage 0.2 deep convergence contracts (adapti
         template: 'verifier',
       }).success,
     ).toBe(false);
+
+    // [R3-MAJOR-1]: validateSubagentWorkspaceCwd & SpawnSubagentInputSchema close double-workspace/ & padded-.. bypasses
+    expect(validateSubagentWorkspaceCwd('workspace/workspace/foo')).toEqual({
+      ok: true,
+      canonicalRel: 'foo',
+    });
+    expect(
+      validateSubagentWorkspaceCwd('workspace/workspace/runs/safe-sub', { inboundEmail: true }),
+    ).toEqual({
+      ok: true,
+      canonicalRel: 'runs/safe-sub',
+    });
+    for (const alwaysForbidden of [
+      'workspace/workspace/plugins',
+      'workspace/workspace/plugin-data',
+      'WORKSPACE\\Workspace\\PLUGIN-DATA\\x',
+      'workspace/ . /plugins',
+      'workspace/ plugins /evil',
+      'projects/ .. /tools',
+      ' .. ',
+    ]) {
+      expect(
+        validateSubagentWorkspaceCwd(alwaysForbidden).ok,
+        `validateSubagentWorkspaceCwd must reject "${alwaysForbidden}"`,
+      ).toBe(false);
+      expect(
+        SpawnSubagentInputSchema.safeParse({
+          goal: 'Reject forbidden workspace_cwd',
+          template: 'worker',
+          workspace_cwd: alwaysForbidden,
+        }).success,
+        `SpawnSubagentInputSchema must reject "${alwaysForbidden}"`,
+      ).toBe(false);
+    }
+    for (const emailForbidden of [
+      'workspace/workspace',
+      'workspace/workspace/.',
+      'workspace/workspace/tools',
+      'workspace/workspace/agents',
+      'workspace/workspace/plugins',
+      'workspace/workspace/plugin-data',
+      'workspace/ . /workspace/tools',
+      'projects/ .. /tools',
+    ]) {
+      expect(
+        validateSubagentWorkspaceCwd(emailForbidden, { inboundEmail: true }).ok,
+        `validateSubagentWorkspaceCwd(inboundEmail: true) must reject "${emailForbidden}"`,
+      ).toBe(false);
+    }
 
     const parsedSend = SendMessageInputSchema.parse({
       to: 'main',
