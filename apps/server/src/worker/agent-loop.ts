@@ -611,6 +611,39 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
         afterStage1 = isOverCompactionThreshold(stage1Messages);
       }
 
+      // ADR-0124 WS1 (Major #4): If a single step's trailing temporary visual batch or
+      // native multimodal tool-result itself exceeds the 16 MiB / 32-image hard inline
+      // ceiling, mask trailing binary payloads too before Stage 2 so oversized media is
+      // never forwarded raw to the provider on any protocol.
+      if (
+        afterStage1.over &&
+        (afterStage1.mediaBytes > inlineMediaMaxBytes ||
+          afterStage1.imageCount > inlineImageMaxCount)
+      ) {
+        if (keepLatestVisuals > 0) {
+          stage1Messages = maskOldVisualObservations(
+            stage1Messages as unknown as readonly MaskableModelMessage[],
+            { keepTrailingCount: 0 },
+          ) as unknown as ModelMessage[];
+          afterStage1 = isOverCompactionThreshold(stage1Messages);
+        }
+        if (
+          afterStage1.over &&
+          (afterStage1.mediaBytes > inlineMediaMaxBytes ||
+            afterStage1.imageCount > inlineImageMaxCount)
+        ) {
+          stage1Messages = maskModelTrajectoryObservations(
+            stage1Messages as unknown as readonly MaskableModelMessage[],
+            {
+              keepRecentUnits: 0,
+              maskTemporaryVisuals: false,
+              binaryOnly: true,
+            },
+          ) as unknown as ModelMessage[];
+          afterStage1 = isOverCompactionThreshold(stage1Messages);
+        }
+      }
+
       if (
         stage1Messages.length !== messages.length ||
         stage1Messages.some((m, i) => m !== messages[i])
@@ -640,10 +673,16 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
             systemTokens,
           },
         );
+        const compactedChanged =
+          compacted.messages.length !== messages.length ||
+          compacted.messages.some((m, i) => m !== messages[i]);
         if (compacted.compacted) {
           messages = compacted.messages as unknown as ModelMessage[];
           compactedCount += 1;
           stage2PairedCompactions += 1;
+        } else if (compactedChanged) {
+          messages = compacted.messages as unknown as ModelMessage[];
+          stage1MaskCompactions += 1;
         }
       }
     }

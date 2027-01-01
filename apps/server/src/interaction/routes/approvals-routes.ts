@@ -1527,10 +1527,11 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
   app.get('/api/approval-policy', (c) => c.json(loadApprovalPolicy(deps.db)));
 
   app.patch('/api/approval-policy', async (c) => {
-    const body = await parseJsonRequest(c, ApprovalPolicyPatchSchema);
-    const cur = loadApprovalPolicy(deps.db);
+    await parseJsonRequest(c, ApprovalPolicyPatchSchema);
+    // ADR-0124 WS3: public read-only web_fetch is always auto-allowed; normalize legacy 'ask'
+    // patches to 'auto' so PATCH/GET and runtime loadApprovalPolicy() stay 100% consistent.
     const next: ApprovalPolicyState = {
-      web_fetch: body.web_fetch ?? cur.web_fetch,
+      web_fetch: 'auto',
       external_message: 'always_ask',
       payment_and_delete: 'always_once',
     };

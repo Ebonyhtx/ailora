@@ -26,7 +26,7 @@ export const HEARTBEAT_SCHEDULER_POLL_MS = 60_000;
 export const HEARTBEAT_UPCOMING_SCHEDULE_WINDOW_MS = 2 * 60 * 60 * 1000;
 export const HEARTBEAT_INBOX_ROUTINE_KIND = 'heartbeat';
 
-const HEARTBEAT_NO_REPLY_RE = /^(?:\s*\[NO_REPLY\]\s*)$/i;
+const HEARTBEAT_NO_REPLY_RE = /^\s*(?:\[NO_REPLY\]|NO_REPLY)[.。!！]?\s*$/i;
 
 /**
  * Recognizes the silent `[NO_REPLY]` sentinel emitted by the real Main Agent when deciding

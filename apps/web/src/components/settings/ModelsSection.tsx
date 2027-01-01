@@ -1507,7 +1507,7 @@ export function ModelsSection({
                               <span>{copy.models.subagentTemplateDisclosureTitle}</span>
                               {customizedTemplateCount > 0 ? (
                                 <span
-                                  className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap"
+                                  className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap"
                                   style={{
                                     background: 'var(--ailora-surface-elevated)',
                                     color: 'var(--ailora-text-secondary)',

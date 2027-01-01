@@ -217,7 +217,9 @@ export function createBuiltinWorkerTools(
         hasEnabledMcpServers,
         inboundEmail: isInboundEmailOrigin,
         sandboxAvailable,
+        dataDir: ctx.dataDir,
       },
+      ctx.db,
     );
     if (customLoaded) {
       effectiveReadOnly = effectiveReadOnly || customLoaded.baseTemplate === 'research';

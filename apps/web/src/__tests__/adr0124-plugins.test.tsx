@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { PluginsSection } from '../components/settings/PluginsSection.js';
 import { PluginSlipCard } from '../components/chat/slips/SlipCards.js';
 import { getCopy } from '../lib/i18n.js';
+import { getSettingsCopy } from '../lib/copy/settings-bundle.js';
 import type { EphemeralSlipPayload, McpServerRecord, PluginRecord } from '../lib/types.js';
 
 afterEach(() => cleanup());
@@ -346,5 +347,61 @@ describe('ADR-0124 WS2 Web UI: Unified Plugins Tab & Confirmation Card', () => {
       approve_sandbox_shell: true,
       approved_egress_domains: ['api.github.com'],
     });
+  });
+
+  it('Minor QA copy polish: suppresses raw "Direct MCP server (streamable_http)" in list and detail views and drops stale MCP sub-section copy in email note', async () => {
+    const standaloneMcp: McpServerRecord = {
+      id: 'mcp_direct_1',
+      name: 'Linear Direct',
+      plugin_name: 'mcp-linear-direct',
+      transport: 'streamable_http',
+      endpoint_or_cmd: 'https://mcp.linear.app/mcp',
+      manifest_sha256: 'e'.repeat(64),
+      allowlist: ['mcp.linear.app'],
+      enabled: true,
+      runtime_status: { state: 'connected', tool_count: 3 },
+      created_at: NOW_ISO,
+      updated_at: NOW_ISO,
+    };
+    const rawDirectPlugin: PluginRecord = {
+      name: 'mcp-linear-direct',
+      display_name: 'Linear Direct',
+      description: 'Direct MCP server (streamable_http)',
+      version: '1.0.0',
+      source_type: 'direct_mcp',
+      manifest_sha256: 'e'.repeat(64),
+      enabled: true,
+      status: 'ready',
+      built_in: false,
+      components: [],
+      installed_at: NOW_ISO,
+      updated_at: NOW_ISO,
+    };
+
+    const view = render(
+      <PluginsSection
+        locale="zh-CN"
+        plugins={[rawDirectPlugin]}
+        mcpServers={[standaloneMcp]}
+        onNotify={vi.fn()}
+      />,
+    );
+
+    expect(view.container.textContent).not.toContain('Direct MCP server');
+    expect(view.container.textContent).not.toContain('streamable_http');
+
+    fireEvent.click(screen.getByRole('button', { name: /Linear Direct/ }));
+    await waitFor(() => {
+      expect(screen.getByText('插件详情')).toBeTruthy();
+    });
+    expect(view.container.textContent).not.toContain('Direct MCP server');
+
+    // Stale emailPersonalMailboxMcpNote no longer points to retired MCP tool servers subsection
+    const zhSettings = getSettingsCopy('zh-CN');
+    const enSettings = getSettingsCopy('en-US');
+    expect(zhSettings.settings.security.emailPersonalMailboxMcpNote).not.toContain('MCP 工具服务');
+    expect(enSettings.settings.security.emailPersonalMailboxMcpNote).not.toContain(
+      'MCP tool servers',
+    );
   });
 });

@@ -2609,7 +2609,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       });
       expect(policyPatchRes.status).toBe(200);
       const patchedPolicy = (await policyPatchRes.json()) as Record<string, string>;
-      expect(patchedPolicy.web_fetch).toBe('ask');
+      // ADR-0124 WS3: public read-only web_fetch normalizes to always 'auto'.
+      expect(patchedPolicy.web_fetch).toBe('auto');
       expect(patchedPolicy.external_message).toBe('always_ask');
       expect(patchedPolicy.payment_and_delete).toBe('always_once');
 

@@ -1415,11 +1415,17 @@ export class SubagentRuntime implements SubagentRuntimePort {
         sandboxAvailable,
       });
     } else {
-      const loaded = loadCustomSubagentTemplate(this.deps.workspaceRoot, params.template, {
-        hasEnabledMcpServers: hasMcp,
-        inboundEmail: params.inboundEmail,
-        sandboxAvailable,
-      });
+      const loaded = loadCustomSubagentTemplate(
+        this.deps.workspaceRoot,
+        params.template,
+        {
+          hasEnabledMcpServers: hasMcp,
+          inboundEmail: params.inboundEmail,
+          sandboxAvailable,
+          dataDir: this.deps.dataDir,
+        },
+        this.deps.db,
+      );
       if (!loaded) {
         throw new AiloraError(
           'ERR_NOT_FOUND',
@@ -2222,11 +2228,41 @@ export class SubagentRuntime implements SubagentRuntimePort {
         return;
       }
 
+      const syncCompletedRecoverySteps = (): void => {
+        if (
+          priorRecovery.cumulative_steps === undefined &&
+          priorRecovery.resume_segments === undefined &&
+          priorRecovery.paused_reason === undefined
+        ) {
+          return;
+        }
+        const nextRecovery: Record<string, unknown> = {
+          ...priorRecovery,
+          cumulative_steps: finalCumulativeSteps,
+          resume_segments: resumeSegments,
+          step_budget_segment: segmentBudget,
+        };
+        delete nextRecovery['paused_reason'];
+        delete nextRecovery['paused_at'];
+        delete nextRecovery['stagnation_kind'];
+        try {
+          this.deps.db
+            .prepare('UPDATE runs SET recovery_state_json = ?, updated_at = ? WHERE id = ?')
+            .run(JSON.stringify(nextRecovery), new Date().toISOString(), entry.runId);
+        } catch {
+          // Non-fatal if DB closed during teardown.
+        }
+      };
+
       if (terminalMessageSent !== null) {
+        if (terminalMessageSent === 'done') {
+          syncCompletedRecoverySteps();
+        }
         return;
       }
 
       if (loopRes.status === 'completed') {
+        syncCompletedRecoverySteps();
         await this.sendMessageFromSubagent({
           threadId: entry.threadId,
           runId: entry.runId,

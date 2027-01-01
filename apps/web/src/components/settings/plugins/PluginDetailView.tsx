@@ -707,7 +707,11 @@ export function PluginDetailView({
                 {statusLabel(detail.status)}
               </span>
             </h4>
-            <p className="settings-card-desc">{detail.description || detail.name}</p>
+            <p className="settings-card-desc">
+              {/^Direct MCP server\s*\([^)]+\)$/i.test((detail.description || '').trim())
+                ? sourceLabel('direct_mcp')
+                : detail.description || detail.name}
+            </p>
             <p className="settings-row-desc settings-row-desc-mono">
               {detail.name} · v{detail.version} · {sourceLabel(detail.source_type)}
               {detail.source_ref ? ` · ${detail.source_ref}` : ''}

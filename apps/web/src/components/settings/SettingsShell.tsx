@@ -267,7 +267,7 @@ export function SettingsShell({
             contentClassName="settings-body-content"
             aria-label={paneTitle || copy.settings.shell.contentAriaLabel}
           >
-            <BlurFade key={activeTab} duration={0.2} offset={5} blur="2px">
+            <BlurFade duration={0.2} offset={5} blur="2px">
               {children}
             </BlurFade>
           </ScrollArea>

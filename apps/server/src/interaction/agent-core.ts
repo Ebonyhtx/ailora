@@ -702,6 +702,34 @@ export function buildLiveWorkspaceSnapshot(
       return [];
     }
   })();
+  const enabledPluginAgents = (() => {
+    try {
+      return db
+        .prepare(
+          `SELECT c.component_key, c.display_name, c.config_json
+           FROM plugin_components c
+           JOIN plugins p ON p.name = c.plugin_name
+           WHERE p.enabled = 1
+             AND c.component_type = 'agent'
+             AND c.enabled = 1
+             AND c.status = 'ready'
+             AND (c.vetting_status IS NULL OR c.vetting_status <> 'untrusted_quarantined')
+             AND (
+               c.approval_state = 'not_required'
+               OR (c.approval_state = 'approved' AND c.approved_digest = c.digest)
+             )
+           ORDER BY c.updated_at DESC, c.component_key ASC
+           LIMIT 16`,
+        )
+        .all() as Array<{
+        component_key: string;
+        display_name: string | null;
+        config_json: string;
+      }>;
+    } catch {
+      return [];
+    }
+  })();
   const boards = db
     .prepare(
       'SELECT id, title, pinned_to_rail FROM boards WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 15',
@@ -908,6 +936,50 @@ export function buildLiveWorkspaceSnapshot(
     if (skillParts.length > 0) {
       lines.push(
         `skills_enabled (${skillParts.length}; untrusted descriptions): ${skillParts.join(' | ')}`,
+      );
+    }
+  }
+  if (enabledPluginAgents.length > 0) {
+    const seenAgentSlugs = new Set<string>();
+    const agentParts: string[] = [];
+    let totalAgentChars = 0;
+    const MAX_AGENTS_INDEX_CHARS = 800;
+    for (const a of enabledPluginAgents) {
+      if (agentParts.length >= 12) break;
+      const slug = sanitizeTrustedToken(a.component_key, '');
+      if (!slug || seenAgentSlugs.has(slug)) continue;
+      seenAgentSlugs.add(slug);
+      let desc = '';
+      let baseTemplate = 'worker';
+      let displayName = a.display_name ?? slug;
+      try {
+        const cfg = JSON.parse(a.config_json) as {
+          description?: unknown;
+          base_template?: unknown;
+          name?: unknown;
+        };
+        if (typeof cfg.description === 'string') desc = cfg.description;
+        if (typeof cfg.base_template === 'string' && cfg.base_template.trim()) {
+          baseTemplate = sanitizeTrustedToken(cfg.base_template, 'worker');
+        }
+        if (typeof cfg.name === 'string' && cfg.name.trim()) {
+          displayName = cfg.name;
+        }
+      } catch {
+        // keep defaults
+      }
+      const cleanName = safeSnapshotLabel(displayName, 48);
+      const cleanDesc = safeSnapshotLabel(desc, 72);
+      const header =
+        cleanName && cleanName.toLowerCase() !== slug.toLowerCase() ? `${slug}/${cleanName}` : slug;
+      const entry = `${header} (base=${baseTemplate})${cleanDesc ? `: ${cleanDesc}` : ''}`;
+      if (totalAgentChars + entry.length + 3 > MAX_AGENTS_INDEX_CHARS) break;
+      agentParts.push(entry);
+      totalAgentChars += entry.length + 3;
+    }
+    if (agentParts.length > 0) {
+      lines.push(
+        `plugin_agents_enabled (${agentParts.length}; spawn_subagent template; untrusted descriptions): ${agentParts.join(' | ')}`,
       );
     }
   }

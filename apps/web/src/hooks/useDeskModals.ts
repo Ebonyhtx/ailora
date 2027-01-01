@@ -266,28 +266,23 @@ export function useDeskModals({
           // MemoryRhythmSection fetches its active-thread context breakdown & voice status when active.
           return;
         case 'security':
-          void queryClient
-            .fetchQuery({
+          void Promise.all([
+            queryClient.fetchQuery({
               ...authorizationsQueryOptions(),
               staleTime: 0,
-            })
-            .catch(() => undefined);
-          void queryClient
-            .fetchQuery({
+            }),
+            queryClient.fetchQuery({
               ...browserSiteStatesQueryOptions(),
               staleTime: 0,
-            })
-            .catch(() => undefined);
-          void ailoraApi
-            .listPersonalVault()
-            .then((pv) => setPersonalVault(pv))
-            .catch(() => undefined);
-          void queryClient
-            .fetchQuery({
+            }),
+            ailoraApi.listPersonalVault().then((pv) => setPersonalVault(pv)),
+            queryClient.fetchQuery({
               ...emailAccountsQueryOptions(),
               staleTime: 0,
-            })
-            .catch(() => undefined);
+            }),
+          ]).catch(() => {
+            settingsTabFetchedAtRef.current.delete('security');
+          });
           return;
         case 'usage':
           setUsageLoading(true);
@@ -300,18 +295,18 @@ export function useDeskModals({
             .finally(() => setUsageLoading(false));
           return;
         case 'plugins':
-          void queryClient
-            .fetchQuery({
+          void Promise.all([
+            queryClient.fetchQuery({
               ...pluginsListQueryOptions(),
               staleTime: 0,
-            })
-            .catch(() => undefined);
-          void queryClient
-            .fetchQuery({
+            }),
+            queryClient.fetchQuery({
               ...mcpServersListQueryOptions(),
               staleTime: 0,
-            })
-            .catch(() => undefined);
+            }),
+          ]).catch(() => {
+            settingsTabFetchedAtRef.current.delete('plugins');
+          });
           return;
         case 'devices':
           void queryClient.invalidateQueries({

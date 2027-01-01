@@ -53,6 +53,8 @@ import {
   SandboxBrokerClient,
   type SandboxClientLike,
   SandboxStatusProbe,
+  deriveBuildProfileCapability,
+  deriveEgressProfileCapability,
   VoiceService,
   WebPushService,
   createOutboundHttpGuard,
@@ -1202,6 +1204,8 @@ export function startAiloraServer(
           : {}),
       },
     };
+    const buildCap = deriveBuildProfileCapability(sandboxStatusProbe.snapshot);
+    const egressCap = deriveEgressProfileCapability(sandboxStatusProbe.snapshot);
     const execCtx: WorkerExecutionContext = {
       db,
       dataDir: config.dataDir,
@@ -1214,6 +1218,17 @@ export function startAiloraServer(
       sandboxImage: config.sandboxImage,
       sandboxAvailable: factoryCtx.sandboxAvailable,
       sandboxExecutionMode: sandboxStatusProbe.snapshot.execution_mode,
+      buildProfileAvailable: factoryCtx.inboundEmail
+        ? false
+        : factoryCtx.sandboxAvailable && buildCap.available,
+      egressProfileAvailable: factoryCtx.inboundEmail
+        ? false
+        : factoryCtx.sandboxAvailable && egressCap.available,
+      ...(factoryCtx.inboundEmail
+        ? { buildProfileUnavailableCode: 'inbound_email_network_disabled' }
+        : buildCap.unavailable_code
+          ? { buildProfileUnavailableCode: buildCap.unavailable_code }
+          : {}),
       mcpManager,
       browserSessionManager,
       emailConnector,

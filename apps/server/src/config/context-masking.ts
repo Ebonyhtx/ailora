@@ -690,9 +690,10 @@ export function maskModelTrajectoryObservations<T extends MaskableModelMessage>(
     readonly largeResultTokenThreshold?: number | undefined;
     readonly maskTemporaryVisuals?: boolean | undefined;
     readonly keepTrailingVisuals?: number | undefined;
+    readonly binaryOnly?: boolean | undefined;
   } = {},
 ): T[] {
-  const keepRecentUnits = Math.max(1, Math.floor(options.keepRecentUnits ?? 6));
+  const keepRecentUnits = Math.max(0, Math.floor(options.keepRecentUnits ?? 6));
   const largeThreshold = Math.max(
     128,
     Math.floor(options.largeResultTokenThreshold ?? OBSERVATION_LARGE_TEXT_TOKEN_THRESHOLD),
@@ -705,10 +706,11 @@ export function maskModelTrajectoryObservations<T extends MaskableModelMessage>(
         });
 
   const units = groupPairedModelMessages(visualMasked, 0);
-  if (units.length <= keepRecentUnits) {
+  if (keepRecentUnits > 0 && units.length <= keepRecentUnits) {
     return visualMasked;
   }
-  const maskBeforeIndex = units[units.length - keepRecentUnits]!.start;
+  const maskBeforeIndex =
+    keepRecentUnits === 0 ? visualMasked.length : units[units.length - keepRecentUnits]!.start;
 
   return visualMasked.map((msg, index) => {
     if (index >= maskBeforeIndex) return msg;
@@ -732,9 +734,13 @@ export function maskModelTrajectoryObservations<T extends MaskableModelMessage>(
             item &&
             typeof item === 'object' &&
             ((item as { type?: unknown }).type === 'file' ||
+              (item as { type?: unknown }).type === 'image' ||
               (item as { type?: unknown }).type === 'image-data' ||
               (item as { type?: unknown }).type === 'file-data'),
         );
+      if (options.binaryOnly && !hasBinaryContent) {
+        return part;
+      }
       if (!hasBinaryContent && estimateMaskingTokens(serialized) <= largeThreshold) {
         return part;
       }

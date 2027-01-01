@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
@@ -120,6 +120,21 @@ export function resolveWorkspaceAgentsDir(workspaceRoot: string): string {
   return join(resolve(workspaceRoot), SHARED_WORKSPACE_AGENTS_DIR);
 }
 
+function resolveDataDirFromWorkspaceRoot(
+  workspaceRoot: string,
+  explicitDataDir?: string | undefined,
+): string {
+  if (explicitDataDir && explicitDataDir.trim()) {
+    return resolve(explicitDataDir);
+  }
+  const resolved = resolve(workspaceRoot);
+  return basename(resolved) === 'workspace' ? dirname(resolved) : resolved;
+}
+
+export type LoadCustomSubagentTemplateOptions = Omit<SubagentToolsetOptions, 'customConfig'> & {
+  readonly dataDir?: string | undefined;
+};
+
 /**
  * Loads and validates a custom workspace subagent template from `<workspaceRoot>/agents/<slug>.md`,
  * strictly enforcing `CustomSubagentTemplateSlugSchema`, rejecting symlinks/traversal, and
@@ -129,7 +144,7 @@ export function resolveWorkspaceAgentsDir(workspaceRoot: string): string {
 export function loadCustomSubagentTemplate(
   workspaceRoot: string,
   slug: string,
-  options?: Omit<SubagentToolsetOptions, 'customConfig'> | undefined,
+  options?: LoadCustomSubagentTemplateOptions | undefined,
   db?: DatabaseSync | undefined,
 ): LoadedCustomSubagentTemplate | null {
   const parsedSlug = CustomSubagentTemplateSlugSchema.safeParse(slug);
@@ -144,10 +159,7 @@ export function loadCustomSubagentTemplate(
   const loadFromPlugin = (): LoadedCustomSubagentTemplate | null => {
     if (!db) return null;
     try {
-      const dataDirCandidate =
-        workspaceRoot.endsWith('workspace') || workspaceRoot.endsWith('workspace/')
-          ? resolve(workspaceRoot, '..')
-          : resolve(workspaceRoot);
+      const dataDirCandidate = resolveDataDirFromWorkspaceRoot(workspaceRoot, options?.dataDir);
       const pluginAgent = new PluginService(db, dataDirCandidate).readPluginAgent(cleanSlug);
       if (!pluginAgent) return null;
       resolveCustomSubagentTools(pluginAgent.baseTemplate, pluginAgent.toolConfig);
@@ -250,7 +262,7 @@ export function loadCustomSubagentTemplate(
  */
 export function listCustomSubagentTemplates(
   workspaceRoot: string,
-  options?: Omit<SubagentToolsetOptions, 'customConfig'> | undefined,
+  options?: LoadCustomSubagentTemplateOptions | undefined,
   db?: DatabaseSync | undefined,
 ): readonly LoadedCustomSubagentTemplate[] {
   const out: LoadedCustomSubagentTemplate[] = [];
@@ -282,10 +294,7 @@ export function listCustomSubagentTemplates(
   }
   if (db) {
     try {
-      const dataDirCandidate =
-        workspaceRoot.endsWith('workspace') || workspaceRoot.endsWith('workspace/')
-          ? resolve(workspaceRoot, '..')
-          : resolve(workspaceRoot);
+      const dataDirCandidate = resolveDataDirFromWorkspaceRoot(workspaceRoot, options?.dataDir);
       const pluginAgents = new PluginService(db, dataDirCandidate).listEnabledPluginAgents();
       for (const agent of pluginAgents) {
         if (seen.has(agent.slug)) continue;

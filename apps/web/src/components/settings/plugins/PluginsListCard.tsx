@@ -40,6 +40,24 @@ export interface PluginsListCardProps {
 }
 
 const CAPABILITY_ORDER: readonly PluginComponentType[] = ['skill', 'mcp', 'agent', 'hook'];
+const RAW_DIRECT_MCP_DESC_RE = /^Direct MCP server\s*\([^)]+\)$/i;
+
+function formatPluginSubtitle(
+  plugin: PluginRecord,
+  sourceLabel: (source: string) => string,
+  directMcpSourceLabel: string,
+): string {
+  const rawDesc = (plugin.description || '').trim();
+  const isRawDirectDesc = RAW_DIRECT_MCP_DESC_RE.test(rawDesc);
+  const cleanDesc = isRawDirectDesc ? '' : rawDesc;
+  const source = sourceLabel(plugin.source_type);
+  if (!cleanDesc) {
+    return plugin.source_type === 'direct_mcp'
+      ? directMcpSourceLabel
+      : `${plugin.name} · ${source}`;
+  }
+  return `${cleanDesc} · ${source}`;
+}
 
 function getCapabilityTypes(entry: UnifiedPluginEntry): readonly PluginComponentType[] {
   const present = new Set<PluginComponentType>();
@@ -227,7 +245,12 @@ export function PluginsListCard({
                           </span>
                         </span>
                         <span className="settings-row-desc">
-                          {plugin.description || plugin.name} · {sourceLabel(plugin.source_type)}
+                          {formatPluginSubtitle(
+                            plugin,
+                            sourceLabel,
+                            copy.settings.plugins.sources['direct_mcp'] ??
+                              sourceLabel('direct_mcp'),
+                          )}
                         </span>
                         {activeMcpError ? (
                           <span className="settings-row-desc settings-plugin-error">

@@ -200,6 +200,8 @@ export interface LocalWorkspaceExecClientOptions {
   readonly maxConcurrentJobs?: number | undefined;
   readonly startProxy?: typeof startLocalBrowserSsrfProxy | undefined;
   readonly now?: (() => number) | undefined;
+  /** Optional override for `build_profile.enabled` (defaults to `AILORA_SANDBOX_ALLOW_BUILD_NETWORK !== 'false'`). */
+  readonly buildNetworkEnabled?: boolean | undefined;
   /** Optional override for `egress_profile.enabled` (defaults to `AILORA_SANDBOX_ALLOW_EGRESS !== 'false'`). */
   readonly egressEnabled?: boolean | undefined;
 }
@@ -804,7 +806,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       sandbox_image_present: false,
       degraded_reasons: [],
       build_profile: {
-        enabled: true,
+        enabled: this.isBuildProfileEnabled(),
         mode: 'public',
         cache_dir: this.cacheDir,
       },
@@ -828,6 +830,14 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
         active_tokens: 0,
       },
     });
+  }
+
+  private isBuildProfileEnabled(): boolean {
+    if (this.options.buildNetworkEnabled !== undefined) {
+      return this.options.buildNetworkEnabled === true;
+    }
+    const raw = this.baseEnv['AILORA_SANDBOX_ALLOW_BUILD_NETWORK']?.trim().toLowerCase();
+    return raw !== 'false' && raw !== '0';
   }
 
   private isEgressProfileEnabled(): boolean {
@@ -977,6 +987,12 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       );
     }
     const allowlist = input.egress_allowlist ?? [];
+    if (input.network_profile === 'build' && !this.isBuildProfileEnabled()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
+        'Sandbox build network profile is disabled on this deployment',
+      );
+    }
     if (input.network_profile === 'egress' && !this.isEgressProfileEnabled()) {
       throw new AiloraError(
         'ERR_SANDBOX_BUILD_NETWORK_DISABLED',

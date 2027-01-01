@@ -1691,7 +1691,18 @@ export class MainTurnRouter {
       };
 
       const sanitizer = createReplyTextProjector({ allowReplacementChar });
-      const NO_REPLY_SENTINEL = '[no_reply]';
+      const NO_REPLY_SENTINEL_VARIANTS = [
+        '[no_reply]',
+        '[no_reply].',
+        '[no_reply]。',
+        '[no_reply]!',
+        '[no_reply]！',
+        'no_reply',
+        'no_reply.',
+        'no_reply。',
+        'no_reply!',
+        'no_reply！',
+      ] as const;
       let noReplyHoldActive = params.allowNoReply === true;
       let noReplyHoldBuffer = '';
       let suppressedNoReply = false;
@@ -1711,10 +1722,7 @@ export class MainTurnRouter {
         noReplyHoldBuffer += chunk;
         const trimmedLower = noReplyHoldBuffer.trim().toLowerCase();
         if (!trimmedLower) return;
-        if (
-          trimmedLower.length <= NO_REPLY_SENTINEL.length &&
-          NO_REPLY_SENTINEL.startsWith(trimmedLower)
-        ) {
+        if (NO_REPLY_SENTINEL_VARIANTS.some((variant) => variant.startsWith(trimmedLower))) {
           return;
         }
         releaseNoReplyHold();

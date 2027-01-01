@@ -273,6 +273,56 @@ describe('ADR-0124 WS6.1: Service Worker timeout & CF Access auth-redirect cache
     expect(goodHarness.putCalls).toHaveLength(1);
     expect(goodHarness.cacheStore.has(assetUrl)).toBe(true);
   });
+
+  it('BLOCK #1: returns opaqueredirect uncached on top-level navigations so CF Access/SSO redirects work, while strictly blocking opaqueredirect on assets', async () => {
+    const cachedRoot = makeSwResponse({
+      body: '<html>stale shell</html>',
+      contentType: 'text/html; charset=utf-8',
+    });
+
+    // Case 1: Navigate with cached `/` still returns opaqueredirect directly (never stale cache, never cached!)
+    const navCachedHarness = createSwHardenedHarness({
+      initialCache: new Map([
+        ['/', cachedRoot],
+        ['https://app.ailora.test/', cachedRoot],
+      ]),
+      fetchImpl: async () =>
+        makeSwResponse({ body: '', ok: false, status: 0, type: 'opaqueredirect', contentType: '' }),
+    });
+    const navCachedRes = await dispatchSwFetch(
+      navCachedHarness,
+      'https://app.ailora.test/',
+      'navigate',
+    ).responsePromise;
+    expect(navCachedRes.type).toBe('opaqueredirect');
+    expect(navCachedHarness.putCalls).toHaveLength(0);
+
+    // Case 2: Navigate with empty cache returns opaqueredirect directly uncached
+    const navColdHarness = createSwHardenedHarness({
+      fetchImpl: async () =>
+        makeSwResponse({ body: '', ok: false, status: 0, type: 'opaqueredirect', contentType: '' }),
+    });
+    const navColdRes = await dispatchSwFetch(
+      navColdHarness,
+      'https://app.ailora.test/settings',
+      'navigate',
+    ).responsePromise;
+    expect(navColdRes.type).toBe('opaqueredirect');
+    expect(navColdHarness.putCalls).toHaveLength(0);
+
+    // Case 3: Asset request (/manifest.json / /assets/*) still rejects opaqueredirect with Response.error()
+    const manifestHarness = createSwHardenedHarness({
+      fetchImpl: async () =>
+        makeSwResponse({ body: '', ok: false, status: 0, type: 'opaqueredirect', contentType: '' }),
+    });
+    const manifestRes = await dispatchSwFetch(
+      manifestHarness,
+      'https://app.ailora.test/manifest.json',
+      'cors',
+    ).responsePromise;
+    expect(manifestRes).toBe(manifestHarness.errorResponse);
+    expect(manifestHarness.putCalls).toHaveLength(0);
+  });
 });
 
 describe('ADR-0124 WS6.2: SurfaceBoundary 1-retry, 8s timeout, Esc escape & idle prefetch', () => {
@@ -509,6 +559,11 @@ describe('ADR-0124 WS6.3: CollectionLiveCovers zero <video preload="metadata"> &
     expect(container.querySelector('video')).toBeNull();
     const posterImg = container.querySelector('img[src="/api/library/lib_vid_card/poster"]');
     expect(posterImg).toBeTruthy();
+    // Major #5 / QA #1: poster image MUST be absolutely positioned (`absolute inset-0`)
+    // so the centered Play icon badge overlays cleanly without horizontal displacement.
+    expect(posterImg!.className).toContain('absolute');
+    expect(posterImg!.className).toContain('inset-0');
+    expect(posterImg!.className).toContain('pointer-events-none');
     expect(container.innerHTML).not.toContain('/raw');
 
     // Simulate 204 No Content -> img fires error -> falls back cleanly to editorial placeholder + Play icon
@@ -789,5 +844,110 @@ describe('ADR-0124 WS6.4: Settings Dialog per-tab lazy API loading', () => {
       expect(spies.listPlugins).toHaveBeenCalledTimes(2);
       expect(spies.listMcpServers).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it('Major #2 & Minor #8b: keeps hidden visited tabs mounted without redundant voice/context refetches on other tabs and clears throttle on error retry', async () => {
+    const getVoiceStatusSpy = vi.spyOn(ailoraApi, 'getVoiceStatus').mockResolvedValue({
+      config: {
+        enabled: false,
+        provider: 'local',
+        trigger_mode: 'hold',
+        proofread_enabled: false,
+        hotwords: [],
+        mirror_source: 'official',
+      },
+      local: {
+        installed: false,
+        downloading: false,
+        model_id: 'sensevoice-small',
+        bytes_on_disk: 0,
+      },
+      cloud: {
+        volcengine_asr: { configured: false, resource_id: 'volc.seedasr.sauc.duration' },
+        dashscope_asr: { configured: false, model: 'qwen3-asr-flash-realtime' },
+      },
+    } as never);
+    const getContextStatusSpy = vi.spyOn(ailoraApi, 'getThreadContextStatus').mockResolvedValue({
+      thread_id: 'thread_main',
+      level: 'plenty',
+      estimated_tokens: 1_200,
+      context_window: 200_000,
+      usage_ratio: 0.006,
+    } as never);
+    vi.spyOn(ailoraApi, 'getApprovalPolicy').mockResolvedValue({ web_fetch: 'auto' } as never);
+    vi.spyOn(ailoraApi, 'listAuthorizations').mockResolvedValue({ items: [] } as never);
+    vi.spyOn(ailoraApi, 'listBrowserSiteStates').mockResolvedValue({ items: [] } as never);
+    vi.spyOn(ailoraApi, 'listPersonalVault').mockResolvedValue({
+      vault_unlocked: true,
+      items: [],
+    } as never);
+    vi.spyOn(ailoraApi, 'listEmailAccounts').mockResolvedValue({
+      vault_unlocked: true,
+      items: [],
+    } as never);
+    vi.spyOn(ailoraApi, 'getVaultCredentials').mockResolvedValue({
+      vault_unlocked: true,
+      items: [],
+    } as never);
+    vi.spyOn(ailoraApi, 'getUsageBreakdown').mockResolvedValue({
+      range: '30d',
+      total_cost_usd: 0,
+      total_input_tokens: 0,
+      total_output_tokens: 0,
+      by_model: [],
+      daily: [],
+    } as never);
+    vi.spyOn(ailoraApi, 'previewBackup').mockResolvedValue({ scopes: [] } as never);
+
+    let pluginAttempts = 0;
+    const listPluginsSpy = vi.spyOn(ailoraApi, 'listPlugins').mockImplementation(async () => {
+      pluginAttempts += 1;
+      if (pluginAttempts === 1) throw new Error('transient network failure');
+      return { items: [] } as never;
+    });
+    vi.spyOn(ailoraApi, 'listMcpServers').mockResolvedValue({ items: [] } as never);
+
+    render(<SettingsLazyHarness initialTab="appearance" />);
+
+    fireEvent.click(screen.getByTestId('open-settings'));
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: '分寸' })).toBeTruthy();
+    });
+    expect(getVoiceStatusSpy).toHaveBeenCalledTimes(0);
+    expect(getContextStatusSpy).toHaveBeenCalledTimes(0);
+
+    // Visit 分寸 once -> mounts VoiceInputCard + MemoryRhythmSection (1 call each)
+    fireEvent.click(screen.getByRole('tab', { name: '分寸' }));
+    await waitFor(() => {
+      expect(getVoiceStatusSpy).toHaveBeenCalledTimes(1);
+      expect(getContextStatusSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Switch through 权限与凭据 -> 用量 -> 插件 (fails first!) -> 设备与备份 -> 外观
+    // Hidden 分寸 tab MUST NOT remount or fire extra voice/context requests!
+    fireEvent.click(screen.getByRole('tab', { name: '权限与凭据' }));
+    fireEvent.click(screen.getByRole('tab', { name: '用量' }));
+    fireEvent.click(screen.getByRole('tab', { name: '插件' }));
+    await waitFor(() => {
+      expect(listPluginsSpy).toHaveBeenCalledTimes(1);
+    });
+    fireEvent.click(screen.getByRole('tab', { name: '设备与备份' }));
+    fireEvent.click(screen.getByRole('tab', { name: '外观' }));
+
+    expect(getVoiceStatusSpy).toHaveBeenCalledTimes(1);
+    expect(getContextStatusSpy).toHaveBeenCalledTimes(1);
+
+    // Minor #8b: Re-selecting 插件 after the failed fetch retries cleanly (throttle cleared on error)
+    fireEvent.click(screen.getByRole('tab', { name: '插件' }));
+    await waitFor(() => {
+      expect(listPluginsSpy).toHaveBeenCalledTimes(2);
+    });
+
+    // Major #6: ModelsSection keeps visible UI text >= 12px (zero text-[11px])
+    const modelsSrc = readFileSync(
+      resolve(process.cwd(), 'src/components/settings/ModelsSection.tsx'),
+      'utf8',
+    );
+    expect(modelsSrc).not.toContain('text-[11px]');
   });
 });

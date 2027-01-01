@@ -185,13 +185,31 @@ async function networkFirst(request, fallbackUrl, options) {
   const cache = await caches.open(CACHE_NAME);
   try {
     const response = await fetchWithTimeout(request, { cache: 'no-cache' });
-    if (
-      !response ||
-      response.type === 'opaqueredirect' ||
-      (rejectHtmlAsset && (!response.ok || isHtmlResponse(response)))
-    ) {
+    if (!response) {
       const cached = await cache.match(request);
       if (cached && (!rejectHtmlAsset || isCacheableAssetResponse(cached))) {
+        return cached;
+      }
+      return Response.error();
+    }
+    // ADR-0124 BLOCK #1: Never cache opaqueredirect (CF Access / SSO 302).
+    // For asset requests (rejectHtmlAsset), reject opaqueredirect with Response.error()
+    // (or verified cache hit) to prevent cache poisoning. For top-level navigations
+    // (!rejectHtmlAsset), return the opaqueredirect response uncached so the browser
+    // follows the 302 authentication redirect cleanly.
+    if (response.type === 'opaqueredirect') {
+      if (!rejectHtmlAsset && request.mode === 'navigate') {
+        return response;
+      }
+      const cached = await cache.match(request);
+      if (cached && isCacheableAssetResponse(cached)) {
+        return cached;
+      }
+      return Response.error();
+    }
+    if (rejectHtmlAsset && (!response.ok || isHtmlResponse(response))) {
+      const cached = await cache.match(request);
+      if (cached && isCacheableAssetResponse(cached)) {
         return cached;
       }
       return Response.error();
@@ -251,7 +269,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  event.respondWith(networkFirst(request));
+  event.respondWith(networkFirst(request, undefined, { rejectHtmlAsset: true }));
 });
 
 const PUSH_DEFAULT_TITLE = 'Ailora';

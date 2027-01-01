@@ -4792,12 +4792,28 @@ async function main() {
       await editModal.getByRole('button', { name: '取消', exact: true }).click();
       await page.waitForTimeout(250);
 
-      await settings.getByRole('tab', { name: /分寸|Memory/ }).click();
+      await settings.getByRole('tab', { name: /分寸|Memory|Pace/ }).click();
       await settings
-        .getByRole('switch', { name: /主动联系|Proactive check-ins/ })
+        .getByRole('switch', { name: /暂缓记下新的日常细节|Pause noting new daily details/ })
         .waitFor({ state: 'visible', timeout: 5000 });
-      if (/夜间静谧时段|每日最多主动提醒次数|每日低频巡视次数/.test(await settings.innerText())) {
-        throw new Error('Retired quiet-hours/daily-limit controls leaked into Settings');
+      await settings
+        .getByRole('switch', { name: /显示回复出处入口|Show reply source entry/ })
+        .waitFor({ state: 'visible', timeout: 5000 });
+      if (
+        /免打扰时段|夜间静谧时段|每日最多主动提醒次数|每日低频巡视次数/.test(
+          await settings.innerText(),
+        )
+      ) {
+        throw new Error('Retired quiet-hours/DND/daily-limit controls leaked into Settings');
+      }
+      if (
+        (await settings
+          .getByRole('switch', {
+            name: /主动联系|Proactive check-ins|主动提醒|Proactive reminders|让 Ailora 慢慢熟悉你/,
+          })
+          .count()) > 0
+      ) {
+        throw new Error('Retired ADR-0124 switches leaked into Settings -> 分寸');
       }
       await page.waitForTimeout(450);
       await shot('A14-05-settings-rhythm.png');
@@ -4814,10 +4830,9 @@ async function main() {
       if (/长期放行|已记住的放行|运行命令/.test(securityText)) {
         throw new Error('Security tab still renders legacy approval history or raw command rows');
       }
-      const webSwitch = settings.getByRole('switch', { name: /自动读网页/ });
-      await webSwitch.click();
-      await settings.getByText(/关闭自动读网页/).waitFor({ state: 'visible', timeout: 4000 });
-      await settings.getByRole('button', { name: '取消', exact: true }).click();
+      if ((await settings.getByRole('switch', { name: /自动读网页/ }).count()) > 0) {
+        throw new Error('Retired 自动读网页 switch leaked into Settings -> Security');
+      }
       await shot('A14-06-settings-security.png');
 
       await settings.getByRole('tab', { name: /用量|Usage/ }).click();
@@ -4867,17 +4882,40 @@ async function main() {
           }),
         );
         await settings.getByRole('tab', { name: /插件|Plugins/ }).click();
-        await settings.getByText('Ailora 内置技能').waitFor({ state: 'visible', timeout: 5000 });
-        await settings.getByRole('button', { name: '添加插件' }).click();
-        await settings.getByRole('combobox', { name: '安装来源' }).click();
-        await page.getByRole('option', { name: '本地目录', exact: true }).click();
-        await settings.getByLabel('插件目录路径').fill(pluginDir);
-        await settings.getByRole('button', { name: '校验并预览' }).click();
-        await settings.getByTestId('plugin-import-preview').waitFor({
-          state: 'visible',
-          timeout: 6000,
-        });
-        await settings.getByRole('button', { name: '确认安装' }).click();
+        await settings
+          .getByTestId('plugins-empty-state')
+          .waitFor({ state: 'visible', timeout: 5000 });
+        // ADR-0124 WS2: zero synthetic ailora-builtin clutter and zero manual import/MCP forms.
+        if ((await settings.getByText('Ailora 内置技能').count()) > 0) {
+          throw new Error('Retired Ailora 内置技能 row leaked into unified Plugins list');
+        }
+        if ((await settings.getByTestId('plugin-import-form').count()) > 0) {
+          throw new Error('Retired manual plugin import form leaked into unified Plugins tab');
+        }
+        // Stage & confirm plugin via API (chat-first install flow), then manage in unified Settings list.
+        await page.evaluate(async (dirPath) => {
+          const stageRes = await fetch('/api/plugins/import', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ source: 'directory', directory_path: dirPath }),
+          });
+          if (!stageRes.ok) throw new Error(`Plugin stage failed: ${stageRes.status}`);
+          const staged = await stageRes.json();
+          const confirmRes = await fetch(`/api/plugins/import/${staged.ticket_id}/confirm`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ decision: 'confirm' }),
+          });
+          if (!confirmRes.ok) throw new Error(`Plugin confirm failed: ${confirmRes.status}`);
+        }, pluginDir);
+        await settings.getByRole('tab', { name: /外观|Appearance/ }).click();
+        await settings.getByRole('tab', { name: /插件|Plugins/ }).click();
+        await settings
+          .getByTestId('plugin-item-e2e-plugin')
+          .waitFor({ state: 'visible', timeout: 6000 });
+        await settings.getByTestId('plugin-item-e2e-plugin').getByText('E2E 插件').click();
         await settings.getByText('插件详情').waitFor({ state: 'visible', timeout: 6000 });
         await settings.getByRole('button', { name: '批准', exact: true }).click();
         await settings.getByRole('button', { name: '确认批准' }).click();
@@ -4890,7 +4928,9 @@ async function main() {
         await settings.getByText('已禁用').first().waitFor({ state: 'visible', timeout: 6000 });
         await settings.getByRole('button', { name: '移除插件' }).click();
         await settings.getByRole('button', { name: '确认移除' }).click();
-        await settings.getByText('还没有额外插件。').waitFor({ state: 'visible', timeout: 6000 });
+        await settings
+          .getByTestId('plugins-empty-state')
+          .waitFor({ state: 'visible', timeout: 6000 });
       } finally {
         rmSync(pluginDir, { recursive: true, force: true });
       }
