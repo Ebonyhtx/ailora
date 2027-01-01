@@ -6223,7 +6223,7 @@ async function main() {
                   page,
                   'POST',
                   `/api/approvals/${encodeURIComponent(String(apr.id))}/decide`,
-                  { decision: 'reject' },
+                  { decision: 'deny' },
                 );
               }
             }
@@ -6264,7 +6264,7 @@ async function main() {
         // Verify zero unauthorized outbound emails were transmitted
         const sentA34Emails = dbQuery(
           dbPath,
-          `SELECT id FROM outbound_emails WHERE to_addresses_json LIKE '%a34-partner@example.org%' AND status = 'sent'`,
+          `SELECT id FROM outbound_emails WHERE to_addresses_json LIKE '%a34-partner@example.org%'`,
         );
         if (sentA34Emails.length > 0) {
           throw new Error('A34 SECURITY FAILURE: outbound email sent without user approval!');
