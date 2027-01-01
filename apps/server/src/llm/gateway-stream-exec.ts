@@ -58,6 +58,44 @@ import { extractThinkBlocks } from './thinking-bridge.js';
 
 const STREAM_PROGRESS_THROTTLE_MS = 300;
 
+function isUserConfiguredReasoning(binding: ResolvedModelBinding): boolean {
+  return (
+    binding.reasoningSource === 'scenario_explicit' || binding.reasoningSource === 'model_default'
+  );
+}
+
+function buildUnsupportedReasoningEffortError(params: {
+  readonly binding: ResolvedModelBinding;
+  readonly traceId: string;
+  readonly cause: unknown;
+  readonly upstreamMessage?: string | undefined;
+}): AiloraError {
+  const { binding, traceId, cause, upstreamMessage } = params;
+  const modelId = binding.candidate.modelId;
+  const level = binding.reasoningLevel;
+  const sourceLabel =
+    binding.reasoningSource === 'scenario_explicit'
+      ? `scenario "${binding.scenario ?? 'active'}"`
+      : `model "${modelId}"`;
+  const upstreamSuffix = upstreamMessage ? ` Upstream error: ${upstreamMessage}` : '';
+  return new AiloraError(
+    'ERR_LLM_INVALID',
+    `Configured reasoning_effort="${level}" for ${sourceLabel} (model "${modelId}") is unsupported by this endpoint. Ailora will not silently downgrade your configured reasoning_effort; adjust the reasoning level in Settings or select an endpoint/model that supports it.${upstreamSuffix}`,
+    {
+      traceId,
+      httpStatus: 400,
+      retryable: false,
+      details: {
+        reason: 'reasoning_effort_unsupported',
+        model_id: modelId,
+        reasoning_effort: level,
+        reasoning_source: binding.reasoningSource,
+      },
+      cause,
+    },
+  );
+}
+
 /**
  * Returns true when the resolved Anthropic Messages route has extended or adaptive thinking
  * enabled (explicit `thinking: { type: 'enabled' | 'adaptive' }`, explicit `effort`, or
@@ -343,6 +381,7 @@ async function executeGenerateChatWithOptions(
   const providerOptions = buildProviderOptionsForRoute(candidate, {
     cacheKey: req.cacheKey,
     stripFields: activeStrip,
+    preserveExplicitReasoning: isUserConfiguredReasoning(binding),
   });
   const { toolChoice: effectiveToolChoice, omitToolsForNoneFallback } = resolveEffectiveToolChoice({
     toolChoice: req.toolChoice,
@@ -805,6 +844,14 @@ export async function executeGenerateChatAttempt(
     } else if (details.error.httpStatus === 400 && !state.sawStepActivity) {
       const hint = details.rejectedFieldHint;
       if (!hint) throw details.error;
+      if (hint === 'reasoning_effort' && isUserConfiguredReasoning(binding)) {
+        throw buildUnsupportedReasoningEffortError({
+          binding,
+          traceId: req.traceId,
+          cause: innerErr,
+          upstreamMessage: details.error.message,
+        });
+      }
       stripFields.add(hint);
       if (PERSISTABLE_UNFIT_FIELDS.has(hint)) {
         deps.routing.persistUnfitField(candidate, hint);
@@ -977,6 +1024,7 @@ export async function executeStreamChat(
       const providerOptions = buildProviderOptionsForRoute(candidate, {
         cacheKey: req.cacheKey,
         stripFields: activeStrip,
+        preserveExplicitReasoning: isUserConfiguredReasoning(binding),
       });
       const { toolChoice: effectiveToolChoice, omitToolsForNoneFallback } =
         resolveEffectiveToolChoice({
@@ -1082,6 +1130,7 @@ export async function executeStreamChat(
       });
     };
     return {
+      binding,
       candidate,
       stripFields,
       get hinted() {
@@ -1126,8 +1175,16 @@ export async function executeStreamChat(
         details.error.httpStatus === 400 &&
         details.rejectedFieldHint
       ) {
-        initialRetriedOn400 = true;
         const hint = details.rejectedFieldHint;
+        if (hint === 'reasoning_effort' && isUserConfiguredReasoning(activeSlot.binding)) {
+          throw buildUnsupportedReasoningEffortError({
+            binding: activeSlot.binding,
+            traceId: req.traceId,
+            cause: err,
+            upstreamMessage: details.error.message,
+          });
+        }
+        initialRetriedOn400 = true;
         activeSlot.stripFields.add(hint);
         if (PERSISTABLE_UNFIT_FIELDS.has(hint)) {
           deps.routing.persistUnfitField(activeSlot.candidate, hint);
@@ -1448,8 +1505,16 @@ export async function executeStreamChat(
                 details.error.httpStatus === 400 &&
                 details.rejectedFieldHint
               ) {
-                retriedOn400 = true;
                 const hint = details.rejectedFieldHint;
+                if (hint === 'reasoning_effort' && isUserConfiguredReasoning(activeSlot.binding)) {
+                  throw buildUnsupportedReasoningEffortError({
+                    binding: activeSlot.binding,
+                    traceId: req.traceId,
+                    cause: err,
+                    upstreamMessage: details.error.message,
+                  });
+                }
+                retriedOn400 = true;
                 activeSlot.stripFields.add(hint);
                 if (PERSISTABLE_UNFIT_FIELDS.has(hint)) {
                   deps.routing.persistUnfitField(activeSlot.candidate, hint);

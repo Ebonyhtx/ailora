@@ -11,8 +11,9 @@ import {
   HEAVY_WORKSPACE_TOOL_NAMES,
   buildSoftDelegationNudge,
   compactPairedModelMessages,
-  createTemporaryVisualObservationMessage,
+  createTemporaryVisualObservationMessageBatch,
   estimateMaskingTokens,
+  isTemporaryVisualObservationMessage,
   maskModelTrajectoryObservations,
   maskOldVisualObservations,
   spillOversizedToolOutput,
@@ -180,7 +181,14 @@ function formatInboxInjectionsBlock(
 
 function appendUserMessageSafely(messages: ModelMessage[], text: string): void {
   const last = messages[messages.length - 1];
-  if (last && last.role === 'user') {
+  // Never merge inbox updates or soft delegation nudges into a temporary visual observation
+  // message: temporary visual blocks are auto-masked on the next step, so keeping non-visual
+  // user injections in their own message guarantees they can never be stripped with old pixels.
+  if (
+    last &&
+    last.role === 'user' &&
+    !isTemporaryVisualObservationMessage(last as unknown as MaskableModelMessage)
+  ) {
     if (typeof last.content === 'string') {
       messages[messages.length - 1] = {
         role: 'user',
@@ -358,7 +366,7 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
   let softDelegationNudgeCount = 0;
   let inboxInjectedCount = 0;
   let compactedCount = 0;
-  let hasFreshVisualForNextStep = false;
+  let freshVisualMessageCount = 0;
   let consecutiveRepeatSig = '';
   let consecutiveRepeatCount = 0;
 
@@ -383,12 +391,13 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
       };
     }
 
-    // 1. Mask old temporary visual observations (keeping ONLY a freshly queued visual from the
-    //    immediately preceding step so pixels survive exactly 1 model step, then auto-mask!)
+    // 1. Mask old temporary visual observations (keeping ONLY freshly queued visual message(s)
+    //    from the immediately preceding step so all parallel images survive exactly 1 model step,
+    //    then auto-mask!)
     messages = maskOldVisualObservations(messages as unknown as readonly MaskableModelMessage[], {
-      keepTrailingCount: hasFreshVisualForNextStep ? 1 : 0,
+      keepTrailingCount: freshVisualMessageCount,
     }) as unknown as ModelMessage[];
-    hasFreshVisualForNextStep = false;
+    freshVisualMessageCount = 0;
 
     // 2. Paired-safe zero-LLM observation masking over older large tool outputs
     messages = maskModelTrajectoryObservations(
@@ -537,12 +546,14 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
     const hadToolCalls = toolNames.length > 0;
 
     // 5. Cross-protocol `openai_chat` temporary visual observation injection
+    //    Pack all parallel visual observations from this step into one temporary visual message
+    //    and track exact `freshVisualMessageCount` so zero parallel images are dropped.
     const pendingVisuals = input.consumePendingVisualObservations?.() ?? [];
     if (pendingVisuals.length > 0) {
-      for (const visual of pendingVisuals) {
-        messages.push(createTemporaryVisualObservationMessage(visual) as unknown as ModelMessage);
-      }
-      hasFreshVisualForNextStep = true;
+      messages.push(
+        createTemporaryVisualObservationMessageBatch(pendingVisuals) as unknown as ModelMessage,
+      );
+      freshVisualMessageCount = 1;
     }
 
     // 6. Non-blocking soft delegation nudge on `main` at >= 4 consecutive heavy steps

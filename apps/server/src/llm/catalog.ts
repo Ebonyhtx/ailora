@@ -265,10 +265,12 @@ export function buildProviderOptionsForRoute(
   options: {
     readonly cacheKey?: string | undefined;
     readonly stripFields?: ReadonlySet<string> | undefined;
+    readonly preserveExplicitReasoning?: boolean | undefined;
   } = {},
 ): Record<string, Record<string, JSONValue>> | undefined {
   const stripReasoning =
-    options.stripFields?.has('reasoning_effort') || options.stripFields?.has('reasoningEffort');
+    options.preserveExplicitReasoning !== true &&
+    (options.stripFields?.has('reasoning_effort') || options.stripFields?.has('reasoningEffort'));
   const stripCacheKey =
     options.stripFields?.has('prompt_cache_key') || options.stripFields?.has('promptCacheKey');
   const stripCacheControl =
@@ -432,7 +434,7 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
     }
     const reasoningReplayRejected =
       status === 400 && isReasoningReplayRejectedMessage(combinedMessage);
-    const unsupportedFieldMessage = isUnsupportedReasoningFieldMessage(error.message);
+    const unsupportedFieldMessage = isUnsupportedReasoningFieldMessage(combinedMessage);
     const thinkingToolChoiceConflict =
       status === 400 &&
       !reasoningReplayRejected &&
@@ -441,15 +443,16 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
       status === 400 && !reasoningReplayRejected
         ? thinkingToolChoiceConflict
           ? 'tool_choice'
-          : /prompt[_\s]?cache[_\s]?key/i.test(error.message)
+          : /prompt[_\s]?cache[_\s]?key/i.test(combinedMessage)
             ? 'prompt_cache_key'
-            : /stream[_\s]?options|include[_\s]?usage/i.test(error.message)
+            : /stream[_\s]?options|include[_\s]?usage/i.test(combinedMessage)
               ? 'stream_options'
-              : /cache[_\s]?control/i.test(error.message)
+              : /cache[_\s]?control/i.test(combinedMessage)
                 ? 'cache_control'
-                : /reasoning[_\s]?content/i.test(error.message) && unsupportedFieldMessage
+                : /reasoning[_\s]?content/i.test(combinedMessage) && unsupportedFieldMessage
                   ? 'reasoning_content'
-                  : /reasoning[_\s]?effort|thinking/i.test(error.message) && unsupportedFieldMessage
+                  : /reasoning[_\s]?effort|thinking/i.test(combinedMessage) &&
+                      unsupportedFieldMessage
                     ? 'reasoning_effort'
                     : undefined
         : undefined;

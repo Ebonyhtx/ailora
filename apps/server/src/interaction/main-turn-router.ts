@@ -678,7 +678,25 @@ export class MainTurnRouter {
       parsedPayload['quote'] && typeof parsedPayload['quote'] === 'object'
         ? (parsedPayload['quote'] as MessageQuote)
         : undefined;
-    const emailSource = parseInboundEmailTurnSource(parsedPayload['email_source']);
+    // Fail-closed taint preservation across coalesced inbox batches: inspect EVERY item in
+    // `userItems` (and fallback `initialBatch`) so a follow-up web user message coalesced
+    // after an `inbound_email` item can never clear email taint or provenance.
+    const emailSources = (userItems.length > 0 ? userItems : initialBatch)
+      .map((item) => parseInboundEmailTurnSource(item.payload['email_source']))
+      .filter((src): src is InboundEmailTurnSource => Boolean(src));
+    const emailSource =
+      emailSources[0] ??
+      initialBatch
+        .map((item) => parseInboundEmailTurnSource(item.payload['email_source']))
+        .find((src): src is InboundEmailTurnSource => Boolean(src));
+    const extraEmailBlocks = emailSources.slice(1).map((src) => buildInboundEmailPromptBlock(src));
+    const nonEmailUserTexts = userItems
+      .filter((item) => !parseInboundEmailTurnSource(item.payload['email_source']))
+      .map((item) => (typeof item.payload['text'] === 'string' ? item.payload['text'].trim() : ''))
+      .filter(Boolean);
+    const coalescedSupplementalText = emailSource
+      ? [...extraEmailBlocks, ...nonEmailUserTexts, ...nonUserBlocks].filter(Boolean).join('\n\n')
+      : undefined;
 
     const syntheticMessage: MessageRow = persistedUserMsg ?? {
       id: `inbox_${initialBatch[0]!.id}`,
@@ -736,6 +754,7 @@ export class MainTurnRouter {
       resolvedRefs: refs,
       quote,
       emailSource,
+      ...(coalescedSupplementalText ? { coalescedSupplementalText } : {}),
       claimerId: inboxCtx.claimerId,
       externalSignal: inboxCtx.signal,
       pollInbox: () => {
@@ -999,6 +1018,7 @@ export class MainTurnRouter {
     readonly resolvedRefs: readonly ComposerContextRef[];
     readonly quote?: MessageQuote | undefined;
     readonly emailSource?: InboundEmailTurnSource | undefined;
+    readonly coalescedSupplementalText?: string | undefined;
     readonly claimerId?: string | undefined;
     readonly externalSignal?: AbortSignal | undefined;
     readonly pollInbox?:
@@ -1208,7 +1228,9 @@ export class MainTurnRouter {
       this.db,
       this.runtimeDataDir,
       emailSource
-        ? [quoteBlock, emailSourceBlock].filter(Boolean).join('\n\n')
+        ? [quoteBlock, emailSourceBlock, params.coalescedSupplementalText]
+            .filter(Boolean)
+            .join('\n\n')
         : [quoteBlock, cleanText].filter(Boolean).join('\n\n'),
       resolvedAttachments,
       effectiveCapabilities,

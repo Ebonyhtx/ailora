@@ -223,11 +223,11 @@ export function createBuiltinWorkerTools(
       effectiveReadOnly = effectiveReadOnly || customLoaded.baseTemplate === 'research';
       resolvedAllowedTools = [...customLoaded.resolvedTools];
     } else {
-      resolvedAllowedTools = toolsForSubagentTemplate('worker', {
-        hasEnabledMcpServers,
-        inboundEmail: isInboundEmailOrigin,
-        sandboxAvailable,
-      });
+      throw new AiloraError(
+        'ERR_NOT_FOUND',
+        `Unknown subagent template "${template}". Use a built-in template (research, worker, browser, email) or define workspace/agents/${template}.md.`,
+        { details: { template, reason: 'unknown_subagent_template' } },
+      );
     }
   }
 

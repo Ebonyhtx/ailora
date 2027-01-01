@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { tool, type ToolSet } from 'ai';
@@ -83,6 +83,8 @@ export interface LibraryItemReadData {
   readonly artifactKind: string;
   readonly bytes: Buffer;
   readonly sourceUri: string;
+  /** Optional validated read-only local file path for CLI media inspection (`ffprobe`/ffmpeg/ASR). */
+  readonly absPath?: string | undefined;
 }
 
 export type LibraryItemReaderPort = (
@@ -161,6 +163,27 @@ export type FfmpegKeyframesRunnerPort = (input: {
   readonly durationSec?: number | undefined;
   readonly abortSignal?: AbortSignal | undefined;
 }) => Promise<FfmpegKeyframesResult>;
+
+export interface FfmpegVideoClipResult {
+  readonly ok: boolean;
+  readonly clipAbsPath?: string | undefined;
+  readonly clipRelPath?: string | undefined;
+  readonly mimeType?: string | undefined;
+  readonly bytes?: Buffer | undefined;
+  readonly error?: string | undefined;
+  readonly unavailable?: boolean | undefined;
+}
+
+export type FfmpegVideoClipRunnerPort = (input: {
+  readonly absPath: string;
+  readonly mediaScratchDir: string;
+  readonly mediaScratchRelDir: string;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly mimeType: string;
+  readonly maxBytes: number;
+  readonly abortSignal?: AbortSignal | undefined;
+}) => Promise<FfmpegVideoClipResult>;
 
 export interface VisionFallbackResult {
   readonly ok: boolean;
@@ -253,6 +276,7 @@ export interface UnifiedReadDeps {
   readonly audioTranscriber?: AudioTranscriberLike | undefined;
   readonly ffprobeRunner?: FfprobeRunnerPort | undefined;
   readonly ffmpegKeyframesRunner?: FfmpegKeyframesRunnerPort | undefined;
+  readonly ffmpegVideoClipRunner?: FfmpegVideoClipRunnerPort | undefined;
   readonly visionFallbackModel?: VisionFallbackModelPort | undefined;
   readonly onPendingVisualObservation?:
     ((obs: TemporaryVisualObservationInput) => void) | undefined;
@@ -532,13 +556,27 @@ function defaultReadLibraryItem(
       `Library item "${itemId}" escapes data directory boundary`,
     );
   }
+  const maxInMemoryBytes = Math.max(
+    READ_MAX_TEXT_FILE_BYTES,
+    READ_MAX_IMAGE_BYTES,
+    READ_NATIVE_VIDEO_MAX_BYTES,
+  );
+  const probeExt = extname(targetReal).toLowerCase();
+  const normalizedMime = (row.mime_type || '').toLowerCase();
+  const isStreamableMedia =
+    Boolean(VIDEO_EXT_MIME[probeExt] || AUDIO_EXT_MIME[probeExt]) ||
+    normalizedMime.startsWith('video/') ||
+    normalizedMime.startsWith('audio/');
+  const bytes =
+    st.size > maxInMemoryBytes && isStreamableMedia ? Buffer.alloc(0) : readFileSync(targetReal);
   return {
     id: row.id,
     title: row.title,
     mimeType: row.mime_type,
     artifactKind: row.artifact_kind,
-    bytes: readFileSync(targetReal),
+    bytes,
     sourceUri: `${READ_LIBRARY_URI_PREFIX}${row.id}`,
+    absPath: targetReal,
   };
 }
 
@@ -794,6 +832,155 @@ async function defaultFfmpegKeyframesRunner(input: {
   }
 }
 
+async function defaultFfmpegVideoClipRunner(input: {
+  readonly absPath: string;
+  readonly mediaScratchDir: string;
+  readonly mediaScratchRelDir: string;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly mimeType: string;
+  readonly maxBytes: number;
+  readonly abortSignal?: AbortSignal | undefined;
+}): Promise<FfmpegVideoClipResult> {
+  try {
+    mkdirSync(input.mediaScratchDir, { recursive: true });
+    const startSec = Math.max(0, input.startSec);
+    const spanSec = Math.max(0.1, input.endSec - startSec);
+    const normalizedRelDir = input.mediaScratchRelDir.replace(/\\/g, '/').replace(/\/+$/, '');
+    const slug = createHash('sha256')
+      .update(`${input.absPath}:${startSec}:${input.endSec}:${randomUUID()}`)
+      .digest('hex')
+      .slice(0, 10);
+    const isWebm = input.mimeType.toLowerCase().includes('webm');
+    const copyExt = isWebm ? '.webm' : '.mp4';
+    const copyFilename = `clip-${Math.floor(startSec)}s-${Math.floor(input.endSec)}s-${slug}${copyExt}`;
+    const copyAbs = join(input.mediaScratchDir, copyFilename);
+    const copyRel = `${normalizedRelDir}/${copyFilename}`;
+
+    // 1. Fast stream-copy clip first (preserves quality and finishes quickly)
+    const copyArgs = [
+      '-y',
+      '-ss',
+      String(startSec),
+      '-t',
+      String(spanSec),
+      '-i',
+      input.absPath,
+      '-c',
+      'copy',
+      ...(isWebm ? [] : ['-movflags', '+faststart']),
+      copyAbs,
+    ];
+    let copySucceeded = false;
+    try {
+      await execFileAsync('ffmpeg', copyArgs, {
+        shell: false,
+        timeout: 30_000,
+        maxBuffer: 2 * 1024 * 1024,
+        signal: input.abortSignal,
+      });
+      copySucceeded = existsSync(copyAbs);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') {
+        return {
+          ok: false,
+          unavailable: true,
+          error: err instanceof Error ? err.message : 'ffmpeg binary is unavailable',
+        };
+      }
+      copySucceeded = false;
+    }
+
+    if (copySucceeded) {
+      const copySize = statSync(copyAbs).size;
+      if (copySize > 0 && copySize <= input.maxBytes) {
+        return {
+          ok: true,
+          clipAbsPath: copyAbs,
+          clipRelPath: copyRel,
+          mimeType: isWebm ? 'video/webm' : 'video/mp4',
+          bytes: readFileSync(copyAbs),
+        };
+      }
+    }
+
+    // 2. Light transcode fallback when stream-copy failed or exceeded native byte budget
+    const transcodeFilename = `clip-${Math.floor(startSec)}s-${Math.floor(input.endSec)}s-${slug}-lite.mp4`;
+    const transcodeAbs = join(input.mediaScratchDir, transcodeFilename);
+    const transcodeRel = `${normalizedRelDir}/${transcodeFilename}`;
+    const targetTotalKbps = Math.max(
+      200,
+      Math.min(2_400, Math.floor((input.maxBytes * 0.85 * 8) / spanSec / 1000)),
+    );
+    const audioKbps = Math.min(96, Math.max(48, Math.floor(targetTotalKbps * 0.15)));
+    const videoKbps = Math.max(150, targetTotalKbps - audioKbps);
+    const transcodeArgs = [
+      '-y',
+      '-ss',
+      String(startSec),
+      '-t',
+      String(spanSec),
+      '-i',
+      input.absPath,
+      '-vf',
+      "scale='min(1280,iw)':-2",
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-b:v',
+      `${videoKbps}k`,
+      '-maxrate',
+      `${videoKbps}k`,
+      '-bufsize',
+      `${videoKbps * 2}k`,
+      '-c:a',
+      'aac',
+      '-b:a',
+      `${audioKbps}k`,
+      '-movflags',
+      '+faststart',
+      transcodeAbs,
+    ];
+    await execFileAsync('ffmpeg', transcodeArgs, {
+      shell: false,
+      timeout: 45_000,
+      maxBuffer: 2 * 1024 * 1024,
+      signal: input.abortSignal,
+    });
+    if (!existsSync(transcodeAbs)) {
+      return { ok: false, error: 'ffmpeg did not produce a clipped video segment' };
+    }
+    const transcodeSize = statSync(transcodeAbs).size;
+    if (transcodeSize <= 0) {
+      return { ok: false, error: 'ffmpeg produced an empty video clip' };
+    }
+    if (transcodeSize > input.maxBytes) {
+      return {
+        ok: false,
+        clipAbsPath: transcodeAbs,
+        clipRelPath: transcodeRel,
+        error: `Clipped video segment (${transcodeSize} bytes) exceeds native budget (${input.maxBytes} bytes).`,
+      };
+    }
+    return {
+      ok: true,
+      clipAbsPath: transcodeAbs,
+      clipRelPath: transcodeRel,
+      mimeType: 'video/mp4',
+      bytes: readFileSync(transcodeAbs),
+    };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return {
+      ok: false,
+      unavailable: code === 'ENOENT',
+      error: err instanceof Error ? err.message : 'ffmpeg video clip failed',
+    };
+  }
+}
+
 function isLocalVoiceEnabled(db: DatabaseSync | undefined): boolean {
   if (!db) return DEFAULT_VOICE_CONFIG.enabled;
   try {
@@ -935,6 +1122,12 @@ export async function executeUnifiedRead(
       sourceUri = libData.sourceUri;
       filename = libData.title || `${libData.id}`;
       hintedMime = libData.mimeType;
+      if (libData.absPath && existsSync(libData.absPath)) {
+        const libStat = lstatSync(libData.absPath);
+        if (!libStat.isSymbolicLink() && libStat.isFile()) {
+          absPathForCli = realpathSync(libData.absPath);
+        }
+      }
     } catch (err) {
       const code = err instanceof AiloraError ? err.code : 'ERR_SANDBOX_PATH_VIOLATION';
       return {
@@ -985,7 +1178,7 @@ export async function executeUnifiedRead(
   const fileBytes =
     absPathForCli && buffer.byteLength === 0 ? statSync(absPathForCli).size : buffer.byteLength;
   const sha256 =
-    buffer.byteLength > 0 ? createHash('sha256').update(buffer).digest('hex') : undefined;
+    buffer.byteLength === fileBytes ? createHash('sha256').update(buffer).digest('hex') : undefined;
   if (relPathForWorkspace && sha256) {
     deps.onFileReadHash?.(relPathForWorkspace, sha256);
   }
@@ -1328,7 +1521,7 @@ export async function executeUnifiedRead(
       };
     }
 
-    if (!absPathForCli || !relPathForWorkspace) {
+    if (!absPathForCli) {
       return {
         ok: false,
         modality: 'audio',
@@ -1344,8 +1537,8 @@ export async function executeUnifiedRead(
     }
 
     const asr = await runDefaultLocalAsr(deps, {
-      workspaceRootAbs: resolve(deps.workspaceRoot),
-      relativePath: relPathForWorkspace,
+      workspaceRootAbs: relPathForWorkspace ? resolve(deps.workspaceRoot) : dirname(absPathForCli),
+      relativePath: relPathForWorkspace ?? basename(absPathForCli),
       absPath: absPathForCli,
       startSec: input.start_sec,
       endSec: input.end_sec,
@@ -1409,17 +1602,37 @@ export async function executeUnifiedRead(
       })
     : { ok: false as const };
   const durationSec = ffprobe.ok ? ffprobe.durationSec : undefined;
-  const effectiveSpanSec =
-    input.start_sec !== undefined && input.end_sec !== undefined
-      ? input.end_sec - input.start_sec
-      : durationSec;
+  const hasExplicitWindow = input.start_sec !== undefined || input.end_sec !== undefined;
+  let nativeClipFallbackReason: string | undefined;
 
   if (deps.modelCapabilities.video && nativeToolMultimodal) {
-    const withinBudget =
+    const fullWithinBudget =
       fileBytes > 0 &&
       fileBytes <= READ_NATIVE_VIDEO_MAX_BYTES &&
-      (effectiveSpanSec === undefined || effectiveSpanSec <= READ_NATIVE_VIDEO_MAX_SEC);
-    if (withinBudget) {
+      buffer.byteLength === fileBytes &&
+      (durationSec === undefined || durationSec <= READ_NATIVE_VIDEO_MAX_SEC);
+
+    if (!hasExplicitWindow) {
+      if (fullWithinBudget) {
+        return {
+          ok: true,
+          modality: 'video',
+          path: displayPath,
+          source_uri: sourceUri,
+          mime_type: mimeType,
+          bytes: fileBytes,
+          ...(durationSec !== undefined ? { duration_sec: durationSec } : {}),
+          ...(ffprobe.ok ? { width: ffprobe.width ?? null, height: ffprobe.height ?? null } : {}),
+          native_video: true,
+          note: 'Native video segment attached directly to active video-capable model.',
+          _nativeAttachment: {
+            kind: 'file',
+            mediaType: mimeType,
+            base64: buffer.toString('base64'),
+            filename,
+          },
+        };
+      }
       return {
         ok: true,
         modality: 'video',
@@ -1429,8 +1642,38 @@ export async function executeUnifiedRead(
         bytes: fileBytes,
         ...(durationSec !== undefined ? { duration_sec: durationSec } : {}),
         ...(ffprobe.ok ? { width: ffprobe.width ?? null, height: ffprobe.height ?? null } : {}),
-        ...(input.start_sec !== undefined ? { start_sec: input.start_sec } : {}),
-        ...(input.end_sec !== undefined ? { end_sec: input.end_sec } : {}),
+        native_video: false,
+        prompt_segmented_read: true,
+        reason: 'video_over_native_budget',
+        note: `Video exceeds single-call native budget (${READ_NATIVE_VIDEO_MAX_SEC}s / ${Math.round(READ_NATIVE_VIDEO_MAX_BYTES / (1024 * 1024))} MiB). Call read({ path: "${displayPath}", start_sec, end_sec }) in segmented windows.`,
+      };
+    }
+
+    // Explicit [start_sec, end_sec] window requested: clip and send natively when needed and
+    // within budget, or fall through gracefully to local ASR + keyframe contact sheet (never
+    // loop on `prompt_segmented_read: true`).
+    const windowStartSec = Math.max(0, input.start_sec ?? 0);
+    const windowEndSec =
+      input.end_sec ??
+      (durationSec !== undefined
+        ? Math.min(durationSec, windowStartSec + READ_NATIVE_VIDEO_MAX_SEC)
+        : windowStartSec + READ_NATIVE_VIDEO_MAX_SEC);
+    const windowSpanSec = windowEndSec - windowStartSec;
+    const windowCoversWholeClip =
+      windowStartSec === 0 && (durationSec === undefined || windowEndSec >= durationSec);
+
+    if (fullWithinBudget && windowCoversWholeClip && !deps.ffmpegVideoClipRunner) {
+      return {
+        ok: true,
+        modality: 'video',
+        path: displayPath,
+        source_uri: sourceUri,
+        mime_type: mimeType,
+        bytes: fileBytes,
+        ...(durationSec !== undefined ? { duration_sec: durationSec } : {}),
+        ...(ffprobe.ok ? { width: ffprobe.width ?? null, height: ffprobe.height ?? null } : {}),
+        start_sec: windowStartSec,
+        end_sec: windowEndSec,
         native_video: true,
         note: 'Native video segment attached directly to active video-capable model.',
         _nativeAttachment: {
@@ -1441,33 +1684,117 @@ export async function executeUnifiedRead(
         },
       };
     }
-    return {
-      ok: true,
-      modality: 'video',
-      path: displayPath,
-      source_uri: sourceUri,
-      mime_type: mimeType,
-      bytes: fileBytes,
-      ...(durationSec !== undefined ? { duration_sec: durationSec } : {}),
-      ...(ffprobe.ok ? { width: ffprobe.width ?? null, height: ffprobe.height ?? null } : {}),
-      native_video: false,
-      prompt_segmented_read: true,
-      reason: 'video_over_native_budget',
-      note: `Video exceeds single-call native budget (${READ_NATIVE_VIDEO_MAX_SEC}s / ${Math.round(READ_NATIVE_VIDEO_MAX_BYTES / (1024 * 1024))} MiB). Call read({ path: "${displayPath}", start_sec, end_sec }) in segmented windows.`,
-    };
+
+    if (windowSpanSec > 0 && windowSpanSec <= READ_NATIVE_VIDEO_MAX_SEC) {
+      if (absPathForCli) {
+        const clip = await (deps.ffmpegVideoClipRunner ?? defaultFfmpegVideoClipRunner)({
+          absPath: absPathForCli,
+          mediaScratchDir,
+          mediaScratchRelDir: SHARED_WORKSPACE_MEDIA_SCRATCH_REL,
+          startSec: windowStartSec,
+          endSec: windowEndSec,
+          mimeType,
+          maxBytes: READ_NATIVE_VIDEO_MAX_BYTES,
+          abortSignal: deps.abortSignal,
+        });
+        if (
+          clip.ok &&
+          clip.bytes &&
+          clip.bytes.byteLength > 0 &&
+          clip.bytes.byteLength <= READ_NATIVE_VIDEO_MAX_BYTES
+        ) {
+          const clipMime = clip.mimeType ?? mimeType;
+          return {
+            ok: true,
+            modality: 'video',
+            path: displayPath,
+            source_uri: sourceUri,
+            mime_type: clipMime,
+            bytes: clip.bytes.byteLength,
+            ...(durationSec !== undefined ? { duration_sec: durationSec } : {}),
+            ...(ffprobe.ok ? { width: ffprobe.width ?? null, height: ffprobe.height ?? null } : {}),
+            start_sec: windowStartSec,
+            end_sec: windowEndSec,
+            native_video: true,
+            note: 'Clipped native video segment attached directly to active video-capable model.',
+            _nativeAttachment: {
+              kind: 'file',
+              mediaType: clipMime,
+              base64: clip.bytes.toString('base64'),
+              filename: basename(clip.clipRelPath ?? filename),
+            },
+          };
+        }
+        if (fullWithinBudget) {
+          return {
+            ok: true,
+            modality: 'video',
+            path: displayPath,
+            source_uri: sourceUri,
+            mime_type: mimeType,
+            bytes: fileBytes,
+            ...(durationSec !== undefined ? { duration_sec: durationSec } : {}),
+            ...(ffprobe.ok ? { width: ffprobe.width ?? null, height: ffprobe.height ?? null } : {}),
+            start_sec: windowStartSec,
+            end_sec: windowEndSec,
+            native_video: true,
+            note: `Full video already fits native budget; attached directly (focus window ${windowStartSec}s..${windowEndSec}s).`,
+            _nativeAttachment: {
+              kind: 'file',
+              mediaType: mimeType,
+              base64: buffer.toString('base64'),
+              filename,
+            },
+          };
+        }
+        nativeClipFallbackReason = clip.unavailable
+          ? 'ffmpeg_unavailable'
+          : clip.bytes && clip.bytes.byteLength > READ_NATIVE_VIDEO_MAX_BYTES
+            ? 'video_clip_exceeds_budget'
+            : 'video_clip_failed';
+      } else if (fullWithinBudget) {
+        return {
+          ok: true,
+          modality: 'video',
+          path: displayPath,
+          source_uri: sourceUri,
+          mime_type: mimeType,
+          bytes: fileBytes,
+          ...(durationSec !== undefined ? { duration_sec: durationSec } : {}),
+          ...(ffprobe.ok ? { width: ffprobe.width ?? null, height: ffprobe.height ?? null } : {}),
+          start_sec: windowStartSec,
+          end_sec: windowEndSec,
+          native_video: true,
+          note: 'Native video segment attached directly to active video-capable model.',
+          _nativeAttachment: {
+            kind: 'file',
+            mediaType: mimeType,
+            base64: buffer.toString('base64'),
+            filename,
+          },
+        };
+      } else {
+        nativeClipFallbackReason = input.path.startsWith(READ_LIBRARY_URI_PREFIX)
+          ? 'library_uri_requires_workspace_path'
+          : 'video_clip_unavailable';
+      }
+    } else {
+      nativeClipFallbackReason = 'requested_window_over_native_budget';
+    }
   }
 
-  // Non-video-native path: run local audio transcript (graceful if no audio track or ASR unavailable)
+  // Non-video-native path (and graceful fallback when segmented native video clipping cannot run):
+  // run local audio transcript (graceful if no audio track or ASR unavailable)
   let transcriptWrapped: string | undefined;
   let transcriptSpilled = false;
   let transcriptSpillPath: string | undefined;
   let audioAvailable: boolean | undefined;
   let audioUnavailableReason: string | undefined;
 
-  if (absPathForCli && relPathForWorkspace && (!ffprobe.ok || ffprobe.hasAudio !== false)) {
+  if (absPathForCli && (!ffprobe.ok || ffprobe.hasAudio !== false)) {
     const asr = await runDefaultLocalAsr(deps, {
-      workspaceRootAbs: resolve(deps.workspaceRoot),
-      relativePath: relPathForWorkspace,
+      workspaceRootAbs: relPathForWorkspace ? resolve(deps.workspaceRoot) : dirname(absPathForCli),
+      relativePath: relPathForWorkspace ?? basename(absPathForCli),
       absPath: absPathForCli,
       startSec: input.start_sec,
       endSec: input.end_sec,
@@ -1496,8 +1823,9 @@ export async function executeUnifiedRead(
     }
   }
 
-  // Vision-only active model (`capabilities.vision && !capabilities.video`):
+  // Vision-capable active model (`capabilities.vision`):
   // Extract uniform keyframe contact sheet into `<workspace>/.scratch/media/` & feed directly
+  let keyframesFailureReason: string | undefined;
   if (deps.modelCapabilities.vision && absPathForCli) {
     const sheet = await (deps.ffmpegKeyframesRunner ?? defaultFfmpegKeyframesRunner)({
       absPath: absPathForCli,
@@ -1519,6 +1847,7 @@ export async function executeUnifiedRead(
           bytes: fileBytes,
           native_video: false,
           vision_available: true,
+          ...(nativeClipFallbackReason ? { reason: nativeClipFallbackReason } : {}),
           ...(durationSec !== undefined ? { duration_sec: durationSec } : {}),
           ...(ffprobe.ok ? { width: ffprobe.width ?? null, height: ffprobe.height ?? null } : {}),
           ...(input.start_sec !== undefined ? { start_sec: input.start_sec } : {}),
@@ -1559,6 +1888,7 @@ export async function executeUnifiedRead(
         native_video: false,
         vision_available: true,
         visual_observation_queued: true,
+        ...(nativeClipFallbackReason ? { reason: nativeClipFallbackReason } : {}),
         ...(durationSec !== undefined ? { duration_sec: durationSec } : {}),
         ...(ffprobe.ok ? { width: ffprobe.width ?? null, height: ffprobe.height ?? null } : {}),
         ...(input.start_sec !== undefined ? { start_sec: input.start_sec } : {}),
@@ -1572,13 +1902,16 @@ export async function executeUnifiedRead(
         note: 'Video keyframe contact sheet queued as temporary user-turn visual observation (auto-masked next turn).',
       };
     }
+    keyframesFailureReason = sheet.unavailable
+      ? 'ffmpeg_unavailable'
+      : 'keyframe_extraction_failed';
   }
 
   // Text-only active model (`!vision && !video`): optional user-configured vision fallback captioning
   let fallbackCaption: string | undefined;
   let fallbackModel: string | undefined;
   let contactSheetRelPath: string | undefined;
-  if (deps.visionFallbackModel && absPathForCli) {
+  if (!deps.modelCapabilities.vision && deps.visionFallbackModel && absPathForCli) {
     const sheet = await (deps.ffmpegKeyframesRunner ?? defaultFfmpegKeyframesRunner)({
       absPath: absPathForCli,
       mediaScratchDir,
@@ -1604,6 +1937,13 @@ export async function executeUnifiedRead(
     }
   }
 
+  const visualFramesSkippedReason: string =
+    !deps.modelCapabilities.vision && !deps.modelCapabilities.video
+      ? 'model_text_only'
+      : !absPathForCli && input.path.startsWith(READ_LIBRARY_URI_PREFIX)
+        ? 'library_uri_requires_workspace_path'
+        : (keyframesFailureReason ?? nativeClipFallbackReason ?? 'keyframe_extraction_unavailable');
+
   return {
     ok: true,
     modality: 'video',
@@ -1613,6 +1953,7 @@ export async function executeUnifiedRead(
     bytes: fileBytes,
     native_video: false,
     vision_available: Boolean(fallbackCaption),
+    ...(nativeClipFallbackReason ? { reason: nativeClipFallbackReason } : {}),
     ...(durationSec !== undefined ? { duration_sec: durationSec } : {}),
     ...(ffprobe.ok ? { width: ffprobe.width ?? null, height: ffprobe.height ?? null } : {}),
     ...(input.start_sec !== undefined ? { start_sec: input.start_sec } : {}),
@@ -1624,7 +1965,7 @@ export async function executeUnifiedRead(
     ...(contactSheetRelPath ? { contact_sheet_path: contactSheetRelPath } : {}),
     ...(fallbackCaption
       ? { analysis: fallbackCaption, ...(fallbackModel ? { model: fallbackModel } : {}) }
-      : { visual_frames_skipped: 'model_text_only' }),
+      : { visual_frames_skipped: visualFramesSkippedReason }),
   };
 }
 

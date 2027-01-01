@@ -500,13 +500,15 @@ function findReflectionActivity(
     .get() as { cnt: number } | undefined;
   if ((active?.cnt ?? 0) > 0) {
     // Bounded deferral: if we have already reached the 30-minute deferral ceiling, allow
-    // reflection to fire immediately rather than starving indefinitely.
+    // reflection to fire immediately rather than starving indefinitely. Preserve `baseDueAtMs`
+    // so downstream engagement checks measure total deferral from the original due time and
+    // never grant a second 30-minute deferral window when live chat streaming is also active.
     if (nowMs !== undefined && nowMs >= maxDeferredDueAtMs) {
       return {
         key,
         activityMs: latestMs,
         activityIso,
-        dueAtMs: maxDeferredDueAtMs,
+        dueAtMs: baseDueAtMs,
       };
     }
     return null;

@@ -1580,7 +1580,7 @@ export function buildSubagentInitialMessages(input: {
 
   const messages: ModelMessage[] = [...forked.messages];
   const last = messages[messages.length - 1];
-  if (last && last.role === 'user') {
+  if (last && (last.role === 'user' || last.role === 'tool')) {
     messages.push(
       { role: 'assistant', content: 'Context received. Ready for the subagent assignment.' },
       { role: 'user', content: assignmentText },
