@@ -1,6 +1,8 @@
+import { join } from 'node:path';
 import type { ToolSet } from 'ai';
 import {
   AiloraError,
+  SHARED_WORKSPACE_ROOT_DIR,
   SUBAGENT_FORBIDDEN_TOOL_NAMES,
   assertToolAllowedForRole,
   isBuiltinSubagentTemplate,
@@ -208,11 +210,15 @@ export function createBuiltinWorkerTools(
       sandboxAvailable,
     });
   } else {
-    const customLoaded = loadCustomSubagentTemplate(ctx.dataDir, template, {
-      hasEnabledMcpServers,
-      inboundEmail: isInboundEmailOrigin,
-      sandboxAvailable,
-    });
+    const customLoaded = loadCustomSubagentTemplate(
+      join(ctx.dataDir, SHARED_WORKSPACE_ROOT_DIR),
+      template,
+      {
+        hasEnabledMcpServers,
+        inboundEmail: isInboundEmailOrigin,
+        sandboxAvailable,
+      },
+    );
     if (customLoaded) {
       effectiveReadOnly = effectiveReadOnly || customLoaded.baseTemplate === 'research';
       resolvedAllowedTools = [...customLoaded.resolvedTools];
@@ -231,6 +237,21 @@ export function createBuiltinWorkerTools(
     workspaceDir,
     state,
     ...(options?.audioTranscriber ? { audioTranscriber: options.audioTranscriber } : {}),
+    ...(options?.apiProtocol ? { apiProtocol: options.apiProtocol } : {}),
+    ...(options?.modelCapabilities ? { modelCapabilities: options.modelCapabilities } : {}),
+    ...(options?.spillDir ? { spillDir: options.spillDir } : {}),
+    ...(options?.mediaScratchDir ? { mediaScratchDir: options.mediaScratchDir } : {}),
+    ...(options?.libraryReader ? { libraryReader: options.libraryReader } : {}),
+    ...(options?.pdfTextExtractor ? { pdfTextExtractor: options.pdfTextExtractor } : {}),
+    ...(options?.localAsrRunner ? { localAsrRunner: options.localAsrRunner } : {}),
+    ...(options?.ffprobeRunner ? { ffprobeRunner: options.ffprobeRunner } : {}),
+    ...(options?.ffmpegKeyframesRunner
+      ? { ffmpegKeyframesRunner: options.ffmpegKeyframesRunner }
+      : {}),
+    ...(options?.visionFallbackModel ? { visionFallbackModel: options.visionFallbackModel } : {}),
+    ...(options?.onPendingVisualObservation
+      ? { onPendingVisualObservation: options.onPendingVisualObservation }
+      : {}),
   });
   const fsTools = createFsTools(toolsCtx, { readOnly: effectiveReadOnly });
   const skillTools = createSkillTools(toolsCtx);

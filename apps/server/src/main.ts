@@ -478,6 +478,7 @@ export function startAiloraServer(
   });
 
   let runWorker: RunWorker | null = null;
+  let subagentRuntimeRef: SubagentRuntime | null = null;
   const quiesceRunSandboxJobs: QuiesceRunSandboxJobsFn = async (runIds) => {
     if (!runWorker) return;
     for (const runId of runIds) {
@@ -486,16 +487,26 @@ export function startAiloraServer(
   };
   const triggerRunDrain = () => {
     setImmediate(() => {
-      void runWorker
-        ?.drainQueuedRuns(3)
-        .then((drained) => {
-          if (drained > 0) {
+      void (async () => {
+        try {
+          const resumedSubagents = await subagentRuntimeRef?.drainResumableSubagents();
+          if (resumedSubagents && resumedSubagents > 0) {
+            wsHub.flushPendingEvents();
+          }
+        } catch (err) {
+          logger.warn({ err }, 'subagent_runtime.resume_drain_failed');
+        }
+        try {
+          const drained = await runWorker?.drainQueuedRuns(3);
+          if (drained && drained > 0) {
             // Delivery/attention is already decided through Handoff → Gate for every run;
             // do not run the legacy reconcile pass here (it duplicated attention rows).
             wsHub.flushPendingEvents();
           }
-        })
-        .catch((err) => logger.warn({ err }, 'run_worker.drain_failed'));
+        } catch (err) {
+          logger.warn({ err }, 'run_worker.drain_failed');
+        }
+      })();
     });
   };
 
@@ -836,6 +847,7 @@ export function startAiloraServer(
       workerRegistry,
       workerRuntimeRegistry,
       onSlotAvailable: triggerRunDrain,
+      shouldSkipRun: (run) => Boolean(subagentRuntimeRef?.ownsRun(run)),
       onProgress: (event) => {
         progress.note(event);
       },
@@ -966,6 +978,42 @@ export function startAiloraServer(
   const runControl: RunControlFn = async (input) => {
     const existing = runStore.getRunById(input.runId);
     if (!existing) return { ok: false, error: 'Task no longer exists.' };
+    if (subagentRuntimeRef && subagentRuntimeRef.ownsRun(existing)) {
+      const subRes = await subagentRuntimeRef.controlRun(input);
+      if (subRes.ok) {
+        if (input.action === 'cancel' || input.action === 'pause') {
+          liveActivityRegistry.clear(existing.id);
+          watchObserver.resolveLivenessForRun(existing.id);
+          progress.note({
+            threadId: existing.thread_id,
+            runId: existing.id,
+            state: 'idle',
+            reason: input.action === 'cancel' ? 'explicit_stop' : 'run_paused',
+            terminal: true,
+            isRoot: !existing.parent_run_id,
+          });
+        } else {
+          if (subRes.mode === 'redo' && subRes.run_id && subRes.run_id !== existing.id) {
+            progress.note({
+              threadId: existing.thread_id,
+              runId: existing.id,
+              state: 'idle',
+              reason: 'run_redone',
+              terminal: true,
+              isRoot: !existing.parent_run_id,
+            });
+          }
+          progress.note({
+            threadId: existing.thread_id,
+            runId: subRes.run_id ?? existing.id,
+            state: 'working',
+            reason: subRes.mode === 'redo' ? 'run_redo_started' : 'run_resumed',
+            isRoot: !existing.parent_run_id,
+          });
+        }
+      }
+      return subRes;
+    }
     if (!runWorker) return { ok: false, error: 'Run worker is not initialized yet.' };
     const pool = runWorker.getPool();
     if (input.action === 'cancel') {
@@ -1137,6 +1185,7 @@ export function startAiloraServer(
       timeoutMs: 600_000,
       agentRole: 'worker',
       metadata: {
+        caller_role: factoryCtx.role,
         template: factoryCtx.template ?? 'worker',
         read_only: factoryCtx.readOnlyWorkspace,
         ...(factoryCtx.inboundEmail ? { origin_channel: 'inbound_email' } : {}),
@@ -1166,15 +1215,40 @@ export function startAiloraServer(
       listConnectorCredentialHandles: () =>
         vault.isUnlocked ? vault.listHandlesInNamespaces(['connector', 'general']) : [],
       deskBridge: workerDeskBridge,
-      originChannel: factoryCtx.inboundEmail ? 'inbound_email' : undefined,
-      abortSignal: new AbortController().signal,
+      ...(factoryCtx.inboundEmail
+        ? { originChannel: 'inbound_email', permissionMode: 'ask' as const }
+        : {}),
+      ...(factoryCtx.expectedRecipients && factoryCtx.expectedRecipients.length > 0
+        ? { expectedRecipients: [...factoryCtx.expectedRecipients] }
+        : {}),
+      ...(factoryCtx.onApprovalRequired
+        ? { onApprovalRequired: factoryCtx.onApprovalRequired }
+        : {}),
+      abortSignal: factoryCtx.abortSignal ?? new AbortController().signal,
       drainSteers: () => [],
     };
     return createBuiltinWorkerTools(spec, execCtx, {
       audioTranscriber: localAudioTranscriber,
       template: factoryCtx.role === 'main' ? 'worker' : (factoryCtx.template ?? 'worker'),
       readOnly: factoryCtx.readOnlyWorkspace,
-    }).tools;
+      ...(factoryCtx.apiProtocol ? { apiProtocol: factoryCtx.apiProtocol } : {}),
+      ...(factoryCtx.modelCapabilities ? { modelCapabilities: factoryCtx.modelCapabilities } : {}),
+      ...(factoryCtx.spillDir ? { spillDir: factoryCtx.spillDir } : {}),
+      ...(factoryCtx.mediaScratchDir ? { mediaScratchDir: factoryCtx.mediaScratchDir } : {}),
+      ...(factoryCtx.libraryReader ? { libraryReader: factoryCtx.libraryReader } : {}),
+      ...(factoryCtx.pdfTextExtractor ? { pdfTextExtractor: factoryCtx.pdfTextExtractor } : {}),
+      ...(factoryCtx.localAsrRunner ? { localAsrRunner: factoryCtx.localAsrRunner } : {}),
+      ...(factoryCtx.ffprobeRunner ? { ffprobeRunner: factoryCtx.ffprobeRunner } : {}),
+      ...(factoryCtx.ffmpegKeyframesRunner
+        ? { ffmpegKeyframesRunner: factoryCtx.ffmpegKeyframesRunner }
+        : {}),
+      ...(factoryCtx.visionFallbackModel
+        ? { visionFallbackModel: factoryCtx.visionFallbackModel }
+        : {}),
+      ...(factoryCtx.onPendingVisualObservation
+        ? { onPendingVisualObservation: factoryCtx.onPendingVisualObservation }
+        : {}),
+    });
   };
 
   const mcpExecutor: McpExecutorPort = {
@@ -1420,8 +1494,19 @@ export function startAiloraServer(
     onWakeThreadInbox: (threadId) => {
       inboxCoordinator?.wakeThread(threadId);
     },
+    approvalGate,
+    onApprovalPresentation: (input) => {
+      workerDeskBridge.emitApprovalCard(input);
+    },
+    onEventsFlushed: () => {
+      wsHub.flushPendingEvents();
+    },
+    onProgress: (event) => {
+      progress.note(event);
+    },
   };
   const subagentRuntime = new SubagentRuntime(agentLoopRuntimeDeps);
+  subagentRuntimeRef = subagentRuntime;
   const mainLoopFacade = new MainAgentLoopFacade(agentLoopRuntimeDeps, subagentRuntime);
 
   const router = new MainTurnRouter(db, runStore, steward, gateway, wsHub, triggerRunDrain, {
@@ -1633,6 +1718,11 @@ export function startAiloraServer(
     onRunCancelled: (runId, reason) => {
       liveActivityRegistry.clear(runId);
       watchObserver.resolveLivenessForRun(runId);
+      if (subagentRuntimeRef?.isRunActive(runId)) {
+        void subagentRuntimeRef
+          .controlRun({ runId, action: 'cancel', reason: reason ?? 'run_cancelled' })
+          .catch(() => undefined);
+      }
       runnerRegistry.cancelRun(runId, reason ?? 'run_cancelled');
       cancelA2aRun(runId);
       if (runWorker) {

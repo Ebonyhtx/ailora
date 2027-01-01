@@ -52,6 +52,8 @@ export interface AgentLoopStepInfo {
   readonly visualObservationsInjected: number;
   readonly softDelegationNudgeInjected: boolean;
   readonly stepResponseMessages: readonly ModelMessage[];
+  /** Full working message trajectory at the end of this step (for live `fork` snapshots). */
+  readonly messages?: readonly ModelMessage[] | undefined;
 }
 
 export type AgentLoopStepDecision = void | {
@@ -588,6 +590,7 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
       visualObservationsInjected: pendingVisuals.length,
       softDelegationNudgeInjected: softNudgeInjected,
       stepResponseMessages,
+      messages,
     });
     if (stepDecision && stepDecision.stop === true) {
       return {

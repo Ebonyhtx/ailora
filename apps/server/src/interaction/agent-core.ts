@@ -482,7 +482,7 @@ export function formatBrowserCapabilitiesLine(
   const sanitize = (value: string, max: number): string =>
     cleanDeclarativePromptText(value, max).replace(/"/g, "'");
   if (inboundEmailTainted) {
-    return `browser_capabilities: browser=ready (managed=${browserStatus.managed_mode}, policy=${browserStatus.policy_mode}, inbound_email_isolated=true; clean isolated Chrome via delegate_worker -> browser; saved logins/local tabs disabled)`;
+    return `browser_capabilities: browser=ready (managed=${browserStatus.managed_mode}, policy=${browserStatus.policy_mode}, inbound_email_isolated=true; clean isolated Chrome via spawn_subagent(template="browser"); saved logins/local tabs disabled)`;
   }
   const modeDetail = [
     `managed=${browserStatus.managed_mode}`,
@@ -491,8 +491,8 @@ export function formatBrowserCapabilitiesLine(
   ].join(', ');
   const parts: string[] = [
     browserStatus.managed_available
-      ? `browser_capabilities: browser=ready (${modeDetail}; delegate live browsing via delegate_worker -> browser)`
-      : `browser_capabilities: browser=ready (${modeDetail}; managed cloud Chrome is unavailable — use delegate_worker -> browser provider="extension-tab")`,
+      ? `browser_capabilities: browser=ready (${modeDetail}; delegate live browsing via spawn_subagent(template="browser"))`
+      : `browser_capabilities: browser=ready (${modeDetail}; managed cloud Chrome is unavailable — use spawn_subagent(template="browser") with provider="extension-tab")`,
   ];
   if (browserStatus.managed_available && browserStatus.saved_login_origins.length > 0) {
     const origins = browserStatus.saved_login_origins

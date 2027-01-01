@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { relative } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import {
@@ -105,6 +105,20 @@ export function createFsTools(
     options.readOnly === true ||
     spec.metadata?.['read_only'] === true ||
     spec.metadata?.['template'] === 'research';
+  const isInboundEmailOrigin =
+    ctx.originChannel === 'inbound_email' || spec.metadata?.['origin_channel'] === 'inbound_email';
+  const isMainCaller = spec.metadata?.['caller_role'] === 'main' || spec.runId.startsWith('main_');
+  const sharedToolsRootAbs = resolve(join(ctx.dataDir, 'workspace', 'tools'));
+  const sharedAgentsRootAbs = resolve(join(ctx.dataDir, 'workspace', 'agents'));
+  const isInboundEmailControlDir = (absPath: string): boolean => {
+    const norm = resolve(absPath);
+    return (
+      norm === sharedToolsRootAbs ||
+      norm.startsWith(`${sharedToolsRootAbs}${sep}`) ||
+      norm === sharedAgentsRootAbs ||
+      norm.startsWith(`${sharedAgentsRootAbs}${sep}`)
+    );
+  };
 
   const normalizeSourceTagPath = (raw: string): string =>
     raw.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -213,10 +227,13 @@ export function createFsTools(
     typeof ctx.gateway?.getPrimaryRouteMeta === 'function'
       ? ctx.gateway.getPrimaryRouteMeta('creation', 'balanced')
       : undefined;
-  const activeApiProtocol = routeMeta?.route
-    ? resolveApiProtocol(routeMeta.route.provider, routeMeta.route.apiProtocol)
-    : (routeMeta?.inferred.protocol ?? 'openai_chat');
-  const activeModelCapabilities = projectModelModalCapabilities(routeMeta?.inferred.capabilities);
+  const activeApiProtocol =
+    toolsCtx.apiProtocol ??
+    (routeMeta?.route
+      ? resolveApiProtocol(routeMeta.route.provider, routeMeta.route.apiProtocol)
+      : (routeMeta?.inferred.protocol ?? 'openai_chat'));
+  const activeModelCapabilities =
+    toolsCtx.modelCapabilities ?? projectModelModalCapabilities(routeMeta?.inferred.capabilities);
   const visionFallbackModel: VisionFallbackModelPort | undefined =
     typeof ctx.gateway?.findConfiguredVisionRoute === 'function'
       ? (() => {
@@ -420,10 +437,20 @@ export function createFsTools(
             workspaceRoot: workspaceDir,
             dataDir: ctx.dataDir,
             db: ctx.db,
+            ...(toolsCtx.spillDir ? { spillDir: toolsCtx.spillDir } : {}),
+            ...(toolsCtx.mediaScratchDir ? { mediaScratchDir: toolsCtx.mediaScratchDir } : {}),
             modelCapabilities: activeModelCapabilities,
             apiProtocol: activeApiProtocol,
+            ...(toolsCtx.libraryReader ? { libraryReader: toolsCtx.libraryReader } : {}),
+            ...(toolsCtx.pdfTextExtractor ? { pdfTextExtractor: toolsCtx.pdfTextExtractor } : {}),
+            ...(toolsCtx.localAsrRunner ? { localAsrRunner: toolsCtx.localAsrRunner } : {}),
             audioTranscriber: toolsCtx.audioTranscriber,
-            visionFallbackModel,
+            ...(toolsCtx.ffprobeRunner ? { ffprobeRunner: toolsCtx.ffprobeRunner } : {}),
+            ...(toolsCtx.ffmpegKeyframesRunner
+              ? { ffmpegKeyframesRunner: toolsCtx.ffmpegKeyframesRunner }
+              : {}),
+            visionFallbackModel: toolsCtx.visionFallbackModel ?? visionFallbackModel,
+            onPendingVisualObservation: toolsCtx.onPendingVisualObservation,
             abortSignal: ctx.abortSignal,
             onFileReadHash: (relPath, hash) => {
               state.readHashes.set(relPath, hash);
@@ -477,32 +504,20 @@ export function createFsTools(
 
     write: tool({
       description:
-        'Write or overwrite a file atomically inside the task workspace. Existing files require a prior read unless `expected_hash` matches the current disk hash or `overwrite: true` is explicit. After a successful write, the exact content is already in context: never immediately `read` the same file back to verify it (only read again if you must make further edits or debug a failed check).',
+        'Write or overwrite a file atomically inside the workspace. Existing files require a prior read unless `expected_hash` matches the current disk hash or `overwrite: true` is explicit. Workspace files stay private by default; use `publish(kind="file"|"app")` to publish explicit user deliverables. After a successful write, never immediately `read` the same file back unless making further edits.',
       inputSchema: z.object({
         path: z.string().min(1),
         content: z.string(),
-        artifact_title: z.string().max(160).optional(),
-        publish_to_collection: z
-          .boolean()
-          .optional()
-          .describe(
-            'Set true ONLY for final user-requested Collection documents — NEVER for internal verification reports, build notes, or test logs (HTML apps publish solely via finish.publish_boards).',
-          ),
         expected_hash: z.string().optional(),
         overwrite: z.boolean().optional(),
         idempotency_key: z.string().min(1).max(128).optional(),
       }),
-      execute: async ({
-        path,
-        content,
-        artifact_title,
-        publish_to_collection,
-        expected_hash,
-        overwrite,
-        idempotency_key,
-      }) => {
+      execute: async ({ path, content, expected_hash, overwrite, idempotency_key }) => {
         if (isReadOnlyMode) {
           return localPolicyDenial('write', 'read_only_workspace', { path });
+        }
+        if (isInboundEmailOrigin && isMainCaller) {
+          return localPolicyDenial('write', 'inbound_email_main_write_forbidden', { path });
         }
         if (isCanonicalSkillsStoreTarget(ctx.dataDir, path)) {
           return localPolicyDenial('write', 'canonical_skills_store_read_only', { path });
@@ -520,6 +535,9 @@ export function createFsTools(
         }
         if (isCanonicalSkillsStoreTarget(ctx.dataDir, resolved.absPath)) {
           return localPolicyDenial('write', 'canonical_skills_store_read_only', { path });
+        }
+        if (isInboundEmailOrigin && isInboundEmailControlDir(resolved.absPath)) {
+          return localPolicyDenial('write', 'inbound_email_shared_control_dir_forbidden', { path });
         }
         const newHash = sha256Hex(content);
         const idemKey = toolIdemKey('write', idempotency_key, {
@@ -611,57 +629,14 @@ export function createFsTools(
         persistReadHashes();
         bumpWorkspaceVersion(ctx.db, spec.runId);
 
-        const mimeType = guessMimeType(resolved.absPath);
         const bytes = Buffer.byteLength(content, 'utf8');
-        const artifactKind: WorkerDeliverable['artifactKind'] = resolved.absPath.endsWith('.html')
-          ? 'html_preview'
-          : resolved.absPath.endsWith('.md')
-            ? 'markdown'
-            : 'file';
-        let publishedLibItemId: string | undefined;
-        if (publish_to_collection) {
-          const itemTitle = derivePublishedCollectionTitle(
-            path,
-            content,
-            artifact_title,
-            artifactKind,
-          );
-          const relPath = resolved.relPosix.replace(/^\//, '');
-          if (ctx.deskBridge) {
-            const pub = ctx.deskBridge.publishLibraryItem({
-              runId: spec.runId,
-              title: itemTitle,
-              artifactKind,
-              mimeType,
-              bytes: Buffer.from(content, 'utf8'),
-              tags: ['worker_deliverable'],
-              sourcePath: relPath,
-            });
-            ctx.deskBridge.flushEvents();
-            publishedLibItemId = pub.libraryItemId;
-          }
-          const deliverable: WorkerDeliverable = {
-            path: relPath,
-            title: itemTitle,
-            artifactKind,
-            mimeType,
-            bytes,
-            ...(publishedLibItemId ? { libraryItemId: publishedLibItemId } : {}),
-          };
-          const existingIndex = state.deliverables.findIndex((d) => d.path === relPath);
-          if (existingIndex >= 0) {
-            state.deliverables[existingIndex] = deliverable;
-          } else {
-            state.deliverables.push(deliverable);
-          }
-        }
         endStep(
           sid,
           `写入 ${path}`,
           'worker.write',
           true,
-          `已写入 \`${resolved.relPosix}\`（${bytes} 字节）${publishedLibItemId ? '，并同步收进收藏。' : '。'}`,
-          { path, bytes, libraryItemId: publishedLibItemId },
+          `已写入 \`${resolved.relPosix}\`（${bytes} 字节）。`,
+          { path, bytes },
           { path },
         );
         const result = {
@@ -670,7 +645,6 @@ export function createFsTools(
           bytes,
           content_hash: newHash,
           content_stats: computeWorkspaceTextStats(content),
-          ...(publishedLibItemId ? { published_library_item_id: publishedLibItemId } : {}),
         };
         rememberIdempotentResult(idemKey, 'write', result);
         return result;
@@ -699,6 +673,9 @@ export function createFsTools(
         if (isReadOnlyMode) {
           return localPolicyDenial('edit', 'read_only_workspace', { path });
         }
+        if (isInboundEmailOrigin && isMainCaller) {
+          return localPolicyDenial('edit', 'inbound_email_main_write_forbidden', { path });
+        }
         if (isCanonicalSkillsStoreTarget(ctx.dataDir, path)) {
           return localPolicyDenial('edit', 'canonical_skills_store_read_only', { path });
         }
@@ -715,6 +692,9 @@ export function createFsTools(
         }
         if (isCanonicalSkillsStoreTarget(ctx.dataDir, resolved.absPath)) {
           return localPolicyDenial('edit', 'canonical_skills_store_read_only', { path });
+        }
+        if (isInboundEmailOrigin && isInboundEmailControlDir(resolved.absPath)) {
+          return localPolicyDenial('edit', 'inbound_email_shared_control_dir_forbidden', { path });
         }
         const idemKey = toolIdemKey('edit', idempotency_key, {
           path: resolved.relPosix,
@@ -905,6 +885,9 @@ export function createFsTools(
         if (isReadOnlyMode && !dry_run) {
           return localPolicyDenial('apply_patch', 'read_only_workspace');
         }
+        if (isInboundEmailOrigin && isMainCaller && !dry_run) {
+          return localPolicyDenial('apply_patch', 'inbound_email_main_write_forbidden');
+        }
         const sid = startStep(
           '正在应用补丁',
           'worker.apply_patch',
@@ -992,6 +975,23 @@ export function createFsTools(
             const denial = localPolicyDenial('apply_patch', 'canonical_skills_store_read_only', {
               path: rawPath,
             });
+            endStep(
+              sid,
+              '应用补丁',
+              'worker.apply_patch',
+              false,
+              String(denial['error']),
+              { policy_denied: true, reason_code: denial['reason_code'] },
+              {},
+            );
+            return denial;
+          }
+          if (isInboundEmailOrigin && !dry_run && isInboundEmailControlDir(ws.absPath)) {
+            const denial = localPolicyDenial(
+              'apply_patch',
+              'inbound_email_shared_control_dir_forbidden',
+              { path: rawPath },
+            );
             endStep(
               sid,
               '应用补丁',

@@ -1,8 +1,23 @@
-import { AiloraError, HumanCheckpointRequestSchema, type CheckpointSpend } from '@ailora/protocol';
+import {
+  AiloraError,
+  HumanCheckpointRequestSchema,
+  type CheckpointSpend,
+  type ModelModalCapabilities,
+} from '@ailora/protocol';
 import { ActionAuthorizer, type PermissionDetail } from '../../approval/index.js';
 import type { AudioTranscriberLike } from '../../capabilities/index.js';
+import type { TemporaryVisualObservationInput } from '../../config/context-masking.js';
 import { appendAuditLog } from '../../db/index.js';
+import type { ApiProtocol } from '../../llm/index.js';
 import type { WorkerApprovalRequest, WorkerExecutionContext, WorkerTaskSpec } from '../adapter.js';
+import type {
+  FfmpegKeyframesRunnerPort,
+  FfprobeRunnerPort,
+  LibraryItemReaderPort,
+  LocalAsrRunnerPort,
+  PdfTextExtractorPort,
+  VisionFallbackModelPort,
+} from '../multimodal-read.js';
 import {
   computeToolIdempotencyKey,
   lookupToolIdempotency,
@@ -26,6 +41,18 @@ export interface WorkerToolsContext {
   readonly workspaceDir: string;
   readonly state: WorkerToolsSessionState;
   readonly audioTranscriber?: AudioTranscriberLike | undefined;
+  readonly apiProtocol?: ApiProtocol | undefined;
+  readonly modelCapabilities?: ModelModalCapabilities | undefined;
+  readonly spillDir?: string | undefined;
+  readonly mediaScratchDir?: string | undefined;
+  readonly libraryReader?: LibraryItemReaderPort | undefined;
+  readonly pdfTextExtractor?: PdfTextExtractorPort | undefined;
+  readonly localAsrRunner?: LocalAsrRunnerPort | undefined;
+  readonly ffprobeRunner?: FfprobeRunnerPort | undefined;
+  readonly ffmpegKeyframesRunner?: FfmpegKeyframesRunnerPort | undefined;
+  readonly visionFallbackModel?: VisionFallbackModelPort | undefined;
+  readonly onPendingVisualObservation?:
+    ((obs: TemporaryVisualObservationInput) => void) | undefined;
   readonly authorizer: ActionAuthorizer;
   readonly repairIdempotencyKey: string;
   readonly ensurePreMutationSnapshot: () => void;
@@ -124,8 +151,37 @@ export function createWorkerToolsContext(input: {
   readonly workspaceDir: string;
   readonly state: WorkerToolsSessionState;
   readonly audioTranscriber?: AudioTranscriberLike | undefined;
+  readonly apiProtocol?: ApiProtocol | undefined;
+  readonly modelCapabilities?: ModelModalCapabilities | undefined;
+  readonly spillDir?: string | undefined;
+  readonly mediaScratchDir?: string | undefined;
+  readonly libraryReader?: LibraryItemReaderPort | undefined;
+  readonly pdfTextExtractor?: PdfTextExtractorPort | undefined;
+  readonly localAsrRunner?: LocalAsrRunnerPort | undefined;
+  readonly ffprobeRunner?: FfprobeRunnerPort | undefined;
+  readonly ffmpegKeyframesRunner?: FfmpegKeyframesRunnerPort | undefined;
+  readonly visionFallbackModel?: VisionFallbackModelPort | undefined;
+  readonly onPendingVisualObservation?:
+    ((obs: TemporaryVisualObservationInput) => void) | undefined;
 }): WorkerToolsContext {
-  const { spec, ctx, workspaceDir, state, audioTranscriber } = input;
+  const {
+    spec,
+    ctx,
+    workspaceDir,
+    state,
+    audioTranscriber,
+    apiProtocol,
+    modelCapabilities,
+    spillDir,
+    mediaScratchDir,
+    libraryReader,
+    pdfTextExtractor,
+    localAsrRunner,
+    ffprobeRunner,
+    ffmpegKeyframesRunner,
+    visionFallbackModel,
+    onPendingVisualObservation,
+  } = input;
 
   // Main Agent turns execute workspace tools (`write`, `edit`, `shell`, `publish`) directly on the
   // unified `AgentLoop` with a synthetic `main_<threadId>` runId that has no row in `runs`. Skip
@@ -603,6 +659,17 @@ export function createWorkerToolsContext(input: {
     workspaceDir,
     state,
     ...(audioTranscriber ? { audioTranscriber } : {}),
+    ...(apiProtocol ? { apiProtocol } : {}),
+    ...(modelCapabilities ? { modelCapabilities } : {}),
+    ...(spillDir ? { spillDir } : {}),
+    ...(mediaScratchDir ? { mediaScratchDir } : {}),
+    ...(libraryReader ? { libraryReader } : {}),
+    ...(pdfTextExtractor ? { pdfTextExtractor } : {}),
+    ...(localAsrRunner ? { localAsrRunner } : {}),
+    ...(ffprobeRunner ? { ffprobeRunner } : {}),
+    ...(ffmpegKeyframesRunner ? { ffmpegKeyframesRunner } : {}),
+    ...(visionFallbackModel ? { visionFallbackModel } : {}),
+    ...(onPendingVisualObservation ? { onPendingVisualObservation } : {}),
     authorizer,
     repairIdempotencyKey,
     ensurePreMutationSnapshot,

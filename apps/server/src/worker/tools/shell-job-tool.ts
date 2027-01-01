@@ -73,8 +73,12 @@ export function createShellJobTool(
       : ctx.packageProfileAvailable;
   const buildNetworkAvailable =
     (ctx.sandboxAvailable ?? Boolean(ctx.sandboxClient)) && resolvedBuildFlag !== false;
-  const isInboundEmailOrigin =
-    ctx.originChannel === 'inbound_email' || spec.metadata?.['origin_channel'] === 'inbound_email';
+  const effectiveOriginChannel =
+    ctx.originChannel ??
+    (typeof spec.metadata?.['origin_channel'] === 'string' && spec.metadata['origin_channel'].trim()
+      ? spec.metadata['origin_channel'].trim()
+      : undefined);
+  const isInboundEmailOrigin = effectiveOriginChannel === 'inbound_email';
 
   const resolveSandboxNetworkOptions = (): {
     readonly network_profile: 'none' | 'build' | 'egress';
@@ -195,6 +199,8 @@ export function createShellJobTool(
               use_case: 'worker_shell_job',
               ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
               ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
+              ...(effectiveOriginChannel ? { origin_channel: effectiveOriginChannel } : {}),
+              read_only_workspace: isReadOnlyMode,
               risk_tier: 'medium',
               impact_summary: `启动持续运行的终端任务：${(command || '交互终端').slice(0, 140)}`,
               script_preview: command.slice(0, 700),

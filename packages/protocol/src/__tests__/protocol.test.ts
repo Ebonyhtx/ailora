@@ -4171,7 +4171,16 @@ describe('@ailora/protocol ADR-0123 Stage 0.2 deep convergence contracts (adapti
       hasEnabledMcpServers: true,
       inboundEmail: true,
     });
-    for (const stripped of ['memory', 'manage_goals', 'manage_plugins', 'mcp']) {
+    for (const stripped of [
+      'memory',
+      'manage_goals',
+      'manage_plugins',
+      'mcp',
+      'write',
+      'edit',
+      'shell',
+      'publish',
+    ]) {
       expect(mainInboundEmail).not.toContain(stripped);
     }
     expect(mainInboundEmail).toContain('present');

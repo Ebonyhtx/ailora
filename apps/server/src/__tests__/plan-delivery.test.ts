@@ -1157,7 +1157,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
                expires_at, created_at
              ) VALUES ('apr_req', ?, 'card_req_msg', 'apr_req_key', 'email',
                'friend@example.com', 'send_digest', '把本周书单寄给朋友', 'send email',
-               'once', 'medium', 'pending', '2027-01-01T00:00:00.000Z', ?)`,
+               'once', 'medium', 'pending', '2099-01-01T00:00:00.000Z', ?)`,
           )
           .run(run.id, nowIso);
         h.db
@@ -1171,7 +1171,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
               kind: 'approval',
               title: '把本周书单寄给朋友',
               status: 'pending',
-              expires_at: '2027-01-01T00:00:00.000Z',
+              expires_at: '2099-01-01T00:00:00.000Z',
             }),
             nowIso,
           );

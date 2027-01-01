@@ -62,6 +62,7 @@ export function createPublishTool(toolsCtx: WorkerToolsContext): NonNullable<Too
     spec,
     ctx,
     state,
+    localPolicyDenial,
     pathPolicyDenialFromError,
     toolIdemKey,
     cachedIdempotentResult,
@@ -70,6 +71,10 @@ export function createPublishTool(toolsCtx: WorkerToolsContext): NonNullable<Too
     endStep,
   } = toolsCtx;
 
+  const isInboundEmailOrigin =
+    ctx.originChannel === 'inbound_email' || spec.metadata?.['origin_channel'] === 'inbound_email';
+  const isMainCaller = spec.metadata?.['caller_role'] === 'main' || spec.runId.startsWith('main_');
+
   return tool({
     description:
       TOOL_REGISTRY['publish']?.description ??
@@ -77,6 +82,11 @@ export function createPublishTool(toolsCtx: WorkerToolsContext): NonNullable<Too
     inputSchema: PublishInputSchema,
     execute: async (rawInput: PublishInput) => {
       const input = PublishInputSchema.parse(rawInput);
+      if (isInboundEmailOrigin && isMainCaller) {
+        return localPolicyDenial('publish', 'inbound_email_main_publish_forbidden', {
+          path: input.path ?? input.html_path ?? input.bundle_dir,
+        });
+      }
       let contentDigest: string | null = null;
       if (!input.idempotency_key) {
         const targetPath = input.path ?? input.html_path;

@@ -306,7 +306,7 @@ function assertRealPathInsideWorkspace(absPath: string, workspaceRootAbs: string
 /**
  * Resolves worker file paths strictly inside the current task workspace. Workers cannot
  * address other runs, `memory/`, `notes/`, or `library/` through path prefixes; Collection
- * items are exposed only through the explicit read-only `read_library` tool.
+ * items are exposed only through the explicit read-only `read("library://<item-id>")` URI.
  */
 export function resolveWorkerFile(
   dataDir: string,
@@ -357,7 +357,7 @@ export function resolveWorkerFile(
   ) {
     throw new AiloraError(
       'ERR_AUTH_FORBIDDEN',
-      'Workers cannot access library/ via file paths; use read_library with a library item id.',
+      'Workers cannot access library/ via file paths; use read("library://<item-id>") with a library item id.',
       { details: { reason_code: 'library_path_forbidden' } },
     );
   }

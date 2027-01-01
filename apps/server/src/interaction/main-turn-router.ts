@@ -1557,6 +1557,14 @@ export class MainTurnRouter {
           emitProjectedChunk(sanitizer.push(delta));
         },
         onStepComplete: (step) => {
+          if (step.messages && step.messages.length > 0) {
+            latestMainMessagesSnapshot = step.messages;
+          } else if (step.stepResponseMessages.length > 0) {
+            latestMainMessagesSnapshot = [
+              ...latestMainMessagesSnapshot,
+              ...step.stepResponseMessages,
+            ];
+          }
           if (step.toolNames.length > 0) {
             for (const tn of step.toolNames) executedTools.push(tn);
             if (hasCurrentStepVisibleText()) {
@@ -1950,10 +1958,7 @@ export class MainTurnRouter {
       this.wsHub?.flushPendingEvents();
 
       const createdOneShotSchedule = executedToolDetails.some(
-        (t) =>
-          (t.name === 'manage_schedules' || t.name === 'manage_commitment') &&
-          t.ok &&
-          t.meta?.['one_shot'] === true,
+        (t) => t.name === 'manage_schedules' && t.ok && t.meta?.['one_shot'] === true,
       );
       if (!wasAborted && isPersistedUserMessage && !createdOneShotSchedule && !isEmailTaintedTurn) {
         this.steward.enqueueTurnForExtraction({

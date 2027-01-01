@@ -75,6 +75,8 @@ export interface ExecSandboxApprovalContext {
    * (`--ro-bind`) over `<dataDir>/workspace` (only isolated temp/cache writable).
    */
   readonly read_only_workspace?: boolean | undefined;
+  /** Structural origin channel (e.g. `'inbound_email'`) blocking Step 2/3/4 auto-allow. */
+  readonly origin_channel?: string | undefined;
 }
 
 export interface SandboxAuthorizationReceipt {
@@ -83,6 +85,7 @@ export interface SandboxAuthorizationReceipt {
   readonly destination: string;
   readonly run_id: string;
   readonly read_only_workspace?: boolean | undefined;
+  readonly origin_channel?: string | undefined;
 }
 
 /**
@@ -105,6 +108,7 @@ export interface SandboxClientLike {
     readonly approval_destination?: string | undefined;
     readonly package_resolved?: boolean | undefined;
     readonly read_only_workspace?: boolean | undefined;
+    readonly origin_channel?: string | undefined;
   }): SandboxAuthorizationReceipt;
   execJob(
     rawRequest: BrokerExecInput,
@@ -211,6 +215,7 @@ export class SandboxBrokerClient implements SandboxClientLike {
     readonly approval_destination?: string | undefined;
     readonly package_resolved?: boolean | undefined;
     readonly read_only_workspace?: boolean | undefined;
+    readonly origin_channel?: string | undefined;
   }): SandboxAuthorizationReceipt {
     this.options.connectorPolicy?.assertNotDenied('sandbox');
     if (!this.options.approvalGate) {
@@ -248,6 +253,7 @@ export class SandboxBrokerClient implements SandboxClientLike {
       ...(request.approval_id ? { approval_id: request.approval_id } : {}),
       ...(request.routine_id ? { routine_id: request.routine_id } : {}),
       ...(request.permission_mode ? { permission_mode: request.permission_mode } : {}),
+      ...(request.origin_channel ? { origin_channel: request.origin_channel } : {}),
       ...(request.impact_summary ? { impact_summary: request.impact_summary } : {}),
       ...(request.script_preview ? { script_preview: request.script_preview } : {}),
       ...(approvalDestination && approvalDestination.length > 0
@@ -274,6 +280,7 @@ export class SandboxBrokerClient implements SandboxClientLike {
       destination: request.workspace_subdir,
       run_id: request.run_id,
       ...(request.read_only_workspace ? { read_only_workspace: true } : {}),
+      ...(request.origin_channel ? { origin_channel: request.origin_channel } : {}),
     };
   }
 
@@ -294,6 +301,7 @@ export class SandboxBrokerClient implements SandboxClientLike {
       ...(auth.approval_id ? { approval_id: auth.approval_id } : {}),
       ...(auth.routine_id ? { routine_id: auth.routine_id } : {}),
       ...(auth.permission_mode ? { permission_mode: auth.permission_mode } : {}),
+      ...(auth.origin_channel ? { origin_channel: auth.origin_channel } : {}),
       ...(auth.risk_tier ? { risk_tier: auth.risk_tier } : {}),
       ...(auth.impact_summary ? { impact_summary: auth.impact_summary } : {}),
       ...(auth.script_preview ? { script_preview: auth.script_preview } : {}),
@@ -314,8 +322,18 @@ export class SandboxBrokerClient implements SandboxClientLike {
    * hitting the broker's single-build OOM cap (`429 Build concurrency cap reached`), and
    * sign a fresh HMAC token only after acquiring the slot (ADR-0088).
    */
-  private assertInboundEmailNoNetwork(runId: string, networkProfile: string | undefined): void {
+  private assertInboundEmailNoNetwork(
+    runId: string,
+    networkProfile: string | undefined,
+    originChannel?: string | undefined,
+  ): void {
     if (!networkProfile || networkProfile === 'none') return;
+    if (originChannel === 'inbound_email') {
+      throw new AiloraError(
+        'ERR_POLICY_DENIED',
+        'Inbound-email-originated sandbox executions cannot enable network egress',
+      );
+    }
     const db = this.options.approvalGate?.getDatabase();
     if (!db) return;
     try {
@@ -345,7 +363,7 @@ export class SandboxBrokerClient implements SandboxClientLike {
     if (receipt.run_id !== input.run_id || receipt.destination !== input.workspace_subdir) {
       throw new AiloraError('ERR_APPROVAL_MISMATCH', 'Sandbox receipt does not match request');
     }
-    this.assertInboundEmailNoNetwork(input.run_id, input.network_profile);
+    this.assertInboundEmailNoNetwork(input.run_id, input.network_profile, receipt.origin_channel);
     const dispatchSigned = async (): Promise<BrokerExecResponse> => {
       const expiresAt = this.now() + SANDBOX_APPROVAL_TOKEN_TTL_MS;
       const payload = buildBrokerExecApprovalPayload({
@@ -463,6 +481,7 @@ export class SandboxBrokerClient implements SandboxClientLike {
       ...(auth.approval_id ? { approval_id: auth.approval_id } : {}),
       ...(auth.routine_id ? { routine_id: auth.routine_id } : {}),
       ...(auth.permission_mode ? { permission_mode: auth.permission_mode } : {}),
+      ...(auth.origin_channel ? { origin_channel: auth.origin_channel } : {}),
       ...(auth.risk_tier ? { risk_tier: auth.risk_tier } : {}),
       ...(auth.impact_summary ? { impact_summary: auth.impact_summary } : {}),
       ...(auth.actor ? { actor: auth.actor } : {}),
@@ -483,7 +502,7 @@ export class SandboxBrokerClient implements SandboxClientLike {
     if (receipt.run_id !== input.run_id || receipt.destination !== input.workspace_subdir) {
       throw new AiloraError('ERR_APPROVAL_MISMATCH', 'Sandbox receipt does not match job request');
     }
-    this.assertInboundEmailNoNetwork(input.run_id, input.network_profile);
+    this.assertInboundEmailNoNetwork(input.run_id, input.network_profile, receipt.origin_channel);
     const expiresAt = this.now() + SANDBOX_APPROVAL_TOKEN_TTL_MS;
     const payload = buildBrokerJobStartApprovalPayload({
       ...input,

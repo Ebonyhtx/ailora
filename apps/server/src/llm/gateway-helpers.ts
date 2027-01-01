@@ -101,9 +101,9 @@ export interface GenerateChatRequest {
   /** Cumulative output-token cap across every model step in this single generateText call. */
   readonly maxTotalOutputTokens?: number | undefined;
   /**
-   * ADR-0069 Phase 3: restrict candidate routes to models whose resolved capabilities declare
-   * vision support. Used by the Clean-Room Evaluator inspect_image primitive so visual claims
-   * are only attempted with a model that can actually accept image content.
+   * ADR-0069 / ADR-0123: restrict candidate routes to models whose resolved capabilities declare
+   * vision support. Used by adaptive multimodal `read` vision fallback so visual queries are only
+   * attempted with a model that can actually accept image content.
    */
   readonly requireVision?: boolean | undefined;
   readonly temperature?: number | undefined;

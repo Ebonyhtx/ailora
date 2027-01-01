@@ -34,7 +34,7 @@ export function containsCspBlockedEval(html: string): boolean {
 
 /**
  * Single authoritative application delivery contract shared across the main Agent,
- * `delegate_worker`, self-handbook, worker runtime/skills, and clean-room verifier (ADR-0086/ADR-0088).
+ * `spawn_subagent`, self-handbook, and subagent runtime/skills (ADR-0086/ADR-0088/ADR-0123).
  * Prompt text is projected from this contract so runtime isolation, build-time bundling,
  * and unavailable-dependency honesty cannot drift across surfaces.
  */
@@ -83,15 +83,15 @@ export function formatAppDeliveryContractForWorker(
   return [
     'App delivery & environment contract (single authoritative source):',
     '- Runtime isolation: every delivered app runs in a sandboxed iframe with strict CSP; external `<script src>`, CDN links, remote stylesheets/fonts, `eval()`, `new Function()`, `Function()`, string timers, and runtime outbound network requests are strictly forbidden (small inline `data:`/`blob:` images are allowed under micro-card CSP).',
-    '- Delivery forms: deliver either a self-contained single-file HTML (`apps/<deliverable_key>/index.html`, <= 1 MiB, using `window.ailoraBoard.storage` when state persistence is needed — it persists across reloads in both the live micro-card bridge and the isolated verification browser) OR a local relative-asset multi-file bundle (`bundle_dir` with `index.html` entry and relative `./` asset paths, using standard `localStorage`/`sessionStorage`, no `window.ailoraBoard`). For self-contained vanilla single-file HTML apps (no external npm packages required), write `apps/<deliverable_key>/index.html` directly in one file — do NOT scaffold multi-file `src/`, custom build scripts, test harnesses, or negative-control probe HTMLs; verify once with `browser(action="smoke_test_html", html_path="apps/<deliverable_key>/index.html")` (never verify HTML with `shell`/`jsdom`/`grep`; if `browser_unavailable: true` / offline static check passed, accept it) and call `finish(publish_boards=[...])` immediately when `ok: true`. HTML apps publish solely via `finish.publish_boards` — never write or publish unrequested verification `.md` reports (`publish_to_collection` is only for user-requested documents).',
+    '- Delivery forms: deliver either a self-contained single-file HTML (`apps/<deliverable_key>/index.html`, <= 1 MiB, using `window.ailoraBoard.storage` when state persistence is needed — it persists across reloads in both the live micro-card bridge and the isolated verification browser) OR a local relative-asset multi-file bundle (`bundle_dir` with `index.html` entry and relative `./` asset paths, using standard `localStorage`/`sessionStorage`, no `window.ailoraBoard`). For self-contained vanilla single-file HTML apps (no external npm packages required), write `apps/<deliverable_key>/index.html` directly in one file — do NOT scaffold multi-file `src/`, custom build scripts, test harnesses, or negative-control probe HTMLs; verify once with `browser(action="smoke_test_html", html_path="apps/<deliverable_key>/index.html")` (never verify HTML with `shell`/`jsdom`/`grep`; if `browser_unavailable: true` / offline static check passed, accept it), publish via `publish(kind="app", html_path=..., title=...)`, and report back via `send_message(to="main", kind="done", ...)` when `ok: true`. HTML apps publish solely via `publish(kind="app", ...)` — never write or publish unrequested verification `.md` reports (`publish(kind="file", ...)` is only for explicit user-requested documents).',
     `- ${depGuidance}`,
     `- Sandbox network facts upfront: ${
       !sandboxAvailable
         ? 'no isolated sandbox is attached in this run.'
         : buildNetworkAvailable
           ? isLocalProcess
-            ? 'task sandbox commands (`shell`, `shell_job_*`, `run_tests`, `run_build`) run inside the zero-Docker local workspace executor (`network_profile: "build"`) with SSRF-guarded egress to public registries, Git hosts, and HTTPS endpoints, unless restricted by an active custom skill manifest.'
-            : 'task sandbox commands (`shell`, `shell_job_*`, `run_tests`, `run_build`) reach public registries, Git hosts, and HTTPS endpoints through the SSRF-guarded egress proxy (`network_profile: "build"`, persistent `$HOME=/sandbox-home`, shared cache `/cache`), unless restricted by an active custom skill manifest.'
+            ? 'task sandbox commands (`shell`, `shell_job`, `run_tests`, `run_build`) run inside the zero-Docker local workspace executor (`network_profile: "build"`) with SSRF-guarded egress to public registries, Git hosts, and HTTPS endpoints, unless restricted by an active custom skill manifest.'
+            : 'task sandbox commands (`shell`, `shell_job`, `run_tests`, `run_build`) reach public registries, Git hosts, and HTTPS endpoints through the SSRF-guarded egress proxy (`network_profile: "build"`, persistent `$HOME=/sandbox-home`, shared cache `/cache`), unless restricted by an active custom skill manifest.'
           : 'task sandbox commands run strictly offline (`--network=none`); do not run `shell` commands (`curl`, `fetch`, DNS lookups) to probe internet connectivity.'
     } \`web_fetch\` returns a read-only text preview capped at 50,000 characters and is NOT a file or library downloader.`,
   ].join('\n');

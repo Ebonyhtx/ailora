@@ -11,13 +11,24 @@ import {
   type CheckpointSpend,
   type CustomSubagentToolConfig,
   type HumanCheckpointRequest,
+  type ModelModalCapabilities,
   type SkillMount,
   type SubagentTemplate,
 } from '@ailora/protocol';
 import type { AudioTranscriberLike } from '../../capabilities/index.js';
+import type { TemporaryVisualObservationInput } from '../../config/context-masking.js';
 import { resolveCanonicalSkillsStoreRoot } from '../../config/shared-workspace.js';
 import { withImmediateTx } from '../../db/index.js';
+import type { ApiProtocol } from '../../llm/index.js';
 import type { WorkerApprovalRequest, WorkerDeliverable } from '../adapter.js';
+import type {
+  FfmpegKeyframesRunnerPort,
+  FfprobeRunnerPort,
+  LibraryItemReaderPort,
+  LocalAsrRunnerPort,
+  PdfTextExtractorPort,
+  VisionFallbackModelPort,
+} from '../multimodal-read.js';
 import {
   discoverSkillCatalog,
   resolveEnabledSkillMountsForWorker,
@@ -213,7 +224,7 @@ const WORKER_POLICY_DENIAL_COPY: Readonly<
   library_path_forbidden: {
     message: 'Workers cannot access Collection items via file paths',
     agentFeedback:
-      'Workers cannot access library/ via file paths. Use read_library with a library item id, or work inside the current task workspace.',
+      'Workers cannot access library/ via file paths. Use read("library://<item-id>") with a library item id, or work inside the current task workspace.',
     userSummary: '这个操作尝试通过文件路径访问收藏内容，已经拦下。',
   },
   memory_path_forbidden: {
@@ -231,7 +242,7 @@ const WORKER_POLICY_DENIAL_COPY: Readonly<
   workspace_scope_forbidden: {
     message: 'Workers may only inspect files inside the current task workspace',
     agentFeedback:
-      'Workers may only glob or grep inside the current task workspace. Use read_library for Collection items, or report back to the user instead of retrying another scope.',
+      'Workers may only glob or grep inside the current task workspace. Use read("library://<item-id>") for Collection items, or report back to the user instead of retrying another scope.',
     userSummary: '这个操作尝试在任务工作区之外检索文件，已经拦下。',
   },
   browser_action_blocked: {
@@ -270,6 +281,25 @@ const WORKER_POLICY_DENIAL_COPY: Readonly<
     agentFeedback:
       'Direct writes to the canonical host plugin/skill store are forbidden. Use `manage_plugins` (through the user confirmation flow) to install, edit, or toggle skills/plugins.',
     userSummary: '系统插件与技能目录为只读挂载，不能直接写入文件，请通过插件管理流程变更。',
+  },
+  inbound_email_main_write_forbidden: {
+    message: 'Inbound-email-tainted main turns cannot write or edit workspace files directly',
+    agentFeedback:
+      'This turn originated from an untrusted inbound email. Direct file writes/edits on main are blocked fail-closed; spawn a sandboxed subagent if approved work is needed, or answer without modifying workspace files.',
+    userSummary: '来自外部邮件的回合不允许直接写入或修改工作区文件，已经拦下。',
+  },
+  inbound_email_main_publish_forbidden: {
+    message: 'Inbound-email-tainted main turns cannot publish files or apps to Collection directly',
+    agentFeedback:
+      'This turn originated from an untrusted inbound email. Publishing files or apps directly from main is blocked fail-closed.',
+    userSummary: '来自外部邮件的回合不允许直接发布内容到收藏或应用，已经拦下。',
+  },
+  inbound_email_shared_control_dir_forbidden: {
+    message:
+      'Inbound-email-tainted runs cannot write or edit shared workspace/tools or workspace/agents directories',
+    agentFeedback:
+      'This run originated from an untrusted inbound email and cannot write to shared workspace/tools or workspace/agents directories. Stay strictly inside your isolated run directory.',
+    userSummary: '来自外部邮件的任务不允许写入共享工具或代理模板目录，已经拦下。',
   },
   policy_denied: {
     message: 'This action is not allowed by the current permission scope',
@@ -344,6 +374,18 @@ export interface BuiltinWorkerToolsOptions {
   readonly hasEnabledMcpServers?: boolean | undefined;
   readonly customTemplateConfig?: CustomSubagentToolConfig | undefined;
   readonly extraTools?: ToolSet | undefined;
+  readonly apiProtocol?: ApiProtocol | undefined;
+  readonly modelCapabilities?: ModelModalCapabilities | undefined;
+  readonly spillDir?: string | undefined;
+  readonly mediaScratchDir?: string | undefined;
+  readonly libraryReader?: LibraryItemReaderPort | undefined;
+  readonly pdfTextExtractor?: PdfTextExtractorPort | undefined;
+  readonly localAsrRunner?: LocalAsrRunnerPort | undefined;
+  readonly ffprobeRunner?: FfprobeRunnerPort | undefined;
+  readonly ffmpegKeyframesRunner?: FfmpegKeyframesRunnerPort | undefined;
+  readonly visionFallbackModel?: VisionFallbackModelPort | undefined;
+  readonly onPendingVisualObservation?:
+    ((obs: TemporaryVisualObservationInput) => void) | undefined;
   readonly onCapabilityBlocked?: (event: {
     readonly toolName: string;
     readonly code?: string | undefined;

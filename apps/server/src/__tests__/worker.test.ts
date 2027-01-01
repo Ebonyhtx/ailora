@@ -2483,11 +2483,17 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       const wOut = (await (tools.write!.execute as Exec)({
         path: '窗边茶烟.md',
         content: '# 窗边茶烟\n\n一盏淡茶。',
-        artifact_title: '窗边茶烟.md',
-        publish_to_collection: true,
       })) as { ok: boolean; published_library_item_id?: string };
       expect(wOut.ok).toBe(true);
-      const publishedId = wOut.published_library_item_id ?? '';
+      expect(wOut.published_library_item_id).toBeUndefined();
+      expect(publishedItems).toHaveLength(0);
+      const pOut = (await (tools.publish!.execute as Exec)({
+        kind: 'file',
+        path: '窗边茶烟.md',
+        title: '窗边茶烟.md',
+      })) as { ok: boolean; library_item_id?: string };
+      expect(pOut.ok).toBe(true);
+      const publishedId = pOut.library_item_id ?? '';
       expect(publishedId).toBeTruthy();
       expect(publishedItems).toHaveLength(1);
       // A Markdown display title copied from the filename has its extension stripped.
@@ -2540,13 +2546,17 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(readFileSync(join(h.dir, editedRow.storage_path), 'utf8')).toBe(patchedContent);
       expect(publishedItems).toHaveLength(3);
 
-      // Without artifact_title, a Markdown deliverable takes its user-facing title from the H1.
+      // Without explicit title, a published Markdown deliverable takes its user-facing title from the H1.
       const slugOut = (await (tools.write!.execute as Exec)({
         path: 'liu-yi-zhan-deng.md',
         content: '# 留一盏灯\n\n夜里留灯，是给自己的温柔。',
-        publish_to_collection: true,
       })) as { ok: boolean };
       expect(slugOut.ok).toBe(true);
+      const slugPub = (await (tools.publish!.execute as Exec)({
+        kind: 'file',
+        path: 'liu-yi-zhan-deng.md',
+      })) as { ok: boolean };
+      expect(slugPub.ok).toBe(true);
       expect(publishedTitles).toContain('留一盏灯');
 
       // publish(kind='file') publishes unpublished Markdown files with H1 / extension-stripped titles.
@@ -2622,11 +2632,15 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       const wOut = (await (first.tools.write!.execute as Exec)({
         path: 'repair-notes.md',
         content: '# 修复稿\n\n第一版。',
-        artifact_title: '修复稿.md',
-        publish_to_collection: true,
-      })) as { ok: boolean; published_library_item_id?: string };
+      })) as { ok: boolean };
       expect(wOut.ok).toBe(true);
-      const publishedId = wOut.published_library_item_id ?? '';
+      const pOut = (await (first.tools.publish!.execute as Exec)({
+        kind: 'file',
+        path: 'repair-notes.md',
+        title: '修复稿.md',
+      })) as { ok: boolean; library_item_id?: string };
+      expect(pOut.ok).toBe(true);
+      const publishedId = pOut.library_item_id ?? '';
       expect(publishedId).toBeTruthy();
       const firstRow = h.db
         .prepare('SELECT tags_json FROM library_items WHERE id = ?')
@@ -2713,9 +2727,13 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       const writeOut = (await (first.tools.write!.execute as Exec)({
         path: 'auto-notes.md',
         content: '# 自动稿\n\n第一版。',
-        publish_to_collection: true,
       })) as { ok: boolean };
       expect(writeOut.ok).toBe(true);
+      const pubOut = (await (first.tools.publish!.execute as Exec)({
+        kind: 'file',
+        path: 'auto-notes.md',
+      })) as { ok: boolean };
+      expect(pubOut.ok).toBe(true);
       const canonicalPath = `tasks/${h.runId}/auto-notes.md`;
       expect([...first.state.writtenPaths]).toContain(`/${canonicalPath}`);
       expect(first.state.deliverables).toHaveLength(1);
@@ -2871,8 +2889,11 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         toolResponse('write', {
           path: 'apps/app/index.html',
           content: appHtml,
-          publish_to_collection: true,
-          artifact_title: '灯下小读',
+        }),
+        toolResponse('publish', {
+          kind: 'file',
+          path: 'apps/app/index.html',
+          title: '灯下小读',
         }),
         toolResponse('publish', {
           kind: 'app',
@@ -3155,7 +3176,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(blob).toContain(
         '{\\"glyph\\":\\"scroll\\",\\"tone\\":\\"ochre\\",\\"finish\\":\\"paper\\"}',
       );
-      expect(blob).toContain('omit app_icon from publish_boards');
+      expect(blob).toContain('omit app_icon from publish(kind=\\"app\\")');
     } finally {
       h.cleanup();
     }
@@ -3760,8 +3781,11 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       await (tools.write!.execute as Exec)({
         path: '删掉的东西去了哪里.md',
         content: '# 删掉的东西去了哪里\n\n留着记忆，放过对话。',
-        artifact_title: '删掉的东西去了哪里.md',
-        publish_to_collection: true,
+      });
+      await (tools.publish!.execute as Exec)({
+        kind: 'file',
+        path: '删掉的东西去了哪里.md',
+        title: '删掉的东西去了哪里.md',
       });
       const blockedRes = (await (tools.publish!.execute as Exec)({
         kind: 'app',

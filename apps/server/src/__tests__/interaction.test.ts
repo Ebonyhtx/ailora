@@ -7061,7 +7061,7 @@ describe('POST /api/attention/dismiss', () => {
            ) VALUES ('apr_pending_1', ?, 'msg_apr_pending', NULL, 'http', 'example.com',
                      'worker_web_fetch', '待确认操作', NULL, 'once', 'medium', 0, 'pending', ?, ?)`,
         )
-        .run(runId, '2027-01-01T00:00:00.000Z', nowIso);
+        .run(runId, '2099-01-01T00:00:00.000Z', nowIso);
 
       const checkpointAttention = gate.evaluateAndEnqueue({
         kind: 'run_alert',

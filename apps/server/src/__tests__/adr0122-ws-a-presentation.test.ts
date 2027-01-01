@@ -233,14 +233,16 @@ describe('ADR-0122 Workstream A — Explicit-Only Publishing & Draft/Deliverable
     expect(decision.human_checkpoint_required).toBe(false);
   });
 
-  it('updates worker system prompt to reframe finish as private findings, allow tool-outputs reads, and document multimodal tools', () => {
+  it('updates worker system prompt to reframe send_message as private findings, allow tool-outputs reads, and document unified adaptive read', () => {
     const prefix = buildBuiltinWorkerSystemPrefix(true, true, 'local_process');
     expect(prefix).not.toContain('1-2 warm');
     expect(prefix).not.toContain('Never read `tool-outputs/*`');
     expect(prefix).toContain('PRIVATE internal input');
-    expect(prefix).toContain('inspect_image');
-    expect(prefix).toContain('transcribe_audio');
+    expect(prefix).toContain('adaptive 5-modality');
+    expect(prefix).toContain('local-first ASR with zero cloud fallback');
+    expect(prefix).not.toContain('inspect_image');
+    expect(prefix).not.toContain('transcribe_audio');
     expect(prefix).toContain('tool-outputs/*');
-    expect(prefix).toContain('conclusion_only');
+    expect(prefix).toContain('NEVER call `publish` on scratch artifacts');
   });
 });

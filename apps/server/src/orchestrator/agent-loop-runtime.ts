@@ -10,6 +10,7 @@ import {
   SHARED_WORKSPACE_TOOL_OUTPUTS_REL,
   SUBAGENT_FORBIDDEN_TOOL_NAMES,
   TOOL_REGISTRY,
+  canonicalSpendFingerprint,
   isBuiltinSubagentTemplate,
   normalizeEmailRecipientList,
   normalizeOrigin,
@@ -20,11 +21,19 @@ import {
   type BuiltinSubagentTemplate,
   type ManageSubagentsInput,
   type ModelModalCapabilities,
+  type ProgressState,
   type RunLane,
   type SpawnSubagentInput,
   type SubagentLifecycleState,
   type SubagentTemplate,
 } from '@ailora/protocol';
+import {
+  ApprovalGate,
+  CheckpointStore,
+  buildApprovalAutonomyOffers,
+  buildSpendCheckpointRequest,
+  writeApprovalCardInTx,
+} from '../approval/index.js';
 import type { TemporaryVisualObservationInput } from '../config/context-masking.js';
 import {
   drainUndeliveredAgentMessages,
@@ -39,12 +48,14 @@ import {
   type ModelGateway,
   type ModelScenario,
 } from '../llm/index.js';
+import type { WorkerApprovalRequest, WorkerDeskBridge } from '../worker/adapter.js';
 import {
   runUnifiedAgentLoop,
   type AgentLoopInboxInjection,
   type AgentLoopResult,
   type AgentLoopStepInfo,
 } from '../worker/agent-loop.js';
+import type { WorkerToolsSessionState } from '../worker/builtin-tools.js';
 import { loadCustomSubagentTemplate } from '../worker/custom-agent-templates.js';
 import {
   createUnifiedReadTool,
@@ -67,6 +78,8 @@ import {
 } from '../worker/worker-prompts.js';
 import { assertSubagentLaneCapacity, resolveRunDispatch } from './agent-roles.js';
 import type { RunRow, RunStore } from './checkpointer.js';
+import { formatApprovalCardDestination } from './run-worker/sqlite-desk-bridge.js';
+import { RouterSignalBus, enqueueSteer } from './signal-bus.js';
 import {
   createMainSubagentToolSet,
   createSendMessageTool,
@@ -119,9 +132,55 @@ export interface WorkspaceToolsFactoryContext {
   readonly expectedSites?: readonly string[] | undefined;
   /** Per-run browser session ownership tag for `browser` subagents. */
   readonly browserSessionOwnerRunId?: string | undefined;
+  readonly abortSignal?: AbortSignal | undefined;
+  readonly onPendingVisualObservation?:
+    ((obs: TemporaryVisualObservationInput) => void) | undefined;
+  readonly onApprovalRequired?: ((request: WorkerApprovalRequest) => void) | undefined;
+  readonly apiProtocol?: ApiProtocol | undefined;
+  readonly modelCapabilities?: ModelModalCapabilities | undefined;
+  readonly spillDir?: string | undefined;
+  readonly mediaScratchDir?: string | undefined;
+  readonly libraryReader?: LibraryItemReaderPort | undefined;
+  readonly pdfTextExtractor?: PdfTextExtractorPort | undefined;
+  readonly localAsrRunner?: LocalAsrRunnerPort | undefined;
+  readonly ffprobeRunner?: FfprobeRunnerPort | undefined;
+  readonly ffmpegKeyframesRunner?: FfmpegKeyframesRunnerPort | undefined;
+  readonly visionFallbackModel?: VisionFallbackModelPort | undefined;
 }
 
-export type WorkspaceToolsFactoryPort = (ctx: WorkspaceToolsFactoryContext) => ToolSet;
+export interface WorkspaceToolsFactoryBundle {
+  readonly tools: ToolSet;
+  readonly state?: WorkerToolsSessionState | undefined;
+}
+
+export type WorkspaceToolsFactoryPort = (
+  ctx: WorkspaceToolsFactoryContext,
+) => ToolSet | WorkspaceToolsFactoryBundle;
+
+function unpackWorkspaceToolsFactoryResult(
+  raw: ToolSet | WorkspaceToolsFactoryBundle | undefined,
+): { readonly tools: ToolSet; readonly state?: WorkerToolsSessionState | undefined } {
+  if (!raw || typeof raw !== 'object') return { tools: {} };
+  if ('tools' in raw && 'state' in raw && raw.tools !== null && typeof raw.tools === 'object') {
+    return {
+      tools: raw.tools as ToolSet,
+      state: raw.state as WorkerToolsSessionState | undefined,
+    };
+  }
+  return { tools: raw as ToolSet };
+}
+
+function resolveEffectiveWorkspaceRoot(workspaceRoot: string, workspaceCwd: string): string {
+  const cleanRel = workspaceCwd
+    .replace(/\\/g, '/')
+    .replace(/^\.\/?/, '')
+    .replace(/^\/+/, '');
+  if (!cleanRel || cleanRel === 'workspace') return resolve(workspaceRoot);
+  const stripped = cleanRel.startsWith('workspace/')
+    ? cleanRel.slice('workspace/'.length)
+    : cleanRel;
+  return stripped ? join(resolve(workspaceRoot), stripped) : resolve(workspaceRoot);
+}
 
 export interface ExternalBackendExecutionInput {
   readonly runtimeBackend: 'acp' | 'a2a';
@@ -200,6 +259,20 @@ export interface AgentLoopRuntimeDeps {
   readonly visionFallbackModel?: VisionFallbackModelPort | undefined;
   readonly externalBackendExecutor?:
     ((input: ExternalBackendExecutionInput) => Promise<ExternalBackendExecutionResult>) | undefined;
+  readonly approvalGate?: ApprovalGate | undefined;
+  readonly onApprovalPresentation?:
+    ((input: Parameters<WorkerDeskBridge['emitApprovalCard']>[0]) => void) | undefined;
+  readonly onEventsFlushed?: (() => void) | undefined;
+  readonly onProgress?:
+    | ((event: {
+        readonly threadId: string;
+        readonly runId: string;
+        readonly state: ProgressState;
+        readonly reason: string;
+        readonly terminal?: boolean | undefined;
+        readonly isRoot?: boolean | undefined;
+      }) => void)
+    | undefined;
   readonly onSubagentStatus?: ((event: SubagentStatusNotification) => void) | undefined;
   readonly onSubagentMessage?: ((event: SubagentMessageNotification) => void) | undefined;
   readonly onWakeThreadInbox?: ((threadId: string) => void) | undefined;
@@ -571,9 +644,35 @@ export class SubagentRuntime implements SubagentRuntimePort {
     readonly traceId: string;
     readonly abortSignal: AbortSignal;
     readonly onPendingVisualObservation: (obs: TemporaryVisualObservationInput) => void;
+    readonly onApprovalRequired?: ((request: WorkerApprovalRequest) => void) | undefined;
   }): ToolSet {
+    return this.assembleSubagentToolsWithState(params).tools;
+  }
+
+  private assembleSubagentToolsWithState(params: {
+    readonly runId: string;
+    readonly threadId: string;
+    readonly subagentName: string;
+    readonly template: SubagentTemplate;
+    readonly baseTemplate: BuiltinSubagentTemplate;
+    readonly allowedToolNames: readonly string[];
+    readonly workspaceCwd: string;
+    readonly inboundEmail: boolean;
+    readonly sandboxAvailable: boolean;
+    readonly expectedRecipients?: readonly string[] | undefined;
+    readonly expectedSites?: readonly string[] | undefined;
+    readonly apiProtocol: ApiProtocol;
+    readonly modelCapabilities: ModelModalCapabilities;
+    readonly traceId: string;
+    readonly abortSignal: AbortSignal;
+    readonly onPendingVisualObservation: (obs: TemporaryVisualObservationInput) => void;
+    readonly onApprovalRequired?: ((request: WorkerApprovalRequest) => void) | undefined;
+  }): { readonly tools: ToolSet; readonly workerState?: WorkerToolsSessionState | undefined } {
     const readOnlyWorkspace = params.baseTemplate === 'research';
-    const factoryTools =
+    const visionFallbackModel =
+      this.deps.visionFallbackModel ??
+      createVisionFallbackPortFromGateway(this.deps.gateway, params.traceId, params.runId);
+    const factoryResult = unpackWorkspaceToolsFactoryResult(
       this.deps.workspaceToolsFactory?.({
         role: 'subagent',
         template: params.template,
@@ -587,27 +686,50 @@ export class SubagentRuntime implements SubagentRuntimePort {
         expectedRecipients: params.expectedRecipients,
         expectedSites: params.expectedSites,
         browserSessionOwnerRunId: params.baseTemplate === 'browser' ? params.runId : undefined,
-      }) ?? {};
+        abortSignal: params.abortSignal,
+        onPendingVisualObservation: params.onPendingVisualObservation,
+        onApprovalRequired: params.onApprovalRequired,
+        apiProtocol: params.apiProtocol,
+        modelCapabilities: params.modelCapabilities,
+        spillDir: this.spillDir,
+        mediaScratchDir: this.mediaScratchDir,
+        libraryReader: this.deps.libraryReader,
+        pdfTextExtractor: this.deps.pdfTextExtractor,
+        localAsrRunner: this.deps.localAsrRunner,
+        ffprobeRunner: this.deps.ffprobeRunner,
+        ffmpegKeyframesRunner: this.deps.ffmpegKeyframesRunner,
+        visionFallbackModel,
+      }),
+    );
+    const factoryTools = factoryResult.tools;
 
-    const unifiedReadTool = createUnifiedReadTool({
-      workspaceRoot: this.deps.workspaceRoot,
-      dataDir: this.deps.dataDir,
-      db: this.deps.db,
-      spillDir: this.spillDir,
-      mediaScratchDir: this.mediaScratchDir,
-      modelCapabilities: params.modelCapabilities,
-      apiProtocol: params.apiProtocol,
-      libraryReader: this.deps.libraryReader,
-      pdfTextExtractor: this.deps.pdfTextExtractor,
-      localAsrRunner: this.deps.localAsrRunner,
-      ffprobeRunner: this.deps.ffprobeRunner,
-      ffmpegKeyframesRunner: this.deps.ffmpegKeyframesRunner,
-      visionFallbackModel:
-        this.deps.visionFallbackModel ??
-        createVisionFallbackPortFromGateway(this.deps.gateway, params.traceId, params.runId),
-      onPendingVisualObservation: params.onPendingVisualObservation,
-      abortSignal: params.abortSignal,
-    });
+    // Keep ONE canonical `read` tool from `workspaceToolsFactory` (`createFsTools`) sharing
+    // `state.readHashes`, the subagent's resolved `workspaceDir` (`runs/<name>` or `.../wt`),
+    // `onPendingVisualObservation`, and live `abortSignal`. Only fall back to standalone
+    // `createUnifiedReadTool` when a unit-test stub omits `read`, rooted at `effectiveWorkspaceRoot`.
+    const effectiveWorkspaceRoot = resolveEffectiveWorkspaceRoot(
+      this.deps.workspaceRoot,
+      params.workspaceCwd,
+    );
+    const canonicalReadTool =
+      factoryTools['read'] ??
+      createUnifiedReadTool({
+        workspaceRoot: effectiveWorkspaceRoot,
+        dataDir: this.deps.dataDir,
+        db: this.deps.db,
+        spillDir: this.spillDir,
+        mediaScratchDir: this.mediaScratchDir,
+        modelCapabilities: params.modelCapabilities,
+        apiProtocol: params.apiProtocol,
+        libraryReader: this.deps.libraryReader,
+        pdfTextExtractor: this.deps.pdfTextExtractor,
+        localAsrRunner: this.deps.localAsrRunner,
+        ffprobeRunner: this.deps.ffprobeRunner,
+        ffmpegKeyframesRunner: this.deps.ffmpegKeyframesRunner,
+        visionFallbackModel,
+        onPendingVisualObservation: params.onPendingVisualObservation,
+        abortSignal: params.abortSignal,
+      });
 
     const sendMessageTool = createSendMessageTool(this, {
       callerRole: 'subagent',
@@ -620,7 +742,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
     for (const toolName of params.allowedToolNames) {
       if (SUBAGENT_FORBIDDEN_TOOL_NAMES.has(toolName)) continue;
       if (toolName === 'read') {
-        assembled[toolName] = unifiedReadTool;
+        assembled[toolName] = canonicalReadTool;
         continue;
       }
       if (toolName === 'send_message') {
@@ -645,7 +767,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
       }
       assembled[toolName] = factoryTools[toolName] ?? buildFallbackUnavailableTool(toolName);
     }
-    return assembled;
+    return { tools: assembled, workerState: factoryResult.state };
   }
 
   async spawnSubagent(
@@ -701,6 +823,28 @@ export class SubagentRuntime implements SubagentRuntimePort {
     const subagentName = buildDefaultSubagentName(rawInput.name, rawInput.template);
     const defaultCwdRel = `runs/${subagentName}`;
     let workspaceCwd = rawInput.workspace_cwd?.trim() || defaultCwdRel;
+    if (inboundEmail) {
+      const normCwd = workspaceCwd
+        .replace(/\\/g, '/')
+        .replace(/^\.\/?/, '')
+        .replace(/^\/+/, '')
+        .replace(/^workspace\//, '')
+        .toLowerCase();
+      if (
+        !normCwd ||
+        normCwd === '.' ||
+        normCwd === 'tools' ||
+        normCwd.startsWith('tools/') ||
+        normCwd === 'agents' ||
+        normCwd.startsWith('agents/') ||
+        normCwd === 'plugins' ||
+        normCwd.startsWith('plugins/') ||
+        normCwd === 'plugin-data' ||
+        normCwd.startsWith('plugin-data/')
+      ) {
+        workspaceCwd = defaultCwdRel;
+      }
+    }
 
     const normalizedRecipients = inboundEmail
       ? []
@@ -770,6 +914,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
               ...(normalizedRecipients.length > 0
                 ? { expected_recipients: normalizedRecipients }
                 : {}),
+              ...(normalizedSites.length > 0 ? { expected_sites: normalizedSites } : {}),
             }),
             spawned.run.created_at,
           );
@@ -998,7 +1143,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
       const modelMeta = resolveModelRuntimeMeta(this.deps.gateway, 'creation');
       const pendingVisualQueue: TemporaryVisualObservationInput[] = [];
 
-      const tools = this.assembleSubagentTools({
+      const { tools, workerState } = this.assembleSubagentToolsWithState({
         runId: entry.runId,
         threadId: entry.threadId,
         subagentName: entry.subagentName,
@@ -1016,6 +1161,14 @@ export class SubagentRuntime implements SubagentRuntimePort {
         abortSignal: entry.controller.signal,
         onPendingVisualObservation: (obs) => pendingVisualQueue.push(obs),
       });
+
+      const hasPendingHumanInterruption = (): boolean =>
+        Boolean(
+          workerState?.pendingApproval ||
+          workerState?.pendingCheckpoint ||
+          workerState?.pendingPaymentReconfirm ||
+          workerState?.pendingBrowserTakeover,
+        );
 
       let terminalMessageSent: AgentMessageKind | null = null;
       const loopRes: AgentLoopResult = await runUnifiedAgentLoop({
@@ -1063,6 +1216,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
           }
         },
         shouldStopAfterTool: (toolName, toolInput, toolOutput) => {
+          if (hasPendingHumanInterruption()) return true;
           if (toolName !== 'send_message') return false;
           const inp = toolInput as { to?: unknown; kind?: unknown } | undefined;
           const out = toolOutput as { ok?: unknown } | undefined;
@@ -1073,6 +1227,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
           }
           return false;
         },
+        stopWhen: () => hasPendingHumanInterruption(),
       });
 
       if (entry.pauseRequested || entry.stopRequested) {
@@ -1083,6 +1238,23 @@ export class SubagentRuntime implements SubagentRuntimePort {
           messages: loopRes.messages,
           stepIndex: loopRes.stepsCompleted,
         });
+        return;
+      }
+
+      if (workerState && hasPendingHumanInterruption()) {
+        saveSubagentConversationV1(this.deps.db, {
+          runId: entry.runId,
+          template: entry.template,
+          workspaceCwd: entry.workspaceCwd,
+          messages: loopRes.messages,
+          stepIndex: loopRes.stepsCompleted,
+        });
+        await this.handleSubagentHumanInterruption(
+          entry,
+          params,
+          workerState,
+          loopRes.stepsCompleted,
+        );
         return;
       }
 
@@ -1117,6 +1289,444 @@ export class SubagentRuntime implements SubagentRuntimePort {
       const code = err instanceof AiloraError ? err.code : 'ERR_SUBAGENT_EXECUTION';
       const message = err instanceof Error ? err.message : 'Subagent execution failed unexpectedly';
       await this.failSubagentWithHandoff(entry, code, message);
+    }
+  }
+
+  private async handleSubagentHumanInterruption(
+    entry: ActiveSubagentEntry,
+    params: {
+      readonly run: RunRow;
+      readonly originChannel?: string | undefined;
+    },
+    workerState: WorkerToolsSessionState,
+    stepsCompleted: number,
+  ): Promise<void> {
+    const gate = this.deps.approvalGate ?? new ApprovalGate(this.deps.db);
+    const routineId = this.loadPersistedSubagentMeta(entry.runId).routineId;
+    const deliveryThreadId = entry.threadId;
+
+    const emitCard = (input: Parameters<WorkerDeskBridge['emitApprovalCard']>[0]): void => {
+      if (this.deps.onApprovalPresentation) {
+        this.deps.onApprovalPresentation(input);
+      } else {
+        writeApprovalCardInTx(this.deps.db, {
+          threadId: input.threadId,
+          runId: input.runId,
+          cardMessageId: input.cardMessageId,
+          approvalId: input.approvalId,
+          title: input.title,
+          prompt: input.prompt,
+          connector: input.connector,
+          destination: input.destination,
+          riskTier: input.riskTier,
+          scope: 'once',
+          expiresAt: input.expiresAt,
+          ...(input.routineId ? { routineId: input.routineId } : {}),
+          ...(input.autonomyOffers ? { autonomyOffers: input.autonomyOffers } : {}),
+          ...(input.useCase ? { useCase: input.useCase } : {}),
+          ...(input.detail ? { detail: input.detail } : {}),
+        });
+      }
+    };
+
+    const notifyMainOfSuspension = async (summary: string): Promise<void> => {
+      try {
+        await this.sendMessageFromSubagent({
+          threadId: entry.threadId,
+          runId: entry.runId,
+          subagentName: entry.subagentName,
+          kind: 'progress',
+          content: summary,
+        });
+      } catch {
+        // Best-effort notification to Main; approval/checkpoint card is already durable in SQLite.
+      }
+    };
+
+    if (workerState.pendingPaymentReconfirm) {
+      const pending = workerState.pendingPaymentReconfirm;
+      const store = new CheckpointStore(this.deps.db);
+      const checkpoint = store.getRowById(pending.checkpoint_id);
+      if (
+        !checkpoint ||
+        checkpoint.run_id !== entry.runId ||
+        checkpoint.kind !== 'spend' ||
+        checkpoint.status !== 'approved' ||
+        checkpoint.consumed_at !== null
+      ) {
+        await this.failSubagentWithHandoff(
+          entry,
+          'ERR_PAYMENT_CHECKPOINT_INVALID',
+          'Payment checkpoint is invalid or already consumed.',
+        );
+        return;
+      }
+      const expectedFingerprint =
+        checkpoint.spend_fingerprint ?? canonicalSpendFingerprint(pending.spend);
+      if (pending.spend_fingerprint !== expectedFingerprint) {
+        workerState.pendingPaymentReconfirm = null;
+        workerState.pendingCheckpoint = {
+          request: buildSpendCheckpointRequest(pending.spend, {
+            impactSummary: pending.payment_request.impact_summary,
+          }),
+          payment_request: pending.payment_request,
+          merge_payment: true,
+          spend_fingerprint: canonicalSpendFingerprint(pending.spend),
+        };
+      } else {
+        const previousApprovalId =
+          pending.previous_approval_id ?? checkpoint.linked_approval_id ?? null;
+        const cardMessageId = `msg_${randomUUID()}`;
+        const nowMs = Date.now();
+        withImmediateTxIfNeeded(this.deps.db, () => {
+          const approval = gate.createPendingApproval({
+            runId: entry.runId,
+            cardMessageId,
+            connector: pending.payment_request.connector,
+            destination: pending.payment_request.destination,
+            useCase: pending.payment_request.use_case,
+            impactSummary: pending.payment_request.impact_summary,
+            scriptPreview: pending.payment_request.script_preview ?? null,
+            riskTier: 'high',
+            scope: 'once',
+            checkpointId: checkpoint.id,
+            spendFingerprint: expectedFingerprint,
+            reissuedFromApprovalId: previousApprovalId,
+            nowMs,
+          });
+          writeApprovalCardInTx(this.deps.db, {
+            threadId: deliveryThreadId,
+            runId: entry.runId,
+            cardMessageId,
+            approvalId: approval.id,
+            title: '支付确认已过期',
+            prompt: `${pending.payment_request.impact_summary}（支付确认已过期，重新确认本次支付：同一目标、金额与币种，15 分钟内有效）`,
+            connector: pending.payment_request.connector,
+            destination: pending.payment_request.destination,
+            riskTier: 'high',
+            scope: 'once',
+            expiresAt: approval.expires_at,
+            useCase: pending.payment_request.use_case,
+            scriptPreview: pending.payment_request.script_preview ?? null,
+            checkpointId: checkpoint.id,
+            spendFingerprint: expectedFingerprint,
+            paymentReconfirm: true,
+            previousApprovalId,
+            spend: pending.spend,
+          });
+          store.linkApproval(checkpoint.id, approval.id, nowMs);
+          this.deps.runStore.transitionRun(entry.runId, 'awaiting_approval', {
+            reason: 'payment_approval_expired_reconfirm',
+            currentRound: stepsCompleted,
+            nextStep: 'awaiting_approval',
+            checkpointState: {
+              awaiting: 'approval',
+              approval_id: approval.id,
+              checkpoint_id: checkpoint.id,
+              spend_fingerprint: expectedFingerprint,
+              payment_reconfirm: true,
+              approval_request: pending.payment_request,
+            },
+          });
+        });
+        this.emitStatus({
+          runId: entry.runId,
+          threadId: entry.threadId,
+          subagentName: entry.subagentName,
+          template: entry.template,
+          lane: entry.lane,
+          status: 'awaiting_approval',
+        });
+        this.deps.onProgress?.({
+          threadId: entry.threadId,
+          runId: entry.runId,
+          state: 'awaiting_user',
+          reason: 'approval_required',
+          isRoot: true,
+        });
+        this.deps.onEventsFlushed?.();
+        await notifyMainOfSuspension(
+          `Awaiting user payment reconfirmation: ${pending.payment_request.impact_summary}`,
+        );
+        return;
+      }
+    }
+
+    if (workerState.pendingCheckpoint) {
+      const pending = workerState.pendingCheckpoint;
+      const req = pending.request;
+      const paymentRequest = pending.payment_request ?? null;
+      const spend = req.spend;
+      const fingerprint = req.kind === 'spend' ? canonicalSpendFingerprint(spend ?? {}) : null;
+      const fingerprintMatches =
+        !pending.spend_fingerprint ||
+        fingerprint === null ||
+        pending.spend_fingerprint === fingerprint;
+      const completeSpendForMerge = Boolean(
+        req.kind === 'spend' &&
+        spend?.amount !== undefined &&
+        spend.amount > 0 &&
+        spend.currency &&
+        spend.target,
+      );
+      const pendingApprovalRow = this.deps.db
+        .prepare(
+          `SELECT id FROM approvals
+           WHERE run_id = ? AND status = 'pending'
+             AND (expires_at IS NULL OR expires_at > ?)
+           LIMIT 1`,
+        )
+        .get(entry.runId, new Date().toISOString()) as { id: string } | undefined;
+      const mergePayment = Boolean(
+        pending.merge_payment &&
+        paymentRequest &&
+        completeSpendForMerge &&
+        fingerprintMatches &&
+        paymentRequest.risk_tier === 'high' &&
+        (paymentRequest.allowed_scopes?.includes('once') ?? true) &&
+        !pendingApprovalRow,
+      );
+      const store = new CheckpointStore(this.deps.db);
+      const cardMessageId = `msg_${randomUUID()}`;
+      withImmediateTxIfNeeded(this.deps.db, () => {
+        const result = store.createPendingWithCard({
+          runId: entry.runId,
+          threadId: deliveryThreadId,
+          cardMessageId,
+          request: req,
+          ...(mergePayment && paymentRequest ? { paymentRequest, mergedPayment: true } : {}),
+        });
+        this.deps.runStore.transitionRun(entry.runId, 'awaiting_user', {
+          reason: 'worker_awaiting_checkpoint',
+          currentRound: stepsCompleted,
+          nextStep: 'awaiting_user',
+          checkpointState: {
+            awaiting: 'checkpoint',
+            checkpoint_id: result.checkpoint.id,
+            checkpoint_request: req,
+            pending_checkpoint_key: req.checkpoint_key ?? null,
+            ...(mergePayment ? { merged_payment: true } : {}),
+          },
+        });
+      });
+      this.emitStatus({
+        runId: entry.runId,
+        threadId: entry.threadId,
+        subagentName: entry.subagentName,
+        template: entry.template,
+        lane: entry.lane,
+        status: 'awaiting_user',
+      });
+      this.deps.onProgress?.({
+        threadId: entry.threadId,
+        runId: entry.runId,
+        state: 'awaiting_user',
+        reason: 'checkpoint_required',
+        isRoot: true,
+      });
+      this.deps.onEventsFlushed?.();
+      await notifyMainOfSuspension(`Awaiting human checkpoint decision: ${req.title}`);
+      return;
+    }
+
+    if (workerState.pendingBrowserTakeover) {
+      const pending = workerState.pendingBrowserTakeover;
+      const outcome = withImmediateTxIfNeeded(this.deps.db, () => {
+        const browserRow = this.deps.db
+          .prepare('SELECT state, url FROM browser_sessions WHERE id = ?')
+          .get(pending.session_id) as { state: string; url: string } | undefined;
+        const nowIso = new Date().toISOString();
+        if (browserRow?.state === 'agent_control') {
+          let safeOrigin = '';
+          try {
+            const parsed = browserRow.url ? new URL(browserRow.url) : null;
+            if (parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:')) {
+              safeOrigin = parsed.origin;
+            }
+          } catch {
+            safeOrigin = '';
+          }
+          this.deps.runStore.requeueRunningForResume(entry.runId, {
+            reason: 'browser_takeover_already_handed_back',
+            currentRound: stepsCompleted,
+            leaseOwner: 'resume_pending',
+            leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+            nextStep: 'resume_worker',
+            checkpointState: {
+              browser_handback: {
+                session_id: pending.session_id,
+                ...(safeOrigin ? { origin: safeOrigin } : {}),
+                handed_back_at: nowIso,
+              },
+            },
+            nowIso,
+          });
+          enqueueSteer(this.deps.db, {
+            runId: entry.runId,
+            threadId: entry.threadId,
+            instruction: `用户已完成浏览器接管并归还控制权（会话 ${pending.session_id}${safeOrigin ? `，站点：${safeOrigin}` : ''}）。请调用 browser(action="snapshot", session_id="${pending.session_id}") 检查最新页面状态并继续原任务。`,
+            via: 'browser_takeover_handback',
+            nowIso,
+          });
+          return 'resumed' as const;
+        }
+        if (browserRow?.state === 'closed') {
+          this.deps.runStore.transitionRun(entry.runId, 'failed', {
+            reason: 'browser_session_closed_before_takeover',
+            acceptanceStatus: 'not_applicable',
+            nowIso,
+          });
+          return 'closed' as const;
+        }
+        this.deps.runStore.transitionRun(entry.runId, 'awaiting_user', {
+          reason: 'worker_awaiting_browser_takeover',
+          currentRound: stepsCompleted,
+          nextStep: 'awaiting_user',
+          checkpointState: {
+            awaiting: 'browser_takeover',
+            browser_session_id: pending.session_id,
+            reason: pending.reason,
+            ...(pending.site ? { site: pending.site } : {}),
+            ...(pending.url ? { url: pending.url } : {}),
+          },
+          nowIso,
+        });
+        return 'awaiting' as const;
+      });
+      if (outcome === 'resumed') {
+        this.deps.onEventsFlushed?.();
+        setImmediate(() => {
+          void this.drainResumableSubagents().catch(() => undefined);
+        });
+        return;
+      }
+      if (outcome === 'closed') {
+        this.emitStatus({
+          runId: entry.runId,
+          threadId: entry.threadId,
+          subagentName: entry.subagentName,
+          template: entry.template,
+          lane: entry.lane,
+          status: 'failed',
+          errorSummary: 'Browser session closed before takeover completed.',
+        });
+        this.deps.onEventsFlushed?.();
+        return;
+      }
+      this.emitStatus({
+        runId: entry.runId,
+        threadId: entry.threadId,
+        subagentName: entry.subagentName,
+        template: entry.template,
+        lane: entry.lane,
+        status: 'awaiting_user',
+      });
+      this.deps.onProgress?.({
+        threadId: entry.threadId,
+        runId: entry.runId,
+        state: 'awaiting_user',
+        reason: 'browser_takeover_required',
+        isRoot: true,
+      });
+      this.deps.onEventsFlushed?.();
+      await notifyMainOfSuspension(
+        `Awaiting user browser takeover on session ${pending.session_id} (${pending.reason}).`,
+      );
+      return;
+    }
+
+    if (workerState.pendingApproval) {
+      const req = workerState.pendingApproval;
+      let cardMessageId = `msg_${randomUUID()}`;
+      let precreated = false;
+      let created: ReturnType<ApprovalGate['createPendingApproval']> | undefined;
+      if (req.precreated_approval_id) {
+        const existing = gate.getById(req.precreated_approval_id);
+        if (existing) {
+          const cardRow = this.deps.db
+            .prepare('SELECT card_message_id FROM approvals WHERE id = ?')
+            .get(existing.id) as { card_message_id: string } | undefined;
+          if (cardRow) {
+            created = existing;
+            cardMessageId = cardRow.card_message_id;
+            precreated = true;
+          }
+        }
+      }
+      if (!created) {
+        const approvalDetail = req.detail;
+        const offers = buildApprovalAutonomyOffers(this.deps.db, {
+          connector: req.connector,
+          destination: req.destination,
+          use_case: req.use_case,
+          risk_tier: req.risk_tier,
+          run_id: entry.runId,
+          ...(routineId ? { routine_id: routineId } : {}),
+          ...(params.originChannel ? { origin_channel: params.originChannel } : {}),
+          ...(approvalDetail ? { detail: approvalDetail } : {}),
+        });
+        created = gate.createPendingApproval({
+          runId: entry.runId,
+          cardMessageId,
+          connector: req.connector,
+          destination: req.destination,
+          useCase: req.use_case,
+          impactSummary: req.impact_summary,
+          scriptPreview: req.script_preview ?? null,
+          riskTier: req.risk_tier,
+          scope: 'once',
+          autonomyOffers: offers,
+          ...(approvalDetail ? { actionContext: { ...approvalDetail } } : {}),
+        });
+      }
+      const cardDestination = formatApprovalCardDestination(req.use_case, req.destination);
+      if (!precreated) {
+        emitCard({
+          threadId: deliveryThreadId,
+          runId: entry.runId,
+          cardMessageId,
+          approvalId: created.id,
+          title: req.impact_summary,
+          prompt: req.impact_summary,
+          connector: req.connector,
+          destination: cardDestination,
+          riskTier: req.risk_tier,
+          expiresAt: created.expires_at,
+          ...(routineId ? { routineId } : {}),
+          ...(created.autonomy_offers && created.autonomy_offers.length > 0
+            ? { autonomyOffers: created.autonomy_offers }
+            : {}),
+          useCase: req.use_case,
+          ...(req.detail ? { detail: req.detail } : {}),
+        });
+      }
+      this.deps.runStore.transitionRun(entry.runId, 'awaiting_approval', {
+        reason: 'worker_awaiting_approval',
+        currentRound: stepsCompleted,
+        nextStep: 'awaiting_approval',
+        checkpointState: {
+          approval_id: created.id,
+          awaiting: 'approval',
+          approval_request: req,
+        },
+      });
+      this.emitStatus({
+        runId: entry.runId,
+        threadId: entry.threadId,
+        subagentName: entry.subagentName,
+        template: entry.template,
+        lane: entry.lane,
+        status: 'awaiting_approval',
+      });
+      this.deps.onProgress?.({
+        threadId: entry.threadId,
+        runId: entry.runId,
+        state: 'awaiting_user',
+        reason: 'approval_required',
+        isRoot: true,
+      });
+      this.deps.onEventsFlushed?.();
+      await notifyMainOfSuspension(`Awaiting user approval (${created.id}): ${req.impact_summary}`);
     }
   }
 
@@ -1388,18 +1998,70 @@ export class SubagentRuntime implements SubagentRuntimePort {
     }
   }
 
+  private loadPersistedSubagentMeta(runId: string): {
+    readonly routineId?: string | undefined;
+    readonly expectedRecipients?: readonly string[] | undefined;
+    readonly expectedSites?: readonly string[] | undefined;
+    readonly originChannel?: string | undefined;
+    readonly runtimeBackend?: 'builtin' | 'acp' | 'a2a' | undefined;
+    readonly targetAgent?: string | undefined;
+  } {
+    try {
+      const row = this.deps.db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(runId) as { value_json: string } | undefined;
+      if (!row) return {};
+      const parsed = JSON.parse(row.value_json) as Record<string, unknown>;
+      const routineId =
+        typeof parsed['routine_id'] === 'string' && parsed['routine_id'].trim()
+          ? parsed['routine_id'].trim()
+          : undefined;
+      const expectedRecipients = Array.isArray(parsed['expected_recipients'])
+        ? parsed['expected_recipients'].filter((x): x is string => typeof x === 'string')
+        : undefined;
+      const expectedSites = Array.isArray(parsed['expected_sites'])
+        ? parsed['expected_sites'].filter((x): x is string => typeof x === 'string')
+        : undefined;
+      const originChannel =
+        typeof parsed['origin_channel'] === 'string' ? parsed['origin_channel'] : undefined;
+      const rb = parsed['runtime_backend'];
+      const runtimeBackend = rb === 'acp' || rb === 'a2a' || rb === 'builtin' ? rb : undefined;
+      const targetAgent =
+        typeof parsed['target_agent'] === 'string' ? parsed['target_agent'] : undefined;
+      return {
+        routineId,
+        expectedRecipients,
+        expectedSites,
+        originChannel,
+        runtimeBackend,
+        targetAgent,
+      };
+    } catch {
+      return {};
+    }
+  }
+
   private async resumeSubagentInternal(
     target: RunRow,
     options?: {
       readonly reason?: string | undefined;
       readonly instruction?: string | undefined;
       readonly originChannel?: string | undefined;
+      readonly alreadyMarkedRunning?: boolean | undefined;
     },
   ): Promise<{ readonly ok: boolean; readonly error_code?: string; readonly error?: string }> {
     const lane: RunLane = target.lane ?? 'interactive';
-    const meta = this.metaByRunId.get(target.id);
-    const effectiveOrigin = options?.originChannel ?? meta?.originChannel;
+    const inMemMeta = this.metaByRunId.get(target.id);
+    const dbMeta = this.loadPersistedSubagentMeta(target.id);
+    const effectiveOrigin =
+      options?.originChannel ?? inMemMeta?.originChannel ?? dbMeta.originChannel;
     const inboundEmail = effectiveOrigin === 'inbound_email';
+    const expectedRecipients = inboundEmail
+      ? []
+      : (inMemMeta?.expectedRecipients ?? dbMeta.expectedRecipients);
+    const expectedSites = inboundEmail ? [] : (inMemMeta?.expectedSites ?? dbMeta.expectedSites);
+    const runtimeBackend = inMemMeta?.runtimeBackend ?? dbMeta.runtimeBackend ?? 'builtin';
+    const targetAgent = inMemMeta?.targetAgent ?? dbMeta.targetAgent;
     const template: SubagentTemplate = (target.template ?? 'worker') as SubagentTemplate;
     const subagentName = target.subagent_name ?? target.id;
 
@@ -1419,24 +2081,59 @@ export class SubagentRuntime implements SubagentRuntimePort {
 
     let reopened: RunRow;
     try {
-      reopened = withImmediateTxIfNeeded(this.deps.db, () => {
-        assertSubagentLaneCapacity(this.deps.db, lane, { excludeRunId: target.id });
-        if (options?.instruction?.trim()) {
-          insertAgentMessage(this.deps.db, {
-            threadId: target.thread_id,
-            runId: target.id,
-            fromRole: 'main',
-            fromAgentId: 'main',
-            toRole: 'subagent',
-            toAgentId: subagentName,
-            kind: 'instruction',
-            content: options.instruction.trim(),
-          });
-        }
-        return this.deps.runStore.reopenSubagentRunForResume(target.id, {
-          reason: options?.reason ?? 'subagent_resume',
+      if (options?.alreadyMarkedRunning) {
+        const claimed = withImmediateTxIfNeeded(this.deps.db, () => {
+          const nowIso = new Date().toISOString();
+          const res = this.deps.db
+            .prepare(
+              `UPDATE runs
+               SET lease_owner = 'subagent_runtime', updated_at = ?
+               WHERE id = ? AND status = 'running' AND lease_owner = 'resume_pending'`,
+            )
+            .run(nowIso, target.id);
+          if (res.changes === 0) return null;
+          if (options.instruction?.trim()) {
+            insertAgentMessage(this.deps.db, {
+              threadId: target.thread_id,
+              runId: target.id,
+              fromRole: 'main',
+              fromAgentId: 'main',
+              toRole: 'subagent',
+              toAgentId: subagentName,
+              kind: 'instruction',
+              content: options.instruction.trim(),
+            });
+          }
+          return this.deps.runStore.getRunById(target.id);
         });
-      });
+        if (!claimed) {
+          return {
+            ok: false,
+            error_code: 'ERR_CONFLICT',
+            error: `Subagent "${target.id}" was already claimed or is no longer resume_pending.`,
+          };
+        }
+        reopened = claimed;
+      } else {
+        reopened = withImmediateTxIfNeeded(this.deps.db, () => {
+          assertSubagentLaneCapacity(this.deps.db, lane, { excludeRunId: target.id });
+          if (options?.instruction?.trim()) {
+            insertAgentMessage(this.deps.db, {
+              threadId: target.thread_id,
+              runId: target.id,
+              fromRole: 'main',
+              fromAgentId: 'main',
+              toRole: 'subagent',
+              toAgentId: subagentName,
+              kind: 'instruction',
+              content: options.instruction.trim(),
+            });
+          }
+          return this.deps.runStore.reopenSubagentRunForResume(target.id, {
+            reason: options?.reason ?? 'subagent_resume',
+          });
+        });
+      }
     } catch (err) {
       return {
         ok: false,
@@ -1449,10 +2146,69 @@ export class SubagentRuntime implements SubagentRuntimePort {
     const persisted = loadSubagentConversationV1(this.deps.db, target.id);
     const workspaceCwd = target.workspace_cwd || persisted?.workspaceCwd || `runs/${subagentName}`;
     const undelivered = drainUndeliveredAgentMessages(this.deps.db, target.id, 'subagent');
+    const drainedSteers = (() => {
+      try {
+        return new RouterSignalBus(this.deps.db).drainRunSteers(target.id);
+      } catch {
+        return [];
+      }
+    })();
+    const approvalResumeLines: string[] = [];
+    try {
+      const approvedRows = this.deps.db
+        .prepare(
+          `SELECT id, connector, destination, use_case
+           FROM approvals
+           WHERE run_id = ? AND status = 'approved'
+           ORDER BY updated_at DESC LIMIT 3`,
+        )
+        .all(target.id) as Array<{
+        id: string;
+        connector: string;
+        destination: string;
+        use_case: string;
+      }>;
+      for (const apr of approvedRows) {
+        approvalResumeLines.push(
+          `User approved action (approval_id=${apr.id}, connector=${apr.connector}, use_case=${apr.use_case}, destination=${apr.destination}). Execute the previously paused action now.`,
+        );
+      }
+    } catch {
+      // Optional approvals table in minimal fixtures.
+    }
+    const checkpointResumeLines: string[] = [];
+    try {
+      const decidedCheckpoints = this.deps.db
+        .prepare(
+          `SELECT id, title, status, decision_note
+           FROM checkpoints
+           WHERE run_id = ? AND status IN ('approved', 'changes_requested')
+           ORDER BY updated_at DESC LIMIT 3`,
+        )
+        .all(target.id) as Array<{
+        id: string;
+        title: string;
+        status: string;
+        decision_note: string | null;
+      }>;
+      for (const cp of decidedCheckpoints) {
+        checkpointResumeLines.push(
+          `Checkpoint "${cp.title}" (${cp.id}) decided: ${cp.status}${cp.decision_note ? ` — note: ${cp.decision_note}` : ''}.`,
+        );
+      }
+    } catch {
+      // Optional checkpoints table in minimal fixtures.
+    }
+    const resumeUpdates: string[] = [
+      ...undelivered.map((m) => `Main instruction: ${m.content}`),
+      ...drainedSteers.map((s) => `User/system instruction: ${s.instruction}`),
+      ...approvalResumeLines,
+      ...checkpointResumeLines,
+    ];
     const resumeNoteLines = [
       '<subagent_resume note="Resuming your previous session with persisted conversation and workspace_cwd.">',
-      ...(undelivered.length > 0
-        ? undelivered.map((m) => `Main instruction: ${m.content}`)
+      ...(resumeUpdates.length > 0
+        ? resumeUpdates
         : ['Continue from your previous state and report back to main via send_message.']),
       '</subagent_resume>',
     ];
@@ -1481,14 +2237,16 @@ export class SubagentRuntime implements SubagentRuntimePort {
           this.deps.sandboxMode ??
           (this.deps.sandboxAvailable === false ? 'unavailable' : 'local_process'),
         modelCapabilities: modelMeta.capabilities,
-        expectedRecipients: meta?.expectedRecipients,
-        expectedSites: meta?.expectedSites,
+        expectedRecipients,
+        expectedSites,
         inboundEmailTainted: inboundEmail,
       });
       initialMessages = [
         {
           role: 'user',
-          content: [envBlock, '', `Goal: ${meta?.goal ?? target.title}`, '', resumeNote].join('\n'),
+          content: [envBlock, '', `Goal: ${inMemMeta?.goal ?? target.title}`, '', resumeNote].join(
+            '\n',
+          ),
         },
       ];
     }
@@ -1501,17 +2259,216 @@ export class SubagentRuntime implements SubagentRuntimePort {
       workspaceCwd,
       isolation: target.isolation ?? 'shared',
       initialMessages,
-      expectedRecipients: meta?.expectedRecipients,
-      expectedSites: meta?.expectedSites,
+      expectedRecipients,
+      expectedSites,
       originChannel: effectiveOrigin,
-      runtimeBackend: meta?.runtimeBackend ?? 'builtin',
-      targetAgent: meta?.targetAgent,
-      goal: meta?.goal ?? target.title,
-      constraints: meta?.constraints,
+      runtimeBackend,
+      targetAgent,
+      goal: inMemMeta?.goal ?? target.title,
+      constraints: inMemMeta?.constraints,
       alreadyRunning: true,
     });
 
     return { ok: true };
+  }
+
+  isRunActive(runId: string): boolean {
+    return this.activeByRunId.has(runId);
+  }
+
+  ownsRun(run: Pick<RunRow, 'id' | 'template' | 'lane'>): boolean {
+    if (this.activeByRunId.has(run.id)) return true;
+    return typeof run.template === 'string' && run.template.trim().length > 0;
+  }
+
+  /**
+   * Resumes any `SubagentRuntime`-owned runs (`runs.template IS NOT NULL`) marked
+   * `status = 'running' AND lease_owner = 'resume_pending'` by out-of-band approval,
+   * checkpoint, or browser-takeover handback endpoints.
+   */
+  async drainResumableSubagents(): Promise<number> {
+    let rows: RunRow[];
+    try {
+      rows = this.deps.db
+        .prepare(
+          `SELECT * FROM runs
+           WHERE template IS NOT NULL
+             AND agent_role <> 'verifier'
+             AND status = 'running'
+             AND lease_owner = 'resume_pending'
+           ORDER BY updated_at ASC
+           LIMIT 8`,
+        )
+        .all() as unknown as RunRow[];
+    } catch {
+      return 0;
+    }
+    let resumed = 0;
+    for (const row of rows) {
+      if (this.activeByRunId.has(row.id)) continue;
+      const outcome = await this.resumeSubagentInternal(row, {
+        reason: 'resume_pending_drain',
+        alreadyMarkedRunning: true,
+      });
+      if (outcome.ok) resumed += 1;
+    }
+    return resumed;
+  }
+
+  /**
+   * Direct run-control entry point invoked by HTTP `POST /api/runs/:id/{stop,pause,resume}`
+   * so user clicks in FootprintDetailDialog immediately abort, pause, cleanup worktrees,
+   * and resume live `SubagentRuntime` runs.
+   */
+  async controlRun(input: {
+    readonly runId: string;
+    readonly action: 'cancel' | 'pause' | 'resume';
+    readonly mode?: 'resume' | 'redo' | undefined;
+    readonly instruction?: string | undefined;
+    readonly reason?: string | undefined;
+  }): Promise<{
+    readonly ok: boolean;
+    readonly status?: string | undefined;
+    readonly run_id?: string | undefined;
+    readonly source_run_id?: string | undefined;
+    readonly mode?: 'resume' | 'redo' | undefined;
+    readonly error?: string | undefined;
+  }> {
+    const existing = this.deps.runStore.getRunById(input.runId);
+    if (!existing) return { ok: false, error: 'Task no longer exists.' };
+
+    if (input.action === 'cancel') {
+      await this.stopSubagentInternal(existing, input.reason ?? 'user_cancelled');
+      const updated = this.deps.runStore.getRunById(existing.id);
+      return { ok: true, status: updated?.status ?? 'cancelled', run_id: existing.id };
+    }
+
+    if (input.action === 'pause') {
+      if (existing.status === 'paused') {
+        return { ok: true, status: existing.status, run_id: existing.id };
+      }
+      if (existing.status !== 'running' && existing.status !== 'queued') {
+        return {
+          ok: false,
+          error: `Task is ${existing.status} and cannot be paused.`,
+        };
+      }
+      const active = this.activeByRunId.get(existing.id);
+      if (active) {
+        active.pauseRequested = true;
+        active.controller.abort(new Error(input.reason ?? 'user_paused'));
+      }
+      const paused = this.deps.runStore.transitionRun(existing.id, 'paused', {
+        reason: input.reason ?? 'user_paused',
+        nextStep: 'resume_worker',
+        checkpointState: { paused_reason: 'user_paused', paused_at: new Date().toISOString() },
+      });
+      this.emitStatus({
+        runId: existing.id,
+        threadId: existing.thread_id,
+        subagentName: existing.subagent_name ?? existing.id,
+        template: existing.template ?? 'worker',
+        lane: existing.lane ?? 'interactive',
+        status: 'paused',
+      });
+      return { ok: true, status: paused.status, run_id: existing.id };
+    }
+
+    // action === 'resume'
+    if (existing.status === 'running' || existing.status === 'queued') {
+      if (
+        existing.status === 'running' &&
+        existing.lease_owner === 'resume_pending' &&
+        !this.activeByRunId.has(existing.id)
+      ) {
+        const res = await this.resumeSubagentInternal(existing, {
+          reason: input.reason ?? 'user_resumed',
+          instruction: input.instruction,
+          alreadyMarkedRunning: true,
+        });
+        if (!res.ok) return { ok: false, error: res.error };
+      }
+      return { ok: true, status: 'running', run_id: existing.id, mode: 'resume' };
+    }
+
+    if (
+      input.mode === 'redo' &&
+      (existing.status === 'interrupted' || existing.status === 'failed')
+    ) {
+      const dbMeta = this.loadPersistedSubagentMeta(existing.id);
+      const inMemMeta = this.metaByRunId.get(existing.id);
+      const baseGoal = inMemMeta?.goal ?? existing.title;
+      const goal = input.instruction?.trim()
+        ? `${baseGoal}\n\nAdditional user instruction: ${input.instruction.trim()}`
+        : baseGoal;
+      const spawned = await this.spawnSubagent(
+        {
+          template: (existing.template ?? 'worker') as SubagentTemplate,
+          goal,
+          context_mode: existing.context_mode ?? 'fresh',
+          isolation: existing.isolation ?? 'shared',
+          runtime_backend: inMemMeta?.runtimeBackend ?? dbMeta.runtimeBackend ?? 'builtin',
+          ...((inMemMeta?.targetAgent ?? dbMeta.targetAgent)
+            ? { target_agent: inMemMeta?.targetAgent ?? dbMeta.targetAgent }
+            : {}),
+          ...((inMemMeta?.expectedRecipients ?? dbMeta.expectedRecipients)
+            ? {
+                expected_recipients: [
+                  ...(inMemMeta?.expectedRecipients ?? dbMeta.expectedRecipients ?? []),
+                ],
+              }
+            : {}),
+          ...((inMemMeta?.expectedSites ?? dbMeta.expectedSites)
+            ? { expected_sites: [...(inMemMeta?.expectedSites ?? dbMeta.expectedSites ?? [])] }
+            : {}),
+          max_rounds: existing.max_rounds,
+          max_cost_usd: existing.max_cost_usd,
+        },
+        {
+          threadId: existing.thread_id,
+          traceId: existing.trace_id,
+          lane: existing.lane ?? 'interactive',
+          originChannel: inMemMeta?.originChannel ?? dbMeta.originChannel,
+        },
+      );
+      if (!spawned.ok || !spawned.run_id) {
+        return { ok: false, error: spawned.error ?? 'Failed to redo subagent run.' };
+      }
+      if (existing.status === 'interrupted') {
+        try {
+          this.deps.runStore.transitionRun(existing.id, 'cancelled', { reason: 'redone' });
+        } catch {
+          // Ignore if already terminal.
+        }
+      }
+      return {
+        ok: true,
+        status: 'running',
+        run_id: spawned.run_id,
+        source_run_id: existing.id,
+        mode: 'redo',
+      };
+    }
+
+    if (existing.status !== 'paused' && existing.status !== 'interrupted') {
+      return {
+        ok: false,
+        error: `Task is ${existing.status} and cannot be resumed.`,
+      };
+    }
+
+    const res = await this.resumeSubagentInternal(existing, {
+      reason: input.reason ?? 'user_resumed',
+      instruction: input.instruction,
+    });
+    if (!res.ok) return { ok: false, error: res.error };
+    return {
+      ok: true,
+      status: 'running',
+      run_id: existing.id,
+      source_run_id: existing.id,
+      mode: 'resume',
+    };
   }
 
   async manageSubagents(
@@ -1826,7 +2783,17 @@ export class MainAgentLoopFacade {
     const apiProtocol = params.apiProtocol ?? modelMeta.apiProtocol;
     const modelCapabilities = params.modelCapabilities ?? modelMeta.capabilities;
 
-    const factoryTools =
+    const spillDir =
+      this.deps.spillDir ??
+      join(resolve(this.deps.workspaceRoot), SHARED_WORKSPACE_TOOL_OUTPUTS_REL);
+    const mediaScratchDir =
+      this.deps.mediaScratchDir ??
+      join(resolve(this.deps.workspaceRoot), SHARED_WORKSPACE_MEDIA_SCRATCH_REL);
+    const visionFallbackModel =
+      this.deps.visionFallbackModel ??
+      createVisionFallbackPortFromGateway(this.deps.gateway, params.traceId);
+
+    const factoryTools = unpackWorkspaceToolsFactoryResult(
       this.deps.workspaceToolsFactory?.({
         role: 'main',
         threadId: params.threadId,
@@ -1835,7 +2802,20 @@ export class MainAgentLoopFacade {
         readOnlyWorkspace: false,
         sandboxAvailable,
         inboundEmail,
-      }) ?? {};
+        abortSignal: params.abortSignal,
+        onPendingVisualObservation: params.onPendingVisualObservation,
+        apiProtocol,
+        modelCapabilities,
+        spillDir,
+        mediaScratchDir,
+        libraryReader: this.deps.libraryReader,
+        pdfTextExtractor: this.deps.pdfTextExtractor,
+        localAsrRunner: this.deps.localAsrRunner,
+        ffprobeRunner: this.deps.ffprobeRunner,
+        ffmpegKeyframesRunner: this.deps.ffmpegKeyframesRunner,
+        visionFallbackModel,
+      }),
+    ).tools;
 
     const subagentTools = createMainSubagentToolSet(this.subagentRuntime, {
       threadId: params.threadId,
@@ -1845,37 +2825,32 @@ export class MainAgentLoopFacade {
       onToolExecuted: params.onToolExecuted,
     });
 
-    const spillDir =
-      this.deps.spillDir ??
-      join(resolve(this.deps.workspaceRoot), SHARED_WORKSPACE_TOOL_OUTPUTS_REL);
-    const mediaScratchDir =
-      this.deps.mediaScratchDir ??
-      join(resolve(this.deps.workspaceRoot), SHARED_WORKSPACE_MEDIA_SCRATCH_REL);
-
-    const unifiedReadTool = createUnifiedReadTool({
-      workspaceRoot: this.deps.workspaceRoot,
-      dataDir: this.deps.dataDir,
-      db: this.deps.db,
-      spillDir,
-      mediaScratchDir,
-      modelCapabilities,
-      apiProtocol,
-      libraryReader: this.deps.libraryReader,
-      pdfTextExtractor: this.deps.pdfTextExtractor,
-      localAsrRunner: this.deps.localAsrRunner,
-      ffprobeRunner: this.deps.ffprobeRunner,
-      ffmpegKeyframesRunner: this.deps.ffmpegKeyframesRunner,
-      visionFallbackModel:
-        this.deps.visionFallbackModel ??
-        createVisionFallbackPortFromGateway(this.deps.gateway, params.traceId),
-      onPendingVisualObservation: params.onPendingVisualObservation,
-      abortSignal: params.abortSignal,
-    });
+    // Keep ONE canonical `read` tool from `workspaceToolsFactory` (`createFsTools`) sharing
+    // `state.readHashes`, `workspaceDir`, `onPendingVisualObservation`, and live `abortSignal`.
+    const canonicalReadTool =
+      factoryTools['read'] ??
+      createUnifiedReadTool({
+        workspaceRoot: this.deps.workspaceRoot,
+        dataDir: this.deps.dataDir,
+        db: this.deps.db,
+        spillDir,
+        mediaScratchDir,
+        modelCapabilities,
+        apiProtocol,
+        libraryReader: this.deps.libraryReader,
+        pdfTextExtractor: this.deps.pdfTextExtractor,
+        localAsrRunner: this.deps.localAsrRunner,
+        ffprobeRunner: this.deps.ffprobeRunner,
+        ffmpegKeyframesRunner: this.deps.ffmpegKeyframesRunner,
+        visionFallbackModel,
+        onPendingVisualObservation: params.onPendingVisualObservation,
+        abortSignal: params.abortSignal,
+      });
 
     const assembled: ToolSet = {};
     for (const name of allowedNames) {
       if (name === 'read') {
-        assembled[name] = unifiedReadTool;
+        assembled[name] = canonicalReadTool;
         continue;
       }
       if (name === 'mcp') {

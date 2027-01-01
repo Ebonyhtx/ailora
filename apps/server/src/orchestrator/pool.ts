@@ -31,6 +31,7 @@ export class ConcurrentRunPool {
     private readonly signalBus: RouterSignalBus,
     readonly maxConcurrency = 3,
     private readonly onSlotAvailable?: (() => void) | undefined,
+    private readonly shouldSkipRun?: ((run: RunRow) => boolean) | undefined,
   ) {}
 
   activeCount(): number {
@@ -111,9 +112,11 @@ export class ConcurrentRunPool {
          WHERE status = 'queued' OR (status = 'running' AND lease_owner = 'resume_pending')
          ORDER BY created_at ASC LIMIT ?`,
       )
-      .all(availableSlots) as unknown as RunRow[];
+      .all(availableSlots * 4) as unknown as RunRow[];
 
-    const toRun = queued.filter((r) => !this.activeControllers.has(r.id));
+    const toRun = queued
+      .filter((r) => !this.activeControllers.has(r.id) && !this.shouldSkipRun?.(r))
+      .slice(0, availableSlots);
     if (toRun.length === 0) return 0;
 
     await Promise.all(
@@ -168,12 +171,14 @@ export class ConcurrentRunPool {
           // interrupted executor is still unwinding. Once the slot is actually free,
           // nudge the host to drain it (and any queued work waiting on this slot).
           try {
-            const pending = this.db
+            const pendingRows = this.db
               .prepare(
-                "SELECT 1 AS found FROM runs WHERE status = 'queued' OR (status = 'running' AND lease_owner = 'resume_pending') LIMIT 1",
+                "SELECT * FROM runs WHERE status = 'queued' OR (status = 'running' AND lease_owner = 'resume_pending') LIMIT 16",
               )
-              .get() as { found: number } | undefined;
-            if (pending) this.onSlotAvailable?.();
+              .all() as unknown as RunRow[];
+            if (pendingRows.some((r) => !this.shouldSkipRun?.(r))) {
+              this.onSlotAvailable?.();
+            }
           } catch {
             // Non-fatal if DB closed during shutdown
           }

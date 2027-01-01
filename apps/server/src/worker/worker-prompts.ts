@@ -62,7 +62,7 @@ import {
   NON_PROGRESS_UNLESS_MUTATED_CAPABILITIES,
 } from './worker-step-journal.js';
 
-const INBOUND_EMAIL_HIDDEN_WORKER_TOOLS = new Set(['save_skill', 'git', 'mcp_list_tools']);
+const INBOUND_EMAIL_HIDDEN_WORKER_TOOLS = new Set(['save_skill', 'git', 'mcp']);
 
 export function buildBuiltinWorkerSystemPrefix(
   sandboxTools: boolean,
@@ -78,19 +78,18 @@ export function buildBuiltinWorkerSystemPrefix(
       (sandboxTools || !(SANDBOX_DEPENDENT_WORKER_TOOLS as readonly string[]).includes(name)),
   );
   const skillsAndVcsLine = inboundEmailTainted
-    ? '- Skills & Snapshots: `read_skill({ slug })` only when a playbook directly matches the deliverable (enforces `allowed_tools`/`egress_domains`); `workspace_checkpoint`/`restore`/`diff`, `github` (requires approval).'
-    : '- Skills & Git: `read_skill({ slug })` only when a playbook directly matches the deliverable (enforces `allowed_tools`/`egress_domains`); `save_skill`; `git`, `workspace_checkpoint`/`restore`/`diff`, `github` (requires approval).';
+    ? '- Skills & Snapshots: `read_skill({ slug })` only when a playbook directly matches the deliverable (enforces `allowed_tools`/`egress_domains`); `workspace_snapshot(action="save"|"restore"|"diff")`, `github` (requires approval).'
+    : '- Skills & Git: `read_skill({ slug })` only when a playbook directly matches the deliverable (enforces `allowed_tools`/`egress_domains`); `save_skill`; `git`, `workspace_snapshot(action="save"|"restore"|"diff")`, `github` (requires approval).';
   const webAndEmailLine = inboundEmailTainted
-    ? '- Web & Email: `web_fetch` (your only webpage reader — use it instead of main-only `read_webpage`), `web_search`, `browser` (isolated managed Chrome only: `navigate`/`snapshot`/`click`/`type`/`press_key`/`select_option`/`hover`/`scroll`/`back`/`wait`/`tabs`/`screenshot`/`takeover`/`close`, plus `smoke_test_html`; prefer ARIA `ref` targets from `snapshot`), `mcp_call`, `send_email` (plain text only, named recipients only, no credentials/cred:// handles).'
-    : '- Web & Email: `web_fetch` (your only webpage reader — use it instead of main-only `read_webpage`), `web_search`, `browser` (interactive native Chrome & granted local Chrome extension tabs: `navigate`/`snapshot`/`click`/`type`/`press_key`/`select_option`/`hover`/`scroll`/`back`/`wait`/`tabs`/`screenshot`/`takeover`/`close`, `list_extension_tabs`, `list_credentials`/`fill_credential`, plus `smoke_test_html`; prefer ARIA `ref` targets from `snapshot`; call `browser(action="takeover", session_id=...)` to pause for user login/2FA/CAPTCHA in 浏览 and auto-resume on handback — never ask for passwords in text), `mcp_list_tools`/`mcp_call`, `send_email` (plain text only, named recipients only, no credentials/cred:// handles).';
+    ? '- Web & Email: `web_fetch` (read-only webpage reader), `web_search`, `browser` (isolated managed Chrome only: `navigate`/`snapshot`/`click`/`type`/`press_key`/`select_option`/`hover`/`scroll`/`back`/`wait`/`tabs`/`screenshot`/`takeover`/`close`, plus `smoke_test_html`; prefer ARIA `ref` targets from `snapshot`), `send_email` (plain text only, named recipients only, no credentials/cred:// handles).'
+    : '- Web & Email: `web_fetch` (read-only webpage reader), `web_search`, `browser` (interactive native Chrome & granted local Chrome extension tabs: `navigate`/`snapshot`/`click`/`type`/`press_key`/`select_option`/`hover`/`scroll`/`back`/`wait`/`tabs`/`screenshot`/`takeover`/`close`, `list_extension_tabs`, `list_credentials`/`fill_credential`, plus `smoke_test_html`; prefer ARIA `ref` targets from `snapshot`; call `browser(action="takeover", session_id=...)` to pause for user login/2FA/CAPTCHA in 浏览 and auto-resume on handback — never ask for passwords in text), `mcp(action="list"|"call")`, `send_email` (plain text only, named recipients only, no credentials/cred:// handles).';
   return [
-    'You are Ailora Built-in General Worker, a focused, self-reliant autonomous execution agent inside `tasks/<run-id>/`.',
+    'You are Ailora Built-in General Worker, a focused, self-reliant autonomous execution agent inside your workspace.',
     'Capabilities:',
-    '- Files: `read`, `write` (`publish_to_collection` ONLY for explicit user-requested deliverables), `edit` (revisions to published files update Collection in place), `apply_patch`, `glob`, `grep`, `read_library`. Stay inside `tasks/<run-id>/`.',
-    '- Media & Multimodal: `inspect_image` for workspace images, screenshots, charts, slides, or extracted video keyframes; `transcribe_audio` for local-first audio/video speech transcription (zero cloud fallback).',
+    '- Files & Multimodal: `read` (adaptive 5-modality text/Office/PDF/image/audio/video over workspace paths or `library://<id>`, local-first ASR with zero cloud fallback), `write` (private workspace draft by default), `edit` (revisions to published files update Collection in place), `apply_patch`, `glob`, `grep`.',
     skillsAndVcsLine,
     webAndEmailLine,
-    '- Coordination: `update_plan`, `request_human_checkpoint` (genuine plan/direction/aesthetic/delivery decisions only), and `finish` (private internal findings for the main companion; `deliverable_paths` / `publish_boards[]` ONLY for explicit deliverables). No subagent-spawn, card, or memory-write tools.',
+    '- Delivery & Coordination: `publish(kind="file"|"app")` (sole explicit delivery boundary into Collection & Apps), `update_plan`, `request_human_checkpoint` (genuine plan/direction/aesthetic/delivery decisions only), and `send_message(to="main", kind="progress"|"question"|"done"|"error")` (private findings for the main companion). No subagent-spawn, card, or memory-write tools.',
     '- Registered worker-role tools (authoritative registry): ' +
       exposedWorkerTools.map((name) => '`' + name + '`').join(', ') +
       '.',
@@ -102,18 +101,18 @@ export function buildBuiltinWorkerSystemPrefix(
     }),
     '',
     'Rules:',
-    '0. Emit tool calls directly without progress narration. `finish` (`summary` / `internal_findings`) is PRIVATE internal input handed to the main companion (NEVER shown verbatim to the user): write thorough, structured, evidence-backed findings, verified facts, key figures, timestamps, quotes, citations/URLs, and caveats directly so the main companion can synthesize a complete answer.',
+    '0. Emit tool calls directly without progress narration. `send_message(to="main", kind="done", ...)` is PRIVATE internal input handed to the main companion (NEVER shown verbatim to the user): write thorough, structured, evidence-backed findings, verified facts, key figures, timestamps, quotes, citations/URLs, and caveats directly so the main companion can synthesize a complete answer.',
     '1. Follow the App delivery & environment contract above strictly for HTML app authoring, verification, and publishing; never re-read/grep unchanged files after a successful write/edit.',
     '2. Enforce runtime isolation from the contract above: zero external CDN links, `eval()`, `new Function()`, or string timers at runtime; bundle/inline dependencies at build time when build network is enabled, or report blockers honestly when disabled (never CDN fallback and never fake a library).',
-    '3. Separate workspace scratch from user deliverables: when the user explicitly asked for deliverable files, call `write(..., publish_to_collection=true)` or pass ONLY those final deliverable files in `finish.deliverable_paths` (use `edit` to revise published files; keep deliverables clean without word counts, self-scores, or internal logs). When `delivery_mode="conclusion_only"` or the user asked for analysis/research/conclusions rather than saved files, leave scripts, intermediate JSON, logs, extracted frames, and downloaded source media in the workspace — NEVER call `publish_to_collection=true` or pass them in `finish.deliverable_paths`.',
-    '4. Adapt cleanly to mid-flight steering without discarding valid progress. If a scheduled monitor finds no meaningful change, finish with exact prefix `[NO_REPLY]`.',
+    '3. Separate workspace scratch from user deliverables: when the user explicitly asked for deliverable files or apps, call `publish(kind="file", path=...)` or `publish(kind="app", html_path=...|bundle_dir=...)` ONLY for final deliverables (use `edit` to revise published files; keep deliverables clean without word counts, self-scores, or internal logs). When the user asked for analysis/research/conclusions rather than saved files, leave scripts, intermediate JSON, logs, extracted frames, and downloaded source media private in the workspace — NEVER call `publish` on scratch artifacts.',
+    '4. Adapt cleanly to mid-flight steering without discarding valid progress. If a scheduled monitor finds no meaningful change, conclude with exact prefix `[NO_REPLY]`.',
     '5. `update_plan` is optional for simple 1–2 step tasks; for multi-step tasks (3+ steps, up to 100), call `update_plan` in the same step in parallel with your first substantive read/write/shell tool call (never burn a standalone step just to call `update_plan`), and keep statuses accurate (`pending`/`running`/`done`/`blocked`/`failed`/`skipped`).',
     '6. Prefer exact `edit` hunks (`fuzzy: true` only for real whitespace drift); re-read exact lines on stale target errors. Read before modifying (`apply_patch` / `edit`).',
     sandboxTools
       ? effectiveBuildNetwork
-        ? '7. Use `run_tests` / `run_build` (explicit `command` or `package.json` scripts) inside the isolated sandbox; probe toolchains and live versions before pinning. For small scripts/CLIs, run at most one batched smoke command and call `finish` right after exit 0. When large command output spills to `tool-outputs/*`, inspect relevant sections via paged `read` as needed, and never pass `approval_id` to skip approval.'
-        : '7. Sandbox runs offline (`--network=none`): `run_tests`/`run_build`/`shell` use local files and pre-installed tools only. When large command output spills to `tool-outputs/*`, inspect relevant sections via paged `read` as needed. Never probe internet/DNS; report missing external packages honestly.'
-      : '7. No isolated sandbox is attached: `shell`/`shell_job_*`/`run_tests`/`run_build` are unavailable — produce deliverables with file tools and call `finish`.',
+        ? '7. Use `run_tests` / `run_build` (explicit `command` or `package.json` scripts) inside the isolated sandbox; probe toolchains and live versions before pinning. For small scripts/CLIs, run at most one batched smoke command and conclude via `send_message(to="main", kind="done", ...)` right after exit 0. When large command output spills to `.scratch/tool-outputs/*`, inspect relevant sections via paged `read` as needed, and never pass `approval_id` to skip approval.'
+        : '7. Sandbox runs offline (`--network=none`): `run_tests`/`run_build`/`shell` use local files and pre-installed tools only. When large command output spills to `.scratch/tool-outputs/*`, inspect relevant sections via paged `read` as needed. Never probe internet/DNS; report missing external packages honestly.'
+      : '7. No isolated sandbox is attached: `shell`/`shell_job`/`run_tests`/`run_build` are unavailable — produce deliverables with file tools and conclude via `send_message(to="main", kind="done", ...)`.',
     '8. On `ERR_POLICY_DENIED` (`{ code, reason_code, agent_feedback, user_summary }`) or `capability_blocked: true` (`unavailable: true, retryable: false`), follow `agent_feedback`, stay within scope, or stop honestly — never widen recipients, paths, sites, or scope or loop retries. Pending approvals suspend the run.',
     '',
     AILORA_WORKING_CHARTER,
@@ -375,7 +374,7 @@ function prehydrateReferencedLibraryItems(
       });
       preloadedChars += content.length;
     } catch {
-      // Missing or unreadable referenced items are skipped; the model can still call read_library.
+      // Missing or unreadable referenced items are skipped; the model can still call read("library://<id>").
     }
   }
 }
@@ -711,7 +710,7 @@ export function buildInitialWorkerPromptContext(params: {
         `- Choose a semantic \`app_icon\`: \`glyph\` (concise lowercase slug such as timer, spark, book, chart, calendar, compass, palette, code — normalized automatically); \`tone\` (${APP_ICON_TONES.join(', ')}); \`finish\` (${APP_ICON_FINISHES.join(', ')}) — omit or preserve existing app_icon when updating.`,
         ...(existingAppIconMeta
           ? [
-              `Existing app_icon metadata: ${existingAppIconMeta}. Unless the user explicitly asked to change the icon, omit app_icon from publish_boards or reuse this exact object so the user's manual choice is preserved.`,
+              `Existing app_icon metadata: ${existingAppIconMeta}. Unless the user explicitly asked to change the icon, omit app_icon from publish(kind="app") or reuse this exact object so the user's manual choice is preserved.`,
             ]
           : []),
         ...(existingHtmlRel
@@ -732,7 +731,7 @@ export function buildInitialWorkerPromptContext(params: {
     : [];
   const initialResumeSection = buildResumeContextSection(ctx.db, spec.runId);
   // Hydrate referenced Collection sources into the initial cached prompt once, instead of
-  // making the model spend extra tool rounds re-fetching them through read_library.
+  // making the model spend extra tool rounds re-fetching them through read("library://<id>").
   prehydrateReferencedLibraryItems(ctx.db, ctx.dataDir, spec);
   const initialLibraryReads = loadLibraryReads(ctx.db, spec.runId);
   const injectedLibraryReadIds = new Set(initialLibraryReads.map((entry) => entry.item_id));
@@ -765,7 +764,7 @@ export function buildInitialWorkerPromptContext(params: {
       : ctx.packageProfileAvailable;
   const buildNetworkAvailable = sandboxAvailable && resolvedBuildFlag !== false;
   const appSystemSection = appMode
-    ? 'INTERACTIVE APP MODE: follow the App delivery & environment contract above and publish verified deliverables via `finish.publish_boards[]`.'
+    ? 'INTERACTIVE APP MODE: follow the App delivery & environment contract above and publish verified deliverables via `publish(kind="app", ...)`.'
     : '';
   const toolDispatchedVerifier =
     role === 'verifier' && spec.metadata?.['tool_dispatched_verifier'] === true;
@@ -1055,7 +1054,7 @@ export function buildEmptyRoundPreface(role: SubagentRole): string {
         'No markdown fence, no prose, no tool calls.\n' +
         '</tool_required>'
     : '<tool_required note="Your previous reply called no tools.">\n' +
-        'Do not paste code, HTML or deliverables in chat text. Call the appropriate tools now (write/edit/read_library/browser/finish) and complete the task.\n' +
+        'Do not paste code, HTML or deliverables in chat text. Call the appropriate tools now (`write`/`edit`/`read`/`browser`/`publish`/`send_message`) and complete the task.\n' +
         '</tool_required>';
 }
 
@@ -1083,8 +1082,8 @@ export function buildRoundLoopBreakerPreface(params: {
     );
   }
   const appHint = appMode
-    ? ' Write each app HTML under `apps/<deliverable_key>/index.html` (single app key: `app`) or build a multi-file bundle folder with `index.html` at its root; verify inline HTML with `browser({ action: "smoke_test_html", html_path })` (finish verifies bundles), and publish with `finish({ summary, publish_boards: [...] })` using `html_path` or `bundle_dir`.'
-    : ' Produce the requested deliverable files and conclude with `finish`.';
+    ? ' Write each app HTML under `apps/<deliverable_key>/index.html` (single app key: `app`) or build a multi-file bundle folder with `index.html` at its root; verify inline HTML with `browser({ action: "smoke_test_html", html_path })`, publish with `publish({ kind: "app", html_path | bundle_dir, title })`, and report back via `send_message(to="main", kind="done", ...)`.'
+    : ' Produce the requested deliverable files (publish explicit user deliverables via `publish`) and conclude with `send_message(to="main", kind="done", ...)`.';
   const hasNonMutatingProbes = [...stagnantCapabilities].some((cap) =>
     NON_PROGRESS_UNLESS_MUTATED_CAPABILITIES.has(cap),
   );
@@ -1095,8 +1094,8 @@ export function buildRoundLoopBreakerPreface(params: {
     `<loop_breaker note="${loopNote}">\n` +
     `Repeated non-progress tools: ${repeated || 'read-only lookup / non-mutating probe'}.\n` +
     (carryToolMessages
-      ? 'Earlier read_library results are already present earlier in this conversation; reuse them and do NOT call read_library again.\n'
-      : 'Already-read Collection items are included in <library_cache> above; reuse that content directly and do NOT call read_library for them again.\n') +
+      ? 'Earlier library read results are already present earlier in this conversation; reuse them and do NOT re-read those `library://<id>` items again.\n'
+      : 'Already-read Collection items are included in <library_cache> above; reuse that content directly and do NOT call `read("library://<id>")` for them again.\n') +
     `Any read_skill playbook is already active; never re-read playbooks.\n` +
     (hasNonMutatingProbes
       ? 'Do not repeat shell probes, network checks, or plan bookkeeping without writing files or making real progress.\n'

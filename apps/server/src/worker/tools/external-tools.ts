@@ -26,7 +26,7 @@ import { verifyInteractiveAppHtml } from '../skills/interactive-app.js';
 import type { WorkerToolsContext } from './context.js';
 
 const LOCAL_BROWSER_SSRF_RECOVERY_HINT =
-  'Browser navigation to local/private/file URLs (localhost, 127.0.0.1, file://) is blocked by SSRF policy. To test a local HTML deliverable, call browser({ action: "smoke_test_html", html_path: "apps/<key>/index.html" }) for single-file HTML, or call finish({ summary, publish_boards: [{ bundle_dir: "<dir>", ... }] }) to verify and publish a multi-file app bundle.';
+  'Browser navigation to local/private/file URLs (localhost, 127.0.0.1, file://) is blocked by SSRF policy. To test a local HTML deliverable, call browser({ action: "smoke_test_html", html_path: "apps/<key>/index.html" }) for single-file HTML, or call publish({ kind: "app", bundle_dir: "<dir>", title: "..." }) to verify and publish a multi-file app bundle.';
 
 function isLocalOrPrivateBrowserUrl(urlStr: string): boolean {
   if (isPrivateOrLocalHostname(urlStr)) return true;
@@ -333,9 +333,20 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
           };
         }
         const isInboundEmailOrigin = effectiveOriginChannel === 'inbound_email';
+        const metadataExpectedRecipients = Array.isArray(spec.metadata?.['expected_recipients'])
+          ? normalizeEmailRecipientList([
+              (spec.metadata['expected_recipients'] as unknown[]).filter(
+                (entry): entry is string => typeof entry === 'string',
+              ),
+            ])
+          : [];
         const expectedRecipients = isInboundEmailOrigin
           ? new Set<string>()
-          : new Set(ctx.expectedRecipients ?? []);
+          : new Set(
+              ctx.expectedRecipients && ctx.expectedRecipients.length > 0
+                ? ctx.expectedRecipients
+                : metadataExpectedRecipients,
+            );
         const externalRecipients = recipients.filter(
           (recipient) => !expectedRecipients.has(recipient),
         );
@@ -702,8 +713,8 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
               : {}),
             next_action: verified.ok
               ? browserUnavailable
-                ? 'Offline static verification passed (browser unavailable). Call finish now; do not retry smoke_test_html or re-read the HTML.'
-                : 'Smoke test passed. Call finish with publish_boards now; do not re-read or re-run this check unless the file changed.'
+                ? 'Offline static verification passed (browser unavailable). Publish via publish({ kind: "app", html_path, title }) and report back via send_message(to="main", kind="done", ...); do not retry smoke_test_html or re-read the HTML.'
+                : 'Smoke test passed. Publish via publish({ kind: "app", html_path, title }) now; do not re-read or re-run this check unless the file changed.'
               : 'Fix the reported errors, then re-run smoke_test_html.',
           };
         }
@@ -920,7 +931,7 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
             error_code: 'ERR_SSRF_BLOCKED',
             error: LOCAL_BROWSER_SSRF_RECOVERY_HINT,
             next_action:
-              'Use browser(action="smoke_test_html", html_path=...) for single-file HTML or finish(publish_boards=[{ bundle_dir, ... }]) for multi-file app bundles instead of navigating to localhost/127.0.0.1/file://.',
+              'Use browser(action="smoke_test_html", html_path=...) for single-file HTML or publish(kind="app", bundle_dir=...) for multi-file app bundles instead of navigating to localhost/127.0.0.1/file://.',
           };
         }
         const wrapTabsForModel = (
@@ -1206,7 +1217,7 @@ export function createExternalTools(toolsCtx: WorkerToolsContext): ToolSet {
               ? {
                   error_code: 'ERR_SSRF_BLOCKED',
                   next_action:
-                    'Use browser(action="smoke_test_html", html_path=...) for single-file HTML or finish(publish_boards=[{ bundle_dir, ... }]) for multi-file app bundles.',
+                    'Use browser(action="smoke_test_html", html_path=...) for single-file HTML or publish(kind="app", bundle_dir=...) for multi-file app bundles.',
                 }
               : {}),
             ...(code === 'ERR_APPROVAL_REQUIRED' ? { needs_approval: true } : {}),

@@ -802,7 +802,6 @@ describe('Fix 3 ModelGateway: completed-step partial_response_messages snapshot'
                           input: JSON.stringify({
                             path: 'win-step1.md',
                             content: '# Step 1\n',
-                            publish_to_collection: true,
                           }),
                         },
                         {
@@ -827,7 +826,6 @@ describe('Fix 3 ModelGateway: completed-step partial_response_messages snapshot'
                         input: JSON.stringify({
                           path: 'win-step2.md',
                           content: '# Step 2\n',
-                          publish_to_collection: true,
                         }),
                       },
                       {
@@ -924,12 +922,17 @@ describe('Fix 3 ModelGateway: completed-step partial_response_messages snapshot'
         expect(err.details?.['partial_response_messages']).toBeUndefined();
         expect(doStreamCalls).toBe(2);
         expect(onClear).toHaveBeenCalledTimes(1);
-        // Step 2's tool executed strictly once — zero replay.
-        expect(publishLibraryItem).toHaveBeenCalledTimes(2);
-        expect(publishedPaths).toEqual([
-          `${workspaceSubdir}/win-step1.md`,
-          `${workspaceSubdir}/win-step2.md`,
-        ]);
+        // Step 2's tool executed strictly once — zero replay (and write never bypasses publish).
+        expect(publishLibraryItem).toHaveBeenCalledTimes(0);
+        expect(publishedPaths).toEqual([]);
+        const writeMetaRows = env.db
+          .prepare(
+            "SELECT meta_json FROM run_steps WHERE run_id = ? AND capability = 'worker.write' ORDER BY step_index ASC",
+          )
+          .all(run.id) as Array<{ meta_json: string }>;
+        expect(
+          writeMetaRows.map((r) => (JSON.parse(r.meta_json) as { path?: string }).path),
+        ).toEqual(['win-step1.md', 'win-step2.md']);
         const writeSteps = env.db
           .prepare(
             "SELECT COUNT(*) AS n FROM run_steps WHERE run_id = ? AND capability = 'worker.write'",
@@ -1079,7 +1082,6 @@ describe('Fix 3 ModelGateway: completed-step partial_response_messages snapshot'
                         input: JSON.stringify({
                           path: 'step1-only.md',
                           content: '# Step 1 only\n',
-                          publish_to_collection: true,
                         }),
                       },
                       {
@@ -1138,7 +1140,15 @@ describe('Fix 3 ModelGateway: completed-step partial_response_messages snapshot'
         expect(err.details?.['partial_response_messages']).toBeUndefined();
         expect(doStreamCalls).toBe(1);
         expect(onClear).toHaveBeenCalledTimes(1);
-        expect(publishLibraryItem).toHaveBeenCalledTimes(1);
+        expect(publishLibraryItem).toHaveBeenCalledTimes(0);
+        const step1MetaRows = env.db
+          .prepare(
+            "SELECT meta_json FROM run_steps WHERE run_id = ? AND capability = 'worker.write' ORDER BY step_index ASC",
+          )
+          .all(run.id) as Array<{ meta_json: string }>;
+        expect(
+          step1MetaRows.map((r) => (JSON.parse(r.meta_json) as { path?: string }).path),
+        ).toEqual(['step1-only.md']);
         const writeSteps = env.db
           .prepare(
             "SELECT COUNT(*) AS n FROM run_steps WHERE run_id = ? AND capability = 'worker.write'",
@@ -1391,7 +1401,6 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
                         input: JSON.stringify({
                           path: 'notes.md',
                           content: '# Recovered Note\nSaved once.\n',
-                          publish_to_collection: true,
                         }),
                       },
                       {
@@ -1476,8 +1485,16 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
       expect(streamCalls).toBe(3);
       expect(onClearLiveActivity).toHaveBeenCalledTimes(1);
 
-      // Step 1 tool executed strictly ONCE (no replay, no duplicate write or library publish).
-      expect(publishLibraryItem).toHaveBeenCalledTimes(1);
+      // Step 1 tool executed strictly ONCE (no replay, and write never bypasses publish).
+      expect(publishLibraryItem).toHaveBeenCalledTimes(0);
+      const notesMetaRows = env.db
+        .prepare(
+          "SELECT meta_json FROM run_steps WHERE run_id = ? AND capability = 'worker.write' ORDER BY step_index ASC",
+        )
+        .all(run.id) as Array<{ meta_json: string }>;
+      expect(notesMetaRows.map((r) => (JSON.parse(r.meta_json) as { path?: string }).path)).toEqual(
+        ['notes.md'],
+      );
       const writeSteps = env.db
         .prepare(
           "SELECT COUNT(*) AS n FROM run_steps WHERE run_id = ? AND capability = 'worker.write'",
@@ -1725,7 +1742,6 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
                           input: JSON.stringify({
                             path: 'step1.md',
                             content: '# Step 1\n',
-                            publish_to_collection: true,
                           }),
                         },
                         {
@@ -1750,7 +1766,6 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
                         input: JSON.stringify({
                           path: 'step2.md',
                           content: '# Step 2\n',
-                          publish_to_collection: true,
                         }),
                       },
                       {
@@ -1812,11 +1827,16 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
         expect(doStreamCalls).toBe(2);
         expect(onClear).toHaveBeenCalledTimes(1);
         // Neither Step 1's write nor Step 2's write executed more than once.
-        expect(publishLibraryItem).toHaveBeenCalledTimes(2);
-        expect(publishedPaths).toEqual([
-          `${workspaceSubdir}/step1.md`,
-          `${workspaceSubdir}/step2.md`,
-        ]);
+        expect(publishLibraryItem).toHaveBeenCalledTimes(0);
+        expect(publishedPaths).toEqual([]);
+        const openMetaRows = env.db
+          .prepare(
+            "SELECT meta_json FROM run_steps WHERE run_id = ? AND capability = 'worker.write' ORDER BY step_index ASC",
+          )
+          .all(run.id) as Array<{ meta_json: string }>;
+        expect(
+          openMetaRows.map((r) => (JSON.parse(r.meta_json) as { path?: string }).path),
+        ).toEqual(['step1.md', 'step2.md']);
         const writeSteps = env.db
           .prepare(
             "SELECT COUNT(*) AS n FROM run_steps WHERE run_id = ? AND capability = 'worker.write'",
@@ -1935,7 +1955,6 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
                         input: JSON.stringify({
                           path: 'part1.md',
                           content: '# Part 1\nStep 1 output.\n',
-                          publish_to_collection: true,
                         }),
                       },
                       {
@@ -1961,7 +1980,6 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
                         input: JSON.stringify({
                           path: 'part2.md',
                           content: '# Part 2\nStep 2 output.\n',
-                          publish_to_collection: true,
                         }),
                       },
                       {
@@ -2052,11 +2070,16 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
       expect(streamCalls).toBe(4);
       expect(onClearLiveActivity).toHaveBeenCalledTimes(1);
       // Both Step 1 and Step 2 write tools invoked strictly 1x each.
-      expect(publishLibraryItem).toHaveBeenCalledTimes(2);
-      expect(publishedPaths).toEqual([
-        `${workspaceSubdir}/part1.md`,
-        `${workspaceSubdir}/part2.md`,
-      ]);
+      expect(publishLibraryItem).toHaveBeenCalledTimes(0);
+      expect(publishedPaths).toEqual([]);
+      const cumulMetaRows = env.db
+        .prepare(
+          "SELECT meta_json FROM run_steps WHERE run_id = ? AND capability = 'worker.write' ORDER BY step_index ASC",
+        )
+        .all(run.id) as Array<{ meta_json: string }>;
+      expect(cumulMetaRows.map((r) => (JSON.parse(r.meta_json) as { path?: string }).path)).toEqual(
+        ['part1.md', 'part2.md'],
+      );
       const writeSteps = env.db
         .prepare(
           "SELECT COUNT(*) AS n FROM run_steps WHERE run_id = ? AND capability = 'worker.write'",
@@ -2138,7 +2161,6 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
                           input: JSON.stringify({
                             path: fileName,
                             content: `# Recovered ${statusCode}\n`,
-                            publish_to_collection: true,
                           }),
                         },
                         {
@@ -2244,7 +2266,15 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
         expect(result.status).toBe('completed');
         expect(streamCalls).toBe(3);
         expect(onClearLiveActivity).toHaveBeenCalledTimes(1);
-        expect(publishLibraryItem).toHaveBeenCalledTimes(1);
+        expect(publishLibraryItem).toHaveBeenCalledTimes(0);
+        const rateMetaRows = env.db
+          .prepare(
+            "SELECT meta_json FROM run_steps WHERE run_id = ? AND capability = 'worker.write' ORDER BY step_index ASC",
+          )
+          .all(run.id) as Array<{ meta_json: string }>;
+        expect(
+          rateMetaRows.map((r) => (JSON.parse(r.meta_json) as { path?: string }).path),
+        ).toEqual([fileName]);
         expect(observedErrors).toHaveLength(1);
         expect(observedErrors[0]).toBeInstanceOf(AiloraError);
         const rateErr = observedErrors[0] as AiloraError;
@@ -2488,7 +2518,6 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
                         input: JSON.stringify({
                           path: 'usage1.md',
                           content: '# Usage 1\n',
-                          publish_to_collection: true,
                         }),
                       },
                       {
@@ -2514,7 +2543,6 @@ describe('Fix 3 BuiltinGeneralWorkerAdapter: empty-workspace fact & bounded oute
                         input: JSON.stringify({
                           path: 'usage2.md',
                           content: '# Usage 2\n',
-                          publish_to_collection: true,
                         }),
                       },
                       {

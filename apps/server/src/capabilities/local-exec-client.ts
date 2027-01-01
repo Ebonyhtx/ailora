@@ -1,9 +1,9 @@
 /**
  * Zero-Docker Local Workspace Execution Client (ADR-0096).
  *
- * Satisfies `SandboxClientLike` so workers and the clean-room evaluator can run builds,
+ * Satisfies `SandboxClientLike` so main and subagents can run builds,
  * install open-source dependencies (`npm`, `pnpm`, `pip`, `git`, `vite`, `esbuild`, etc.),
- * and execute tests directly inside `<dataDir>/tasks/<run-id>` without Docker.
+ * and execute tests directly inside `<dataDir>/workspace/` (or legacy `<dataDir>/tasks/<run-id>`) without Docker.
  *
  * Security invariants (structural isolation, zero domain allowlists):
  * - Same `ActionAuthorizer` + `ApprovalGate` + `ConnectorPolicyStore` authorization boundary.
@@ -838,6 +838,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     readonly approval_destination?: string | undefined;
     readonly package_resolved?: boolean | undefined;
     readonly read_only_workspace?: boolean | undefined;
+    readonly origin_channel?: string | undefined;
   }): SandboxAuthorizationReceipt {
     this.options.connectorPolicy?.assertNotDenied('sandbox');
     if (!this.options.approvalGate) {
@@ -871,6 +872,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       ...(request.approval_id ? { approval_id: request.approval_id } : {}),
       ...(request.routine_id ? { routine_id: request.routine_id } : {}),
       ...(request.permission_mode ? { permission_mode: request.permission_mode } : {}),
+      ...(request.origin_channel ? { origin_channel: request.origin_channel } : {}),
       ...(request.impact_summary ? { impact_summary: request.impact_summary } : {}),
       ...(request.script_preview ? { script_preview: request.script_preview } : {}),
       ...(approvalDestination && approvalDestination.length > 0
@@ -899,6 +901,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       ...(request.read_only_workspace !== undefined
         ? { read_only_workspace: request.read_only_workspace }
         : {}),
+      ...(request.origin_channel ? { origin_channel: request.origin_channel } : {}),
     };
   }
 
@@ -1554,6 +1557,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       ...(auth.approval_id ? { approval_id: auth.approval_id } : {}),
       ...(auth.routine_id ? { routine_id: auth.routine_id } : {}),
       ...(auth.permission_mode ? { permission_mode: auth.permission_mode } : {}),
+      ...(auth.origin_channel ? { origin_channel: auth.origin_channel } : {}),
       ...(auth.risk_tier ? { risk_tier: auth.risk_tier } : {}),
       ...(auth.impact_summary ? { impact_summary: auth.impact_summary } : {}),
       ...(auth.script_preview ? { script_preview: auth.script_preview } : {}),
@@ -1567,8 +1571,18 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     return this.execJobWithReceipt(input, receipt, signal);
   }
 
-  private assertInboundEmailNoNetwork(runId: string, networkProfile: string | undefined): void {
+  private assertInboundEmailNoNetwork(
+    runId: string,
+    networkProfile: string | undefined,
+    originChannel?: string | undefined,
+  ): void {
     if (!networkProfile || networkProfile === 'none') return;
+    if (originChannel === 'inbound_email') {
+      throw new AiloraError(
+        'ERR_POLICY_DENIED',
+        'Inbound-email-originated sandbox executions cannot enable network egress',
+      );
+    }
     const db = this.options.approvalGate?.getDatabase();
     if (!db) return;
     try {
@@ -1596,7 +1610,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     this.options.connectorPolicy?.assertNotDenied('sandbox');
     const input = LocalExecInputSchema.parse(rawRequest);
     this.assertValidReceipt(receipt, input.run_id, input.workspace_subdir);
-    this.assertInboundEmailNoNetwork(input.run_id, input.network_profile);
+    this.assertInboundEmailNoNetwork(input.run_id, input.network_profile, receipt.origin_channel);
     this.assertLocalFeaturesSupported(input);
     const epoch = this.cancelEpoch;
     const readOnlyWorkspace = receipt.read_only_workspace === true;
@@ -1933,6 +1947,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
       ...(auth.approval_id ? { approval_id: auth.approval_id } : {}),
       ...(auth.routine_id ? { routine_id: auth.routine_id } : {}),
       ...(auth.permission_mode ? { permission_mode: auth.permission_mode } : {}),
+      ...(auth.origin_channel ? { origin_channel: auth.origin_channel } : {}),
       ...(auth.risk_tier ? { risk_tier: auth.risk_tier } : {}),
       ...(auth.impact_summary ? { impact_summary: auth.impact_summary } : {}),
       ...(auth.actor ? { actor: auth.actor } : {}),
@@ -1956,7 +1971,7 @@ export class LocalWorkspaceExecClient implements SandboxClientLike {
     this.options.connectorPolicy?.assertNotDenied('sandbox');
     const input = LocalJobStartInputSchema.parse(rawInput);
     this.assertValidReceipt(receipt, input.run_id, input.workspace_subdir);
-    this.assertInboundEmailNoNetwork(input.run_id, input.network_profile);
+    this.assertInboundEmailNoNetwork(input.run_id, input.network_profile, receipt.origin_channel);
     this.assertLocalFeaturesSupported(input);
     if (this.disposed) {
       throw new AiloraError(

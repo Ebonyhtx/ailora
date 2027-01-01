@@ -14,7 +14,7 @@
  *   local-runner tokens, host-agent-tools) and scopes writes strictly to the task workspace dirs.
  */
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdirSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { SandboxManager, type SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime';
 import { AiloraError, SANDBOX_SKILLS_MOUNT_ROOT } from '@ailora/protocol';
@@ -645,6 +645,44 @@ const NOOP_CLEANUP = (): void => {};
  * Fails closed when `AILORA_OS_SANDBOX=required` and unavailable; returns the original spawn spec
  * with `sandboxed: false` otherwise.
  */
+/**
+ * Pre-creates `<dataDir>/workspace/plugins` and `<dataDir>/workspace/plugin-data` (`0o700`) before
+ * Linux `bwrap` wraps a command so `@anthropic-ai/sandbox-runtime` always mounts clean `--tmpfs`
+ * over existing directories with zero 0-byte ghost-file race against `manage_plugins`.
+ */
+export function ensureBwrapWorkspacePluginBarrierDirs(dataDir: string): void {
+  const workspaceRoot = join(resolve(dataDir), 'workspace');
+  for (const segment of ['plugins', 'plugin-data'] as const) {
+    const target = join(workspaceRoot, segment);
+    let existing: ReturnType<typeof lstatSync> | null = null;
+    try {
+      existing = lstatSync(target);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `Cannot inspect workspace barrier directory "${target}"`,
+        );
+      }
+    }
+    if (existing) {
+      if (existing.isSymbolicLink() || !existing.isDirectory()) {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `Workspace barrier directory "${target}" must be a non-symlink directory`,
+        );
+      }
+      continue;
+    }
+    mkdirSync(target, { recursive: true, mode: 0o700 });
+    try {
+      chmodSync(target, 0o700);
+    } catch {
+      // Non-POSIX platforms ignore POSIX mode bits.
+    }
+  }
+}
+
 export async function wrapSpawnSpecWithOsSandbox(
   input: OsSandboxWrapInput,
 ): Promise<OsSandboxWrapResult> {
@@ -681,13 +719,11 @@ export async function wrapSpawnSpecWithOsSandbox(
     probe.platform === 'linux' && input.dataDir.startsWith('/')
       ? `${toPosixNormPath(input.dataDir)}/cache/local-exec-skills`
       : toPosixNormPath(join(resolve(input.dataDir), 'cache', 'local-exec-skills'));
-  if (
-    probe.platform === 'linux' &&
-    !input.wrapCommandFn &&
-    input.readOnlyBinds &&
-    input.readOnlyBinds.length > 0
-  ) {
-    ensureBwrapHostMountpoints(input.readOnlyBinds, allowedMountRoot);
+  if (probe.platform === 'linux' && !input.wrapCommandFn) {
+    ensureBwrapWorkspacePluginBarrierDirs(input.dataDir);
+    if (input.readOnlyBinds && input.readOnlyBinds.length > 0) {
+      ensureBwrapHostMountpoints(input.readOnlyBinds, allowedMountRoot);
+    }
   }
   try {
     const rawWrapped = input.wrapCommandFn

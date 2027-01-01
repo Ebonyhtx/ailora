@@ -1461,6 +1461,10 @@ const INBOUND_EMAIL_STRIPPED_MAIN_TOOLS: ReadonlySet<string> = new Set([
   'manage_goals',
   'manage_plugins',
   'mcp',
+  'write',
+  'edit',
+  'shell',
+  'publish',
 ]);
 
 const INBOUND_EMAIL_STRIPPED_SUBAGENT_TOOLS: ReadonlySet<string> = new Set([

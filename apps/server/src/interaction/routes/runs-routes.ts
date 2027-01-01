@@ -54,16 +54,18 @@ function trimErrorSummary(raw: unknown): string | null {
     : clean;
 }
 
-function deriveRunErrorSummary(input: {
+export function deriveRunErrorSummary(input: {
   readonly status: unknown;
   readonly latestErrorMessage?: unknown;
   readonly summaryMd?: unknown;
   readonly failedStepError?: unknown;
 }): string | null {
-  const fromAgentMsg = trimErrorSummary(input.latestErrorMessage);
-  if (fromAgentMsg) return fromAgentMsg;
   if (input.status === 'failed' || input.status === 'interrupted' || input.status === 'escalated') {
-    return trimErrorSummary(input.summaryMd) ?? trimErrorSummary(input.failedStepError);
+    return (
+      trimErrorSummary(input.latestErrorMessage) ??
+      trimErrorSummary(input.summaryMd) ??
+      trimErrorSummary(input.failedStepError)
+    );
   }
   return null;
 }

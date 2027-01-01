@@ -60,8 +60,8 @@ const TEXT_EXTENSION_RE =
   /\.(?:md|markdown|txt|log|json|jsonl|ya?ml|toml|ini|cfg|conf|env|csv|tsv|xml|svg|html|htm|css|scss|less|js|mjs|cjs|jsx|ts|tsx|py|rb|go|rs|java|kt|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|ps1|sql|graphql|gql|proto|dockerfile)$/i;
 
 /**
- * Single authoritative plain-text MIME check across chat attachments, worker `read_library`,
- * evaluator snapshots, search indexing, and context token budgeting.
+ * Single authoritative plain-text MIME check across chat attachments, unified `read`
+ * (`library://<id>`), workspace reads, search indexing, and context token budgeting.
  * Explicitly excludes OOXML ZIP containers (`application/vnd.openxmlformats-officedocument.*`),
  * whose MIME strings contain `"xml"` even though their bytes are compressed binary ZIP archives.
  */
@@ -718,8 +718,8 @@ export function buildOfficeOrTextPreview(input: {
 
 /**
  * Extracts bounded, human-readable UTF-8 text from plain-text files and OOXML documents
- * (`.docx`, `.xlsx`, `.pptx`) for LLM prompt attachments, `read_library`, clean-room evaluation,
- * and full-text search indexing. Returns `{ kind: 'binary', text: null }` for opaque binaries so
+ * (`.docx`, `.xlsx`, `.pptx`) for LLM prompt attachments, unified `read`, subagent workspace
+ * reads, and full-text search indexing. Returns `{ kind: 'binary', text: null }` for opaque binaries so
  * raw ZIP headers (`PK\x03\x04`) never leak into prompts or indexes, and reports structural
  * truncation honestly whenever paragraphs/sheets/rows/columns/slides are capped.
  */

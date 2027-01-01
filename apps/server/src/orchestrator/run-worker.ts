@@ -192,6 +192,8 @@ export interface RunWorkerOptions {
   readonly onLivenessClear?: ((runId: string) => void) | undefined;
   readonly maxConcurrency?: number | undefined;
   readonly onSlotAvailable?: (() => void) | undefined;
+  /** Optional predicate skipping runs owned by `SubagentRuntime` so `RunWorker` never steals them. */
+  readonly shouldSkipRun?: ((run: RunRow) => boolean) | undefined;
   readonly onRunReplyDelivered?: ((runId: string, nowIso: string) => void) | undefined;
   readonly onSkillOutcome?: ((slug: string, ok: boolean) => void) | undefined;
   /** Lane 3 RoutineInboxEmitter for zero-deferral reminders & cron outcome delivery. */
@@ -256,6 +258,7 @@ export class RunWorker {
       this.signalBus,
       options?.maxConcurrency ?? MAX_ACTIVE_SUBAGENTS,
       options?.onSlotAvailable,
+      options?.shouldSkipRun,
     );
     this.watchObserver = options?.watchObserver ?? new WatchObserver(db);
     this.routineInboxEmitter =
@@ -2033,12 +2036,6 @@ export class RunWorker {
   ): void {
     const includeDeliverables = options.includeDeliverables !== false;
     const messageRunId = options.messageRunId === undefined ? runId : options.messageRunId;
-    // Only mark blocks when automatic verification could not run; the card stays visible but
-    // carries an honest pending-check badge instead of pretending `verified_pass`.
-    const pendingCheck =
-      options.acceptanceStatus === 'env_unavailable'
-        ? { acceptance_status: 'env_unavailable' as const }
-        : {};
     const { boardRows, deliveryRows } = this.loadRunDeliveryLedger(runId, includeDeliverables);
     const runIntentRows = this.db
       .prepare(
@@ -2078,7 +2075,6 @@ export class RunWorker {
         ...(b.entry_library_item_id ? { library_item_id: b.entry_library_item_id } : {}),
         ...(summary ? { summary } : {}),
         ...(presentationSurface ? { presentation_surface: presentationSurface } : {}),
-        ...pendingCheck,
       };
     });
     const deliveryGroup =
@@ -2087,7 +2083,6 @@ export class RunWorker {
             type: 'delivery_group' as const,
             group_id: `dg_${runId}`,
             run_id: runId,
-            ...pendingCheck,
             items: deliveryRows.map((li) => ({
               library_item_id: li.id,
               title: li.title,

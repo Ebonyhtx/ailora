@@ -28,6 +28,40 @@ export interface CreateSandboxToolsOptions {
   readonly readOnly?: boolean | undefined;
 }
 
+/**
+ * Constructs the canonical `ExecSandboxApprovalContext` shared across `shell`, `run_tests`,
+ * `run_build`, and `shell_job` so `origin_channel` (inbound-email taint) and
+ * `read_only_workspace` (`--ro-bind` kernel defense-in-depth) are never dropped.
+ */
+export function buildSandboxExecAuth(input: {
+  readonly use_case: string;
+  readonly impact_summary: string;
+  readonly script_preview: string;
+  readonly approval_id?: string | undefined;
+  readonly approval_destination?: string | undefined;
+  readonly package_resolved?: boolean | undefined;
+  readonly routine_id?: string | undefined;
+  readonly permission_mode?: 'auto' | 'ask' | undefined;
+  readonly origin_channel?: string | undefined;
+  readonly read_only_workspace: boolean;
+  readonly actor?: string | undefined;
+}) {
+  return {
+    use_case: input.use_case,
+    ...(input.approval_id ? { approval_id: input.approval_id } : {}),
+    ...(input.approval_destination ? { approval_destination: input.approval_destination } : {}),
+    ...(input.package_resolved !== undefined ? { package_resolved: input.package_resolved } : {}),
+    ...(input.routine_id ? { routine_id: input.routine_id } : {}),
+    ...(input.permission_mode ? { permission_mode: input.permission_mode } : {}),
+    ...(input.origin_channel ? { origin_channel: input.origin_channel } : {}),
+    read_only_workspace: input.read_only_workspace,
+    risk_tier: 'medium' as const,
+    impact_summary: input.impact_summary,
+    script_preview: input.script_preview,
+    actor: input.actor ?? 'worker:builtin',
+  };
+}
+
 export function createSandboxTools(
   toolsCtx: WorkerToolsContext,
   options: CreateSandboxToolsOptions = {},
@@ -53,6 +87,11 @@ export function createSandboxTools(
     options.readOnly === true ||
     spec.metadata?.['read_only'] === true ||
     spec.metadata?.['template'] === 'research';
+  const effectiveOriginChannel =
+    ctx.originChannel ??
+    (typeof spec.metadata?.['origin_channel'] === 'string' && spec.metadata['origin_channel'].trim()
+      ? spec.metadata['origin_channel'].trim()
+      : undefined);
 
   const resolveSkillMounts = () =>
     resolveCanonicalHostSkillsStore({ dataDir: ctx.dataDir, db: ctx.db }).mounts;
@@ -112,22 +151,19 @@ export function createSandboxTools(
           ...(input.package_cache ? { package_cache: true } : {}),
           ...(skillMounts.length > 0 ? { skill_mounts: [...skillMounts] } : {}),
         },
-        {
+        buildSandboxExecAuth({
           use_case: input.use_case,
-          ...(input.approval_id ? { approval_id: input.approval_id } : {}),
-          ...(input.approval_destination
-            ? { approval_destination: input.approval_destination }
-            : {}),
-          ...(input.package_resolved !== undefined
-            ? { package_resolved: input.package_resolved }
-            : {}),
-          ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
-          ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
-          risk_tier: 'medium',
+          approval_id: input.approval_id,
+          approval_destination: input.approval_destination,
+          package_resolved: input.package_resolved,
+          routine_id: ctx.routineId,
+          permission_mode: ctx.permissionMode,
+          origin_channel: effectiveOriginChannel,
+          read_only_workspace: isReadOnlyMode,
           impact_summary: input.impactSummary,
           script_preview: input.command.slice(0, 900),
           actor: 'worker:builtin',
-        },
+        }),
         ctx.abortSignal,
       );
       const combined = [job.stdout, job.stderr].filter(Boolean).join('\n');
@@ -403,16 +439,17 @@ export function createSandboxTools(
                 : {}),
               ...(skillMounts.length > 0 ? { skill_mounts: [...skillMounts] } : {}),
             },
-            {
+            buildSandboxExecAuth({
               use_case: 'worker_shell_exec',
-              ...(approval_id ? { approval_id } : {}),
-              ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
-              ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
-              risk_tier: 'medium',
+              approval_id,
+              routine_id: ctx.routineId,
+              permission_mode: ctx.permissionMode,
+              origin_channel: effectiveOriginChannel,
+              read_only_workspace: isReadOnlyMode,
               impact_summary: `在隔离的任务工作区运行命令：${command.slice(0, 140)}`,
               script_preview: command.slice(0, 800),
               actor: 'worker:builtin',
-            },
+            }),
             ctx.abortSignal,
           );
           const combined = [job.stdout, job.stderr].filter(Boolean).join('\n');

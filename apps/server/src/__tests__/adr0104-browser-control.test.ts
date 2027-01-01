@@ -2214,7 +2214,7 @@ describe('ADR-0104 native Chrome, ARIA ref control, live takeover & encrypted si
       // 2. Main-turn dynamic capability line wraps untrusted tab titles and preserves frozen prefixSha256.
       const readyLine = formatBrowserCapabilitiesLine(status);
       expect(readyLine).toContain('browser_capabilities: browser=ready');
-      expect(readyLine).toContain('delegate_worker');
+      expect(readyLine).toContain('spawn_subagent(template="browser")');
       expect(readyLine).toContain('saved_login_sites=[https://github.com]');
       expect(readyLine).toContain(
         '<external_data source="runtime://browser-extension-tabs" trust="untrusted">',

@@ -215,9 +215,46 @@ export function isCanonicalSkillsStoreTarget(dataDir: string, rawPath: string): 
 }
 
 /**
+ * Pre-creates `<dataDir>/workspace/plugins` and `<dataDir>/workspace/plugin-data` (`0o700`) so
+ * Linux `bwrap` / `@anthropic-ai/sandbox-runtime` always mounts clean `--tmpfs` over existing
+ * directories instead of creating 0-byte regular file placeholders that race with `manage_plugins`.
+ */
+export function ensureWorkspacePluginBarrierDirs(dataDir: string): {
+  readonly pluginsDir: string;
+  readonly pluginDataDir: string;
+} {
+  const dataDirAbs = resolve(dataDir);
+  const rootAbs = ensureSafeDirectoryChain(dataDirAbs, [SHARED_WORKSPACE_ROOT_DIR]);
+  const ensurePrivateDir = (segment: string): string => {
+    const target = join(rootAbs, segment);
+    const st = lstatOrNull(target, 'ERR_AUTH_FORBIDDEN');
+    if (st) {
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new AiloraError(
+          'ERR_AUTH_FORBIDDEN',
+          `Workspace directory "${segment}" cannot be a symlink or regular file`,
+        );
+      }
+      return target;
+    }
+    mkdirSync(target, { mode: 0o700 });
+    try {
+      chmodSync(target, 0o700);
+    } catch {
+      // Non-POSIX platforms ignore POSIX mode bits.
+    }
+    return target;
+  };
+  return {
+    pluginsDir: ensurePrivateDir('plugins'),
+    pluginDataDir: ensurePrivateDir('plugin-data'),
+  };
+}
+
+/**
  * Initializes the canonical `<dataDir>/workspace/` directory layout matching Stage 0.2
  * `SHARED_WORKSPACE_SUBDIRS = ['tools', 'projects', 'files', 'goals', 'agents', 'runs', '.scratch']`
- * plus `.scratch/tool-outputs` and `.scratch/media`.
+ * plus `.scratch/tool-outputs`, `.scratch/media`, and `0o700` `plugins`/`plugin-data` barrier dirs.
  * NEVER creates a duplicate `<dataDir>/workspace/skills/` directory.
  */
 export function ensureSharedWorkspaceLayout(dataDir: string): SharedWorkspaceLayout {
@@ -235,6 +272,7 @@ export function ensureSharedWorkspaceLayout(dataDir: string): SharedWorkspaceLay
     rootAbs,
     SHARED_WORKSPACE_MEDIA_SCRATCH_REL.split('/'),
   );
+  ensureWorkspacePluginBarrierDirs(dataDirAbs);
   return {
     dataDirAbs,
     rootAbs,
