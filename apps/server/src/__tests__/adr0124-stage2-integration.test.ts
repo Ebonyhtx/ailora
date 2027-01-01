@@ -494,6 +494,7 @@ describe('ADR-0124 Stage 3 Regression Suite: Plugin Agents, Egress/Build Profile
       expect(snapshot).toContain('plugin_agents_enabled');
       expect(snapshot).toContain('code-auditor');
       expect(snapshot).toContain('base=research');
+      expect(snapshot).toContain('Audits repository changes at depth 1.');
 
       // 2. loadCustomSubagentTemplate works both for `<dataDir>/workspace` and custom `<dir>/my-workspace` with explicit dataDir
       const viaDefault = loadCustomSubagentTemplate(h.workspaceRoot, 'code-auditor', {}, h.db);

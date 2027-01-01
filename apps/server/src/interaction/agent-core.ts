@@ -954,16 +954,20 @@ export function buildLiveWorkspaceSnapshot(
       let displayName = a.display_name ?? slug;
       try {
         const cfg = JSON.parse(a.config_json) as {
+          agent_description?: unknown;
           description?: unknown;
           base_template?: unknown;
+          agent_name?: unknown;
           name?: unknown;
         };
-        if (typeof cfg.description === 'string') desc = cfg.description;
+        const rawDesc = cfg.agent_description ?? cfg.description;
+        if (typeof rawDesc === 'string') desc = rawDesc;
         if (typeof cfg.base_template === 'string' && cfg.base_template.trim()) {
           baseTemplate = sanitizeTrustedToken(cfg.base_template, 'worker');
         }
-        if (typeof cfg.name === 'string' && cfg.name.trim()) {
-          displayName = cfg.name;
+        const rawName = cfg.agent_name ?? cfg.name;
+        if (typeof rawName === 'string' && rawName.trim()) {
+          displayName = rawName;
         }
       } catch {
         // keep defaults

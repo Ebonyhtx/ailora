@@ -4902,15 +4902,18 @@ async function main() {
           });
           if (!stageRes.ok) throw new Error(`Plugin stage failed: ${stageRes.status}`);
           const staged = await stageRes.json();
-          const confirmRes = await fetch(`/api/plugins/import/${staged.ticket_id}/confirm`, {
+          const confirmRes = await fetch('/api/plugins/confirm', {
             method: 'POST',
             credentials: 'include',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ decision: 'confirm' }),
+            body: JSON.stringify({ ticket_id: staged.ticket_id, decision: 'confirm' }),
           });
           if (!confirmRes.ok) throw new Error(`Plugin confirm failed: ${confirmRes.status}`);
         }, pluginDir);
-        await settings.getByRole('tab', { name: /外观|Appearance/ }).click();
+        await page.keyboard.press('Escape');
+        await settings.waitFor({ state: 'hidden', timeout: 5000 });
+        await page.locator('button[aria-label="设置"]').click();
+        await settings.waitFor({ state: 'visible', timeout: 6000 });
         await settings.getByRole('tab', { name: /插件|Plugins/ }).click();
         await settings
           .getByTestId('plugin-item-e2e-plugin')
