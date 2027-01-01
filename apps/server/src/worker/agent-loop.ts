@@ -2,9 +2,16 @@ import { createHash } from 'node:crypto';
 import type { ModelMessage, ToolSet } from 'ai';
 import {
   AiloraError,
+  IN_LOOP_INLINE_IMAGE_MAX_COUNT,
+  IN_LOOP_INLINE_MEDIA_MAX_BYTES,
+  MAIN_STEP_BUDGET_SEGMENT_DEFAULT,
   SOFT_DELEGATION_NUDGE_HEAVY_STEPS,
+  STAGNATION_CONSECUTIVE_ERROR_STEPS,
+  STAGNATION_PERIOD2_MIN_CYCLES,
+  SUBAGENT_STEP_BUDGET_SEGMENT_DEFAULT,
   TOOL_OUTPUT_SPILL_DEFAULT_BYTES,
   type LlmStreamActivityEvent,
+  type SubagentStagnationKind,
   type SubagentTemplate,
 } from '@ailora/protocol';
 import {
@@ -33,6 +40,7 @@ import {
   WORKER_COMPACTION_TARGET_RATIO,
   WORKER_COMPACTION_TRIGGER_RATIO,
   estimateMessagesTokens,
+  measureInlineMediaFootprint,
 } from './context-compaction.js';
 
 export interface AgentLoopInboxInjection {
@@ -86,7 +94,16 @@ export interface AgentLoopInput {
   readonly spillDisplayDirRel?: string | undefined;
   readonly spillMaxBytes?: number | undefined;
   readonly maxSteps?: number | undefined;
+  /**
+   * ADR-0124 WS1: When true, reaching `maxSteps` yields a resumable `step_checkpoint` result
+   * (preserving full conversation via `onPersistConversation`) instead of `max_steps`/`ERR_MAX_ROUNDS`.
+   */
+  readonly softStepCheckpoint?: boolean | undefined;
   readonly repeatCallLimit?: number | undefined;
+  readonly period2MinCycles?: number | undefined;
+  readonly consecutiveErrorStepsLimit?: number | undefined;
+  readonly inlineMediaMaxBytes?: number | undefined;
+  readonly inlineImageMaxCount?: number | undefined;
   readonly abortSignal?: AbortSignal | undefined;
   readonly originChannel?: string | undefined;
   readonly cacheKey?: string | undefined;
@@ -119,8 +136,15 @@ export interface AgentLoopInput {
   readonly compactionSummaryProvider?: (() => string) | undefined;
 }
 
+export interface AgentLoopStepCheckpointInfo {
+  readonly pausedReason: 'step_checkpoint';
+  readonly stepsInSegment: number;
+  readonly stepBudgetSegment: number;
+  readonly recentTools: readonly string[];
+}
+
 export interface AgentLoopResult {
-  readonly status: 'completed' | 'aborted' | 'failed' | 'max_steps';
+  readonly status: 'completed' | 'aborted' | 'failed' | 'max_steps' | 'step_checkpoint';
   readonly text: string;
   readonly messages: readonly ModelMessage[];
   readonly stepsCompleted: number;
@@ -133,6 +157,11 @@ export interface AgentLoopResult {
   readonly softDelegationNudgeCount: number;
   readonly inboxInjectedCount: number;
   readonly compactedCount: number;
+  readonly stage1MaskCompactions?: number | undefined;
+  readonly stage2PairedCompactions?: number | undefined;
+  readonly stagnationKind?: SubagentStagnationKind | undefined;
+  readonly stagnationSummary?: string | undefined;
+  readonly stepCheckpoint?: AgentLoopStepCheckpointInfo | undefined;
   readonly errorCode?: string | undefined;
   readonly errorMessage?: string | undefined;
   readonly error?: unknown | undefined;
@@ -207,8 +236,79 @@ function appendUserMessageSafely(messages: ModelMessage[], text: string): void {
   messages.push({ role: 'user', content: text });
 }
 
+interface StepErrorInspection {
+  readonly totalResults: number;
+  readonly failedResults: number;
+  readonly errorSamples: readonly string[];
+}
+
+function inspectStructuredToolOutputError(toolName: string, rawOutput: unknown): string | null {
+  if (!rawOutput || typeof rawOutput !== 'object' || Array.isArray(rawOutput)) return null;
+  const rec = rawOutput as Record<string, unknown>;
+  if (rec['type'] === 'error-text' || rec['type'] === 'error-json') {
+    const val = rec['value'];
+    const detail = typeof val === 'string' ? val : JSON.stringify(val ?? '');
+    return `${toolName}: ${detail.slice(0, 140)}`;
+  }
+  if (rec['type'] === 'json' && rec['value'] && typeof rec['value'] === 'object') {
+    return inspectStructuredToolOutputError(toolName, rec['value']);
+  }
+  if (rec['type'] === 'text' && typeof rec['value'] === 'string') {
+    const trimmed = rec['value'].trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        return inspectStructuredToolOutputError(toolName, JSON.parse(trimmed));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+  if (rec['ok'] === false) {
+    const code = typeof rec['error_code'] === 'string' ? rec['error_code'] : '';
+    const msg = typeof rec['error'] === 'string' ? rec['error'] : '';
+    const summary = [code, msg].filter(Boolean).join(' ').trim() || 'ok=false';
+    return `${toolName}: ${summary.slice(0, 140)}`;
+  }
+  return null;
+}
+
+function inspectStepToolResultErrors(messages: readonly ModelMessage[]): StepErrorInspection {
+  let totalResults = 0;
+  let failedResults = 0;
+  const errorSamples: string[] = [];
+  for (const msg of messages) {
+    if (msg.role !== 'tool' || !Array.isArray(msg.content)) continue;
+    for (const part of msg.content as readonly unknown[]) {
+      if (!part || typeof part !== 'object') continue;
+      const rec = part as Record<string, unknown>;
+      if (rec['type'] !== 'tool-result') continue;
+      totalResults += 1;
+      const toolName = typeof rec['toolName'] === 'string' ? rec['toolName'] : 'tool';
+      const outputVal = 'output' in rec ? rec['output'] : rec['result'];
+      if (rec['isError'] === true) {
+        failedResults += 1;
+        const sample =
+          inspectStructuredToolOutputError(toolName, outputVal) ??
+          `${toolName}: ${String(typeof outputVal === 'string' ? outputVal : JSON.stringify(outputVal ?? 'error')).slice(0, 140)}`;
+        errorSamples.push(sample);
+        continue;
+      }
+      const structuredError = inspectStructuredToolOutputError(toolName, outputVal);
+      if (structuredError) {
+        failedResults += 1;
+        errorSamples.push(structuredError);
+      }
+    }
+  }
+  return { totalResults, failedResults, errorSamples };
+}
+
 interface WrappedToolTracker {
   stopRequested: boolean;
+  stepToolCalls: number;
+  stepToolErrors: number;
+  stepErrorSamples: string[];
 }
 
 function wrapToolsForAgentLoop(params: {
@@ -249,7 +349,21 @@ function wrapToolsForAgentLoop(params: {
           };
         }
 
-        const rawOutput = await originalExecute(input, options);
+        params.tracker.stepToolCalls += 1;
+        let rawOutput: unknown;
+        try {
+          rawOutput = await originalExecute(input, options);
+        } catch (err) {
+          params.tracker.stepToolErrors += 1;
+          const errMsg = err instanceof Error ? err.message : String(err);
+          params.tracker.stepErrorSamples.push(`${toolName}: ${errMsg.slice(0, 140)}`);
+          throw err;
+        }
+        const structuredErr = inspectStructuredToolOutputError(toolName, rawOutput);
+        if (structuredErr) {
+          params.tracker.stepToolErrors += 1;
+          params.tracker.stepErrorSamples.push(structuredErr);
+        }
 
         if (params.shouldStopAfterTool?.(toolName, input, rawOutput)) {
           params.tracker.stopRequested = true;
@@ -304,24 +418,43 @@ function wrapToolsForAgentLoop(params: {
 }
 
 /**
- * ADR-0123 Unified Single `AgentLoop` Engine shared by `main` and all 4 built-in + custom
- * async subagent templates:
- * - Honors 100% user-selected model & `reasoning_effort` (zero silent downgrade).
- * - Handles `openai_chat` temporary same-turn `role: 'user'` visual observation injection +
- *   automatic next-turn pixel masking.
- * - Enforces deterministic 8-12 KiB tool-output auto-spill, paired zero-LLM observation masking,
- *   paired-safe 75% synchronous / 60% async soft compaction, and `main` 4-step soft delegation nudge.
+ * ADR-0123 / ADR-0124 Unified Single `AgentLoop` Engine shared by `main` and all 4 built-in +
+ * custom async subagent templates:
+ * - Honors 100% user-selected model & `reasoning_effort` (zero silent downgrade, zero
+ *   hidden `maxOutputTokens` soft caps, ZERO tool-name/keyword loop interceptors).
+ * - Strict Append-Only in-loop prefix cache below `syncTriggerTokens` (75%) and inline media
+ *   ceilings (`IN_LOOP_INLINE_MEDIA_MAX_BYTES = 16 MiB`, `IN_LOOP_INLINE_IMAGE_MAX_COUNT = 32`);
+ *   two-stage threshold batch compaction (Stage 1 soft observation/visual masking -> Stage 2
+ *   paired-safe `compactPairedModelMessages`) returning immediately to Append-Only afterward.
+ * - Handles `openai_chat` temporary same-turn `role: 'user'` visual observation injection while
+ *   keeping cross-turn masking and deterministic 8-12 KiB tool-output auto-spill intact.
  * - Drains `pollInbox()` at every step boundary without aborting in-flight turns (aborts ONLY
  *   on explicit `abortSignal`).
- * - Enforces repeat-call fuse, OOM/degenerate-stream fuses, and fail-closed `inbound_email` taint.
+ * - Enforces generalized tool-agnostic stagnation detection (`repeat_call`, `period2_cycle`,
+ *   `consecutive_errors`), soft `step_checkpoint` yielding, and fail-closed `inbound_email` taint.
  */
 export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentLoopResult> {
   const scenario: ModelScenario =
     input.scenario ?? (input.role === 'main' ? 'dialogue' : 'creation');
   const tier: Exclude<ModelTier, 'embedding'> =
     input.tier ?? (input.role === 'main' ? 'balanced' : 'balanced');
-  const maxSteps = Math.max(1, Math.min(100, input.maxSteps ?? (input.role === 'main' ? 24 : 30)));
+  const defaultMaxSteps =
+    input.role === 'main' ? MAIN_STEP_BUDGET_SEGMENT_DEFAULT : SUBAGENT_STEP_BUDGET_SEGMENT_DEFAULT;
+  const maxSteps = Math.max(1, Math.min(100, input.maxSteps ?? defaultMaxSteps));
   const repeatCallLimit = Math.max(2, input.repeatCallLimit ?? 4);
+  const period2MinCycles = Math.max(2, input.period2MinCycles ?? STAGNATION_PERIOD2_MIN_CYCLES);
+  const consecutiveErrorStepsLimit = Math.max(
+    2,
+    input.consecutiveErrorStepsLimit ?? STAGNATION_CONSECUTIVE_ERROR_STEPS,
+  );
+  const inlineMediaMaxBytes = Math.max(
+    1_024,
+    input.inlineMediaMaxBytes ?? IN_LOOP_INLINE_MEDIA_MAX_BYTES,
+  );
+  const inlineImageMaxCount = Math.max(
+    1,
+    input.inlineImageMaxCount ?? IN_LOOP_INLINE_IMAGE_MAX_COUNT,
+  );
   const spillMaxBytes = input.spillMaxBytes ?? TOOL_OUTPUT_SPILL_DEFAULT_BYTES;
   const streaming = input.streaming ?? input.role === 'main';
   const inboundEmail = input.originChannel === 'inbound_email';
@@ -342,7 +475,12 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
   const asyncSoftTriggerTokens = Math.floor(contextWindow * WORKER_COMPACTION_ASYNC_SOFT_RATIO);
   const systemTokens = estimateMaskingTokens(input.systemPrompt);
 
-  const tracker: WrappedToolTracker = { stopRequested: false };
+  const tracker: WrappedToolTracker = {
+    stopRequested: false,
+    stepToolCalls: 0,
+    stepToolErrors: 0,
+    stepErrorSamples: [],
+  };
   const wrappedTools = wrapToolsForAgentLoop({
     tools: input.tools,
     spillDir: input.spillDir,
@@ -366,9 +504,38 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
   let softDelegationNudgeCount = 0;
   let inboxInjectedCount = 0;
   let compactedCount = 0;
+  let stage1MaskCompactions = 0;
+  let stage2PairedCompactions = 0;
   let freshVisualMessageCount = 0;
   let consecutiveRepeatSig = '';
   let consecutiveRepeatCount = 0;
+  const recentStepSignatures: string[] = [];
+  const recentStepToolLabels: string[] = [];
+  let consecutiveErrorSteps = 0;
+  const recentErrorSamples: string[] = [];
+  const recentToolsExecuted: string[] = [];
+
+  const isOverCompactionThreshold = (
+    msgs: readonly ModelMessage[],
+  ): {
+    readonly over: boolean;
+    readonly tokens: number;
+    readonly mediaBytes: number;
+    readonly imageCount: number;
+  } => {
+    const tokens = systemTokens + estimateMessagesTokens(msgs);
+    const media = measureInlineMediaFootprint(msgs);
+    const over =
+      tokens >= syncTriggerTokens ||
+      media.totalBinaryBytes > inlineMediaMaxBytes ||
+      media.imageCount > inlineImageMaxCount;
+    return {
+      over,
+      tokens,
+      mediaBytes: media.totalBinaryBytes,
+      imageCount: media.imageCount,
+    };
+  };
 
   for (let stepIndex = 0; stepIndex < maxSteps; stepIndex += 1) {
     if (input.abortSignal?.aborted) {
@@ -386,48 +553,91 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
         softDelegationNudgeCount,
         inboxInjectedCount,
         compactedCount,
+        stage1MaskCompactions,
+        stage2PairedCompactions,
         errorCode: 'ERR_CANCELLED',
         errorMessage: 'AgentLoop aborted explicitly.',
       };
     }
 
-    // 1. Mask old temporary visual observations (keeping ONLY freshly queued visual message(s)
-    //    from the immediately preceding step so all parallel images survive exactly 1 model step,
-    //    then auto-mask!)
-    messages = maskOldVisualObservations(messages as unknown as readonly MaskableModelMessage[], {
-      keepTrailingCount: freshVisualMessageCount,
-    }) as unknown as ModelMessage[];
-    freshVisualMessageCount = 0;
+    // ADR-0124 WS1: Strict Append-Only prefix cache below compaction & inline media thresholds.
+    // NEVER mutate earlier tool_results or strip historical visuals unconditionally on each step.
+    // ONLY when tokens >= syncTriggerTokens (75%) OR inline binary bytes > 16 MiB OR inline
+    // images > 32, execute two-stage batch compaction and immediately resume Append-Only afterward.
+    const preStepCheck = isOverCompactionThreshold(messages);
+    if (preStepCheck.over) {
+      const keepLatestVisuals = freshVisualMessageCount > 0 ? freshVisualMessageCount : 0;
+      const latestStepUnits = keepLatestVisuals > 0 ? 2 : 1;
 
-    // 2. Paired-safe zero-LLM observation masking over older large tool outputs
-    messages = maskModelTrajectoryObservations(
-      messages as unknown as readonly MaskableModelMessage[],
-      {
-        keepRecentUnits: 6,
-        maskTemporaryVisuals: false,
-      },
-    ) as unknown as ModelMessage[];
-
-    // 3. 75% synchronous paired-safe compaction (low-water target 40%)
-    const currentTokens = systemTokens + estimateMessagesTokens(messages);
-    if (currentTokens >= syncTriggerTokens) {
-      const compacted = compactPairedModelMessages(
+      // Stage 1: Batch soft masking of oldest visual & large tool observations (preserving latest step visuals)
+      const afterVisualMask = maskOldVisualObservations(
         messages as unknown as readonly MaskableModelMessage[],
+        { keepTrailingCount: keepLatestVisuals },
+      ) as unknown as ModelMessage[];
+
+      let stage1Messages = maskModelTrajectoryObservations(
+        afterVisualMask as unknown as readonly MaskableModelMessage[],
         {
-          summaryText: input.compactionSummaryProvider?.() ?? '',
-          maxTokens: syncTriggerTokens,
-          targetTokens: syncTargetTokens,
-          systemTokens,
+          keepRecentUnits: Math.max(4, latestStepUnits),
+          maskTemporaryVisuals: false,
         },
-      );
-      if (compacted.compacted) {
-        messages = compacted.messages as unknown as ModelMessage[];
-        compactedCount += 1;
+      ) as unknown as ModelMessage[];
+
+      let afterStage1 = isOverCompactionThreshold(stage1Messages);
+      if (afterStage1.over) {
+        stage1Messages = maskModelTrajectoryObservations(
+          stage1Messages as unknown as readonly MaskableModelMessage[],
+          {
+            keepRecentUnits: latestStepUnits,
+            maskTemporaryVisuals: false,
+          },
+        ) as unknown as ModelMessage[];
+        afterStage1 = isOverCompactionThreshold(stage1Messages);
+      }
+
+      if (
+        stage1Messages.length !== messages.length ||
+        stage1Messages.some((m, i) => m !== messages[i])
+      ) {
+        messages = stage1Messages;
+        stage1MaskCompactions += 1;
+      }
+
+      // Stage 2: Paired-safe compaction if STILL over token or inline media ceiling
+      if (afterStage1.over) {
+        const mediaDrivenOverflow =
+          afterStage1.tokens < syncTriggerTokens &&
+          (afterStage1.mediaBytes > inlineMediaMaxBytes ||
+            afterStage1.imageCount > inlineImageMaxCount);
+        const effectiveMaxTokens = mediaDrivenOverflow
+          ? Math.max(0, afterStage1.tokens - 1)
+          : syncTriggerTokens;
+        const effectiveTargetTokens = mediaDrivenOverflow
+          ? Math.min(syncTargetTokens, Math.floor(afterStage1.tokens * 0.5))
+          : syncTargetTokens;
+        const compacted = compactPairedModelMessages(
+          messages as unknown as readonly MaskableModelMessage[],
+          {
+            summaryText: input.compactionSummaryProvider?.() ?? '',
+            maxTokens: effectiveMaxTokens,
+            targetTokens: effectiveTargetTokens,
+            systemTokens,
+          },
+        );
+        if (compacted.compacted) {
+          messages = compacted.messages as unknown as ModelMessage[];
+          compactedCount += 1;
+          stage2PairedCompactions += 1;
+        }
       }
     }
+    freshVisualMessageCount = 0;
 
     // 4. Invoke unified ModelGateway (streaming or generateText, 1 step per loop iteration)
     tracker.stopRequested = false;
+    tracker.stepToolCalls = 0;
+    tracker.stepToolErrors = 0;
+    tracker.stepErrorSamples = [];
     let stepText = '';
     let stepInputTokens = 0;
     let stepOutputTokens = 0;
@@ -436,6 +646,8 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
     let stepResponseMessages: ModelMessage[] = [];
 
     try {
+      // ADR-0124 WS3 Stage 2 seam: forward `subagentTemplate: input.template` into
+      // `ModelGateway` once WS3's 2-tier gateway interface merges in Stage 2.
       const req = {
         tier,
         scenario,
@@ -544,6 +756,14 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
 
     const { toolNames, signatures } = extractStepToolCallSummaries(stepResponseMessages);
     const hadToolCalls = toolNames.length > 0;
+    if (hadToolCalls) {
+      for (const name of toolNames) {
+        recentToolsExecuted.push(name);
+      }
+      if (recentToolsExecuted.length > 16) {
+        recentToolsExecuted.splice(0, recentToolsExecuted.length - 16);
+      }
+    }
 
     // 5. Cross-protocol `openai_chat` temporary visual observation injection
     //    Pack all parallel visual observations from this step into one temporary visual message
@@ -623,9 +843,23 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
       };
     }
 
-    // 9. Repeat-call fuse (stop identical stagnant tool-call loops cleanly)
-    if (hadToolCalls && signatures.length > 0) {
+    // 9. Generalized, tool-agnostic stagnation detection (ZERO tool-name/keyword interceptors):
+    //    (a) identical consecutive steps (`A -> A -> A -> A`, `repeat_call`),
+    //    (b) period-2 alternating cycles (`A -> B -> A -> B`, `period2_cycle`),
+    //    (c) consecutive all-error tool steps (`STAGNATION_CONSECUTIVE_ERROR_STEPS = 4`, `consecutive_errors`).
+    if (stepInboxCount > 0) {
+      // Fresh external user/main instructions reset prior stagnation counters cleanly.
+      consecutiveRepeatSig = '';
+      consecutiveRepeatCount = 0;
+      recentStepSignatures.length = 0;
+      recentStepToolLabels.length = 0;
+      consecutiveErrorSteps = 0;
+      recentErrorSamples.length = 0;
+    } else if (hadToolCalls && signatures.length > 0) {
       const stepSig = signatures.join('|');
+      const stepLabel = toolNames.join('+');
+
+      // (a) Identical consecutive calls
       if (stepSig === consecutiveRepeatSig) {
         consecutiveRepeatCount += 1;
       } else {
@@ -633,6 +867,7 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
         consecutiveRepeatCount = 1;
       }
       if (consecutiveRepeatCount >= repeatCallLimit) {
+        const stagnationSummary = `Stopped after ${consecutiveRepeatCount} identical consecutive tool-call steps (${toolNames.join(', ')}).`;
         return {
           status: 'failed',
           text: lastText,
@@ -647,13 +882,110 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
           softDelegationNudgeCount,
           inboxInjectedCount,
           compactedCount,
+          stage1MaskCompactions,
+          stage2PairedCompactions,
+          stagnationKind: 'repeat_call',
+          stagnationSummary,
           errorCode: 'ERR_FUSE_REPEAT_CALL',
-          errorMessage: `Stopped after ${consecutiveRepeatCount} identical consecutive tool-call steps (${toolNames.join(', ')}).`,
+          errorMessage: stagnationSummary,
         };
+      }
+
+      // (b) Period-2 alternating cycle (`A -> B -> A -> B`)
+      recentStepSignatures.push(stepSig);
+      recentStepToolLabels.push(stepLabel);
+      const period2Window = period2MinCycles * 2;
+      if (recentStepSignatures.length > period2Window) {
+        recentStepSignatures.shift();
+        recentStepToolLabels.shift();
+      }
+      if (recentStepSignatures.length === period2Window) {
+        const sigA = recentStepSignatures[0]!;
+        const sigB = recentStepSignatures[1]!;
+        if (
+          sigA !== sigB &&
+          recentStepSignatures.every((sig, idx) => sig === (idx % 2 === 0 ? sigA : sigB))
+        ) {
+          const cycleLabel = `${recentStepToolLabels[0]} <-> ${recentStepToolLabels[1]}`;
+          const stagnationSummary = `Stopped after ${period2MinCycles} alternating tool-call cycles (${cycleLabel}).`;
+          return {
+            status: 'failed',
+            text: lastText,
+            messages,
+            stepsCompleted,
+            totalInputTokens,
+            totalOutputTokens,
+            totalCacheReadTokens,
+            totalCostUsd,
+            provider: lastProvider,
+            model: lastModel,
+            softDelegationNudgeCount,
+            inboxInjectedCount,
+            compactedCount,
+            stage1MaskCompactions,
+            stage2PairedCompactions,
+            stagnationKind: 'period2_cycle',
+            stagnationSummary,
+            errorCode: 'ERR_FUSE_REPEAT_CALL',
+            errorMessage: stagnationSummary,
+          };
+        }
+      }
+
+      // (c) Consecutive all-error tool steps
+      const resultInspection = inspectStepToolResultErrors(stepResponseMessages);
+      const totalToolExecs =
+        resultInspection.totalResults > 0 ? resultInspection.totalResults : tracker.stepToolCalls;
+      const failedToolExecs =
+        resultInspection.totalResults > 0
+          ? Math.max(resultInspection.failedResults, tracker.stepToolErrors)
+          : tracker.stepToolErrors;
+      const stepAllFailed = totalToolExecs > 0 && failedToolExecs >= totalToolExecs;
+      if (stepAllFailed) {
+        consecutiveErrorSteps += 1;
+        const sample =
+          resultInspection.errorSamples[0] ??
+          tracker.stepErrorSamples[0] ??
+          `${stepLabel}: tool error`;
+        recentErrorSamples.push(sample);
+        if (recentErrorSamples.length > consecutiveErrorStepsLimit) {
+          recentErrorSamples.shift();
+        }
+        if (consecutiveErrorSteps >= consecutiveErrorStepsLimit) {
+          const stagnationSummary = `Stopped after ${consecutiveErrorSteps} consecutive all-error tool steps (${recentErrorSamples.join('; ')}).`;
+          return {
+            status: 'failed',
+            text: lastText,
+            messages,
+            stepsCompleted,
+            totalInputTokens,
+            totalOutputTokens,
+            totalCacheReadTokens,
+            totalCostUsd,
+            provider: lastProvider,
+            model: lastModel,
+            softDelegationNudgeCount,
+            inboxInjectedCount,
+            compactedCount,
+            stage1MaskCompactions,
+            stage2PairedCompactions,
+            stagnationKind: 'consecutive_errors',
+            stagnationSummary,
+            errorCode: 'ERR_FUSE_REPEAT_CALL',
+            errorMessage: stagnationSummary,
+          };
+        }
+      } else {
+        consecutiveErrorSteps = 0;
+        recentErrorSamples.length = 0;
       }
     } else {
       consecutiveRepeatSig = '';
       consecutiveRepeatCount = 0;
+      recentStepSignatures.length = 0;
+      recentStepToolLabels.length = 0;
+      consecutiveErrorSteps = 0;
+      recentErrorSamples.length = 0;
     }
 
     // 10. Exit condition: explicit stop-after-tool (e.g. subagent called `send_message(kind='done')`),
@@ -686,8 +1018,36 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
         softDelegationNudgeCount,
         inboxInjectedCount,
         compactedCount,
+        stage1MaskCompactions,
+        stage2PairedCompactions,
       };
     }
+  }
+
+  if (input.softStepCheckpoint === true) {
+    return {
+      status: 'step_checkpoint',
+      text: lastText,
+      messages,
+      stepsCompleted,
+      totalInputTokens,
+      totalOutputTokens,
+      totalCacheReadTokens,
+      totalCostUsd,
+      provider: lastProvider,
+      model: lastModel,
+      softDelegationNudgeCount,
+      inboxInjectedCount,
+      compactedCount,
+      stage1MaskCompactions,
+      stage2PairedCompactions,
+      stepCheckpoint: {
+        pausedReason: 'step_checkpoint',
+        stepsInSegment: stepsCompleted,
+        stepBudgetSegment: maxSteps,
+        recentTools: recentToolsExecuted.slice(-8),
+      },
+    };
   }
 
   return {
@@ -704,6 +1064,8 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
     softDelegationNudgeCount,
     inboxInjectedCount,
     compactedCount,
+    stage1MaskCompactions,
+    stage2PairedCompactions,
     errorCode: 'ERR_MAX_ROUNDS',
     errorMessage: `AgentLoop reached maximum steps (${maxSteps}).`,
   };

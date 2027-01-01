@@ -3,6 +3,7 @@ import {
   AiloraError,
   MAX_ACTIVE_CRON_SUBAGENTS,
   MAX_ACTIVE_SUBAGENTS,
+  MAX_PAUSED_SUBAGENTS_PER_THREAD,
   RunLaneSchema,
   SubagentRoleSchema,
   assertSubagentDispatchAllowed,
@@ -10,6 +11,7 @@ import {
   type RunLane,
   type SubagentRole,
 } from '@ailora/protocol';
+import { appendAuditLog, appendEventLog, withImmediateTxIfNeeded } from '../db/index.js';
 
 /**
  * Normalizes a persisted `runs.agent_role` value. Legacy rows (pre-migration 0016) default
@@ -109,7 +111,9 @@ export function maxActiveSubagentsForLane(lane: RunLane): number {
 
 /**
  * Counts currently active subagents in the requested lane using `idx_runs_lane_active`.
- * Paused, completed, failed, cancelled, and historical `verifier` runs do not consume active slots.
+ * ADR-0124 WS1: Counts ONLY actively executing runs (`status IN ('queued', 'running')`).
+ * Static `'paused'`, `'awaiting_approval'`, `'awaiting_user'`, terminal, and historical
+ * `'verifier'` runs NEVER consume active concurrency slots.
  */
 export function countActiveSubagentsByLane(
   db: DatabaseSync,
@@ -124,7 +128,8 @@ export function countActiveSubagentsByLane(
          WHERE lane = ?
            AND thread_id = ?
            AND agent_role <> 'verifier'
-           AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')`,
+           AND COALESCE(worker_role, '') <> 'main_approval_anchor'
+           AND status IN ('queued', 'running')`,
       )
       .get(parsedLane, threadId) as { cnt: number } | undefined;
     return Number(row?.cnt ?? 0);
@@ -134,7 +139,8 @@ export function countActiveSubagentsByLane(
       `SELECT COUNT(*) AS cnt FROM runs
        WHERE lane = ?
          AND agent_role <> 'verifier'
-         AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')`,
+         AND COALESCE(worker_role, '') <> 'main_approval_anchor'
+         AND status IN ('queued', 'running')`,
     )
     .get(parsedLane) as { cnt: number } | undefined;
   return Number(row?.cnt ?? 0);
@@ -143,6 +149,8 @@ export function countActiveSubagentsByLane(
 /**
  * Enforces the atomic lane concurrency ceiling (must be called inside `BEGIN IMMEDIATE` before
  * inserting or resuming a subagent run).
+ * ADR-0124 WS1: Counts ONLY `status IN ('queued', 'running')` (NEVER static `'paused'`,
+ * `'awaiting_approval'`, or `'awaiting_user'`).
  */
 export function assertSubagentLaneCapacity(
   db: DatabaseSync,
@@ -161,7 +169,8 @@ export function assertSubagentLaneCapacity(
            WHERE lane = ?
              AND id <> ?
              AND agent_role <> 'verifier'
-             AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')`,
+             AND COALESCE(worker_role, '') <> 'main_approval_anchor'
+             AND status IN ('queued', 'running')`,
         )
         .get(parsedLane, options.excludeRunId) as { cnt: number } | undefined)
     : (db
@@ -169,7 +178,8 @@ export function assertSubagentLaneCapacity(
           `SELECT COUNT(*) AS cnt FROM runs
            WHERE lane = ?
              AND agent_role <> 'verifier'
-             AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')`,
+             AND COALESCE(worker_role, '') <> 'main_approval_anchor'
+             AND status IN ('queued', 'running')`,
         )
         .get(parsedLane) as { cnt: number } | undefined);
   const activeCount = Number(row?.cnt ?? 0);
@@ -187,4 +197,126 @@ export function assertSubagentLaneCapacity(
     );
   }
   return { activeCount, maxActive };
+}
+
+/**
+ * ADR-0124 WS1: Enforces per-thread bounded retention for static `'paused'` subagent checkpoints
+ * (`MAX_PAUSED_SUBAGENTS_PER_THREAD = 12`). When exceeded, cleanly expires the oldest unclaimed
+ * paused runs (cancelling them with full audit/event trail) while never touching `excludeRunId`.
+ */
+export function enforcePausedSubagentRetentionCap(
+  db: DatabaseSync,
+  threadId: string,
+  options?: {
+    readonly maxPaused?: number | undefined;
+    readonly excludeRunId?: string | undefined;
+    readonly nowIso?: string | undefined;
+  },
+): { readonly expiredRunIds: readonly string[] } {
+  const maxPaused = Math.max(1, Math.floor(options?.maxPaused ?? MAX_PAUSED_SUBAGENTS_PER_THREAD));
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  return withImmediateTxIfNeeded(db, () => {
+    const pausedRows = db
+      .prepare(
+        `SELECT id, subagent_name, template, lane, updated_at
+         FROM runs
+         WHERE thread_id = ?
+           AND status = 'paused'
+           AND agent_role <> 'verifier'
+           AND COALESCE(worker_role, '') <> 'main_approval_anchor'
+         ORDER BY updated_at DESC, rowid DESC`,
+      )
+      .all(threadId) as Array<{
+      id: string;
+      subagent_name: string | null;
+      template: string | null;
+      lane: string | null;
+      updated_at: string;
+    }>;
+
+    if (pausedRows.length <= maxPaused) {
+      return { expiredRunIds: [] };
+    }
+
+    const keepIds = new Set<string>();
+    if (options?.excludeRunId) {
+      keepIds.add(options.excludeRunId);
+    }
+    for (const row of pausedRows) {
+      if (keepIds.size >= maxPaused) break;
+      keepIds.add(row.id);
+    }
+
+    const overflow = pausedRows.filter((row) => !keepIds.has(row.id));
+    const expiredRunIds: string[] = [];
+    for (const row of overflow) {
+      // Never expire a paused run pinned by a pending human checkpoint or approval.
+      try {
+        const pinned = db
+          .prepare(
+            `SELECT 1 FROM approvals WHERE run_id = ? AND status = 'pending'
+             UNION ALL
+             SELECT 1 FROM human_checkpoints WHERE run_id = ? AND status = 'pending'
+             LIMIT 1`,
+          )
+          .get(row.id, row.id);
+        if (pinned) continue;
+      } catch {
+        // Minimal test DB without approvals/human_checkpoints proceeds cleanly.
+      }
+      const updated = db
+        .prepare(
+          `UPDATE runs
+           SET status = 'cancelled',
+               lease_owner = NULL,
+               lease_expires_at = NULL,
+               completed_at = COALESCE(completed_at, ?),
+               updated_at = ?
+           WHERE id = ? AND status = 'paused'`,
+        )
+        .run(nowIso, nowIso, row.id);
+      if (Number(updated.changes) !== 1) continue;
+      expiredRunIds.push(row.id);
+      appendEventLog(db, {
+        eventType: 'run.updated',
+        entityType: 'run',
+        entityId: row.id,
+        payload: {
+          run_id: row.id,
+          thread_id: threadId,
+          status: 'cancelled',
+          reason: 'paused_retention_cap_expired',
+        },
+        createdAt: nowIso,
+      });
+      appendEventLog(db, {
+        eventType: 'subagent.status',
+        entityType: 'run',
+        entityId: row.id,
+        payload: {
+          run_id: row.id,
+          thread_id: threadId,
+          subagent_name: row.subagent_name ?? row.id,
+          template: row.template ?? 'worker',
+          lane: row.lane ?? 'interactive',
+          status: 'cancelled',
+          error_summary: `Expired stale paused checkpoint (per-thread cap ${maxPaused}).`,
+        },
+        createdAt: nowIso,
+      });
+      appendAuditLog(db, {
+        actor: 'system:orchestrator',
+        plane: 'orchestrator',
+        action: 'subagent.paused_retention_expired',
+        targetRef: row.id,
+        metadata: {
+          thread_id: threadId,
+          max_paused: maxPaused,
+          previous_updated_at: row.updated_at,
+        },
+        timestamp: nowIso,
+      });
+    }
+    return { expiredRunIds };
+  });
 }

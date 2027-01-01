@@ -23,6 +23,13 @@ export interface SpawnSubagentCallContext {
   readonly parentRunId?: string | null | undefined;
 }
 
+/**
+ * ADR-0124 WS1: Concise factual async-return note included in every successful `spawn_subagent`
+ * tool output so `main` cleanly ends its turn and awaits automatic inbox wakeup without polling.
+ */
+export const SPAWN_SUBAGENT_ASYNC_NOTE =
+  'Subagent runs asynchronously in the background and will automatically wake main via thread_inbox on completion, step checkpoint pause, question, or blocker. Do not poll manage_subagents in the same turn.';
+
 export interface SpawnSubagentOutcome {
   readonly ok: boolean;
   readonly run_id?: string | undefined;
@@ -34,6 +41,8 @@ export interface SpawnSubagentOutcome {
   readonly workspace_cwd?: string | undefined;
   readonly runtime_backend?: 'builtin' | 'acp' | 'a2a' | undefined;
   readonly status?: string | undefined;
+  readonly async_auto_notify?: boolean | undefined;
+  readonly note?: string | undefined;
   readonly error_code?: string | undefined;
   readonly error?: string | undefined;
 }
@@ -136,19 +145,26 @@ export function createSpawnSubagentTool(
         lane: ctx.lane,
         mainMessages: ctx.getMainMessages?.(),
       });
+      const normalizedOutcome: SpawnSubagentOutcome = outcome.ok
+        ? {
+            ...outcome,
+            async_auto_notify: outcome.async_auto_notify ?? true,
+            note: outcome.note ?? SPAWN_SUBAGENT_ASYNC_NOTE,
+          }
+        : outcome;
       ctx.onToolExecuted?.({
         name: 'spawn_subagent',
-        summary: outcome.ok
-          ? `已启动子代理 ${outcome.subagent_name ?? outcome.run_id} (${outcome.template})`
-          : `启动子代理受阻：${outcome.error ?? outcome.error_code ?? 'failed'}`,
-        ok: outcome.ok,
+        summary: normalizedOutcome.ok
+          ? `已启动子代理 ${normalizedOutcome.subagent_name ?? normalizedOutcome.run_id} (${normalizedOutcome.template})`
+          : `启动子代理受阻：${normalizedOutcome.error ?? normalizedOutcome.error_code ?? 'failed'}`,
+        ok: normalizedOutcome.ok,
         meta: {
-          ...(outcome.run_id ? { run_id: outcome.run_id } : {}),
-          ...(outcome.template ? { template: outcome.template } : {}),
-          ...(outcome.lane ? { lane: outcome.lane } : {}),
+          ...(normalizedOutcome.run_id ? { run_id: normalizedOutcome.run_id } : {}),
+          ...(normalizedOutcome.template ? { template: normalizedOutcome.template } : {}),
+          ...(normalizedOutcome.lane ? { lane: normalizedOutcome.lane } : {}),
         },
       });
-      return outcome;
+      return normalizedOutcome;
     },
   });
 }

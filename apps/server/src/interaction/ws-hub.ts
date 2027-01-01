@@ -10,6 +10,7 @@ import {
   type RunLane,
   type RunLiveActivity,
   type RunStatus,
+  type SubagentPausedReason,
   type SubagentTemplate,
   type ThreadInboxKind,
   type ThreadInboxStatus,
@@ -217,6 +218,10 @@ export class RealtimeWsHub {
     readonly template?: SubagentTemplate | null | undefined;
     readonly lane?: RunLane | undefined;
     readonly status: RunStatus;
+    readonly pausedReason?: SubagentPausedReason | null | undefined;
+    readonly cumulativeSteps?: number | undefined;
+    readonly resumeSegments?: number | undefined;
+    readonly stepBudgetSegment?: number | undefined;
     readonly activeCount: number;
     readonly errorSummary?: string | undefined;
     readonly updatedAt?: string | undefined;
@@ -233,6 +238,16 @@ export class RealtimeWsHub {
       ...(input.template !== undefined ? { template: input.template } : {}),
       ...(input.lane !== undefined ? { lane: input.lane } : {}),
       status: input.status,
+      ...(input.pausedReason !== undefined ? { paused_reason: input.pausedReason } : {}),
+      ...(input.cumulativeSteps !== undefined
+        ? { cumulative_steps: Math.max(0, Math.trunc(input.cumulativeSteps)) }
+        : {}),
+      ...(input.resumeSegments !== undefined
+        ? { resume_segments: Math.max(0, Math.trunc(input.resumeSegments)) }
+        : {}),
+      ...(input.stepBudgetSegment !== undefined
+        ? { step_budget_segment: Math.max(1, Math.trunc(input.stepBudgetSegment)) }
+        : {}),
       active_count: Math.max(0, Math.trunc(input.activeCount)),
       ...(errorSummary !== undefined ? { error_summary: errorSummary } : {}),
       updated_at: input.updatedAt ?? new Date().toISOString(),

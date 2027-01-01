@@ -572,10 +572,16 @@ describe('Stage 2 Regression 1: 3-Model Adaptive Multimodal `read` Matrix & Cros
     const step2UserMsgs = step2Prompt.filter((m) => m['role'] === 'user');
     expect(JSON.stringify(step2UserMsgs)).toContain(TEMPORARY_VISUAL_OBSERVATION_MARKER);
     expect(JSON.stringify(step2UserMsgs)).toContain('image/png');
-    // Step 3 automatically masks the visual observation so raw pixels are NOT re-sent
-    const step3Str = JSON.stringify(promptLog[2]?.prompt);
-    expect(step3Str).toContain('<visual_observation_masked');
-    expect(step3Str).not.toContain(TEMPORARY_VISUAL_OBSERVATION_MARKER);
+    // ADR-0124 WS1: Step 3 preserves Step 2's exact prefix below threshold (strict Append-Only),
+    // and cross-turn `maskOldVisualObservations` masks the contact sheet cleanly between turns.
+    const step3Prompt = promptLog[2]?.prompt as unknown[];
+    expect(step3Prompt.slice(0, step2Prompt.length)).toEqual(step2Prompt);
+    const crossTurnMasked = maskOldVisualObservations(
+      loopRes.messages as unknown as readonly MaskableModelMessage[],
+    );
+    const crossTurnStr = JSON.stringify(crossTurnMasked);
+    expect(crossTurnStr).toContain('<visual_observation_masked');
+    expect(crossTurnStr).not.toContain(TEMPORARY_VISUAL_OBSERVATION_MARKER);
   });
 
   it('matrix (c) omni_multimodal: native image/PDF (<=10MiB native vs >10MiB local fallback)/audio/video + library://<id> valid/deleted/traversal/symlink guards', async () => {

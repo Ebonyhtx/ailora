@@ -1380,11 +1380,14 @@ export function startAiloraServer(
       };
     },
     onSubagentStatus: (event) => {
+      // ADR-0124 WS1: active_count tracks ONLY actively executing runs (`queued`, `running`),
+      // excluding static `paused`, `awaiting_approval`, and `awaiting_user` checkpoints.
       const activeRow = db
         .prepare(
           `SELECT COUNT(*) AS cnt FROM runs
            WHERE thread_id = ? AND agent_role <> 'verifier'
-             AND status IN ('queued', 'running', 'paused', 'awaiting_approval', 'awaiting_user')`,
+             AND COALESCE(worker_role, '') <> 'main_approval_anchor'
+             AND status IN ('queued', 'running')`,
         )
         .get(event.threadId) as { cnt: number } | undefined;
       wsHub.emitSubagentStatus({
@@ -1394,6 +1397,12 @@ export function startAiloraServer(
         template: event.template,
         lane: event.lane,
         status: event.status,
+        ...(event.pausedReason !== undefined ? { pausedReason: event.pausedReason } : {}),
+        ...(event.cumulativeSteps !== undefined ? { cumulativeSteps: event.cumulativeSteps } : {}),
+        ...(event.resumeSegments !== undefined ? { resumeSegments: event.resumeSegments } : {}),
+        ...(event.stepBudgetSegment !== undefined
+          ? { stepBudgetSegment: event.stepBudgetSegment }
+          : {}),
         activeCount: Number(activeRow?.cnt ?? 0),
         ...(event.errorSummary ? { errorSummary: event.errorSummary } : {}),
       });

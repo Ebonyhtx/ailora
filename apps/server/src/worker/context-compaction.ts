@@ -73,9 +73,37 @@ export function estimateModelMessageTokens(message: ModelMessage): number {
       } else if (type === 'tool-result') {
         const toolName = typeof record['toolName'] === 'string' ? record['toolName'] : '';
         const outputVal = 'output' in record ? record['output'] : record['result'];
-        const serialized =
-          typeof outputVal === 'string' ? outputVal : JSON.stringify(outputVal ?? '');
-        total += estimateTextTokens(toolName) + estimateTextTokens(serialized) + 8;
+        if (
+          outputVal &&
+          typeof outputVal === 'object' &&
+          (outputVal as { type?: unknown }).type === 'content' &&
+          Array.isArray((outputVal as { value?: unknown }).value)
+        ) {
+          total += estimateTextTokens(toolName) + 8;
+          for (const item of (outputVal as { value: readonly unknown[] }).value) {
+            if (!item || typeof item !== 'object') continue;
+            const itemRec = item as Record<string, unknown>;
+            const itemType = itemRec['type'];
+            if (itemType === 'text' && typeof itemRec['text'] === 'string') {
+              total += estimateTextTokens(itemRec['text']) + 2;
+            } else if (
+              itemType === 'file' ||
+              itemType === 'file-data' ||
+              itemType === 'image' ||
+              itemType === 'image-data'
+            ) {
+              // Count native inline images/files at fixed vision-token weight rather than
+              // stringifying raw base64 bytes as ASCII text (which would falsely trip 75% compaction).
+              total += 1_024;
+            } else {
+              total += estimateTextTokens(JSON.stringify(item)) + 4;
+            }
+          }
+        } else {
+          const serialized =
+            typeof outputVal === 'string' ? outputVal : JSON.stringify(outputVal ?? '');
+          total += estimateTextTokens(toolName) + estimateTextTokens(serialized) + 8;
+        }
       } else if (type === 'image' || type === 'file') {
         total += 1_024;
       } else {
@@ -86,6 +114,94 @@ export function estimateModelMessageTokens(message: ModelMessage): number {
   } catch {
     return 64;
   }
+}
+
+export interface InlineMediaFootprint {
+  readonly totalBinaryBytes: number;
+  readonly imageCount: number;
+}
+
+function measureBinaryPayloadBytes(value: unknown): number {
+  if (!value) return 0;
+  if (Buffer.isBuffer(value)) return value.byteLength;
+  if (value instanceof Uint8Array) return value.byteLength;
+  if (value instanceof ArrayBuffer) return value.byteLength;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return 0;
+    const base64Marker = ';base64,';
+    const markerIdx = trimmed.indexOf(base64Marker);
+    const payload = markerIdx >= 0 ? trimmed.slice(markerIdx + base64Marker.length) : trimmed;
+    if (/^[A-Za-z0-9+/=\r\n]+$/.test(payload)) {
+      const compactLen = payload.replace(/[\r\n=]/g, '').length;
+      return Math.ceil((compactLen * 3) / 4);
+    }
+    return Buffer.byteLength(trimmed, 'utf8');
+  }
+  if (typeof value === 'object' && 'data' in (value as Record<string, unknown>)) {
+    return measureBinaryPayloadBytes((value as { data?: unknown }).data);
+  }
+  return 0;
+}
+
+function isImageMediaType(raw: unknown): boolean {
+  return typeof raw === 'string' && raw.trim().toLowerCase().startsWith('image/');
+}
+
+/**
+ * ADR-0124 WS1: Deterministically measures total inline binary payload bytes and image count
+ * across an active `AgentLoop` trajectory (both `user` multimodal blocks and native `tool-result`
+ * content blocks) to enforce the `IN_LOOP_INLINE_MEDIA_MAX_BYTES` (16 MiB) and
+ * `IN_LOOP_INLINE_IMAGE_MAX_COUNT` (32) ceilings without mutating earlier messages below threshold.
+ */
+export function measureInlineMediaFootprint(
+  messages: readonly ModelMessage[],
+): InlineMediaFootprint {
+  let totalBinaryBytes = 0;
+  let imageCount = 0;
+  for (const msg of messages) {
+    if (!Array.isArray(msg.content)) continue;
+    for (const part of msg.content as readonly unknown[]) {
+      if (!part || typeof part !== 'object') continue;
+      const rec = part as Record<string, unknown>;
+      const type = rec['type'];
+      if (type === 'image') {
+        imageCount += 1;
+        totalBinaryBytes += measureBinaryPayloadBytes(rec['image']);
+      } else if (type === 'file') {
+        const mediaType = rec['mediaType'] ?? rec['mimeType'];
+        if (isImageMediaType(mediaType)) {
+          imageCount += 1;
+        }
+        totalBinaryBytes += measureBinaryPayloadBytes(rec['data'] ?? rec['file']);
+      } else if (type === 'tool-result') {
+        const outputVal = 'output' in rec ? rec['output'] : rec['result'];
+        if (
+          outputVal &&
+          typeof outputVal === 'object' &&
+          (outputVal as { type?: unknown }).type === 'content' &&
+          Array.isArray((outputVal as { value?: unknown }).value)
+        ) {
+          for (const item of (outputVal as { value: readonly unknown[] }).value) {
+            if (!item || typeof item !== 'object') continue;
+            const itemRec = item as Record<string, unknown>;
+            const itemType = itemRec['type'];
+            if (itemType === 'image' || itemType === 'image-data') {
+              imageCount += 1;
+              totalBinaryBytes += measureBinaryPayloadBytes(itemRec['data'] ?? itemRec['image']);
+            } else if (itemType === 'file' || itemType === 'file-data') {
+              const mediaType = itemRec['mediaType'] ?? itemRec['mimeType'];
+              if (isImageMediaType(mediaType)) {
+                imageCount += 1;
+              }
+              totalBinaryBytes += measureBinaryPayloadBytes(itemRec['data'] ?? itemRec['file']);
+            }
+          }
+        }
+      }
+    }
+  }
+  return { totalBinaryBytes, imageCount };
 }
 
 export function estimateMessagesTokens(

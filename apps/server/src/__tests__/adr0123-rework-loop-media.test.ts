@@ -284,24 +284,29 @@ describe('ADR-0123 secondary-review rework (Workstream 2: loop, media, prompts, 
     expect(step2InboxMsg).toBeDefined();
     expect(step2InboxMsg).not.toBe(step2VisualMsg);
 
-    // Step 3 prompt MUST mask BOTH temporary images while keeping the inbox message 100% intact!
+    // ADR-0124 WS1: Step 3 stays strictly Append-Only below threshold (preserving KV prefix cache)
     const step3Prompt = capturedPrompts[2] as Array<{
       readonly role: string;
       readonly content: unknown;
     }>;
-    const step3Serialized = JSON.stringify(step3Prompt);
-    expect(step3Serialized).not.toContain(TEMPORARY_VISUAL_OBSERVATION_MARKER);
-    expect(step3Serialized).toContain('<visual_observation_masked');
-    expect(step3Serialized).toContain('chart1.png');
-    expect(step3Serialized).toContain('chart2.png');
-    // Zero binary image parts remain in step 3
-    const step3ImageParts = step3Prompt
+    expect(step3Prompt.slice(0, step2Prompt.length)).toEqual(step2Prompt);
+    expect(JSON.stringify(step3Prompt)).toContain(inboxReminderText);
+
+    // Cross-turn / threshold masking strips BOTH temporary images while keeping the inbox message 100% intact!
+    const crossTurnMasked = maskOldVisualObservations(
+      result.messages as unknown as readonly MaskableModelMessage[],
+    );
+    const crossTurnSerialized = JSON.stringify(crossTurnMasked);
+    expect(crossTurnSerialized).not.toContain(TEMPORARY_VISUAL_OBSERVATION_MARKER);
+    expect(crossTurnSerialized).toContain('<visual_observation_masked');
+    expect(crossTurnSerialized).toContain('chart1.png');
+    expect(crossTurnSerialized).toContain('chart2.png');
+    const maskedImageParts = crossTurnMasked
       .filter((m) => m.role === 'user' && Array.isArray(m.content))
       .flatMap((m) => m.content as Array<Record<string, unknown>>)
       .filter((p) => p['type'] === 'file' || p['type'] === 'image');
-    expect(step3ImageParts).toHaveLength(0);
-    // Inbox message survived step 3 masking 100% intact!
-    expect(step3Serialized).toContain(inboxReminderText);
+    expect(maskedImageParts).toHaveLength(0);
+    expect(crossTurnSerialized).toContain(inboxReminderText);
   });
 
   it('Major-1 defense-in-depth: maskOldVisualObservations strips only visual blocks/pixels and preserves co-located non-visual text', () => {
@@ -447,11 +452,18 @@ describe('ADR-0123 secondary-review rework (Workstream 2: loop, media, prompts, 
     expect(step5Nudge).toBeDefined();
     expect(step5Nudge).not.toBe(step5Visual);
 
-    // Step 6 (index 5): temporary visual is masked, while soft delegation nudge stays intact!
-    const step6Serialized = JSON.stringify(capturedPrompts[5]);
-    expect(step6Serialized).not.toContain(TEMPORARY_VISUAL_OBSERVATION_MARKER);
-    expect(step6Serialized).toContain('<visual_observation_masked');
-    expect(step6Serialized).toContain('spawn_subagent');
+    // ADR-0124 WS1: Step 6 (index 5) remains strictly Append-Only below threshold, while cross-turn
+    // masking strips the temporary visual block and preserves the soft delegation nudge 100% intact!
+    expect((capturedPrompts[5] as unknown[]).slice(0, capturedPrompts[4]!.length)).toEqual(
+      capturedPrompts[4],
+    );
+    const crossTurnMaskedNudge = maskOldVisualObservations(
+      res.messages as unknown as readonly MaskableModelMessage[],
+    );
+    const crossTurnNudgeSerialized = JSON.stringify(crossTurnMaskedNudge);
+    expect(crossTurnNudgeSerialized).not.toContain(TEMPORARY_VISUAL_OBSERVATION_MARKER);
+    expect(crossTurnNudgeSerialized).toContain('<visual_observation_masked');
+    expect(crossTurnNudgeSerialized).toContain('spawn_subagent');
   });
 
   // ---------------------------------------------------------------------------

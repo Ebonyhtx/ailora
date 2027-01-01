@@ -1,13 +1,25 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
+import { deflateSync } from 'node:zlib';
 import { tool, type ToolSet } from 'ai';
 import {
   AiloraError,
   DEFAULT_VOICE_CONFIG,
+  READ_IMAGE_MAX_LONG_EDGE_PX,
   READ_LIBRARY_URI_PREFIX,
   READ_NATIVE_PDF_MAX_BYTES,
   ReadInputSchema,
@@ -39,6 +51,7 @@ import { SYSTEM_META_KEYS, readSystemMeta } from '../config/system-meta.js';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
 import type { ApiProtocol, ModelCapabilities } from '../llm/index.js';
 import { computeWorkspaceTextStats, type WorkspaceTextStats } from './builtin-tool-utils.js';
+import { decodePngPixels } from './lib/image.js';
 import { getRegisteredWorkerAudioTranscriber } from './tools/media-tools.js';
 
 const execFileAsync = promisify(execFile);
@@ -235,6 +248,11 @@ export interface UnifiedReadResult {
   readonly format?: string | undefined;
   readonly width?: number | null | undefined;
   readonly height?: number | null | undefined;
+  readonly encoded_width?: number | null | undefined;
+  readonly encoded_height?: number | null | undefined;
+  readonly encoded_bytes?: number | undefined;
+  readonly encoded_mime_type?: string | undefined;
+  readonly resized_for_model?: boolean | undefined;
   readonly vision_available?: boolean | undefined;
   readonly reason?: string | undefined;
   readonly analysis?: string | undefined;
@@ -262,6 +280,26 @@ export interface UnifiedReadResult {
   readonly _nativeAttachment?: NativeModelOutputAttachment | undefined;
 }
 
+export interface ImageIngestResizeResult {
+  readonly bytes: Buffer;
+  readonly format: 'png' | 'jpeg' | 'webp' | 'gif';
+  readonly mimeType: string;
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly resized: boolean;
+}
+
+export type ImageIngestResizerPort = (input: {
+  readonly buffer: Buffer;
+  readonly format: 'png' | 'jpeg' | 'webp' | 'gif';
+  readonly mimeType: string;
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly maxLongEdgePx: number;
+  readonly absPath?: string | undefined;
+  readonly abortSignal?: AbortSignal | undefined;
+}) => Promise<ImageIngestResizeResult>;
+
 export interface UnifiedReadDeps {
   readonly workspaceRoot: string;
   readonly dataDir?: string | undefined;
@@ -277,6 +315,8 @@ export interface UnifiedReadDeps {
   readonly ffprobeRunner?: FfprobeRunnerPort | undefined;
   readonly ffmpegKeyframesRunner?: FfmpegKeyframesRunnerPort | undefined;
   readonly ffmpegVideoClipRunner?: FfmpegVideoClipRunnerPort | undefined;
+  readonly imageResizer?: ImageIngestResizerPort | undefined;
+  readonly imageMaxLongEdgePx?: number | undefined;
   readonly visionFallbackModel?: VisionFallbackModelPort | undefined;
   readonly onPendingVisualObservation?:
     ((obs: TemporaryVisualObservationInput) => void) | undefined;
@@ -396,6 +436,254 @@ export function parseImageHeaderDimensions(
     }
   }
   return { width: null, height: null };
+}
+
+const PNG_CRC32_TABLE: Uint32Array = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function pngCrc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c = PNG_CRC32_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type: string, data: Buffer): Buffer {
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, 'ascii');
+  const crcInput = Buffer.concat([typeBuf, data]);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(pngCrc32(crcInput), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function downsampleRgbaArea(
+  rgba: Uint8Array,
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+): Uint8Array {
+  const out = new Uint8Array(dstW * dstH * 4);
+  const scaleX = srcW / dstW;
+  const scaleY = srcH / dstH;
+  for (let dy = 0; dy < dstH; dy += 1) {
+    const sy0 = Math.floor(dy * scaleY);
+    const sy1 = Math.max(sy0 + 1, Math.min(srcH, Math.ceil((dy + 1) * scaleY)));
+    for (let dx = 0; dx < dstW; dx += 1) {
+      const sx0 = Math.floor(dx * scaleX);
+      const sx1 = Math.max(sx0 + 1, Math.min(srcW, Math.ceil((dx + 1) * scaleX)));
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      let count = 0;
+      for (let sy = sy0; sy < sy1; sy += 1) {
+        const rowOffset = sy * srcW;
+        for (let sx = sx0; sx < sx1; sx += 1) {
+          const idx = (rowOffset + sx) * 4;
+          r += rgba[idx]!;
+          g += rgba[idx + 1]!;
+          b += rgba[idx + 2]!;
+          a += rgba[idx + 3]!;
+          count += 1;
+        }
+      }
+      const outIdx = (dy * dstW + dx) * 4;
+      out[outIdx] = Math.round(r / count);
+      out[outIdx + 1] = Math.round(g / count);
+      out[outIdx + 2] = Math.round(b / count);
+      out[outIdx + 3] = Math.round(a / count);
+    }
+  }
+  return out;
+}
+
+function encodeRgbaToPng(width: number, height: number, rgba: Uint8Array): Buffer {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  const stride = width * 4;
+  const raw = Buffer.alloc(height * (stride + 1));
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (stride + 1);
+    raw[rowStart] = 0; // filter None
+    raw.set(rgba.subarray(y * stride, (y + 1) * stride), rowStart + 1);
+  }
+  const compressed = deflateSync(raw, { level: 6 });
+  return Buffer.concat([
+    sig,
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', compressed),
+    makePngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+/**
+ * ADR-0124 WS1: One-time deterministic ingest downscaling & lightweight re-encode for images
+ * and video contact sheets exceeding `READ_IMAGE_MAX_LONG_EDGE_PX` (`1568px`).
+ * - Leaves original files on disk and in Collection 100% untouched.
+ * - Uses host `ffmpeg` (lightweight JPEG `-q:v 4`) when available, with a zero-dependency
+ *   pure-Node deterministic PNG downscaler fallback when `ffmpeg` is absent.
+ * - No-op when image dimensions are already within `maxLongEdgePx`.
+ */
+export async function resizeImageForModelIngest(input: {
+  readonly buffer: Buffer;
+  readonly format: 'png' | 'jpeg' | 'webp' | 'gif';
+  readonly mimeType: string;
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly maxLongEdgePx?: number | undefined;
+  readonly absPath?: string | undefined;
+  readonly abortSignal?: AbortSignal | undefined;
+  readonly disableFfmpeg?: boolean | undefined;
+}): Promise<ImageIngestResizeResult> {
+  const maxLongEdge = Math.max(64, Math.floor(input.maxLongEdgePx ?? READ_IMAGE_MAX_LONG_EDGE_PX));
+  const { width, height } = input;
+  if (
+    typeof width !== 'number' ||
+    typeof height !== 'number' ||
+    width <= 0 ||
+    height <= 0 ||
+    Math.max(width, height) <= maxLongEdge
+  ) {
+    return {
+      bytes: input.buffer,
+      format: input.format,
+      mimeType: input.mimeType,
+      width,
+      height,
+      resized: false,
+    };
+  }
+
+  const scale = maxLongEdge / Math.max(width, height);
+  const targetW = Math.max(1, Math.round(width * scale));
+  const targetH = Math.max(1, Math.round(height * scale));
+
+  // Primary path: host `ffmpeg` deterministic scale + lightweight JPEG re-encode (temp files in os.tmpdir only)
+  if (!input.disableFfmpeg) {
+    const token = randomUUID().slice(0, 12);
+    const tempInExt = input.format === 'jpeg' ? 'jpg' : input.format;
+    const tempInPath = input.absPath
+      ? null
+      : join(tmpdir(), `ailora-ingest-in-${token}.${tempInExt}`);
+    const tempOutPath = join(tmpdir(), `ailora-ingest-out-${token}.jpg`);
+    try {
+      const effectiveInPath = input.absPath ?? tempInPath!;
+      if (tempInPath) {
+        writeFileSync(tempInPath, input.buffer);
+      }
+      await execFileAsync(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-y',
+          '-i',
+          effectiveInPath,
+          '-vf',
+          `scale=${targetW}:${targetH}`,
+          '-frames:v',
+          '1',
+          '-q:v',
+          '4',
+          tempOutPath,
+        ],
+        {
+          shell: false,
+          timeout: 20_000,
+          maxBuffer: 2 * 1024 * 1024,
+          signal: input.abortSignal,
+        },
+      );
+      if (existsSync(tempOutPath)) {
+        const outBytes = readFileSync(tempOutPath);
+        const outFmt = detectImageMagicFormat(outBytes);
+        if (outFmt && outBytes.byteLength > 0) {
+          const outDims = parseImageHeaderDimensions(outBytes, outFmt);
+          if (
+            outDims.width !== null &&
+            outDims.height !== null &&
+            Math.max(outDims.width, outDims.height) <= maxLongEdge
+          ) {
+            return {
+              bytes: outBytes,
+              format: outFmt,
+              mimeType: IMAGE_MIME_BY_FORMAT[outFmt],
+              width: outDims.width,
+              height: outDims.height,
+              resized: true,
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall through cleanly to pure-Node fallback or original bytes.
+    } finally {
+      if (tempInPath) {
+        try {
+          rmSync(tempInPath, { force: true });
+        } catch {
+          // Best-effort temp cleanup.
+        }
+      }
+      try {
+        rmSync(tempOutPath, { force: true });
+      } catch {
+        // Best-effort temp cleanup.
+      }
+    }
+  }
+
+  // Fallback path: zero-dependency deterministic pure-Node PNG area-box downscaler
+  if (input.format === 'png') {
+    const decoded = decodePngPixels(input.buffer);
+    if (decoded && decoded.width > 0 && decoded.height > 0) {
+      const resizedRgba = downsampleRgbaArea(
+        decoded.rgba,
+        decoded.width,
+        decoded.height,
+        targetW,
+        targetH,
+      );
+      const outPng = encodeRgbaToPng(targetW, targetH, resizedRgba);
+      return {
+        bytes: outPng,
+        format: 'png',
+        mimeType: 'image/png',
+        width: targetW,
+        height: targetH,
+        resized: true,
+      };
+    }
+  }
+
+  return {
+    bytes: input.buffer,
+    format: input.format,
+    mimeType: input.mimeType,
+    width,
+    height,
+    resized: false,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -793,7 +1081,7 @@ async function defaultFfmpegKeyframesRunner(input: {
       '-i',
       input.absPath,
       '-vf',
-      `fps=${fps.toFixed(4)},scale=320:-1,tile=3x2`,
+      `fps=${fps.toFixed(4)},scale=320:-1,tile=3x2,scale='min(${READ_IMAGE_MAX_LONG_EDGE_PX},iw)':'min(${READ_IMAGE_MAX_LONG_EDGE_PX},ih)':force_original_aspect_ratio=decrease`,
       '-frames:v',
       '1',
       '-q:v',
@@ -1357,8 +1645,39 @@ export async function executeUnifiedRead(
     }
     const exactMime = IMAGE_MIME_BY_FORMAT[format];
     const dims = parseImageHeaderDimensions(buffer, format);
+    const maxLongEdgePx = Math.max(
+      64,
+      Math.floor(deps.imageMaxLongEdgePx ?? READ_IMAGE_MAX_LONG_EDGE_PX),
+    );
+    const prepareEncodedImage = async (): Promise<ImageIngestResizeResult> => {
+      const resizer = deps.imageResizer ?? resizeImageForModelIngest;
+      return resizer({
+        buffer,
+        format,
+        mimeType: exactMime,
+        width: dims.width,
+        height: dims.height,
+        maxLongEdgePx,
+        absPath: absPathForCli,
+        abortSignal: deps.abortSignal,
+      });
+    };
 
     if (deps.modelCapabilities.vision) {
+      const encoded = await prepareEncodedImage();
+      const encodedExt = encoded.format === 'jpeg' ? '.jpg' : `.${encoded.format}`;
+      const attachmentFilename = encoded.resized
+        ? `${filename.replace(/\.[^.]+$/, '')}${encodedExt}`
+        : filename;
+      const resizeMeta = encoded.resized
+        ? {
+            encoded_width: encoded.width,
+            encoded_height: encoded.height,
+            encoded_bytes: encoded.bytes.byteLength,
+            encoded_mime_type: encoded.mimeType,
+            resized_for_model: true,
+          }
+        : {};
       if (nativeToolMultimodal) {
         return {
           ok: true,
@@ -1370,30 +1689,35 @@ export async function executeUnifiedRead(
           width: dims.width,
           height: dims.height,
           bytes: fileBytes,
+          ...resizeMeta,
           ...(sha256 ? { sha256 } : {}),
           vision_available: true,
-          note: 'Raw image pixels attached directly via native multimodal tool output.',
+          note: encoded.resized
+            ? `Image deterministically downscaled for model ingest to ${encoded.width ?? '?'}x${encoded.height ?? '?'} (${encoded.mimeType}); original file on disk is untouched.`
+            : 'Raw image pixels attached directly via native multimodal tool output.',
           _nativeAttachment: {
             kind: 'file',
-            mediaType: exactMime,
-            base64: buffer.toString('base64'),
-            filename,
+            mediaType: encoded.mimeType,
+            base64: encoded.bytes.toString('base64'),
+            filename: attachmentFilename,
           },
         };
       }
       // Cross-Protocol Anti-400 Guardrail (`openai_chat` / `openai_compatible`):
       // Return clean text/JSON summary on `role: 'tool'` AND enqueue temporary same-turn
-      // `role: 'user'` visual observation block (raw pixels), auto-masked on the next turn!
-      const summary = `Image "${displayPath}" (${exactMime}, ${dims.width ?? '?'}x${dims.height ?? '?'}, ${fileBytes} bytes).${
-        input.question ? ` Focus: ${input.question}` : ''
-      }`;
+      // `role: 'user'` visual observation block (downscaled pixels, untouched on disk).
+      const summary = `Image "${displayPath}" (${exactMime}, ${dims.width ?? '?'}x${dims.height ?? '?'}, ${fileBytes} bytes${
+        encoded.resized
+          ? `; ingest-resized to ${encoded.width ?? '?'}x${encoded.height ?? '?'} ${encoded.mimeType}`
+          : ''
+      }).${input.question ? ` Focus: ${input.question}` : ''}`;
       deps.onPendingVisualObservation?.({
         path: displayPath,
-        mimeType: exactMime,
-        imageBytes: buffer,
+        mimeType: encoded.mimeType,
+        imageBytes: encoded.bytes,
         summary,
-        width: dims.width,
-        height: dims.height,
+        width: encoded.width,
+        height: encoded.height,
         modality: 'image',
       });
       return {
@@ -1406,18 +1730,20 @@ export async function executeUnifiedRead(
         width: dims.width,
         height: dims.height,
         bytes: fileBytes,
+        ...resizeMeta,
         ...(sha256 ? { sha256 } : {}),
         vision_available: true,
         visual_observation_queued: true,
-        note: 'Image pixels queued as a temporary user-turn visual observation block (auto-masked on next turn to avoid openai_chat tool-result HTTP 400).',
+        note: 'Image pixels queued as a temporary user-turn visual observation block (to avoid openai_chat tool-result HTTP 400).',
       };
     }
 
     // Active model is text-only: transparently use user-configured vision model if provided
     if (deps.visionFallbackModel) {
+      const encoded = await prepareEncodedImage();
       const caption = await deps.visionFallbackModel({
-        bytes: buffer,
-        mimeType: exactMime,
+        bytes: encoded.bytes,
+        mimeType: encoded.mimeType,
         path: displayPath,
         question: input.question,
         abortSignal: deps.abortSignal,
@@ -1837,6 +2163,42 @@ export async function executeUnifiedRead(
       abortSignal: deps.abortSignal,
     });
     if (sheet.ok && sheet.bytes && sheet.mimeType) {
+      const sheetFmt = detectImageMagicFormat(sheet.bytes);
+      const sheetDims = sheetFmt
+        ? parseImageHeaderDimensions(sheet.bytes, sheetFmt)
+        : { width: sheet.width ?? null, height: sheet.height ?? null };
+      const maxLongEdgePx = Math.max(
+        64,
+        Math.floor(deps.imageMaxLongEdgePx ?? READ_IMAGE_MAX_LONG_EDGE_PX),
+      );
+      const encodedSheet: ImageIngestResizeResult = sheetFmt
+        ? await (deps.imageResizer ?? resizeImageForModelIngest)({
+            buffer: sheet.bytes,
+            format: sheetFmt,
+            mimeType: IMAGE_MIME_BY_FORMAT[sheetFmt],
+            width: sheetDims.width ?? sheet.width ?? null,
+            height: sheetDims.height ?? sheet.height ?? null,
+            maxLongEdgePx,
+            absPath: sheet.contactSheetAbsPath,
+            abortSignal: deps.abortSignal,
+          })
+        : {
+            bytes: sheet.bytes,
+            format: 'jpeg',
+            mimeType: sheet.mimeType,
+            width: sheet.width ?? null,
+            height: sheet.height ?? null,
+            resized: false,
+          };
+      const sheetResizeMeta = encodedSheet.resized
+        ? {
+            encoded_width: encodedSheet.width,
+            encoded_height: encodedSheet.height,
+            encoded_bytes: encodedSheet.bytes.byteLength,
+            encoded_mime_type: encodedSheet.mimeType,
+            resized_for_model: true,
+          }
+        : {};
       if (nativeToolMultimodal) {
         return {
           ok: true,
@@ -1847,6 +2209,7 @@ export async function executeUnifiedRead(
           bytes: fileBytes,
           native_video: false,
           vision_available: true,
+          ...sheetResizeMeta,
           ...(nativeClipFallbackReason ? { reason: nativeClipFallbackReason } : {}),
           ...(durationSec !== undefined ? { duration_sec: durationSec } : {}),
           ...(ffprobe.ok ? { width: ffprobe.width ?? null, height: ffprobe.height ?? null } : {}),
@@ -1861,8 +2224,8 @@ export async function executeUnifiedRead(
           note: 'Video keyframe contact sheet attached directly to active vision model. Use start_sec/end_sec to zoom into specific intervals.',
           _nativeAttachment: {
             kind: 'file',
-            mediaType: sheet.mimeType,
-            base64: sheet.bytes.toString('base64'),
+            mediaType: encodedSheet.mimeType,
+            base64: encodedSheet.bytes.toString('base64'),
             filename: basename(sheet.contactSheetRelPath ?? 'contact-sheet.jpg'),
           },
         };
@@ -1871,11 +2234,11 @@ export async function executeUnifiedRead(
       const summary = `Video keyframe contact sheet for "${displayPath}" (${sheet.frameCount ?? '?'} frames, window ${input.start_sec ?? 0}s..${input.end_sec ?? durationSec ?? '?'}s, saved at ${sheet.contactSheetRelPath ?? '.scratch/media'}).`;
       deps.onPendingVisualObservation?.({
         path: sheet.contactSheetRelPath ?? displayPath,
-        mimeType: sheet.mimeType,
-        imageBytes: sheet.bytes,
+        mimeType: encodedSheet.mimeType,
+        imageBytes: encodedSheet.bytes,
         summary,
-        width: sheet.width,
-        height: sheet.height,
+        width: encodedSheet.width,
+        height: encodedSheet.height,
         modality: 'video',
       });
       return {
@@ -1887,6 +2250,7 @@ export async function executeUnifiedRead(
         bytes: fileBytes,
         native_video: false,
         vision_available: true,
+        ...sheetResizeMeta,
         visual_observation_queued: true,
         ...(nativeClipFallbackReason ? { reason: nativeClipFallbackReason } : {}),
         ...(durationSec !== undefined ? { duration_sec: durationSec } : {}),
@@ -1899,7 +2263,7 @@ export async function executeUnifiedRead(
         ...(transcriptSpilled ? { spilled: true, spill_path: transcriptSpillPath } : {}),
         contact_sheet_path: sheet.contactSheetRelPath,
         frame_count: sheet.frameCount,
-        note: 'Video keyframe contact sheet queued as temporary user-turn visual observation (auto-masked next turn).',
+        note: 'Video keyframe contact sheet queued as temporary user-turn visual observation.',
       };
     }
     keyframesFailureReason = sheet.unavailable

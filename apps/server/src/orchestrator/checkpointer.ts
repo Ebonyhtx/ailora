@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
+  RunRecoveryStateSchema,
+  SUBAGENT_MAX_RESUME_SEGMENTS,
+  SUBAGENT_STEP_BUDGET_SEGMENT_DEFAULT,
   SpawnRunCommandSchema,
   StepExecutionResultSchema,
   SubagentInspectSummarySchema,
@@ -10,6 +13,7 @@ import {
   safeJsonParse,
   shouldEscalateIncident,
   type RunLane,
+  type RunRecoveryState,
   type RunStatus,
   type SpawnRunCommand,
   type StepExecutionResult,
@@ -32,6 +36,18 @@ import {
   withImmediateTx,
   withImmediateTxIfNeeded,
 } from '../db/index.js';
+
+function parseRecoveryStateLocal(raw: string | null | undefined): RunRecoveryState {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const validated = RunRecoveryStateSchema.safeParse(parsed);
+    return validated.success ? validated.data : {};
+  } catch {
+    return {};
+  }
+}
 
 export interface PendingHumanGateBlocker {
   readonly kind: 'human_checkpoint' | 'approval' | 'browser_takeover';
@@ -574,15 +590,19 @@ export class RunStore {
   }
 
   /**
-   * ADR-0123 seamless subagent resume: atomically transitions a `paused`, `awaiting_user`,
-   * `interrupted`, `failed`, or recent `completed` subagent run back to `running` inside
-   * `BEGIN IMMEDIATE` so persisted `worker_conversation_v1` and `workspace_cwd` are reused.
+   * ADR-0123 / ADR-0124 seamless subagent resume: atomically transitions a `paused`,
+   * `awaiting_user`, `interrupted`, `failed`, or recent `completed` subagent run back to
+   * `running` inside `BEGIN IMMEDIATE` so persisted `worker_conversation_v1` and
+   * `workspace_cwd` are reused. Grants a fresh incremental segment budget
+   * (`SUBAGENT_STEP_BUDGET_SEGMENT_DEFAULT = 30`), increments `resume_segments` (bounded by
+   * `SUBAGENT_MAX_RESUME_SEGMENTS = 10`), and keeps `cumulative_steps` strictly monotonic.
    * Historical `verifier`/`coordinator` rows remain strictly read-only and are rejected.
    */
   reopenSubagentRunForResume(
     runId: string,
     options?: {
       readonly reason?: string | undefined;
+      readonly stepBudgetSegment?: number | undefined;
       readonly nowIso?: string | undefined;
     },
   ): RunRow {
@@ -622,13 +642,56 @@ export class RunStore {
           },
         });
       }
+
+      const priorRecovery = parseRecoveryStateLocal(current.recovery_state_json);
+      const priorResumeSegments = priorRecovery.resume_segments ?? 0;
+      if (priorResumeSegments >= SUBAGENT_MAX_RESUME_SEGMENTS) {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          `Subagent run "${runId}" reached maximum resume segment ceiling (${priorResumeSegments}/${SUBAGENT_MAX_RESUME_SEGMENTS}). Start a fresh subagent if further work is needed.`,
+          {
+            details: {
+              run_id: runId,
+              resume_segments: priorResumeSegments,
+              max_resume_segments: SUBAGENT_MAX_RESUME_SEGMENTS,
+            },
+          },
+        );
+      }
+
+      const cumulativeSteps = Math.max(current.current_round, priorRecovery.cumulative_steps ?? 0);
+      const nextResumeSegments = priorResumeSegments + 1;
+      const stepBudgetSegment = Math.max(
+        1,
+        Math.min(
+          100,
+          Math.floor(options?.stepBudgetSegment ?? SUBAGENT_STEP_BUDGET_SEGMENT_DEFAULT),
+        ),
+      );
+      const nextMaxRounds = Math.max(current.max_rounds, cumulativeSteps + stepBudgetSegment);
+      const nextRecoveryObj: Record<string, unknown> = {
+        ...priorRecovery,
+        resumed_at: nowIso,
+        cumulative_steps: cumulativeSteps,
+        resume_segments: nextResumeSegments,
+        step_budget_segment: stepBudgetSegment,
+      };
+      delete nextRecoveryObj['paused_reason'];
+      delete nextRecoveryObj['stagnation_kind'];
+      delete nextRecoveryObj['paused_at'];
+
       this.db
         .prepare(
           `UPDATE runs
-           SET status = 'running', completed_at = NULL, updated_at = ?
+           SET status = 'running',
+               completed_at = NULL,
+               current_round = ?,
+               max_rounds = ?,
+               recovery_state_json = ?,
+               updated_at = ?
            WHERE id = ?`,
         )
-        .run(nowIso, runId);
+        .run(cumulativeSteps, nextMaxRounds, JSON.stringify(nextRecoveryObj), nowIso, runId);
       appendEventLog(this.db, {
         eventType: 'run.updated',
         entityType: 'run',
@@ -637,6 +700,9 @@ export class RunStore {
           run_id: runId,
           status: 'running',
           resumed_from: current.status,
+          cumulative_steps: cumulativeSteps,
+          resume_segments: nextResumeSegments,
+          step_budget_segment: stepBudgetSegment,
           ...(options?.reason ? { reason: options.reason } : {}),
         },
         createdAt: nowIso,
@@ -650,6 +716,9 @@ export class RunStore {
           from: current.status,
           to: 'running',
           reason: options?.reason ?? 'subagent_resume',
+          cumulative_steps: cumulativeSteps,
+          resume_segments: nextResumeSegments,
+          step_budget_segment: stepBudgetSegment,
         },
         timestamp: nowIso,
       });
@@ -662,10 +731,15 @@ export class RunStore {
    */
   getSubagentInspectSummary(runId: string, nowMs = Date.now()): SubagentInspectSummary {
     const run = this.requireRun(runId);
+    const recovery = parseRecoveryStateLocal(run.recovery_state_json);
     const stepRow = this.db
       .prepare('SELECT COUNT(*) AS cnt FROM run_steps WHERE run_id = ?')
       .get(runId) as { cnt: number } | undefined;
-    const stepsCompleted = Math.max(Number(stepRow?.cnt ?? 0), run.current_round);
+    const stepsCompleted = Math.max(
+      Number(stepRow?.cnt ?? 0),
+      run.current_round,
+      recovery.cumulative_steps ?? 0,
+    );
     const createdMs = Date.parse(run.created_at);
     const endMs = run.completed_at ? Date.parse(run.completed_at) : nowMs;
     const elapsedMs =
@@ -695,8 +769,16 @@ export class RunStore {
       ...(run.template ? { template: run.template } : {}),
       lane: run.lane ?? 'interactive',
       status: lifecycleStatus,
+      ...(recovery.paused_reason ? { paused_reason: recovery.paused_reason } : {}),
       steps_completed: stepsCompleted,
       max_rounds: run.max_rounds,
+      cumulative_steps: stepsCompleted,
+      ...(recovery.resume_segments !== undefined
+        ? { resume_segments: recovery.resume_segments }
+        : {}),
+      ...(recovery.step_budget_segment !== undefined
+        ? { step_budget_segment: recovery.step_budget_segment }
+        : {}),
       elapsed_ms: elapsedMs,
       written_files: writtenFiles,
       last_error: lastErrorRow?.content ? lastErrorRow.content.slice(0, 400) : null,

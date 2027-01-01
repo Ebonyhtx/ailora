@@ -480,10 +480,11 @@ describe('ADR-0123 Pillar 1: 3-model adaptive multimodal `read` & cross-protocol
       expect(videoVision._nativeAttachment?.mediaType).toBe('image/png');
       expect(existsSync(contactSheetPath)).toBe(true);
 
-      // 2c. `openai_chat` Anti-400 Guardrail END-TO-END inside `runUnifiedAgentLoop`:
+      // 2c. `openai_chat` Anti-400 Guardrail END-TO-END inside `runUnifiedAgentLoop` (amended by ADR-0124 WS1):
       // Step 1 calls `read(chart.png)` -> tool returns plain JSON (no binary on role:'tool') & queues visual obs.
       // Step 2 receives temporary `role: 'user'` visual observation carrying raw image pixels!
-      // Step 3 (after another tool call) receives `<visual_observation_masked>` with ZERO raw image pixels!
+      // Step 3 (below compaction/media threshold) stays STRICTLY Append-Only so KV prompt cache stays intact!
+      // Cross-turn `maskOldVisualObservations(loopRes.messages)` strips temporary raw pixels cleanly.
       const promptSnapshots: unknown[] = [];
       let loopCall = 0;
       const gateway = createScriptedGateway(
@@ -545,10 +546,17 @@ describe('ADR-0123 Pillar 1: 3-model adaptive multimodal `read` & cross-protocol
       expect(step2Json).toContain(TEMPORARY_VISUAL_OBSERVATION_MARKER);
       expect(step2Json).toContain('"mediaType":"image/png"');
 
-      // Step 3 prompt MUST have auto-masked the old visual observation (NO raw marker/image retained!)
-      const step3Json = JSON.stringify(promptSnapshots[2]);
-      expect(step3Json).toContain('<visual_observation_masked');
-      expect(step3Json).not.toContain(TEMPORARY_VISUAL_OBSERVATION_MARKER);
+      // Step 3 prompt MUST remain strictly Append-Only below threshold (Step 2 prefix unchanged for KV cache)
+      const step2Arr = promptSnapshots[1] as unknown[];
+      const step3Arr = promptSnapshots[2] as unknown[];
+      expect(step3Arr.slice(0, step2Arr.length)).toEqual(step2Arr);
+      // Cross-turn masking strips temporary visual observation pixels cleanly between turns
+      const crossTurnMasked = maskOldVisualObservations(
+        loopRes.messages as unknown as readonly MaskableModelMessage[],
+      );
+      const crossTurnJson = JSON.stringify(crossTurnMasked);
+      expect(crossTurnJson).toContain('<visual_observation_masked');
+      expect(crossTurnJson).not.toContain(TEMPORARY_VISUAL_OBSERVATION_MARKER);
     } finally {
       env.cleanup();
     }

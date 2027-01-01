@@ -10,6 +10,8 @@ import {
   SHARED_WORKSPACE_MEDIA_SCRATCH_REL,
   SHARED_WORKSPACE_TOOL_OUTPUTS_REL,
   SUBAGENT_FORBIDDEN_TOOL_NAMES,
+  SUBAGENT_MAX_RESUME_SEGMENTS,
+  SUBAGENT_STEP_BUDGET_SEGMENT_DEFAULT,
   TOOL_REGISTRY,
   canonicalSpendFingerprint,
   isBuiltinSubagentTemplate,
@@ -29,8 +31,11 @@ import {
   type ModelModalCapabilities,
   type ProgressState,
   type RunLane,
+  type RunRecoveryState,
   type SpawnSubagentInput,
   type SubagentLifecycleState,
+  type SubagentPausedReason,
+  type SubagentStagnationKind,
   type SubagentTemplate,
 } from '@ailora/protocol';
 import {
@@ -84,16 +89,22 @@ import {
   buildSubagentInitialMessages,
   buildSubagentSystemPrompt,
 } from '../worker/worker-prompts.js';
-import { assertSubagentLaneCapacity, resolveRunDispatch } from './agent-roles.js';
+import {
+  assertSubagentLaneCapacity,
+  enforcePausedSubagentRetentionCap,
+  resolveRunDispatch,
+} from './agent-roles.js';
 import {
   expirePendingApprovalsForRunInTx,
   findPendingHumanGateForRun,
   type RunRow,
   type RunStore,
 } from './checkpointer.js';
+import { parseRunRecoveryState } from './recovery.js';
 import { formatApprovalCardDestination } from './run-worker/sqlite-desk-bridge.js';
 import { RouterSignalBus, enqueueSteer } from './signal-bus.js';
 import {
+  SPAWN_SUBAGENT_ASYNC_NOTE,
   createMainSubagentToolSet,
   createSendMessageTool,
   type ManageSubagentsOutcome,
@@ -532,6 +543,10 @@ export interface SubagentStatusNotification {
   readonly template: string;
   readonly lane: RunLane;
   readonly status: SubagentLifecycleState;
+  readonly pausedReason?: SubagentPausedReason | undefined;
+  readonly cumulativeSteps?: number | undefined;
+  readonly resumeSegments?: number | undefined;
+  readonly stepBudgetSegment?: number | undefined;
   readonly errorSummary?: string | undefined;
 }
 
@@ -1341,6 +1356,14 @@ export class SubagentRuntime implements SubagentRuntimePort {
           template: event.template,
           lane: event.lane,
           status: event.status,
+          ...(event.pausedReason ? { paused_reason: event.pausedReason } : {}),
+          ...(event.cumulativeSteps !== undefined
+            ? { cumulative_steps: event.cumulativeSteps }
+            : {}),
+          ...(event.resumeSegments !== undefined ? { resume_segments: event.resumeSegments } : {}),
+          ...(event.stepBudgetSegment !== undefined
+            ? { step_budget_segment: event.stepBudgetSegment }
+            : {}),
           ...(event.errorSummary ? { error_summary: event.errorSummary } : {}),
         },
       });
@@ -1667,7 +1690,10 @@ export class SubagentRuntime implements SubagentRuntimePort {
           mode: 'react',
           credential_scope: [],
           constraints: {
-            max_rounds: Math.min(50, Math.max(1, rawInput.max_rounds ?? 24)),
+            max_rounds: Math.min(
+              50,
+              Math.max(1, rawInput.max_rounds ?? SUBAGENT_STEP_BUDGET_SEGMENT_DEFAULT),
+            ),
             max_cost_usd: Math.min(25, Math.max(0.01, rawInput.max_cost_usd ?? 2.0)),
             timeout_ms: 600_000,
             durability: 'async',
@@ -1864,6 +1890,8 @@ export class SubagentRuntime implements SubagentRuntimePort {
       workspace_cwd: workspaceCwd,
       runtime_backend: runtimeBackend,
       status: 'running',
+      async_auto_notify: true,
+      note: SPAWN_SUBAGENT_ASYNC_NOTE,
     };
   }
 
@@ -2038,7 +2066,26 @@ export class SubagentRuntime implements SubagentRuntimePort {
           workerState?.pendingBrowserTakeover,
         );
 
+      const priorRecovery = parseRunRecoveryState(params.run.recovery_state_json);
+      const baseCumulativeSteps = Math.max(
+        params.run.current_round,
+        priorRecovery.cumulative_steps ?? 0,
+      );
+      const resumeSegments = priorRecovery.resume_segments ?? 0;
+      const segmentBudget =
+        priorRecovery.step_budget_segment ??
+        Math.min(50, Math.max(1, params.run.max_rounds || SUBAGENT_STEP_BUDGET_SEGMENT_DEFAULT));
+      const segmentStartedMs = Date.now();
+      const timeoutMs = Math.max(1_000, params.run.timeout_ms || 600_000);
+      const maxCostUsd =
+        typeof params.run.max_cost_usd === 'number' && params.run.max_cost_usd > 0
+          ? params.run.max_cost_usd
+          : 2.0;
+
       let terminalMessageSent: AgentMessageKind | null = null;
+      // ADR-0124 WS3 Stage 2 seam: `template: params.templateSpec.template` flows into
+      // `runUnifiedAgentLoop` (and through to `gateway` as `subagentTemplate`) once
+      // `@worker-settings-steward`'s 2-tier gateway interface merges in Stage 2.
       const loopRes: AgentLoopResult = await runUnifiedAgentLoop({
         role: 'subagent',
         template: params.templateSpec.template,
@@ -2054,7 +2101,8 @@ export class SubagentRuntime implements SubagentRuntimePort {
         apiProtocol: modelMeta.apiProtocol,
         contextWindow: modelMeta.contextWindow,
         spillDir: this.spillDir,
-        maxSteps: params.run.max_rounds,
+        maxSteps: segmentBudget,
+        softStepCheckpoint: true,
         abortSignal: entry.controller.signal,
         originChannel: params.originChannel,
         streaming: false,
@@ -2070,18 +2118,47 @@ export class SubagentRuntime implements SubagentRuntimePort {
           }));
         },
         onPersistConversation: (msgs, stepIndex) => {
+          const cumulativeSteps = baseCumulativeSteps + stepIndex;
           saveSubagentConversationV1(this.deps.db, {
             runId: entry.runId,
             template: entry.template,
             workspaceCwd: entry.workspaceCwd,
             messages: msgs,
-            stepIndex,
+            stepIndex: cumulativeSteps,
           });
           try {
-            this.deps.runStore.saveRoundCheckpoint(entry.runId, { currentRound: stepIndex });
+            this.deps.runStore.saveRoundCheckpoint(entry.runId, { currentRound: cumulativeSteps });
           } catch {
             // Run may have transitioned concurrently (paused/cancelled/awaiting_user).
           }
+        },
+        onStepComplete: () => {
+          if (Date.now() - segmentStartedMs > timeoutMs) {
+            return {
+              stop: true,
+              status: 'failed',
+              errorCode: 'ERR_TIMEOUT',
+              errorMessage: `Subagent "${entry.subagentName}" exceeded timeout_ms (${timeoutMs}ms).`,
+            };
+          }
+          try {
+            const costRow = this.deps.db
+              .prepare(
+                'SELECT COALESCE(SUM(cost_usd), 0) AS total FROM model_usage WHERE run_id = ?',
+              )
+              .get(entry.runId) as { total: number } | undefined;
+            if (Number(costRow?.total ?? 0) > maxCostUsd) {
+              return {
+                stop: true,
+                status: 'failed',
+                errorCode: 'ERR_BUDGET_EXCEEDED',
+                errorMessage: `Subagent "${entry.subagentName}" exceeded max_cost_usd ($${maxCostUsd.toFixed(2)}).`,
+              };
+            }
+          } catch {
+            // Ignore cost check when minimal fixture omits model_usage.
+          }
+          return undefined;
         },
         shouldStopAfterTool: (toolName, toolInput, toolOutput) => {
           if (hasPendingHumanInterruption()) return true;
@@ -2098,13 +2175,15 @@ export class SubagentRuntime implements SubagentRuntimePort {
         stopWhen: () => hasPendingHumanInterruption(),
       });
 
+      const finalCumulativeSteps = baseCumulativeSteps + loopRes.stepsCompleted;
+
       if (entry.pauseRequested || entry.stopRequested) {
         saveSubagentConversationV1(this.deps.db, {
           runId: entry.runId,
           template: entry.template,
           workspaceCwd: entry.workspaceCwd,
           messages: loopRes.messages,
-          stepIndex: loopRes.stepsCompleted,
+          stepIndex: finalCumulativeSteps,
         });
         return;
       }
@@ -2115,13 +2194,13 @@ export class SubagentRuntime implements SubagentRuntimePort {
           template: entry.template,
           workspaceCwd: entry.workspaceCwd,
           messages: loopRes.messages,
-          stepIndex: loopRes.stepsCompleted,
+          stepIndex: finalCumulativeSteps,
         });
         await this.handleSubagentHumanInterruption(
           entry,
           params,
           workerState,
-          loopRes.stepsCompleted,
+          finalCumulativeSteps,
         );
         return;
       }
@@ -2138,12 +2217,62 @@ export class SubagentRuntime implements SubagentRuntimePort {
           kind: 'done',
           content:
             loopRes.text.trim() ||
-            `Subagent "${entry.subagentName}" completed after ${loopRes.stepsCompleted} step(s).`,
+            `Subagent "${entry.subagentName}" completed after ${finalCumulativeSteps} step(s).`,
         });
         return;
       }
 
       if (loopRes.status === 'aborted') {
+        return;
+      }
+
+      // ADR-0124 WS1: Soft step checkpoint pause (NEVER failSubagentWithHandoff unless
+      // SUBAGENT_MAX_RESUME_SEGMENTS = 10 ceiling is reached!).
+      if (loopRes.status === 'step_checkpoint' || loopRes.status === 'max_steps') {
+        saveSubagentConversationV1(this.deps.db, {
+          runId: entry.runId,
+          template: entry.template,
+          workspaceCwd: entry.workspaceCwd,
+          messages: loopRes.messages,
+          stepIndex: finalCumulativeSteps,
+        });
+        if (resumeSegments >= SUBAGENT_MAX_RESUME_SEGMENTS) {
+          await this.failSubagentWithHandoff(
+            entry,
+            'ERR_MAX_ROUNDS',
+            `Subagent "${entry.subagentName}" reached the maximum resume segment ceiling (${resumeSegments}/${SUBAGENT_MAX_RESUME_SEGMENTS}, ${finalCumulativeSteps} cumulative steps).`,
+          );
+          return;
+        }
+        await this.pauseSubagentAtCheckpoint(entry, {
+          pausedReason: 'step_checkpoint',
+          cumulativeSteps: finalCumulativeSteps,
+          resumeSegments,
+          stepBudgetSegment: segmentBudget,
+          priorRecovery,
+          loopRes,
+        });
+        return;
+      }
+
+      // ADR-0124 WS1: Generalized stagnation pause (`repeat_call` | `period2_cycle` | `consecutive_errors`)
+      if (loopRes.status === 'failed' && loopRes.stagnationKind) {
+        saveSubagentConversationV1(this.deps.db, {
+          runId: entry.runId,
+          template: entry.template,
+          workspaceCwd: entry.workspaceCwd,
+          messages: loopRes.messages,
+          stepIndex: finalCumulativeSteps,
+        });
+        await this.pauseSubagentAtCheckpoint(entry, {
+          pausedReason: 'stagnation',
+          stagnationKind: loopRes.stagnationKind,
+          cumulativeSteps: finalCumulativeSteps,
+          resumeSegments,
+          stepBudgetSegment: segmentBudget,
+          priorRecovery,
+          loopRes,
+        });
         return;
       }
 
@@ -2595,6 +2724,109 @@ export class SubagentRuntime implements SubagentRuntimePort {
       });
       this.deps.onEventsFlushed?.();
       await notifyMainOfSuspension(`Awaiting user approval (${created.id}): ${req.impact_summary}`);
+    }
+  }
+
+  private async pauseSubagentAtCheckpoint(
+    entry: ActiveSubagentEntry,
+    opts: {
+      readonly pausedReason: Extract<SubagentPausedReason, 'step_checkpoint' | 'stagnation'>;
+      readonly stagnationKind?: SubagentStagnationKind | undefined;
+      readonly cumulativeSteps: number;
+      readonly resumeSegments: number;
+      readonly stepBudgetSegment: number;
+      readonly priorRecovery: RunRecoveryState;
+      readonly loopRes: AgentLoopResult;
+    },
+  ): Promise<void> {
+    const nowIso = new Date().toISOString();
+    const recoveryState: RunRecoveryState = {
+      ...opts.priorRecovery,
+      paused_reason: opts.pausedReason,
+      cumulative_steps: opts.cumulativeSteps,
+      resume_segments: opts.resumeSegments,
+      step_budget_segment: opts.stepBudgetSegment,
+      ...(opts.stagnationKind ? { stagnation_kind: opts.stagnationKind } : {}),
+      paused_at: nowIso,
+    };
+
+    try {
+      this.deps.runStore.transitionRun(entry.runId, 'paused', {
+        reason: opts.pausedReason,
+        currentRound: opts.cumulativeSteps,
+        nextStep: 'resume_worker',
+        recoveryState: recoveryState as Record<string, unknown>,
+        checkpointState: {
+          paused_reason: opts.pausedReason,
+          cumulative_steps: opts.cumulativeSteps,
+          resume_segments: opts.resumeSegments,
+          step_budget_segment: opts.stepBudgetSegment,
+          ...(opts.stagnationKind ? { stagnation_kind: opts.stagnationKind } : {}),
+          paused_at: nowIso,
+        },
+        nowIso,
+      });
+      enforcePausedSubagentRetentionCap(this.deps.db, entry.threadId, {
+        excludeRunId: entry.runId,
+        nowIso,
+      });
+    } catch {
+      // Run may have transitioned concurrently (cancelled/stopped).
+      return;
+    }
+
+    this.emitStatus({
+      runId: entry.runId,
+      threadId: entry.threadId,
+      subagentName: entry.subagentName,
+      template: entry.template,
+      lane: entry.lane,
+      status: 'paused',
+      pausedReason: opts.pausedReason,
+      cumulativeSteps: opts.cumulativeSteps,
+      resumeSegments: opts.resumeSegments,
+      stepBudgetSegment: opts.stepBudgetSegment,
+      ...(opts.pausedReason === 'stagnation'
+        ? {
+            errorSummary: (
+              opts.loopRes.stagnationSummary ??
+              opts.loopRes.errorMessage ??
+              `Stagnation detected (${opts.stagnationKind ?? 'repeat_call'}).`
+            ).slice(0, 400),
+          }
+        : {}),
+    });
+    this.deps.onEventsFlushed?.();
+
+    const recentTools = opts.loopRes.stepCheckpoint?.recentTools ?? [];
+    const lastTextExcerpt = opts.loopRes.text.trim().slice(0, 500);
+    const progressLines: string[] =
+      opts.pausedReason === 'step_checkpoint'
+        ? [
+            `Subagent "${entry.subagentName}" (run_id=${entry.runId}) paused at a soft step checkpoint after completing ${opts.loopRes.stepsCompleted} step(s) in this segment (${opts.cumulativeSteps} cumulative steps, resume_segments=${opts.resumeSegments}/${SUBAGENT_MAX_RESUME_SEGMENTS}, segment_budget=${opts.stepBudgetSegment}).`,
+            ...(recentTools.length > 0
+              ? [`Recent tools executed: ${recentTools.join(', ')}.`]
+              : []),
+            ...(lastTextExcerpt ? [`Latest stage summary: ${lastTextExcerpt}`] : []),
+            `Remaining work can continue seamlessly with full conversation preserved via manage_subagents(action="resume", run_id="${entry.runId}") or send_message(to="${entry.runId}", kind="instruction", content="...").`,
+          ]
+        : [
+            `Subagent "${entry.subagentName}" (run_id=${entry.runId}) paused cleanly due to loop stagnation (paused_reason=stagnation, stagnation_kind=${opts.stagnationKind ?? 'repeat_call'}, cumulative_steps=${opts.cumulativeSteps}).`,
+            `Diagnostics: ${opts.loopRes.stagnationSummary ?? opts.loopRes.errorMessage ?? 'Repeated or consecutive failing tool steps detected.'}`,
+            ...(lastTextExcerpt ? [`Latest note: ${lastTextExcerpt}`] : []),
+            `Full conversation is preserved; redirect with send_message(to="${entry.runId}", kind="instruction", content="..."), resume with manage_subagents(action="resume", run_id="${entry.runId}"), or stop with manage_subagents(action="stop", run_id="${entry.runId}").`,
+          ];
+
+    try {
+      await this.sendMessageFromSubagent({
+        threadId: entry.threadId,
+        runId: entry.runId,
+        subagentName: entry.subagentName,
+        kind: 'progress',
+        content: progressLines.join('\n'),
+      });
+    } catch {
+      // Best-effort wakeup during shutdown/teardown.
     }
   }
 
@@ -3275,10 +3507,27 @@ export class SubagentRuntime implements SubagentRuntimePort {
         active.pauseRequested = true;
         active.controller.abort(new Error(input.reason ?? 'user_paused'));
       }
+      const pauseNowIso = new Date().toISOString();
+      const priorPauseRecovery = parseRunRecoveryState(existing.recovery_state_json);
+      const pausedRecovery: RunRecoveryState = {
+        ...priorPauseRecovery,
+        paused_reason: 'user_paused',
+        cumulative_steps: Math.max(
+          existing.current_round,
+          priorPauseRecovery.cumulative_steps ?? 0,
+        ),
+        paused_at: pauseNowIso,
+      };
       const paused = this.deps.runStore.transitionRun(existing.id, 'paused', {
         reason: input.reason ?? 'user_paused',
         nextStep: 'resume_worker',
-        checkpointState: { paused_reason: 'user_paused', paused_at: new Date().toISOString() },
+        recoveryState: pausedRecovery as Record<string, unknown>,
+        checkpointState: { paused_reason: 'user_paused', paused_at: pauseNowIso },
+        nowIso: pauseNowIso,
+      });
+      enforcePausedSubagentRetentionCap(this.deps.db, existing.thread_id, {
+        excludeRunId: existing.id,
+        nowIso: pauseNowIso,
       });
       this.emitStatus({
         runId: existing.id,
@@ -3287,6 +3536,14 @@ export class SubagentRuntime implements SubagentRuntimePort {
         template: existing.template ?? 'worker',
         lane: existing.lane ?? 'interactive',
         status: 'paused',
+        pausedReason: 'user_paused',
+        cumulativeSteps: pausedRecovery.cumulative_steps,
+        ...(pausedRecovery.resume_segments !== undefined
+          ? { resumeSegments: pausedRecovery.resume_segments }
+          : {}),
+        ...(pausedRecovery.step_budget_segment !== undefined
+          ? { stepBudgetSegment: pausedRecovery.step_budget_segment }
+          : {}),
       });
       return { ok: true, status: paused.status, run_id: existing.id };
     }
@@ -3430,7 +3687,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
       const rows = this.deps.db
         .prepare(
           `SELECT id, subagent_name, template, lane, status, workspace_cwd, isolation,
-                  current_round, created_at, updated_at
+                  current_round, max_rounds, recovery_state_json, created_at, updated_at
            FROM runs
            WHERE thread_id = ?
              AND agent_role <> 'verifier'
@@ -3439,10 +3696,30 @@ export class SubagentRuntime implements SubagentRuntimePort {
            LIMIT 32`,
         )
         .all(ctx.threadId) as Array<Record<string, unknown>>;
+      const enriched = rows.map((row) => {
+        const recovery = parseRunRecoveryState(
+          typeof row['recovery_state_json'] === 'string' ? row['recovery_state_json'] : null,
+        );
+        const rest: Record<string, unknown> = { ...row };
+        delete rest['recovery_state_json'];
+        return {
+          ...rest,
+          ...(recovery.paused_reason ? { paused_reason: recovery.paused_reason } : {}),
+          ...(recovery.cumulative_steps !== undefined
+            ? { cumulative_steps: recovery.cumulative_steps }
+            : {}),
+          ...(recovery.resume_segments !== undefined
+            ? { resume_segments: recovery.resume_segments }
+            : {}),
+          ...(recovery.step_budget_segment !== undefined
+            ? { step_budget_segment: recovery.step_budget_segment }
+            : {}),
+        };
+      });
       return {
         ok: true,
         action: 'list',
-        subagents: rows,
+        subagents: enriched,
       };
     }
 
@@ -3507,9 +3784,24 @@ export class SubagentRuntime implements SubagentRuntimePort {
         active.pauseRequested = true;
         active.controller.abort(new Error('subagent_paused'));
       }
+      const pauseNowIso = new Date().toISOString();
+      const priorRecovery = parseRunRecoveryState(target.recovery_state_json);
+      const pausedRecovery: RunRecoveryState = {
+        ...priorRecovery,
+        paused_reason: 'user_paused',
+        cumulative_steps: Math.max(target.current_round, priorRecovery.cumulative_steps ?? 0),
+        paused_at: pauseNowIso,
+      };
       if (target.status === 'running' || target.status === 'queued') {
         this.deps.runStore.transitionRun(target.id, 'paused', {
           reason: input.reason ?? 'main_paused',
+          recoveryState: pausedRecovery as Record<string, unknown>,
+          checkpointState: { paused_reason: 'user_paused', paused_at: pauseNowIso },
+          nowIso: pauseNowIso,
+        });
+        enforcePausedSubagentRetentionCap(this.deps.db, ctx.threadId, {
+          excludeRunId: target.id,
+          nowIso: pauseNowIso,
         });
       }
       this.emitStatus({
@@ -3519,6 +3811,14 @@ export class SubagentRuntime implements SubagentRuntimePort {
         template: target.template ?? 'worker',
         lane: target.lane ?? 'interactive',
         status: 'paused',
+        pausedReason: 'user_paused',
+        cumulativeSteps: pausedRecovery.cumulative_steps,
+        ...(pausedRecovery.resume_segments !== undefined
+          ? { resumeSegments: pausedRecovery.resume_segments }
+          : {}),
+        ...(pausedRecovery.step_budget_segment !== undefined
+          ? { stepBudgetSegment: pausedRecovery.step_budget_segment }
+          : {}),
       });
       return {
         ok: true,

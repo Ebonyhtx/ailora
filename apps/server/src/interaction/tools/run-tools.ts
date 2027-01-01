@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ToolSet } from 'ai';
 import {
   AiloraError,
+  SUBAGENT_STEP_BUDGET_SEGMENT_DEFAULT,
   WORKER_ADAPTER_LABELS,
   normalizeEmailRecipientList,
   validateSubagentWorkspaceCwd,
@@ -15,6 +16,7 @@ import { appendAuditLog, withImmediateTx } from '../../db/index.js';
 import { assertSubagentLaneCapacity, resolveRunDispatch } from '../../orchestrator/agent-roles.js';
 import { findPendingHumanGateForRun, type RunRow } from '../../orchestrator/checkpointer.js';
 import {
+  SPAWN_SUBAGENT_ASYNC_NOTE,
   createMainSubagentToolSet,
   type ManageSubagentsOutcome,
   type SendMessageOutcome,
@@ -167,7 +169,10 @@ function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): Subagent
           mode: 'react',
           credential_scope: [],
           constraints: {
-            max_rounds: input.max_rounds ?? 24,
+            max_rounds: Math.min(
+              50,
+              Math.max(1, input.max_rounds ?? SUBAGENT_STEP_BUDGET_SEGMENT_DEFAULT),
+            ),
             max_cost_usd: input.max_cost_usd ?? 1.5,
             timeout_ms: 3_600_000,
             durability: 'async',
@@ -264,6 +269,8 @@ function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): Subagent
         workspace_cwd: workspaceCwd,
         runtime_backend: resolvedBackend,
         status: spawned.run.status,
+        async_auto_notify: true,
+        note: SPAWN_SUBAGENT_ASYNC_NOTE,
       };
     },
 

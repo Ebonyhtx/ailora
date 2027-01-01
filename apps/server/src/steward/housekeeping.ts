@@ -4,6 +4,8 @@ import { join, resolve } from 'node:path';
 import {
   DISK_CRIT_PCT,
   DISK_WARN_PCT,
+  PAUSED_SUBAGENT_TTL_MS,
+  RunRecoveryStateSchema,
   SHARED_WORKSPACE_MEDIA_SCRATCH_REL,
   SHARED_WORKSPACE_ROOT_DIR,
   SHARED_WORKSPACE_TOOL_OUTPUTS_REL,
@@ -15,6 +17,7 @@ import {
 } from '../config/shared-workspace.js';
 import {
   appendAuditLog,
+  appendEventLog,
   deleteBoardWorkspaceResources,
   isActiveWorkspaceRunConflict,
   purgeLibraryRevisionFiles,
@@ -206,6 +209,7 @@ export interface HousekeepingReport {
   readonly deletedScratchMediaFiles: number;
   readonly cleanedThreadInboxRows: number;
   readonly cleanedAgentMessagesRows: number;
+  readonly expiredPausedSubagents: number;
   readonly deletedLogFiles: number;
   readonly clearedCacheEntries: number;
   readonly clearedWorkspaceCacheRows: number;
@@ -599,6 +603,7 @@ export function runNightlyHousekeeping(input: {
   readonly nowMs?: number | undefined;
   readonly taskTtlMs?: number | undefined;
   readonly scratchTtlMs?: number | undefined;
+  readonly pausedSubagentTtlMs?: number | undefined;
   readonly trashRetentionMs?: number | undefined;
   readonly maxCoreClaims?: number | undefined;
   readonly diskUsedRatioFn?: StatFsRatioFn | undefined;
@@ -617,6 +622,8 @@ export function runNightlyHousekeeping(input: {
   const dryRun = input.dryRun === true;
   const taskTtlMs = input.taskTtlMs ?? 7 * 24 * 60 * 60 * 1000;
   const scratchTtlMs = input.scratchTtlMs ?? taskTtlMs;
+  const pausedSubagentTtlMs = Math.max(1_000, input.pausedSubagentTtlMs ?? PAUSED_SUBAGENT_TTL_MS);
+  const pausedCutoffMs = nowMs - pausedSubagentTtlMs;
   const trashRetentionMs = input.trashRetentionMs ?? 30 * 24 * 60 * 60 * 1000;
   const logsTtlMs = input.logsTtlMs ?? 30 * 24 * 60 * 60 * 1000;
   const maxCoreClaims = Math.max(10, input.maxCoreClaims ?? 35);
@@ -628,6 +635,71 @@ export function runNightlyHousekeeping(input: {
   const shouldDecayArchival = input.decayArchivalSalience !== false;
   const userTz = input.timeZone ?? resolveUserTimeZone(input.db);
   const localDate = localCalendarDateKey(nowIso, userTz);
+
+  const findExpiredPausedSubagentRuns = (
+    protectedRunIds: ReadonlySet<string>,
+  ): Array<{
+    readonly id: string;
+    readonly thread_id: string;
+    readonly pausedAtIso: string;
+    readonly pausedReason: string | null;
+  }> => {
+    const pausedRows = input.db
+      .prepare(
+        `SELECT id, thread_id, updated_at, recovery_state_json
+         FROM runs
+         WHERE status = 'paused'
+           AND COALESCE(agent_role, 'worker') <> 'verifier'
+           AND COALESCE(worker_role, '') <> 'main_approval_anchor'`,
+      )
+      .all() as Array<{
+      id: string;
+      thread_id: string;
+      updated_at: string;
+      recovery_state_json: string | null;
+    }>;
+    const expired: Array<{
+      readonly id: string;
+      readonly thread_id: string;
+      readonly pausedAtIso: string;
+      readonly pausedReason: string | null;
+    }> = [];
+    for (const row of pausedRows) {
+      if (protectedRunIds.has(row.id)) continue;
+      // Defense-in-depth: never expire a run pinned by an active pending approval either.
+      try {
+        const pendingApproval = input.db
+          .prepare("SELECT 1 FROM approvals WHERE run_id = ? AND status = 'pending' LIMIT 1")
+          .get(row.id);
+        if (pendingApproval) continue;
+      } catch {
+        // Ignore on minimal fixtures without approvals table.
+      }
+      let pausedAtIso = row.updated_at;
+      let pausedReason: string | null = null;
+      if (row.recovery_state_json) {
+        try {
+          const parsed = RunRecoveryStateSchema.safeParse(JSON.parse(row.recovery_state_json));
+          if (parsed.success) {
+            if (parsed.data.paused_at) pausedAtIso = parsed.data.paused_at;
+            if (parsed.data.paused_reason) pausedReason = parsed.data.paused_reason;
+          }
+        } catch {
+          // Fall back to updated_at on malformed legacy JSON.
+        }
+      }
+      const pausedAtMs = Date.parse(pausedAtIso);
+      if (Number.isFinite(pausedAtMs) && pausedAtMs <= pausedCutoffMs) {
+        expired.push({
+          id: row.id,
+          thread_id: row.thread_id,
+          pausedAtIso,
+          pausedReason,
+        });
+      }
+    }
+    return expired;
+  };
 
   if (dryRun) {
     const activeRows = input.db
@@ -806,6 +878,7 @@ export function runNightlyHousekeeping(input: {
       deletedScratchMediaFiles: sharedPruneDryRun.deletedScratchMediaFiles,
       cleanedThreadInboxRows,
       cleanedAgentMessagesRows,
+      expiredPausedSubagents: findExpiredPausedSubagentRuns(dryRunProtection.runIds).length,
       deletedLogFiles,
       clearedCacheEntries,
       clearedWorkspaceCacheRows: dryRunMaintenance.clearedCacheRows,
@@ -1056,6 +1129,64 @@ export function runNightlyHousekeeping(input: {
         )
       : 0;
 
+    // ADR-0124 WS1: expire unclaimed `paused` subagent checkpoints older than PAUSED_SUBAGENT_TTL_MS (24h)
+    // so paused checkpoints never accumulate unboundedly (skipping any run pinned by a pending human gate).
+    const stalePausedRuns = findExpiredPausedSubagentRuns(pendingProtection.runIds);
+    let expiredPausedSubagents = 0;
+    for (const staleRun of stalePausedRuns) {
+      const updated = input.db
+        .prepare(
+          `UPDATE runs
+           SET status = 'cancelled',
+               lease_owner = NULL,
+               lease_expires_at = NULL,
+               completed_at = COALESCE(completed_at, ?),
+               updated_at = ?
+           WHERE id = ? AND status = 'paused'`,
+        )
+        .run(nowIso, nowIso, staleRun.id);
+      if (Number(updated.changes) !== 1) continue;
+      expiredPausedSubagents += 1;
+      appendEventLog(input.db, {
+        eventType: 'run.updated',
+        entityType: 'run',
+        entityId: staleRun.id,
+        payload: {
+          run_id: staleRun.id,
+          thread_id: staleRun.thread_id,
+          status: 'cancelled',
+          reason: 'paused_checkpoint_ttl_expired',
+        },
+        createdAt: nowIso,
+      });
+      appendEventLog(input.db, {
+        eventType: 'subagent.status',
+        entityType: 'run',
+        entityId: staleRun.id,
+        payload: {
+          run_id: staleRun.id,
+          thread_id: staleRun.thread_id,
+          status: 'cancelled',
+          ...(staleRun.pausedReason ? { paused_reason: staleRun.pausedReason } : {}),
+          error_summary: 'Expired unclaimed paused subagent checkpoint after TTL.',
+        },
+        createdAt: nowIso,
+      });
+      appendAuditLog(input.db, {
+        actor: 'system:housekeeper',
+        plane: 'steward',
+        action: 'steward.paused_subagent_expired',
+        targetRef: staleRun.id,
+        metadata: {
+          thread_id: staleRun.thread_id,
+          paused_at: staleRun.pausedAtIso,
+          paused_reason: staleRun.pausedReason,
+          ttl_ms: pausedSubagentTtlMs,
+        },
+        timestamp: nowIso,
+      });
+    }
+
     appendAuditLog(input.db, {
       actor: 'system:housekeeper',
       plane: 'steward',
@@ -1072,6 +1203,7 @@ export function runNightlyHousekeeping(input: {
         purged_trash_items: purgedTrashItems,
         cleaned_thread_inbox: cleanedThreadInboxRows,
         cleaned_agent_messages: cleanedAgentMessagesRows,
+        expired_paused_subagents: expiredPausedSubagents,
       },
       timestamp: nowIso,
     });
@@ -1088,6 +1220,7 @@ export function runNightlyHousekeeping(input: {
       purgedTrashItems,
       cleanedThreadInboxRows,
       cleanedAgentMessagesRows,
+      expiredPausedSubagents,
       expiredTrashStoragePaths: purgeableTrashItems.map((row) => row.storage_path),
       expiredTrashItemIds: purgeableTrashItems.map((row) => row.id),
     };
@@ -1181,6 +1314,7 @@ export function runNightlyHousekeeping(input: {
     deletedScratchMediaFiles: sharedPruned.deletedScratchMediaFiles,
     cleanedThreadInboxRows: dbStats.cleanedThreadInboxRows,
     cleanedAgentMessagesRows: dbStats.cleanedAgentMessagesRows,
+    expiredPausedSubagents: dbStats.expiredPausedSubagents,
     deletedLogFiles,
     clearedCacheEntries,
     clearedWorkspaceCacheRows: workspaceMaintenance.clearedCacheRows,
