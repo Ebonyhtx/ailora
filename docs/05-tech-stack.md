@@ -1,6 +1,6 @@
 # 05 · Tech Stack Decisions & Monorepo Specification
 
-> **Document Status**: Authoritative v4.2 (2026-12-29)  
+> **Document Status**: Authoritative v4.3 (2027-01-01 · ADR-0001..0123)  
 > **Baseline Target**: Responsive 24/7 operation on a **2 vCPU / 2 GB RAM** Docker host or **4 vCPU / 8 GB RAM** zero-Docker VPS (`deploy/install-vps.sh`, with native Chrome + Xvfb + optional local voice); cold-ready in `<30s` (see [`docs/13-performance-and-efficiency.md`](13-performance-and-efficiency.md)).
 
 ---
@@ -39,22 +39,22 @@ ailora/
 ├── apps/
 │   ├── server/                 # Single-Brain Core (ailora-core) & zero-Docker CLI (`src/cli.ts`):
 │   │                           #   scripts/voice-sidecar.py  Supervised local Python sherpa-onnx ASR sidecar
-│   │                           #   src/interaction/   Gateway, auth, 1-RTT bootstrap, compression, One Agent Core, chat, composeState
-│   │                           #   src/orchestrator/  Durable Run engine, built-in routine flows, ConcurrentRunPool, watchdog, same-host ACP runner
-│   │                           #   src/worker/        Peer agent runtime, canonical worker toolset, skill catalog, ACP/A2A runtimes
-│   │                           #   src/watch/         Read-only Layer 0 carrier floor + footprint/goal projection
-│   │                           #   src/capabilities/  Connectors (email/github/http/search), 4-transport MCP, local/Docker exec, native Chrome/CDP browser, voice/
-│   │                           #   src/steward/       Post-turn claims, Heartbeat/Attention Gate, Dreaming, nightly GC
+│   │                           #   src/interaction/   Gateway, auth, 1-RTT bootstrap, compression, async thread_inbox coordinator, One Agent Core, chat, composeState
+│   │                           #   src/orchestrator/  Unified AgentLoop facade & SubagentRuntime (4 lanes), Lane-3 RoutineInboxEmitter, checkpointer, watchdog, same-host ACP runner
+│   │                           #   src/worker/        Unified AgentLoop, 5-modality adaptive read, converged worker tools, 4+custom templates, skill catalog, ACP/A2A runtimes
+│   │                           #   src/watch/         Read-only footprint & goal projection
+│   │                           #   src/capabilities/  Connectors (email/github/http/search), 4-transport MCP, local/bwrap & Docker exec, native Chrome/CDP browser, voice/
+│   │                           #   src/steward/       Post-turn claims, Lane-4 bounded Heartbeat/Attention Gate, Dreaming, nightly GC
 │   │                           #   src/approval/      PermissionEngine, autonomy_grants & out-of-band confirm
 │   │                           #   src/vault/         AES-256-GCM vault & Host Egress credential injector
-│   │                           #   src/llm/           ModelGateway (ai-sdk adapters, ModelBinding, reasoning replay, admission, model_usage)
-│   │                           #   src/db/            node:sqlite + FTS5 + 7 SQL migrations (`0001_baseline.sql`–`0007_mailbox_soft_delete.sql`)
+│   │                           #   src/llm/           ModelGateway (ai-sdk adapters, user-authoritative ModelBinding, reasoning replay, admission, model_usage)
+│   │                           #   src/db/            node:sqlite + FTS5 + 10 SQL migrations (`0001_baseline.sql`–`0010_unified_agent_inbox_and_subagents.sql`)
 │   │                           #                      (unified native node:sqlite per ADR-0119; sqlite-vec loader planned, P2-4)
 │   ├── web/                    # MVP Web SPA + Installable Mobile-First PWA
 │   ├── mobile/                 # [v1.1] Expo React Native app
 │   └── desktop/                # [v1.1] Tauri 2 thin shell
 ├── extensions/
-│   └── ailora-browser/         # Unpacked Chrome/Edge MV3 Side-Panel CDP companion v2.0.0 (`chrome.debugger` + `tabGroups`)
+│   └── ailora-browser/         # Unpacked Chrome/Edge MV3 Side-Panel CDP companion v2.1 (`chrome.debugger` + `tabGroups` + async 202)
 ├── services/
 │   ├── sandbox-broker/         # Optional privileged Docker container spawner enforcing hardcoded isolation flags
 │   └── ailora-runner/          # 19th boundary element: outbound-only ACP runner (`detect`/`pair`/`start`)

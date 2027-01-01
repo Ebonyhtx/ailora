@@ -1,8 +1,8 @@
 # 04 · Data Model, Memory System & Backup Architecture
 
-> **Document Status**: Authoritative v9.3 (2026-12-29)  
+> **Document Status**: Authoritative v10.0 (2027-01-01 · ADR-0001..0123)  
 > **Database Engine**: Single WAL-mode SQLite database (`data/ailora.db`) via Node.js **`node:sqlite`** + **FTS5** as the sole unified query layer (ADR-0001 / ADR-0119). **`sqlite-vec`** semantic recall is planned (`docs/09` P2-4), not yet installed.  
-> **Concrete DDL Reference**: 7 forward-only pure-LF SQL migrations under [`apps/server/src/db/migrations/`](../apps/server/src/db/migrations/0001_baseline.sql) (`0001_baseline.sql` through `0007_mailbox_soft_delete.sql`: 73 logical / 94 `sqlite_master` tables, 2 views, 97 explicit indexes, 29 triggers; ADR-0091–0110) · **Tuning & Budgets**: [`docs/13-performance-and-efficiency.md`](13-performance-and-efficiency.md).
+> **Concrete DDL Reference**: 10 forward-only pure-LF SQL migrations under [`apps/server/src/db/migrations/`](../apps/server/src/db/migrations/0001_baseline.sql) (`0001_baseline.sql` through `0010_unified_agent_inbox_and_subagents.sql`: 76 logical / 97 `sqlite_master` tables, 2 views, explicit indexes & triggers; ADR-0091–0123) · **Tuning & Budgets**: [`docs/13-performance-and-efficiency.md`](13-performance-and-efficiency.md).
 
 ---
 
@@ -34,12 +34,19 @@ $AILORA_DATA_DIR/
 │   ├── groups/<slug>.md       # Per-group relation pages + INDEX.md
 │   ├── dreams/YYYY-MM-DD.md   # Dreaming synthesis snapshots
 │   └── reflections/           # Isolated Steward inferences (frontmatter: inferred=true)
-├── workspace/
-│   ├── plugins/               # Installed Agent Plugins 1.0.0 packages (skills + MCP manifests)
+├── workspace/                 # Persistent shared workspace for main & subagents (ADR-0123)
+│   ├── tools/                 # Durable reusable user/agent scripts & tools
+│   ├── projects/              # Persistent multi-turn project directories (optional git_worktree source)
+│   ├── files/                 # Shared working files across turns & subagents
+│   ├── goals/<goal-id>/       # Live Goal workspace projections synced with data/goals/<goal-id>/blobs CAS
+│   ├── agents/<slug>.md       # Optional custom subagent templates (YAML frontmatter + Markdown)
+│   ├── runs/<slug>-<shortId>/ # Default isolated per-subagent cwd / git_worktree mount (swept by housekeeping)
+│   ├── .scratch/              # Ephemeral spilled tool-outputs/ and media/ keyframes (swept by housekeeping)
+│   ├── plugins/               # Single canonical host Agent Plugins / agentskills.io store (bwrap --ro-bind; NEVER duplicate workspace/skills/)
 │   ├── custom-skills/         # Legacy custom-skills import source (migrated into plugins)
 │   └── plugin-data/           # Quota-limited writable ${PLUGIN_DATA} for stdio MCP components
 ├── library/                   # Content-addressed finished user deliverables & soft-delete trash
-├── tasks/<run-id>/            # Ephemeral isolated run workspaces (artifacts/)
+├── tasks/<run-id>/            # Legacy ephemeral run directories (swept by housekeeping once unreferenced)
 ├── cache/                     # Rebuildable caches (first purged at >=80% disk)
 └── logs/                      # Redacted rotating JSON logs
 ```
@@ -57,7 +64,9 @@ $AILORA_DATA_DIR/
 
 ---
 
-## 3. Core Tables Overview (See [`0001_baseline.sql`](../apps/server/src/db/migrations/0001_baseline.sql)–`0007_mailbox_soft_delete.sql`)
+## 3. Core Tables Overview (See [`0001_baseline.sql`](../apps/server/src/db/migrations/0001_baseline.sql)–`0010_unified_agent_inbox_and_subagents.sql`)
+
+- **Async Inbox & Subagent Collaboration (`0010_unified_agent_inbox_and_subagents.sql`, ADR-0123)**: `thread_inbox` (STRICT async queue backing `POST /messages` `202 Accepted` / `200` idempotent dedupe, subagent `send_message` wakeups, and Lane-3 `routine_event` reminders at `REMINDER_INBOX_PRIORITY = 100` ordered by `(thread_id, status, priority DESC, created_at ASC)`); `agent_messages` (STRICT bidirectional `main <-> subagent` persisted collaboration log surfaced in `FootprintDetailDialog` `协作往来`); additive nullable/default columns on `runs` (`template`, `lane` `'interactive'|'cron'`, `context_mode` `'fresh'|'fork'`, `workspace_cwd`, `isolation` `'shared'|'git_worktree'`, `subagent_name`) preserving 19-column `v_active_runs` and read-only compatibility for historical `verifier`/`coordinator` rows. `0008_voice_cloud_asr.sql` (ADR-0117) and `0009_plugins_git_source.sql` (`plugins.source_type` `'git'`, ADR-0122) precede `0010`.
 
 - **System, Pairing & User State**: `system_meta` (tracks `schema_version`, `embedding_model`, `embedding_dim`, `ui_prefs_v1`, `approval_policy_v1`, model config), `devices`, `pairing_invites` (ephemeral QR/SAS handshake state & brute-force attempt counters), `user_state` (singleton storing IANA `timezone`, `locale`, `memory_paused`), `threads` (`main` enforced singleton via partial unique index `idx_threads_single_main` | `branch` with optional `parent_message_id` | hidden `workspace`, excluded from default `GET /api/threads` and never directly deletable), `thread_episodes` + `thread_pinned_facts`, `messages` + derived CJK bigram FTS5 projections (`messages_search_fts`, `claims_search_fts`, `library_search_fts`, `workspace_search_fts` fed via `search_index_pending`; retired `thread_summaries`, `messages_fts`, and `claims_fts` were dropped by ADR-0091).
 - **Attention, Handoff, Plugins & Steward Jobs**: `attention_queue` has `dedupe_key` and `suppressed_reason`; canonical `subagent_handoffs` stores durable Handoff envelopes (freshness, artifacts, evidence, acceptance, decision, delivery_status); `plugins` and `plugin_components` unify skills and MCP servers (retired `legacy_run_handoffs_archive`, `mcp_servers`, and `skill_registry` were dropped by ADR-0091); `steward_jobs` records leases, idempotency keys and dry-run flags.

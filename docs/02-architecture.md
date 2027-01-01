@@ -1,8 +1,9 @@
-# 02 · System Architecture: Role-Bounded Durable Execution Runtime
+# 02 · System Architecture: Unified AgentLoop & 4-Lane Durable Runtime
 
-> **Document Status**: Authoritative v11.0 (2026-12-29)
-> **Architecture Pattern**: **SQLite-Backed Durable Execution Runtime** — two-layer agent roles (`main` → `worker`/`verifier`) plus background maintenance (`steward`/Attention/WATCH/heartbeat) over 11 import-bounded server elements (`interaction`, `orchestrator`, `worker`, `watch`, `capabilities`, `steward`, `approval`, `vault`, `llm`, `db`, `config`) and `@ailora/protocol`. The historical “4-Plane” (`ADR-0007`) and “five-layer runtime” (`ADR-0017`) narratives are superseded by ADR-0040/0041/0042/0047 and ADR-0056. Through ADR-0110, the runtime ships graded routes (`none | surface_only | independent_eval`), Layer 0 carrier floor, 11-tool Clean-Room Evaluator, elastic budgets/fuses (`0069`), single `ResolvedModelBinding` + request admission (`0075`/`0076`), native direct-turn streaming + `ActionReceiptLedger` (`0089`), squashed schema `0001_baseline.sql`–`0007_mailbox_soft_delete.sql` (`0091`–`0110`), zero-Docker local CLI/executor/browser (`0092`/`0096`), direct stateful local `stdio`/`sse` MCP (`0093`), local `sherpa-onnx` voice sidecar (`0095`), 1-RTT WAN bootstrap & Brotli/Gzip API compression (`0097`), same-host ACP onboarding & chat-first setup cards (`0099`/`0102`/`0103`), bidirectional Mailbox + `inbound_email` taint isolation (`0100`/`0101`/`0110`), and native Chrome + Xvfb + binary `ALBF` screencast strictly separated from the Chrome v2.0.0 CDP Side-Panel companion (`0104`–`0110`).
-> **Boundary Authority**: `scripts/boundary-matrix.mjs` is the single matrix consumed by both `eslint.config.mjs` and the fast `scripts/check-boundaries.mjs` gate (19 boundary elements: 11 server elements, 3 shared packages, 3 client roots, `sandbox-broker`, and `ailora-runner`). Agent role/depth/tool-profile boundaries, graded verification, and deterministic-check contracts are frozen in [`adr/0040-agent-role-boundaries-and-tool-profiles.md`](adr/0040-agent-role-boundaries-and-tool-profiles.md), [`adr/0041-handoff-verification-receipts-and-delivery-lifecycle.md`](adr/0041-handoff-verification-receipts-and-delivery-lifecycle.md), and [`adr/0042-deterministic-acceptance-check-catalog.md`](adr/0042-deterministic-acceptance-check-catalog.md) (Phases 1–5 implemented 2026-12-16/17; SOP DAG engine retired by [`adr/0056-sop-retirement-and-run-worker.md`](adr/0056-sop-retirement-and-run-worker.md); Phase 3 acceptance/evaluator contracts frozen in [`adr/0069-open-evidence-acceptance-and-surface-separation.md`](adr/0069-open-evidence-acceptance-and-surface-separation.md) and implemented 2026-12-20).
+> **Document Status**: Authoritative v12.0 (2027-01-01 · synced through ADR-0123)
+> **Architecture Pattern**: **SQLite-Backed Unified `AgentLoop` & 4-Lane Durable Runtime (ADR-0123)** — one shared `AgentLoop` engine (`server-worker/agent-loop.ts`, exposed to `server-interaction` through `server-orchestrator`) serves both `main` (19 base / 20 max converged tools within `MAIN_FIXED_PREFIX_TOKEN_BUDGET = 5_000`, adaptive 5-modality `read`, 100% user-authoritative model & `reasoning_effort`) and async specialist subagents (4 lean persona-free built-in templates `research` 7/8, `worker` 22/23, `browser` 8, `email` 4 + custom `<dataDir>/workspace/agents/<slug>.md`, `MAX_SUBAGENT_DEPTH = 1`, `fresh`/`fork` context, resumable lifecycle, plus `acp`/`a2a` external backends) over a persistent shared `<dataDir>/workspace/` and 11 import-bounded server elements (`interaction`, `orchestrator`, `worker`, `watch`, `capabilities`, `steward`, `approval`, `vault`, `llm`, `db`, `config`) + `@ailora/protocol`.
+> **4-Lane Decoupling & Excision (ADR-0123)**: Lane 1 async `thread_inbox` (`POST /messages` `202 Accepted` / `200` dedupe, step-boundary injection), Lane 2 interactive subagent pool (`MAX_ACTIVE_SUBAGENTS = 6`), Lane 3 zero-deferral reminders (`REMINDER_INBOX_PRIORITY = 100`) & reserved Cron pool (`MAX_ACTIVE_CRON_SUBAGENTS = 2`, `RoutineInboxEmitter`), Lane 4 bounded Steward heartbeat (`5m`/`30m`, zero `paused`-run starvation). Clean-room `verifier` (`worker/evaluator/**`), the multi-gate acceptance pipeline (`orchestrator/acceptance/**`), `interaction/acceptance-presentation.ts`, hardcoded SOP shells (`worker/worker-sop-pipelines.ts`, `orchestrator/run-worker/builtin-sops.ts`, `worker/acceptance.ts`), and `watch/carrier-floor.ts` are **excised** (historical `verifier`/`coordinator` rows remain read-only compatible; detailed normative contracts live in [`docs/core/01-agent-boundaries.md`](core/01-agent-boundaries.md), [`docs/core/02-server-elements.md`](core/02-server-elements.md), and [`adr/0123-unified-agent-loop-async-inbox-and-shared-workspace.md`](adr/0123-unified-agent-loop-async-inbox-and-shared-workspace.md)).
+> **Boundary Authority**: `scripts/boundary-matrix.mjs` is the single matrix consumed by both `eslint.config.mjs` and the fast `scripts/check-boundaries.mjs` gate (19 boundary elements: 11 server elements, 3 shared packages, 3 client roots, `sandbox-broker`, and `ailora-runner`). Migrations run `0001_baseline.sql`–`0010_unified_agent_inbox_and_subagents.sql` (10 pure-LF migrations, 76 logical / 97 `sqlite_master` tables).
 
 ---
 
@@ -17,30 +18,30 @@
   ┌──────────────────────────────────────────────────────────────────────────┐
   │ server-interaction (`src/interaction/`)                                  │
   │  - AuthN/Z, device presence, multiplexed WSS event bus, outbox dedup     │
-  │  - Prefix-stable context composer + One Agent Core (`main` profile)       │
-  │  - Direct Turn (Q&A / inline memory)                                    │
-  │  - `delegate_worker` handoff + ActionReceipt/stream states (ADR-0041)     │
-  │  - Sole presentation exit + main acceptance/presentation (ADR-0040/41)   │
+  │  - Async `thread_inbox` coordinator (`202 Accepted`, step-boundary inject)│
+  │  - Prefix-stable 3-layer context + One Agent Core (`main` 19/20 tools)    │
+  │  - `spawn_subagent` / `send_message` / `manage_subagents` (ADR-0123)      │
+  │  - Sole presentation exit (`present` / `publish`; zero sidecar presenter) │
   │  - Declarative light interaction blocks + typed answer storage (ADR-0080) │
   └───────────────┬──────────────────────────────────────────▲───────────────┘
-                  │ SpawnRunCommand (via delegate_worker)    │ event_log deltas
-                  ▼                                          │ (summary + refs)
+                  │ MainAgentLoopFacade / SubagentRuntime    │ thread_inbox + event_log
+                  ▼                                          │ (subagent_message / deltas)
   ┌──────────────────────────────────────────────────────────┴───────────────┐
   │ server-orchestrator (`src/orchestrator/`)                                │
-  │  - SQLite run engine: built-in flows + bounded ReAct                     │
-  │  - Cron/interval scheduler, checkpointer, watchdogs                      │
-  │  - Routine scheduler + ConcurrentRunPool                                 │
+  │  - 4-lane orchestration: interactive (6) + reserved Cron (2) + reminders │
+  │  - `agent-loop-runtime.ts`, `subagent-tools.ts`, `routine-inbox-emitter` │
+  │  - Cron/interval scheduler, checkpointer, watchdogs, fail-closed gates   │
   └───────────────┬──────────────────────────────────────────────────────────┘
-                  │ RunSpec / step execution
+                  │ Unified AgentLoop / toolset assembly
                   ▼
-  ┌──────────────────────────────────────────────────────────────────────────┐
+  ┌──────────────────────────────────────────────────────────┐
   │ server-worker (`src/worker/`)                                            │
-  │  - Built-in peer agent runtime: canonical toolset + `finish`             │
-  │  - Read-hash persistence, session/round transcript, deterministic idempotency │
-  │  - Repo map prefix cache, sandbox project checks, acceptance evidence    │
-  │  - Skill catalog (`SKILL.md` index + on-demand `read_skill`)             │
+  │  - Unified `AgentLoop` (`agent-loop.ts`) + adaptive 5-modality `read`    │
+  │  - 4 lean templates (`research`/`worker`/`browser`/`email`) + custom `.md`│
+  │  - Persistent shared `<dataDir>/workspace/`, SHA-256 locks, `git_worktree`│
+  │  - Skill catalog (`agentskills.io` + `--ro-bind` single host store)      │
   │  - WorkerRuntime backends: builtin / acp / a2a (outbound runner)        │
-  │  - Deliverable publish → Collection + reply cards                        │
+  │  - Explicit `publish(file|app)` → Collection + boards                    │
   └───────────────┬──────────────────────────────────────────────────────────┘
                   │ capability request (idempotency_key + scope)
                   ▼
@@ -93,7 +94,21 @@ Single source: [`scripts/boundary-matrix.mjs`](../scripts/boundary-matrix.mjs). 
 
 `packages/{protocol,design-tokens,model-option-map}` contain **zero JSX** and zero DOM/RN imports.
 
-### 2.1 Agent Role & Delivery Boundary (ADR-0040/0041/0042/0047 — frozen, two-layer roles implemented; ADR-0069 Phase 3 acceptance/evaluator implemented 2026-12-20)
+### 2.1 Agent Role & Delivery Boundary (ADR-0123 Current Architecture; historical ADR-0040/0069 verifier & acceptance sections below superseded)
+
+```text
+User
+ └─ main Agent (unified AgentLoop, 19 core + conditional deferred mcp = 20 max tools, <=5,000-tok prefix,
+                sole presentation exit via present/publish, 100% user model & reasoning_effort)
+     └─ async subagents (depth 1, MAX_SUBAGENT_DEPTH = 1, shared AgentLoop, persona-free <=1,200-tok prefix,
+                         4 built-in templates: research / worker / browser / email + workspace/agents/<slug>.md,
+                         fresh vs fork context, bidirectional send_message -> thread_inbox; cannot spawn)
+Background system maintenance (not subagents): steward (Lane 4 bounded 5m/30m heartbeat, claims, compaction, housekeeping) / Attention / watch (read-only projection)
+```
+
+> **ADR-0123 Normative Summary**: The active runtime contract lives in [`docs/core/01-agent-boundaries.md`](core/01-agent-boundaries.md), [`docs/core/02-server-elements.md`](core/02-server-elements.md), and [`adr/0123-unified-agent-loop-async-inbox-and-shared-workspace.md`](adr/0123-unified-agent-loop-async-inbox-and-shared-workspace.md). Clean-room `verifier` (`worker/evaluator/**`), multi-gate acceptance (`orchestrator/acceptance/**`), `interaction/acceptance-presentation.ts`, hardcoded SOP shells (`worker/worker-sop-pipelines.ts`, `orchestrator/run-worker/builtin-sops.ts`, `worker/acceptance.ts`), and `watch/carrier-floor.ts` are **excised**; the historical ADR-0040–0069 paragraphs below are retained strictly as archival evolution context for pre-0010 database rows (`verifier`/`coordinator` read-only compatibility).
+
+#### Historical Pre-ADR-0123 Role & Evaluator Evolution (Superseded by ADR-0123)
 
 ```text
 User

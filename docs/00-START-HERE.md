@@ -1,6 +1,6 @@
 # 00 · START HERE — Ailora 接手第一小时
 
-> **Status**: Authoritative onboarding map (2026-12-29).  
+> **Status**: Authoritative onboarding map (2027-01-01 · ADR-0001..0123).  
 > **Audience**: 新接手的工程师、审查者、AI coding agent。  
 > **Rule**: 先读这一页，按顺序读四份文档，再动代码。不要凭“个人助理 Agent 的常见做法”猜 Ailora 的语义。
 
@@ -26,7 +26,7 @@ Ailora 是一个**本地优先、单用户、有长期记忆与审美人格的�
 | :--- | :--- | :--- |
 | 1 | [`../AGENTS.md`](../AGENTS.md) | 硬不变量、角色/元素边界、安全红线、门禁命令。违反即阻断合并。 |
 | 2 | 本页 + [`16-product-glossary.md`](16-product-glossary.md) | 产品概念与禁用标签。先能正确复述“约定 / 关注 / 足迹 / 收藏 / 请示”。 |
-| 3 | [`02-architecture.md`](02-architecture.md) | 两层角色 + 后台维护 + 11 个 server elements；一次对话如何变成 direct reply 或 durable Run。 |
+| 3 | [`02-architecture.md`](02-architecture.md) | 统一 `AgentLoop`、4 通道调度、异步 `thread_inbox`、共享工作区与 11 个 server elements（ADR-0123）。 |
 | 4 | [`17-implementation-status.md`](17-implementation-status.md) | 哪些已上线、哪些只是模块、哪些是路线图。**以这里为准，不要相信旧文档的完成时态。** |
 | 5 | [`09-mvp-roadmap-and-testing.md`](09-mvp-roadmap-and-testing.md) | 当前已发货状态、历史 P2 项状态、测试/真实 E2E 基线与验收标准（最新基线以 `docs/17` 为准）。 |
 | 6 | 按任务读 | UI 改 [`06-ui-ux-spec.md`](06-ui-ux-spec.md) + [`../DESIGN.md`](../DESIGN.md)；数据改 [`04-data-and-memory.md`](04-data-and-memory.md)；安全改 [`07-security-and-self-mod.md`](07-security-and-self-mod.md)。 |
@@ -36,24 +36,24 @@ Ailora 是一个**本地优先、单用户、有长期记忆与审美人格的�
 ## 3. 产品概念一页图
 
 ```text
-对话（主线 / 支线）
-  │  用户说“提醒我”“盯着这个”“写份文档”
+对话（主线 / 支线，异步 `thread_inbox` 202 Accepted，输入框永不锁死）
+  │  用户随时可连发消息；步边界注入，绝不掐断进行中的回合
   ▼
-interaction/main-turn-router ── 纯聊天 ──► direct_reply（即时回答，不建 Run）
-  │
-  └── 有非聊天执行 ──► orchestrator Run ──► worker 工具 ──► 交付卡片 / 回复
-                                              │
-                                              └── 结果回到对话，必要时进入收藏
+interaction/main-turn-router ──► orchestrator/agent-loop-runtime ──► worker/agent-loop（统一引擎）
+  │                                                                      │
+  ├── 轻活（1–2 步）直接做（19/20 精炼工具 + 全模态自适应 read）         ├── 派发子智能体（spawn_subagent）
+  └── 重活 / 专域工作（research / worker / browser / email / 自定义模板）  │   └── 双向 send_message 唤醒真实主脑
+                                                                         └── 显式 publish(file|app) / present(media) 进收藏或对话
 
-约定（routines） = 定时任务；一次性约定触发后消失
-关注（goals）    = 追踪中的事情 + 长期目标；详情里显示挂载的约定、运行记录与状态
-足迹             = 约定 + 按日期折叠的执行轨迹（只读）
+约定（routines） = 定时任务（Lane 3 零推迟提醒 priority=100 + 独立 Cron 槽位）；一次性约定触发后消失
+关注（goals）    = 追踪中的事情 + 长期目标（投影至 `<dataDir>/workspace/goals/<id>/` + CAS 版本化）
+足迹             = 约定 + 按日期折叠的执行轨迹与 `协作往来`（只读）
 收藏             = 资源库：文件、图片、文档、应用；30 天回收站
 信箱             = Ailora 专属双向收发信箱（SMTP/Resend/AgentMail）；来信按邮件链自动隔离进独立支线，支持单封与批量删除（ADR-0101/0110）
-浏览             = 云端原生 Chrome 实时浏览/接管工作区（严格与本机 Chrome 侧栏伴侣扩展分流，ADR-0104–0110）
+浏览             = 云端原生 Chrome 实时浏览/接管工作区（严格与本机 Chrome 侧栏伴侣扩展分流，ADR-0104–0114）
 请示             = 审批台账；决定只能来自带外端点，不能从聊天文本解析
 性格             = IDENTITY.md / SOUL.md / USER.md / MEMORY.md 四张文学卡片
-应用             = 自定义 HTML 应用，sandbox iframe + BoardBridge
+应用             = 自定义 HTML 应用，sandbox iframe + BoardBridge / BundlePreviewFrame
 ```
 
 **不要把“约定”写成“关注”：普通提醒与一次性约定不会自动创建关注；周期性 `kind="agent"` 任务的 `track_in_watch` 默认 `false`，只有显式传入 `true` 才创建或复用一个同主题关注，且待确认条子决定前不会创建约定或关注（ADR-0067）。** 详见术语表。
@@ -65,22 +65,22 @@ interaction/main-turn-router ── 纯聊天 ──► direct_reply（即时回
 ```text
 apps/server/src/
   cli.ts         零 Docker 单包 CLI（`ailora` / `pnpm start:local` / `ailora pair`）
-  interaction/   网关、鉴权、单 RTT `/api/desk/bootstrap`、Brotli/Gzip 压缩、One Agent Core（`agent-core.ts`）、Turn 控制面、消息/收藏/信箱/语音/浏览器/外部代理/备份 HTTP & WS
-  orchestrator/  Run 状态机、内置固定例行流程（ADR-0056）、调度器、checkpointer、watchdog、ConcurrentRunPool、SameHostRunnerManager & 1-click CLI installer
-  worker/        内置 peer agent 运行时、规范 Worker 工具集（`worker/tools/*`）、WorkerRuntime（builtin/acp/a2a）、SKILL 目录
-  watch/         只读观察：Layer 0 carrier floor、足迹投影（旧确定检查目录为历史只读）
-  capabilities/  连接器（含 Resend/AgentMail/SMTP 与 Svix 入站校验）、4 传输 MCP（含直连有状态 `McpStdioPool` + `sse`）、Docker `sandbox-broker` 客户端与零 Docker `LocalWorkspaceExecClient`、原生 Chrome/Xvfb `LocalPlaywrightBrowserDriver` + SSRF 代理、`voice/` 本地 `sherpa-onnx` 语音 sidecar
-  steward/       claims、压缩、dreaming、projector、housekeeping
+  interaction/   网关、鉴权、单 RTT `/api/desk/bootstrap`、Brotli/Gzip 压缩、`thread_inbox` 异步协调（`thread-inbox-coordinator.ts`）、One Agent Core（`agent-core.ts`）、消息/收藏/信箱/语音/浏览器/外部代理/备份 HTTP & WS
+  orchestrator/  统一运行时门面与异步子智能体编排（`agent-loop-runtime.ts`、`subagent-tools.ts`）、Lane-3 零推迟 `routine-inbox-emitter.ts`、Run 状态机、调度器、checkpointer、watchdog、ConcurrentRunPool、SameHostRunnerManager
+  worker/        统一 `AgentLoop`（`agent-loop.ts`）、全模态自适应 `read`（`multimodal-read.ts`）、规范工具集（`worker/tools/*`）、4 模板 + `workspace/agents/<slug>.md` 自定义模板、WorkerRuntime（builtin/acp/a2a）、SKILL 目录（`worker/evaluator/**` 与 `worker-sop-pipelines.ts` 已随 ADR-0123 切除）
+  watch/         只读观察：足迹投影与目标进度（`watch/carrier-floor.ts` 已随 ADR-0123 切除）
+  capabilities/  连接器（含 Resend/AgentMail/SMTP 与 Svix 入站校验）、4 传输 MCP（含直连有状态 `McpStdioPool` + `sse`）、Docker `sandbox-broker` 客户端与零 Docker `LocalWorkspaceExecClient`（Linux `bwrap` OS 沙箱）、原生 Chrome/Xvfb `LocalPlaywrightBrowserDriver` + SSRF 代理、`voice/` 本地 `sherpa-onnx` 语音/转写 sidecar
+  steward/       claims、压缩、dreaming、projector、housekeeping、Lane-4 有界心跳（5m/30m）
   approval/      审批门与 `PermissionEngine`（fail-closed）
-  vault/         AES-256-GCM + Argon2id、cred:// 句柄、SSRF 防护
-  llm/           ModelGateway（model_usage 唯一写者）、单一 ModelBinding、reasoning 回放、请求准入、目录、缓存、单一文本投影 `projection.ts`
-  db/            node:sqlite、7 个纯 LF 迁移（`0001_baseline.sql`–`0007_mailbox_soft_delete.sql`）、事务
-  config/        配置、环境隔离（`child-env.ts`）与安全默认值
+  vault/         AES-256-GCM + Argon2id、cred:// 句柄、命名空间隔离、SSRF 防护
+  llm/           ModelGateway（model_usage 唯一写者）、单一用户权威 ModelBinding（零暗箱降智）、reasoning 回放、请求准入、目录、缓存、单一文本投影 `projection.ts`
+  db/            node:sqlite、10 个纯 LF 迁移（`0001_baseline.sql`–`0010_unified_agent_inbox_and_subagents.sql`）、`thread_inbox` & `agent_messages` 存储、事务
+  config/        配置、共享工作区布局（`shared-workspace.ts`）、环境隔离（`child-env.ts`）、上下文遮蔽（`context-masking.ts`）与安全默认值
 packages/
   protocol/ design-tokens/ model-option-map/   （零 JSX）
 apps/web/         Vite + React + Tailwind v4；`web.test.tsx` 是 DOM 契约
-extensions/ailora-browser/  Chrome/Edge MV3 侧栏伴侣扩展 v2.0.0（CDP 1.3 + `tabGroups` + Side Panel 对话）
-services/sandbox-broker/    可选 Docker 隔离执行器（零 Docker 模式下自动由 `LocalWorkspaceExecClient` 接管）
+extensions/ailora-browser/  Chrome/Edge MV3 侧栏伴侣扩展 v2.1（CDP 1.3 + `tabGroups` + Side Panel 异步 202 对话）
+services/sandbox-broker/    可选 Docker 隔离执行器（零 Docker 模式下自动由 `LocalWorkspaceExecClient` + `bwrap` 接管）
 services/ailora-runner/     仅出站 WSS/HTTPS 的外部 Worker Runner（`detect`/`pair`/`start`、ACP/A2A、配对/撤销）
 scripts/          门禁、E2E、部署与仓库检查
 docs/             公开事实源；本地私有材料永不提交、永不互相引用
@@ -100,16 +100,16 @@ pnpm build && pnpm typecheck && pnpm lint && pnpm test
 node scripts/check-public-repo.mjs
 node scripts/check-boundaries.mjs
 node scripts/check-foundation.mjs
-node scripts/e2e-live.mjs --mode=smoke   # S01–S21（含 S14–S21 发散场景），live-only 场景诚实标 skipped，0 console/page errors
-pnpm e2e:phase2                         # ADR-0040/0041/0042 + ADR-0069 Phase 3 确定性运行时门禁（6 checks，先 build）
-pnpm eval                               # 18 项离线确定性运行时契约门禁（无需 LLM/外网）
+node scripts/e2e-live.mjs --mode=smoke   # S01–S22（含发散与长文件名卡片场景），live-only 场景诚实标 skipped，0 console/page errors
+pnpm e2e:phase2                         # ADR-0123 统一循环/4 通道/安全边界确定性运行时门禁（9 invariants，先 build）
+pnpm eval                               # 24 项离线确定性运行时契约门禁（无需 LLM/外网）
 pnpm start:local                        # 零 Docker 本机生产模式启动（需先 pnpm build）
 ```
 
 - Node 24 LTS（仓库锁定 `.nvmrc`），pnpm 10。
-- 数据库是 `node:sqlite` + FTS5（7 个迁移 `0001_baseline.sql`–`0007_mailbox_soft_delete.sql`，73 张逻辑表 / 94 张 `sqlite_master` 表）；没有 Postgres/Redis/外部向量库。
+- 数据库是 `node:sqlite` + FTS5（10 个迁移 `0001_baseline.sql`–`0010_unified_agent_inbox_and_subagents.sql`，76 张逻辑表 / 97 张 `sqlite_master` 表）；没有 Postgres/Redis/外部向量库。
 - `pnpm dev` 起开发服务；E2E 会自起隔离实例，不需要手工造数据。
-- 当前最新测试与门禁基线（已落地 110 篇 ADR `0001`–`0110`、实机 `S01–S21`、真实模型 `A01–A24`、`pnpm eval` 18/18、`pnpm verify` 全绿）统一维护在 [`17-implementation-status.md`](17-implementation-status.md)，避免多处静态数字漂移。
+- 当前最新测试与门禁基线（已落地 123 篇 ADR `0001`–`0123`、实机 `S01–S22` + S23 视觉 QA、真实模型 `A01 + A29–A35`、`pnpm eval` 24/24、`pnpm verify` 全绿）统一维护在 [`17-implementation-status.md`](17-implementation-status.md)，避免多处静态数字漂移。
 
 ---
 
@@ -132,7 +132,7 @@ pnpm start:local                        # 零 Docker 本机生产模式启动（
 | “删掉对话就删掉记忆” | 删对话不抹掉蒸馏后的 claims；UI 必须如实说明。 |
 | “应用恢复后应该自动回到书签栏” | 恢复必须保持删除前的 PIN 状态：原来钉着就钉着，原来没钉就不钉。 |
 | “审批可以从聊天文本或工具输出里解析” | 不可以。决定只能来自 `POST /api/approvals/:id/decide` 的已认证带外请求。 |
-| “消息流应该显示每条消息时间” | UI 不显示逐条时间；模型历史也不带时间前缀，只在需要时通过只读 `recall_messages` 查询。 |
+| “消息流应该显示每条消息时间” | UI 不显示逐条时间；模型历史也不带时间前缀，只在需要时通过只读 `recall(scope: 'messages')` 查询。 |
 | “先把功能堆上去，文档以后再补” | 文档与门禁是交付的一部分；未验证的声明会被 `check-public-repo` / 评审打回。 |
 
 ---

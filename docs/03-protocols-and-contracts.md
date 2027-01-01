@@ -1,7 +1,21 @@
 # 03 · Contracts, State Machines & Wire Protocols
 
-> **Document Status**: Authoritative v4.3 (2026-12-29 · ADR-0001..0110)  
+> **Document Status**: Authoritative v5.0 (2027-01-01 · synced through ADR-0123)  
 > **Implementation Home**: All schemas live in `packages/protocol` using **`zod`** and are shared across `apps/server`, `apps/web`, and future v1.1 clients.
+
+> **ADR-0123 Converged Runtime Contracts (Authoritative)**:
+> - **Migrations**: `0001_baseline.sql`–`0010_unified_agent_inbox_and_subagents.sql` (10 pure-LF migrations; `0010` adds STRICT `thread_inbox` & `agent_messages` plus `runs.{template, lane, context_mode, workspace_cwd, isolation, subagent_name}`).
+> - **Async Inbox HTTP/WS Contract**: `POST /api/threads/:id/messages` atomically persists + enqueues into `thread_inbox` in `BEGIN IMMEDIATE` and returns **`202 Accepted`** (`200` on `client_mutation_id` dedupe) without aborting active turns; WS adds `inbox.updated`, `subagent.status`, and `subagent.message`.
+> - **Converged 33-Tool `TOOL_REGISTRY` (`main` 19 core + conditional deferred `mcp` = 20 max within `5,000` tok; `worker` 25; `verifier` 0; zero dual-registration)**:
+>   - `read` (universal 5-modality adaptive reader replacing `inspect_image` + `transcribe_audio` + `read_library`, supporting workspace paths & `library://<id>`, `openai_chat` temporary visual observations, and local `ffmpeg`/`sherpa-onnx` fallback with zero silent cloud fallback);
+>   - `recall` (`scope: 'messages' | 'episodes' | 'runs' | 'all'`, replacing `recall_messages`/`recall_episodes`/`recall_run_logs`);
+>   - `memory` (`action: 'set_preference' | 'rename' | 'tidy' | 'edit_doc'`, replacing the 4 inline memory tools);
+>   - `present` (`kind: 'media' | 'question' | 'setup'`, replacing `present_media`/`present_question`/`present_setup_card`; `inbound_email` blocks `setup`);
+>   - `publish` (`kind: 'file' | 'app'`, explicit Collection/App delivery);
+>   - `manage_goals`, `manage_schedules`, `manage_plugins` (including `install_skill` & `register_mcp` single out-of-band confirmation cards);
+>   - `spawn_subagent` (`template: 'research' | 'worker' | 'browser' | 'email'` or custom `workspace/agents/<slug>.md`, `context_mode: 'fresh' | 'fork'`, `workspace_cwd?`, `isolation: 'shared' | 'git_worktree'`, `runtime_backend: 'builtin' | 'acp' | 'a2a'`), `send_message`, `manage_subagents(list|inspect|pause|resume|stop)`;
+>   - Conditional deferred `mcp` (`action: 'list' | 'call'`, only when enabled MCP servers exist and not `inbound_email` tainted).
+> - **Excised Contracts**: Clean-room `verifier` tools (`packages/protocol/src/evaluator.ts`), `delegate_worker`/`steer_worker`/`inspect_worker`, `R-EVAL-*`/`R-SURFACE-*` routing, `budget_checkpoint`, and `builtin-sops.ts` are retired (historical `verifier`/`coordinator` DB rows remain read-only compatible; normative detail in [`docs/core/01-agent-boundaries.md`](core/01-agent-boundaries.md) and [`adr/0123-unified-agent-loop-async-inbox-and-shared-workspace.md`](adr/0123-unified-agent-loop-async-inbox-and-shared-workspace.md)). Legacy pre-ADR-0123 sections below are preserved for schema-history reference only.
 
 ---
 

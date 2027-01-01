@@ -18,8 +18,7 @@ Historical `runs.worker_adapter` values (`codex`, `claude_code`, `http_agent`) r
 metadata display only. They cannot dispatch new runs (`historical_adapter_read_only:<kind>`) and
 never fall back to `builtin`.
 
-All external results still follow the shared worker contract: artifact snapshot → Layer 0 carrier
-floor → Clean-Room Evaluator (when routed) → orthogonal human gate → sole `main` presentation.
+All external results still follow the shared subagent contract (ADR-0123): artifact staging validation → explicit `publish(file | app)` / `send_message` handoff into `thread_inbox` → orthogonal human gate (`human_checkpoints` / `approval/`) → sole `main` presentation (clean-room `verifier` and multi-gate acceptance pipelines were excised by ADR-0123).
 External terminal noise, raw vendor output and raw remote prose never become user-visible bubbles.
 
 ## Configuration
@@ -37,9 +36,9 @@ Server environment variables:
 
 Runner configuration and CLI usage live in `services/ailora-runner/README.md`. Operators can
 manage remote runners and same-host ACP CLIs either under Settings → `设备与备份` → 外部代理（本地运行器）
-or conversationally via Ailora's `present_setup_card` (`setup_kind: "external_agent_setup"`, ADR-0103).
-Routines can also bind an explicit per-routine backend (`worker_adapter` in `RoutineConfig`,
-`runtime_backend` in `delegate_worker`/`manage_commitment`, ADR-0099).
+or conversationally via Ailora's `present(kind: "setup", setup_kind: "external_agent_setup")` (formerly `present_setup_card`, ADR-0103/0123).
+Routines and subagent runs can also bind an explicit backend (`worker_adapter` in `RoutineConfig`,
+`runtime_backend` in `spawn_subagent`/`manage_schedules`, ADR-0099/0123).
 
 ### Same-Host ACP Onboarding (ADR-0099 / ADR-0102)
 
@@ -139,7 +138,7 @@ spawn without a shell, with a sanitized allowlisted environment; `fs/read_text_f
   the user's decision input to the same remote task id. Remote summary/evidence text is wrapped
   with `<external_data source="a2a://..." trust="untrusted">` at the runtime boundary; artifacts are
   materialized with canonical, Windows-reserved-name-safe, case-insensitively unique filenames into
-  the run task workspace (titles are wrapped again by the acceptance/evaluator boundary).
+  the run task workspace (titles and summaries remain untrusted-wrapped at the `thread_inbox` handoff boundary).
 - Remote A2A work has no USD cost data: completion/failure persists
   `run_context.runtime_billing = {"mode":"external_unmetered","backend":"a2a",...}` and audit
   `worker.runtime.external_unmetered`, never a fake verified `$0` `model_usage` row.

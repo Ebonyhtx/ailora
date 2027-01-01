@@ -1,6 +1,6 @@
 # 16 · 产品术语表（Product Glossary）
 
-> **Status**: Authoritative vocabulary (2026-12-29).  
+> **Status**: Authoritative vocabulary (2027-01-01 · synced through ADR-0123).  
 > **Rule**: 代码变量、API 字段、UI 文案、文档标题都以此表为准。新增用户可见名词前，先确认它是否已被既有概念覆盖；不要为同一件事造第二个名字。
 
 ---
@@ -13,7 +13,7 @@
 | **主线 / 支线** | main / branch (`parent_message_id`) | 主线唯一；支线可从任意消息分叉，拥有独立上下文，但共享长期记忆。 | 支线不是“另一个账号”或“另一个 Agent”。 |
 | **关注** | goal / `goals` | **追踪中的事情**与**长期目标**。例：盯着一个仓库的更新、持续跟进一个项目、完成一个长期目标。详情显示标题/副标题、生命周期与派生状态、下次运行、挂载的约定（可点开约定详情）和可点开的运行记录。已完成与已归档都收进 `已完成与归档 (N)`，并按 `已完成` / `已归档` 分组显示；进行中的条目可标为已完成或归档，已关闭条目只保留对应的恢复动作（`恢复追踪` / `取消归档`）。 | 不是所有定时任务的收件箱；不是提醒历史；不是聊天归档。 |
 | **约定** | routine / `routines` | **定时任务**。支持 cron、固定间隔、一次性（`@once`）。一次性约定触发后从约定消失，历史进足迹；手动暂停且尚未触发的一次性约定仍留在约定列表，可重新开启。周期性 `kind="agent"` 任务默认不自动创建关注（`track_in_watch` 默认 `false`，仅显式 `true` 才创建或复用一项同线程、同标题的活跃关注），每次运行持久关联 `routine_id`/`goal_id`；带确认条子的任务在带外决定前不创建约定或关注。 | 不是关注本身；普通提醒与一次性约定不会自动创建关注。 |
-| **足迹** | footprint / `run_plan_steps` + `run_steps` | 按日期折叠的执行轨迹：约定触发、计划清单（可随进展修订、增删、重排、重开、最多 100 步的待办轨道 + 可展开过程记录 + worker 分组）、交付结果；旧 Run 无计划时回退为「执行记录」。只读。 | 不是用户手动编辑的待办 App；不是原始工具调用日志；不是审计日志的完整副本。 |
+| **足迹** | footprint / `run_plan_steps` + `run_steps` + `agent_messages` | 按日期折叠的执行轨迹：约定触发、计划清单（最多 100 步待办轨道 + 可展开过程记录 + worker 分组）、`协作往来`（`agent_messages` 主脑与子智能体双向消息）与交付结果；旧 Run 无计划时回退为「执行记录」。只读。 | 不是用户手动编辑的待办 App；不是原始工具调用日志；不是审计日志的完整副本。 |
 | **收藏** | Collection / `library_items` | 用户主动收下的资源库：文件、图片、文档、网页、应用。含 30 天**回收站**。 | 不是系统临时目录；不是自动收集的所有生成物。 |
 | **回收站** | trash / `deleted_at` | 收藏内 30 天软删除区。恢复应用时保持删除前的 PIN 状态。到期自动永久删除；到期前 3 天通过 `请示` 的提醒卡提示恢复或不再提醒。 | 不是永久删除；不是版本历史；不是无限保留。 |
 | **信箱** | mailbox / `inbound_emails` + `outbound_emails` | Ailora 专属收发信工作区（ADR-0101/0110）：收件箱与已发送独立视图、单封与批量删除、发件人身份校验，以及按封分叉的独立邮件支线对话（避免污染主线上下文）。 | 不是主线对话消息流；不是设置里的发件账号列表。 |
@@ -62,14 +62,14 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 | :--- | :--- |
 | **Direct Turn** | 不需要 durable Run 的即时对话回合；纯问答、直接记忆读取与白名单内的偏好/人格提议在 interaction 层内完成。 |
 | **Durable Run / Task** | 有状态、可恢复、受预算与 watchdog 约束的执行单元；写入 `runs` / `run_steps` / `run_checkpoints`。 |
-| **One Agent Core** | Turn 与 Task 共用同一身份/记忆前缀与工具注册表；区别只在执行契约（`main` role profile vs durable Task；旧 `conversation` 标签已删除），不是两个人格。 |
-| **`main` role profile（对话回合工具集）** | 对话回合可用的工具集合（旧称 Turn profile，现统一为 `main` role profile）：只读、呈现/案头控制、`delegate_worker`/`steer_worker`/`inspect_worker`、`manage_plugin` 以及 `inline_memory` 白名单；不含 `write`/`edit`/`shell`/外发工具。 |
-| **工具转录** | 从耐久 `run_steps` 投影到下一轮/重开执行的受限摘要（工具名、脱敏输入、有界输出、`output_ref`）；大输出留在磁盘，不新增并行消息表。 |
-| **验收门** | 有交付物/验收标准的 Run 走 ADR-0069 Phase 3 + ADR-0089 §6 分级验收：Layer 0 只读 carrier floor（8 个 `carrier.*` 检查，`CARRIER_CHECK_CATALOG_VERSION = '2026-12-20.v1'`，事实性、无 LLM、不可被 evaluator 覆盖，`unavailable` 不静默通过）→ 路由 `none \| surface_only \| independent_eval`（mapping `2026-12-20.v1`，规则 `R-NONE-01`/`R-SURFACE-01`/`R-EVAL-01`/`R-EVAL-EXT-01`/`R-EVAL-FC-01`；`surface_only` 接受单一或同质多份不可执行 Markdown/纯文本/JSON/CSV 并诚实交付 `surface_only_unverified`，HTML/应用/代码/混排交付/外部承诺强制独立评估）→ Clean-Room Evaluator（11 个只读工具、强证据 `submit_verdict`、只读兄弟 run，`unavailable` 不自动放行）→ 正交人工检查点（声明的 human criteria/仅人工产物/检查点/外部承诺）→ `main` 单回合呈现。诚实状态 `verified_pass \| surface_only_unverified \| failed \| env_unavailable`；弹性预算 `light/standard/deep`、硬闸门 `SUM(model_usage.cost_usd) <= run.max_cost_usd` 与三联熔断；旧 `inspectAcceptance` 25-check 目录、`check_only`/`check_plus_verifier`、固定 90s/12 调用/1200 token 与 `≤2 次/$0.50` 修复上限已退休为历史只读。 |
+| **One Agent Core & Unified `AgentLoop`** | 主脑（`main`）与全部异步子智能体共用同一 `worker/agent-loop.ts` 引擎、同一身份/记忆体系与单一持久共享工作区（`<dataDir>/workspace/`），100% 遵循用户自选模型与 `reasoning_effort`（ADR-0123）。 |
+| **`main` 精炼工具集（19 核心 + 条件延迟 `mcp`）** | 主脑固定前缀严格控制在 `<= 5,000` tokens（实测 `3,972` / `4,098` tok）：全模态自适应 `read`、`write`、`edit`、`glob`、`grep`、`shell`、`web_search`、`web_fetch`、`read_skill`、`recall`、`memory`、`present`、`publish`、`manage_goals`、`manage_schedules`、`manage_plugins`、`spawn_subagent`、`send_message`、`manage_subagents`，以及仅在启用 MCP 服务且非邮件污点时注入的条件延迟 `mcp`。不含 `browser`/`send_email`/`github`/`git`/`shell_job` 等专域重工具。 |
+| **异步子智能体模板（4 内置 + 自定义）** | `spawn_subagent` 按需派发 `research`（7/8，双重只读 + 严格 `readOnlyHint` MCP）、`worker`（22/23，完整工程/Git/沙箱）、`browser`（8，隔离庞大 ARIA DOM）、`email`（4，严禁 `shell`/`write`/`browser`/`mcp`）或 `<dataDir>/workspace/agents/<slug>.md` 自定义模板；人设剥离前缀 `<= 1,200` tok，`fresh` / `fork` 上下文可选，`MAX_SUBAGENT_DEPTH = 1`，经 `send_message` 与主脑双向协作；支持完整可续跑生命周期（`pause`/`resume`/`stop` 级联清理）。 |
+| **异步收件箱（`thread_inbox`）与 4 通道解耦** | `POST /messages` 原子入队返回 `202 Accepted`（去重 `200`），流式期输入框永不锁死；Lane 1 步边界注入，Lane 2 交互子智能体（上限 6），Lane 3 零推迟提醒（`priority = 100`）与独立 Cron 预留槽位（上限 2），Lane 4 有界 Steward 心跳（5m/30m，绝不被 `paused` 饿死）。 |
+| **已退役的验收官（Clean-Room Verifier）与多门禁管线** | ADR-0123 已彻底切除 `worker/evaluator/**`、`orchestrator/acceptance/**`、`interaction/acceptance-presentation.ts`、`worker-sop-pipelines.ts`、`builtin-sops.ts`、`worker/acceptance.ts` 与 `watch/carrier-floor.ts`；显式交付仅经 `publish(kind: 'file' \| 'app')` 或 `present(kind: 'media')`；历史上已落库的 `verifier`/`coordinator` 行保留只读兼容，不再新建或暴露给用户。 |
+| **工具转录** | 从耐久 `run_steps` 投影到下一轮/重开执行的受限摘要（工具名、脱敏输入、有界输出、`output_ref`）；大输出自动溢写至 `<dataDir>/workspace/.scratch/tool-outputs/`，并经成对 `tool_call`/`tool_result` 遮蔽。 |
 | **Repo Map** | 有界、按 mtime 刷新的工作区索引（路径/语言、package scripts、测试文件、导出符号），作为稳定 system prefix 注入；不引入外部索引器或向量库。 |
-| **CHAT 原语** | 对话层允许调用的工具（main 17）：呈现问题/媒体、`present_setup_card`（ADR-0103 对话内配置引导卡）、`delegate_worker`、`steer_worker`/`inspect_worker`、`read_webpage`、`recall_messages`、`recall_run_logs`、`manage_collection_trash`、`manage_watch`、`manage_commitment`、`manage_plugin`、`update_preference`、`update_companion_name`、`tidy_memory`、`propose_personality_edit`。 |
-| **delegate_worker** | 唯一的任务交办入口：模型给出自包含的 goal/constraints/acceptance_criteria/deliverables/context_refs，创建恰好一个 durable Task 后立即返回；可选 `project_apps[]` 为每个应用各创建一个独立 Task（最多 8 个）。 |
-| **inline_memory** | 白名单内的受控记忆编辑：`update_preference` 写 `memory/PROACTIVE_PREFERENCES.md`；`update_companion_name` 对话内改称呼并同步身份手稿；`tidy_memory` 运行受管轻整理（设置中不再有对应按钮）；`propose_personality_edit` 默认在「慢慢熟悉你」开启时直接写入 `SOUL.md`/`IDENTITY.md`/`USER.md`（`identity.proposal.auto_approved`），关闭时生成带 diff 的提案与对话内修改条子，由带外端点决定。 |
+| **显式记忆工具（`memory`）** | 收敛后的受控记忆工具：`action: 'set_preference'` 写 `memory/PROACTIVE_PREFERENCES.md`；`'rename'` 改称呼并同步身份手稿；`'tidy'` 运行受管轻整理；`'edit_doc'` 默认在「慢慢熟悉你」开启时直接写入 `SOUL.md`/`IDENTITY.md`/`USER.md`，关闭时生成带 diff 的提案与对话内修改条子，由带外端点决定。 |
 | **Ailora 使用手册** | 随版本迭代的内核手册（`AILORA_HANDBOOK_VERSION` + 每回合生成的 `<self_manifest>`）：说明 Ailora 是什么、可见空间与工具契约、通用富媒体呈现方式、任务交办、记忆、错误恢复矩阵与维护纪律；用户记忆与技能不能改写它。 |
 | **回合后校验** | 现行契约（ADR-0061 + ADR-0089）：主模型采用原生文本流式输出（已移除旧 `MainTurnResponse` JSON 外壳），同轮非只读工具调用由运行时写入不可伪造的 `ActionReceiptLedger`；runtime 不再追加固定确认/兜底散文，无效/失败回合以 `chat.error`/系统提示结束且不写 assistant 气泡；未背书散文永远不能触发卡片或外部副作用。 |
 | **Worker** | 真正执行文件、命令、检索、浏览器、MCP 的 peer agent 运行时（规范工具名以 `worker/builtin-tools.ts` 为准）；不得直接给用户发消息。 |
@@ -95,9 +95,9 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 
 | 术语 | 定义 |
 | :--- | :--- |
-| **消息时间** | 消息在 `messages.created_at` 的绝对时间。UI 不逐条显示，模型历史也不携带时间前缀；只有用户问起时才通过 `recall_messages` 查询。`turn_context` 只带日期作为模型背景，不进回复。 |
+| **消息时间** | 消息在 `messages.created_at` 的绝对时间。UI 不逐条显示，模型历史也不携带时间前缀；只有用户问起时才通过 `recall(scope: 'messages')` 查询。`turn_context` 只带日期作为模型背景，不进回复。 |
 | **引用回复** | 用户对某条旧消息的回复。输入框顶部显示引用条，发送后气泡上方显示引用块；prompt 中以 `<quoted_message>` 携带 `message_id`（无时间戳）。 |
-| **只读回忆** | `recall_messages`：按 id、关键词或时间范围读取旧对话；默认只查当前支线，永不修改历史。 |
+| **只读回忆** | `recall`（`scope: 'messages' \| 'episodes' \| 'runs' \| 'all'`）：按 id、关键词或时间范围读取旧对话、章节或运行日志；默认只查当前支线，永不修改历史。 |
 | **消息菜单** | 触摸/笔长按某条气泡出现的 `复制` / `回复` 小菜单；桌面鼠标不触发长按菜单，改为仅在气泡本体悬浮（或键盘聚焦）180ms 后浮现的轻声幽灵图标，位于气泡外侧对应一边（Ailora 气泡右侧、用户气泡左侧），不遮挡正文；空白行不触发，选区激活时隐藏，右键保留浏览器原生菜单。点击有轻声反馈：`复制` 变成鼠尾草绿对勾约 1.3 秒，`回复` 轻闪印泥色并进入引用。 |
 
 ---
