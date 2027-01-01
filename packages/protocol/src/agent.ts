@@ -197,6 +197,74 @@ export const AgentMessageSchema = z
   .strict();
 export type AgentMessage = z.infer<typeof AgentMessageSchema>;
 
+const SUBAGENT_FORBIDDEN_CWD_ROOT_SEGMENTS = new Set(['plugins', 'plugin-data']);
+const INBOUND_EMAIL_FORBIDDEN_CWD_ROOT_SEGMENTS = new Set([
+  'tools',
+  'agents',
+  'plugins',
+  'plugin-data',
+]);
+
+export interface ValidateSubagentWorkspaceCwdResult {
+  readonly ok: boolean;
+  readonly canonicalRel?: string | undefined;
+  readonly error?: string | undefined;
+}
+
+/**
+ * Validates and canonicalizes a caller-supplied subagent `workspace_cwd` relative path.
+ * Rejects null bytes, absolute paths, Windows drive letters/colons, any `..` traversal segment,
+ * and protected `plugins` / `plugin-data` trees (plus workspace root / `tools` / `agents` when
+ * `inboundEmail` is true).
+ */
+export function validateSubagentWorkspaceCwd(
+  rawInput: string,
+  options?: { readonly inboundEmail?: boolean | undefined },
+): ValidateSubagentWorkspaceCwdResult {
+  const trimmed = rawInput.trim();
+  if (trimmed.length < 1 || trimmed.length > 400) {
+    return { ok: false, error: 'workspace_cwd must be 1-400 chars' };
+  }
+  if (trimmed.includes('\0')) {
+    return { ok: false, error: 'workspace_cwd must not contain null bytes' };
+  }
+  if (/^[\\/]/.test(trimmed)) {
+    return { ok: false, error: 'workspace_cwd must be a relative path inside workspace/' };
+  }
+  if (trimmed.includes(':')) {
+    return { ok: false, error: 'workspace_cwd must not contain drive letters or colons' };
+  }
+  const rawSegments = trimmed.split(/[\\/]+/);
+  if (rawSegments.some((seg) => seg === '..')) {
+    return { ok: false, error: 'workspace_cwd must not contain ".." path traversal segments' };
+  }
+  let segments = rawSegments.filter((seg) => seg.length > 0 && seg !== '.');
+  if (segments[0]?.toLowerCase() === 'workspace') {
+    segments = segments.slice(1);
+  }
+  const firstLower = segments[0]?.toLowerCase();
+  if (firstLower && SUBAGENT_FORBIDDEN_CWD_ROOT_SEGMENTS.has(firstLower)) {
+    return {
+      ok: false,
+      error: `workspace_cwd cannot target protected directory "${segments[0]}"`,
+    };
+  }
+  const canonicalRel = segments.length === 0 ? '.' : segments.join('/');
+  if (options?.inboundEmail) {
+    if (
+      segments.length === 0 ||
+      canonicalRel === '.' ||
+      (firstLower !== undefined && INBOUND_EMAIL_FORBIDDEN_CWD_ROOT_SEGMENTS.has(firstLower))
+    ) {
+      return {
+        ok: false,
+        error: `Inbound email subagents cannot target workspace_cwd "${trimmed}"`,
+      };
+    }
+  }
+  return { ok: true, canonicalRel };
+}
+
 /** ADR-0123 Pillar C: Minimal `spawn_subagent` (`main`-only) tool input contract. */
 export const SpawnSubagentInputSchema = z
   .object({
@@ -238,15 +306,15 @@ export const SpawnSubagentInputSchema = z
         message: 'Invalid subagent template',
       });
     }
-    if (
-      val.workspace_cwd !== undefined &&
-      (val.workspace_cwd.length < 1 || val.workspace_cwd.length > 400)
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['workspace_cwd'],
-        message: 'workspace_cwd must be 1-400 chars',
-      });
+    if (val.workspace_cwd !== undefined) {
+      const cwdCheck = validateSubagentWorkspaceCwd(val.workspace_cwd);
+      if (!cwdCheck.ok) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['workspace_cwd'],
+          message: cwdCheck.error ?? 'Invalid workspace_cwd',
+        });
+      }
     }
     if (
       val.constraints !== undefined &&

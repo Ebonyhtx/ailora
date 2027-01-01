@@ -6,11 +6,7 @@
  * `spawn_subagent` directly from first principles.
  */
 export type TurnControl =
-  | { readonly kind: 'stop' }
-  | { readonly kind: 'pause' }
-  /** @deprecated ADR-0123: retained temporarily until `main-turn-router.ts` drops legacy `/run` checks. */
-  | { readonly kind: 'run'; readonly intent: string }
-  | { readonly kind: 'direct' };
+  { readonly kind: 'stop' } | { readonly kind: 'pause' } | { readonly kind: 'direct' };
 
 export function resolveTurnControl(text: string, _forceDurableRun = false): TurnControl {
   void _forceDurableRun;

@@ -9,13 +9,14 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   AiloraError,
+  SpawnSubagentInputSchema,
   formatAppDeliveryContractForMain,
   formatAppDeliveryContractForWorker,
   toolsForMainAgent,
@@ -42,6 +43,7 @@ import { registerBrowserRoutes } from '../interaction/routes/browser-routes.js';
 import { deriveRunErrorSummary, registerRunsRoutes } from '../interaction/routes/runs-routes.js';
 import type { HonoEnv, InteractionRouteDeps } from '../interaction/routes/shared.js';
 import { AILORA_SELF_HANDBOOK } from '../interaction/self-handbook.js';
+import { resolveTurnControl } from '../interaction/turn-control.js';
 import { RealtimeWsHub } from '../interaction/ws-hub.js';
 import { ModelGateway } from '../llm/index.js';
 import {
@@ -406,6 +408,13 @@ function createFakeBrowserManager(db: DatabaseSync): {
         aria_snapshot: 'Logged-in dashboard ready',
         text: 'Logged-in dashboard ready',
       };
+    },
+    closeSession: async (sessionId: string) => {
+      db.prepare("UPDATE browser_sessions SET state = 'closed', updated_at = ? WHERE id = ?").run(
+        nowIso(),
+        sessionId,
+      );
+      return readSession(sessionId)!;
     },
     closeSessionsForRun: async (runId: string) => {
       db.prepare(
@@ -868,11 +877,13 @@ describe('ADR-0123 Stage 3 Review Fixes (4 BLOCK, 3 Code Major, 3 Minor)', () =>
 
     // 1. Email subagent: step 1 triggers approval (with expectedRecipients matched), user decides via HTTP, SubagentRuntime resumes and sends!
     let emailStep = 0;
+    const emailPromptsByStep: string[] = [];
     const emailGateway = createMockGateway({
       db: h.db,
       vault: h.vault,
-      doGenerate: async () => {
+      doGenerate: async (opts) => {
         emailStep += 1;
+        emailPromptsByStep.push(JSON.stringify(opts.prompt));
         if (emailStep === 1) {
           return toolCallResult(
             'send_email',
@@ -1011,6 +1022,9 @@ describe('ADR-0123 Stage 3 Review Fixes (4 BLOCK, 3 Code Major, 3 Minor)', () =>
     await waitUntil(() => h.runStore.requireRun(spawnedEmail.run_id!).status === 'completed');
     expect(sentEmails).toHaveLength(1);
     expect(sentEmails[0]?.['to']).toEqual(['alice@example.com']);
+    // [R2-BLOCK-1a] Step-2 LLM prompt MUST contain the injected approval_id from <subagent_resume>!
+    expect(emailPromptsByStep[1]).toContain('<subagent_resume');
+    expect(emailPromptsByStep[1]).toContain(`approval_id=${approvalRow!.id}`);
 
     // Also verify unmatched recipient gets flagged in external_recipients (proving expectedRecipients grounding!)
     let untrustedStep = 0;
@@ -1920,5 +1934,620 @@ describe('ADR-0123 Stage 3 Review Fixes (4 BLOCK, 3 Code Major, 3 Minor)', () =>
     await subagentRuntime.waitForAllSubagents();
 
     expect(capturedForkSubagentPrompt).toContain('STEP1_UNIQUE_OUTPUT_TOKEN_94827');
+  });
+
+  // =========================================================================
+  // R2-BLOCK-1: Real-path approval & human_checkpoints resume SQL + markInjected
+  // =========================================================================
+  it('[R2-BLOCK-1] injects human_checkpoints decision + user comment into resumed subagent prompt and marks injected_at exactly once', async () => {
+    const h = createBaseHarness('ailora-s3-r2b1-');
+    const nowIsoDev = new Date().toISOString();
+    h.db
+      .prepare(
+        `INSERT INTO devices (id, name, platform, public_key, token_hash, created_at, last_seen_at)
+         VALUES ('dev_r2b1', 'Test Desktop', 'web', 'pk_r2b1', 'hash_r2b1', ?, ?)`,
+      )
+      .run(nowIsoDev, nowIsoDev);
+
+    let step = 0;
+    const promptsByStep: string[] = [];
+    const gateway = createMockGateway({
+      db: h.db,
+      vault: h.vault,
+      doGenerate: async (opts) => {
+        step += 1;
+        promptsByStep.push(JSON.stringify(opts.prompt));
+        if (step === 1) {
+          return toolCallResult(
+            'request_human_checkpoint',
+            {
+              kind: 'direction',
+              title: 'Select Architecture Option',
+              prompt: 'Should we implement Option A or Option B?',
+              allow_comment: true,
+            },
+            'tc_cp_1',
+          );
+        }
+        return toolCallResult(
+          'send_message',
+          { to: 'main', kind: 'done', content: 'Implemented Option B per user decision.' },
+          'tc_cp_done',
+        );
+      },
+    });
+
+    const runtime = new SubagentRuntime({
+      db: h.db,
+      runStore: h.runStore,
+      gateway,
+      dataDir: h.dir,
+      workspaceRoot: h.layout.rootAbs,
+      approvalGate: h.approvalGate,
+      onEventsFlushed: () => h.wsHub.flushPendingEvents(),
+      workspaceToolsFactory: buildLiveWorkspaceToolsFactory({
+        db: h.db,
+        dataDir: h.dir,
+        gateway,
+        approvalGate: h.approvalGate,
+        preapprovalStore: h.preapprovalStore,
+        deskBridge: h.deskBridge,
+      }),
+    });
+
+    const app = new Hono<HonoEnv>();
+    app.use('*', async (c, next) => {
+      c.set('session', {
+        deviceId: 'dev_r2b1',
+        deviceName: 'Test Desktop',
+        platform: 'web',
+        tokenId: 'tok_r2b1',
+        role: 'owner',
+      } as never);
+      await next();
+    });
+    registerCheckpointRoutes(app, {
+      db: h.db,
+      runStore: h.runStore,
+      approvalGate: h.approvalGate,
+      wsHub: h.wsHub,
+      onRunResumed: () => {
+        void runtime.drainResumableSubagents();
+      },
+    });
+
+    const spawned = await runtime.spawnSubagent(
+      {
+        template: 'worker',
+        name: 'cp-option-b',
+        goal: 'Ask user whether to choose Option A or Option B and then execute',
+        context_mode: 'fresh',
+        isolation: 'shared',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r2b1' },
+    );
+    expect(spawned.ok).toBe(true);
+    const runId = spawned.run_id!;
+    await runtime.waitForSubagent(runId);
+
+    // Run must be suspended in `awaiting_user` with a pending row in `human_checkpoints`
+    expect(h.runStore.requireRun(runId).status).toBe('awaiting_user');
+    const cpBefore = h.db
+      .prepare('SELECT id, status, injected_at FROM human_checkpoints WHERE run_id = ?')
+      .get(runId) as { id: string; status: string; injected_at: string | null } | undefined;
+    expect(cpBefore?.status).toBe('pending');
+    expect(cpBefore?.injected_at).toBeNull();
+
+    // Decide via real HTTP POST /api/checkpoints/:id/decide (`approved` + comment "Use Option B")
+    const decideResp = await app.request(`/api/checkpoints/${cpBefore!.id}/decide`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ decision: 'approved', comment: 'Use Option B' }),
+    });
+    expect(decideResp.status).toBe(200);
+    await waitUntil(() => h.runStore.requireRun(runId).status === 'completed');
+
+    // Step-2 LLM prompt MUST contain <subagent_resume> with the checkpoint decision & user comment!
+    expect(promptsByStep[1]).toContain('<subagent_resume');
+    expect(promptsByStep[1]).toContain(cpBefore!.id);
+    expect(promptsByStep[1]).toContain('Use Option B');
+
+    // `human_checkpoints.injected_at` MUST be marked non-null so it is injected exactly once!
+    const cpAfter = h.db
+      .prepare('SELECT status, decision_comment, injected_at FROM human_checkpoints WHERE id = ?')
+      .get(cpBefore!.id) as {
+      status: string;
+      decision_comment: string | null;
+      injected_at: string | null;
+    };
+    expect(cpAfter.status).toBe('approved');
+    expect(cpAfter.decision_comment).toBe('Use Option B');
+    expect(cpAfter.injected_at).not.toBeNull();
+
+    // A follow-up resume MUST NOT re-inject the already-injected checkpoint
+    const msgRes = await runtime.sendMessageFromMain({
+      threadId: 'thread_main',
+      to: runId,
+      kind: 'instruction',
+      content: 'Confirm completion.',
+    });
+    expect(msgRes.ok).toBe(true);
+    await runtime.waitForSubagent(runId);
+    const step3UserParts = promptsByStep[2] ?? '';
+    const lastResumeIdx = step3UserParts.lastIndexOf('<subagent_resume');
+    expect(lastResumeIdx).toBeGreaterThan(-1);
+    expect(step3UserParts.slice(lastResumeIdx)).not.toContain('Use Option B');
+  });
+
+  // =========================================================================
+  // R2-BLOCK-2: workspace_cwd canonicalization & path-traversal rejection
+  // =========================================================================
+  it('[R2-BLOCK-2] rejects workspace_cwd path traversal, plugins/plugin-data, and inbound_email projects/../tools in both schema and runtime without host mkdirSync', async () => {
+    const h = createBaseHarness('ailora-s3-r2b2-');
+    const gateway = createMockGateway({
+      db: h.db,
+      vault: h.vault,
+      doGenerate: async () =>
+        toolCallResult('send_message', { to: 'main', kind: 'done', content: 'ok' }),
+    });
+    const runtime = new SubagentRuntime({
+      db: h.db,
+      runStore: h.runStore,
+      gateway,
+      dataDir: h.dir,
+      workspaceRoot: h.layout.rootAbs,
+      workspaceToolsFactory: buildLiveWorkspaceToolsFactory({
+        db: h.db,
+        dataDir: h.dir,
+        gateway,
+        approvalGate: h.approvalGate,
+        preapprovalStore: h.preapprovalStore,
+        deskBridge: h.deskBridge,
+      }),
+    });
+
+    // (a) Protocol schema rejects all traversal, absolute, drive-letter, null-byte, and plugin paths
+    for (const badCwd of [
+      '../../escape-r2',
+      'projects/../tools',
+      'plugins/evil',
+      'plugins',
+      'plugin-data/secret',
+      'workspace/plugins/evil',
+      '/etc/passwd',
+      '\\Windows\\System32',
+      'C:\\temp\\escape',
+      'runs/bad\0null',
+    ]) {
+      expect(
+        SpawnSubagentInputSchema.safeParse({
+          goal: 'Test path validation',
+          template: 'worker',
+          workspace_cwd: badCwd,
+        }).success,
+        `SpawnSubagentInputSchema must reject "${badCwd}"`,
+      ).toBe(false);
+    }
+
+    // (b) Runtime direct call with `../../escape-r2` fails closed with ERR_AUTH_FORBIDDEN and creates NO host dir or run row
+    const escapeAbs = resolve(h.layout.rootAbs, '../../escape-r2');
+    expect(existsSync(escapeAbs)).toBe(false);
+    const escapeRes = await runtime.spawnSubagent(
+      {
+        template: 'worker',
+        name: 'escape-attempt',
+        goal: 'Try escaping workspace root',
+        context_mode: 'fresh',
+        isolation: 'shared',
+        workspace_cwd: '../../escape-r2',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r2b2_esc' },
+    );
+    expect(escapeRes.ok).toBe(false);
+    expect(escapeRes.error_code).toBe('ERR_AUTH_FORBIDDEN');
+    expect(existsSync(escapeAbs)).toBe(false);
+    expect(h.db.prepare('SELECT COUNT(*) AS c FROM runs').get()).toEqual({ c: 0 });
+
+    // (c) inbound_email `projects/../tools` (and direct `tools`, `agents`, `.`) fail closed without writing or rooting in workspace/tools
+    for (const emailBadCwd of ['projects/../tools', 'tools', 'tools/sub', 'agents/custom', '.']) {
+      const emailRes = await runtime.spawnSubagent(
+        {
+          template: 'worker',
+          name: 'email-traversal',
+          goal: 'Try reaching shared tools from inbound_email',
+          context_mode: 'fresh',
+          isolation: 'shared',
+          workspace_cwd: emailBadCwd,
+        },
+        { threadId: 'thread_main', traceId: 'tr_r2b2_email', originChannel: 'inbound_email' },
+      );
+      expect(emailRes.ok, `inbound_email must fail closed on "${emailBadCwd}"`).toBe(false);
+      expect(emailRes.error_code).toBe('ERR_AUTH_FORBIDDEN');
+    }
+    expect(existsSync(join(h.layout.rootAbs, 'tools', 'sub'))).toBe(false);
+    expect(existsSync(join(h.layout.rootAbs, 'agents', 'custom'))).toBe(false);
+
+    // (d) `plugins/evil` and `plugin-data/evil` fail closed for ALL subagents (even non-inbound-email)
+    for (const pluginCwd of ['plugins/evil', 'workspace/plugins/evil', 'plugin-data/evil']) {
+      const pluginRes = await runtime.spawnSubagent(
+        {
+          template: 'worker',
+          name: 'plugin-dir-attempt',
+          goal: 'Try targeting plugins',
+          context_mode: 'fresh',
+          isolation: 'shared',
+          workspace_cwd: pluginCwd,
+        },
+        { threadId: 'thread_main', traceId: 'tr_r2b2_plugin' },
+      );
+      expect(pluginRes.ok, `runtime must fail closed on "${pluginCwd}"`).toBe(false);
+      expect(pluginRes.error_code).toBe('ERR_AUTH_FORBIDDEN');
+    }
+    expect(existsSync(join(h.layout.rootAbs, 'plugins', 'evil'))).toBe(false);
+    expect(existsSync(join(h.layout.rootAbs, 'plugin-data', 'evil'))).toBe(false);
+    expect(h.db.prepare('SELECT COUNT(*) AS c FROM runs').get()).toEqual({ c: 0 });
+  });
+
+  // =========================================================================
+  // R2-MAJOR-1: Suspended SubagentRuntime cleanup on approval deny & browser stop
+  // =========================================================================
+  it('[R2-MAJOR-1] cleans up git_worktree, browser sessions, and emits subagent.status=cancelled when suspended SubagentRuntime run is cancelled via approval deny or browser stop', async () => {
+    const h = createBaseHarness('ailora-s3-r2m1-');
+    execFileSync('git', ['init', '-b', 'main'], { cwd: h.layout.rootAbs, stdio: 'pipe' });
+    execFileSync('git', ['config', 'user.email', 'test@ailora.local'], {
+      cwd: h.layout.rootAbs,
+      stdio: 'pipe',
+    });
+    execFileSync('git', ['config', 'user.name', 'Ailora Test'], {
+      cwd: h.layout.rootAbs,
+      stdio: 'pipe',
+    });
+    writeFileSync(join(h.layout.rootAbs, 'README.md'), '# Repo\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: h.layout.rootAbs, stdio: 'pipe' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: h.layout.rootAbs, stdio: 'pipe' });
+
+    const nowIsoDev = new Date().toISOString();
+    h.db
+      .prepare(
+        `INSERT INTO devices (id, name, platform, public_key, token_hash, created_at, last_seen_at)
+         VALUES ('dev_r2m1', 'Test Desktop', 'web', 'pk_r2m1', 'hash_r2m1', ?, ?)`,
+      )
+      .run(nowIsoDev, nowIsoDev);
+
+    const sentEmails: Array<Record<string, unknown>> = [];
+    const fakeEmail = createFakeEmailConnector(sentEmails);
+    const closedBrowserRuns: string[] = [];
+    const emittedStatuses: Array<{ readonly runId: string; readonly status: string }> = [];
+
+    const gateway = createMockGateway({
+      db: h.db,
+      vault: h.vault,
+      doGenerate: async () =>
+        toolCallResult(
+          'send_email',
+          { to: ['bob@example.com'], subject: 'Worktree Email', body_text: 'Hello Bob' },
+          'tc_r2m1_email',
+        ),
+    });
+    const runtime = new SubagentRuntime({
+      db: h.db,
+      runStore: h.runStore,
+      gateway,
+      dataDir: h.dir,
+      workspaceRoot: h.layout.rootAbs,
+      approvalGate: h.approvalGate,
+      onApprovalPresentation: (card) => h.deskBridge.emitApprovalCard(card),
+      onEventsFlushed: () => h.wsHub.flushPendingEvents(),
+      onSubagentStatus: (evt) => emittedStatuses.push({ runId: evt.runId, status: evt.status }),
+      closeBrowserSessionsForRun: async (runId) => {
+        closedBrowserRuns.push(runId);
+      },
+      createWorktree: async ({ runId, workspaceRoot, branchSlug }) => {
+        const handle = await prepareSubagentGitWorktree({
+          dataDir: h.dir,
+          repoDir: workspaceRoot,
+          nameOrSlug: branchSlug,
+          runId,
+        });
+        return { worktreeRelCwd: handle.worktreeRel.replace(/^workspace\//, '') };
+      },
+      cleanupWorktree: async ({ worktreeRelCwd }) => {
+        await cleanupSubagentGitWorktree({
+          worktreeAbs: join(h.layout.rootAbs, worktreeRelCwd),
+          deleteBranch: true,
+          force: true,
+        });
+      },
+      workspaceToolsFactory: buildLiveWorkspaceToolsFactory({
+        db: h.db,
+        dataDir: h.dir,
+        gateway,
+        approvalGate: h.approvalGate,
+        preapprovalStore: h.preapprovalStore,
+        deskBridge: h.deskBridge,
+        emailConnector: fakeEmail,
+      }),
+    });
+
+    // Wire the exact production `main.ts` `onRunCancelled` predicate (checks active OR owned suspended run!)
+    const cancelledByRoute: Array<{ readonly runId: string; readonly reason?: string }> = [];
+    const activeRuntimes: SubagentRuntime[] = [runtime];
+    const onRunCancelled = (runId: string, reason?: string) => {
+      cancelledByRoute.push({ runId, ...(reason ? { reason } : {}) });
+      for (const rt of activeRuntimes) {
+        const ownedCancelledRun = !rt.isRunActive(runId) ? h.runStore.getRunById(runId) : null;
+        if (
+          rt.isRunActive(runId) ||
+          (ownedCancelledRun !== null && rt.ownsRun(ownedCancelledRun))
+        ) {
+          void rt
+            .controlRun({ runId, action: 'cancel', reason: reason ?? 'run_cancelled' })
+            .catch(() => undefined);
+          break;
+        }
+      }
+    };
+
+    const app = new Hono<HonoEnv>();
+    app.use('*', async (c, next) => {
+      c.set('session', {
+        deviceId: 'dev_r2m1',
+        deviceName: 'Test Desktop',
+        platform: 'web',
+        tokenId: 'tok_r2m1',
+        role: 'owner',
+      } as never);
+      await next();
+    });
+    const fakeBrowser = createFakeBrowserManager(h.db);
+    const routeDeps = {
+      db: h.db,
+      runStore: h.runStore,
+      approvalGate: h.approvalGate,
+      preapprovalStore: h.preapprovalStore,
+      gateway,
+      wsHub: h.wsHub,
+      workspaceDataDir: h.dir,
+      browserSessionManager:
+        fakeBrowser.port as unknown as InteractionRouteDeps['browserSessionManager'],
+      onRunCancelled,
+    } as unknown as InteractionRouteDeps;
+    registerApprovalsRoutes(app, routeDeps);
+    registerBrowserRoutes(app, routeDeps);
+
+    // 1. Spawn git_worktree subagent -> suspends in awaiting_approval (inactive in activeByRunId!)
+    const spawned = await runtime.spawnSubagent(
+      {
+        template: 'email',
+        name: 'wt-approval-deny',
+        goal: 'Send email from isolated git worktree',
+        expected_recipients: ['bob@example.com'],
+        context_mode: 'fresh',
+        isolation: 'git_worktree',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r2m1_wt' },
+    );
+    expect(spawned.ok).toBe(true);
+    const runId = spawned.run_id!;
+    const wtAbs = join(h.layout.rootAbs, spawned.workspace_cwd!);
+    await runtime.waitForSubagent(runId);
+
+    expect(h.runStore.requireRun(runId).status).toBe('awaiting_approval');
+    expect(runtime.isRunActive(runId)).toBe(false);
+    expect(existsSync(wtAbs)).toBe(true);
+
+    const apr = h.db.prepare('SELECT id FROM approvals WHERE run_id = ?').get(runId) as
+      { id: string } | undefined;
+    expect(apr?.id).toBeTruthy();
+
+    // Deny approval via real HTTP POST /api/approvals/:id/decide
+    const denyResp = await app.request(`/api/approvals/${apr!.id}/decide`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ decision: 'deny' }),
+    });
+    expect(denyResp.status).toBe(200);
+
+    // Worktree MUST be cleaned up, run MUST be cancelled, browser sessions closed, and subagent.status=cancelled emitted!
+    await waitUntil(
+      () =>
+        !existsSync(wtAbs) &&
+        emittedStatuses.some((e) => e.runId === runId && e.status === 'cancelled'),
+    );
+    expect(existsSync(wtAbs)).toBe(false);
+    expect(h.runStore.requireRun(runId).status).toBe('cancelled');
+    expect(closedBrowserRuns).toContain(runId);
+    const statusEventRow = h.db
+      .prepare(
+        `SELECT payload_json FROM event_log
+         WHERE event_type = 'subagent.status' AND entity_id = ?
+         ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get(runId) as { payload_json: string } | undefined;
+    expect(statusEventRow).toBeTruthy();
+    expect(JSON.parse(statusEventRow!.payload_json)['status']).toBe('cancelled');
+
+    // 2. Browser stop on suspended awaiting_user subagent invokes onRunCancelled('user_stopped_browser')
+    const browserGateway = createMockGateway({
+      db: h.db,
+      vault: h.vault,
+      doGenerate: async () =>
+        toolCallResult(
+          'browser',
+          { action: 'navigate', url: 'https://portal.example.com/login' },
+          'tc_r2m1_br',
+        ),
+    });
+    const browserRuntime = new SubagentRuntime({
+      db: h.db,
+      runStore: h.runStore,
+      gateway: browserGateway,
+      dataDir: h.dir,
+      workspaceRoot: h.layout.rootAbs,
+      approvalGate: h.approvalGate,
+      onEventsFlushed: () => h.wsHub.flushPendingEvents(),
+      onSubagentStatus: (evt) => emittedStatuses.push({ runId: evt.runId, status: evt.status }),
+      workspaceToolsFactory: buildLiveWorkspaceToolsFactory({
+        db: h.db,
+        dataDir: h.dir,
+        gateway: browserGateway,
+        approvalGate: h.approvalGate,
+        preapprovalStore: h.preapprovalStore,
+        deskBridge: h.deskBridge,
+        browserSessionManager: fakeBrowser.port,
+      }),
+    });
+    activeRuntimes.unshift(browserRuntime);
+    const spawnedBr = await browserRuntime.spawnSubagent(
+      {
+        template: 'browser',
+        name: 'br-stop-cleanup',
+        goal: 'Open portal login',
+        context_mode: 'fresh',
+        isolation: 'shared',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r2m1_br' },
+    );
+    expect(spawnedBr.ok).toBe(true);
+    const brRunId = spawnedBr.run_id!;
+    await browserRuntime.waitForSubagent(brRunId);
+    expect(h.runStore.requireRun(brRunId).status).toBe('awaiting_user');
+    expect(browserRuntime.isRunActive(brRunId)).toBe(false);
+
+    const stopBrResp = await app.request('/api/browser/sessions/brs_s3_takeover/stop', {
+      method: 'POST',
+    });
+    expect(stopBrResp.status).toBe(200);
+    expect(h.runStore.requireRun(brRunId).status).toBe('cancelled');
+    expect(
+      cancelledByRoute.some((c) => c.runId === brRunId && c.reason === 'user_stopped_browser'),
+    ).toBe(true);
+    await waitUntil(() =>
+      emittedStatuses.some((e) => e.runId === brRunId && e.status === 'cancelled'),
+    );
+  });
+
+  // =========================================================================
+  // R2-MINOR-1 & R2-MINOR-2: Fast-resume race guard & zero orphaned queued runs
+  // =========================================================================
+  it('[R2-MINOR-1 & R2-MINOR-2] guards fast resume_pending arriving before finally deletes activeByRunId, retires /run, and never orphans unowned queued runs', async () => {
+    // (a) R2-MINOR-2: `/run` is retired from TurnControl and unowned queued runs are not skipped by ownsRun
+    expect(resolveTurnControl('/run build dashboard')).toEqual({ kind: 'direct' });
+
+    const h = createBaseHarness('ailora-s3-r2min-');
+    const sentEmails: Array<Record<string, unknown>> = [];
+    const fakeEmail = createFakeEmailConnector(sentEmails);
+
+    let step = 0;
+    const gateway = createMockGateway({
+      db: h.db,
+      vault: h.vault,
+      doGenerate: async () => {
+        step += 1;
+        if (step <= 2) {
+          return toolCallResult(
+            'send_email',
+            { to: ['fast@example.com'], subject: 'Fast Resume', body_text: 'Hi' },
+            `tc_fast_${step}`,
+          );
+        }
+        return toolCallResult(
+          'send_message',
+          { to: 'main', kind: 'done', content: 'Fast resume succeeded' },
+          'tc_fast_done',
+        );
+      },
+    });
+
+    let triggeredFastApprove = false;
+    const runtime = new SubagentRuntime({
+      db: h.db,
+      runStore: h.runStore,
+      gateway,
+      dataDir: h.dir,
+      workspaceRoot: h.layout.rootAbs,
+      approvalGate: h.approvalGate,
+      onApprovalPresentation: (card) => h.deskBridge.emitApprovalCard(card),
+      // Simulate an ultra-fast approval arriving while `activeByRunId` STILL holds the unwinding entry!
+      onEventsFlushed: () => {
+        h.wsHub.flushPendingEvents();
+        if (triggeredFastApprove) return;
+        const apr = h.db
+          .prepare("SELECT id, run_id FROM approvals WHERE status = 'pending' LIMIT 1")
+          .get() as { id: string; run_id: string } | undefined;
+        if (!apr) return;
+        triggeredFastApprove = true;
+        // Confirm entry is STILL in activeByRunId when approval arrives
+        expect(runtime.isRunActive(apr.run_id)).toBe(true);
+        h.approvalGate.decideApproval(apr.id, {
+          decision: 'approve',
+          scope: 'once',
+          decided_by_device_id: 'dev_fast',
+        });
+        h.runStore.transitionRun(apr.run_id, 'running', {
+          reason: 'fast_approval_race',
+          leaseOwner: 'resume_pending',
+          leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+          nextStep: 'resume_worker',
+        });
+        // Even WITHOUT calling drainResumableSubagents() externally, `.finally()` MUST detect
+        // `status = 'running' AND lease_owner = 'resume_pending'` and schedule drain automatically!
+      },
+      workspaceToolsFactory: buildLiveWorkspaceToolsFactory({
+        db: h.db,
+        dataDir: h.dir,
+        gateway,
+        approvalGate: h.approvalGate,
+        preapprovalStore: h.preapprovalStore,
+        deskBridge: h.deskBridge,
+        emailConnector: fakeEmail,
+      }),
+    });
+
+    // Insert a device for decideApproval FK
+    const nowIso = new Date().toISOString();
+    h.db
+      .prepare(
+        `INSERT INTO devices (id, name, platform, public_key, token_hash, created_at, last_seen_at)
+         VALUES ('dev_fast', 'Fast Device', 'web', 'pk_f', 'hash_f', ?, ?)`,
+      )
+      .run(nowIso, nowIso);
+
+    // Unowned external `queued` row with template='worker' must NOT be claimed by ownsRun (no orphan in ConcurrentRunPool!)
+    const unownedQueued = h.runStore.spawnRun({
+      schema_version: '1.0',
+      idempotency_key: 'ik_unowned_queued',
+      trace_id: 'tr_uq',
+      thread_id: 'thread_main',
+      session_key: 'ailora:web:thread_main',
+      title: 'Unowned queued run',
+      intent: 'Test ownsRun on queued run',
+      acceptance_criteria: [],
+      mode: 'react',
+      credential_scope: [],
+      constraints: { max_rounds: 4, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+      input_refs: [],
+      template: 'worker',
+    }).run;
+    expect(unownedQueued.status).toBe('queued');
+    expect(runtime.ownsRun(unownedQueued)).toBe(false);
+
+    // Now test the fast-resume race guard
+    const spawned = await runtime.spawnSubagent(
+      {
+        template: 'email',
+        name: 'fast-race-email',
+        goal: 'Send fast email',
+        expected_recipients: ['fast@example.com'],
+        context_mode: 'fresh',
+        isolation: 'shared',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r2min_fast' },
+    );
+    expect(spawned.ok).toBe(true);
+    await waitUntil(() => h.runStore.requireRun(spawned.run_id!).status === 'completed');
+    expect(triggeredFastApprove).toBe(true);
+    expect(sentEmails).toHaveLength(1);
+    expect(sentEmails[0]?.['to']).toEqual(['fast@example.com']);
   });
 });

@@ -134,14 +134,14 @@ function failWaitingRunAfterBrowserStop(
   session: { readonly id: string; readonly run_id: string | null },
 ): void {
   if (!session.run_id) return;
-  withImmediateTx(deps.db, () => {
+  const cancelled = withImmediateTx(deps.db, () => {
     let run;
     try {
       run = deps.runStore.requireRun(session.run_id!);
     } catch {
-      return;
+      return false;
     }
-    if (run.status !== 'awaiting_user') return;
+    if (run.status !== 'awaiting_user') return false;
     const latest = deps.runStore.getLatestCheckpoint<Record<string, unknown>>(run.id);
     const state = latest?.state;
     const waitingOnTakeover = Boolean(
@@ -150,12 +150,16 @@ function failWaitingRunAfterBrowserStop(
       state['awaiting'] === 'browser_takeover' &&
       (!state['browser_session_id'] || state['browser_session_id'] === session.id),
     );
-    if (!waitingOnTakeover) return;
+    if (!waitingOnTakeover) return false;
     deps.runStore.transitionRun(run.id, 'cancelled', {
       reason: 'user_stopped_browser',
       acceptanceStatus: 'not_applicable',
     });
+    return true;
   });
+  if (cancelled) {
+    deps.onRunCancelled?.(session.run_id, 'user_stopped_browser');
+  }
 }
 
 export function readBrowserSessionsPayload(deps: InteractionRouteDeps, activeOnly = false) {

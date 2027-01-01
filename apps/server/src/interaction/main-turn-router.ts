@@ -7,7 +7,6 @@ import type { ModelMessage, ToolSet } from 'ai';
 import type { Logger } from 'pino';
 import {
   AiloraError,
-  WORKER_ADAPTER_LABELS,
   stripInlineMarkdownForPlainTitle,
   type AgentProfileCard,
   type BrowserRuntimeStatus,
@@ -18,7 +17,6 @@ import {
   type SystemNotice,
   type ThreadInboxItem,
   type TurnErrorState,
-  type WorkerAdapterKind,
 } from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../db/index.js';
 import {
@@ -788,7 +786,6 @@ export class MainTurnRouter {
         ...resolvedRefs.map((r) => `[${r.title}]`),
         ...resolvedAttachments.map((a) => `[${a.title}]`),
       ].join(' ');
-    const isEmailTaintedTurn = this.isThreadEmailTainted(input.threadId, input.emailSource);
 
     const userMsg = this.insertMessage(
       input.threadId,
@@ -975,78 +972,6 @@ export class MainTurnRouter {
 
     if (control.kind === 'stop' || control.kind === 'pause') {
       return this.systemNoticeOutcome(userMsg, input.threadId, { notice: 'no_active_turn' });
-    }
-
-    if (control.kind === 'run') {
-      const cleanIntent = (control.intent || displayFallbackText).trim();
-      const adapter: WorkerAdapterKind = 'builtin';
-      const replyIso = nextCausalIso(userCreatedAt);
-      const spawned = this.runStore.spawnRun(
-        {
-          schema_version: '1.0',
-          idempotency_key: input.clientMutationId ?? `turn:${userMsg.id}`,
-          trace_id: traceId,
-          thread_id: input.threadId,
-          session_key: `ailora:web:${input.threadId}`,
-          title: cleanIntent.slice(0, 64),
-          intent: cleanIntent,
-          acceptance_criteria: [],
-          mode: 'react',
-          credential_scope: [],
-          constraints: {
-            max_rounds: 12,
-            max_cost_usd: 1.0,
-            timeout_ms: 3_600_000,
-            durability: 'async',
-          },
-          input_refs: [],
-          worker_label: WORKER_ADAPTER_LABELS[adapter],
-          worker_role: 'subagent',
-          template: 'worker',
-          lane: 'interactive',
-        },
-        replyIso,
-      );
-
-      withImmediateTx(this.db, () => {
-        this.db
-          .prepare(
-            `INSERT INTO run_context (run_id, key, value_json, updated_at)
-             VALUES (?, 'task_meta', ?, ?)
-             ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-          )
-          .run(
-            spawned.run.id,
-            JSON.stringify({
-              task_kind: 'general',
-              route_stage: 'control_run',
-              template: 'worker',
-              intent: cleanIntent,
-              ...(isEmailTaintedTurn ? { origin_channel: 'inbound_email' } : {}),
-            }),
-            replyIso,
-          );
-      });
-
-      const notice: SystemNotice = {
-        notice: 'run_started',
-        run_id: spawned.run.id,
-        run_kind: 'general',
-      };
-      this.wsHub?.broadcastFrame({
-        kind: 'system.notice',
-        thread_id: input.threadId,
-        ...notice,
-      });
-      this.wsHub?.flushPendingEvents();
-      this.onRunSpawned?.();
-      return {
-        deduplicated: false,
-        kind: 'durable_run',
-        userMessage: userMsg,
-        run: spawned.run,
-        notice,
-      };
     }
 
     return this.executeUnifiedMainTurn({

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { tool, type ModelMessage, type ToolSet } from 'ai';
 import {
@@ -16,6 +16,7 @@ import {
   normalizeOrigin,
   toolsForMainAgent,
   toolsForSubagentTemplate,
+  validateSubagentWorkspaceCwd,
   type AgentMessageDeliverable,
   type AgentMessageKind,
   type BuiltinSubagentTemplate,
@@ -35,6 +36,7 @@ import {
   writeApprovalCardInTx,
 } from '../approval/index.js';
 import type { TemporaryVisualObservationInput } from '../config/context-masking.js';
+import { hasBlockedFsSegment } from '../config/workspace-fs.js';
 import {
   drainUndeliveredAgentMessages,
   insertAgentMessage,
@@ -479,6 +481,7 @@ interface ActiveSubagentEntry {
  */
 export class SubagentRuntime implements SubagentRuntimePort {
   private readonly activeByRunId = new Map<string, ActiveSubagentEntry>();
+  private readonly spawningRunIds = new Set<string>();
   private readonly metaByRunId = new Map<
     string,
     {
@@ -506,6 +509,45 @@ export class SubagentRuntime implements SubagentRuntimePort {
       this.deps.mediaScratchDir ??
       join(resolve(this.deps.workspaceRoot), SHARED_WORKSPACE_MEDIA_SCRATCH_REL)
     );
+  }
+
+  private resolveValidatedWorkspaceCwd(
+    rawCwd: string | undefined,
+    defaultCwdRel: string,
+    inboundEmail: boolean,
+  ):
+    | { readonly ok: true; readonly canonicalRel: string; readonly resolvedTarget: string }
+    | { readonly ok: false; readonly error: string } {
+    const candidate = rawCwd !== undefined ? rawCwd : defaultCwdRel;
+    const checked = validateSubagentWorkspaceCwd(candidate, { inboundEmail });
+    if (!checked.ok || !checked.canonicalRel) {
+      return { ok: false, error: checked.error ?? `Forbidden workspace_cwd "${candidate}".` };
+    }
+    if (hasBlockedFsSegment(checked.canonicalRel)) {
+      return {
+        ok: false,
+        error: `workspace_cwd "${candidate}" references a protected workspace segment.`,
+      };
+    }
+    const resolvedRoot = resolve(this.deps.workspaceRoot);
+    const resolvedTarget = resolve(resolvedRoot, checked.canonicalRel);
+    const relFromRoot = relative(resolvedRoot, resolvedTarget);
+    if (
+      relFromRoot === '..' ||
+      relFromRoot.startsWith('../') ||
+      relFromRoot.startsWith('..\\') ||
+      isAbsolute(relFromRoot)
+    ) {
+      return {
+        ok: false,
+        error: `workspace_cwd "${candidate}" escapes workspace root.`,
+      };
+    }
+    return {
+      ok: true,
+      canonicalRel: checked.canonicalRel,
+      resolvedTarget,
+    };
   }
 
   hasEnabledMcpServers(): boolean {
@@ -822,29 +864,20 @@ export class SubagentRuntime implements SubagentRuntimePort {
 
     const subagentName = buildDefaultSubagentName(rawInput.name, rawInput.template);
     const defaultCwdRel = `runs/${subagentName}`;
-    let workspaceCwd = rawInput.workspace_cwd?.trim() || defaultCwdRel;
-    if (inboundEmail) {
-      const normCwd = workspaceCwd
-        .replace(/\\/g, '/')
-        .replace(/^\.\/?/, '')
-        .replace(/^\/+/, '')
-        .replace(/^workspace\//, '')
-        .toLowerCase();
-      if (
-        !normCwd ||
-        normCwd === '.' ||
-        normCwd === 'tools' ||
-        normCwd.startsWith('tools/') ||
-        normCwd === 'agents' ||
-        normCwd.startsWith('agents/') ||
-        normCwd === 'plugins' ||
-        normCwd.startsWith('plugins/') ||
-        normCwd === 'plugin-data' ||
-        normCwd.startsWith('plugin-data/')
-      ) {
-        workspaceCwd = defaultCwdRel;
-      }
+    const cwdValidation = this.resolveValidatedWorkspaceCwd(
+      rawInput.workspace_cwd,
+      defaultCwdRel,
+      inboundEmail,
+    );
+    if (!cwdValidation.ok) {
+      return {
+        ok: false,
+        error_code: 'ERR_AUTH_FORBIDDEN',
+        error: cwdValidation.error,
+      };
     }
+    let workspaceCwd = cwdValidation.canonicalRel;
+    const resolvedWorkspaceTarget = cwdValidation.resolvedTarget;
 
     const normalizedRecipients = inboundEmail
       ? []
@@ -859,6 +892,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
 
     // 4. Atomically check lane cap + spawn Run inside `BEGIN IMMEDIATE`
     let run: RunRow;
+    let spawnedRunIdForGuard: string | null = null;
     try {
       run = withImmediateTxIfNeeded(this.deps.db, () => {
         assertSubagentLaneCapacity(this.deps.db, lane);
@@ -893,6 +927,8 @@ export class SubagentRuntime implements SubagentRuntimePort {
           ...(rawInput.target_agent ? { target_agent: rawInput.target_agent } : {}),
           ...(normalizedRecipients.length > 0 ? { expected_recipients: normalizedRecipients } : {}),
         });
+        spawnedRunIdForGuard = spawned.run.id;
+        this.spawningRunIds.add(spawned.run.id);
         this.deps.db
           .prepare(
             `INSERT INTO run_context (run_id, key, value_json, updated_at)
@@ -921,6 +957,9 @@ export class SubagentRuntime implements SubagentRuntimePort {
         return spawned.run;
       });
     } catch (err) {
+      if (spawnedRunIdForGuard) {
+        this.spawningRunIds.delete(spawnedRunIdForGuard);
+      }
       return {
         ok: false,
         error_code: err instanceof AiloraError ? err.code : 'ERR_CONFLICT',
@@ -928,85 +967,91 @@ export class SubagentRuntime implements SubagentRuntimePort {
       };
     }
 
-    // 5. Prepare workspace_cwd (or git worktree when isolation === 'git_worktree')
-    if (rawInput.isolation === 'git_worktree' && this.deps.createWorktree) {
-      try {
-        const wt = await this.deps.createWorktree({
-          runId: run.id,
-          workspaceRoot: this.deps.workspaceRoot,
-          branchSlug: subagentName,
-        });
-        workspaceCwd = wt.worktreeRelCwd;
-        this.deps.db
-          .prepare('UPDATE runs SET workspace_cwd = ? WHERE id = ?')
-          .run(workspaceCwd, run.id);
-      } catch (err) {
-        this.deps.runStore.transitionRun(run.id, 'cancelled', { reason: 'worktree_create_failed' });
-        return {
-          ok: false,
-          error_code: 'ERR_WORKTREE_FAILED',
-          error: err instanceof Error ? err.message : 'Failed to create git worktree.',
-        };
+    try {
+      // 5. Prepare workspace_cwd (or git worktree when isolation === 'git_worktree')
+      if (rawInput.isolation === 'git_worktree' && this.deps.createWorktree) {
+        try {
+          const wt = await this.deps.createWorktree({
+            runId: run.id,
+            workspaceRoot: this.deps.workspaceRoot,
+            branchSlug: subagentName,
+          });
+          workspaceCwd = wt.worktreeRelCwd;
+          this.deps.db
+            .prepare('UPDATE runs SET workspace_cwd = ? WHERE id = ?')
+            .run(workspaceCwd, run.id);
+        } catch (err) {
+          this.deps.runStore.transitionRun(run.id, 'cancelled', {
+            reason: 'worktree_create_failed',
+          });
+          return {
+            ok: false,
+            error_code: 'ERR_WORKTREE_FAILED',
+            error: err instanceof Error ? err.message : 'Failed to create git worktree.',
+          };
+        }
+      } else if (templateSpec.baseTemplate !== 'research') {
+        try {
+          mkdirSync(resolvedWorkspaceTarget, { recursive: true });
+        } catch {
+          // Non-fatal in read-only or virtual test harnesses.
+        }
       }
-    } else if (templateSpec.baseTemplate !== 'research') {
-      try {
-        mkdirSync(join(resolve(this.deps.workspaceRoot), workspaceCwd), { recursive: true });
-      } catch {
-        // Non-fatal in read-only or virtual test harnesses.
-      }
+
+      this.metaByRunId.set(run.id, {
+        goal: rawInput.goal.trim(),
+        constraints: rawInput.constraints,
+        expectedRecipients: normalizedRecipients,
+        expectedSites: normalizedSites,
+        originChannel: ctx.originChannel,
+        runtimeBackend,
+        targetAgent: rawInput.target_agent,
+      });
+
+      // 6. Launch async execution immediately (returns control to Main without blocking!)
+      const modelMeta = resolveModelRuntimeMeta(this.deps.gateway, 'creation');
+      const envBlock = buildSubagentDynamicEnvBlock({
+        template: templateSpec.template,
+        baseTemplate: templateSpec.baseTemplate,
+        workspaceCwd,
+        isolation: rawInput.isolation,
+        sandboxMode:
+          this.deps.sandboxMode ??
+          (this.deps.sandboxAvailable === false ? 'unavailable' : 'local_process'),
+        modelCapabilities: modelMeta.capabilities,
+        expectedRecipients: normalizedRecipients,
+        expectedSites: normalizedSites,
+        inboundEmailTainted: inboundEmail,
+      });
+
+      const initialBuilt = buildSubagentInitialMessages({
+        contextMode: rawInput.context_mode,
+        goal: rawInput.goal,
+        constraints: rawInput.constraints,
+        envBlock,
+        mainMessages: ctx.mainMessages,
+        allowedToolNames: new Set(templateSpec.allowedToolNames),
+      });
+
+      this.launchExecution({
+        run,
+        templateSpec,
+        subagentName,
+        lane,
+        workspaceCwd,
+        isolation: rawInput.isolation,
+        initialMessages: initialBuilt.messages,
+        expectedRecipients: normalizedRecipients,
+        expectedSites: normalizedSites,
+        originChannel: ctx.originChannel,
+        runtimeBackend,
+        targetAgent: rawInput.target_agent,
+        goal: rawInput.goal,
+        constraints: rawInput.constraints,
+      });
+    } finally {
+      this.spawningRunIds.delete(run.id);
     }
-
-    this.metaByRunId.set(run.id, {
-      goal: rawInput.goal.trim(),
-      constraints: rawInput.constraints,
-      expectedRecipients: normalizedRecipients,
-      expectedSites: normalizedSites,
-      originChannel: ctx.originChannel,
-      runtimeBackend,
-      targetAgent: rawInput.target_agent,
-    });
-
-    // 6. Launch async execution immediately (returns control to Main without blocking!)
-    const modelMeta = resolveModelRuntimeMeta(this.deps.gateway, 'creation');
-    const envBlock = buildSubagentDynamicEnvBlock({
-      template: templateSpec.template,
-      baseTemplate: templateSpec.baseTemplate,
-      workspaceCwd,
-      isolation: rawInput.isolation,
-      sandboxMode:
-        this.deps.sandboxMode ??
-        (this.deps.sandboxAvailable === false ? 'unavailable' : 'local_process'),
-      modelCapabilities: modelMeta.capabilities,
-      expectedRecipients: normalizedRecipients,
-      expectedSites: normalizedSites,
-      inboundEmailTainted: inboundEmail,
-    });
-
-    const initialBuilt = buildSubagentInitialMessages({
-      contextMode: rawInput.context_mode,
-      goal: rawInput.goal,
-      constraints: rawInput.constraints,
-      envBlock,
-      mainMessages: ctx.mainMessages,
-      allowedToolNames: new Set(templateSpec.allowedToolNames),
-    });
-
-    this.launchExecution({
-      run,
-      templateSpec,
-      subagentName,
-      lane,
-      workspaceCwd,
-      isolation: rawInput.isolation,
-      initialMessages: initialBuilt.messages,
-      expectedRecipients: normalizedRecipients,
-      expectedSites: normalizedSites,
-      originChannel: ctx.originChannel,
-      runtimeBackend,
-      targetAgent: rawInput.target_agent,
-      goal: rawInput.goal,
-      constraints: rawInput.constraints,
-    });
 
     return {
       ok: true,
@@ -1070,6 +1115,24 @@ export class SubagentRuntime implements SubagentRuntimePort {
     const executionPromise = this.runSubagentExecution(entry, params).finally(() => {
       if (this.activeByRunId.get(params.run.id) === entry) {
         this.activeByRunId.delete(params.run.id);
+      }
+      // Guard against fast approve/checkpoint/browser-handback arriving while this
+      // execution is still unwinding: once removed from `activeByRunId`, schedule a
+      // drain tick if the DB row is already marked `running` + `resume_pending`.
+      try {
+        const resumePending = this.deps.db
+          .prepare(
+            `SELECT 1 FROM runs
+             WHERE id = ? AND status = 'running' AND lease_owner = 'resume_pending'`,
+          )
+          .get(params.run.id);
+        if (resumePending) {
+          setImmediate(() => {
+            void this.drainResumableSubagents().catch(() => undefined);
+          });
+        }
+      } catch {
+        // Non-fatal if DB closed during shutdown.
       }
     });
     (entry as { promise: Promise<void> }).promise = executionPromise;
@@ -2079,6 +2142,23 @@ export class SubagentRuntime implements SubagentRuntimePort {
       };
     }
 
+    // Load persisted `worker_conversation_v1` & validate `workspace_cwd` before claiming/reopening!
+    const persisted = loadSubagentConversationV1(this.deps.db, target.id);
+    const rawResumeCwd = target.workspace_cwd || persisted?.workspaceCwd || `runs/${subagentName}`;
+    const resumeCwdValidation = this.resolveValidatedWorkspaceCwd(
+      rawResumeCwd,
+      `runs/${subagentName}`,
+      inboundEmail,
+    );
+    if (!resumeCwdValidation.ok) {
+      return {
+        ok: false,
+        error_code: 'ERR_AUTH_FORBIDDEN',
+        error: resumeCwdValidation.error,
+      };
+    }
+    const workspaceCwd = resumeCwdValidation.canonicalRel;
+
     let reopened: RunRow;
     try {
       if (options?.alreadyMarkedRunning) {
@@ -2142,9 +2222,6 @@ export class SubagentRuntime implements SubagentRuntimePort {
       };
     }
 
-    // Load persisted `worker_conversation_v1` & reuse `workspace_cwd` seamlessly!
-    const persisted = loadSubagentConversationV1(this.deps.db, target.id);
-    const workspaceCwd = target.workspace_cwd || persisted?.workspaceCwd || `runs/${subagentName}`;
     const undelivered = drainUndeliveredAgentMessages(this.deps.db, target.id, 'subagent');
     const drainedSteers = (() => {
       try {
@@ -2154,50 +2231,54 @@ export class SubagentRuntime implements SubagentRuntimePort {
       }
     })();
     const approvalResumeLines: string[] = [];
-    try {
-      const approvedRows = this.deps.db
-        .prepare(
-          `SELECT id, connector, destination, use_case
-           FROM approvals
-           WHERE run_id = ? AND status = 'approved'
-           ORDER BY updated_at DESC LIMIT 3`,
-        )
-        .all(target.id) as Array<{
-        id: string;
-        connector: string;
-        destination: string;
-        use_case: string;
-      }>;
-      for (const apr of approvedRows) {
-        approvalResumeLines.push(
-          `User approved action (approval_id=${apr.id}, connector=${apr.connector}, use_case=${apr.use_case}, destination=${apr.destination}). Execute the previously paused action now.`,
-        );
-      }
-    } catch {
-      // Optional approvals table in minimal fixtures.
+    const nowIsoForResume = new Date().toISOString();
+    const approvedRows = this.deps.db
+      .prepare(
+        `SELECT id, connector, destination, use_case
+         FROM approvals
+         WHERE run_id = ?
+           AND status = 'approved'
+           AND consumed_at IS NULL
+           AND (expires_at IS NULL OR expires_at > ?)
+         ORDER BY decided_at DESC
+         LIMIT 5`,
+      )
+      .all(target.id, nowIsoForResume) as Array<{
+      id: string;
+      connector: string;
+      destination: string;
+      use_case: string;
+    }>;
+    for (const apr of approvedRows) {
+      approvalResumeLines.push(
+        `User approved action (approval_id=${apr.id}, connector=${apr.connector}, use_case=${apr.use_case}, destination=${apr.destination}). Execute the previously paused action now.`,
+      );
     }
     const checkpointResumeLines: string[] = [];
-    try {
-      const decidedCheckpoints = this.deps.db
-        .prepare(
-          `SELECT id, title, status, decision_note
-           FROM checkpoints
-           WHERE run_id = ? AND status IN ('approved', 'changes_requested')
-           ORDER BY updated_at DESC LIMIT 3`,
-        )
-        .all(target.id) as Array<{
-        id: string;
-        title: string;
-        status: string;
-        decision_note: string | null;
-      }>;
-      for (const cp of decidedCheckpoints) {
-        checkpointResumeLines.push(
-          `Checkpoint "${cp.title}" (${cp.id}) decided: ${cp.status}${cp.decision_note ? ` — note: ${cp.decision_note}` : ''}.`,
-        );
-      }
-    } catch {
-      // Optional checkpoints table in minimal fixtures.
+    const decidedCheckpoints = this.deps.db
+      .prepare(
+        `SELECT id, title, kind, status, decision_comment
+         FROM human_checkpoints
+         WHERE run_id = ?
+           AND status IN ('approved', 'changes_requested')
+           AND injected_at IS NULL
+         ORDER BY decided_at ASC, rowid ASC
+         LIMIT 5`,
+      )
+      .all(target.id) as Array<{
+      id: string;
+      title: string;
+      kind: string;
+      status: 'approved' | 'changes_requested';
+      decision_comment: string | null;
+    }>;
+    for (const cp of decidedCheckpoints) {
+      checkpointResumeLines.push(
+        `Checkpoint "${cp.title}" (${cp.id}, kind=${cp.kind}) decided: ${cp.status}${cp.decision_comment ? ` — comment: ${cp.decision_comment}` : ''}.`,
+      );
+    }
+    if (decidedCheckpoints.length > 0) {
+      new CheckpointStore(this.deps.db).markInjected(decidedCheckpoints.map((cp) => cp.id));
     }
     const resumeUpdates: string[] = [
       ...undelivered.map((m) => `Main instruction: ${m.content}`),
@@ -2276,8 +2357,9 @@ export class SubagentRuntime implements SubagentRuntimePort {
     return this.activeByRunId.has(runId);
   }
 
-  ownsRun(run: Pick<RunRow, 'id' | 'template' | 'lane'>): boolean {
-    if (this.activeByRunId.has(run.id)) return true;
+  ownsRun(run: Pick<RunRow, 'id' | 'template' | 'lane' | 'status'>): boolean {
+    if (this.activeByRunId.has(run.id) || this.spawningRunIds.has(run.id)) return true;
+    if (run.status === 'queued') return false;
     return typeof run.template === 'string' && run.template.trim().length > 0;
   }
 
@@ -2663,6 +2745,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
       lane: target.lane ?? 'interactive',
       status: 'cancelled',
     });
+    this.deps.onEventsFlushed?.();
   }
 
   /**

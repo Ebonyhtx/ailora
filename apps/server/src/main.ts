@@ -1718,7 +1718,15 @@ export function startAiloraServer(
     onRunCancelled: (runId, reason) => {
       liveActivityRegistry.clear(runId);
       watchObserver.resolveLivenessForRun(runId);
-      if (subagentRuntimeRef?.isRunActive(runId)) {
+      const cancelledSubagentRun =
+        subagentRuntimeRef && !subagentRuntimeRef.isRunActive(runId)
+          ? runStore.getRunById(runId)
+          : null;
+      if (
+        subagentRuntimeRef &&
+        (subagentRuntimeRef.isRunActive(runId) ||
+          (cancelledSubagentRun !== null && subagentRuntimeRef.ownsRun(cancelledSubagentRun)))
+      ) {
         void subagentRuntimeRef
           .controlRun({ runId, action: 'cancel', reason: reason ?? 'run_cancelled' })
           .catch(() => undefined);

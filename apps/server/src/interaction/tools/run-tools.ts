@@ -4,10 +4,12 @@ import {
   AiloraError,
   WORKER_ADAPTER_LABELS,
   normalizeEmailRecipientList,
+  validateSubagentWorkspaceCwd,
   type ManageSubagentsInput,
   type RunLane,
   type SpawnSubagentInput,
 } from '@ailora/protocol';
+import { hasBlockedFsSegment } from '../../config/workspace-fs.js';
 import { insertAgentMessage, listAgentMessagesByRun } from '../../db/agent-messages-store.js';
 import { appendAuditLog, withImmediateTx } from '../../db/index.js';
 import { assertSubagentLaneCapacity, resolveRunDispatch } from '../../orchestrator/agent-roles.js';
@@ -105,6 +107,21 @@ function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): Subagent
         resolvedRunnerSelection = selection.selection as unknown as Record<string, unknown>;
       }
 
+      let validatedWorkspaceCwd: string | undefined;
+      if (input.workspace_cwd !== undefined) {
+        const cwdCheck = validateSubagentWorkspaceCwd(input.workspace_cwd, {
+          inboundEmail: callCtx.originChannel === 'inbound_email',
+        });
+        if (!cwdCheck.ok || !cwdCheck.canonicalRel || hasBlockedFsSegment(cwdCheck.canonicalRel)) {
+          return {
+            ok: false,
+            error_code: 'ERR_AUTH_FORBIDDEN',
+            error: cwdCheck.error ?? `Forbidden workspace_cwd "${input.workspace_cwd}".`,
+          };
+        }
+        validatedWorkspaceCwd = cwdCheck.canonicalRel;
+      }
+
       const expectedRecipients =
         callCtx.originChannel === 'inbound_email'
           ? []
@@ -155,7 +172,7 @@ function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): Subagent
           template,
           lane,
           context_mode: contextMode,
-          ...(input.workspace_cwd ? { workspace_cwd: input.workspace_cwd } : {}),
+          ...(validatedWorkspaceCwd ? { workspace_cwd: validatedWorkspaceCwd } : {}),
           isolation,
           ...(input.name ? { subagent_name: input.name } : {}),
         },
@@ -163,7 +180,7 @@ function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): Subagent
       );
 
       const subagentName = input.name ?? `${template}-${spawned.run.id.slice(-6)}`;
-      const workspaceCwd = input.workspace_cwd ?? `runs/${spawned.run.id}`;
+      const workspaceCwd = validatedWorkspaceCwd ?? `runs/${spawned.run.id}`;
 
       withImmediateTx(ctx.db, () => {
         ctx.db
