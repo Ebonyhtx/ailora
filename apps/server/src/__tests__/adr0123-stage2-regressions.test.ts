@@ -75,7 +75,7 @@ import {
 } from '../config/shared-workspace.js';
 import { searchSharedWorkspaceFiles } from '../config/workspace-fs.js';
 import { createZipArchive, readZipArchive } from '../config/zip.js';
-import { listAgentMessagesByRun } from '../db/agent-messages-store.js';
+import { insertAgentMessage, listAgentMessagesByRun } from '../db/agent-messages-store.js';
 import {
   McpServerStore,
   PluginService,
@@ -93,6 +93,7 @@ import {
 import { loadTurnAgentContext, measureMainFixedPrefixTokens } from '../interaction/agent-core.js';
 import { decidePluginSetupCard } from '../interaction/approval-lifecycle.js';
 import { exportBackupZip, planAndRestoreBackup } from '../interaction/backup.js';
+import { registerRunsRoutes } from '../interaction/routes/runs-routes.js';
 import type { HonoEnv, InteractionRouteDeps } from '../interaction/routes/shared.js';
 import { registerThreadsRoutes } from '../interaction/routes/threads-routes.js';
 import { ThreadInboxCoordinator } from '../interaction/thread-inbox-coordinator.js';
@@ -2689,5 +2690,147 @@ describe('Stage 2 Regression 5: Deterministic A29–A35 End-to-End Integration',
     expect(cleanupEvents).toContain(`sandbox:${wtRun.run_id!}`);
     expect(cleanupEvents).toContain(`browser:${wtRun.run_id!}`);
     expect(cleanupEvents).toContain(`proc:${wtRun.run_id!}`);
+  });
+
+  it('S23 HTTP API regression: GET /api/runs/:id returns persisted agent_messages + error_summary, and GET /api/runs preserves error_summary across reloads', async () => {
+    const h = createStage2Harness('ailora-s2-runs-api-');
+    const wsHub = new RealtimeWsHub(h.db);
+    const now1 = '2026-12-31T10:00:00.000Z';
+    const now2 = '2026-12-31T10:01:00.000Z';
+    const now3 = '2026-12-31T10:02:00.000Z';
+
+    const okRun = h.runStore.spawnRun(
+      {
+        schema_version: '1.0',
+        idempotency_key: 's23_runs_api_ok',
+        trace_id: 'tr_s23_ok',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: 'Research Q4 pricing',
+        intent: 'Compare pricing tiers',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 6, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+        template: 'research',
+        lane: 'interactive',
+        subagent_name: 'research-atlas',
+      },
+      now1,
+    ).run;
+    h.runStore.transitionRun(okRun.id, 'running', { nowIso: now1 });
+
+    insertAgentMessage(h.db, {
+      threadId: 'thread_main',
+      runId: okRun.id,
+      fromRole: 'main',
+      fromAgentId: 'main',
+      toRole: 'subagent',
+      toAgentId: okRun.id,
+      kind: 'instruction',
+      content: 'Focus on enterprise annual tier deltas.',
+      createdAt: now1,
+    });
+    insertAgentMessage(h.db, {
+      threadId: 'thread_main',
+      runId: okRun.id,
+      fromRole: 'subagent',
+      fromAgentId: okRun.id,
+      toRole: 'main',
+      toAgentId: 'main',
+      kind: 'progress',
+      content: 'Collected pricing table and wrote draft comparison.',
+      deliverables: [{ kind: 'file', title: 'Q4 Pricing Matrix', path: 'files/pricing.md' }],
+      createdAt: now2,
+    });
+
+    const failedRun = h.runStore.spawnRun(
+      {
+        schema_version: '1.0',
+        idempotency_key: 's23_runs_api_fail',
+        trace_id: 'tr_s23_fail',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: 'Sync remote docs',
+        intent: 'Fetch docs',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+        template: 'worker',
+        lane: 'interactive',
+        subagent_name: 'worker-sync',
+      },
+      now2,
+    ).run;
+    h.runStore.transitionRun(failedRun.id, 'running', { nowIso: now2 });
+    h.runStore.transitionRun(failedRun.id, 'failed', { nowIso: now3 });
+    insertAgentMessage(h.db, {
+      threadId: 'thread_main',
+      runId: failedRun.id,
+      fromRole: 'subagent',
+      fromAgentId: failedRun.id,
+      toRole: 'main',
+      toAgentId: 'main',
+      kind: 'error',
+      content: 'Upstream provider returned 503 after retries.',
+      createdAt: now3,
+    });
+
+    const app = new Hono<HonoEnv>();
+    app.use('*', async (c, next) => {
+      c.set('traceId', 'tr_s23_http');
+      await next();
+    });
+    registerRunsRoutes(app, {
+      db: h.db,
+      runStore: h.runStore,
+      wsHub,
+    } as unknown as InteractionRouteDeps);
+
+    // 1. GET /api/runs/:id returns persisted `agent_messages` matching FootprintDetailDialog + `error_summary`
+    const okDetailRes = await app.request(`/api/runs/${encodeURIComponent(okRun.id)}`);
+    expect(okDetailRes.status).toBe(200);
+    const okDetail = (await okDetailRes.json()) as {
+      run: { id: string; error_summary: string | null };
+      agent_messages: Array<{
+        id: string;
+        from_role: string;
+        to_role: string;
+        kind: string;
+        content: string;
+        deliverables?: Array<{ title?: string; path?: string }>;
+      }>;
+    };
+    expect(okDetail.run.id).toBe(okRun.id);
+    expect(okDetail.run.error_summary).toBeNull();
+    expect(okDetail.agent_messages).toHaveLength(2);
+    expect(okDetail.agent_messages[0]?.kind).toBe('instruction');
+    expect(okDetail.agent_messages[0]?.from_role).toBe('main');
+    expect(okDetail.agent_messages[1]?.kind).toBe('progress');
+    expect(okDetail.agent_messages[1]?.deliverables?.[0]?.title).toBe('Q4 Pricing Matrix');
+
+    const failDetailRes = await app.request(`/api/runs/${encodeURIComponent(failedRun.id)}`);
+    expect(failDetailRes.status).toBe(200);
+    const failDetail = (await failDetailRes.json()) as {
+      run: { id: string; error_summary: string | null };
+      agent_messages: Array<{ kind: string; content: string }>;
+    };
+    expect(failDetail.run.error_summary).toBe('Upstream provider returned 503 after retries.');
+    expect(failDetail.agent_messages).toHaveLength(1);
+    expect(failDetail.agent_messages[0]?.kind).toBe('error');
+
+    // 2. GET /api/runs preserves `error_summary` on list items across reloads
+    const listRes = await app.request('/api/runs');
+    expect(listRes.status).toBe(200);
+    const listPayload = (await listRes.json()) as {
+      items: Array<{ id: string; error_summary: string | null }>;
+    };
+    const listedOk = listPayload.items.find((item) => item.id === okRun.id);
+    const listedFail = listPayload.items.find((item) => item.id === failedRun.id);
+    expect(listedOk?.error_summary).toBeNull();
+    expect(listedFail?.error_summary).toBe('Upstream provider returned 503 after retries.');
   });
 });

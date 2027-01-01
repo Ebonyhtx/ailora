@@ -14,6 +14,7 @@ import {
 } from '../../approval/index.js';
 import {
   getBriefRevisionStatus,
+  listAgentMessagesByRun,
   listBriefRevisions,
   parseAcceptanceCriteriaJson,
   withImmediateTx,
@@ -42,6 +43,31 @@ function readLiveActivityForRun(
   return deps.wsHub?.getRunLiveActivity?.(runId) ?? null;
 }
 
+const ERROR_SUMMARY_MAX_CHARS = 400;
+
+function trimErrorSummary(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.replace(/\s+/g, ' ').trim();
+  if (!clean) return null;
+  return clean.length > ERROR_SUMMARY_MAX_CHARS
+    ? `${clean.slice(0, ERROR_SUMMARY_MAX_CHARS - 1)}…`
+    : clean;
+}
+
+function deriveRunErrorSummary(input: {
+  readonly status: unknown;
+  readonly latestErrorMessage?: unknown;
+  readonly summaryMd?: unknown;
+  readonly failedStepError?: unknown;
+}): string | null {
+  const fromAgentMsg = trimErrorSummary(input.latestErrorMessage);
+  if (fromAgentMsg) return fromAgentMsg;
+  if (input.status === 'failed' || input.status === 'interrupted' || input.status === 'escalated') {
+    return trimErrorSummary(input.summaryMd) ?? trimErrorSummary(input.failedStepError);
+  }
+  return null;
+}
+
 export function readRunsPayload(deps: InteractionRouteDeps) {
   const rows = deps.db
     .prepare(
@@ -53,7 +79,9 @@ export function readRunsPayload(deps: InteractionRouteDeps) {
               (SELECT COUNT(*) FROM run_steps rs WHERE rs.run_id = r.id) AS step_count,
               (SELECT COUNT(*) FROM runs cr WHERE cr.parent_run_id = r.id AND cr.agent_role <> 'verifier') AS child_run_count,
               (SELECT br.version FROM run_brief_revisions br WHERE br.run_id = r.id ORDER BY br.version DESC LIMIT 1) AS brief_latest_revision_version,
-              (SELECT br.acked_at FROM run_brief_revisions br WHERE br.run_id = r.id ORDER BY br.version DESC LIMIT 1) AS brief_latest_acked_at
+              (SELECT br.acked_at FROM run_brief_revisions br WHERE br.run_id = r.id ORDER BY br.version DESC LIMIT 1) AS brief_latest_acked_at,
+              (SELECT am.content FROM agent_messages am WHERE am.run_id = r.id AND am.kind = 'error' ORDER BY am.created_at DESC, am.rowid DESC LIMIT 1) AS latest_error_message,
+              (SELECT COALESCE(NULLIF(trim(rs.detail_md), ''), rs.error_code) FROM run_steps rs WHERE rs.run_id = r.id AND rs.status = 'failed' ORDER BY rs.step_index DESC LIMIT 1) AS latest_failed_step_error
        FROM runs r
        WHERE r.parent_run_id IS NULL AND r.agent_role <> 'verifier'
        ORDER BY r.created_at DESC
@@ -66,12 +94,20 @@ export function readRunsPayload(deps: InteractionRouteDeps) {
     const {
       brief_latest_revision_version: briefLatestRevisionVersion,
       brief_latest_acked_at: briefLatestAckedAt,
+      latest_error_message: latestErrorMessage,
+      latest_failed_step_error: latestFailedStepError,
       ...rest
     } = row;
     const briefVersion = Number(rest['brief_version'] ?? 1);
     const latestRevisionVersion =
       typeof briefLatestRevisionVersion === 'number' ? briefLatestRevisionVersion : briefVersion;
     const pausedReason = rest['status'] === 'paused' ? 'user_paused' : null;
+    const errorSummary = deriveRunErrorSummary({
+      status: rest['status'],
+      latestErrorMessage,
+      summaryMd: rest['summary_md'],
+      failedStepError: latestFailedStepError,
+    });
     return {
       ...rest,
       brief_version: briefVersion,
@@ -84,6 +120,7 @@ export function readRunsPayload(deps: InteractionRouteDeps) {
       workers: projection?.workers ?? [],
       acceptance_status: projection?.acceptance_status ?? row['acceptance_status'] ?? 'unknown',
       paused_reason: pausedReason,
+      error_summary: errorSummary,
       live_activity:
         typeof row['id'] === 'string'
           ? readLiveActivityForRun(deps, row['id'], rest['status'])
@@ -294,6 +331,28 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
       .get(rootRunId) as { cost: number } | undefined;
     const spentCostUsd =
       typeof costRow?.cost === 'number' && Number.isFinite(costRow.cost) ? costRow.cost : 0;
+    const agentMessages = listAgentMessagesByRun(deps.db, run.id, { limit: 100 });
+    const latestErrorMsgRow = deps.db
+      .prepare(
+        `SELECT content FROM agent_messages
+         WHERE run_id = ? AND kind = 'error'
+         ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(run.id) as { content?: string | null } | undefined;
+    const latestFailedStepRow = deps.db
+      .prepare(
+        `SELECT COALESCE(NULLIF(trim(detail_md), ''), error_code) AS err
+         FROM run_steps
+         WHERE run_id = ? AND status = 'failed'
+         ORDER BY step_index DESC LIMIT 1`,
+      )
+      .get(run.id) as { err?: string | null } | undefined;
+    const errorSummary = deriveRunErrorSummary({
+      status: run.status,
+      latestErrorMessage: latestErrorMsgRow?.content,
+      summaryMd: run.summary_md,
+      failedStepError: latestFailedStepRow?.err,
+    });
     return c.json({
       run: {
         ...run,
@@ -303,6 +362,7 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
         worker: footprint?.worker ?? null,
         recovery_state: recoveryState,
         paused_reason: pausedReason,
+        error_summary: errorSummary,
         spent_cost_usd: spentCostUsd,
       },
       brief,
@@ -316,6 +376,7 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
       pending_checkpoint: pendingCheckpoint,
       approvals: approvalsForRun,
       permission_summary: getRunPermissionSummary(deps.db, run.id),
+      agent_messages: agentMessages,
       footprint,
       plan_projection: footprint,
       live_activity: readLiveActivityForRun(deps, run.id, run.status),
