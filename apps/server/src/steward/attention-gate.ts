@@ -21,16 +21,21 @@ export type SurfaceTarget = 'capsule' | 'digest' | 'goals' | 'archive';
  */
 export const ATTENTION_PENDING_MAIN_DECISION_REASON = 'pending_main_decision';
 
-export type HeartbeatMainResolutionOutcome = 'main_no_reply' | 'delivered_in_chat';
+export type HeartbeatMainResolutionOutcome =
+  'main_no_reply' | 'delivered_in_chat' | 'main_turn_failed' | 'main_turn_aborted';
 
 /**
  * Atomically resolves heartbeat-linked `attention_queue` rows once Main Agent finishes a
- * heartbeat turn (`[NO_REPLY]` or genuine warm reply). Must be called inside a SQLite write tx.
+ * heartbeat turn (`[NO_REPLY]`, genuine warm reply, or turn error/abort). Must be called inside
+ * a SQLite write tx.
  * - `'delivered_in_chat'`: always resolves rows and emits `capsule.updated` so clients never
  *   keep a lingering capsule alongside the chat bubble.
  * - `'main_no_reply'`: resolves rows silently when they were `pending_main_decision` (zero
  *   pre-decision capsule/push, zero spurious broadcast), or emits `capsule.updated` if a row
  *   had previously been surfaced as a visible capsule.
+ * - `'main_turn_failed'` / `'main_turn_aborted'`: silently resolves only `pending_main_decision`
+ *   rows with ZERO `capsule.updated` so failed/aborted heartbeat turns never permanently blackhole
+ *   a `dedupe_key` with `resolved_at IS NULL`.
  */
 export function resolveHeartbeatAttentionRowsInTx(
   db: DatabaseSync,
@@ -60,11 +65,19 @@ export function resolveHeartbeatAttentionRowsInTx(
     const existing = selectRow.get(attId) as
       { id: string; suppressed_reason: string | null; resolved_at: string | null } | undefined;
     if (!existing || existing.resolved_at !== null) continue;
+    const isPendingMainDecision =
+      existing.suppressed_reason === ATTENTION_PENDING_MAIN_DECISION_REASON;
+    if (
+      (input.outcome === 'main_turn_failed' || input.outcome === 'main_turn_aborted') &&
+      !isPendingMainDecision
+    ) {
+      continue;
+    }
     const res = updateRow.run(input.nowIso, input.outcome, attId);
     if (Number(res.changes) === 0) continue;
     resolvedCount += 1;
 
-    const wasVisibleCapsule = existing.suppressed_reason !== ATTENTION_PENDING_MAIN_DECISION_REASON;
+    const wasVisibleCapsule = !isPendingMainDecision;
     if (input.outcome === 'delivered_in_chat' || wasVisibleCapsule) {
       appendEventLog(db, {
         eventType: 'capsule.updated',
@@ -386,11 +399,12 @@ export class AttentionGate {
         `SELECT * FROM attention_queue
          WHERE resolved_at IS NULL
            AND surface_target = 'digest'
+           AND COALESCE(suppressed_reason, '') <> ?
            AND (expires_at IS NULL OR expires_at > ?)
          ORDER BY created_at DESC
          LIMIT ?`,
       )
-      .all(nowIso, limit) as unknown as AttentionQueueRow[];
+      .all(ATTENTION_PENDING_MAIN_DECISION_REASON, nowIso, limit) as unknown as AttentionQueueRow[];
   }
 
   /**
@@ -632,10 +646,12 @@ export class AttentionGate {
       const unresolved = this.db
         .prepare(
           `SELECT id, kind, ref_id, title, dedupe_key FROM attention_queue
-           WHERE resolved_at IS NULL AND surface_target IN ('capsule', 'digest')
+           WHERE resolved_at IS NULL
+             AND surface_target IN ('capsule', 'digest')
+             AND COALESCE(suppressed_reason, '') <> ?
            ORDER BY created_at DESC, rowid DESC`,
         )
-        .all() as unknown as Array<{
+        .all(ATTENTION_PENDING_MAIN_DECISION_REASON) as unknown as Array<{
         id: string;
         kind: AttentionKind;
         ref_id: string;

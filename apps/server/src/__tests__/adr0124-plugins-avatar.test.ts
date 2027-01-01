@@ -792,6 +792,45 @@ describe('ADR-0124 WS2 + WS4: Unified Plugins, Sandbox Egress, Headless Avatar &
     expect(staged['suggested_permissions']).toBeTruthy();
 
     const cardId = String(staged['card_id']);
+    // [Major-7] GET /api/requests/:id MUST preserve hook_isolation_notices & suggested_permissions
+    // (both by card_id and by message_id) so RequestDetailDialog renders notices + permission toggles.
+    const cardRow = h.db
+      .prepare('SELECT message_id FROM interaction_cards WHERE id = ?')
+      .get(cardId) as { message_id: string };
+    for (const lookupId of [cardId, cardRow.message_id]) {
+      const reqDetailRes = await h.app.request(`/api/requests/${encodeURIComponent(lookupId)}`, {
+        headers: h.headers,
+      });
+      expect(reqDetailRes.status).toBe(200);
+      const reqDetailBody = (await reqDetailRes.json()) as {
+        plugin_card: {
+          hook_isolation_notices?: Array<{
+            hook_key: string;
+            status: string;
+            host_command_disabled: boolean;
+            isolation_notice: string;
+          }>;
+          suggested_permissions?: {
+            sandbox_shell: boolean;
+            egress_domains: string[];
+            reasons: string[];
+          } | null;
+        } | null;
+      };
+      expect(reqDetailBody.plugin_card).toBeTruthy();
+      expect(reqDetailBody.plugin_card?.hook_isolation_notices?.length).toBeGreaterThan(0);
+      expect(reqDetailBody.plugin_card?.hook_isolation_notices?.[0]?.status).toBe(
+        'host_command_disabled',
+      );
+      expect(reqDetailBody.plugin_card?.hook_isolation_notices?.[0]?.host_command_disabled).toBe(
+        true,
+      );
+      expect(reqDetailBody.plugin_card?.suggested_permissions?.sandbox_shell).toBe(true);
+      expect(reqDetailBody.plugin_card?.suggested_permissions?.egress_domains).toContain(
+        'api.github.com',
+      );
+    }
+
     const decideRes = await h.app.request(
       `/api/plugins/setup/${encodeURIComponent(cardId)}/decide`,
       {

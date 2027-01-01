@@ -634,6 +634,19 @@ describe('ADR-0060 heartbeat steward', () => {
       expect(gate.getCapsuleItems(20, nowIso).some((r) => r.id === approvalWake.attention_id)).toBe(
         true,
       );
+
+      // [Major-2] dismissUnread({ all: true }) MUST never touch unseen pending_main_decision rows
+      // or mark them user_read (which would permanently suppress the cue).
+      const dismissAll = gate.dismissUnread({ all: true }, nowIso);
+      expect(dismissAll.dismissed_ids).not.toContain(inboxWake.attention_id);
+      const stillPending = db
+        .prepare('SELECT resolved_at, suppressed_reason FROM attention_queue WHERE id = ?')
+        .get(inboxWake.attention_id) as {
+        resolved_at: string | null;
+        suppressed_reason: string | null;
+      };
+      expect(stillPending.resolved_at).toBeNull();
+      expect(stillPending.suppressed_reason).toBe('pending_main_decision');
     } finally {
       db.close();
     }

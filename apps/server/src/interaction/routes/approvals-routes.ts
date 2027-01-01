@@ -5,6 +5,8 @@ import { z } from 'zod';
 import {
   AiloraError,
   ApprovalActionDetailSchema,
+  PluginHookIsolationNoticeSchema,
+  PluginSuggestedPermissionsSchema,
   formatApprovalDestinationLabel,
   safeJsonParse,
   type ApprovalActionDetail,
@@ -803,6 +805,43 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
           msgContent['scopes'] && typeof msgContent['scopes'] === 'object'
             ? (msgContent['scopes'] as Record<string, unknown>)
             : null;
+        const hookIsolationNotices = Array.isArray(msgContent['hook_isolation_notices'])
+          ? (msgContent['hook_isolation_notices'] as unknown[])
+              .map((item) => {
+                const parsed = PluginHookIsolationNoticeSchema.safeParse(item);
+                if (parsed.success) return parsed.data;
+                if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+                const obj = item as Record<string, unknown>;
+                const hookKey = str(obj['hook_key']).trim();
+                const notice = str(obj['isolation_notice']).trim();
+                if (!hookKey || !notice) return null;
+                const status =
+                  obj['status'] === 'declarative_allowed' ||
+                  obj['status'] === 'unsupported_disabled' ||
+                  obj['status'] === 'host_command_disabled'
+                    ? obj['status']
+                    : 'host_command_disabled';
+                return {
+                  hook_key: hookKey,
+                  ...(typeof obj['event'] === 'string' && obj['event'].trim()
+                    ? { event: obj['event'].trim() }
+                    : {}),
+                  ...(typeof obj['display_name'] === 'string' && obj['display_name'].trim()
+                    ? { display_name: obj['display_name'].trim() }
+                    : {}),
+                  status,
+                  host_command_disabled: obj['host_command_disabled'] !== false,
+                  isolation_notice: notice,
+                };
+              })
+              .filter((v): v is NonNullable<typeof v> => v !== null)
+          : [];
+        const parsedSuggestedPermissions = PluginSuggestedPermissionsSchema.safeParse(
+          msgContent['suggested_permissions'],
+        );
+        const suggestedPermissions = parsedSuggestedPermissions.success
+          ? parsedSuggestedPermissions.data
+          : null;
         pluginCard = {
           card_kind: cardKind,
           operation: str(params['operation']) || str(msgContent['operation']),
@@ -858,6 +897,8 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
           warnings: Array.isArray(msgContent['warnings'])
             ? msgContent['warnings'].filter((v): v is string => typeof v === 'string')
             : [],
+          hook_isolation_notices: hookIsolationNotices,
+          suggested_permissions: suggestedPermissions,
         };
       }
       const isSetupCard = cardKind === 'email_setup' || cardKind === 'external_agent_setup';

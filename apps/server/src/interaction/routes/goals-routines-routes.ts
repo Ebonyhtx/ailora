@@ -29,6 +29,7 @@ import {
   parseRoutineConfig,
   setGoalLifecycleStatus,
 } from '../../orchestrator/index.js';
+import { ATTENTION_PENDING_MAIN_DECISION_REASON } from '../../steward/index.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 interface GoalRouteRow {
   readonly id: string;
@@ -687,10 +688,12 @@ function buildGoalRuntimeSummary(
            WHERE resolved_at IS NULL
              AND ref_id IN (${placeholders})
              AND surface_target IN ('capsule', 'goals')
+             AND COALESCE(suppressed_reason, '') <> ?
              AND (expires_at IS NULL OR expires_at > ?)
            ORDER BY created_at DESC LIMIT 1`,
         )
-        .get(...runIds, nowIso) as GoalAttentionRecord | undefined) ?? null;
+        .get(...runIds, ATTENTION_PENDING_MAIN_DECISION_REASON, nowIso) as
+        GoalAttentionRecord | undefined) ?? null;
     latestHandoff =
       (db
         .prepare(

@@ -27,6 +27,7 @@ import {
 } from '../interaction/index.js';
 import {
   buildFfmpegPosterArgs,
+  detectLocalVideoContainerDemuxer,
   extractOrLoadLibraryPoster,
   MAX_CONCURRENT_POSTER_EXTRACTIONS,
   POSTER_CACHE_SUBDIR,
@@ -377,10 +378,14 @@ describe('ADR-0124 WS6: GET /api/library/:id/poster caching, containment & 204 f
     expect(ffmpegCalls).toHaveLength(1);
     const args0 = ffmpegCalls[0]!.args;
     const wlIdx = args0.indexOf('-protocol_whitelist');
+    const fmtIdx = args0.indexOf('-f');
     const inIdx = args0.indexOf('-i');
     expect(wlIdx).toBeGreaterThanOrEqual(0);
+    expect(fmtIdx).toBeGreaterThanOrEqual(0);
     expect(inIdx).toBeGreaterThan(wlIdx);
+    expect(inIdx).toBeGreaterThan(fmtIdx);
     expect(args0[wlIdx + 1]).toBe('file');
+    expect(args0[fmtIdx + 1]).toBe('mov');
     expect(args0).toContain('-frames:v');
     expect(ffmpegCalls[0]?.envKeys).not.toContain('AILORA_MASTER_KEY');
 
@@ -532,58 +537,127 @@ describe('ADR-0124 WS6: GET /api/library/:id/poster caching, containment & 204 f
     expect(cacheFiles.length).toBeLessThanOrEqual(2);
   });
 
-  it('[BLOCK-1] hardens ffmpeg args with -protocol_whitelist file before -i, rejects HLS/ffconcat/URL payloads pre-flight, caps concurrency, and skips retry after timeout/kill', async () => {
-    // 1. Direct buildFfmpegPosterArgs contract check: `-protocol_whitelist file` strictly before `-i`
-    const builtArgs = buildFfmpegPosterArgs('/tmp/in.mp4', '/tmp/out.jpg', '00:00:01');
-    const wlIdx = builtArgs.indexOf('-protocol_whitelist');
-    const inputIdx = builtArgs.indexOf('-i');
-    expect(wlIdx).toBeGreaterThanOrEqual(0);
-    expect(inputIdx).toBeGreaterThan(wlIdx);
-    expect(builtArgs[wlIdx + 1]).toBe('file');
+  it('[BLOCK-1] locks ffmpeg args with -protocol_whitelist file AND -f <demuxer> before -i, blocks DASH/XML/HLS/ffconcat polyglots, allows real libx264/XMP MP4s, caps concurrency, and skips retry after timeout/kill', async () => {
+    // 1. Direct buildFfmpegPosterArgs contract check: BOTH `-protocol_whitelist file` AND `-f <demuxer>` strictly before `-i`
+    for (const demuxer of ['mov', 'matroska,webm', 'mpegts'] as const) {
+      const builtArgs = buildFfmpegPosterArgs('/tmp/in.bin', '/tmp/out.jpg', '00:00:01', demuxer);
+      const wlIdx = builtArgs.indexOf('-protocol_whitelist');
+      const fmtIdx = builtArgs.indexOf('-f');
+      const inputIdx = builtArgs.indexOf('-i');
+      const outFmtIdx = builtArgs.lastIndexOf('-f');
+      expect(wlIdx).toBeGreaterThanOrEqual(0);
+      expect(fmtIdx).toBeGreaterThanOrEqual(0);
+      expect(inputIdx).toBeGreaterThan(wlIdx);
+      expect(inputIdx).toBeGreaterThan(fmtIdx);
+      expect(builtArgs[wlIdx + 1]).toBe('file');
+      expect(builtArgs[fmtIdx + 1]).toBe(demuxer);
+      expect(outFmtIdx).toBeGreaterThan(inputIdx);
+      expect(builtArgs[outFmtIdx + 1]).toBe('image2');
+    }
 
-    // 2. Container magic validation accepts real binary containers and rejects text/playlists/URLs
-    expect(validateLocalVideoContainerHeader(makeMinimalMp4Bytes('ok'))).toBe(true);
-    expect(validateLocalVideoContainerHeader(makeMinimalWebmBytes('ok'))).toBe(true);
-    expect(validateLocalVideoContainerHeader(Buffer.from('RIFF\x24\x00\x00\x00AVI '))).toBe(true);
-    expect(validateLocalVideoContainerHeader(Buffer.from('OggS\x00\x02'))).toBe(true);
-    expect(validateLocalVideoContainerHeader(Buffer.from('FLV\x01\x05\x00\x00\x00\x09'))).toBe(
-      true,
+    // 2. Container magic & demuxer detection accepts real binary containers (incl. libx264/XMP http(s):// metadata)
+    expect(detectLocalVideoContainerDemuxer(makeMinimalMp4Bytes('ok'))).toBe('mov');
+    expect(detectLocalVideoContainerDemuxer(makeMinimalWebmBytes('ok'))).toBe('matroska,webm');
+    expect(detectLocalVideoContainerDemuxer(Buffer.from('RIFF\x24\x00\x00\x00AVI '))).toBe('avi');
+    expect(detectLocalVideoContainerDemuxer(Buffer.from('OggS\x00\x02'))).toBe('ogg');
+    expect(detectLocalVideoContainerDemuxer(Buffer.from('FLV\x01\x05\x00\x00\x00\x09'))).toBe(
+      'flv',
     );
     expect(
-      validateLocalVideoContainerHeader(Buffer.from([0x00, 0x00, 0x01, 0xba, 0x44, 0x00])),
-    ).toBe(true);
-    const mpegTs = Buffer.alloc(376, 0x00);
+      detectLocalVideoContainerDemuxer(Buffer.from([0x00, 0x00, 0x01, 0xba, 0x44, 0x00])),
+    ).toBe('mpeg');
+
+    // Valid MP4 with x264 SEI banner (`http://www.videolan.org/x264.html`) and XMP/faststart `https://` metadata
+    const mp4WithHttpMetadata = Buffer.concat([
+      makeMinimalMp4Bytes('x264-xmp'),
+      Buffer.from(
+        'x264 - core 164 - H.264/MPEG-4 AVC codec - http://www.videolan.org/x264.html ' +
+          'comment=https://example.com/video xmlns:xmp="http://ns.adobe.com/xap/1.0/"',
+        'utf8',
+      ),
+    ]);
+    expect(detectLocalVideoContainerDemuxer(mp4WithHttpMetadata)).toBe('mov');
+    expect(validateLocalVideoContainerHeader(mp4WithHttpMetadata)).toBe(true);
+
+    // MPEG-TS requires >= 3 consecutive 0x47 sync strides (0, 188, 376) or BDAV (4, 196, 388);
+    // 2-byte 'G' strides MUST be rejected.
+    const twoStrideTs = Buffer.alloc(376, 0x00);
+    twoStrideTs[0] = 0x47;
+    twoStrideTs[188] = 0x47;
+    expect(detectLocalVideoContainerDemuxer(twoStrideTs)).toBeNull();
+    const twoStrideBdav = Buffer.alloc(388, 0x00);
+    twoStrideBdav[4] = 0x47;
+    twoStrideBdav[196] = 0x47;
+    expect(detectLocalVideoContainerDemuxer(twoStrideBdav)).toBeNull();
+
+    const mpegTs = Buffer.alloc(377, 0x00);
     mpegTs[0] = 0x47;
     mpegTs[188] = 0x47;
-    expect(validateLocalVideoContainerHeader(mpegTs)).toBe(true);
+    mpegTs[376] = 0x47;
+    expect(detectLocalVideoContainerDemuxer(mpegTs)).toBe('mpegts');
+    const bdavTs = Buffer.alloc(389, 0x00);
+    bdavTs[4] = 0x47;
+    bdavTs[196] = 0x47;
+    bdavTs[388] = 0x47;
+    expect(detectLocalVideoContainerDemuxer(bdavTs)).toBe('mpegts');
 
-    // Disguised SSRF / local file read payloads MUST fail pre-flight BEFORE ffmpeg runs
+    // Disguised SSRF / DASH polyglot / local file read payloads MUST fail pre-flight BEFORE ffmpeg runs
     const { dir, db, app, headers } = createPosterTestServer();
-    const maliciousPayloads: ReadonlyArray<{ readonly id: string; readonly payload: string }> = [
+    const dashCommentPolyglot = `<!--G${'A'.repeat(191)}G--><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"><BaseURL>secret.mp4</BaseURL></MPD>`;
+    const dashFreeBoxPolyglot = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x08, 0x66, 0x72, 0x65, 0x65]), // 8-byte 'free' box
+      Buffer.from(
+        '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"><BaseURL>secret.mp4</BaseURL></MPD>',
+        'utf8',
+      ),
+    ]);
+    const maliciousPayloads: ReadonlyArray<{ readonly id: string; readonly bytes: Buffer }> = [
+      {
+        id: 'lib_dash_comment_polyglot',
+        bytes: Buffer.from(dashCommentPolyglot, 'utf8'),
+      },
+      {
+        id: 'lib_dash_free_box_polyglot',
+        bytes: dashFreeBoxPolyglot,
+      },
+      {
+        id: 'lib_xml_mpd',
+        bytes: Buffer.from('<?xml version="1.0"?><MPD><BaseURL>secret.mp4</BaseURL></MPD>', 'utf8'),
+      },
+      {
+        id: 'lib_smil_payload',
+        bytes: Buffer.from('<smil><body><video src="secret.mp4"/></body></smil>', 'utf8'),
+      },
+      {
+        id: 'lib_pls_playlist',
+        bytes: Buffer.from('[playlist]\nFile1=http://127.0.0.1/secret\n', 'utf8'),
+      },
       {
         id: 'lib_hls_ssrf',
-        payload:
+        bytes: Buffer.from(
           '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:10.0,\nhttp://169.254.169.254/latest/meta-data/\n#EXT-X-ENDLIST\n',
+          'utf8',
+        ),
       },
       {
         id: 'lib_ffconcat_lfi',
-        payload: "ffconcat version 1.0\nfile '/etc/passwd'\n",
+        bytes: Buffer.from("ffconcat version 1.0\nfile '/etc/passwd'\n", 'utf8'),
       },
       {
         id: 'lib_concat_proto',
-        payload: 'concat:/etc/passwd|/etc/hosts\n',
+        bytes: Buffer.from('concat:/etc/passwd|/etc/hosts\n', 'utf8'),
       },
       {
         id: 'lib_rtsp_url',
-        payload: 'rtsp://127.0.0.1:8554/internal-cam\n',
+        bytes: Buffer.from('rtsp://127.0.0.1:8554/internal-cam\n', 'utf8'),
       },
       {
         id: 'lib_applehttp',
-        payload: 'applehttp://127.0.0.1/secret.m3u8\n',
+        bytes: Buffer.from('applehttp://127.0.0.1/secret.m3u8\n', 'utf8'),
       },
       {
         id: 'lib_plain_text',
-        payload: 'just arbitrary plain text pretending to be an mp4 file',
+        bytes: Buffer.from('just arbitrary plain text pretending to be an mp4 file', 'utf8'),
       },
     ];
 
@@ -596,7 +670,7 @@ describe('ADR-0124 WS6: GET /api/library/:id/poster caching, containment & 204 f
         title: `${item.id}.mp4`,
         mimeType: 'video/mp4',
         storagePath: `library/${item.id}.mp4`,
-        bytes: Buffer.from(item.payload, 'utf8'),
+        bytes: item.bytes,
       });
       const direct = await extractOrLoadLibraryPoster({
         dataDir: dir,
@@ -615,6 +689,81 @@ describe('ADR-0124 WS6: GET /api/library/:id/poster caching, containment & 204 f
       expect(httpRes.status, `HTTP 204 for ${item.id}`).toBe(204);
     }
     expect(neverCalledExec).not.toHaveBeenCalled();
+
+    // 2b. Real host ffmpeg integration check (when ffmpeg is installed):
+    //     proves real libx264 + faststart https:// metadata MP4 extracts a real JPEG poster,
+    //     AND even direct ffmpeg invocation with `-f mov` refuses the DASH polyglot.
+    let hasHostFfmpeg = false;
+    try {
+      execFileSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 5_000 });
+      hasHostFfmpeg = true;
+    } catch {
+      hasHostFfmpeg = false;
+    }
+    if (hasHostFfmpeg) {
+      setLibraryPosterExecOverrideForTests(null);
+      const realMp4Rel = 'library/real_libx264_xmp.mp4';
+      const realMp4Abs = join(dir, realMp4Rel);
+      mkdirSync(dirname(realMp4Abs), { recursive: true });
+      execFileSync(
+        'ffmpeg',
+        [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-y',
+          '-f',
+          'lavfi',
+          '-i',
+          'smptebars=size=320x180:duration=2:rate=10',
+          '-c:v',
+          'libx264',
+          '-pix_fmt',
+          'yuv420p',
+          '-metadata',
+          'comment=https://example.com/video',
+          '-movflags',
+          '+faststart',
+          realMp4Abs,
+        ],
+        { stdio: 'ignore', timeout: 15_000 },
+      );
+      const realBytes = readFileSync(realMp4Abs);
+      expect(realBytes.subarray(0, 4096).toString('latin1')).toMatch(/https?:\/\//);
+      expect(detectLocalVideoContainerDemuxer(realBytes)).toBe('mov');
+
+      const realPoster = await extractOrLoadLibraryPoster({
+        dataDir: dir,
+        itemId: 'lib_real_x264',
+        contentHash: createHash('sha256').update(realBytes).digest('hex'),
+        storagePath: realMp4Rel,
+        mimeType: 'video/mp4',
+      });
+      expect(realPoster.kind).toBe('ok');
+      if (realPoster.kind === 'ok') {
+        expect(realPoster.bytes.byteLength).toBeGreaterThan(200);
+        // Valid JPEG SOI marker (0xFF 0xD8)
+        expect(realPoster.bytes[0]).toBe(0xff);
+        expect(realPoster.bytes[1]).toBe(0xd8);
+      }
+
+      // Even if buildFfmpegPosterArgs were invoked directly on a DASH polyglot with `-f mov`,
+      // FFmpeg MUST refuse to invoke the `dash` demuxer or read `real_libx264_xmp.mp4`.
+      const polyglotAbs = join(dir, 'library', 'direct_dash_polyglot.mp4');
+      const polyglotOut = join(dir, 'library', 'direct_dash_out.jpg');
+      writeFileSync(
+        polyglotAbs,
+        `<!--G${'A'.repeat(191)}G--><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" mediaPresentationDuration="PT2S"><Period><AdaptationSet mimeType="video/mp4"><Representation id="1" bandwidth="100000"><BaseURL>real_libx264_xmp.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>`,
+        'utf8',
+      );
+      expect(() =>
+        execFileSync('ffmpeg', buildFfmpegPosterArgs(polyglotAbs, polyglotOut, '00:00:00', 'mov'), {
+          stdio: 'ignore',
+          timeout: 10_000,
+        }),
+      ).toThrow();
+      expect(existsSync(polyglotOut)).toBe(false);
+    }
 
     // 3. Fast fail on timeout / signal kill: zero wasted retry at 00:00:00
     insertLibraryItem(db, dir, {

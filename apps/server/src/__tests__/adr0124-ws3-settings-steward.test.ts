@@ -23,9 +23,11 @@ import {
   claimNextPendingBatch,
   enqueueInboxItem,
   listThreadInbox,
+  markInboxItemFailed,
 } from '../db/thread-inbox-store.js';
 import { buildRestorePreflightPlan } from '../interaction/backup/preflight.js';
 import { restoreSettingsTx } from '../interaction/backup/restore-settings.js';
+import { AuthAndPairingService, createInteractionApp } from '../interaction/index.js';
 import { MainTurnRouter } from '../interaction/main-turn-router.js';
 import { ThreadInboxCoordinator } from '../interaction/thread-inbox-coordinator.js';
 import { RealtimeWsHub, type WsSendSink } from '../interaction/ws-hub.js';
@@ -42,9 +44,12 @@ import {
 } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
 import {
+  ATTENTION_PENDING_MAIN_DECISION_REASON,
   AttentionGate,
+  HEARTBEAT_CANDIDATE_COOLDOWN_MS,
   HEARTBEAT_INBOX_ROUTINE_KIND,
   HEARTBEAT_QUIET_REFLECTION_MS,
+  IdentityAndMarkdownProjector,
   MemorySteward,
   isHeartbeatNoReply,
   isPersonalityAutoApproveEnabled,
@@ -965,6 +970,289 @@ describe('ADR-0124 WS3: 2-tier model routing, retired always-on switches, web_fe
       expect(postCapEvening.trigger).toBe('window');
       expect(postCapEvening.reason).toBe('model_silent:evening_ok');
       await coordinator.shutdown();
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('[Major-2] silently resolves pending_main_decision on Main turn error/abort without blackholing future cues, and protects pending rows from dismissUnread({ all: true })', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-ws3-heartbeat-err-abort-'));
+    try {
+      runMigrations(db);
+      db.prepare(
+        "UPDATE user_state SET timezone = 'Asia/Shanghai', locale = 'zh-CN' WHERE id = 1",
+      ).run();
+      const baseMs = Date.parse('2026-12-18T01:00:00.000Z'); // 09:00 Asia/Shanghai
+      const baseIso = new Date(baseMs).toISOString();
+
+      const runStore = new RunStore(db);
+      const failedRun = runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'ws3:major2-error-abort-cue',
+        trace_id: 'tr_ws3_major2_err',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '季度账单核对任务',
+        intent: '季度账单核对任务',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 8, max_cost_usd: 0.25, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      }).run;
+      db.prepare("UPDATE runs SET status = 'failed', updated_at = ? WHERE id = ?").run(
+        baseIso,
+        failedRun.id,
+      );
+
+      const wsHub = new RealtimeWsHub(db);
+      const wsCapture = createWsCapture(wsHub);
+      const steward = new MemorySteward(db);
+      const gate = new AttentionGate(db);
+      const judgeGateway: HeartbeatGateway = {
+        isTierReady: () => true,
+        generateText: async () => ({
+          text: JSON.stringify({
+            decision: 'notify',
+            reason: 'failed_run_needs_attention',
+            message: '账单核对任务失败了，可以提醒一下。',
+          }),
+          provider: 'openai',
+          model: 'gpt-5.4',
+          inputTokens: 20,
+          outputTokens: 12,
+          cacheReadTokens: 0,
+          costUsd: 0.001,
+          latencyMs: 5,
+        }),
+      };
+
+      // 1. Heartbeat enqueues `pending_main_decision` row + `thread_inbox` item
+      const wakeErr = await runHeartbeatWake({
+        db,
+        gateway: judgeGateway,
+        gate,
+        nowMs: baseMs,
+        dataDir: dir,
+      });
+      expect(wakeErr.decision).toBe('notify');
+      expect(wakeErr.attention_id).toBeTruthy();
+      expect(wakeErr.inbox_item_id).toBeTruthy();
+
+      // 2. Clicking「全部已读」(`dismissUnread({ all: true })`) while heartbeat wakeup is queued
+      //    MUST leave `pending_main_decision` untouched with ZERO spurious `capsule.updated`,
+      //    while still dismissing ordinary visible capsules!
+      const visibleCapsule = gate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: 'run_other_visible',
+        title: '普通可见提醒',
+        urgency: 0.6,
+        actionability: 0.6,
+        dedupeKey: 'ws3:ordinary-visible',
+        nowIso: baseIso,
+      });
+      wsCapture.frames.length = 0;
+
+      const dismissRes = gate.dismissUnread({ all: true }, baseIso);
+      expect(dismissRes.dismissed).toBe(1);
+      expect(dismissRes.dismissed_ids).toEqual([visibleCapsule.id]);
+
+      const pendingRowAfterDismiss = db
+        .prepare('SELECT resolved_at, suppressed_reason FROM attention_queue WHERE id = ?')
+        .get(wakeErr.attention_id) as {
+        resolved_at: string | null;
+        suppressed_reason: string | null;
+      };
+      expect(pendingRowAfterDismiss.resolved_at).toBeNull();
+      expect(pendingRowAfterDismiss.suppressed_reason).toBe(ATTENTION_PENDING_MAIN_DECISION_REASON);
+      expect(
+        db
+          .prepare(
+            "SELECT seq FROM event_log WHERE event_type = 'capsule.updated' AND entity_id = ?",
+          )
+          .all(wakeErr.attention_id),
+      ).toHaveLength(0);
+
+      // 3. Main turn hits a model stream failure (500) -> silently resolves `pending_main_decision`
+      //    as `main_turn_failed` with ZERO `capsule.updated` so `dedupe_key` is NEVER blackholed.
+      const redactor = new SecretRedactor();
+      const vault = new SealedVault(join(dir, 'vault-err.enc'), redactor);
+      vault.create('ws3-err-passphrase-1234');
+      vault.setSecret('cred://ws3_err', 'sk-ws3-err-key');
+      let failMode: 'throw' | 'abort' = 'throw';
+      const failingModel = new MockLanguageModelV4({
+        doStream: async ({ abortSignal }) => {
+          if (failMode === 'throw') {
+            throw new Error('upstream 500 provider unavailable');
+          }
+          await new Promise<never>((_resolve, reject) => {
+            if (abortSignal?.aborted) {
+              reject(new Error('Aborted'));
+              return;
+            }
+            abortSignal?.addEventListener('abort', () => reject(new Error('Aborted')), {
+              once: true,
+            });
+          });
+          return { stream: chunkedTextStream(['never']) as never };
+        },
+      });
+      const failingGateway = new ModelGateway({
+        db,
+        vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai',
+              modelId: 'gpt-5.4',
+              credentialHandle: 'cred://ws3_err',
+              inputCostPer1M: 2.5,
+              outputCostPer1M: 10,
+            },
+          ],
+        },
+        resolveLanguageModel: () => failingModel as never,
+      });
+      const router = new MainTurnRouter(db, runStore, steward, failingGateway, wsHub, undefined, {
+        dataDir: dir,
+      });
+
+      // 2b. Goals runtime summary (`GET /api/goals/:id`) MUST also exclude `pending_main_decision`
+      //     attention rows while the heartbeat wakeup is still waiting on Main Agent.
+      const completedGoalRun = runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'ws3:major2-goal-completed-run',
+        trace_id: 'tr_ws3_major2_goal',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '目标关联已完成运行',
+        intent: '目标关联已完成运行',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 8, max_cost_usd: 0.25, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      }).run;
+      db.prepare(
+        `INSERT INTO goals (id, kind, title, status, thread_id, created_at, updated_at)
+         VALUES ('goal_major2_pending', 'goal', '季度复盘', 'active', 'thread_main', ?, ?)`,
+      ).run(baseIso, baseIso);
+      db.prepare(
+        "UPDATE runs SET status = 'completed', goal_id = 'goal_major2_pending', updated_at = ? WHERE id = ?",
+      ).run(baseIso, completedGoalRun.id);
+      const pendingGoalAttention = gate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: completedGoalRun.id,
+        title: '未决主智能体心跳提示',
+        urgency: 0.8,
+        actionability: 0.8,
+        pendingMainDecision: true,
+        dedupeKey: 'ws3:goal-pending-main',
+        nowIso: baseIso,
+      });
+      const auth = new AuthAndPairingService(db);
+      const projector = new IdentityAndMarkdownProjector(db, steward);
+      projector.syncIdentityDocs();
+      const { app } = createInteractionApp({
+        db,
+        auth,
+        wsHub,
+        router,
+        runStore,
+        approvalGate: new ApprovalGate(db),
+        steward,
+        projector,
+        attentionGate: gate,
+        gateway: failingGateway,
+        dataDir: dir,
+      });
+      const creds = auth.issueDeviceCredentials({ name: 'WS3 Goal Test', platform: 'cli' });
+      const goalRes = await app.request('/api/goals/goal_major2_pending/detail', {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(goalRes.status).toBe(200);
+      const goalJson = (await goalRes.json()) as {
+        current_state: { code: string; provenance: { source: string; ref_id: string | null } };
+      };
+      expect(goalJson.current_state.provenance.source).not.toBe('attention');
+      expect(goalJson.current_state.provenance.ref_id).not.toBe(pendingGoalAttention.id);
+
+      const batchErr = claimNextPendingBatch(db, 'thread_main', 'claimer_err', 10);
+      expect(batchErr).toHaveLength(1);
+      await router.executeInboxTurn('thread_main', batchErr, {
+        threadId: 'thread_main',
+        claimerId: 'claimer_err',
+        signal: new AbortController().signal,
+        drainStepInbox: () => [],
+      });
+      for (const item of batchErr) {
+        markInboxItemFailed(db, item.id, 'upstream_500');
+      }
+
+      const errRowAfterFail = db
+        .prepare('SELECT resolved_at, suppressed_reason FROM attention_queue WHERE id = ?')
+        .get(wakeErr.attention_id) as {
+        resolved_at: string | null;
+        suppressed_reason: string | null;
+      };
+      expect(errRowAfterFail.resolved_at).toBeTruthy();
+      expect(errRowAfterFail.suppressed_reason).toBe('main_turn_failed');
+      expect(
+        db
+          .prepare(
+            "SELECT seq FROM event_log WHERE event_type = 'capsule.updated' AND entity_id = ?",
+          )
+          .all(wakeErr.attention_id),
+      ).toHaveLength(0);
+
+      // 4. After candidate cooldown elapses, the SAME failed_run dedupe_key is NOT permanently
+      //    blackholed — heartbeat wakes again cleanly!
+      const laterMs = baseMs + HEARTBEAT_CANDIDATE_COOLDOWN_MS + 60 * 60_000;
+      const laterIso = new Date(laterMs).toISOString();
+      db.prepare('UPDATE runs SET updated_at = ? WHERE id = ?').run(laterIso, failedRun.id);
+      const wakeAbort = await runHeartbeatWake({
+        db,
+        gateway: judgeGateway,
+        gate,
+        nowMs: laterMs,
+        dataDir: dir,
+      });
+      expect(wakeAbort.decision).toBe('notify');
+      expect(wakeAbort.candidate_key).toBe(wakeErr.candidate_key);
+      expect(wakeAbort.attention_id).toBeTruthy();
+      expect(wakeAbort.attention_id).not.toBe(wakeErr.attention_id);
+
+      // 5. Aborting the heartbeat turn via externalSignal silently resolves `pending_main_decision`
+      //    as `main_turn_aborted` with ZERO `capsule.updated` and leaves zero permanent blackhole!
+      failMode = 'abort';
+      const batchAbort = claimNextPendingBatch(db, 'thread_main', 'claimer_abort', 10);
+      expect(batchAbort).toHaveLength(1);
+      const ac = new AbortController();
+      ac.abort();
+      await router.executeInboxTurn('thread_main', batchAbort, {
+        threadId: 'thread_main',
+        claimerId: 'claimer_abort',
+        signal: ac.signal,
+        drainStepInbox: () => [],
+      });
+
+      const abortRowAfterStop = db
+        .prepare('SELECT resolved_at, suppressed_reason FROM attention_queue WHERE id = ?')
+        .get(wakeAbort.attention_id) as {
+        resolved_at: string | null;
+        suppressed_reason: string | null;
+      };
+      expect(abortRowAfterStop.resolved_at).toBeTruthy();
+      expect(abortRowAfterStop.suppressed_reason).toBe('main_turn_aborted');
+      expect(
+        db
+          .prepare(
+            "SELECT seq FROM event_log WHERE event_type = 'capsule.updated' AND entity_id = ?",
+          )
+          .all(wakeAbort.attention_id),
+      ).toHaveLength(0);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

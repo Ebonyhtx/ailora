@@ -1305,8 +1305,37 @@ export class MainTurnRouter {
     } = params;
     const isEmailTaintedTurn = this.isThreadEmailTainted(threadId, emailSource);
     const userCreatedAt = userMsg.created_at;
+    const resolvePendingHeartbeatTerminalInTx = (
+      outcome: 'main_turn_failed' | 'main_turn_aborted',
+      nowIso: string,
+    ): void => {
+      const linkedAttentionIds = params.heartbeatAttentionIds ?? [];
+      if (linkedAttentionIds.length === 0) return;
+      const resolved = resolveHeartbeatAttentionRowsInTx(this.db, {
+        attentionIds: linkedAttentionIds,
+        outcome,
+        nowIso,
+      });
+      if (resolved > 0) {
+        appendAuditLog(this.db, {
+          actor: 'system:steward',
+          plane: 'interaction',
+          action: `steward.heartbeat.${outcome}`,
+          targetRef: threadId,
+          metadata: {
+            trace_id: traceId,
+            attention_ids: linkedAttentionIds,
+            resolved,
+          },
+          timestamp: nowIso,
+        });
+      }
+    };
 
     if (!this.gateway.isTierReady('balanced')) {
+      withImmediateTx(this.db, () => {
+        resolvePendingHeartbeatTerminalInTx('main_turn_failed', nextCausalIso(userCreatedAt));
+      });
       return this.chatErrorOutcome(userMsg, threadId, `stream_${randomUUID()}`, {
         code: 'model_unconfigured',
         retryable: false,
@@ -2050,6 +2079,13 @@ export class MainTurnRouter {
             streamId,
           );
 
+        if (wasAborted || turnError) {
+          resolvePendingHeartbeatTerminalInTx(
+            wasAborted ? 'main_turn_aborted' : 'main_turn_failed',
+            doneIso,
+          );
+        }
+
         if (!wasAborted && hasNonChatExecution) {
           const createdRunId = `run_${randomUUID()}`;
           recordedRunId = createdRunId;
@@ -2343,6 +2379,10 @@ export class MainTurnRouter {
             'UPDATE active_streams SET status = ?, error_code = ?, updated_at = ? WHERE stream_id = ?',
           )
           .run(wasAborted ? 'stopped' : 'failed', wasAborted ? null : errorCode, failIso, streamId);
+        resolvePendingHeartbeatTerminalInTx(
+          wasAborted ? 'main_turn_aborted' : 'main_turn_failed',
+          failIso,
+        );
       });
       if (wasAborted) {
         this.wsHub?.broadcastFrame({

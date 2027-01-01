@@ -25,21 +25,41 @@ export const MAX_POSTER_QUEUE_WAITERS = 32;
 export const POSTER_HEADER_PROBE_BYTES = 4096;
 const FFMPEG_MISSING_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
 
+export type LocalVideoDemuxer = 'mov' | 'matroska,webm' | 'avi' | 'ogg' | 'flv' | 'mpeg' | 'mpegts';
+
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.mkv', '.avi', '.ogv']);
 const ISO_BMFF_BOX_TYPES = new Set(['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip']);
+const ISO_BMFF_PADDING_BOX_TYPES = new Set(['wide', 'free', 'skip']);
+const ISO_BMFF_FOLLOWUP_BOX_TYPES = new Set([
+  'ftyp',
+  'moov',
+  'mdat',
+  'wide',
+  'free',
+  'skip',
+  'meta',
+  'uuid',
+  'pdin',
+  'styp',
+  'sidx',
+  'moof',
+]);
 const DANGEROUS_HEADER_TOKENS = [
   '#extm3u',
   '#ext-x-',
   'ffconcat',
   'concat:',
   'applehttp',
-  'http://',
-  'https://',
   'rtsp://',
   'rtmp://',
   'file://',
   'subfile:',
   'crypto:',
+  '<mpd',
+  '<?xml',
+  '<!--',
+  '<smil',
+  '[playlist]',
 ] as const;
 const DANGEROUS_LEADING_PREFIXES = [
   '#extm3u',
@@ -60,6 +80,7 @@ const DANGEROUS_LEADING_PREFIXES = [
   'data:',
   '[playlist]',
   '<?xml',
+  '<!--',
   '<mpd',
   '<smil',
   '#!',
@@ -130,14 +151,27 @@ export function isVideoLibraryItem(mimeType: string, storagePath: string): boole
   return VIDEO_EXTENSIONS.has(ext);
 }
 
+function isPrintableAsciiFourCC(buf: Buffer, offset: number): boolean {
+  if (buf.byteLength < offset + 4) return false;
+  for (let i = 0; i < 4; i += 1) {
+    const b = buf[offset + i]!;
+    if (b < 0x20 || b > 0x7e) return false;
+  }
+  return true;
+}
+
 /**
- * Pre-flight binary video container check before spawning `ffmpeg` (BLOCK-1 SSRF / local file read
- * defense): rejects text/playlist/concat/network-URL payloads disguised as `.mp4` (such as
- * `#EXTM3U`, `ffconcat`, `concat:`, `http://`, `https://`, `rtsp://`, `applehttp`) and requires a
- * recognized local single-file binary video container magic header.
+ * Pre-flight binary video container detection before spawning `ffmpeg` (BLOCK-1 SSRF / local file
+ * read defense): rejects text/playlist/DASH/XML/concat payloads disguised as video files and maps
+ * recognized local single-file binary video headers to a strict FFmpeg input demuxer name passed
+ * via `-f <demuxer>` alongside `-protocol_whitelist file` before `-i`.
+ *
+ * Mid-binary `http://` / `https://` strings are intentionally NOT banned once demuxer + protocol
+ * locking is enforced, so standard `libx264` MP4s (SEI banner `http://www.videolan.org/x264.html`)
+ * and Premiere/GoPro/faststart MP4s with XMP `http://ns.adobe.com/xap/1.0/` extract cleanly.
  */
-export function validateLocalVideoContainerHeader(header: Buffer): boolean {
-  if (header.byteLength < 4) return false;
+export function detectLocalVideoContainerDemuxer(header: Buffer): LocalVideoDemuxer | null {
+  if (header.byteLength < 4) return null;
 
   const probeSlice =
     header.byteLength > POSTER_HEADER_PROBE_BYTES
@@ -154,10 +188,10 @@ export function validateLocalVideoContainerHeader(header: Buffer): boolean {
   const leadingTrimmed = withoutBom.trimStart();
 
   for (const prefix of DANGEROUS_LEADING_PREFIXES) {
-    if (leadingTrimmed.startsWith(prefix)) return false;
+    if (leadingTrimmed.startsWith(prefix)) return null;
   }
   for (const token of DANGEROUS_HEADER_TOKENS) {
-    if (latin1Lower.includes(token)) return false;
+    if (latin1Lower.includes(token)) return null;
   }
 
   // 1. ISO BMFF (MP4 / MOV / M4V / 3GP): 32-bit BE size + 4-byte box type (`ftyp`, `moov`, `mdat`, ...)
@@ -166,11 +200,24 @@ export function validateLocalVideoContainerHeader(header: Buffer): boolean {
     const boxType = probeSlice.subarray(4, 8).toString('ascii');
     if (ISO_BMFF_BOX_TYPES.has(boxType)) {
       if (boxType === 'ftyp') {
-        if (probeSlice.byteLength >= 12 && boxSize >= 12 && boxSize <= 65_536) {
-          return true;
+        if (
+          probeSlice.byteLength >= 12 &&
+          boxSize >= 12 &&
+          boxSize <= 65_536 &&
+          isPrintableAsciiFourCC(probeSlice, 8)
+        ) {
+          return 'mov';
         }
       } else if (boxSize === 0 || boxSize === 1 || (boxSize >= 8 && probeSlice[0]! < 0x20)) {
-        return true;
+        if (ISO_BMFF_PADDING_BOX_TYPES.has(boxType) && boxSize >= 8) {
+          if (boxSize + 8 <= probeSlice.byteLength) {
+            const nextBoxType = probeSlice.subarray(boxSize + 4, boxSize + 8).toString('ascii');
+            if (!ISO_BMFF_FOLLOWUP_BOX_TYPES.has(nextBoxType)) {
+              return null;
+            }
+          }
+        }
+        return 'mov';
       }
     }
   }
@@ -182,7 +229,7 @@ export function validateLocalVideoContainerHeader(header: Buffer): boolean {
     probeSlice[2] === 0xdf &&
     probeSlice[3] === 0xa3
   ) {
-    return true;
+    return 'matroska,webm';
   }
 
   // 3. AVI: "RIFF" <size> "AVI "
@@ -191,17 +238,17 @@ export function validateLocalVideoContainerHeader(header: Buffer): boolean {
     probeSlice.subarray(0, 4).toString('ascii') === 'RIFF' &&
     probeSlice.subarray(8, 12).toString('ascii') === 'AVI '
   ) {
-    return true;
+    return 'avi';
   }
 
   // 4. Ogg (OGV / OGG): "OggS"
   if (probeSlice.subarray(0, 4).toString('ascii') === 'OggS') {
-    return true;
+    return 'ogg';
   }
 
   // 5. FLV: "FLV" + version 0x01
   if (probeSlice.subarray(0, 3).toString('ascii') === 'FLV' && probeSlice[3] === 0x01) {
-    return true;
+    return 'flv';
   }
 
   // 6. MPEG-PS: pack start code 0x000001BA or sequence header 0x000001B3
@@ -211,18 +258,33 @@ export function validateLocalVideoContainerHeader(header: Buffer): boolean {
     probeSlice[2] === 0x01 &&
     (probeSlice[3] === 0xba || probeSlice[3] === 0xb3)
   ) {
-    return true;
+    return 'mpeg';
   }
 
-  // 7. MPEG-TS: 0x47 sync bytes at 188-byte packet stride (or 192-byte BDAV M2TS stride)
-  if (probeSlice.byteLength >= 376 && probeSlice[0] === 0x47 && probeSlice[188] === 0x47) {
-    return true;
+  // 7. MPEG-TS: require >= 3 consecutive 0x47 sync bytes at 188-byte packet stride (0, 188, 376)
+  //    or 192-byte BDAV M2TS stride (4, 196, 388) so 2-byte ASCII 'G' polyglots cannot match.
+  if (
+    probeSlice.byteLength >= 377 &&
+    probeSlice[0] === 0x47 &&
+    probeSlice[188] === 0x47 &&
+    probeSlice[376] === 0x47
+  ) {
+    return 'mpegts';
   }
-  if (probeSlice.byteLength >= 388 && probeSlice[4] === 0x47 && probeSlice[196] === 0x47) {
-    return true;
+  if (
+    probeSlice.byteLength >= 389 &&
+    probeSlice[4] === 0x47 &&
+    probeSlice[196] === 0x47 &&
+    probeSlice[388] === 0x47
+  ) {
+    return 'mpegts';
   }
 
-  return false;
+  return null;
+}
+
+export function validateLocalVideoContainerHeader(header: Buffer): boolean {
+  return detectLocalVideoContainerDemuxer(header) !== null;
 }
 
 function readFileHeaderBytes(absPath: string, maxBytes = POSTER_HEADER_PROBE_BYTES): Buffer | null {
@@ -478,6 +540,7 @@ export function buildFfmpegPosterArgs(
   sourceAbsPath: string,
   outputAbsPath: string,
   seekSeconds: string,
+  demuxer: LocalVideoDemuxer,
 ): string[] {
   return [
     '-hide_banner',
@@ -487,6 +550,8 @@ export function buildFfmpegPosterArgs(
     '-y',
     '-protocol_whitelist',
     'file',
+    '-f',
+    demuxer,
     '-ss',
     seekSeconds,
     '-i',
@@ -527,9 +592,10 @@ export async function extractOrLoadLibraryPoster(
     return { kind: 'unavailable', reason: 'missing_source' };
   }
 
-  // Pre-flight container magic-byte validation BEFORE touching disk cache or spawning ffmpeg.
+  // Pre-flight container magic-byte & demuxer lock BEFORE touching disk cache or spawning ffmpeg.
   const sourceHeader = readFileHeaderBytes(sourceAbsPath, POSTER_HEADER_PROBE_BYTES);
-  if (!sourceHeader || !validateLocalVideoContainerHeader(sourceHeader)) {
+  const demuxer = sourceHeader ? detectLocalVideoContainerDemuxer(sourceHeader) : null;
+  if (!demuxer) {
     return { kind: 'unavailable', reason: 'invalid_container' };
   }
 
@@ -583,7 +649,7 @@ export async function extractOrLoadLibraryPoster(
     try {
       let attempt = await execFn(
         ffmpegBin,
-        buildFfmpegPosterArgs(sourceAbsPath, tmpAbsPath, '00:00:01'),
+        buildFfmpegPosterArgs(sourceAbsPath, tmpAbsPath, '00:00:01', demuxer),
         { timeoutMs: POSTER_FFMPEG_TIMEOUT_MS, env },
       );
       if (attempt.enoent) {
@@ -601,7 +667,7 @@ export async function extractOrLoadLibraryPoster(
         safeUnlink(tmpAbsPath);
         attempt = await execFn(
           ffmpegBin,
-          buildFfmpegPosterArgs(sourceAbsPath, tmpAbsPath, '00:00:00'),
+          buildFfmpegPosterArgs(sourceAbsPath, tmpAbsPath, '00:00:00', demuxer),
           { timeoutMs: POSTER_FFMPEG_TIMEOUT_MS, env },
         );
         if (attempt.enoent) {

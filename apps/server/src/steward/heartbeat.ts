@@ -1645,7 +1645,7 @@ export async function runHeartbeatWake(input: {
           kind: 'routine_event',
           senderRole: 'system',
           senderId: 'steward:heartbeat',
-          dedupeKey: `heartbeat:inbox:${candidate.dedupeKey}`,
+          dedupeKey: `heartbeat:inbox:${attention.id}`,
           priority: HEARTBEAT_INBOX_PRIORITY,
           payload: {
             routine_kind: HEARTBEAT_INBOX_ROUTINE_KIND,

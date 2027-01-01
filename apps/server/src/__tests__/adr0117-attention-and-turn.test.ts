@@ -548,9 +548,12 @@ describe('ADR-0117 permanent attention dismissal & orphan handoff retirement', (
       prepareLookCandidates({ db, nowIso: day1Iso, timeZone: 'Asia/Shanghai' });
 
       const gate = new AttentionGate(db);
-      const stub = stubHeartbeatGateway('{"decision":"notify","reason":"watch_update"}');
+      // Under ADR-0124, `notify` routes through `thread_inbox` under `pending_main_decision`
+      // (hidden from capsule/dismissUnread until Main replies), while `digest` surfaces a
+      // user-dismissible Watch item directly in the panel.
+      const stub = stubHeartbeatGateway('{"decision":"digest","reason":"watch_update"}');
       const day1Wake = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs: day1Ms });
-      expect(day1Wake.decision).toBe('notify');
+      expect(day1Wake.decision).toBe('digest');
       expect(day1Wake.candidate_kind).toBe('look_new_information');
       expect(day1Wake.attention_id).toBeTruthy();
 
@@ -610,7 +613,7 @@ describe('ADR-0117 permanent attention dismissal & orphan handoff retirement', (
       db.prepare("DELETE FROM system_meta WHERE key = 'heartbeat_state_v1'").run();
 
       const day2Wake = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs: day2Ms });
-      expect(day2Wake.decision).toBe('notify');
+      expect(day2Wake.decision).toBe('digest');
       expect(day2Wake.candidate_kind).toBe('look_new_information');
       expect(day2Wake.attention_id).toBeTruthy();
       expect(day2Wake.attention_id).not.toBe(day1Wake.attention_id);
