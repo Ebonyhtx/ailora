@@ -212,10 +212,55 @@ export interface ValidateSubagentWorkspaceCwdResult {
 }
 
 /**
+ * Returns true if a single path segment refers to Git internals (`.git`),
+ * case-insensitively and tolerating Windows trailing spaces/dots (e.g. `.git.`).
+ * Legitimate entries such as `.gitignore`, `.github`, `.gitkeep`, or `wt` return false.
+ */
+export function isGitInternalPathSegment(segment: string): boolean {
+  return (
+    segment
+      .trim()
+      .toLowerCase()
+      .replace(/[\s.]+$/, '') === '.git'
+  );
+}
+
+/**
+ * Normalizes a subagent `workspace_cwd` relative path into a clean POSIX path relative
+ * to `<dataDir>/workspace/` (returning `''` for workspace root).
+ * Strips ONLY standalone `.` / leading `./` prefixes and whole leading `workspace`
+ * segments (case-insensitively), NEVER stripping a leading `.` from dot-prefixed
+ * directory names such as `.workspace`, `.tools`, `.agents`, `.plugins`, or `.scratch`.
+ */
+export function normalizeSubagentWorkspaceRelativePath(workspaceCwd?: string | null): string {
+  const raw = (workspaceCwd ?? '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!raw) return '';
+  const withoutDotSlash = raw === '.' ? '' : raw.replace(/^(?:\.\/)+/, '');
+  if (!withoutDotSlash) return '';
+  let segments = withoutDotSlash
+    .split('/')
+    .map((seg) => seg.trim())
+    .filter((seg) => seg.length > 0 && seg !== '.');
+  while (segments[0]?.toLowerCase() === 'workspace') {
+    segments = segments.slice(1);
+  }
+  return segments.join('/');
+}
+
+/**
+ * Converts a subagent `workspace_cwd` into the canonical `<dataDir>`-relative
+ * `workspaceSubdir` (`'workspace'` or `'workspace/<rel>'`).
+ */
+export function toSubagentWorkspaceSubdir(workspaceCwd?: string | null): string {
+  const rel = normalizeSubagentWorkspaceRelativePath(workspaceCwd);
+  return rel ? `workspace/${rel}` : 'workspace';
+}
+
+/**
  * Validates and canonicalizes a caller-supplied subagent `workspace_cwd` relative path.
  * Rejects null bytes, absolute paths, Windows drive letters/colons, any `..` traversal segment,
- * and protected `plugins` / `plugin-data` trees (plus workspace root / `tools` / `agents` when
- * `inboundEmail` is true).
+ * any `.git` internals segment, and protected `plugins` / `plugin-data` trees (plus workspace
+ * root / `tools` / `agents` when `inboundEmail` is true).
  */
 export function validateSubagentWorkspaceCwd(
   rawInput: string,
@@ -241,6 +286,12 @@ export function validateSubagentWorkspaceCwd(
   let segments = rawSegments.filter((seg) => seg.length > 0 && seg !== '.');
   while (segments[0]?.toLowerCase() === 'workspace') {
     segments = segments.slice(1);
+  }
+  if (segments.some((seg) => isGitInternalPathSegment(seg))) {
+    return {
+      ok: false,
+      error: 'workspace_cwd cannot target .git internals',
+    };
   }
   const firstLower = segments[0]?.toLowerCase();
   if (firstLower && SUBAGENT_FORBIDDEN_CWD_ROOT_SEGMENTS.has(firstLower)) {

@@ -12,8 +12,10 @@ import {
   TOOL_REGISTRY,
   canonicalSpendFingerprint,
   isBuiltinSubagentTemplate,
+  isGitInternalPathSegment,
   normalizeEmailRecipientList,
   normalizeOrigin,
+  normalizeSubagentWorkspaceRelativePath,
   toolsForMainAgent,
   toolsForSubagentTemplate,
   validateSubagentWorkspaceCwd,
@@ -172,16 +174,9 @@ function unpackWorkspaceToolsFactoryResult(
   return { tools: raw as ToolSet };
 }
 
-function resolveEffectiveWorkspaceRoot(workspaceRoot: string, workspaceCwd: string): string {
-  const cleanRel = workspaceCwd
-    .replace(/\\/g, '/')
-    .replace(/^\.\/?/, '')
-    .replace(/^\/+/, '');
-  if (!cleanRel || cleanRel === 'workspace') return resolve(workspaceRoot);
-  const stripped = cleanRel.startsWith('workspace/')
-    ? cleanRel.slice('workspace/'.length)
-    : cleanRel;
-  return stripped ? join(resolve(workspaceRoot), stripped) : resolve(workspaceRoot);
+export function resolveEffectiveWorkspaceRoot(workspaceRoot: string, workspaceCwd: string): string {
+  const rel = normalizeSubagentWorkspaceRelativePath(workspaceCwd);
+  return rel ? join(resolve(workspaceRoot), rel) : resolve(workspaceRoot);
 }
 
 export interface ExternalBackendExecutionInput {
@@ -610,6 +605,12 @@ export class SubagentRuntime implements SubagentRuntimePort {
         ...realRelPosix.split('/').filter(Boolean),
         ...segments.slice(firstMissingIdx),
       ];
+      if (effectiveRealSegments.some((seg) => isGitInternalPathSegment(seg))) {
+        return {
+          ok: false,
+          error: `workspace_cwd "${candidate}" cannot target .git internals.`,
+        };
+      }
       const effectiveRealRel = effectiveRealSegments.join('/');
       if (effectiveRealRel && hasBlockedFsSegment(effectiveRealRel)) {
         return {

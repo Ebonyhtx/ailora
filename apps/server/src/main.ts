@@ -11,6 +11,7 @@ import {
   KNOWN_EXTERNAL_AGENT_CLIS,
   VOICE_POST_CORRECTION_TIMEOUT_MS,
   VoiceConfigSchema,
+  toSubagentWorkspaceSubdir,
 } from '@ailora/protocol';
 import { isLoopbackHost, loadServerConfig, type ServerConfig } from './config/env.js';
 import { configureOutboundProxy } from './config/network-proxy.js';
@@ -1156,15 +1157,7 @@ export function startAiloraServer(
   };
 
   const workspaceToolsFactory: WorkspaceToolsFactoryPort = (factoryCtx) => {
-    const cleanRel = factoryCtx.workspaceCwd
-      .replace(/\\/g, '/')
-      .replace(/^\.\/?/, '')
-      .replace(/^\/+/, '');
-    const workspaceSubdir = !cleanRel
-      ? 'workspace'
-      : cleanRel === 'workspace' || cleanRel.startsWith('workspace/')
-        ? cleanRel
-        : `workspace/${cleanRel}`;
+    const workspaceSubdir = toSubagentWorkspaceSubdir(factoryCtx.workspaceCwd);
     const syntheticRunId = factoryCtx.runId ?? `main_${factoryCtx.threadId}`;
     const spec: WorkerTaskSpec = {
       runId: syntheticRunId,
@@ -1401,15 +1394,7 @@ export function startAiloraServer(
           errorMessage: `External runtime backend "${extInput.runtimeBackend}" is unavailable.`,
         };
       }
-      const cleanRel = extInput.workspaceCwd
-        .replace(/\\/g, '/')
-        .replace(/^\.\/?/, '')
-        .replace(/^\/+/, '');
-      const workspaceSubdir = !cleanRel
-        ? 'workspace'
-        : cleanRel === 'workspace' || cleanRel.startsWith('workspace/')
-          ? cleanRel
-          : `workspace/${cleanRel}`;
+      const workspaceSubdir = toSubagentWorkspaceSubdir(extInput.workspaceCwd);
       const extResult = await backend.execute(
         {
           runId: extInput.run.id,

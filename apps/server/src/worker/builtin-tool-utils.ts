@@ -1,6 +1,10 @@
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { AiloraError, stripInlineMarkdownForPlainTitle } from '@ailora/protocol';
+import {
+  AiloraError,
+  isGitInternalPathSegment,
+  stripInlineMarkdownForPlainTitle,
+} from '@ailora/protocol';
 import { isBlockedFsSegment, resolveSafeDataPath } from '../config/workspace-fs.js';
 const SKIP_WALK_DIRS = new Set(['node_modules', '.git', 'dist', 'vault', 'logs']);
 /** Keep verifier read-only tool previews small so context/cache tokens stay bounded. */
@@ -316,6 +320,13 @@ export function resolveWorkerFile(
 ): { readonly absPath: string; readonly relPosix: string } {
   void options;
   const workspaceRoot = resolveSafeDataPath(dataDir, workspaceSubdir);
+  if (workspaceRoot.relPosix.split('/').some((seg) => isGitInternalPathSegment(seg))) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      'Worker file tools cannot read or modify .git internals.',
+      { details: { reason_code: 'git_internals_forbidden' } },
+    );
+  }
   const rawClean = rawPath.replace(/\\/g, '/').trim();
   if (isAbsolute(rawPath) || /^[a-zA-Z]:/.test(rawClean)) {
     throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Worker file paths must be workspace-relative.', {
@@ -373,7 +384,7 @@ export function resolveWorkerFile(
       { details: { reason_code: 'memory_path_forbidden' } },
     );
   }
-  if (trimmedLower.split('/').some((seg) => seg === '.git')) {
+  if (trimmed.split('/').some((seg) => isGitInternalPathSegment(seg))) {
     throw new AiloraError(
       'ERR_AUTH_FORBIDDEN',
       'Worker file tools cannot read or modify .git internals.',
@@ -389,7 +400,10 @@ export function resolveWorkerFile(
       { details: { reason_code: 'workspace_path_outside' } },
     );
   }
-  if (rel.split('/').some((seg) => seg.toLowerCase() === '.git')) {
+  if (
+    rel.split('/').some((seg) => isGitInternalPathSegment(seg)) ||
+    candidate.relPosix.split('/').some((seg) => isGitInternalPathSegment(seg))
+  ) {
     throw new AiloraError(
       'ERR_AUTH_FORBIDDEN',
       'Worker file tools cannot read or modify .git internals.',

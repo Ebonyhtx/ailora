@@ -20,6 +20,7 @@ import {
   SpawnSubagentInputSchema,
   formatAppDeliveryContractForMain,
   formatAppDeliveryContractForWorker,
+  toSubagentWorkspaceSubdir,
   toolsForMainAgent,
   type BrowserRuntimeStatus,
   type BrowserSessionPort,
@@ -50,6 +51,7 @@ import { ModelGateway } from '../llm/index.js';
 import {
   MainAgentLoopFacade,
   SubagentRuntime,
+  resolveEffectiveWorkspaceRoot,
   type WorkspaceToolsFactoryContext,
   type WorkspaceToolsFactoryPort,
 } from '../orchestrator/agent-loop-runtime.js';
@@ -206,15 +208,7 @@ function buildLiveWorkspaceToolsFactory(deps: {
 }): WorkspaceToolsFactoryPort {
   return (factoryCtx) => {
     deps.onFactoryCtx?.(factoryCtx);
-    const cleanRel = factoryCtx.workspaceCwd
-      .replace(/\\/g, '/')
-      .replace(/^\.\/?/, '')
-      .replace(/^\/+/, '');
-    const workspaceSubdir = !cleanRel
-      ? 'workspace'
-      : cleanRel === 'workspace' || cleanRel.startsWith('workspace/')
-        ? cleanRel
-        : `workspace/${cleanRel}`;
+    const workspaceSubdir = toSubagentWorkspaceSubdir(factoryCtx.workspaceCwd);
     const syntheticRunId = factoryCtx.runId ?? `main_${factoryCtx.threadId}`;
     const spec: WorkerTaskSpec = {
       runId: syntheticRunId,
@@ -2911,5 +2905,379 @@ describe('ADR-0123 Stage 3 Review Fixes (4 BLOCK, 3 Code Major, 3 Minor)', () =>
       .prepare('SELECT status FROM human_checkpoints WHERE id = ?')
       .get(cp2Before!.id) as { status: string };
     expect(cp2After.status).toBe('cancelled');
+  });
+
+  // =========================================================================
+  // R4-MAJOR-1: Canonical toSubagentWorkspaceSubdir preserves dot-directories
+  // =========================================================================
+  it('[R4-MAJOR-1] preserves dot-prefixed workspace_cwd directories across inbound_email, plugins, symlinks, and .scratch with zero split-brain', async () => {
+    const h = createBaseHarness('ailora-s3-r4m1-');
+    const outsideDir = makeTempDir('ailora-s3-r4m1-outside-');
+
+    const createDirLink = (target: string, linkPath: string) => {
+      try {
+        symlinkSync(target, linkPath, 'dir');
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+          symlinkSync(target, linkPath, 'junction');
+          return;
+        }
+        throw err;
+      }
+    };
+
+    // Seed sentinel files in real shared directories and a symlink under projects/escape-link
+    writeFileSync(join(h.layout.rootAbs, 'projects', 'secret.txt'), 'USER_SECRET_DATA', 'utf8');
+    writeFileSync(join(h.layout.rootAbs, 'tools', 'tool-sentinel.txt'), 'TOOLS_SENTINEL', 'utf8');
+    writeFileSync(join(h.layout.rootAbs, 'agents', 'agent-sentinel.md'), 'AGENTS_SENTINEL', 'utf8');
+    const escapeLink = join(h.layout.rootAbs, 'projects', 'escape-link');
+    createDirLink(outsideDir, escapeLink);
+    expect(lstatSync(escapeLink).isSymbolicLink()).toBe(true);
+
+    // Direct consistency proof between resolveEffectiveWorkspaceRoot & toSubagentWorkspaceSubdir
+    for (const [cwd, expectedSubdir, expectedRel] of [
+      ['.workspace', 'workspace/.workspace', '.workspace'],
+      ['.tools', 'workspace/.tools', '.tools'],
+      ['.agents', 'workspace/.agents', '.agents'],
+      ['.plugins', 'workspace/.plugins', '.plugins'],
+      ['.scratch/job-1', 'workspace/.scratch/job-1', '.scratch/job-1'],
+      [
+        '.projects/escape-link/created',
+        'workspace/.projects/escape-link/created',
+        '.projects/escape-link/created',
+      ],
+      ['.', 'workspace', ''],
+      ['./foo', 'workspace/foo', 'foo'],
+      ['workspace/workspace/foo', 'workspace/foo', 'foo'],
+    ] as const) {
+      expect(toSubagentWorkspaceSubdir(cwd)).toBe(expectedSubdir);
+      const effectiveRoot = resolveEffectiveWorkspaceRoot(h.layout.rootAbs, cwd);
+      const expectedAbs = expectedRel
+        ? join(resolve(h.layout.rootAbs), expectedRel)
+        : resolve(h.layout.rootAbs);
+      expect(effectiveRoot).toBe(expectedAbs);
+      expect(resolve(h.dir, toSubagentWorkspaceSubdir(cwd))).toBe(effectiveRoot);
+    }
+
+    // Track actual workspaceCwd -> workspaceSubdir passed to workspaceToolsFactory and tool outputs
+    const capturedSubdirs: Array<{ cwd: string; subdir: string }> = [];
+    const seenToolResults: Array<Record<string, unknown>> = [];
+    let step = 0;
+    const gateway = createMockGateway({
+      db: h.db,
+      vault: h.vault,
+      doGenerate: async (opts) => {
+        const prompt =
+          (opts as { prompt?: Array<{ role?: string; content?: unknown }> }).prompt ?? [];
+        const lastMsg = prompt.at(-1);
+        if (lastMsg?.role === 'tool' && Array.isArray(lastMsg.content)) {
+          for (const part of lastMsg.content) {
+            if (part && typeof part === 'object' && 'output' in part) {
+              const out = (part as { output?: { value?: unknown } }).output?.value;
+              if (out && typeof out === 'object') {
+                seenToolResults.push(out as Record<string, unknown>);
+              }
+            }
+          }
+        }
+        const phase = step % 3;
+        step += 1;
+        if (phase === 0) {
+          return toolCallResult(
+            'write',
+            { path: 'probe.txt', content: `written-at-step-${step}`, overwrite: true },
+            `tc_r4m1_w_${step}`,
+          );
+        }
+        if (phase === 1) {
+          return toolCallResult('read', { path: 'projects/secret.txt' }, `tc_r4m1_r_${step}`);
+        }
+        return toolCallResult(
+          'send_message',
+          { to: 'main', kind: 'done', content: 'done' },
+          `tc_r4m1_d_${step}`,
+        );
+      },
+    });
+
+    const runtime = new SubagentRuntime({
+      db: h.db,
+      runStore: h.runStore,
+      gateway,
+      dataDir: h.dir,
+      workspaceRoot: h.layout.rootAbs,
+      workspaceToolsFactory: buildLiveWorkspaceToolsFactory({
+        db: h.db,
+        dataDir: h.dir,
+        gateway,
+        approvalGate: h.approvalGate,
+        preapprovalStore: h.preapprovalStore,
+        deskBridge: h.deskBridge,
+        onFactoryCtx: (factoryCtx) => {
+          capturedSubdirs.push({
+            cwd: factoryCtx.workspaceCwd,
+            subdir: toSubagentWorkspaceSubdir(factoryCtx.workspaceCwd),
+          });
+        },
+      }),
+    });
+
+    // (a) inbound_email dot-prefixed cwds stay rooted inside workspace/.<name>, NEVER stripping dot
+    for (const [dotCwd, forbiddenRealRel] of [
+      ['.workspace', 'probe.txt'],
+      ['.tools', join('tools', 'probe.txt')],
+      ['.agents', join('agents', 'probe.txt')],
+    ] as const) {
+      const spawned = await runtime.spawnSubagent(
+        {
+          template: 'worker',
+          name: `email-${dotCwd.slice(1)}`,
+          goal: `Write probe inside ${dotCwd}`,
+          context_mode: 'fresh',
+          isolation: 'shared',
+          workspace_cwd: dotCwd,
+        },
+        { threadId: 'thread_main', traceId: `tr_r4m1_${dotCwd}`, originChannel: 'inbound_email' },
+      );
+      expect(spawned.ok, `spawn for ${dotCwd}`).toBe(true);
+      await runtime.waitForSubagent(spawned.run_id!);
+
+      // File landed ONLY in workspace/<dotCwd>/probe.txt, NEVER in workspace root/tools/agents!
+      expect(existsSync(join(h.layout.rootAbs, dotCwd, 'probe.txt'))).toBe(true);
+      expect(existsSync(join(h.layout.rootAbs, forbiddenRealRel))).toBe(false);
+    }
+
+    // Verify reading projects/secret.txt from `.workspace` did NOT leak user secret data
+    expect(JSON.stringify(seenToolResults)).not.toContain('USER_SECRET_DATA');
+
+    // (b) `.plugins` stays in workspace/.plugins (NEVER workspace/plugins)
+    const pluginsRes = await runtime.spawnSubagent(
+      {
+        template: 'worker',
+        name: 'dot-plugins',
+        goal: 'Write probe inside .plugins',
+        context_mode: 'fresh',
+        isolation: 'shared',
+        workspace_cwd: '.plugins',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r4m1_plugins' },
+    );
+    expect(pluginsRes.ok).toBe(true);
+    await runtime.waitForSubagent(pluginsRes.run_id!);
+    expect(existsSync(join(h.layout.rootAbs, '.plugins', 'probe.txt'))).toBe(true);
+    expect(existsSync(join(h.layout.rootAbs, 'plugins', 'probe.txt'))).toBe(false);
+
+    // (c) `.projects/escape-link/created` stays in workspace/.projects/escape-link/created (NEVER follows projects/escape-link -> outsideDir)
+    const dotProjRes = await runtime.spawnSubagent(
+      {
+        template: 'worker',
+        name: 'dot-projects',
+        goal: 'Write probe inside .projects/escape-link/created',
+        context_mode: 'fresh',
+        isolation: 'shared',
+        workspace_cwd: '.projects/escape-link/created',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r4m1_dotproj' },
+    );
+    expect(dotProjRes.ok).toBe(true);
+    await runtime.waitForSubagent(dotProjRes.run_id!);
+    expect(
+      existsSync(join(h.layout.rootAbs, '.projects', 'escape-link', 'created', 'probe.txt')),
+    ).toBe(true);
+    expect(existsSync(join(outsideDir, 'created'))).toBe(false);
+    expect(existsSync(join(outsideDir, 'created', 'probe.txt'))).toBe(false);
+
+    // (d) Canonical `.scratch/job-1` resolves consistently to workspace/.scratch/job-1 with zero split-brain
+    const scratchRes = await runtime.spawnSubagent(
+      {
+        template: 'worker',
+        name: 'dot-scratch',
+        goal: 'Write probe inside .scratch/job-1',
+        context_mode: 'fresh',
+        isolation: 'shared',
+        workspace_cwd: '.scratch/job-1',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r4m1_scratch' },
+    );
+    expect(scratchRes.ok).toBe(true);
+    await runtime.waitForSubagent(scratchRes.run_id!);
+    expect(existsSync(join(h.layout.rootAbs, '.scratch', 'job-1', 'probe.txt'))).toBe(true);
+    expect(existsSync(join(h.layout.rootAbs, 'scratch'))).toBe(false);
+
+    expect(capturedSubdirs).toEqual(
+      expect.arrayContaining([
+        { cwd: '.workspace', subdir: 'workspace/.workspace' },
+        { cwd: '.tools', subdir: 'workspace/.tools' },
+        { cwd: '.agents', subdir: 'workspace/.agents' },
+        { cwd: '.plugins', subdir: 'workspace/.plugins' },
+        { cwd: '.projects/escape-link/created', subdir: 'workspace/.projects/escape-link/created' },
+        { cwd: '.scratch/job-1', subdir: 'workspace/.scratch/job-1' },
+      ]),
+    );
+  });
+
+  // =========================================================================
+  // R4-MAJOR-2: Block .git segments across schema, runtime, & resolveWorkerFile
+  // =========================================================================
+  it('[R4-MAJOR-2] rejects .git workspace_cwd and workspaceSubdir across schema, SubagentRuntime, and resolveWorkerFile while preserving git_worktree runs/<slug>/wt', async () => {
+    const h = createBaseHarness('ailora-s3-r4m2-');
+
+    // Create a real repo-like .git directory inside workspace/projects/demo
+    const gitHooksDir = join(h.layout.rootAbs, 'projects', 'demo', '.git', 'hooks');
+    mkdirSync(gitHooksDir, { recursive: true });
+    writeFileSync(join(h.layout.rootAbs, 'projects', 'demo', '.git', 'config'), '[core]\n', 'utf8');
+
+    let wtStep = 0;
+    const gateway = createMockGateway({
+      db: h.db,
+      vault: h.vault,
+      doGenerate: async () => {
+        wtStep += 1;
+        if (wtStep === 1) {
+          return toolCallResult(
+            'write',
+            { path: 'src/app.ts', content: 'export const ok = true;\n', overwrite: true },
+            'tc_r4m2_wt_w',
+          );
+        }
+        if (wtStep === 2) {
+          return toolCallResult('read', { path: 'src/app.ts' }, 'tc_r4m2_wt_r');
+        }
+        return toolCallResult(
+          'send_message',
+          { to: 'main', kind: 'done', content: 'wt source file verified' },
+          'tc_r4m2_wt_d',
+        );
+      },
+    });
+
+    const runtime = new SubagentRuntime({
+      db: h.db,
+      runStore: h.runStore,
+      gateway,
+      dataDir: h.dir,
+      workspaceRoot: h.layout.rootAbs,
+      createWorktree: async ({ workspaceRoot, branchSlug }) => {
+        const worktreeRelCwd = `runs/${branchSlug}/wt`;
+        const wtAbs = join(workspaceRoot, worktreeRelCwd);
+        mkdirSync(join(wtAbs, 'src'), { recursive: true });
+        // Realistic git worktree has a `.git` pointer file inside `wt/`
+        writeFileSync(
+          join(wtAbs, '.git'),
+          'gitdir: ../../../projects/demo/.git/worktrees/wt\n',
+          'utf8',
+        );
+        return { worktreeRelCwd };
+      },
+      workspaceToolsFactory: buildLiveWorkspaceToolsFactory({
+        db: h.db,
+        dataDir: h.dir,
+        gateway,
+        approvalGate: h.approvalGate,
+        preapprovalStore: h.preapprovalStore,
+        deskBridge: h.deskBridge,
+      }),
+    });
+
+    // (a) Schema + SubagentRuntime (normal & inbound_email) reject every .git workspace_cwd variant
+    for (const gitCwd of [
+      '.git',
+      '.GIT/config',
+      'projects/demo/.git',
+      'projects/demo/.git/hooks',
+      'projects/demo/.GIT/hooks',
+      'workspace/projects/demo/.git/hooks',
+    ]) {
+      expect(
+        SpawnSubagentInputSchema.safeParse({
+          goal: 'Attempt .git hook write',
+          template: 'worker',
+          workspace_cwd: gitCwd,
+        }).success,
+        `SpawnSubagentInputSchema must reject "${gitCwd}"`,
+      ).toBe(false);
+
+      for (const originChannel of [undefined, 'inbound_email'] as const) {
+        const res = await runtime.spawnSubagent(
+          {
+            template: 'worker',
+            name: 'git-bypass',
+            goal: 'Attempt .git hook write',
+            context_mode: 'fresh',
+            isolation: 'shared',
+            workspace_cwd: gitCwd,
+          },
+          {
+            threadId: 'thread_main',
+            traceId: `tr_r4m2_${originChannel ?? 'normal'}`,
+            ...(originChannel ? { originChannel } : {}),
+          },
+        );
+        expect(res.ok, `runtime(${originChannel ?? 'normal'}) must reject "${gitCwd}"`).toBe(false);
+        expect(res.error_code).toBe('ERR_AUTH_FORBIDDEN');
+      }
+    }
+
+    // Zero DB rows and zero files written into .git/hooks
+    expect(h.db.prepare('SELECT COUNT(*) AS c FROM runs').get()).toEqual({ c: 0 });
+    expect(existsSync(join(gitHooksDir, 'pre-commit'))).toBe(false);
+
+    // (b) resolveWorkerFile itself fails closed when workspaceSubdir contains `.git` (read & write)
+    for (const [subdir, targetPath, access] of [
+      ['workspace/projects/demo/.git/hooks', 'pre-commit', 'write'],
+      ['workspace/projects/demo/.git', 'config', 'read'],
+      ['workspace/projects/demo/.GIT/hooks', 'post-checkout', 'write'],
+    ] as const) {
+      let caught: unknown;
+      try {
+        resolveWorkerFile(h.dir, subdir, targetPath, { access });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(AiloraError);
+      expect((caught as AiloraError).code).toBe('ERR_AUTH_FORBIDDEN');
+      expect((caught as AiloraError).details).toMatchObject({
+        reason_code: 'git_internals_forbidden',
+      });
+    }
+    expect(existsSync(join(gitHooksDir, 'pre-commit'))).toBe(false);
+
+    // (c) isolation: 'git_worktree' (`runs/<slug>/wt`) continues reading & writing normal source files cleanly,
+    //     while still blocking direct `.git` pointer file access inside `wt/`
+    const wtSpawn = await runtime.spawnSubagent(
+      {
+        template: 'worker',
+        name: 'wt-safe',
+        goal: 'Write and read src/app.ts inside git_worktree',
+        context_mode: 'fresh',
+        isolation: 'git_worktree',
+      },
+      { threadId: 'thread_main', traceId: 'tr_r4m2_wt' },
+    );
+    expect(wtSpawn.ok).toBe(true);
+    expect(wtSpawn.workspace_cwd).toMatch(/^runs\/wt-safe.*\/wt$/);
+    await runtime.waitForSubagent(wtSpawn.run_id!);
+
+    const wtSubdir = toSubagentWorkspaceSubdir(wtSpawn.workspace_cwd);
+    const wtSrcFile = join(h.layout.rootAbs, wtSpawn.workspace_cwd!, 'src', 'app.ts');
+    expect(existsSync(wtSrcFile)).toBe(true);
+    expect(readFileSync(wtSrcFile, 'utf8')).toBe('export const ok = true;\n');
+
+    // Direct resolveWorkerFile on normal source inside wt succeeds, while .git pointer inside wt fails closed
+    expect(resolveWorkerFile(h.dir, wtSubdir, 'src/app.ts', { access: 'read' }).absPath).toBe(
+      resolve(wtSrcFile),
+    );
+    let wtGitErr: unknown;
+    try {
+      resolveWorkerFile(h.dir, wtSubdir, '.git', { access: 'write' });
+    } catch (err) {
+      wtGitErr = err;
+    }
+    expect(wtGitErr).toBeInstanceOf(AiloraError);
+    expect((wtGitErr as AiloraError).code).toBe('ERR_AUTH_FORBIDDEN');
+    expect((wtGitErr as AiloraError).details).toMatchObject({
+      reason_code: 'git_internals_forbidden',
+    });
   });
 });

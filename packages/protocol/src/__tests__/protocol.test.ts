@@ -157,6 +157,9 @@ import {
   AgentMessageKindSchema,
   AgentMessageDeliverableSchema,
   AgentMessageSchema,
+  isGitInternalPathSegment,
+  normalizeSubagentWorkspaceRelativePath,
+  toSubagentWorkspaceSubdir,
   validateSubagentWorkspaceCwd,
   SpawnSubagentInputSchema,
   SendMessageInputSchema,
@@ -3773,6 +3776,79 @@ describe('@ailora/protocol ADR-0123 Stage 0.2 deep convergence contracts (adapti
         `validateSubagentWorkspaceCwd(inboundEmail: true) must reject "${emailForbidden}"`,
       ).toBe(false);
     }
+
+    // [R4-MAJOR-1]: Canonical toSubagentWorkspaceSubdir & normalizeSubagentWorkspaceRelativePath never strip leading `.` from dot-directories
+    expect(toSubagentWorkspaceSubdir('.workspace')).toBe('workspace/.workspace');
+    expect(toSubagentWorkspaceSubdir('.workspace/tools')).toBe('workspace/.workspace/tools');
+    expect(toSubagentWorkspaceSubdir('.tools')).toBe('workspace/.tools');
+    expect(toSubagentWorkspaceSubdir('.agents')).toBe('workspace/.agents');
+    expect(toSubagentWorkspaceSubdir('.plugins')).toBe('workspace/.plugins');
+    expect(toSubagentWorkspaceSubdir('.plugin-data')).toBe('workspace/.plugin-data');
+    expect(toSubagentWorkspaceSubdir('.scratch/job-1')).toBe('workspace/.scratch/job-1');
+    expect(toSubagentWorkspaceSubdir('./.scratch/job-1')).toBe('workspace/.scratch/job-1');
+    expect(toSubagentWorkspaceSubdir('workspace/.scratch/job-1')).toBe('workspace/.scratch/job-1');
+    expect(toSubagentWorkspaceSubdir('.projects/escape-link/created')).toBe(
+      'workspace/.projects/escape-link/created',
+    );
+    expect(toSubagentWorkspaceSubdir('.')).toBe('workspace');
+    expect(toSubagentWorkspaceSubdir('./')).toBe('workspace');
+    expect(toSubagentWorkspaceSubdir('./.')).toBe('workspace');
+    expect(toSubagentWorkspaceSubdir('')).toBe('workspace');
+    expect(toSubagentWorkspaceSubdir(undefined)).toBe('workspace');
+    expect(toSubagentWorkspaceSubdir(null)).toBe('workspace');
+    expect(toSubagentWorkspaceSubdir('./foo')).toBe('workspace/foo');
+    expect(toSubagentWorkspaceSubdir('././foo/bar')).toBe('workspace/foo/bar');
+    expect(toSubagentWorkspaceSubdir('.\\foo\\bar')).toBe('workspace/foo/bar');
+    expect(toSubagentWorkspaceSubdir('workspace')).toBe('workspace');
+    expect(toSubagentWorkspaceSubdir('workspace/workspace/foo')).toBe('workspace/foo');
+    expect(toSubagentWorkspaceSubdir('WORKSPACE\\workspace\\foo')).toBe('workspace/foo');
+    expect(normalizeSubagentWorkspaceRelativePath('.scratch/job-1')).toBe('.scratch/job-1');
+    expect(normalizeSubagentWorkspaceRelativePath('.')).toBe('');
+    expect(normalizeSubagentWorkspaceRelativePath('workspace/workspace/foo')).toBe('foo');
+
+    // [R4-MAJOR-2]: Reject .git internals segments in validateSubagentWorkspaceCwd & SpawnSubagentInputSchema
+    expect(isGitInternalPathSegment('.git')).toBe(true);
+    expect(isGitInternalPathSegment('.GIT')).toBe(true);
+    expect(isGitInternalPathSegment('.git.')).toBe(true);
+    expect(isGitInternalPathSegment('.github')).toBe(false);
+    expect(isGitInternalPathSegment('.gitignore')).toBe(false);
+    expect(isGitInternalPathSegment('wt')).toBe(false);
+    for (const gitForbidden of [
+      '.git',
+      '.GIT/config',
+      'workspace/.git',
+      'projects/demo/.git',
+      'projects/demo/.git/hooks',
+      'projects/demo/.GIT/hooks',
+      'workspace/workspace/projects/demo/.git/hooks',
+      'projects/demo/ .git /hooks',
+      'projects/demo/.git.',
+    ]) {
+      expect(
+        validateSubagentWorkspaceCwd(gitForbidden).ok,
+        `validateSubagentWorkspaceCwd must reject "${gitForbidden}"`,
+      ).toBe(false);
+      expect(
+        validateSubagentWorkspaceCwd(gitForbidden, { inboundEmail: true }).ok,
+        `validateSubagentWorkspaceCwd(inboundEmail: true) must reject "${gitForbidden}"`,
+      ).toBe(false);
+      expect(
+        SpawnSubagentInputSchema.safeParse({
+          goal: 'Reject .git workspace_cwd',
+          template: 'worker',
+          workspace_cwd: gitForbidden,
+        }).success,
+        `SpawnSubagentInputSchema must reject "${gitForbidden}"`,
+      ).toBe(false);
+    }
+    expect(validateSubagentWorkspaceCwd('projects/demo/.github/workflows')).toEqual({
+      ok: true,
+      canonicalRel: 'projects/demo/.github/workflows',
+    });
+    expect(validateSubagentWorkspaceCwd('runs/wt-demo-1234/wt')).toEqual({
+      ok: true,
+      canonicalRel: 'runs/wt-demo-1234/wt',
+    });
 
     const parsedSend = SendMessageInputSchema.parse({
       to: 'main',
