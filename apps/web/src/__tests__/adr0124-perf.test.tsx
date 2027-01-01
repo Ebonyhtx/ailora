@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
+import { useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CollectionItemLiveCover } from '../components/collection/CollectionLiveCovers.js';
 import { SettingsDialog } from '../components/SettingsDialog.js';
@@ -12,11 +13,12 @@ import { ailoraApi } from '../lib/api.js';
 import { getCopy } from '../lib/i18n.js';
 import {
   classifySurfaceLoadError,
+  createRetryableLazy,
   importWithRetry,
   lazyWithRetry,
   scheduleIdleSurfacePrefetch,
 } from '../lib/lazy-surface.js';
-import type { LibraryItemRecord, UserStateRecord } from '../lib/types.js';
+import type { LibraryItemRecord, ModelConfigState, UserStateRecord } from '../lib/types.js';
 import {
   getActivePreviewLoadCount,
   MAX_CONCURRENT_COVER_LOADS,
@@ -184,7 +186,7 @@ describe('ADR-0124 WS6.1: Service Worker timeout & CF Access auth-redirect cache
     expect(cfRes).toBe(cfHarness.errorResponse);
     expect(seenSignals[0]?.aborted).toBe(true);
 
-    // 2. networkFirst (navigate falls back to cached `/` on timeout)
+    // 2. networkFirst navigate preserves mode:'navigate' (no init object passed!) and still times out via Promise.race to cached `/`
     const cachedRoot = makeSwResponse({
       body: '<html>shell</html>',
       contentType: 'text/html; charset=utf-8',
@@ -197,6 +199,19 @@ describe('ADR-0124 WS6.1: Service Worker timeout & CF Access auth-redirect cache
     await vi.advanceTimersByTimeAsync(15_000);
     const nfRes = await nf.responsePromise;
     expect(nfRes.body).toBe('<html>shell</html>');
+    expect(nfHarness.fetchSpy).toHaveBeenCalledTimes(1);
+    expect(nfHarness.fetchSpy.mock.calls[0]).toHaveLength(1);
+    expect(seenSignals).toHaveLength(1);
+
+    // 2b. networkFirst non-navigate (/manifest.json) uses AbortController + { cache: 'no-cache', signal }
+    const manifestHarness = createSwHardenedHarness({ fetchImpl: hangingFetch });
+    const mf = dispatchSwFetch(manifestHarness, 'https://app.ailora.test/manifest.json', 'cors');
+    await vi.advanceTimersByTimeAsync(15_000);
+    const mfRes = await mf.responsePromise;
+    expect(mfRes).toBe(manifestHarness.errorResponse);
+    expect(manifestHarness.fetchSpy.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({ cache: 'no-cache' }),
+    );
     expect(seenSignals[1]?.aborted).toBe(true);
 
     // 3. staleWhileRevalidate (cold miss aborts and returns error response)
@@ -210,6 +225,37 @@ describe('ADR-0124 WS6.1: Service Worker timeout & CF Access auth-redirect cache
     await Promise.all(swr.waitPromises);
     expect(swrRes).toBe(swrHarness.errorResponse);
     expect(seenSignals[2]?.aborted).toBe(true);
+  });
+
+  it('BLOCK-2: completely bypasses /cdn-cgi/* Cloudflare Access endpoints without calling respondWith', () => {
+    const harness = createSwHardenedHarness({
+      fetchImpl: async () => makeSwResponse({ body: 'unexpected' }),
+    });
+    const fetchHandler = harness.listeners.get('fetch');
+    if (!fetchHandler) throw new Error('sw fetch handler missing');
+
+    for (const url of [
+      'https://app.ailora.test/cdn-cgi/access/authorized',
+      'https://app.ailora.test/cdn-cgi/access/login',
+      'https://app.ailora.test/cdn-cgi/access/logout',
+      'https://app.ailora.test/cdn-cgi/access/get-identity',
+    ]) {
+      const respondWith = vi.fn();
+      const waitUntil = vi.fn();
+      fetchHandler({
+        request: {
+          method: 'GET',
+          url,
+          mode: 'navigate',
+          headers: { has: () => false },
+        },
+        respondWith,
+        waitUntil,
+      });
+      expect(respondWith, url).not.toHaveBeenCalled();
+      expect(waitUntil, url).not.toHaveBeenCalled();
+    }
+    expect(harness.fetchSpy).not.toHaveBeenCalled();
   });
 
   it('strictly refuses caching opaqueredirect, non-2xx, and text/html (CF Access login) responses for immutable assets', async () => {
@@ -295,6 +341,7 @@ describe('ADR-0124 WS6.1: Service Worker timeout & CF Access auth-redirect cache
       'navigate',
     ).responsePromise;
     expect(navCachedRes.type).toBe('opaqueredirect');
+    expect(navCachedHarness.fetchSpy.mock.calls[0]).toHaveLength(1);
     expect(navCachedHarness.putCalls).toHaveLength(0);
 
     // Case 2: Navigate with empty cache returns opaqueredirect directly uncached
@@ -422,6 +469,122 @@ describe('ADR-0124 WS6.2: SurfaceBoundary 1-retry, 8s timeout, Esc escape & idle
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
     consoleErrSpy.mockRestore();
+  });
+
+  it('Major-6 (a): genuinely re-invokes importer on clicking 重试 after initial import failure and never remounts on parent re-renders', async () => {
+    const copy = getCopy('zh-CN');
+    const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let attempts = 0;
+    let mountCount = 0;
+
+    function RecoveredPanel({ label }: { readonly label: string }) {
+      useEffect(() => {
+        mountCount += 1;
+      }, []);
+      return <div data-testid="recovered-panel">{label}</div>;
+    }
+
+    const RetryablePanel = createRetryableLazy(
+      async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new TypeError('Failed to fetch dynamically imported module /assets/panel.js');
+        }
+        return { default: RecoveredPanel };
+      },
+      { maxRetries: 0 },
+    );
+
+    function Harness() {
+      const [label, setLabel] = useState('recovered-v1');
+      return (
+        <div>
+          <button type="button" onClick={() => setLabel('recovered-v2')}>
+            UpdateProp
+          </button>
+          <SurfaceBoundary
+            loadingLabel={copy.surfaceLoadingLabel}
+            slowHint={copy.surfaceLoadingSlowHint}
+            errorLabel={copy.surfaceLoadFailed}
+            staleErrorLabel={copy.surfaceLoadStaleFailed}
+            reloadLabel={copy.surfaceReloadBtn}
+            retryLabel={copy.surfaceRetryBtn}
+          >
+            <RetryablePanel label={label} />
+          </SurfaceBoundary>
+        </div>
+      );
+    }
+
+    render(<Harness />);
+
+    await screen.findByRole('alert');
+    expect(attempts).toBe(1);
+
+    // Click 重试 -> genuinely re-invokes importer() and renders real content
+    fireEvent.click(screen.getByRole('button', { name: copy.surfaceRetryBtn }));
+    expect((await screen.findByTestId('recovered-panel')).textContent).toBe('recovered-v1');
+    expect(attempts).toBe(2);
+    expect(mountCount).toBe(1);
+
+    // Normal parent re-renders MUST NOT remount or re-invoke importer()
+    fireEvent.click(screen.getByRole('button', { name: 'UpdateProp' }));
+    expect(screen.getByTestId('recovered-panel').textContent).toBe('recovered-v2');
+    expect(attempts).toBe(2);
+    expect(mountCount).toBe(1);
+
+    consoleErrSpy.mockRestore();
+  });
+
+  it('Major-6 (b): genuinely re-invokes importer on clicking 重试 after initial import stalls past 8s timeout', async () => {
+    vi.useFakeTimers();
+    const copy = getCopy('zh-CN');
+    let attempts = 0;
+
+    function UnstalledPanel() {
+      return <div data-testid="unstalled-panel">Loaded after stall retry</div>;
+    }
+
+    const StalledThenOk = createRetryableLazy(
+      () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise<{ default: typeof UnstalledPanel }>(() => {});
+        }
+        return Promise.resolve({ default: UnstalledPanel });
+      },
+      { maxRetries: 0 },
+    );
+
+    render(
+      <SurfaceBoundary
+        loadingLabel={copy.surfaceLoadingLabel}
+        slowHint={copy.surfaceLoadingSlowHint}
+        errorLabel={copy.surfaceLoadFailed}
+        staleErrorLabel={copy.surfaceLoadStaleFailed}
+        reloadLabel={copy.surfaceReloadBtn}
+        retryLabel={copy.surfaceRetryBtn}
+      >
+        <StalledThenOk />
+      </SurfaceBoundary>,
+    );
+
+    expect(screen.getByRole('status')).toBeTruthy();
+    expect(attempts).toBe(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(8000);
+    });
+    const retryBtn = screen.getByRole('button', { name: copy.surfaceRetryBtn });
+    fireEvent.click(retryBtn);
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(attempts).toBe(2);
+    expect(screen.getByTestId('unstalled-panel').textContent).toBe('Loaded after stall retry');
   });
 
   it('prefetches high-frequency chunks on idle and strictly skips when navigator.connection.saveData is true', async () => {
@@ -557,7 +720,9 @@ describe('ADR-0124 WS6.3: CollectionLiveCovers zero <video preload="metadata"> &
     });
 
     expect(container.querySelector('video')).toBeNull();
-    const posterImg = container.querySelector('img[src="/api/library/lib_vid_card/poster"]');
+    const posterImg = container.querySelector(
+      'img[src="/api/library/lib_vid_card/poster?v=hash_lib_vid_card"]',
+    );
     expect(posterImg).toBeTruthy();
     // Major #5 / QA #1: poster image MUST be absolutely positioned (`absolute inset-0`)
     // so the centered Play icon badge overlays cleanly without horizontal displacement.
@@ -569,9 +734,46 @@ describe('ADR-0124 WS6.3: CollectionLiveCovers zero <video preload="metadata"> &
     // Simulate 204 No Content -> img fires error -> falls back cleanly to editorial placeholder + Play icon
     fireEvent.error(posterImg!);
     expect(container.querySelector('video')).toBeNull();
-    expect(container.querySelector('img[src="/api/library/lib_vid_card/poster"]')).toBeNull();
+    expect(container.querySelector('img[src*="/poster"]')).toBeNull();
     expect(container.querySelector('img[src^="/assets/editorial/"]')).toBeTruthy();
     expect(getActivePreviewLoadCount()).toBe(0);
+
+    // Major-8: omits ?v= cleanly when content_hash is empty/missing
+    cleanup();
+    ioInstances = [];
+    const noHashItem: LibraryItemRecord = {
+      ...makeVideoItem('lib_vid_nohash'),
+      content_hash: '',
+    };
+    const noHashView = render(
+      <CollectionItemLiveCover
+        item={noHashItem}
+        kind="video"
+        cardDisplayTitle="No Hash Clip"
+        formatBadge="MP4"
+        bytesLabel="1.2 MB"
+        dateLabel="2027-01-01"
+        resolvedTheme="cotton-paper"
+        loadingLabel="加载预览…"
+        priorityIndex={0}
+      />,
+    );
+    act(() => {
+      for (const inst of ioInstances) {
+        inst.callback(
+          inst.elements.map(
+            (el) => ({ isIntersecting: true, target: el }) as IntersectionObserverEntry,
+          ),
+          {} as IntersectionObserver,
+        );
+      }
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(
+      noHashView.container.querySelector('img[src="/api/library/lib_vid_nohash/poster"]'),
+    ).toBeTruthy();
   });
 
   it('caps simultaneous in-flight cover loads at <= 4 across a 10-card grid and drains queued cards as active covers settle', async () => {
@@ -631,18 +833,40 @@ describe('ADR-0124 WS6.3: CollectionLiveCovers zero <video preload="metadata"> &
 });
 
 describe('ADR-0124 WS6.4: Settings Dialog per-tab lazy API loading', () => {
+  const HYDRATED_MODEL_CONFIG: ModelConfigState = {
+    vault_unlocked: true,
+    configured_handles: [],
+    providers_v2: {
+      version: 2,
+      providers: [],
+      assignments: { primaryModelRef: null },
+    },
+  };
+
   function SettingsLazyHarness({
     initialTab = 'appearance',
+    initialModelConfig = HYDRATED_MODEL_CONFIG,
+    initialModelConfigError = null,
   }: {
     readonly initialTab?:
       'appearance' | 'models' | 'memory' | 'security' | 'usage' | 'plugins' | 'devices';
+    readonly initialModelConfig?: ModelConfigState | null;
+    readonly initialModelConfigError?: string | null;
   }) {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
+    const [queryClient] = useState(
+      () =>
+        new QueryClient({
+          defaultOptions: { queries: { retry: false } },
+        }),
+    );
     return (
       <QueryClientProvider client={queryClient}>
-        <SettingsLazyInner queryClient={queryClient} initialTab={initialTab} />
+        <SettingsLazyInner
+          queryClient={queryClient}
+          initialTab={initialTab}
+          initialModelConfig={initialModelConfig}
+          initialModelConfigError={initialModelConfigError}
+        />
       </QueryClientProvider>
     );
   }
@@ -650,13 +874,21 @@ describe('ADR-0124 WS6.4: Settings Dialog per-tab lazy API loading', () => {
   function SettingsLazyInner({
     queryClient,
     initialTab,
+    initialModelConfig,
+    initialModelConfigError,
   }: {
     readonly queryClient: QueryClient;
     readonly initialTab:
       'appearance' | 'models' | 'memory' | 'security' | 'usage' | 'plugins' | 'devices';
+    readonly initialModelConfig: ModelConfigState | null;
+    readonly initialModelConfigError: string | null;
   }) {
     const copy = getCopy('zh-CN');
-    const invalidator = createCoalescedInvalidator(queryClient);
+    const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(initialModelConfig);
+    const [modelConfigError, setModelConfigError] = useState<string | null>(
+      initialModelConfigError,
+    );
+    const [invalidator] = useState(() => createCoalescedInvalidator(queryClient));
     const userState: UserStateRecord = {
       timezone: 'Asia/Shanghai',
       locale: 'zh-CN',
@@ -669,8 +901,10 @@ describe('ADR-0124 WS6.4: Settings Dialog per-tab lazy API loading', () => {
       liveVideoEnabled: true,
       setLiveVideoEnabled: vi.fn(),
       setAvatarConfig: vi.fn(),
-      setModelConfig: vi.fn(),
-      setModelConfigError: vi.fn(),
+      modelConfig,
+      modelConfigError,
+      setModelConfig,
+      setModelConfigError,
       applyRunnerDevicesPayload: vi.fn(),
       setLocalHostRunnerStatus: vi.fn(),
       refreshBrowserSiteStates: vi.fn(async () => undefined),
@@ -694,6 +928,10 @@ describe('ADR-0124 WS6.4: Settings Dialog per-tab lazy API loading', () => {
         >
           Open
         </button>
+        <div data-testid="model-config-state">
+          {modelConfig ? `loaded:${modelConfig.providers_v2.providers.length}` : 'missing'}|
+          {modelConfigError ?? 'ok'}
+        </div>
         {modals.settingsOpen ? (
           <SettingsDialog
             open={modals.settingsOpen}
@@ -719,7 +957,8 @@ describe('ADR-0124 WS6.4: Settings Dialog per-tab lazy API loading', () => {
             memoryPaused={false}
             devices={[]}
             latestInvite={null}
-            modelConfig={null}
+            modelConfig={modelConfig}
+            modelConfigError={modelConfigError}
             catalog={modals.bundledCatalog}
             personalVault={modals.personalVault}
             usageBreakdown={modals.usageBreakdown}
@@ -949,5 +1188,213 @@ describe('ADR-0124 WS6.4: Settings Dialog per-tab lazy API loading', () => {
       'utf8',
     );
     expect(modelsSrc).not.toContain('text-[11px]');
+  });
+
+  it('Major-10: retries getModelConfig() alongside getSettingsCatalog() when opening 设置 → 模型 after an initial failure', async () => {
+    const getSettingsCatalogSpy = vi.spyOn(ailoraApi, 'getSettingsCatalog').mockResolvedValue({
+      version: 1,
+      revision: 1,
+      templates: [],
+      models: [],
+    } as never);
+    let modelConfigAttempts = 0;
+    const recoveredConfig: ModelConfigState = {
+      vault_unlocked: true,
+      configured_handles: ['cred://openai'],
+      providers_v2: {
+        version: 2,
+        providers: [
+          {
+            id: 'prv_1',
+            name: 'OpenAI',
+            providerKind: 'openai',
+            apiProtocol: 'openai_responses',
+            credentialHandle: 'cred://openai',
+            enabled: true,
+            models: [],
+          },
+        ],
+        assignments: { primaryModelRef: null },
+      },
+    };
+    const getModelConfigSpy = vi.spyOn(ailoraApi, 'getModelConfig').mockImplementation(async () => {
+      modelConfigAttempts += 1;
+      if (modelConfigAttempts === 1) {
+        throw new Error('transient network error');
+      }
+      return recoveredConfig;
+    });
+
+    render(
+      <SettingsLazyHarness
+        initialTab="appearance"
+        initialModelConfig={null}
+        initialModelConfigError="ERR_MODEL_CONFIG_CORRUPT"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('open-settings'));
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: '模型' })).toBeTruthy();
+    });
+    expect(getModelConfigSpy).toHaveBeenCalledTimes(0);
+
+    // First switch to 模型 triggers getModelConfig() + getSettingsCatalog(), fails transiently -> clears throttle
+    fireEvent.click(screen.getByRole('tab', { name: '模型' }));
+    await waitFor(() => {
+      expect(getModelConfigSpy).toHaveBeenCalledTimes(1);
+      expect(getSettingsCatalogSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByTestId('model-config-state').textContent).toBe(
+      'missing|ERR_MODEL_CONFIG_CORRUPT',
+    );
+
+    // Switch away and back to 模型 -> retries getModelConfig(), succeeds, clears error & hydrates config
+    fireEvent.click(screen.getByRole('tab', { name: '外观' }));
+    fireEvent.click(screen.getByRole('tab', { name: '模型' }));
+    await waitFor(() => {
+      expect(getModelConfigSpy).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('model-config-state').textContent).toBe('loaded:1|ok');
+    });
+  });
+
+  it('Major-9: isolates failing and 8s-stalled lazy Settings tabs inside their own panel SurfaceBoundary, keeps other tabs interactive, and recovers on clicking 重试', async () => {
+    const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const copy = getCopy('zh-CN');
+    const baseSettingsProps = {
+      open: true,
+      initialTab: 'appearance' as const,
+      copy,
+      themePref: 'cotton-paper' as const,
+      locale: 'zh-CN' as const,
+      uiPrefs: {
+        font_scale: 'comfortable' as const,
+        motion_intensity: 'full' as const,
+        quiet_hours_enabled: false,
+        quiet_hours_start: '23:00',
+        quiet_hours_end: '07:30',
+        proactive_reminders_enabled: true,
+        max_proactive_per_day: 3,
+        heartbeat_enabled: true,
+        heartbeat_checks_per_day: 3,
+        auto_approve_personality_edits: true,
+        show_receipt_entry: false,
+      },
+      liveVideoEnabled: true,
+      memoryPaused: false,
+      devices: [] as const,
+      latestInvite: null,
+      modelConfig: HYDRATED_MODEL_CONFIG,
+      onClose: vi.fn(),
+      onSelectTheme: vi.fn(),
+      onSelectLocale: vi.fn(async () => undefined),
+      onPatchUiPrefs: vi.fn(async () => undefined),
+      onToggleLiveVideo: vi.fn(async () => undefined),
+      onToggleMemoryPaused: vi.fn(async () => undefined),
+      onCreateInvite: vi.fn(async () => undefined),
+      onRevokeDevice: vi.fn(async () => undefined),
+      onSaveModelConfig: vi.fn(async () => undefined),
+      onTestModel: vi.fn(async () => ({ ok: true })),
+      onExportBackup: vi.fn(async () => undefined),
+      onRestoreBackup: vi.fn(async () => undefined),
+    };
+
+    try {
+      // Part A: Failing lazy Usage tab stays isolated, lets user switch to 外观 cleanly, and recovers on 重试
+      vi.resetModules();
+      let usageAttempts = 0;
+      vi.doMock('../components/settings/UsageSection.js', () => {
+        usageAttempts += 1;
+        if (usageAttempts <= 2) {
+          throw new TypeError(
+            'Failed to fetch dynamically imported module /assets/UsageSection.js',
+          );
+        }
+        return {
+          UsageSection: () => <div data-testid="usage-tab-recovered">Usage Recovered</div>,
+        };
+      });
+      const { SettingsDialog: IsolatedSettingsDialog } =
+        await import('../components/SettingsDialog.js');
+
+      render(<IsolatedSettingsDialog {...baseSettingsProps} />);
+
+      // Select 用量 -> fails inside #settings-panel-usage without unmounting SettingsDialog
+      fireEvent.click(screen.getByRole('tab', { name: '用量' }));
+      const usagePanel = document.getElementById('settings-panel-usage')!;
+      await within(usagePanel).findByRole('alert');
+      expect(screen.getByRole('dialog')).toBeTruthy();
+
+      // Switch to 外观 cleanly -> Appearance tab stays alive and interactive
+      fireEvent.click(screen.getByRole('tab', { name: '外观' }));
+      const appearancePanel = document.getElementById('settings-panel-appearance')!;
+      expect(appearancePanel.hidden).toBe(false);
+      expect(usagePanel.hidden).toBe(true);
+
+      // Switch back to 用量 -> click 重试 -> genuinely re-imports and renders real content
+      fireEvent.click(screen.getByRole('tab', { name: '用量' }));
+      fireEvent.click(within(usagePanel).getByRole('button', { name: copy.surfaceRetryBtn }));
+      expect((await within(usagePanel).findByTestId('usage-tab-recovered')).textContent).toBe(
+        'Usage Recovered',
+      );
+      expect(usageAttempts).toBeGreaterThanOrEqual(3);
+
+      cleanup();
+
+      // Part B: 8s-stalled lazy Plugins tab shows slowHint + 重试 inside its panel, lets user switch tabs, and recovers on 重试
+      vi.useFakeTimers();
+      vi.resetModules();
+      let pluginsAttempts = 0;
+      let rejectStalledPlugins: ((err: Error) => void) | undefined;
+      vi.doMock('../components/settings/PluginsSection.js', () => {
+        pluginsAttempts += 1;
+        if (pluginsAttempts === 1) {
+          return new Promise((_resolve, reject) => {
+            rejectStalledPlugins = reject;
+          });
+        }
+        return {
+          PluginsSection: () => <div data-testid="plugins-tab-recovered">Plugins Recovered</div>,
+        };
+      });
+      const { SettingsDialog: StalledSettingsDialog } =
+        await import('../components/SettingsDialog.js');
+
+      render(<StalledSettingsDialog {...baseSettingsProps} />);
+
+      fireEvent.click(screen.getByRole('tab', { name: '插件' }));
+      const pluginsPanel = document.getElementById('settings-panel-plugins')!;
+      expect(within(pluginsPanel).getByRole('status')).toBeTruthy();
+
+      await act(async () => {
+        vi.advanceTimersByTime(8000);
+      });
+      expect(within(pluginsPanel).getByText(copy.surfaceLoadingSlowHint)).toBeTruthy();
+
+      // Can switch away to 外观 while 插件 is stalled, then return and click 重试
+      fireEvent.click(screen.getByRole('tab', { name: '外观' }));
+      expect(document.getElementById('settings-panel-appearance')!.hidden).toBe(false);
+
+      fireEvent.click(screen.getByRole('tab', { name: '插件' }));
+      // Stalled request aborts (e.g. SW timeout) and clicking 重试 re-invokes the importer cleanly
+      rejectStalledPlugins?.(new TypeError('Failed to fetch dynamically imported module'));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      fireEvent.click(within(pluginsPanel).getByRole('button', { name: copy.surfaceRetryBtn }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+
+      expect(within(pluginsPanel).getByTestId('plugins-tab-recovered').textContent).toBe(
+        'Plugins Recovered',
+      );
+      expect(pluginsAttempts).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.doUnmock('../components/settings/UsageSection.js');
+      vi.doUnmock('../components/settings/PluginsSection.js');
+      vi.resetModules();
+      consoleErrSpy.mockRestore();
+    }
   });
 });

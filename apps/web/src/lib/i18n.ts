@@ -192,8 +192,6 @@ export interface CopyBundle {
   readonly languageTitle: string;
   readonly liveAvatarTitle: string;
   readonly memoryPauseTitle: string;
-  readonly heartbeatTitle: string;
-  readonly heartbeatDesc: string;
   readonly turnErrorCopy: Readonly<Record<TurnErrorCode, string>>;
   readonly turnErrorRetryHint: string;
   readonly systemNoticeCopy: Readonly<Record<SystemNoticeCode, string>>;
@@ -719,9 +717,6 @@ const ZH: CopyBundle = {
   languageTitle: '语言',
   liveAvatarTitle: '动态桌面肖像',
   memoryPauseTitle: '暂缓记下新的日常细节',
-  heartbeatTitle: '主动联系',
-  heartbeatDesc:
-    '每天固定的早、中、晚三个时段安静看一眼，聊完安静十五分钟后回望一次；「主动提醒」也开着才会做普通巡视与回望。',
   turnErrorCopy: {
     turn_response_invalid: '这次回复没能整理成可用的内容，暂时没有写入对话。',
     model_unavailable: '模型暂时不可用，回复没有生成。',
@@ -1343,9 +1338,6 @@ const EN: CopyBundle = {
   languageTitle: 'Language',
   liveAvatarTitle: 'Living portrait',
   memoryPauseTitle: 'Pause recording new details',
-  heartbeatTitle: 'Proactive check-ins',
-  heartbeatDesc:
-    'Looks quietly each morning, midday, and evening, and reflects once fifteen minutes after a conversation settles; ordinary check-ins and reflections also require Proactive reminders to be on.',
   turnErrorCopy: {
     turn_response_invalid:
       'This reply could not be put together cleanly, so nothing was added to the conversation.',

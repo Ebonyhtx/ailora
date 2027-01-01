@@ -1,4 +1,29 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
+import {
+  createContext,
+  createElement,
+  lazy,
+  useContext,
+  type ComponentProps,
+  type ComponentType,
+  type LazyExoticComponent,
+} from 'react';
+
+let nextSurfaceRetryToken = 1;
+
+/**
+ * Allocates a unique generation token for `SurfaceBoundary` mounts and explicit user retries.
+ */
+export function allocateSurfaceRetryToken(): number {
+  const token = nextSurfaceRetryToken;
+  nextSurfaceRetryToken += 1;
+  return token;
+}
+
+/**
+ * Carries the active `SurfaceBoundary` retry generation token so retryable lazy surfaces
+ * instantiate a fresh `React.lazy` boundary on user retry or remount after failure/stall.
+ */
+export const SurfaceRetryContext = createContext<number>(0);
 
 export interface LazyRetryOptions {
   /** Number of automatic retries after the initial dynamic import failure (default 1). */
@@ -88,15 +113,67 @@ export async function importWithRetry<T>(
 }
 
 /**
- * Wraps `React.lazy` with bounded 1-retry + backoff so transient WAN hiccups recover
- * seamlessly before hitting `SurfaceBoundary`.
+ * Creates a genuinely retryable lazy surface component backed by `SurfaceRetryContext`.
+ *
+ * Unlike a raw module-level `React.lazy(...)` singleton (which permanently caches rejected
+ * or stalled promises), each `SurfaceBoundary` retry generation receives a fresh `React.lazy`
+ * instance memoized by generation token so:
+ * - Normal re-renders NEVER remount or re-invoke `importer()`.
+ * - Clicking Retry after a failure or 8s stall (or closing & reopening a failed surface)
+ *   genuinely re-invokes `importer()`.
+ * - Once resolved, future mounts reuse the resolved lazy component synchronously without flicker.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches React.lazy's ComponentType<any> constraint
+export function createRetryableLazy<T extends ComponentType<any>>(
+  importer: () => Promise<{ readonly default: T }>,
+  options?: LazyRetryOptions,
+): ComponentType<ComponentProps<T>> {
+  let resolvedLazy: LazyExoticComponent<T> | null = null;
+  let latestToken = -1;
+  const lazyByToken = new Map<number, LazyExoticComponent<T>>();
+
+  const RetryableLazy: ComponentType<ComponentProps<T>> = (props) => {
+    const token = useContext(SurfaceRetryContext);
+    const existing = lazyByToken.get(token);
+    if (existing) {
+      return createElement(existing, props);
+    }
+    if (resolvedLazy !== null) {
+      return createElement(resolvedLazy, props);
+    }
+    latestToken = token;
+    if (lazyByToken.size >= 32) {
+      const oldestKey = lazyByToken.keys().next().value;
+      if (oldestKey !== undefined) {
+        lazyByToken.delete(oldestKey);
+      }
+    }
+    const created = lazy(() =>
+      importWithRetry(importer, options).then((mod) => {
+        if (resolvedLazy === null && token === latestToken && mod && mod.default) {
+          resolvedLazy = created;
+        }
+        return mod;
+      }),
+    );
+    lazyByToken.set(token, created);
+    return createElement(created, props);
+  };
+
+  RetryableLazy.displayName = 'RetryableLazy';
+  return RetryableLazy;
+}
+
+/**
+ * Alias for `createRetryableLazy` with bounded 1-retry + backoff so transient WAN hiccups
+ * recover seamlessly before hitting `SurfaceBoundary` and explicit retries genuinely re-fetch.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches React.lazy's ComponentType<any> constraint
 export function lazyWithRetry<T extends ComponentType<any>>(
   importer: () => Promise<{ readonly default: T }>,
   options?: LazyRetryOptions,
-): LazyExoticComponent<T> {
-  return lazy(() => importWithRetry(importer, options));
+): ComponentType<ComponentProps<T>> {
+  return createRetryableLazy(importer, options);
 }
 
 export function isDataSaverEnabled(): boolean {

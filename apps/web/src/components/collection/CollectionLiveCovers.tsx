@@ -177,7 +177,10 @@ export function CollectionItemLiveCover({
   const usesOfficePreview = kind === 'document';
   const previewVersion = `${item.content_hash ?? ''}:${item.bytes}:${item.title}`;
   const rawUrl = `/api/library/${encodeURIComponent(item.id)}/raw`;
-  const posterUrl = `/api/library/${encodeURIComponent(item.id)}/poster`;
+  const posterVersion = item.content_hash?.trim();
+  const posterUrl = `/api/library/${encodeURIComponent(item.id)}/poster${
+    posterVersion ? `?v=${encodeURIComponent(posterVersion)}` : ''
+  }`;
 
   useEffect(() => {
     setMediaReady(false);

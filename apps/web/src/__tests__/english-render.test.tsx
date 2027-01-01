@@ -76,7 +76,7 @@ describe('English (en-US) rendering (ADR-0068)', () => {
     expect(
       screen.getByRole('switch', { name: copy.settings.appearance.receiptEntryTitle }),
     ).toBeTruthy();
-    expect(screen.queryByRole('switch', { name: copy.models.familiarSwitchAria })).toBeNull();
+    expect(screen.queryByRole('switch', { name: /know you|proactive/i })).toBeNull();
     expect(document.body.textContent).not.toMatch(/让 Ailora|主动联系|记忆与熟悉|[\u3400-\u9fff]/);
   });
 
@@ -438,17 +438,12 @@ describe('English (en-US) rendering (ADR-0068)', () => {
     const security = render(
       <SecuritySection
         locale="en-US"
-        approvalPolicy={{
-          web_fetch: 'ask',
-          external_message: 'always_ask',
-          payment_and_delete: 'always_once',
-        }}
         authorizations={[]}
         personalVault={{ vault_unlocked: true, items: [] }}
         onNotify={vi.fn()}
       />,
     );
-    expect(security.container.textContent).not.toContain(copy.settings.security.webReadingTitle);
+    expect(security.container.textContent).not.toContain('Automatic web reading');
     expect(security.container.textContent).toContain(
       copy.settings.security.allowedCapabilitiesTitle,
     );

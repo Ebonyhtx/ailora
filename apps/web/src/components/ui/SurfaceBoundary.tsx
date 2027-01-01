@@ -7,7 +7,11 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { classifySurfaceLoadError } from '../../lib/lazy-surface.js';
+import {
+  allocateSurfaceRetryToken,
+  classifySurfaceLoadError,
+  SurfaceRetryContext,
+} from '../../lib/lazy-surface.js';
 import { SurfaceFallback } from './SurfaceFallback.js';
 
 interface ErrorBoundaryProps {
@@ -157,47 +161,50 @@ export function SurfaceBoundary({
   onClose,
   slowTimeoutMs,
 }: SurfaceBoundaryProps) {
-  const [retryGeneration, setRetryGeneration] = useState(0);
+  const [retryToken, setRetryToken] = useState<number>(() => allocateSurfaceRetryToken());
 
   const bumpRetry = useCallback(() => {
-    setRetryGeneration((prev) => prev + 1);
+    setRetryToken(() => allocateSurfaceRetryToken());
   }, []);
 
   return (
-    <SilentErrorBoundary
-      renderFallback={(error, reset) => (
-        <SurfaceErrorView
-          error={error}
-          errorLabel={errorLabel}
-          staleErrorLabel={staleErrorLabel}
-          reloadLabel={reloadLabel}
-          retryLabel={retryLabel}
-          closeLabel={closeLabel}
-          overlay={overlay}
-          onRetry={() => {
-            setRetryGeneration((prev) => prev + 1);
-            reset();
-          }}
-          onClose={onClose}
-        />
-      )}
-    >
-      <Suspense
-        fallback={
-          <SurfaceFallback
-            label={loadingLabel}
-            overlay={overlay}
-            slowHint={slowHint}
+    <SurfaceRetryContext.Provider value={retryToken}>
+      <SilentErrorBoundary
+        renderFallback={(error, reset) => (
+          <SurfaceErrorView
+            error={error}
+            errorLabel={errorLabel}
+            staleErrorLabel={staleErrorLabel}
+            reloadLabel={reloadLabel}
             retryLabel={retryLabel}
             closeLabel={closeLabel}
-            onRetry={bumpRetry}
+            overlay={overlay}
+            onRetry={() => {
+              setRetryToken(() => allocateSurfaceRetryToken());
+              reset();
+            }}
             onClose={onClose}
-            slowTimeoutMs={slowTimeoutMs}
           />
-        }
+        )}
       >
-        <Fragment key={retryGeneration}>{children}</Fragment>
-      </Suspense>
-    </SilentErrorBoundary>
+        <Suspense
+          fallback={
+            <SurfaceFallback
+              key={retryToken}
+              label={loadingLabel}
+              overlay={overlay}
+              slowHint={slowHint}
+              retryLabel={retryLabel}
+              closeLabel={closeLabel}
+              onRetry={bumpRetry}
+              onClose={onClose}
+              slowTimeoutMs={slowTimeoutMs}
+            />
+          }
+        >
+          <Fragment key={retryToken}>{children}</Fragment>
+        </Suspense>
+      </SilentErrorBoundary>
+    </SurfaceRetryContext.Provider>
   );
 }

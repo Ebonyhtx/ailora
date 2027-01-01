@@ -66,6 +66,34 @@ function fetchWithTimeout(request, init, timeoutMs = FETCH_TIMEOUT_MS) {
     });
 }
 
+// Per WHATWG Fetch, passing any non-empty init ({ cache } or { signal }) to fetch(request)
+// downgrades request.mode from 'navigate' to 'same-origin' (Sec-Fetch-Mode: same-origin),
+// which breaks Cloudflare Access 302 login detection. For top-level navigations, call
+// fetch(request) with zero init arguments and apply timeout via Promise.race.
+function fetchNavigateWithTimeout(request, timeoutMs = FETCH_TIMEOUT_MS) {
+  if (typeof setTimeout !== 'function') {
+    return fetch(request);
+  }
+  let timerId;
+  const clearTimer = () => {
+    if (timerId !== undefined && typeof clearTimeout === 'function') {
+      clearTimeout(timerId);
+      timerId = undefined;
+    }
+  };
+  const fetchPromise = Promise.resolve().then(() => fetch(request));
+  // Attach a no-op rejection handler so late network failures after a timeout never emit
+  // unhandled rejections.
+  fetchPromise.catch(() => undefined);
+  const timeoutPromise = new Promise((_resolve, reject) => {
+    timerId = setTimeout(() => {
+      timerId = undefined;
+      reject(new Error('Navigation fetch timed out'));
+    }, timeoutMs);
+  });
+  return Promise.race([fetchPromise, timeoutPromise]).finally(clearTimer);
+}
+
 function createPrecacheRequest(url) {
   const pathname = new URL(url, self.location.origin).pathname;
   // Reuse the browser HTTP cache for content-hashed build assets and preloaded static media
@@ -184,7 +212,10 @@ async function networkFirst(request, fallbackUrl, options) {
   const rejectHtmlAsset = Boolean(options && options.rejectHtmlAsset);
   const cache = await caches.open(CACHE_NAME);
   try {
-    const response = await fetchWithTimeout(request, { cache: 'no-cache' });
+    const response =
+      request && request.mode === 'navigate'
+        ? await fetchNavigateWithTimeout(request)
+        : await fetchWithTimeout(request, { cache: 'no-cache' });
     if (!response) {
       const cached = await cache.match(request);
       if (cached && (!rejectHtmlAsset || isCacheableAssetResponse(cached))) {
@@ -234,9 +265,10 @@ async function networkFirst(request, fallbackUrl, options) {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  if (request.method !== 'GET') return;
-
   const url = new URL(request.url);
+  // ADR-0124 BLOCK-2: Never intercept Cloudflare Zero Trust Access endpoints (/cdn-cgi/*).
+  if (url.pathname.startsWith('/cdn-cgi/')) return;
+  if (request.method !== 'GET') return;
   if (url.origin !== self.location.origin) return;
   if (
     url.pathname === '/bundle-preview' ||

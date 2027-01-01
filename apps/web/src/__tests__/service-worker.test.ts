@@ -173,6 +173,10 @@ describe('service worker caching and bypass hygiene', () => {
     expect(() => fetchHandler(rangeEvent)).not.toThrow();
 
     for (const url of [
+      'https://app.ailora.test/cdn-cgi/access/authorized',
+      'https://app.ailora.test/cdn-cgi/access/login',
+      'https://app.ailora.test/cdn-cgi/access/logout',
+      'https://app.ailora.test/cdn-cgi/access/get-identity',
       'https://app.ailora.test/api/boards',
       'https://app.ailora.test/ws',
       'https://app.ailora.test/ws/stream',
@@ -185,7 +189,7 @@ describe('service worker caching and bypass hygiene', () => {
         request: {
           method: 'GET',
           url,
-          mode: 'cors',
+          mode: url.includes('/cdn-cgi/') ? 'navigate' : 'cors',
           headers: { has: () => false },
         },
         respondWith: () => {
@@ -200,6 +204,35 @@ describe('service worker caching and bypass hygiene', () => {
 
     expect(harness.getCacheOpened()).toBe(0);
     expect(harness.fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('BLOCK-2: preserves request.mode === navigate by forwarding fetch(request) with zero init object', async () => {
+    const harness = createSwHarness({
+      fetchImpl: async () => makeMockResponse('<html>app-shell</html>', true, 'basic'),
+    });
+    const fetchHandler = harness.listeners.get('fetch');
+    if (!fetchHandler) throw new Error('service worker fetch listener missing');
+
+    const navRequest = {
+      method: 'GET',
+      url: 'https://app.ailora.test/',
+      mode: 'navigate',
+      headers: { has: () => false },
+    };
+    const captured: { responsePromise?: Promise<MockResponse> } = {};
+    fetchHandler({
+      request: navRequest,
+      respondWith: (promise: Promise<MockResponse>) => {
+        captured.responsePromise = promise;
+      },
+      waitUntil: () => undefined,
+    });
+
+    const response = await captured.responsePromise;
+    expect(response?.body).toBe('<html>app-shell</html>');
+    expect(harness.fetchSpy).toHaveBeenCalledTimes(1);
+    expect(harness.fetchSpy.mock.calls[0]).toHaveLength(1);
+    expect(harness.fetchSpy.mock.calls[0]?.[0]).toBe(navRequest);
   });
 
   it('install precache avoids cache:reload for hashed static assets and preloaded companion poster while revalidating entry URLs', async () => {

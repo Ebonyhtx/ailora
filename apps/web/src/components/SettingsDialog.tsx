@@ -1,9 +1,9 @@
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { ThemePreference } from '@ailora/design-tokens';
 import type { CopyBundle } from '../lib/i18n.js';
 import { getSettingsCopy } from '../lib/copy/settings-bundle.js';
-import { lazyWithRetry } from '../lib/lazy-surface.js';
+import { createRetryableLazy } from '../lib/lazy-surface.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';
 import type {
   ApiProtocol,
@@ -40,36 +40,35 @@ import type {
   UiPrefs,
   UsageBreakdownPayload,
   UsageRange,
-  VaultCredentialsPayload,
 } from '../lib/types.js';
 import { AppearanceSection } from './settings/AppearanceSection.js';
 import { MemoryRhythmSection } from './settings/MemoryRhythmSection.js';
 import { SettingsShell } from './settings/SettingsShell.js';
 import type { PatchDirectMcpInput } from './settings/plugins/McpServersCard.js';
 import { Empty } from './ui/Empty.js';
-import { SurfaceFallback } from './ui/SurfaceFallback.js';
+import { SurfaceBoundary } from './ui/SurfaceBoundary.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 
 export const prefetchModelsSection = () => import('./settings/ModelsSection.js');
 export const prefetchUsageSection = () => import('./settings/UsageSection.js');
 
-const DeviceDataSection = lazyWithRetry(() =>
+const DeviceDataSection = createRetryableLazy(() =>
   import('./settings/DeviceDataSection.js').then((module) => ({
     default: module.DeviceDataSection,
   })),
 );
-const ModelsSection = lazyWithRetry(() =>
+const ModelsSection = createRetryableLazy(() =>
   prefetchModelsSection().then((module) => ({ default: module.ModelsSection })),
 );
-const SecuritySection = lazyWithRetry(() =>
+const SecuritySection = createRetryableLazy(() =>
   import('./settings/SecuritySection.js').then((module) => ({
     default: module.SecuritySection,
   })),
 );
-const UsageSection = lazyWithRetry(() =>
+const UsageSection = createRetryableLazy(() =>
   prefetchUsageSection().then((module) => ({ default: module.UsageSection })),
 );
-const PluginsSection = lazyWithRetry(() =>
+const PluginsSection = createRetryableLazy(() =>
   import('./settings/PluginsSection.js').then((module) => ({ default: module.PluginsSection })),
 );
 import { filterSettingsTabs, type SettingsTabId } from './settings/search-index.js';
@@ -97,7 +96,6 @@ export interface SettingsDialogProps {
   readonly modelConfig: ModelConfigState | null;
   readonly modelConfigError?: string | null | undefined;
   readonly catalog?: BundledCatalogPayload | null | undefined;
-  readonly vaultCredentials?: VaultCredentialsPayload | null | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
   readonly browserSiteStates?: readonly BrowserSiteStateRecord[] | undefined;
   readonly onDeleteBrowserSiteState?: ((id: string) => Promise<void>) | undefined;
@@ -441,9 +439,18 @@ export function SettingsDialog({
         className="space-y-5"
       >
         {visitedTabs.has(tab) ? (
-          <Suspense fallback={<SurfaceFallback label={copy.surfaceLoadingLabel} />}>
+          <SurfaceBoundary
+            loadingLabel={copy.surfaceLoadingLabel}
+            slowHint={copy.surfaceLoadingSlowHint}
+            errorLabel={copy.surfaceLoadFailed}
+            staleErrorLabel={copy.surfaceLoadStaleFailed}
+            reloadLabel={copy.surfaceReloadBtn}
+            retryLabel={copy.surfaceRetryBtn}
+            closeLabel={copy.closeLabel}
+            onClose={onClose}
+          >
             {node}
-          </Suspense>
+          </SurfaceBoundary>
         ) : null}
       </div>
     );

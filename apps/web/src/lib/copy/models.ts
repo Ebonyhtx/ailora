@@ -193,12 +193,6 @@ export interface ModelsCopy {
   readonly contextStatusLoading: string;
 
   // Memory rhythm section
-  readonly familiarOnTitle: string;
-  readonly familiarOnBody: string;
-  readonly familiarOnConfirm: string;
-  readonly familiarOffTitle: string;
-  readonly familiarOffBody: string;
-  readonly familiarOffConfirm: string;
   readonly memoryPauseOnTitle: string;
   readonly memoryPauseOnBody: string;
   readonly memoryPauseOnConfirm: string;
@@ -207,26 +201,7 @@ export interface ModelsCopy {
   readonly memoryResumeConfirm: string;
   readonly memoryCardEyebrow: string;
   readonly memoryCardTitle: string;
-  readonly familiarRowTitle: string;
-  readonly familiarRowDesc: string;
-  readonly familiarSwitchAria: string;
   readonly memoryPauseRowDesc: string;
-  readonly proactiveCardEyebrow: string;
-  readonly proactiveCardTitle: string;
-  readonly proactiveRemindersTitle: string;
-  readonly proactiveRemindersDesc: string;
-  readonly proactiveOnTitle: string;
-  readonly proactiveOnBody: string;
-  readonly proactiveOnConfirm: string;
-  readonly proactiveOffTitle: string;
-  readonly proactiveOffBody: string;
-  readonly proactiveOffConfirm: string;
-  readonly heartbeatOnTitle: string;
-  readonly heartbeatOnBody: string;
-  readonly heartbeatOnConfirm: string;
-  readonly heartbeatOffTitle: string;
-  readonly heartbeatOffBody: string;
-  readonly heartbeatOffConfirm: string;
 
   // Usage section
   readonly usageTitle: string;
@@ -549,14 +524,6 @@ export const MODELS_ZH: ModelsCopy = {
   contextStatusLoading: '正在读取上下文状态…',
 
   // Memory rhythm section
-  familiarOnTitle: '让她慢慢熟悉你？',
-  familiarOnBody:
-    '相处里了解到的你，会直接写进「关于你」「心性」和「自述」，不再每次都递卡片确认。「记忆」照常更新。',
-  familiarOnConfirm: '确认开启',
-  familiarOffTitle: '先停下「慢慢熟悉你」？',
-  familiarOffBody:
-    '关闭后，改动「关于你」「心性」或「自述」前会先递卡片等你点头。已经写下的内容都会原样留着。',
-  familiarOffConfirm: '确认关闭',
   memoryPauseOnTitle: '暂缓记下新的日常细节？',
   memoryPauseOnBody: '开启后，新的日常细节先不记录；已经记住的事与手稿都会原样留着。',
   memoryPauseOnConfirm: '确认开启',
@@ -565,30 +532,7 @@ export const MODELS_ZH: ModelsCopy = {
   memoryResumeConfirm: '确认恢复',
   memoryCardEyebrow: '相处',
   memoryCardTitle: '记忆与出处',
-  familiarRowTitle: '让 Ailora 慢慢熟悉你',
-  familiarRowDesc: '相处里了解到的你，会直接写进手稿，不必次次先问。',
-  familiarSwitchAria: '让 Ailora 慢慢熟悉你',
   memoryPauseRowDesc: '先不记下新的日常细节；删除对话不会抹掉已经记住的事。',
-  proactiveCardEyebrow: '主动',
-  proactiveCardTitle: '主动提醒与主动联系',
-  proactiveRemindersTitle: '主动提醒',
-  proactiveRemindersDesc:
-    '需要你知道的进展、定时任务结果和到期提示，可以主动递到对话里；关闭后这些普通提醒不再推送，主动联系也不再做普通巡视与回望。',
-  proactiveOnTitle: '开启「主动提醒」？',
-  proactiveOnBody:
-    '开启后，需要你知道的进展、提醒和到期提示可以主动递到对话里。审批和等你确认的卡片本来就会照常出现。',
-  proactiveOnConfirm: '确认开启',
-  proactiveOffTitle: '关闭「主动提醒」？',
-  proactiveOffBody:
-    '关闭后，普通的主动提醒、定时任务结果和到期提示不再主动递到对话里；主动联系也不会再做普通的定时巡视与回望，只保留审批和等你确认卡片的兜底提醒。你亲口设的提醒、审批和等你确认的卡片仍会照常出现。',
-  proactiveOffConfirm: '确认关闭',
-  heartbeatOnTitle: '开启「主动联系」？',
-  heartbeatOnBody:
-    '开启且「主动提醒」也开启时，每天早、中、晚三个时段会安静看一眼，聊完安静十五分钟后也会回望一次；发现值得说的事才会递到对话里。',
-  heartbeatOnConfirm: '确认开启',
-  heartbeatOffTitle: '关闭「主动联系」？',
-  heartbeatOffBody: '关闭后，不再定时巡视或回望；审批和等你确认的卡片仍会照常提醒。',
-  heartbeatOffConfirm: '确认关闭',
 
   // Usage section
   usageTitle: '用量概览',
@@ -924,14 +868,6 @@ export const MODELS_EN: ModelsCopy = {
   contextStatusLoading: 'Loading context status...',
 
   // Memory rhythm section
-  familiarOnTitle: 'Let Ailora know you over time?',
-  familiarOnBody:
-    'What she learns about you will be written straight into “About You”, “Temperament”, and “Self”, without a card each time.',
-  familiarOnConfirm: 'Turn on',
-  familiarOffTitle: 'Pause getting to know you?',
-  familiarOffBody:
-    'Changes to “About You”, “Temperament”, or “Self” will ask with a card first. What is already written stays as it is.',
-  familiarOffConfirm: 'Turn off',
   memoryPauseOnTitle: 'Pause recording new details?',
   memoryPauseOnBody:
     'New daily details stay unrecorded for now. Existing memories and notes remain untouched.',
@@ -942,32 +878,8 @@ export const MODELS_EN: ModelsCopy = {
   memoryResumeConfirm: 'Resume',
   memoryCardEyebrow: 'Company',
   memoryCardTitle: 'Memory & receipts',
-  familiarRowTitle: 'Know you over time',
-  familiarRowDesc: 'What she learns can settle quietly into your notes without asking each time.',
-  familiarSwitchAria: 'Let Ailora get to know you',
   memoryPauseRowDesc:
     'Stop recording new daily details. Deleting a chat never erases saved memories.',
-  proactiveCardEyebrow: 'Proactive',
-  proactiveCardTitle: 'Reminders & check-ins',
-  proactiveRemindersTitle: 'Proactive reminders',
-  proactiveRemindersDesc:
-    'Updates, scheduled results, and expiry notices that need you can be pushed into the conversation; off stops these routine pushes and pauses ordinary proactive check-ins and reflections.',
-  proactiveOnTitle: 'Turn on proactive reminders?',
-  proactiveOnBody:
-    'Updates, reminders, and expiry notices that need you can be brought into the conversation. Approval and confirmation cards appear either way.',
-  proactiveOnConfirm: 'Turn on',
-  proactiveOffTitle: 'Turn off proactive reminders?',
-  proactiveOffBody:
-    'Routine reminders, scheduled results, and expiry notices will no longer be pushed into the conversation; proactive check-ins also stop ordinary scheduled check-ins and reflections, keeping only fallback checks for approvals and confirmation cards. Reminders you asked for, approvals, and confirmation cards still appear.',
-  proactiveOffConfirm: 'Turn off',
-  heartbeatOnTitle: 'Turn on proactive check-ins?',
-  heartbeatOnBody:
-    'When this and Proactive reminders are both on, Ailora quietly looks in each morning, midday, and evening, and once fifteen minutes after a conversation settles; she speaks only when something worth raising turns up.',
-  heartbeatOnConfirm: 'Turn on',
-  heartbeatOffTitle: 'Turn off proactive check-ins?',
-  heartbeatOffBody:
-    'Scheduled check-ins and quiet reflections stop. Approvals and confirmation cards still appear as usual.',
-  heartbeatOffConfirm: 'Turn off',
 
   // Usage section
   usageTitle: 'Usage Overview',

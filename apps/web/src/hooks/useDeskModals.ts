@@ -7,7 +7,7 @@ import {
   type SetStateAction,
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ailoraApi } from '../lib/api.js';
+import { ailoraApi, ApiRequestError } from '../lib/api.js';
 import { PENDING_SENDS_STORAGE_KEY, SPLIT_LEFT_STORAGE_KEY } from '../lib/pending-sends.js';
 import {
   FONT_SCALE_STORAGE_KEY,
@@ -63,6 +63,8 @@ export interface UseDeskModalsOptions {
   readonly liveVideoEnabled: boolean;
   readonly setLiveVideoEnabled: Dispatch<SetStateAction<boolean>>;
   readonly setAvatarConfig: Dispatch<SetStateAction<CharacterAvatarConfig | undefined>>;
+  readonly modelConfig?: ModelConfigState | null | undefined;
+  readonly modelConfigError?: string | null | undefined;
   readonly setModelConfig: Dispatch<SetStateAction<ModelConfigState | null>>;
   readonly setModelConfigError: Dispatch<SetStateAction<string | null>>;
   readonly applyRunnerDevicesPayload: (payload: RunnerDevicesPayload) => void;
@@ -95,6 +97,8 @@ export function useDeskModals({
   liveVideoEnabled,
   setLiveVideoEnabled,
   setAvatarConfig,
+  modelConfig = null,
+  modelConfigError = null,
   setModelConfig,
   setModelConfigError,
   applyRunnerDevicesPayload,
@@ -120,6 +124,10 @@ export function useDeskModals({
   const [openDocKey, setOpenDocKey] = useState<IdentityDocRecord['doc_key'] | null>(null);
   const [receiptMessageId, setReceiptMessageId] = useState<string | null>(null);
   const settingsTabFetchedAtRef = useRef<Map<SettingsTab, number>>(new Map());
+  const modelConfigRef = useRef<ModelConfigState | null>(modelConfig);
+  modelConfigRef.current = modelConfig;
+  const modelConfigErrorRef = useRef<string | null>(modelConfigError);
+  modelConfigErrorRef.current = modelConfigError;
 
   // Settings-scoped data
   const [latestInvite, setLatestInvite] = useState<PairingInvitePayload | null>(null);
@@ -254,14 +262,32 @@ export function useDeskModals({
         case 'appearance':
           // Appearance relies exclusively on already-hydrated bootstrap state (0 extra requests).
           return;
-        case 'models':
-          void ailoraApi
-            .getSettingsCatalog()
-            .then((c) => setBundledCatalog(c))
-            .catch(() => {
-              settingsTabFetchedAtRef.current.delete('models');
-            });
+        case 'models': {
+          const tasks: Promise<unknown>[] = [
+            ailoraApi.getSettingsCatalog().then((c) => setBundledCatalog(c)),
+          ];
+          if (!modelConfigRef.current || Boolean(modelConfigErrorRef.current)) {
+            tasks.push(
+              ailoraApi
+                .getModelConfig()
+                .then((cfg) => {
+                  setModelConfig(cfg);
+                  setModelConfigError(null);
+                })
+                .catch((err) => {
+                  if (err instanceof ApiRequestError && err.code === 'ERR_MODEL_CONFIG_CORRUPT') {
+                    setModelConfig(null);
+                    setModelConfigError(err.code);
+                  }
+                  throw err;
+                }),
+            );
+          }
+          void Promise.all(tasks).catch(() => {
+            settingsTabFetchedAtRef.current.delete('models');
+          });
           return;
+        }
         case 'memory':
           // MemoryRhythmSection fetches its active-thread context breakdown & voice status when active.
           return;
@@ -328,7 +354,7 @@ export function useDeskModals({
           return;
       }
     },
-    [queryClient, usageRange],
+    [queryClient, setModelConfig, setModelConfigError, usageRange],
   );
 
   const handleOpenSettingsTab = useCallback(

@@ -961,6 +961,8 @@ export interface PluginCardDetail {
   readonly component?: Readonly<Record<string, unknown>> | null;
   readonly components?: readonly Readonly<Record<string, unknown>>[];
   readonly warnings?: readonly string[];
+  readonly hook_isolation_notices?: readonly PluginHookIsolationNotice[] | undefined;
+  readonly suggested_permissions?: PluginSuggestedPermissions | null | undefined;
 }
 
 export interface RequestDetailPayload {

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   act,
@@ -29,14 +30,17 @@ import { OnboardingHero } from '../components/OnboardingHero.js';
 import { SecuritySection } from '../components/settings/SecuritySection.js';
 import { PluginsSection } from '../components/settings/PluginsSection.js';
 import { RequestDetailDialog } from '../components/RequestDetailDialog.js';
+import { useInspectDialogs } from '../hooks/useInspectDialogs.js';
 import { ailoraApi } from '../lib/api.js';
 import type {
   ComposerContextRef,
   PluginComponentRecord,
   PluginRecord,
+  RequestDetailPayload,
   RunDetailPayload,
 } from '../lib/types.js';
 import { AiloraWsMultiplexer } from '../lib/ws-multiplexer.js';
+import { createCoalescedInvalidator } from '../queries/index.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -6990,7 +6994,9 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
     const dialog = rendered.container.querySelector('dialog') as HTMLDialogElement;
     expect(within(dialog).getByTestId('plugin-card-detail-section')).toBeTruthy();
     expect(within(dialog).getAllByText(/Demo 工具/).length).toBeGreaterThanOrEqual(1);
-    expect(within(dialog).getByText(/工具：read/)).toBeTruthy();
+    // Major-7: NEVER expose raw allowed_tools strings; show plain-language scope instead
+    expect(dialog.textContent).not.toContain('工具：read');
+    expect(within(dialog).getByText(`${copy.chat.sitesPrefix}mcp.example.com`)).toBeTruthy();
     expect(within(dialog).getByText(`${'b'.repeat(16)}…`)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: '批准授权' }));
     await waitFor(() => {
@@ -6998,7 +7004,151 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
         'msg_plugin_detail',
         'crd_plugin_detail',
         'confirm',
+        undefined,
       );
+    });
+  });
+
+  it('Major-7: RequestDetailDialog hides raw allowed_tools, surfaces hook_isolation_notices, lets users toggle suggested_permissions, and forwards options to decidePluginCard', async () => {
+    const copy = getCopy('zh-CN');
+    const decidePluginCardSpy = vi.spyOn(ailoraApi, 'decidePluginCard').mockResolvedValue({
+      ok: true,
+      decision: 'confirm',
+      card_id: 'crd_plugin_install_1',
+      applied: true,
+    });
+    vi.spyOn(ailoraApi, 'listPlugins').mockResolvedValue({ items: [] } as never);
+    vi.spyOn(ailoraApi, 'listMcpServers').mockResolvedValue({ items: [] } as never);
+    vi.spyOn(ailoraApi, 'listAuthorizations').mockResolvedValue({ items: [] } as never);
+
+    const detail: RequestDetailPayload = {
+      id: 'msg_plugin_install_1',
+      card_id: 'crd_plugin_install_1',
+      source_kind: 'card',
+      card_kind: 'plugin_setup',
+      title: '安装插件 Unified DevKit',
+      subtitle: '请确认安装以下扩展。',
+      status: 'pending',
+      thread_id: 'thread_main',
+      message_id: 'msg_plugin_install_1',
+      expires_at: null,
+      created_at: nowIso,
+      decided_at: null,
+      questions: [],
+      answers: null,
+      approval: null,
+      proposal: null,
+      plugin_card: {
+        card_kind: 'plugin_setup',
+        operation: 'install',
+        plugin_name: 'unified-devkit',
+        display_name: 'Unified DevKit',
+        source_type: 'git',
+        archive_sha256: 'a'.repeat(64),
+        scopes: {
+          allowed_tools: ['sandbox_shell', 'shell_job', 'read_file'],
+          egress_domains: ['api.github.com'],
+        },
+        hook_isolation_notices: [
+          {
+            hook_key: 'pre-tool-audit',
+            display_name: 'PreToolUse Audit Hook',
+            status: 'host_command_disabled',
+            host_command_disabled: true,
+            isolation_notice:
+              'Host command hook disabled for safety: third-party hooks never run on this device.',
+          },
+        ],
+        suggested_permissions: {
+          sandbox_shell: true,
+          egress_domains: ['api.github.com'],
+          reasons: ['Bundled Python script calls api.github.com'],
+        },
+        components: [
+          {
+            component_type: 'skill',
+            component_key: 'repo-report',
+            display_name: 'Repo Report',
+            status: 'ready',
+            egress_domains: ['api.github.com'],
+          },
+          {
+            component_type: 'hook',
+            component_key: 'pre-tool-audit',
+            display_name: 'PreToolUse Audit Hook',
+            status: 'disabled',
+            hook_isolation_status: 'host_command_disabled',
+            host_command_disabled: true,
+            isolation_notice:
+              'Host command hook disabled for safety: third-party hooks never run on this device.',
+          },
+        ],
+        warnings: [],
+      },
+      run: null,
+      thread: null,
+    };
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidator = createCoalescedInvalidator(queryClient);
+
+    function DialogWithInspectHook() {
+      const inspect = useInspectDialogs({
+        isPaired: true,
+        copy,
+        locale: 'zh-CN',
+        invalidator,
+        showTransientNote: vi.fn(),
+        loadActiveThreadMessages: vi.fn(async () => undefined),
+      });
+      return (
+        <RequestDetailDialog
+          open
+          detail={detail}
+          loading={false}
+          locale="zh-CN"
+          timezone="Asia/Shanghai"
+          copy={copy}
+          onClose={() => undefined}
+          onDecidePluginCard={inspect.handleDecidePluginCardInDialog}
+        />
+      );
+    }
+
+    const rendered = render(
+      <QueryClientProvider client={queryClient}>
+        <DialogWithInspectHook />
+      </QueryClientProvider>,
+    );
+    const dialog = rendered.container.querySelector('dialog') as HTMLDialogElement;
+
+    // 1. Plain-language scope label rendered; raw allowed_tools completely hidden
+    expect(dialog.textContent).toContain(copy.chat.pluginScopeSandboxShell);
+    expect(dialog.textContent).not.toContain('sandbox_shell');
+    expect(dialog.textContent).not.toContain('shell_job');
+    expect(dialog.textContent).not.toContain('read_file');
+
+    // 2. Transparent hook_isolation_notices displayed
+    const isolation = within(dialog).getByTestId('plugin-card-hook-isolation');
+    expect(isolation.textContent).toContain('PreToolUse Audit Hook');
+    expect(isolation.textContent).toContain('Host command hook disabled for safety');
+
+    // 3. Interactive suggested_permissions checkboxes: toggle sandbox_shell OFF while keeping egress ON
+    const suggestedBox = within(dialog).getByTestId('plugin-card-suggested-permissions');
+    const checkboxes = within(suggestedBox).getAllByRole('checkbox') as HTMLInputElement[];
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0]!.checked).toBe(true);
+    expect(checkboxes[1]!.checked).toBe(true);
+    fireEvent.click(checkboxes[0]!);
+    expect(checkboxes[0]!.checked).toBe(false);
+
+    // 4. Confirm forwards toggled options through handleDecidePluginCardInDialog -> ailoraApi.decidePluginCard
+    fireEvent.click(within(dialog).getByRole('button', { name: copy.chat.pluginInstall }));
+    await waitFor(() => {
+      expect(decidePluginCardSpy).toHaveBeenCalledWith('crd_plugin_install_1', 'confirm', {
+        approve_sandbox_shell: false,
+        approved_egress_domains: ['api.github.com'],
+      });
     });
   });
 

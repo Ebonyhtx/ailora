@@ -446,9 +446,9 @@ export interface PluginSlipCardProps {
   readonly highlightStyle?: CSSProperties | undefined;
 }
 
-function extractHookIsolationNotices(
-  raw: Record<string, unknown>,
-  components: readonly Record<string, unknown>[],
+export function extractPluginHookIsolationNotices(
+  raw: Readonly<Record<string, unknown>>,
+  components: readonly Readonly<Record<string, unknown>>[],
 ): PluginHookIsolationNotice[] {
   const seen = new Set<string>();
   const out: PluginHookIsolationNotice[] = [];
@@ -492,8 +492,8 @@ function extractHookIsolationNotices(
   return out;
 }
 
-function extractSuggestedPermissions(
-  raw: Record<string, unknown>,
+export function extractPluginSuggestedPermissions(
+  raw: Readonly<Record<string, unknown>>,
 ): PluginSuggestedPermissions | null {
   const sp = raw['suggested_permissions'];
   if (!sp || typeof sp !== 'object' || Array.isArray(sp)) return null;
@@ -515,6 +515,31 @@ function extractSuggestedPermissions(
     egress_domains: egressDomains,
     reasons,
   };
+}
+
+/**
+ * Formats plugin scope metadata into plain-language user capability text without exposing
+ * internal `allowed_tools` names (ADR-0124 Major-7).
+ */
+export function describePluginScopeCapabilities(
+  scopes: Readonly<Record<string, unknown>> | null | undefined,
+  copy: CopyBundle['chat'],
+): string {
+  if (!scopes) return '';
+  const scopeHasSandboxShell =
+    Array.isArray(scopes['allowed_tools']) &&
+    (scopes['allowed_tools'] as unknown[]).some(
+      (t) => t === 'sandbox_shell' || t === 'shell' || t === 'shell_job',
+    );
+  const scopeEgressDomains = Array.isArray(scopes['egress_domains'])
+    ? (scopes['egress_domains'] as unknown[]).filter((v): v is string => typeof v === 'string')
+    : [];
+  return [
+    scopeHasSandboxShell ? copy.pluginScopeSandboxShell : '',
+    scopeEgressDomains.length > 0 ? `${copy.sitesPrefix}${scopeEgressDomains.join(', ')}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 export function PluginSlipCard({
@@ -567,13 +592,13 @@ export function PluginSlipCard({
         ? componentObj['digest']
         : '';
 
-  const hookIsolationNotices = extractHookIsolationNotices(
+  const hookIsolationNotices = extractPluginHookIsolationNotices(
     raw,
     componentObj ? [...components, componentObj] : components,
   );
   const suggestedPermissions =
     operation === 'install' || operation === 'install_skill'
-      ? extractSuggestedPermissions(raw)
+      ? extractPluginSuggestedPermissions(raw)
       : null;
   const [grantSandboxShell, setGrantSandboxShell] = useState(
     Boolean(suggestedPermissions?.sandbox_shell),
@@ -670,16 +695,7 @@ export function PluginSlipCard({
             : copy.chat.pluginDisable
           : copy.chat.pluginConfirm;
 
-  const scopeHasSandboxShell =
-    scopes !== null &&
-    Array.isArray(scopes['allowed_tools']) &&
-    (scopes['allowed_tools'] as unknown[]).some(
-      (t) => t === 'sandbox_shell' || t === 'shell' || t === 'shell_job',
-    );
-  const scopeEgressDomains =
-    scopes !== null && Array.isArray(scopes['egress_domains'])
-      ? (scopes['egress_domains'] as unknown[]).filter((v): v is string => typeof v === 'string')
-      : [];
+  const scopeSummary = describePluginScopeCapabilities(scopes, copy.chat);
 
   const handleConfirmClick = () => {
     if (suggestedPermissions) {
@@ -736,19 +752,10 @@ export function PluginSlipCard({
                     {componentKey}
                   </span>
                 </div>
-                {scopeHasSandboxShell || scopeEgressDomains.length > 0 ? (
+                {scopeSummary ? (
                   <div className="slip-detail-row">
                     <span className="slip-detail-label">{copy.chat.labelScope}</span>
-                    <span className="slip-detail-value">
-                      {[
-                        scopeHasSandboxShell ? copy.chat.pluginScopeSandboxShell : '',
-                        scopeEgressDomains.length > 0
-                          ? `${copy.chat.sitesPrefix}${scopeEgressDomains.join(', ')}`
-                          : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </span>
+                    <span className="slip-detail-value">{scopeSummary}</span>
                   </div>
                 ) : null}
                 {componentDigest ? (

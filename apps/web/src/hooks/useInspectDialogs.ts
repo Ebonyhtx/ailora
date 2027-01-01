@@ -6,6 +6,7 @@ import type { CopyBundle } from '../lib/i18n.js';
 import type {
   BrowserSessionRecord,
   LocaleCode,
+  PluginCardDecideOptions,
   RequestDetailPayload,
   RoutineDetailPayload,
   RunDetailPayload,
@@ -101,6 +102,7 @@ export interface UseInspectDialogsResult {
     messageId: string,
     cardId: string,
     decision: 'confirm' | 'cancel',
+    options?: PluginCardDecideOptions,
   ) => Promise<void>;
   readonly handleDecideApprovalInDialog: (
     approvalId: string,
@@ -587,8 +589,13 @@ export function useInspectDialogs({
   );
 
   const handleDecidePluginCardInDialog = useCallback(
-    async (_messageId: string, cardId: string, decision: 'confirm' | 'cancel') => {
-      await ailoraApi.decidePluginCard(cardId, decision);
+    async (
+      _messageId: string,
+      cardId: string,
+      decision: 'confirm' | 'cancel',
+      options?: PluginCardDecideOptions,
+    ) => {
+      await ailoraApi.decidePluginCard(cardId, decision, options);
       await Promise.all([
         queryClient.fetchQuery({ ...pluginsListQueryOptions(), staleTime: 0 }).catch(() => null),
         queryClient.fetchQuery({ ...mcpServersListQueryOptions(), staleTime: 0 }).catch(() => null),

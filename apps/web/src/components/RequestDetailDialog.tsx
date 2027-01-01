@@ -25,9 +25,20 @@ import {
   DisclosureTrigger,
 } from './motion-primitives/disclosure.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
-import type { LocaleCode, RequestDetailPayload, RequestEntry } from '../lib/types.js';
+import type {
+  LocaleCode,
+  PluginCardDecideOptions,
+  PluginCardDetail,
+  RequestDetailPayload,
+  RequestEntry,
+} from '../lib/types.js';
 import { SoftScrollArea } from './SoftScroll.js';
 import { CheckpointDetailSection, type CheckpointDecision } from './CheckpointCard.js';
+import {
+  describePluginScopeCapabilities,
+  extractPluginHookIsolationNotices,
+  extractPluginSuggestedPermissions,
+} from './chat/slips/SlipCards.js';
 import { formatLongPendingHint } from '../lib/request-queue.js';
 import { formatApprovalProvenance } from '../lib/approval-provenance.js';
 import {
@@ -65,7 +76,12 @@ export interface RequestDetailDialogProps {
       ) => Promise<void>)
     | undefined;
   readonly onDecidePluginCard?:
-    | ((messageId: string, cardId: string, decision: 'confirm' | 'cancel') => Promise<void>)
+    | ((
+        messageId: string,
+        cardId: string,
+        decision: 'confirm' | 'cancel',
+        options?: PluginCardDecideOptions,
+      ) => Promise<void>)
     | undefined;
   readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
   readonly nowMs?: number | undefined;
@@ -294,6 +310,284 @@ function diffLines(
     });
 }
 
+function PluginCardDetailSection({
+  detail,
+  pc,
+  copy,
+  actionBusy,
+  actionError,
+  onDecide,
+}: {
+  readonly detail: RequestDetailPayload;
+  readonly pc: PluginCardDetail;
+  readonly copy: CopyBundle;
+  readonly actionBusy: boolean;
+  readonly actionError: string | null;
+  readonly onDecide?:
+    ((decision: 'confirm' | 'cancel', options?: PluginCardDecideOptions) => void) | undefined;
+}) {
+  const isComponent = pc.card_kind === 'plugin_component_approval';
+  const confirmLabel = isComponent
+    ? pc.approval_action === 'approve'
+      ? copy.chat.approveComponent
+      : copy.chat.revokeApproval
+    : pc.operation === 'install' || pc.operation === 'install_skill'
+      ? copy.chat.pluginInstall
+      : pc.operation === 'remove'
+        ? copy.chat.pluginRemove
+        : pc.operation === 'set_enabled' || pc.operation === 'component_set_enabled'
+          ? pc.enabled
+            ? copy.chat.pluginEnable
+            : copy.chat.pluginDisable
+          : copy.chat.pluginConfirm;
+  const pending = detail.status === 'pending';
+  const componentTypeText = (type: string): string =>
+    copy.chat.pluginComponentTypeLabels[type] ?? type;
+  const componentStatusText = (status: string): string =>
+    copy.chat.pluginComponentStatusLabels[status] ?? status;
+
+  const rawPc = pc as unknown as Readonly<Record<string, unknown>>;
+  const allComponents = [...(pc.components ?? []), ...(pc.component ? [pc.component] : [])];
+  const hookIsolationNotices = extractPluginHookIsolationNotices(rawPc, allComponents);
+  const suggestedPermissions =
+    pc.operation === 'install' || pc.operation === 'install_skill'
+      ? extractPluginSuggestedPermissions(rawPc)
+      : null;
+  const [grantSandboxShell, setGrantSandboxShell] = useState(
+    Boolean(suggestedPermissions?.sandbox_shell),
+  );
+  const [grantEgress, setGrantEgress] = useState(
+    Boolean(suggestedPermissions && suggestedPermissions.egress_domains.length > 0),
+  );
+
+  const scopeSummary = describePluginScopeCapabilities(
+    pc.scopes as unknown as Readonly<Record<string, unknown>> | null | undefined,
+    copy.chat,
+  );
+
+  const renderComponentRow = (comp: Readonly<Record<string, unknown>>, key: string) => {
+    const compType = String(comp['component_type'] ?? '');
+    const hostHookDisabled =
+      compType === 'hook' &&
+      (comp['host_command_disabled'] === true ||
+        comp['hook_isolation_status'] === 'host_command_disabled');
+    const hookNotice = typeof comp['isolation_notice'] === 'string' ? comp['isolation_notice'] : '';
+    const egress = Array.isArray(comp['egress_domains'])
+      ? (comp['egress_domains'] as unknown[]).filter((v): v is string => typeof v === 'string')
+      : [];
+    return (
+      <li key={key} className="settings-list-row">
+        <span className="settings-list-label">
+          <span>{String(comp['display_name'] ?? comp['component_key'] ?? '')}</span>
+          <span className="settings-row-desc" style={{ display: 'block' }}>
+            {[
+              componentTypeText(compType),
+              hostHookDisabled
+                ? copy.chat.pluginHookHostDisabledTag
+                : componentStatusText(String(comp['status'] ?? '')),
+              comp['mcp'] &&
+              typeof comp['mcp'] === 'object' &&
+              typeof (comp['mcp'] as Record<string, unknown>)['default_risk_tier'] === 'string'
+                ? `${copy.chat.riskLabelPrefix}${formatRiskTier(
+                    String((comp['mcp'] as Record<string, unknown>)['default_risk_tier']),
+                    copy.chat,
+                  )}`
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+          {egress.length > 0 ? (
+            <span className="settings-row-desc" style={{ display: 'block' }}>
+              {copy.chat.sitesPrefix}
+              {egress.join(', ')}
+            </span>
+          ) : null}
+          {hookNotice ? (
+            <span className="settings-row-desc settings-plugin-error" style={{ display: 'block' }}>
+              {hookNotice}
+            </span>
+          ) : null}
+        </span>
+      </li>
+    );
+  };
+
+  const handleConfirm = () => {
+    if (!onDecide) return;
+    if (suggestedPermissions) {
+      onDecide('confirm', {
+        approve_sandbox_shell: suggestedPermissions.sandbox_shell ? grantSandboxShell : false,
+        approved_egress_domains:
+          grantEgress && suggestedPermissions.egress_domains.length > 0
+            ? [...suggestedPermissions.egress_domains]
+            : [],
+      });
+      return;
+    }
+    onDecide('confirm');
+  };
+
+  return (
+    <section className="request-sheet space-y-3" data-testid="plugin-card-detail-section">
+      <div className="request-section-label">{copy.chat.pluginRequestSection}</div>
+      {detail.subtitle ? <p className="request-body-text">{detail.subtitle}</p> : null}
+      <div className="request-route">
+        <span className="request-chip">
+          {isComponent ? copy.chat.labelComponent : copy.chat.labelPlugin}
+        </span>
+        <span className="request-route-text">
+          {pc.display_name || pc.plugin_name || '—'}
+          {pc.source_type
+            ? ` · ${pc.source_type}${pc.source_ref ? ` · ${pc.source_ref}` : ''}`
+            : ''}
+        </span>
+      </div>
+      {pc.archive_sha256 ? (
+        <div className="slip-detail-list">
+          <div className="slip-detail-row">
+            <span className="slip-detail-label">sha256</span>
+            <span className="slip-detail-value settings-row-desc-mono" title={pc.archive_sha256}>
+              {pc.archive_sha256.slice(0, 16)}…
+            </span>
+          </div>
+        </div>
+      ) : null}
+      {isComponent ? (
+        <div className="slip-detail-list">
+          <div className="slip-detail-row">
+            <span className="slip-detail-label">{copy.chat.labelComponent}</span>
+            <span className="slip-detail-value">
+              {pc.component_display_name || pc.component_key} ·{' '}
+              {componentTypeText(pc.component_type ?? '')}/{pc.component_key}
+            </span>
+          </div>
+          {scopeSummary ? (
+            <div className="slip-detail-row">
+              <span className="slip-detail-label">{copy.chat.labelScope}</span>
+              <span className="slip-detail-value">{scopeSummary}</span>
+            </div>
+          ) : null}
+          {pc.digest ? (
+            <div className="slip-detail-row">
+              <span className="slip-detail-label">sha256</span>
+              <span className="slip-detail-value settings-row-desc-mono" title={pc.digest}>
+                {pc.digest.slice(0, 16)}…
+              </span>
+            </div>
+          ) : null}
+        </div>
+      ) : scopeSummary ? (
+        <div className="slip-detail-list">
+          <div className="slip-detail-row">
+            <span className="slip-detail-label">{copy.chat.labelScope}</span>
+            <span className="slip-detail-value">{scopeSummary}</span>
+          </div>
+        </div>
+      ) : null}
+      {hookIsolationNotices.length > 0 ? (
+        <div className="slip-trust-section" role="note" data-testid="plugin-card-hook-isolation">
+          <div className="slip-detail-label settings-plugin-error">
+            {copy.chat.pluginHookIsolationTitle}
+          </div>
+          <ul className="slip-trust-list">
+            {hookIsolationNotices.map((notice) => (
+              <li key={notice.hook_key}>
+                <strong>{notice.display_name}</strong>: {notice.isolation_notice}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {suggestedPermissions ? (
+        <div className="slip-trust-section" data-testid="plugin-card-suggested-permissions">
+          <div className="slip-detail-label">{copy.chat.pluginSuggestedPermissionsTitle}</div>
+          {suggestedPermissions.sandbox_shell ? (
+            <label className="settings-list-row">
+              <input
+                type="checkbox"
+                checked={grantSandboxShell}
+                disabled={actionBusy || !pending}
+                onChange={(e) => setGrantSandboxShell(e.target.checked)}
+              />
+              <span>{copy.chat.pluginSuggestedSandboxShell}</span>
+            </label>
+          ) : null}
+          {suggestedPermissions.egress_domains.length > 0 ? (
+            <label className="settings-list-row">
+              <input
+                type="checkbox"
+                checked={grantEgress}
+                disabled={actionBusy || !pending}
+                onChange={(e) => setGrantEgress(e.target.checked)}
+              />
+              <span>
+                {copy.chat.pluginSuggestedEgressPrefix}
+                {suggestedPermissions.egress_domains.join(', ')}
+              </span>
+            </label>
+          ) : null}
+          {suggestedPermissions.reasons.length > 0 ? (
+            <ul className="slip-trust-list">
+              {suggestedPermissions.reasons.map((reason) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+      {pc.component ? (
+        <ul className="settings-list">
+          {renderComponentRow(
+            pc.component,
+            `single:${String(pc.component['component_key'] ?? '')}`,
+          )}
+        </ul>
+      ) : null}
+      {!isComponent && (pc.components?.length ?? 0) > 0 ? (
+        <ul className="settings-list">
+          {(pc.components ?? []).map((comp, index) =>
+            renderComponentRow(comp, `${String(comp['component_key'] ?? '')}:${index}`),
+          )}
+        </ul>
+      ) : null}
+      {(pc.warnings?.length ?? 0) > 0 ? (
+        <p className="settings-row-desc">
+          {copy.chat.warningsPrefix}
+          {(pc.warnings ?? []).join(' · ')}
+        </p>
+      ) : null}
+      {actionError ? (
+        <div className="cp-decision-error" role="alert">
+          {actionError}
+        </div>
+      ) : null}
+      {pending && onDecide ? (
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            className="slip-btn slip-btn-primary"
+            disabled={actionBusy}
+            onClick={handleConfirm}
+          >
+            {confirmLabel}
+          </button>
+          <button
+            type="button"
+            className="slip-btn slip-btn-quiet"
+            disabled={actionBusy}
+            onClick={() => onDecide('cancel')}
+          >
+            {copy.cancelAction}
+          </button>
+        </div>
+      ) : pending ? (
+        <div className="request-empty-answer">{copy.chat.respondInDialogue}</div>
+      ) : null}
+    </section>
+  );
+}
+
 export function RequestDetailDialog({
   open,
   detail,
@@ -512,196 +806,35 @@ export function RequestDetailDialog({
                   })()
                 : null}
 
-              {detail.plugin_card
-                ? (() => {
-                    const pc = detail.plugin_card;
-                    const isComponent = pc.card_kind === 'plugin_component_approval';
-                    const confirmLabel = isComponent
-                      ? pc.approval_action === 'approve'
-                        ? copy.chat.approveComponent
-                        : copy.chat.revokeApproval
-                      : pc.operation === 'install'
-                        ? copy.chat.pluginInstall
-                        : pc.operation === 'remove'
-                          ? copy.chat.pluginRemove
-                          : pc.operation === 'set_enabled' ||
-                              pc.operation === 'component_set_enabled'
-                            ? pc.enabled
-                              ? copy.chat.pluginEnable
-                              : copy.chat.pluginDisable
-                            : copy.chat.pluginConfirm;
-                    const pending = detail.status === 'pending';
-                    const componentTypeText = (type: string): string =>
-                      copy.chat.pluginComponentTypeLabels[type] ?? type;
-                    const componentStatusText = (status: string): string =>
-                      copy.chat.pluginComponentStatusLabels[status] ?? status;
-                    const decide = (decision: 'confirm' | 'cancel') => {
-                      if (!onDecidePluginCard || actionBusy) return;
-                      const cardId = detail.card_id ?? detail.id;
-                      setActionBusy(true);
-                      setActionError(null);
-                      void onDecidePluginCard(detail.message_id, cardId, decision)
-                        .catch((err) =>
-                          setActionError(
-                            err instanceof Error && err.message
-                              ? err.message
-                              : copy.chat.actionFailed,
-                          ),
-                        )
-                        .finally(() => setActionBusy(false));
-                    };
-                    return (
-                      <section
-                        className="request-sheet space-y-3"
-                        data-testid="plugin-card-detail-section"
-                      >
-                        <div className="request-section-label">
-                          {copy.chat.pluginRequestSection}
-                        </div>
-                        {detail.subtitle ? (
-                          <p className="request-body-text">{detail.subtitle}</p>
-                        ) : null}
-                        <div className="request-route">
-                          <span className="request-chip">
-                            {isComponent ? copy.chat.labelComponent : copy.chat.labelPlugin}
-                          </span>
-                          <span className="request-route-text">
-                            {pc.display_name || pc.plugin_name || '—'}
-                            {pc.source_type
-                              ? ` · ${pc.source_type}${pc.source_ref ? ` · ${pc.source_ref}` : ''}`
-                              : ''}
-                          </span>
-                        </div>
-                        {isComponent ? (
-                          <div className="slip-detail-list">
-                            <div className="slip-detail-row">
-                              <span className="slip-detail-label">{copy.chat.labelComponent}</span>
-                              <span className="slip-detail-value">
-                                {pc.component_display_name || pc.component_key} ·{' '}
-                                {pc.component_type}/{pc.component_key}
-                              </span>
-                            </div>
-                            {pc.scopes ? (
-                              <div className="slip-detail-row">
-                                <span className="slip-detail-label">{copy.chat.labelScope}</span>
-                                <span className="slip-detail-value">
-                                  {copy.chat.toolsPrefix}
-                                  {pc.scopes.allowed_tools.join(', ') || '—'}
-                                  {pc.scopes.egress_domains.length > 0
-                                    ? ` · ${copy.chat.sitesPrefix}${pc.scopes.egress_domains.join(', ')}`
-                                    : ''}
-                                </span>
-                              </div>
-                            ) : null}
-                            {pc.digest ? (
-                              <div className="slip-detail-row">
-                                <span className="slip-detail-label">sha256</span>
-                                <span
-                                  className="slip-detail-value settings-row-desc-mono"
-                                  title={pc.digest}
-                                >
-                                  {pc.digest.slice(0, 16)}…
-                                </span>
-                              </div>
-                            ) : null}
-                          </div>
-                        ) : null}
-                        {pc.component ? (
-                          <div className="settings-list-row">
-                            <span className="settings-list-label">
-                              <span>
-                                {String(
-                                  pc.component['display_name'] ??
-                                    pc.component['component_key'] ??
-                                    '',
-                                )}
-                              </span>
-                              <span className="settings-row-desc" style={{ display: 'block' }}>
-                                {[
-                                  componentTypeText(String(pc.component['component_type'] ?? '')),
-                                  componentStatusText(String(pc.component['status'] ?? '')),
-                                  pc.component['mcp'] &&
-                                  typeof pc.component['mcp'] === 'object' &&
-                                  typeof (pc.component['mcp'] as Record<string, unknown>)[
-                                    'default_risk_tier'
-                                  ] === 'string'
-                                    ? `${copy.chat.riskLabelPrefix}${formatRiskTier(
-                                        String(
-                                          (pc.component['mcp'] as Record<string, unknown>)[
-                                            'default_risk_tier'
-                                          ],
-                                        ),
-                                        copy.chat,
-                                      )}`
-                                    : '',
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </span>
-                            </span>
-                          </div>
-                        ) : null}
-                        {!isComponent && (pc.components?.length ?? 0) > 0 ? (
-                          <ul className="settings-list">
-                            {(pc.components ?? []).map((comp, index) => (
-                              <li
-                                key={`${String(comp['component_key'] ?? '')}:${index}`}
-                                className="settings-list-row"
-                              >
-                                <span className="settings-list-label">
-                                  <span>
-                                    {String(comp['display_name'] ?? comp['component_key'] ?? '')}
-                                  </span>
-                                  <span className="settings-row-desc" style={{ display: 'block' }}>
-                                    {[
-                                      componentTypeText(String(comp['component_type'] ?? '')),
-                                      componentStatusText(String(comp['status'] ?? '')),
-                                    ]
-                                      .filter(Boolean)
-                                      .join(' · ')}
-                                  </span>
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : null}
-                        {(pc.warnings?.length ?? 0) > 0 ? (
-                          <p className="settings-row-desc">
-                            {copy.chat.warningsPrefix}
-                            {(pc.warnings ?? []).join(' · ')}
-                          </p>
-                        ) : null}
-                        {actionError ? (
-                          <div className="cp-decision-error" role="alert">
-                            {actionError}
-                          </div>
-                        ) : null}
-                        {pending && onDecidePluginCard ? (
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <button
-                              type="button"
-                              className="slip-btn slip-btn-primary"
-                              disabled={actionBusy}
-                              onClick={() => decide('confirm')}
-                            >
-                              {confirmLabel}
-                            </button>
-                            <button
-                              type="button"
-                              className="slip-btn slip-btn-quiet"
-                              disabled={actionBusy}
-                              onClick={() => decide('cancel')}
-                            >
-                              {copy.cancelAction}
-                            </button>
-                          </div>
-                        ) : pending ? (
-                          <div className="request-empty-answer">{copy.chat.respondInDialogue}</div>
-                        ) : null}
-                      </section>
-                    );
-                  })()
-                : null}
+              {detail.plugin_card ? (
+                <PluginCardDetailSection
+                  key={detail.card_id ?? detail.id}
+                  detail={detail}
+                  pc={detail.plugin_card}
+                  copy={copy}
+                  actionBusy={actionBusy}
+                  actionError={actionError}
+                  onDecide={
+                    onDecidePluginCard
+                      ? (decision, options) => {
+                          if (actionBusy) return;
+                          const cardId = detail.card_id ?? detail.id;
+                          setActionBusy(true);
+                          setActionError(null);
+                          void onDecidePluginCard(detail.message_id, cardId, decision, options)
+                            .catch((err) =>
+                              setActionError(
+                                err instanceof Error && err.message
+                                  ? err.message
+                                  : copy.chat.actionFailed,
+                              ),
+                            )
+                            .finally(() => setActionBusy(false));
+                        }
+                      : undefined
+                  }
+                />
+              ) : null}
 
               {detail.checkpoint ? (
                 <section

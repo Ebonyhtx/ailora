@@ -21,7 +21,6 @@ import { formatLocalizedError } from '../../lib/errors.js';
 import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
 import { formatSettingsCopy, type SettingsCopy } from '../../lib/copy/settings.js';
 import type {
-  ApprovalPolicyState,
   AutonomyGrantView,
   EmailAccountCreatePayload,
   EmailAccountPayload,
@@ -40,14 +39,11 @@ import { getCopy, pickLocaleText } from '../../lib/i18n.js';
 
 export interface SecuritySectionProps {
   readonly locale: LocaleCode;
-  readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
   readonly authorizations?: readonly AutonomyGrantView[] | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
   readonly browserSiteStates?: readonly BrowserSiteStateRecord[] | undefined;
   readonly onDeleteBrowserSiteState?: ((id: string) => Promise<void>) | undefined;
   readonly emailAccounts?: EmailAccountPayload | null | undefined;
-  readonly onPatchApprovalPolicy?:
-    ((patch: { web_fetch?: 'auto' | 'ask' | undefined }) => Promise<void>) | undefined;
   readonly onRevokeAuthorization?: ((id: string) => Promise<void>) | undefined;
   readonly onResetPermissions?: (() => Promise<void>) | undefined;
   readonly onCreatePersonalVaultItem?:

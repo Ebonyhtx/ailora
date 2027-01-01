@@ -3,7 +3,7 @@ import { X } from 'lucide-react';
 import type { PresenceState, ProgressState } from '@ailora/protocol';
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { createAiloraQueryClient } from './lib/query-client.js';
-import { lazyWithRetry, scheduleIdleSurfacePrefetch } from './lib/lazy-surface.js';
+import { createRetryableLazy, scheduleIdleSurfacePrefetch } from './lib/lazy-surface.js';
 import { runCalmViewTransition } from './lib/motion.js';
 import { AiloraMotionProvider } from './lib/motion-runtime.js';
 import { useVisualViewport } from './lib/use-visual-viewport.js';
@@ -45,57 +45,57 @@ const IDLE_PREFETCH_LOADERS: ReadonlyArray<() => Promise<unknown>> = [
   loadUsageSection,
 ];
 
-const BrowserSessionDialog = lazyWithRetry(() =>
+const BrowserSessionDialog = createRetryableLazy(() =>
   import('./components/BrowserSessionDialog.js').then((module) => ({
     default: module.BrowserSessionDialog,
   })),
 );
-const CollectionWorkspace = lazyWithRetry(() =>
+const CollectionWorkspace = createRetryableLazy(() =>
   loadCollectionWorkspace().then((module) => ({
     default: module.CollectionWorkspace,
   })),
 );
-const MailboxWorkspace = lazyWithRetry(() =>
+const MailboxWorkspace = createRetryableLazy(() =>
   import('./components/MailboxWorkspace.js').then((module) => ({
     default: module.MailboxWorkspace,
   })),
 );
-const BrowserWorkspace = lazyWithRetry(() =>
+const BrowserWorkspace = createRetryableLazy(() =>
   import('./components/BrowserWorkspace.js').then((module) => ({
     default: module.BrowserWorkspace,
   })),
 );
-const CommitmentDetailDialog = lazyWithRetry(() =>
+const CommitmentDetailDialog = createRetryableLazy(() =>
   loadDialogs().then((module) => ({ default: module.CommitmentDetailDialog })),
 );
-const FootprintDetailDialog = lazyWithRetry(() =>
+const FootprintDetailDialog = createRetryableLazy(() =>
   loadDialogs().then((module) => ({ default: module.FootprintDetailDialog })),
 );
-const RequestDetailDialog = lazyWithRetry(() =>
+const RequestDetailDialog = createRetryableLazy(() =>
   loadDialogs().then((module) => ({ default: module.RequestDetailDialog })),
 );
-const SearchDialog = lazyWithRetry(() =>
+const SearchDialog = createRetryableLazy(() =>
   loadDialogs().then((module) => ({ default: module.SearchDialog })),
 );
-const EditorialDocView = lazyWithRetry(() =>
+const EditorialDocView = createRetryableLazy(() =>
   import('./components/EditorialDocView.js').then((module) => ({
     default: module.EditorialDocView,
   })),
 );
-const OnboardingHero = lazyWithRetry(() =>
+const OnboardingHero = createRetryableLazy(() =>
   import('./components/OnboardingHero.js').then((module) => ({
     default: module.OnboardingHero,
   })),
 );
-const WatchWorkspace = lazyWithRetry(() =>
+const WatchWorkspace = createRetryableLazy(() =>
   loadWatchWorkspace().then((module) => ({
     default: module.WatchWorkspace,
   })),
 );
-const SettingsDialog = lazyWithRetry(() =>
+const SettingsDialog = createRetryableLazy(() =>
   loadSettingsDialog().then((module) => ({ default: module.SettingsDialog })),
 );
-const ReceiptDrawer = lazyWithRetry(() =>
+const ReceiptDrawer = createRetryableLazy(() =>
   import('./components/ReceiptDrawer.js').then((module) => ({ default: module.ReceiptDrawer })),
 );
 
@@ -194,6 +194,8 @@ function AppShell() {
     liveVideoEnabled: bootstrap.liveVideoEnabled,
     setLiveVideoEnabled: bootstrap.setLiveVideoEnabled,
     setAvatarConfig: bootstrap.setAvatarConfig,
+    modelConfig: bootstrap.modelConfig,
+    modelConfigError: bootstrap.modelConfigError,
     setModelConfig: bootstrap.setModelConfig,
     setModelConfigError: bootstrap.setModelConfigError,
     applyRunnerDevicesPayload: bootstrap.applyRunnerDevicesPayload,
@@ -1152,7 +1154,6 @@ function AppShell() {
               modelConfig={bootstrap.modelConfig}
               modelConfigError={bootstrap.modelConfigError}
               catalog={modals.bundledCatalog}
-              vaultCredentials={modals.vaultCredentials}
               personalVault={modals.personalVault}
               browserSiteStates={bootstrap.browserSiteStates}
               onDeleteBrowserSiteState={modals.handleDeleteBrowserSiteStateSettings}
