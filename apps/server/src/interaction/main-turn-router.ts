@@ -40,6 +40,7 @@ import {
   ThreadCompactor,
   isHeartbeatNoReply,
   loadCharacterState,
+  resolveHeartbeatAttentionRowsInTx,
   type IdentityAndMarkdownProjector,
   type MemorySteward,
 } from '../steward/index.js';
@@ -967,11 +968,10 @@ export class MainTurnRouter {
       nonUserItems.every(
         (item) => item.kind === 'routine_event' && item.payload['allow_no_reply'] === true,
       );
-    const heartbeatAttentionIds = allowNoReply
-      ? nonUserItems
-          .map((item) => item.payload['attention_id'])
-          .filter((id): id is string => typeof id === 'string' && id.length > 0)
-      : [];
+    const heartbeatAttentionIds: string[] = nonUserItems
+      .filter((item) => item.kind === 'routine_event' && item.payload['allow_no_reply'] === true)
+      .map((item) => item.payload['attention_id'])
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
 
     await this.executeUnifiedMainTurn({
       threadId,
@@ -979,7 +979,8 @@ export class MainTurnRouter {
       userMsg: syntheticMessage,
       isPersistedUserMessage: Boolean(persistedUserMsg),
       ...(turnSource ? { turnSource } : {}),
-      ...(allowNoReply ? { allowNoReply: true, heartbeatAttentionIds } : {}),
+      ...(allowNoReply ? { allowNoReply: true } : {}),
+      heartbeatAttentionIds,
       cleanText: combinedPromptText,
       displayFallbackText:
         combinedPromptText ||
@@ -993,6 +994,18 @@ export class MainTurnRouter {
       externalSignal: inboxCtx.signal,
       pollInbox: () => {
         const drained = inboxCtx.drainStepInbox();
+        for (const item of drained) {
+          if (item.kind === 'routine_event' && item.payload['allow_no_reply'] === true) {
+            const attId = item.payload['attention_id'];
+            if (
+              typeof attId === 'string' &&
+              attId.length > 0 &&
+              !heartbeatAttentionIds.includes(attId)
+            ) {
+              heartbeatAttentionIds.push(attId);
+            }
+          }
+        }
         return drained.map((item) => ({
           id: item.id,
           kind: item.kind,
@@ -1986,6 +1999,7 @@ export class MainTurnRouter {
           : 'completed';
 
       if (suppressedNoReply && !wasAborted && !turnError) {
+        const linkedAttentionIds = params.heartbeatAttentionIds ?? [];
         withImmediateTx(this.db, () => {
           appendAuditLog(this.db, {
             actor: 'system:steward',
@@ -1994,20 +2008,15 @@ export class MainTurnRouter {
             targetRef: threadId,
             metadata: {
               trace_id: traceId,
-              attention_ids: params.heartbeatAttentionIds ?? [],
+              attention_ids: linkedAttentionIds,
             },
             timestamp: doneIso,
           });
-          for (const attId of params.heartbeatAttentionIds ?? []) {
-            this.db
-              .prepare(
-                `UPDATE attention_queue
-                 SET resolved_at = COALESCE(resolved_at, ?),
-                     suppressed_reason = 'main_no_reply'
-                 WHERE id = ?`,
-              )
-              .run(doneIso, attId);
-          }
+          resolveHeartbeatAttentionRowsInTx(this.db, {
+            attentionIds: linkedAttentionIds,
+            outcome: 'main_no_reply',
+            nowIso: doneIso,
+          });
         });
       }
 
@@ -2113,6 +2122,29 @@ export class MainTurnRouter {
                 : loopResult.messages.slice(context.modelMessages.length),
             )
           : [];
+      const resolveDeliveredHeartbeatInTx = (): void => {
+        const linkedAttentionIds = params.heartbeatAttentionIds ?? [];
+        if (linkedAttentionIds.length === 0) return;
+        const resolved = resolveHeartbeatAttentionRowsInTx(this.db, {
+          attentionIds: linkedAttentionIds,
+          outcome: 'delivered_in_chat',
+          nowIso: doneIso,
+        });
+        if (resolved > 0) {
+          appendAuditLog(this.db, {
+            actor: 'system:steward',
+            plane: 'interaction',
+            action: 'steward.heartbeat.delivered_in_chat',
+            targetRef: threadId,
+            metadata: {
+              trace_id: traceId,
+              attention_ids: linkedAttentionIds,
+              resolved,
+            },
+            timestamp: doneIso,
+          });
+        }
+      };
       if (!turnError && !wasAborted && hasVisibleReply) {
         replyMsg = this.insertMessage(
           threadId,
@@ -2129,6 +2161,7 @@ export class MainTurnRouter {
             runId: recordedRunId,
             citedClaimIds: context.recalledClaimIds,
             allowReplacementChar,
+            afterInsertInTx: resolveDeliveredHeartbeatInTx,
           },
         );
       } else if (turnError && emittedBlocks.length > 0) {
@@ -2206,6 +2239,9 @@ export class MainTurnRouter {
               },
               createdAt: cardIso,
             });
+          }
+          if (!turnError) {
+            resolveDeliveredHeartbeatInTx();
           }
         });
       }
@@ -2413,6 +2449,7 @@ export class MainTurnRouter {
       readonly nowIso?: string | undefined;
       readonly citedClaimIds?: readonly string[] | undefined;
       readonly allowReplacementChar?: boolean | undefined;
+      readonly afterInsertInTx?: (() => void) | undefined;
     } = {},
   ): MessageRow {
     const id = `msg_${randomUUID()}`;
@@ -2462,6 +2499,8 @@ export class MainTurnRouter {
         },
         createdAt: nowIso,
       });
+
+      options.afterInsertInTx?.();
 
       const created = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as
         MessageRow | undefined;

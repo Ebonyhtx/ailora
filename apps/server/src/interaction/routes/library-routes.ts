@@ -33,7 +33,11 @@ import {
   purgeUnreferencedLibraryPaths,
   resolveUploadExt,
 } from '../library-fs.js';
-import { extractOrLoadLibraryPoster, isVideoLibraryItem } from '../../config/library-poster.js';
+import {
+  extractOrLoadLibraryPoster,
+  isVideoLibraryItem,
+  purgeLibraryPosterCache,
+} from '../../config/library-poster.js';
 import { buildOfficeOrTextPreview, MAX_OFFICE_INPUT_BYTES } from '../office-preview.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
@@ -470,6 +474,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
 
     purgeUnreferencedLibraryPaths(deps.db, workspaceDataDir, purgePaths);
     purgeLibraryRevisionFiles(deps.db, workspaceDataDir, purgedRevisionItemIds);
+    purgeLibraryPosterCache(workspaceDataDir, { itemIds: purgedRevisionItemIds });
 
     deps.wsHub.flushPendingEvents();
     const succeeded =
@@ -630,6 +635,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
 
     purgeUnreferencedLibraryPaths(deps.db, workspaceDataDir, purgePaths);
     purgeLibraryRevisionFiles(deps.db, workspaceDataDir, purgedRevisionItemIds);
+    purgeLibraryPosterCache(workspaceDataDir, { itemIds: purgedRevisionItemIds });
 
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, purged: purgedCount });
@@ -820,6 +826,9 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       });
       return applied;
     });
+    if (result.changed) {
+      purgeLibraryPosterCache(workspaceDataDir, { itemIds: [id] });
+    }
     deps.wsHub.flushPendingEvents();
     return c.json({
       ok: true,
@@ -877,6 +886,16 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       });
     }
 
+    const versionParam = c.req.query('v')?.trim() ?? '';
+    const hasMatchingVersion =
+      versionParam.length > 0 &&
+      item.content_hash.length > 0 &&
+      (versionParam === item.content_hash ||
+        (versionParam.length >= 12 && item.content_hash.startsWith(versionParam)));
+    const posterCacheControl = hasMatchingVersion
+      ? 'private, max-age=86400, immutable'
+      : 'private, max-age=300';
+
     const ifNoneMatch = c.req.header('if-none-match');
     if (
       ifNoneMatch &&
@@ -889,7 +908,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
         status: 304,
         headers: {
           etag: poster.etag,
-          'cache-control': 'private, max-age=86400, immutable',
+          'cache-control': posterCacheControl,
           'x-content-type-options': 'nosniff',
         },
       });
@@ -901,7 +920,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
         'content-type': poster.mimeType,
         'content-length': String(poster.bytes.byteLength),
         etag: poster.etag,
-        'cache-control': 'private, max-age=86400, immutable',
+        'cache-control': posterCacheControl,
         'content-security-policy': RAW_FILE_ISOLATION_CSP,
         'x-content-type-options': 'nosniff',
         'x-frame-options': 'DENY',
@@ -1119,6 +1138,9 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
         });
       }
     });
+    if (body.content_text !== undefined) {
+      purgeLibraryPosterCache(workspaceDataDir, { itemIds: [id] });
+    }
     deps.wsHub.flushPendingEvents();
     return c.json(deps.db.prepare('SELECT * FROM library_items WHERE id = ?').get(id));
   });
@@ -1204,6 +1226,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     }
     if (purgeRevisions) {
       purgeLibraryRevisionFiles(deps.db, workspaceDataDir, [id]);
+      purgeLibraryPosterCache(workspaceDataDir, { itemIds: [id] });
     }
 
     deps.wsHub.flushPendingEvents();

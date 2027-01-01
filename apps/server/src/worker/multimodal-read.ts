@@ -600,7 +600,7 @@ export async function resizeImageForModelIngest(input: {
           '-i',
           effectiveInPath,
           '-vf',
-          `scale=${targetW}:${targetH}`,
+          `scale='min(${maxLongEdge},iw)':'min(${maxLongEdge},ih)':force_original_aspect_ratio=decrease`,
           '-frames:v',
           '1',
           '-q:v',

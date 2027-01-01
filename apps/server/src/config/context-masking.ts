@@ -509,6 +509,48 @@ export function maskOldVisualObservations<T extends MaskableModelMessage>(
 // Paired `assistant(tool-call)` <-> `tool(tool-result)` integrity & compaction
 // ---------------------------------------------------------------------------
 
+export const MULTIMODAL_MEDIA_PART_TOKEN_ESTIMATE = 1_024;
+
+/**
+ * Single shared token estimator for `tool-result` outputs (used by both zero-LLM masking/paired
+ * compaction and `server-worker/context-compaction.ts`): charges a fixed vision/media token
+ * weight (`1_024`) per native inline `file` / `file-data` / `image` / `image-data` / `media` part
+ * instead of `JSON.stringify`-ing raw base64 bytes into hundreds of thousands of fake tokens.
+ */
+export function estimateToolResultOutputTokens(outputVal: unknown): number {
+  if (typeof outputVal === 'string') {
+    return estimateMaskingTokens(outputVal);
+  }
+  if (
+    outputVal &&
+    typeof outputVal === 'object' &&
+    (outputVal as { type?: unknown }).type === 'content' &&
+    Array.isArray((outputVal as { value?: unknown }).value)
+  ) {
+    let total = 0;
+    for (const item of (outputVal as { value: readonly unknown[] }).value) {
+      if (!item || typeof item !== 'object') continue;
+      const itemRec = item as Record<string, unknown>;
+      const itemType = itemRec['type'];
+      if (itemType === 'text' && typeof itemRec['text'] === 'string') {
+        total += estimateMaskingTokens(itemRec['text']) + 2;
+      } else if (
+        itemType === 'file' ||
+        itemType === 'file-data' ||
+        itemType === 'image' ||
+        itemType === 'image-data' ||
+        itemType === 'media'
+      ) {
+        total += MULTIMODAL_MEDIA_PART_TOKEN_ESTIMATE;
+      } else {
+        total += estimateMaskingTokens(JSON.stringify(item)) + 4;
+      }
+    }
+    return total;
+  }
+  return estimateMaskingTokens(JSON.stringify(outputVal ?? ''));
+}
+
 export function estimateMaskableMessageTokens(message: MaskableModelMessage): number {
   try {
     const content = message.content;
@@ -533,11 +575,9 @@ export function estimateMaskableMessageTokens(message: MaskableModelMessage): nu
       } else if (type === 'tool-result') {
         const toolName = typeof record['toolName'] === 'string' ? record['toolName'] : '';
         const outputVal = 'output' in record ? record['output'] : record['result'];
-        const serialized =
-          typeof outputVal === 'string' ? outputVal : JSON.stringify(outputVal ?? '');
-        total += estimateMaskingTokens(toolName) + estimateMaskingTokens(serialized) + 8;
+        total += estimateMaskingTokens(toolName) + estimateToolResultOutputTokens(outputVal) + 8;
       } else if (type === 'image' || type === 'file') {
-        total += 1_024;
+        total += MULTIMODAL_MEDIA_PART_TOKEN_ESTIMATE;
       } else {
         total += estimateMaskingTokens(JSON.stringify(part)) + 4;
       }

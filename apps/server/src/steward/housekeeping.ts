@@ -11,6 +11,7 @@ import {
   SHARED_WORKSPACE_TOOL_OUTPUTS_REL,
 } from '@ailora/protocol';
 import { purgeUnreferencedLibraryStoragePath } from '../config/bundle-static.js';
+import { purgeLibraryPosterCache } from '../config/library-poster.js';
 import {
   PROTECTED_SHARED_WORKSPACE_SUBDIRS,
   hasActiveGitWorktreeMarker,
@@ -636,31 +637,62 @@ export function runNightlyHousekeeping(input: {
   const userTz = input.timeZone ?? resolveUserTimeZone(input.db);
   const localDate = localCalendarDateKey(nowIso, userTz);
 
+  const hasSubagentMetadataColumns = (() => {
+    try {
+      const cols = input.db.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>;
+      const names = new Set(cols.map((c) => c.name));
+      return names.has('subagent_name') && names.has('template') && names.has('lane');
+    } catch {
+      return false;
+    }
+  })();
+
   const findExpiredPausedSubagentRuns = (
     protectedRunIds: ReadonlySet<string>,
   ): Array<{
     readonly id: string;
     readonly thread_id: string;
+    readonly subagentName: string;
+    readonly template: string;
+    readonly lane: 'interactive' | 'cron';
     readonly pausedAtIso: string;
     readonly pausedReason: string | null;
   }> => {
-    const pausedRows = input.db
-      .prepare(
-        `SELECT id, thread_id, updated_at, recovery_state_json
-         FROM runs
-         WHERE status = 'paused'
-           AND COALESCE(agent_role, 'worker') <> 'verifier'
-           AND COALESCE(worker_role, '') <> 'main_approval_anchor'`,
-      )
-      .all() as Array<{
+    const pausedRows = (
+      hasSubagentMetadataColumns
+        ? input.db
+            .prepare(
+              `SELECT id, thread_id, subagent_name, template, lane, updated_at, recovery_state_json
+               FROM runs
+               WHERE status = 'paused'
+                 AND COALESCE(agent_role, 'worker') <> 'verifier'
+                 AND COALESCE(worker_role, '') <> 'main_approval_anchor'`,
+            )
+            .all()
+        : input.db
+            .prepare(
+              `SELECT id, thread_id, updated_at, recovery_state_json
+               FROM runs
+               WHERE status = 'paused'
+                 AND COALESCE(agent_role, 'worker') <> 'verifier'
+                 AND COALESCE(worker_role, '') <> 'main_approval_anchor'`,
+            )
+            .all()
+    ) as Array<{
       id: string;
       thread_id: string;
+      subagent_name?: string | null;
+      template?: string | null;
+      lane?: string | null;
       updated_at: string;
       recovery_state_json: string | null;
     }>;
     const expired: Array<{
       readonly id: string;
       readonly thread_id: string;
+      readonly subagentName: string;
+      readonly template: string;
+      readonly lane: 'interactive' | 'cron';
       readonly pausedAtIso: string;
       readonly pausedReason: string | null;
     }> = [];
@@ -695,6 +727,15 @@ export function runNightlyHousekeeping(input: {
         expired.push({
           id: row.id,
           thread_id: row.thread_id,
+          subagentName:
+            typeof row.subagent_name === 'string' && row.subagent_name.trim().length > 0
+              ? row.subagent_name
+              : row.id,
+          template:
+            typeof row.template === 'string' && row.template.trim().length > 0
+              ? row.template
+              : 'worker',
+          lane: row.lane === 'cron' ? 'cron' : 'interactive',
           pausedAtIso,
           pausedReason,
         });
@@ -1161,6 +1202,35 @@ export function runNightlyHousekeeping(input: {
         },
         createdAt: nowIso,
       });
+      const activeCount = (() => {
+        try {
+          const row = (
+            hasSubagentMetadataColumns
+              ? input.db
+                  .prepare(
+                    `SELECT COUNT(*) AS cnt FROM runs
+                     WHERE lane = ?
+                       AND thread_id = ?
+                       AND COALESCE(agent_role, 'worker') <> 'verifier'
+                       AND COALESCE(worker_role, '') <> 'main_approval_anchor'
+                       AND status IN ('queued', 'running')`,
+                  )
+                  .get(staleRun.lane, staleRun.thread_id)
+              : input.db
+                  .prepare(
+                    `SELECT COUNT(*) AS cnt FROM runs
+                     WHERE thread_id = ?
+                       AND COALESCE(agent_role, 'worker') <> 'verifier'
+                       AND COALESCE(worker_role, '') <> 'main_approval_anchor'
+                       AND status IN ('queued', 'running')`,
+                  )
+                  .get(staleRun.thread_id)
+          ) as { cnt: number } | undefined;
+          return Number(row?.cnt ?? 0);
+        } catch {
+          return 0;
+        }
+      })();
       appendEventLog(input.db, {
         eventType: 'subagent.status',
         entityType: 'run',
@@ -1168,7 +1238,11 @@ export function runNightlyHousekeeping(input: {
         payload: {
           run_id: staleRun.id,
           thread_id: staleRun.thread_id,
+          subagent_name: staleRun.subagentName,
+          template: staleRun.template,
+          lane: staleRun.lane,
           status: 'cancelled',
+          active_count: activeCount,
           ...(staleRun.pausedReason ? { paused_reason: staleRun.pausedReason } : {}),
           error_summary: 'Expired unclaimed paused subagent checkpoint after TTL.',
         },
@@ -1240,6 +1314,7 @@ export function runNightlyHousekeeping(input: {
     purgeUnreferencedLibraryStoragePath(input.db, input.dataDir, relPath);
   }
   purgeLibraryRevisionFiles(input.db, input.dataDir, dbStats.expiredTrashItemIds);
+  purgeLibraryPosterCache(input.dataDir, { itemIds: dbStats.expiredTrashItemIds });
 
   // Non-blocking passive WAL checkpoint & query planner optimization outside transaction
   // (graceful shutdown and backup restore retain TRUNCATE for full WAL compaction).

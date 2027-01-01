@@ -13,6 +13,75 @@ import {
 export type AttentionKind = 'approval' | 'digest' | 'run_alert';
 export type SurfaceTarget = 'capsule' | 'digest' | 'goals' | 'archive';
 
+/**
+ * Marks a heartbeat-to-inbox attention row that is holding dedupe/cooldown state while waiting
+ * for the real Main Agent to decide whether to reach out or emit `[NO_REPLY]` (ADR-0124).
+ * Rows in this state never surface in live capsules, never emit pre-decision `capsule.updated`,
+ * and never trigger Web Push.
+ */
+export const ATTENTION_PENDING_MAIN_DECISION_REASON = 'pending_main_decision';
+
+export type HeartbeatMainResolutionOutcome = 'main_no_reply' | 'delivered_in_chat';
+
+/**
+ * Atomically resolves heartbeat-linked `attention_queue` rows once Main Agent finishes a
+ * heartbeat turn (`[NO_REPLY]` or genuine warm reply). Must be called inside a SQLite write tx.
+ * - `'delivered_in_chat'`: always resolves rows and emits `capsule.updated` so clients never
+ *   keep a lingering capsule alongside the chat bubble.
+ * - `'main_no_reply'`: resolves rows silently when they were `pending_main_decision` (zero
+ *   pre-decision capsule/push, zero spurious broadcast), or emits `capsule.updated` if a row
+ *   had previously been surfaced as a visible capsule.
+ */
+export function resolveHeartbeatAttentionRowsInTx(
+  db: DatabaseSync,
+  input: {
+    readonly attentionIds: readonly string[];
+    readonly outcome: HeartbeatMainResolutionOutcome;
+    readonly nowIso: string;
+  },
+): number {
+  const uniqueIds = Array.from(
+    new Set(input.attentionIds.map((id) => id.trim()).filter((id) => id.length > 0)),
+  );
+  if (uniqueIds.length === 0) return 0;
+
+  let resolvedCount = 0;
+  const selectRow = db.prepare(
+    'SELECT id, suppressed_reason, resolved_at FROM attention_queue WHERE id = ?',
+  );
+  const updateRow = db.prepare(
+    `UPDATE attention_queue
+     SET resolved_at = ?,
+         suppressed_reason = ?
+     WHERE id = ? AND resolved_at IS NULL`,
+  );
+
+  for (const attId of uniqueIds) {
+    const existing = selectRow.get(attId) as
+      { id: string; suppressed_reason: string | null; resolved_at: string | null } | undefined;
+    if (!existing || existing.resolved_at !== null) continue;
+    const res = updateRow.run(input.nowIso, input.outcome, attId);
+    if (Number(res.changes) === 0) continue;
+    resolvedCount += 1;
+
+    const wasVisibleCapsule = existing.suppressed_reason !== ATTENTION_PENDING_MAIN_DECISION_REASON;
+    if (input.outcome === 'delivered_in_chat' || wasVisibleCapsule) {
+      appendEventLog(db, {
+        eventType: 'capsule.updated',
+        entityType: 'attention',
+        entityId: attId,
+        payload: {
+          attention_id: attId,
+          resolved: 1,
+          reason: input.outcome,
+        },
+        createdAt: input.nowIso,
+      });
+    }
+  }
+  return resolvedCount;
+}
+
 export interface AttentionQueueRow {
   readonly id: string;
   readonly kind: AttentionKind;
@@ -50,6 +119,12 @@ export interface AttentionCandidateInput {
   readonly actionability: number;
   readonly requiresExplicitApproval?: boolean | undefined;
   readonly preferredSurface?: 'capsule' | 'digest' | undefined;
+  /**
+   * When true (ADR-0124 Heartbeat-to-Inbox), records dedupe/cooldown state in `attention_queue`
+   * under `pending_main_decision` without emitting live `capsule.updated` or triggering Web Push
+   * until the Main Agent decides whether to reply or stay silent (`[NO_REPLY]`).
+   */
+  readonly pendingMainDecision?: boolean | undefined;
   readonly userRequested?: boolean | undefined;
   readonly isGoalTrackerUpdate?: boolean | undefined;
   readonly dedupeKey?: string | null | undefined;
@@ -186,6 +261,15 @@ export class AttentionGate {
       surfaceTarget = 'capsule';
     }
 
+    const isPendingMainDecision =
+      input.pendingMainDecision === true &&
+      !requiresApproval &&
+      !userRequested &&
+      surfaceTarget === 'capsule';
+    if (isPendingMainDecision) {
+      suppressedReason = ATTENTION_PENDING_MAIN_DECISION_REASON;
+    }
+
     const id = `att_${randomUUID()}`;
     this.db
       .prepare(
@@ -210,19 +294,21 @@ export class AttentionGate {
         suppressedReason === 'cooldown' ? nowIso : null,
       );
 
-    appendEventLog(this.db, {
-      eventType: 'capsule.updated',
-      entityType: 'attention',
-      entityId: id,
-      payload: {
-        attention_id: id,
-        kind: input.kind,
-        surface_target: surfaceTarget,
-        suppressed_reason: suppressedReason,
-        title: input.title,
-      },
-      createdAt: nowIso,
-    });
+    if (!isPendingMainDecision) {
+      appendEventLog(this.db, {
+        eventType: 'capsule.updated',
+        entityType: 'attention',
+        entityId: id,
+        payload: {
+          attention_id: id,
+          kind: input.kind,
+          surface_target: surfaceTarget,
+          suppressed_reason: suppressedReason,
+          title: input.title,
+        },
+        createdAt: nowIso,
+      });
+    }
     appendAuditLog(this.db, {
       actor: 'system:attention-gate',
       plane: 'steward',
@@ -233,6 +319,7 @@ export class AttentionGate {
         ref_id: input.refId,
         surface_target: surfaceTarget,
         suppressed_reason: suppressedReason,
+        pending_main_decision: isPendingMainDecision,
         user_requested: userRequested,
         requires_explicit_approval: requiresApproval,
         preferred_surface: input.preferredSurface ?? null,
@@ -264,7 +351,7 @@ export class AttentionGate {
     if (!created) {
       throw new AiloraError('ERR_TX_INVARIANT', 'Missing attention_queue row after insert');
     }
-    if (surfaceTarget === 'capsule' && created.resolved_at === null) {
+    if (!isPendingMainDecision && surfaceTarget === 'capsule' && created.resolved_at === null) {
       const pushEvent: AttentionCapsulePushEvent = {
         kind: input.kind,
         requiresExplicitApproval: requiresApproval,
@@ -284,11 +371,12 @@ export class AttentionGate {
         `SELECT * FROM attention_queue
          WHERE resolved_at IS NULL
            AND surface_target = 'capsule'
+           AND COALESCE(suppressed_reason, '') <> ?
            AND (expires_at IS NULL OR expires_at > ?)
          ORDER BY urgency DESC, created_at DESC
          LIMIT ?`,
       )
-      .all(nowIso, limit) as unknown as AttentionQueueRow[];
+      .all(ATTENTION_PENDING_MAIN_DECISION_REASON, nowIso, limit) as unknown as AttentionQueueRow[];
   }
 
   /** Non-intrusive digest items the user can revisit when they open the panel. */
@@ -368,12 +456,17 @@ export class AttentionGate {
            WHERE resolved_at IS NULL
              AND kind = 'run_alert'
              AND surface_target = 'capsule'
+             AND COALESCE(suppressed_reason, '') <> ?
              AND created_at >= ?
              AND (expires_at IS NULL OR expires_at > ?)
            ORDER BY created_at DESC
            LIMIT 5`,
         )
-        .all(cutoffIso, nowIso) as unknown as AttentionQueueRow[];
+        .all(
+          ATTENTION_PENDING_MAIN_DECISION_REASON,
+          cutoffIso,
+          nowIso,
+        ) as unknown as AttentionQueueRow[];
 
       const existing = recentOpen.find((row) => !protectedIds.has(row.id));
       if (!existing) {

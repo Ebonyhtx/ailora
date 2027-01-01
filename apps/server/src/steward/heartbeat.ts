@@ -1191,6 +1191,17 @@ function resolveHeartbeatThreadId(db: DatabaseSync, preferredThreadId?: string):
   return fallback?.id ?? null;
 }
 
+function hasThreadInboxTable(db: DatabaseSync): boolean {
+  try {
+    const row = db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'thread_inbox'")
+      .get() as { ok?: number } | undefined;
+    return row?.ok === 1;
+  } catch {
+    return false;
+  }
+}
+
 export function parseJudgeOutput(
   raw: string,
 ): { readonly decision: 'notify' | 'digest' | 'silent'; readonly reason: string } | null {
@@ -1577,6 +1588,14 @@ export async function runHeartbeatWake(input: {
     return finishSilent(`model_silent:${judged.reason}`);
   }
 
+  const deliveryThreadId =
+    judged.decision === 'notify' ? resolveHeartbeatThreadId(input.db, input.threadId) : null;
+  const willRouteToMainInbox =
+    !explicitApprovalCandidate &&
+    judged.decision === 'notify' &&
+    deliveryThreadId !== null &&
+    hasThreadInboxTable(input.db);
+
   const attention = input.gate.evaluateAndEnqueue({
     kind: attentionKindForCandidate(candidate),
     refId: candidate.refId,
@@ -1585,6 +1604,7 @@ export async function runHeartbeatWake(input: {
     actionability: candidate.actionability,
     requiresExplicitApproval: explicitApprovalCandidate,
     preferredSurface: judged.decision === 'digest' ? 'digest' : 'capsule',
+    pendingMainDecision: willRouteToMainInbox,
     userRequested: false,
     dedupeKey: candidate.dedupeKey,
     expiresAt: candidate.expiresAt,
@@ -1603,75 +1623,72 @@ export async function runHeartbeatWake(input: {
   // and either sends one warm message OR stays quiet with `[NO_REPLY]`.
   let inboxItem: ThreadInboxItem | null = null;
   let inboxThreadId: string | null = null;
-  if (decision === 'notify' && attention.surface_target === 'capsule') {
-    const deliveryThreadId = resolveHeartbeatThreadId(input.db, input.threadId);
-    if (deliveryThreadId) {
-      try {
-        const wakeupDetailParts = [
-          `Trigger: ${trigger} (${triggerKey})`,
-          `Cue (${candidate.kind}): ${candidate.title}`,
-          candidate.detail ? `Detail: ${candidate.detail}` : '',
-          preferenceList
-            ? `User proactive preferences (PROACTIVE_PREFERENCES.md):\n${preferenceList}`
-            : '',
-          recentConversation.length > 0
-            ? `Recent conversation excerpts:\n${recentConversation
-                .map((m) => `- ${m.role}: ${m.excerpt}`)
-                .join('\n')}`
-            : '',
-          'Guidance: You are waking privately from a low-priority Steward heartbeat check. Read recent dialogue and PROACTIVE_PREFERENCES.md carefully. If reaching out now is genuinely helpful and respects the user’s preferences, write ONE brief, warm, natural message. If nothing truly warrants disturbing the user now, reply with ONLY the exact token `[NO_REPLY]` and nothing else.',
-        ].filter(Boolean);
-        const enqueued = withImmediateTx(input.db, () => {
-          const res = enqueueInboxItem(input.db, {
-            threadId: deliveryThreadId,
-            kind: 'routine_event',
-            senderRole: 'system',
-            senderId: 'steward:heartbeat',
-            dedupeKey: `heartbeat:inbox:${candidate.dedupeKey}`,
-            priority: HEARTBEAT_INBOX_PRIORITY,
+  if (decision === 'notify' && attention.surface_target === 'capsule' && deliveryThreadId) {
+    try {
+      const wakeupDetailParts = [
+        `Trigger: ${trigger} (${triggerKey})`,
+        `Cue (${candidate.kind}): ${candidate.title}`,
+        candidate.detail ? `Detail: ${candidate.detail}` : '',
+        preferenceList
+          ? `User proactive preferences (PROACTIVE_PREFERENCES.md):\n${preferenceList}`
+          : '',
+        recentConversation.length > 0
+          ? `Recent conversation excerpts:\n${recentConversation
+              .map((m) => `- ${m.role}: ${m.excerpt}`)
+              .join('\n')}`
+          : '',
+        'Guidance: You are waking privately from a low-priority Steward heartbeat check. Read recent dialogue and PROACTIVE_PREFERENCES.md carefully. If reaching out now is genuinely helpful and respects the user’s preferences, write ONE brief, warm, natural message. If nothing truly warrants disturbing the user now, reply with ONLY the exact token `[NO_REPLY]` and nothing else.',
+      ].filter(Boolean);
+      const enqueued = withImmediateTx(input.db, () => {
+        const res = enqueueInboxItem(input.db, {
+          threadId: deliveryThreadId,
+          kind: 'routine_event',
+          senderRole: 'system',
+          senderId: 'steward:heartbeat',
+          dedupeKey: `heartbeat:inbox:${candidate.dedupeKey}`,
+          priority: HEARTBEAT_INBOX_PRIORITY,
+          payload: {
+            routine_kind: HEARTBEAT_INBOX_ROUTINE_KIND,
+            trigger,
+            trigger_key: triggerKey,
+            candidate_key: candidate.key,
+            candidate_kind: candidate.kind,
+            ref_id: candidate.refId,
+            attention_id: attentionId,
+            title: candidate.title,
+            detail: wrapUntrustedToolResult('heartbeat:wakeup', wakeupDetailParts.join('\n\n'), {
+              maxContentChars: 6000,
+            }),
+            allow_no_reply: true,
+          },
+          nowIso,
+        });
+        if (!res.deduplicated) {
+          appendEventLog(input.db, {
+            eventType: 'inbox.enqueued',
+            entityType: 'thread_inbox',
+            entityId: res.item.id,
             payload: {
+              inbox_id: res.item.id,
+              thread_id: deliveryThreadId,
+              kind: 'routine_event',
               routine_kind: HEARTBEAT_INBOX_ROUTINE_KIND,
-              trigger,
-              trigger_key: triggerKey,
+              priority: HEARTBEAT_INBOX_PRIORITY,
               candidate_key: candidate.key,
               candidate_kind: candidate.kind,
-              ref_id: candidate.refId,
               attention_id: attentionId,
-              title: candidate.title,
-              detail: wrapUntrustedToolResult('heartbeat:wakeup', wakeupDetailParts.join('\n\n'), {
-                maxContentChars: 6000,
-              }),
-              allow_no_reply: true,
             },
-            nowIso,
+            createdAt: nowIso,
           });
-          if (!res.deduplicated) {
-            appendEventLog(input.db, {
-              eventType: 'inbox.enqueued',
-              entityType: 'thread_inbox',
-              entityId: res.item.id,
-              payload: {
-                inbox_id: res.item.id,
-                thread_id: deliveryThreadId,
-                kind: 'routine_event',
-                routine_kind: HEARTBEAT_INBOX_ROUTINE_KIND,
-                priority: HEARTBEAT_INBOX_PRIORITY,
-                candidate_key: candidate.key,
-                candidate_kind: candidate.kind,
-                attention_id: attentionId,
-              },
-              createdAt: nowIso,
-            });
-          }
-          return res;
-        });
-        inboxItem = enqueued.item;
-        inboxThreadId = deliveryThreadId;
-      } catch {
-        // Minimal test DB fixtures without thread_inbox remain backward-compatible.
-        inboxItem = null;
-        inboxThreadId = null;
-      }
+        }
+        return res;
+      });
+      inboxItem = enqueued.item;
+      inboxThreadId = deliveryThreadId;
+    } catch {
+      // Minimal test DB fixtures without thread_inbox remain backward-compatible.
+      inboxItem = null;
+      inboxThreadId = null;
     }
   }
 

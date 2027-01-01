@@ -26,9 +26,13 @@ import {
   createInteractionApp,
 } from '../interaction/index.js';
 import {
+  buildFfmpegPosterArgs,
   extractOrLoadLibraryPoster,
+  MAX_CONCURRENT_POSTER_EXTRACTIONS,
   POSTER_CACHE_SUBDIR,
+  purgeLibraryPosterCache,
   setLibraryPosterExecOverrideForTests,
+  validateLocalVideoContainerHeader,
 } from '../config/library-poster.js';
 import { AILORA_HANDBOOK_VERSION, AILORA_SELF_HANDBOOK } from '../interaction/self-handbook.js';
 import { ModelGateway } from '../llm/index.js';
@@ -38,6 +42,47 @@ import { SealedVault, SecretRedactor } from '../vault/index.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const FAKE_JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0xff, 0xd9]);
+
+function makeMinimalMp4Bytes(tag = '1'): Buffer {
+  // Valid ISO BMFF ftyp box (24 bytes) + tag payload
+  return Buffer.concat([
+    Buffer.from([
+      0x00,
+      0x00,
+      0x00,
+      0x18, // box size = 24
+      0x66,
+      0x74,
+      0x79,
+      0x70, // 'ftyp'
+      0x6d,
+      0x70,
+      0x34,
+      0x32, // major brand 'mp42'
+      0x00,
+      0x00,
+      0x00,
+      0x00, // minor version
+      0x69,
+      0x73,
+      0x6f,
+      0x6d, // compatible brand 'isom'
+      0x6d,
+      0x70,
+      0x34,
+      0x32, // compatible brand 'mp42'
+    ]),
+    Buffer.from(`mdat-payload-${tag}`, 'utf8'),
+  ]);
+}
+
+function makeMinimalWebmBytes(tag = '1'): Buffer {
+  // Valid EBML header (WebM/Matroska) 0x1A 0x45 0xDF 0xA3
+  return Buffer.concat([
+    Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01]),
+    Buffer.from(`webm-payload-${tag}`, 'utf8'),
+  ]);
+}
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -140,8 +185,8 @@ function insertLibraryItem(
     readonly bytes?: Buffer | undefined;
     readonly skipWrite?: boolean | undefined;
   },
-): void {
-  const payload = input.bytes ?? Buffer.from('fake-video-content');
+): string {
+  const payload = input.bytes ?? makeMinimalMp4Bytes(input.id);
   if (!input.skipWrite) {
     const abs = join(dataDir, input.storagePath);
     mkdirSync(dirname(abs), { recursive: true });
@@ -162,6 +207,7 @@ function insertLibraryItem(
     payload.byteLength,
     nowIso,
   );
+  return contentHash;
 }
 
 describe('ADR-0124 WS5: Self-Handbook v2.1.0 & dynamic check-self-handbook gate', () => {
@@ -288,14 +334,14 @@ describe('ADR-0124 WS6: GET /api/library/:id/poster caching, containment & 204 f
     expect(ffmpegSpy).not.toHaveBeenCalled();
   });
 
-  it('extracts a cached JPEG poster frame via ffmpeg, serves disk cache & 304 ETag, and scrubs secrets from env', async () => {
+  it('extracts a cached JPEG poster frame via ffmpeg, serves disk cache & 304 ETag, enforces conditional immutable Cache-Control, and scrubs secrets from env', async () => {
     const { dir, db, app, headers } = createPosterTestServer();
-    insertLibraryItem(db, dir, {
+    const contentHash = insertLibraryItem(db, dir, {
       id: 'lib_vid_1',
       title: 'demo.mp4',
       mimeType: 'video/mp4',
       storagePath: 'library/lib_vid_1.mp4',
-      bytes: Buffer.from('mp4-bytes-payload-1'),
+      bytes: makeMinimalMp4Bytes('demo-1'),
     });
 
     const prevMasterKey = process.env['AILORA_MASTER_KEY'];
@@ -318,31 +364,61 @@ describe('ADR-0124 WS6: GET /api/library/:id/poster caching, containment & 204 f
       return { ok: true };
     });
 
+    // Without ?v=: non-immutable short cache (`private, max-age=300`)
     const first = await app.request('/api/library/lib_vid_1/poster', { headers });
     expect(first.status).toBe(200);
     expect(first.headers.get('content-type')).toBe('image/jpeg');
     expect(first.headers.get('x-content-type-options')).toBe('nosniff');
-    expect(first.headers.get('cache-control')).toContain('max-age=86400');
+    expect(first.headers.get('cache-control')).toBe('private, max-age=300');
     const etag = first.headers.get('etag');
     expect(etag).toMatch(/^"poster-[a-f0-9]{24}"$/);
     const body1 = Buffer.from(await first.arrayBuffer());
     expect(body1.equals(FAKE_JPEG_BYTES)).toBe(true);
     expect(ffmpegCalls).toHaveLength(1);
-    expect(ffmpegCalls[0]?.args).toContain('-frames:v');
+    const args0 = ffmpegCalls[0]!.args;
+    const wlIdx = args0.indexOf('-protocol_whitelist');
+    const inIdx = args0.indexOf('-i');
+    expect(wlIdx).toBeGreaterThanOrEqual(0);
+    expect(inIdx).toBeGreaterThan(wlIdx);
+    expect(args0[wlIdx + 1]).toBe('file');
+    expect(args0).toContain('-frames:v');
     expect(ffmpegCalls[0]?.envKeys).not.toContain('AILORA_MASTER_KEY');
 
-    // Second request serves from disk cache with ZERO additional ffmpeg calls.
-    const second = await app.request('/api/library/lib_vid_1/poster', { headers });
-    expect(second.status).toBe(200);
-    expect(second.headers.get('etag')).toBe(etag);
+    // Mismatched ?v= stays non-immutable (`private, max-age=300`)
+    const mismatched = await app.request('/api/library/lib_vid_1/poster?v=stale_hash_value', {
+      headers,
+    });
+    expect(mismatched.status).toBe(200);
+    expect(mismatched.headers.get('cache-control')).toBe('private, max-age=300');
     expect(ffmpegCalls).toHaveLength(1);
 
-    // Matching If-None-Match returns 304 Not Modified without body.
-    const notModified = await app.request('/api/library/lib_vid_1/poster', {
+    // Matching ?v=<content_hash> serves from disk cache with `immutable` + ZERO extra ffmpeg calls
+    const versioned = await app.request(
+      `/api/library/lib_vid_1/poster?v=${encodeURIComponent(contentHash)}`,
+      { headers },
+    );
+    expect(versioned.status).toBe(200);
+    expect(versioned.headers.get('etag')).toBe(etag);
+    expect(versioned.headers.get('cache-control')).toBe('private, max-age=86400, immutable');
+    expect(ffmpegCalls).toHaveLength(1);
+
+    // Matching If-None-Match returns 304 Not Modified honoring conditional immutable Cache-Control
+    const notModifiedNoVersion = await app.request('/api/library/lib_vid_1/poster', {
       headers: { ...headers, 'if-none-match': etag! },
     });
-    expect(notModified.status).toBe(304);
-    expect(notModified.headers.get('etag')).toBe(etag);
+    expect(notModifiedNoVersion.status).toBe(304);
+    expect(notModifiedNoVersion.headers.get('etag')).toBe(etag);
+    expect(notModifiedNoVersion.headers.get('cache-control')).toBe('private, max-age=300');
+
+    const notModifiedVersioned = await app.request(
+      `/api/library/lib_vid_1/poster?v=${encodeURIComponent(contentHash)}`,
+      { headers: { ...headers, 'if-none-match': etag! } },
+    );
+    expect(notModifiedVersioned.status).toBe(304);
+    expect(notModifiedVersioned.headers.get('etag')).toBe(etag);
+    expect(notModifiedVersioned.headers.get('cache-control')).toBe(
+      'private, max-age=86400, immutable',
+    );
     expect(ffmpegCalls).toHaveLength(1);
   });
 
@@ -353,12 +429,14 @@ describe('ADR-0124 WS6: GET /api/library/:id/poster caching, containment & 204 f
       title: 'short.mp4',
       mimeType: 'video/mp4',
       storagePath: 'library/lib_short_vid.mp4',
+      bytes: makeMinimalMp4Bytes('short'),
     });
     insertLibraryItem(db, dir, {
       id: 'lib_missing_ffmpeg',
       title: 'clip.webm',
       mimeType: 'video/webm',
       storagePath: 'library/lib_missing_ffmpeg.webm',
+      bytes: makeMinimalWebmBytes('missing-ffmpeg'),
     });
 
     const seeks: string[] = [];
@@ -436,7 +514,7 @@ describe('ADR-0124 WS6: GET /api/library/:id/poster caching, containment & 204 f
     // 2. Bounded cache eviction keeps cached poster files <= maxCacheFiles
     for (let i = 0; i < 4; i += 1) {
       const rel = `library/v${i}.mp4`;
-      writeFileSync(join(dir, rel), Buffer.from(`video-${i}`));
+      writeFileSync(join(dir, rel), makeMinimalMp4Bytes(`evict-${i}`));
       const res = await extractOrLoadLibraryPoster({
         dataDir: dir,
         itemId: `lib_v_${i}`,
@@ -452,6 +530,261 @@ describe('ADR-0124 WS6: GET /api/library/:id/poster caching, containment & 204 f
       f.endsWith('.jpg'),
     );
     expect(cacheFiles.length).toBeLessThanOrEqual(2);
+  });
+
+  it('[BLOCK-1] hardens ffmpeg args with -protocol_whitelist file before -i, rejects HLS/ffconcat/URL payloads pre-flight, caps concurrency, and skips retry after timeout/kill', async () => {
+    // 1. Direct buildFfmpegPosterArgs contract check: `-protocol_whitelist file` strictly before `-i`
+    const builtArgs = buildFfmpegPosterArgs('/tmp/in.mp4', '/tmp/out.jpg', '00:00:01');
+    const wlIdx = builtArgs.indexOf('-protocol_whitelist');
+    const inputIdx = builtArgs.indexOf('-i');
+    expect(wlIdx).toBeGreaterThanOrEqual(0);
+    expect(inputIdx).toBeGreaterThan(wlIdx);
+    expect(builtArgs[wlIdx + 1]).toBe('file');
+
+    // 2. Container magic validation accepts real binary containers and rejects text/playlists/URLs
+    expect(validateLocalVideoContainerHeader(makeMinimalMp4Bytes('ok'))).toBe(true);
+    expect(validateLocalVideoContainerHeader(makeMinimalWebmBytes('ok'))).toBe(true);
+    expect(validateLocalVideoContainerHeader(Buffer.from('RIFF\x24\x00\x00\x00AVI '))).toBe(true);
+    expect(validateLocalVideoContainerHeader(Buffer.from('OggS\x00\x02'))).toBe(true);
+    expect(validateLocalVideoContainerHeader(Buffer.from('FLV\x01\x05\x00\x00\x00\x09'))).toBe(
+      true,
+    );
+    expect(
+      validateLocalVideoContainerHeader(Buffer.from([0x00, 0x00, 0x01, 0xba, 0x44, 0x00])),
+    ).toBe(true);
+    const mpegTs = Buffer.alloc(376, 0x00);
+    mpegTs[0] = 0x47;
+    mpegTs[188] = 0x47;
+    expect(validateLocalVideoContainerHeader(mpegTs)).toBe(true);
+
+    // Disguised SSRF / local file read payloads MUST fail pre-flight BEFORE ffmpeg runs
+    const { dir, db, app, headers } = createPosterTestServer();
+    const maliciousPayloads: ReadonlyArray<{ readonly id: string; readonly payload: string }> = [
+      {
+        id: 'lib_hls_ssrf',
+        payload:
+          '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:10.0,\nhttp://169.254.169.254/latest/meta-data/\n#EXT-X-ENDLIST\n',
+      },
+      {
+        id: 'lib_ffconcat_lfi',
+        payload: "ffconcat version 1.0\nfile '/etc/passwd'\n",
+      },
+      {
+        id: 'lib_concat_proto',
+        payload: 'concat:/etc/passwd|/etc/hosts\n',
+      },
+      {
+        id: 'lib_rtsp_url',
+        payload: 'rtsp://127.0.0.1:8554/internal-cam\n',
+      },
+      {
+        id: 'lib_applehttp',
+        payload: 'applehttp://127.0.0.1/secret.m3u8\n',
+      },
+      {
+        id: 'lib_plain_text',
+        payload: 'just arbitrary plain text pretending to be an mp4 file',
+      },
+    ];
+
+    const neverCalledExec = vi.fn(async () => ({ ok: true }));
+    setLibraryPosterExecOverrideForTests(neverCalledExec);
+
+    for (const item of maliciousPayloads) {
+      insertLibraryItem(db, dir, {
+        id: item.id,
+        title: `${item.id}.mp4`,
+        mimeType: 'video/mp4',
+        storagePath: `library/${item.id}.mp4`,
+        bytes: Buffer.from(item.payload, 'utf8'),
+      });
+      const direct = await extractOrLoadLibraryPoster({
+        dataDir: dir,
+        itemId: item.id,
+        contentHash: 'malicious',
+        storagePath: `library/${item.id}.mp4`,
+        mimeType: 'video/mp4',
+        execFn: neverCalledExec,
+      });
+      expect(direct, `direct rejection for ${item.id}`).toEqual({
+        kind: 'unavailable',
+        reason: 'invalid_container',
+      });
+
+      const httpRes = await app.request(`/api/library/${item.id}/poster`, { headers });
+      expect(httpRes.status, `HTTP 204 for ${item.id}`).toBe(204);
+    }
+    expect(neverCalledExec).not.toHaveBeenCalled();
+
+    // 3. Fast fail on timeout / signal kill: zero wasted retry at 00:00:00
+    insertLibraryItem(db, dir, {
+      id: 'lib_timeout_vid',
+      title: 'hang.mp4',
+      mimeType: 'video/mp4',
+      storagePath: 'library/lib_timeout_vid.mp4',
+      bytes: makeMinimalMp4Bytes('timeout'),
+    });
+    const timeoutCalls: string[] = [];
+    setLibraryPosterExecOverrideForTests(async (_bin, args) => {
+      const ssIdx = args.indexOf('-ss');
+      timeoutCalls.push(ssIdx >= 0 ? (args[ssIdx + 1] ?? '') : '');
+      return { ok: false, killed: true, timedOut: true, signal: 'SIGTERM' };
+    });
+    const timeoutRes = await app.request('/api/library/lib_timeout_vid/poster', { headers });
+    expect(timeoutRes.status).toBe(204);
+    expect(timeoutCalls).toEqual(['00:00:01']);
+
+    // 4. Concurrency cap: 5 distinct burst video extractions never exceed MAX_CONCURRENT_POSTER_EXTRACTIONS
+    let activeNow = 0;
+    let peakActive = 0;
+    const resolvers: Array<() => void> = [];
+    setLibraryPosterExecOverrideForTests(async (_bin, args) => {
+      activeNow += 1;
+      peakActive = Math.max(peakActive, activeNow);
+      await new Promise<void>((resolveGate) => {
+        resolvers.push(resolveGate);
+        if (resolvers.length <= MAX_CONCURRENT_POSTER_EXTRACTIONS) {
+          setTimeout(() => {
+            const fn = resolvers.shift();
+            fn?.();
+          }, 15);
+        }
+      });
+      const outPath = args[args.length - 1];
+      if (outPath) writeFileSync(outPath, FAKE_JPEG_BYTES);
+      activeNow -= 1;
+      const next = resolvers.shift();
+      if (next) setTimeout(next, 5);
+      return { ok: true };
+    });
+
+    const burstIds = ['lib_burst_1', 'lib_burst_2', 'lib_burst_3', 'lib_burst_4', 'lib_burst_5'];
+    for (const bid of burstIds) {
+      insertLibraryItem(db, dir, {
+        id: bid,
+        title: `${bid}.mp4`,
+        mimeType: 'video/mp4',
+        storagePath: `library/${bid}.mp4`,
+        bytes: makeMinimalMp4Bytes(bid),
+      });
+    }
+    const burstResponses = await Promise.all(
+      burstIds.map((bid) => app.request(`/api/library/${bid}/poster`, { headers })),
+    );
+    expect(burstResponses.every((r) => r.status === 200)).toBe(true);
+    expect(peakActive).toBe(MAX_CONCURRENT_POSTER_EXTRACTIONS);
+  });
+
+  it('[Major-8] cleans up disk poster cache across single permanent delete, batch permanent delete, empty trash, and overwrite', async () => {
+    const { dir, db, app, headers } = createPosterTestServer();
+    setLibraryPosterExecOverrideForTests(async (_bin, args) => {
+      const outPath = args[args.length - 1];
+      if (outPath) writeFileSync(outPath, FAKE_JPEG_BYTES);
+      return { ok: true };
+    });
+
+    const cacheDir = join(dir, POSTER_CACHE_SUBDIR);
+    const listCachedJpgs = () =>
+      existsSync(cacheDir) ? readdirSync(cacheDir).filter((f) => f.endsWith('.jpg')) : [];
+
+    // Safe no-op on missing cache dir & path traversal ids
+    expect(purgeLibraryPosterCache(dir, { itemIds: ['../escape', 'lib_nonexistent'] })).toBe(0);
+
+    // Seed 5 videos and warm their poster disk cache
+    const ids = ['lib_del_single', 'lib_del_bulk_1', 'lib_del_bulk_2', 'lib_del_trash', 'lib_keep'];
+    for (const id of ids) {
+      insertLibraryItem(db, dir, {
+        id,
+        title: `${id}.mp4`,
+        mimeType: 'video/mp4',
+        storagePath: `library/${id}.mp4`,
+        bytes: makeMinimalMp4Bytes(id),
+      });
+      const res = await app.request(`/api/library/${id}/poster`, { headers });
+      expect(res.status).toBe(200);
+    }
+    expect(listCachedJpgs()).toHaveLength(5);
+
+    // 1) Soft delete (trash) does NOT prematurely remove cache until permanent delete / empty trash
+    const softDel = await app.request('/api/library/lib_del_trash', {
+      method: 'DELETE',
+      headers,
+    });
+    expect(softDel.status).toBe(200);
+    expect(listCachedJpgs()).toHaveLength(5);
+
+    // 2) Single permanent delete removes that item's cached poster
+    const permSingle = await app.request('/api/library/lib_del_single?permanent=true', {
+      method: 'DELETE',
+      headers,
+    });
+    expect(permSingle.status).toBe(200);
+    expect(listCachedJpgs()).toHaveLength(4);
+
+    // 3) Batch permanent delete removes cached posters for all deleted items
+    const permBulk = await app.request('/api/library/bulk', {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        action: 'permanent_delete',
+        library_item_ids: ['lib_del_bulk_1', 'lib_del_bulk_2'],
+      }),
+    });
+    expect(permBulk.status).toBe(200);
+    expect(listCachedJpgs()).toHaveLength(2);
+
+    // 4) Empty trash removes cached poster for trashed item, leaving only `lib_keep`
+    const emptyTrash = await app.request('/api/library/trash/empty', {
+      method: 'POST',
+      headers,
+    });
+    expect(emptyTrash.status).toBe(200);
+    expect(listCachedJpgs()).toHaveLength(1);
+
+    // Surviving item `lib_keep` still has its cached poster intact on disk
+    const keepHit = await app.request('/api/library/lib_keep/poster', { headers });
+    expect(keepHit.status).toBe(200);
+
+    // 5) Content overwrite via PUT /api/library/:id clears cached poster files for that item
+    insertLibraryItem(db, dir, {
+      id: 'lib_overwrite_item',
+      title: 'notes.md',
+      mimeType: 'text/markdown',
+      storagePath: 'library/lib_overwrite_item.md',
+      bytes: Buffer.from('# original', 'utf8'),
+    });
+    const overwriteItemTag = createHash('sha256')
+      .update('lib_overwrite_item')
+      .digest('hex')
+      .slice(0, 16);
+    const stalePosterPath = join(
+      cacheDir,
+      `p-${overwriteItemTag}-abcdef012345-0123456789abcdef.jpg`,
+    );
+    writeFileSync(stalePosterPath, FAKE_JPEG_BYTES);
+    expect(existsSync(stalePosterPath)).toBe(true);
+    const overwriteRes = await app.request('/api/library/lib_overwrite_item', {
+      method: 'PUT',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ content_text: '# overwritten content' }),
+    });
+    expect(overwriteRes.status).toBe(200);
+    expect(existsSync(stalePosterPath)).toBe(false);
+    expect(listCachedJpgs()).toHaveLength(1); // `lib_keep` poster untouched!
+
+    // 6) Direct contentHashes purge deletes matching poster cache files cleanly
+    const directHash = insertLibraryItem(db, dir, {
+      id: 'lib_hash_purge',
+      title: 'hash_purge.mp4',
+      mimeType: 'video/mp4',
+      storagePath: 'library/lib_hash_purge.mp4',
+      bytes: makeMinimalMp4Bytes('hash-purge'),
+    });
+    const warmHash = await app.request('/api/library/lib_hash_purge/poster', { headers });
+    expect(warmHash.status).toBe(200);
+    expect(listCachedJpgs()).toHaveLength(2);
+    expect(purgeLibraryPosterCache(dir, { contentHashes: [directHash] })).toBe(1);
+    expect(listCachedJpgs()).toHaveLength(1);
   });
 });
 

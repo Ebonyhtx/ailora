@@ -5,17 +5,24 @@ import type { ModelMessage } from 'ai';
 import { defangUntrustedMarkup, wrapUntrustedWorkspaceFile } from '@ailora/protocol';
 import { projectModelText, type ModelGateway, type ModelScenario } from '../llm/index.js';
 import {
+  MULTIMODAL_MEDIA_PART_TOKEN_ESTIMATE,
   assertPairedToolMessagesIntegrity,
   compactPairedModelMessages,
+  estimateMaskableMessageTokens,
+  estimateMaskingTokens,
+  estimateToolResultOutputTokens,
   maskModelTrajectoryObservations,
   maskOldVisualObservations,
   spillOversizedToolOutput,
+  type MaskableModelMessage,
 } from '../config/context-masking.js';
 import { readRunContextJson, writeRunContextJson } from './run-state.js';
 
 export {
+  MULTIMODAL_MEDIA_PART_TOKEN_ESTIMATE,
   assertPairedToolMessagesIntegrity,
   compactPairedModelMessages,
+  estimateToolResultOutputTokens,
   maskModelTrajectoryObservations,
   maskOldVisualObservations,
   spillOversizedToolOutput,
@@ -34,86 +41,19 @@ export interface WorkerCompactionThresholds {
 
 /**
  * CJK/Latin-aware deterministic token estimator used for worker/verifier context budgeting.
+ * Delegates to the single shared implementation in `config/context-masking.ts`.
  */
 export function estimateTextTokens(text: string): number {
-  if (!text) return 0;
-  let nonAscii = 0;
-  let ascii = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    if (text.charCodeAt(i) > 0x7f) {
-      nonAscii += 1;
-    } else {
-      ascii += 1;
-    }
-  }
-  return Math.ceil(nonAscii * 1.15 + ascii / 3.8);
+  return estimateMaskingTokens(text);
 }
 
+/**
+ * Single-source-of-truth message token estimator delegating directly to
+ * `estimateMaskableMessageTokens` in `config/context-masking.ts` so Stage-1/Stage-2 compaction
+ * and trajectory sizing never diverge on multimodal `tool-result` payloads.
+ */
 export function estimateModelMessageTokens(message: ModelMessage): number {
-  try {
-    const content = message.content;
-    if (typeof content === 'string') {
-      return estimateTextTokens(content) + 6;
-    }
-    if (!Array.isArray(content)) {
-      return estimateTextTokens(JSON.stringify(content ?? '')) + 6;
-    }
-    let total = 6;
-    for (const part of content as readonly unknown[]) {
-      if (!part || typeof part !== 'object') continue;
-      const record = part as Record<string, unknown>;
-      const type = record['type'];
-      if ((type === 'text' || type === 'reasoning') && typeof record['text'] === 'string') {
-        total += estimateTextTokens(record['text']) + 2;
-      } else if (type === 'tool-call') {
-        const toolName = typeof record['toolName'] === 'string' ? record['toolName'] : '';
-        const inputVal = 'input' in record ? record['input'] : record['args'];
-        const serialized = typeof inputVal === 'string' ? inputVal : JSON.stringify(inputVal ?? '');
-        total += estimateTextTokens(toolName) + estimateTextTokens(serialized) + 8;
-      } else if (type === 'tool-result') {
-        const toolName = typeof record['toolName'] === 'string' ? record['toolName'] : '';
-        const outputVal = 'output' in record ? record['output'] : record['result'];
-        if (
-          outputVal &&
-          typeof outputVal === 'object' &&
-          (outputVal as { type?: unknown }).type === 'content' &&
-          Array.isArray((outputVal as { value?: unknown }).value)
-        ) {
-          total += estimateTextTokens(toolName) + 8;
-          for (const item of (outputVal as { value: readonly unknown[] }).value) {
-            if (!item || typeof item !== 'object') continue;
-            const itemRec = item as Record<string, unknown>;
-            const itemType = itemRec['type'];
-            if (itemType === 'text' && typeof itemRec['text'] === 'string') {
-              total += estimateTextTokens(itemRec['text']) + 2;
-            } else if (
-              itemType === 'file' ||
-              itemType === 'file-data' ||
-              itemType === 'image' ||
-              itemType === 'image-data'
-            ) {
-              // Count native inline images/files at fixed vision-token weight rather than
-              // stringifying raw base64 bytes as ASCII text (which would falsely trip 75% compaction).
-              total += 1_024;
-            } else {
-              total += estimateTextTokens(JSON.stringify(item)) + 4;
-            }
-          }
-        } else {
-          const serialized =
-            typeof outputVal === 'string' ? outputVal : JSON.stringify(outputVal ?? '');
-          total += estimateTextTokens(toolName) + estimateTextTokens(serialized) + 8;
-        }
-      } else if (type === 'image' || type === 'file') {
-        total += 1_024;
-      } else {
-        total += estimateTextTokens(JSON.stringify(part)) + 4;
-      }
-    }
-    return total;
-  } catch {
-    return 64;
-  }
+  return estimateMaskableMessageTokens(message as unknown as MaskableModelMessage);
 }
 
 export interface InlineMediaFootprint {

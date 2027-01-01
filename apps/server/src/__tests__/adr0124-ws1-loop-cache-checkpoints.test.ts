@@ -28,6 +28,8 @@ import {
 import {
   TEMPORARY_VISUAL_OBSERVATION_MARKER,
   assertPairedToolMessagesIntegrity,
+  compactPairedModelMessages,
+  estimateMaskableMessageTokens,
   type MaskableModelMessage,
   type TemporaryVisualObservationInput,
 } from '../config/context-masking.js';
@@ -434,6 +436,21 @@ describe('ADR-0124 WS1.3: Strict Append-Only prefix cache, 1568px ingest resize 
       expect(decodedBack?.width).toBe(1568);
       expect(decodedBack?.height).toBe(1045);
 
+      // 1b) Portrait image (>1568px tall) preserves portrait aspect ratio without stretching
+      const portraitPng = makeValidPng(1600, 2400);
+      const portraitResized = await resizeImageForModelIngest({
+        buffer: portraitPng,
+        format: 'png',
+        mimeType: 'image/png',
+        width: 1600,
+        height: 2400,
+        maxLongEdgePx: READ_IMAGE_MAX_LONG_EDGE_PX,
+      });
+      expect(portraitResized.resized).toBe(true);
+      expect(portraitResized.height).toBe(1568);
+      expect(portraitResized.width).toBeLessThanOrEqual(1050);
+      expect(portraitResized.width).toBeGreaterThanOrEqual(1040);
+
       // 2) Already-small image (<= 1568px) is NOT re-encoded
       const smallPng = makeValidPng(800, 600);
       const smallRes = await resizeImageForModelIngest({
@@ -572,8 +589,9 @@ describe('ADR-0124 WS1.3: Strict Append-Only prefix cache, 1568px ingest resize 
   it('accurately measures inline media footprint (16 MiB / 32-image ceilings) and executes two-stage threshold batch compaction while preserving tool-call pairing & resuming Append-Only', async () => {
     const env = createTestEnv('ailora-ws1-compaction-');
     try {
-      // 1) Verify native multimodal tool-result token estimation does NOT stringify raw base64
-      const bigBase64 = Buffer.alloc(400 * 1024, 0x41).toString('base64');
+      // 1) Verify native multimodal tool-result token estimation is unified across
+      //    estimateModelMessageTokens & estimateMaskableMessageTokens (NEVER stringifies raw base64)
+      const bigBase64 = Buffer.alloc(600 * 1024, 0x41).toString('base64');
       const nativeToolMsg: ModelMessage = {
         role: 'tool',
         content: [
@@ -596,10 +614,112 @@ describe('ADR-0124 WS1.3: Strict Append-Only prefix cache, 1568px ingest resize 
         ],
       };
       const estimatedTok = estimateModelMessageTokens(nativeToolMsg);
-      expect(estimatedTok).toBeLessThan(2_000); // ~1,050 tokens, NOT >100,000!
+      const maskableTok = estimateMaskableMessageTokens(
+        nativeToolMsg as unknown as MaskableModelMessage,
+      );
+      expect(estimatedTok).toBe(maskableTok);
+      expect(estimatedTok).toBeLessThan(2_000); // ~1,050 tokens, NOT >200,000!
       const footprint = measureInlineMediaFootprint([nativeToolMsg]);
       expect(footprint.imageCount).toBe(1);
-      expect(footprint.totalBinaryBytes).toBeGreaterThanOrEqual(400 * 1024);
+      expect(footprint.totalBinaryBytes).toBeGreaterThanOrEqual(600 * 1024);
+
+      // 1b) [Major-1] Stage-2 compactPairedModelMessages at 75% threshold MUST retain the
+      //     latest-step 600KB base64 image/PDF tool-result (never mistakenly drop it!)
+      const pdfBase64 = Buffer.alloc(600 * 1024, 0x42).toString('base64');
+      const trajectoryWithLatestMedia: MaskableModelMessage[] = [
+        {
+          role: 'user',
+          content: 'Analyze the older notes and then inspect the latest PDF & image.',
+        },
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'tc_old_1',
+              toolName: 'read',
+              input: { path: 'old1.md' },
+            },
+          ],
+        },
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: 'tc_old_1',
+              toolName: 'read',
+              output: { type: 'text', value: 'Old note 1: ' + 'X'.repeat(18_000) },
+            },
+          ],
+        },
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'tc_old_2',
+              toolName: 'read',
+              input: { path: 'old2.md' },
+            },
+          ],
+        },
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: 'tc_old_2',
+              toolName: 'read',
+              output: { type: 'text', value: 'Old note 2: ' + 'Y'.repeat(18_000) },
+            },
+          ],
+        },
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'tc_latest_media',
+              toolName: 'read',
+              input: { path: 'report.pdf' },
+            },
+          ],
+        },
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: 'tc_latest_media',
+              toolName: 'read',
+              output: {
+                type: 'content',
+                value: [
+                  { type: 'text', text: '{"ok":true,"modality":"pdf","path":"report.pdf"}' },
+                  { type: 'file-data', mediaType: 'application/pdf', data: pdfBase64 },
+                  { type: 'image-data', mediaType: 'image/png', data: bigBase64 },
+                ],
+              },
+            },
+          ],
+        },
+      ];
+      const stage2Compact = compactPairedModelMessages(trajectoryWithLatestMedia, {
+        summaryText: '- Read old1.md and old2.md.',
+        maxTokens: 9_000, // 75% of 12,000 window; older text alone (~9.5k) triggers compaction
+        targetTokens: 4_800, // 40% target
+        systemTokens: 500,
+      });
+      expect(stage2Compact.compacted).toBe(true);
+      expect(assertPairedToolMessagesIntegrity(stage2Compact.messages).ok).toBe(true);
+      const compactedJson = JSON.stringify(stage2Compact.messages);
+      expect(compactedJson).toContain('<conversation_compaction');
+      // Latest-step 600KB PDF + image tool-result MUST be 100% retained intact!
+      expect(compactedJson).toContain('tc_latest_media');
+      expect(compactedJson).toContain('report.pdf');
+      expect(compactedJson).toContain(pdfBase64.slice(0, 64));
+      expect(compactedJson).toContain(bigBase64.slice(0, 64));
 
       // Verify exact protocol constants
       expect(IN_LOOP_INLINE_MEDIA_MAX_BYTES).toBe(16 * 1024 * 1024);
@@ -1340,6 +1460,30 @@ describe('ADR-0124 WS1.2: Soft step checkpoints, resume, stagnation detection, d
       expect(env.runStore.requireRun(freshId).status).toBe('paused');
       expect(env.runStore.requireRun(pinnedId).status).toBe('paused');
       expect(existsSync(env.workspaceRoot)).toBe(true);
+
+      // [Minor] Housekeeping subagent.status event populates subagent_name, template, lane & active_count
+      const expiredStatusEvent = env.db
+        .prepare(
+          `SELECT payload_json FROM event_log
+           WHERE event_type = 'subagent.status' AND entity_id = ?
+           ORDER BY seq DESC LIMIT 1`,
+        )
+        .get(staleId) as { payload_json: string } | undefined;
+      expect(expiredStatusEvent).toBeDefined();
+      const expiredPayload = JSON.parse(expiredStatusEvent!.payload_json) as Record<
+        string,
+        unknown
+      >;
+      expect(expiredPayload).toMatchObject({
+        run_id: staleId,
+        thread_id: 'thread_main',
+        subagent_name: 'extra-paused-1',
+        template: 'worker',
+        lane: 'interactive',
+        status: 'cancelled',
+        paused_reason: 'step_checkpoint',
+        active_count: 0,
+      });
     } finally {
       env.cleanup();
     }

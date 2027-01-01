@@ -654,7 +654,12 @@ describe('ADR-0124 WS3: 2-tier model routing, retired always-on switches, web_fe
       const wsHub = new RealtimeWsHub(db);
       const wsCapture = createWsCapture(wsHub);
       const steward = new MemorySteward(db);
-      const gate = new AttentionGate(db);
+      const capsulePushEvents: unknown[] = [];
+      const gate = new AttentionGate(db, {
+        onCapsuleEnqueued: (evt) => {
+          capsulePushEvents.push(evt);
+        },
+      });
       const router = new MainTurnRouter(db, runStore, steward, streamGateway, wsHub, undefined, {
         dataDir: dir,
       });
@@ -689,7 +694,8 @@ describe('ADR-0124 WS3: 2-tier model routing, retired always-on switches, web_fe
       };
 
       // ---- Path A: Real Heartbeat wakeup -> thread_inbox (-10) -> Main Agent delivers natural message ----
-      const wokenPromises: Array<Promise<void>> = [];
+      // Defer waking Main until we assert zero pre-decision Web Push / capsule.updated / live capsule!
+      let queuedThreadA: string | null = null;
       const resA = await runHeartbeatWake({
         db,
         gateway: judgeGateway,
@@ -697,13 +703,22 @@ describe('ADR-0124 WS3: 2-tier model routing, retired always-on switches, web_fe
         nowMs: baseMs,
         dataDir: dir,
         onInboxEnqueued: (threadId) => {
-          coordinator.wakeThread(threadId);
-          wokenPromises.push(coordinator.waitForThreadIdle(threadId));
+          queuedThreadA = threadId;
         },
       });
       expect(resA.decision).toBe('notify');
       expect(resA.surface_target).toBe('capsule');
       expect(resA.inbox_item_id).toBeTruthy();
+      expect(resA.attention_id).toBeTruthy();
+      expect(queuedThreadA).toBe('thread_main');
+
+      // [Major-2] Pre-decision invariants: ZERO Web Push, ZERO live capsule, ZERO capsule.updated!
+      expect(capsulePushEvents).toHaveLength(0);
+      expect(gate.getCapsuleItems(20, baseIso)).toHaveLength(0);
+      const preDecisionCapsuleEventsA = db
+        .prepare("SELECT seq FROM event_log WHERE event_type = 'capsule.updated' AND entity_id = ?")
+        .all(resA.attention_id);
+      expect(preDecisionCapsuleEventsA).toHaveLength(0);
 
       const inboxItemsA = listThreadInbox(db, 'thread_main');
       const enqueuedA = inboxItemsA.find((item) => item.id === resA.inbox_item_id);
@@ -712,7 +727,9 @@ describe('ADR-0124 WS3: 2-tier model routing, retired always-on switches, web_fe
       expect(enqueuedA?.payload['routine_kind']).toBe(HEARTBEAT_INBOX_ROUTINE_KIND);
       expect(enqueuedA?.payload['allow_no_reply']).toBe(true);
 
-      await Promise.all(wokenPromises);
+      // Now wake Main to decide and complete the heartbeat turn
+      coordinator.wakeThread(queuedThreadA!);
+      await coordinator.waitForThreadIdle(queuedThreadA!);
 
       const msgsAfterA = db
         .prepare(
@@ -733,6 +750,28 @@ describe('ADR-0124 WS3: 2-tier model routing, retired always-on switches, web_fe
         listThreadInbox(db, 'thread_main').find((item) => item.id === resA.inbox_item_id)?.status,
       ).toBe('processed');
 
+      // [Major-2] Genuine warm reply atomically resolves linked attention row (`delivered_in_chat`),
+      // broadcasts `capsule.updated` consistency event, leaves 0 unresolved capsules & 0 duplicate pushes!
+      const attA = db
+        .prepare('SELECT resolved_at, suppressed_reason FROM attention_queue WHERE id = ?')
+        .get(resA.attention_id) as { resolved_at: string | null; suppressed_reason: string | null };
+      expect(attA.resolved_at).toBeTruthy();
+      expect(attA.suppressed_reason).toBe('delivered_in_chat');
+      expect(gate.getCapsuleItems(20, baseIso)).toHaveLength(0);
+      expect(
+        db.prepare('SELECT COUNT(*) AS cnt FROM attention_queue WHERE resolved_at IS NULL').get(),
+      ).toEqual({ cnt: 0 });
+      expect(
+        wsCapture.frames.some(
+          (f) =>
+            f.kind === 'event' &&
+            f.event.event_type === 'capsule.updated' &&
+            f.event.entity_id === resA.attention_id &&
+            f.event.payload['reason'] === 'delivered_in_chat',
+        ),
+      ).toBe(true);
+      expect(capsulePushEvents).toHaveLength(0);
+
       // ---- Path B: Real Heartbeat wakeup -> Main Agent replies chunked `[NO_REPLY]` -> silent suppression ----
       expect(isHeartbeatNoReply('[NO_REPLY]')).toBe(true);
       expect(isHeartbeatNoReply('  [no_reply]\n')).toBe(true);
@@ -749,7 +788,7 @@ describe('ADR-0124 WS3: 2-tier model routing, retired always-on switches, web_fe
                    'run_once', 1, ?, ?)`,
       ).run(upcomingIso, baseIso);
 
-      const wokenPromisesB: Array<Promise<void>> = [];
+      let queuedThreadB: string | null = null;
       const resB = await runHeartbeatWake({
         db,
         gateway: judgeGateway,
@@ -757,16 +796,21 @@ describe('ADR-0124 WS3: 2-tier model routing, retired always-on switches, web_fe
         nowMs: noonMs,
         dataDir: dir,
         onInboxEnqueued: (threadId) => {
-          coordinator.wakeThread(threadId);
-          wokenPromisesB.push(coordinator.waitForThreadIdle(threadId));
+          queuedThreadB = threadId;
         },
       });
       expect(resB.decision).toBe('notify');
       expect(resB.inbox_item_id).toBeTruthy();
+      expect(queuedThreadB).toBe('thread_main');
+      // Pre-decision: still 0 Web Push & 0 live capsules!
+      expect(capsulePushEvents).toHaveLength(0);
+      expect(gate.getCapsuleItems(20, new Date(noonMs).toISOString())).toHaveLength(0);
 
-      await Promise.all(wokenPromisesB);
+      coordinator.wakeThread(queuedThreadB!);
+      await coordinator.waitForThreadIdle(queuedThreadB!);
 
-      // ZERO new assistant bubbles, ZERO WS delta/message.created/error leaks, processed cleanly!
+      // ZERO new assistant bubbles, ZERO WS delta/message.created/error/capsule.updated leaks,
+      // ZERO Web Push, ZERO unresolved capsules, processed cleanly!
       const msgsAfterB = db
         .prepare("SELECT role, content_json FROM messages WHERE thread_id = 'thread_main'")
         .all() as Array<{ role: string; content_json: string }>;
@@ -776,9 +820,17 @@ describe('ADR-0124 WS3: 2-tier model routing, retired always-on switches, web_fe
           (f) =>
             f.kind === 'chat.delta' ||
             f.kind === 'chat.error' ||
-            (f.kind === 'event' && f.event.event_type === 'message.created'),
+            (f.kind === 'event' &&
+              (f.event.event_type === 'message.created' ||
+                (f.event.event_type === 'capsule.updated' &&
+                  f.event.entity_id === resB.attention_id))),
         ),
       ).toHaveLength(0);
+      expect(capsulePushEvents).toHaveLength(0);
+      expect(gate.getCapsuleItems(20, new Date(noonMs).toISOString())).toHaveLength(0);
+      expect(
+        db.prepare('SELECT COUNT(*) AS cnt FROM attention_queue WHERE resolved_at IS NULL').get(),
+      ).toEqual({ cnt: 0 });
       expect(
         listThreadInbox(db, 'thread_main').find((item) => item.id === resB.inbox_item_id)?.status,
       ).toBe('processed');

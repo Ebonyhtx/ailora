@@ -923,11 +923,12 @@ export class ModelGateway {
   private hasExplicitLegacyMaintenanceOverride(scenario: 'steward' | 'watch' | 'quick'): boolean {
     const v2 = this.modelConfig.providersV2;
     const sr = v2.scenarioReasoning;
+    const isExplicit = (val: unknown): boolean => val !== undefined && val !== 'default';
     const hasExplicitReasoning =
       scenario === 'quick'
-        ? sr?.quick !== undefined
-        : sr?.[scenario] !== undefined ||
-          sr?.[scenario === 'watch' ? 'steward' : 'watch'] !== undefined;
+        ? isExplicit(sr?.quick)
+        : isExplicit(sr?.[scenario]) ||
+          isExplicit(sr?.[scenario === 'watch' ? 'steward' : 'watch']);
     if (hasExplicitReasoning) return true;
 
     const mainId =

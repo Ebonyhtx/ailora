@@ -1089,4 +1089,40 @@ describe('ADR-0124 Stage 3 Regression Suite: Plugin Agents, Egress/Build Profile
       h.cleanup();
     }
   });
+
+  it('[Major-3] legacy scenarioReasoning default entries for steward/watch/quick follow Main reasoning effort without silent downgrade', async () => {
+    const h = createHarness();
+    try {
+      const legacyDefaultV2: ProvidersConfigV2 = {
+        ...createTwoTierProvidersBase(),
+        scenarioReasoning: {
+          dialogue: 'high',
+          steward: 'default',
+          watch: 'default',
+          quick: 'default',
+        },
+      };
+      await validateAndPersistProvidersV2(h.db, legacyDefaultV2);
+      const gw = h.buildGateway();
+
+      for (const scenario of ['steward', 'watch', 'quick'] as const) {
+        h.invocations.length = 0;
+        await gw.generateText({
+          tier: 'fast_cheap',
+          scenario,
+          plane: 'steward',
+          traceId: `tr_legacy_default_${scenario}`,
+          prompt: `check ${scenario}`,
+        });
+        expect(h.invocations).toHaveLength(1);
+        expect(h.invocations[0]).toMatchObject({
+          modelId: 'gpt-5.4',
+          provider: 'openai',
+          reasoningEffort: 'high',
+        });
+      }
+    } finally {
+      h.cleanup();
+    }
+  });
 });

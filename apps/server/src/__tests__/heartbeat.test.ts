@@ -596,4 +596,46 @@ describe('ADR-0060 heartbeat steward', () => {
       db.close();
     }
   });
+
+  it('[Major-2] suppresses pre-decision Web Push & live capsule for heartbeat-to-inbox cues while preserving immediate push for explicit approvals', async () => {
+    const db = setupDb();
+    try {
+      const nowMs = Date.parse(SHANGHAI_0900_UTC);
+      const nowIso = new Date(nowMs).toISOString();
+      seedFailedRun(db, nowIso, 'pending-main');
+      const pushEvents: unknown[] = [];
+      const gate = new AttentionGate(db, {
+        onCapsuleEnqueued: (evt) => {
+          pushEvents.push(evt);
+        },
+      });
+      const stub = stubGateway('{"decision":"notify","reason":"worth_checking"}');
+
+      const inboxWake = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
+      expect(inboxWake.decision).toBe('notify');
+      expect(inboxWake.inbox_item_id).toBeTruthy();
+      expect(inboxWake.attention_id).toBeTruthy();
+      // Pending Main decision: ZERO Web Push, ZERO live capsule, ZERO capsule.updated event!
+      expect(pushEvents).toHaveLength(0);
+      expect(gate.getCapsuleItems(20, nowIso)).toHaveLength(0);
+      const preCapsuleEvents = db
+        .prepare("SELECT seq FROM event_log WHERE event_type = 'capsule.updated' AND entity_id = ?")
+        .all(inboxWake.attention_id);
+      expect(preCapsuleEvents).toHaveLength(0);
+
+      // Explicit pending approval MUST still immediately surface as live capsule + Web Push!
+      resetHeartbeatState(db);
+      seedPendingApproval(db, nowIso);
+      const approvalWake = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
+      expect(approvalWake.decision).toBe('notify');
+      expect(approvalWake.candidate_kind).toBe('waiting_approval');
+      expect(approvalWake.inbox_item_id).toBeNull();
+      expect(pushEvents).toHaveLength(1);
+      expect(gate.getCapsuleItems(20, nowIso).some((r) => r.id === approvalWake.attention_id)).toBe(
+        true,
+      );
+    } finally {
+      db.close();
+    }
+  });
 });

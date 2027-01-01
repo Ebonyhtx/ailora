@@ -2018,9 +2018,8 @@ export function startAiloraServer(
         },
       });
       if (
-        result.surface_target === 'capsule' ||
-        result.surface_target === 'digest' ||
-        result.inbox_item_id !== null
+        result.inbox_item_id === null &&
+        (result.surface_target === 'capsule' || result.surface_target === 'digest')
       ) {
         wsHub.flushPendingEvents();
       }
