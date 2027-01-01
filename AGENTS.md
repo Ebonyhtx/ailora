@@ -41,7 +41,7 @@
 Full detail: [`docs/core/06-verification-gates.md`](docs/core/06-verification-gates.md). Every PR/release MUST pass:
 
 - `pnpm build && pnpm typecheck && pnpm lint && pnpm test`
-- `node scripts/check-public-repo.mjs`, `node scripts/check-boundaries.mjs`, `node scripts/check-foundation.mjs`, `node scripts/check-agents-docs.mjs --self-test`, `node scripts/check-agents-docs.mjs` (plus `node scripts/check-self-handbook.mjs --self-test && node scripts/check-self-handbook.mjs` once ADR-0124 WS5 lands)
+- `node scripts/check-public-repo.mjs`, `node scripts/check-boundaries.mjs`, `node scripts/check-foundation.mjs`, `node scripts/check-agents-docs.mjs --self-test`, `node scripts/check-agents-docs.mjs`, `node scripts/check-self-handbook.mjs --self-test`, `node scripts/check-self-handbook.mjs`
 - `pnpm verify`, `pnpm e2e:phase2`, `pnpm e2e:extension` (A34), and `pnpm e2e:runner` (A35)
 - `node scripts/e2e-live.mjs --mode=smoke` (honest failures; nonzero on errors)
 - **Hard rules**: inspect real desktop/mobile screenshots for every changed surface; re-check the original request item by item; run a fresh ordinary review subagent after local gates and fix every BLOCK/major with regression tests until ACCEPT; run `pnpm e2e:agent` against a real model when configured (hard USD/token budgets; credentials only in gitignored/environment config); run `pnpm eval` before changing default prompts/routing/models. Never create external provider sessions or use other credentials without explicit user consent.

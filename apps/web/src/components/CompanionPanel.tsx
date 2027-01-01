@@ -101,8 +101,6 @@ export interface CompanionPanelProps {
   readonly onDismissAttention?: (() => void | Promise<void>) | undefined;
   readonly onDismissReminder?: ((item: CapsuleItemRecord) => void | Promise<void>) | undefined;
   readonly onDismissAllReminders?: (() => void | Promise<void>) | undefined;
-  /** @deprecated Removed in ADR-0124 WS3 (conversational `memory(action="set_avatar")` replaces `.companion-edit-pen`). */
-  readonly onWhisperEditPortrait?: (() => void) | undefined;
   readonly onRestoreDefaultAvatar?: (() => void) | undefined;
   readonly onInspectRun: (runId: string) => void;
   readonly onInspectRoutine?: ((routineId: string) => void) | undefined;

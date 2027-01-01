@@ -1019,7 +1019,6 @@ describe('ADR-0049 active runs board', () => {
         identityDocs={[]}
         onChangeTab={() => undefined}
         onClose={() => undefined}
-        onWhisperEditPortrait={() => undefined}
         onInspectRun={() => undefined}
         onInspectRequest={() => undefined}
         onOpenIdentityDoc={() => undefined}
@@ -1069,7 +1068,6 @@ describe('ADR-0049 active runs board', () => {
         identityDocs={[]}
         onChangeTab={() => undefined}
         onClose={() => undefined}
-        onWhisperEditPortrait={() => undefined}
         onInspectRun={() => undefined}
         onInspectRequest={() => undefined}
         onOpenIdentityDoc={() => undefined}
@@ -1169,7 +1167,6 @@ describe('ADR-0049 active runs board', () => {
         onChangeTab={() => undefined}
         onClose={() => undefined}
         onDismissAttention={onDismissAttention}
-        onWhisperEditPortrait={() => undefined}
         onInspectRun={() => undefined}
         onInspectRequest={() => undefined}
         onOpenIdentityDoc={() => undefined}
@@ -1319,7 +1316,6 @@ describe('请示 reminders: merged, deduplicated, dismissible, and opt-in visibl
         onClose={() => undefined}
         onDismissReminder={onDismissReminder}
         onDismissAllReminders={onDismissAllReminders}
-        onWhisperEditPortrait={() => undefined}
         onInspectRun={onInspectRun}
         onInspectRequest={() => undefined}
         onOpenIdentityDoc={() => undefined}
@@ -1392,7 +1388,6 @@ describe('请示 reminders: merged, deduplicated, dismissible, and opt-in visibl
         onChangeTab={() => undefined}
         onClose={() => undefined}
         onDismissReminder={onDismissReminder}
-        onWhisperEditPortrait={() => undefined}
         onInspectRun={() => undefined}
         onInspectRequest={() => undefined}
         onOpenIdentityDoc={() => undefined}
@@ -1439,7 +1434,6 @@ describe('请示 reminders: merged, deduplicated, dismissible, and opt-in visibl
         onChangeTab={() => undefined}
         onClose={() => undefined}
         onDismissReminder={onDismissReminder}
-        onWhisperEditPortrait={() => undefined}
         onInspectRun={() => undefined}
         onInspectRequest={() => undefined}
         onOpenIdentityDoc={() => undefined}
@@ -1510,7 +1504,6 @@ describe('请示 reminders: merged, deduplicated, dismissible, and opt-in visibl
         onChangeTab={() => undefined}
         onClose={() => undefined}
         onDismissReminder={onDismissReminder}
-        onWhisperEditPortrait={() => undefined}
         onInspectRun={() => undefined}
         onInspectRequest={() => undefined}
         onOpenIdentityDoc={() => undefined}
@@ -1569,7 +1562,6 @@ describe('请示 reminders: merged, deduplicated, dismissible, and opt-in visibl
         identityDocs={[]}
         onChangeTab={() => undefined}
         onClose={() => undefined}
-        onWhisperEditPortrait={() => undefined}
         onInspectRun={() => undefined}
         onInspectRequest={() => undefined}
         onOpenIdentityDoc={() => undefined}

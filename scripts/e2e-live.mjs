@@ -1532,11 +1532,18 @@ async function main() {
           }
           await addModelDlg.getByRole('button', { name: '结构化输出', exact: true }).click();
           await addModelDlg.getByRole('button', { name: '保存' }).click();
+          // ADR-0124 WS3: 2-tier Main + Subagent model config (no legacy 日常与主谈 / 轻快与后台)
           await settingsDialog
-            .getByText('日常与主谈', { exact: true })
+            .getByText('主智能体', { exact: true })
             .waitFor({ state: 'visible', timeout: 5_000 });
+          await settingsDialog
+            .getByText('子智能体', { exact: true })
+            .waitFor({ state: 'visible', timeout: 5_000 });
+          if ((await settingsDialog.getByText('轻快与后台', { exact: true }).count()) > 0) {
+            throw new Error('Retired 轻快与后台 tier must not appear under Settings -> Models');
+          }
           const dialogueReasoningTrigger = settingsDialog.locator(
-            'button[aria-label="日常与主谈思考强度"]',
+            'button[aria-label="主智能体思考强度"]',
           );
           await dialogueReasoningTrigger.click();
           await page.getByRole('option', { name: /轻度 \(low\)|Low/ }).click();
@@ -1630,19 +1637,28 @@ async function main() {
           throw new Error('Retired DecisionPort section must not appear under Settings -> Models');
         }
 
-        // 3. Memory & Rhythm
-        await settingsDialog.getByRole('tab', { name: /分寸|Memory/ }).click();
+        // 3. Memory & Rhythm (ADR-0124 WS3: zero DND UI, zero retired switches; hosts memoryPause + show_receipt_entry + VoiceInputCard + context gauge)
+        await settingsDialog.getByRole('tab', { name: /分寸|Memory|Pace/ }).click();
+        const memoryPauseToggle = settingsDialog.getByRole('switch', {
+          name: /暂缓记下新的日常细节|Pause noting new daily details/,
+        });
+        await memoryPauseToggle.waitFor({ state: 'visible' });
         await settingsDialog
-          .getByRole('switch', { name: /主动联系|Proactive check-ins/ })
+          .getByRole('switch', { name: /显示回复出处入口|Show reply source entry/ })
           .waitFor({ state: 'visible' });
         await assertSameSettingsSize('memory');
         if (
-          (await settingsDialog.getByText(/夜间静谧时段|每日主动提醒/).count()) > 0 ||
+          (await settingsDialog.getByText(/免打扰时段|夜间静谧时段|每日主动提醒/).count()) > 0 ||
+          (await settingsDialog
+            .getByRole('switch', {
+              name: /主动联系|Proactive check-ins|主动提醒|Proactive reminders|让 Ailora 慢慢熟悉你/,
+            })
+            .count()) > 0 ||
           (await settingsDialog.locator('input[aria-label="每日最多主动提醒次数"]').count()) > 0 ||
           (await settingsDialog.locator('input[aria-label="每日低频巡视次数"]').count()) > 0
         ) {
           throw new Error(
-            'Retired quiet-hours/daily-limit/heartbeat-count controls must not render',
+            'Retired quiet-hours/DND/daily-limit/proactive/heartbeat switches must not render in 分寸',
           );
         }
         if (
@@ -1658,42 +1674,33 @@ async function main() {
           await page.waitForTimeout(220);
           await page.screenshot({ path: join(screenshotsDir, 'S10-03c-context-status.png') });
         }
-        const proactiveToggle = settingsDialog.getByRole('switch', {
-          name: /主动提醒|Proactive reminders/,
-        });
-        await proactiveToggle.click();
-        const proactiveConfirm = page.locator('dialog.ailora-dialog-switch-confirm[open]');
-        await proactiveConfirm.waitFor({ state: 'visible', timeout: 4_000 });
-        await proactiveConfirm
-          .getByText(
-            /普通的主动提醒、定时任务结果和到期提示不再主动递到对话里|Routine reminders, scheduled results, and expiry notices will no longer be pushed/,
-          )
-          .waitFor({ state: 'visible' });
+        await memoryPauseToggle.click();
+        const memoryPauseConfirm = page.locator('dialog.ailora-dialog-switch-confirm[open]');
+        await memoryPauseConfirm.waitFor({ state: 'visible', timeout: 4_000 });
         await page.waitForTimeout(220);
         await page.screenshot({ path: join(screenshotsDir, 'S10-03b-proactive-confirm.png') });
-        await proactiveConfirm.getByRole('button', { name: /^取消$|^Cancel$/ }).click();
-        await proactiveConfirm.waitFor({ state: 'hidden', timeout: 4_000 });
-        if ((await proactiveToggle.getAttribute('aria-checked')) !== 'true') {
+        await memoryPauseConfirm.getByRole('button', { name: /^取消$|^Cancel$/ }).click();
+        await memoryPauseConfirm.waitFor({ state: 'hidden', timeout: 4_000 });
+        if ((await memoryPauseToggle.getAttribute('aria-checked')) !== 'false') {
           throw new Error(
-            'Cancelling the proactive reminders confirmation must keep the switch unchanged',
+            'Cancelling the memory-pause confirmation must keep the switch unchanged',
           );
         }
 
-        // 4. Security & Safe Storage List/Add Sub-View
+        // 4. Security & Safe Storage List/Add Sub-View (ADR-0124 WS3: zero web_fetch toggle; public read-only always on)
         await settingsDialog.getByRole('tab', { name: /凭据|Security/ }).click();
         await settingsDialog.getByText('安全存储').waitFor({ state: 'visible' });
         await assertSameSettingsSize('security');
         if ((await settingsDialog.getByText('隔离运行').count()) > 0) {
           throw new Error('Read-only sandbox status row must not appear in Settings');
         }
-        const webToggle = settingsDialog.getByRole('switch', {
-          name: /自动读网页|Automatic web reading/,
-        });
-        await webToggle.click();
-        await settingsDialog
-          .getByText(/关闭自动读网页|Turn off automatic web reading/)
-          .waitFor({ state: 'visible' });
-        await settingsDialog.getByRole('button', { name: /^取消$|^Cancel$/ }).click();
+        if (
+          (await settingsDialog
+            .getByRole('switch', { name: /自动读网页|Automatic web reading/ })
+            .count()) > 0
+        ) {
+          throw new Error('Retired 自动读网页 toggle must not appear under Settings -> Security');
+        }
         await settingsDialog.getByRole('button', { name: /^添加$|^Add$/ }).click();
         await settingsDialog.locator('input[aria-label="网站地址"]').fill('https://example.com');
         await settingsDialog.locator('input[aria-label="凭据名称"]').fill('Demo Service');
@@ -2054,9 +2061,9 @@ async function main() {
         await page.locator('button[aria-label="设置"]').click();
         const mobileSettingsDialog = page.locator('dialog.ailora-dialog-settings[open]');
         await mobileSettingsDialog.waitFor({ state: 'visible' });
-        await mobileSettingsDialog.getByRole('tab', { name: /分寸|Memory/ }).click();
+        await mobileSettingsDialog.getByRole('tab', { name: /分寸|Memory|Pace/ }).click();
         await mobileSettingsDialog
-          .getByRole('switch', { name: /主动联系|Proactive check-ins/ })
+          .getByRole('switch', { name: /暂缓记下新的日常细节|Pause noting new daily details/ })
           .waitFor({ state: 'visible' });
         await page.waitForTimeout(260);
         const mobileRhythmOverflow = await mobileSettingsDialog.evaluate((el) => {
@@ -2093,7 +2100,7 @@ async function main() {
 
         // Mobile security tab visual acceptance (changed Settings capability page).
         await mobileSettingsDialog.getByRole('tab', { name: /凭据|Security/ }).click();
-        await mobileSettingsDialog.getByText('默认策略').waitFor({ state: 'visible' });
+        await mobileSettingsDialog.getByText('Ailora 自己会做的事').waitFor({ state: 'visible' });
         await page.waitForTimeout(320);
         await mobileSettingsDialog.evaluate((el) => {
           for (const node of [el, ...el.querySelectorAll('*')]) {
@@ -2526,11 +2533,11 @@ async function main() {
           if ((await receiptRow.getByRole('button', { name: /出处|Receipt/ }).count()) !== 0) {
             throw new Error('Receipt entry should be hidden by default');
           }
-          // Enable the default-off Receipt entry switch under Settings → Appearance.
+          // Enable the default-off Receipt entry switch under Settings → 分寸 (moved from 外观 in ADR-0124 WS3).
           await receiptPage.getByRole('button', { name: /设置|Settings/ }).click();
           const settingsDlg = receiptPage.locator('dialog.ailora-dialog-settings[open]');
           await settingsDlg.waitFor({ state: 'visible', timeout: 5_000 });
-          await settingsDlg.getByRole('tab', { name: /外观|Appearance/ }).click();
+          await settingsDlg.getByRole('tab', { name: /分寸|Pace|Memory/ }).click();
           const receiptSwitch = settingsDlg.getByRole('switch', {
             name: /显示回复出处入口|Show reply source entry/,
           });

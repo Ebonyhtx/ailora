@@ -337,7 +337,6 @@ describe('Phase 1 web UI (ADR-0070)', () => {
         onOpenReceipt={onCompanionReceipt}
         onChangeTab={vi.fn()}
         onClose={vi.fn()}
-        onWhisperEditPortrait={vi.fn()}
         onInspectRun={vi.fn()}
         onInspectRequest={vi.fn()}
         onOpenIdentityDoc={vi.fn()}

@@ -740,8 +740,19 @@ export async function runDivergentLiveScenarios({
       await page.waitForTimeout(250);
       await page.screenshot({ path: join(screenshotsDir, 'S17-03-settings-plugins.png') });
 
-      // 4. Devices & Backup (设备与备份): verify Same-Host Hero Card + CLI list on Desktop & 390px Mobile
+      // 4. Devices & Backup (设备与备份): verify Same-Host Hero Card + default-collapsed L2 Disclosure for CLI list on Desktop & 390px Mobile (ADR-0124 WS3)
       await settingsDialog.getByRole('tab', { name: /设备与备份|Devices/ }).click();
+      const hostAgentsTrigger = settingsDialog.getByTestId('host-agents-disclosure-trigger');
+      await hostAgentsTrigger.waitFor({ state: 'visible', timeout: 8_000 });
+      if ((await hostAgentsTrigger.getAttribute('aria-expanded')) !== 'false') {
+        throw new Error(
+          'S17 hostAgents disclosure must default to collapsed (aria-expanded=false)',
+        );
+      }
+      await settingsDialog
+        .getByTestId('host-agents-summary-badge')
+        .waitFor({ state: 'visible', timeout: 8_000 });
+      await hostAgentsTrigger.click();
       await settingsDialog
         .getByText(/Codex CLI/i)
         .first()

@@ -267,7 +267,6 @@ export interface CopyBundle {
     readonly rejected: string;
     readonly stale: string;
   };
-  readonly whisperEditPortrait: string;
   readonly whisperCreateApp: string;
   readonly composerPlaceholder: string;
   readonly composerSend: string;
@@ -819,7 +818,6 @@ const ZH: CopyBundle = {
     rejected: '已婉拒',
     stale: '已失效',
   },
-  whisperEditPortrait: '请把虚拟形象改成 ',
   whisperCreateApp: '我要创建一个应用关于 ',
   composerPlaceholder: '写点什么，或交代一件事…',
   composerSend: '寄出',
@@ -1449,7 +1447,6 @@ const EN: CopyBundle = {
     rejected: 'Declined',
     stale: 'Outdated',
   },
-  whisperEditPortrait: 'Change look to ',
   whisperCreateApp: 'Create an app about ',
   composerPlaceholder: 'Write something, or leave a gentle note…',
   composerSend: 'Send',

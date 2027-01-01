@@ -364,7 +364,6 @@ describe('Phase 1B Chat Recovery, Run Controls, Approval Revision & Backup UX (A
           browserSessions={[activeSession]}
           onChangeTab={vi.fn()}
           onClose={vi.fn()}
-          onWhisperEditPortrait={vi.fn()}
           onInspectRun={vi.fn()}
           onInspectRequest={vi.fn()}
           onInspectBrowserSession={onInspectBrowserSession}

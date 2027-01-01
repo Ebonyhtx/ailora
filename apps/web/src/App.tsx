@@ -712,7 +712,6 @@ function AppShell() {
           onDismissAttention={bootstrap.handleDismissAttention}
           onDismissReminder={bootstrap.handleDismissReminder}
           onDismissAllReminders={bootstrap.handleDismissAllReminders}
-          onWhisperEditPortrait={() => nav.seedComposerIdempotent(copy.whisperEditPortrait)}
           onRestoreDefaultAvatar={modals.handleRestoreDefaultAvatar}
           onInspectRun={inspect.openInspectRun}
           onInspectRoutine={inspect.openInspectRoutine}
@@ -1161,7 +1160,6 @@ function AppShell() {
               plugins={bootstrap.plugins}
               mcpServers={bootstrap.mcpServers}
               backupPreview={modals.backupPreview}
-              approvalPolicy={modals.approvalPolicy}
               authorizations={bootstrap.authorizations}
               usageBreakdown={modals.usageBreakdown}
               usageLoading={modals.usageLoading}
@@ -1208,19 +1206,15 @@ function AppShell() {
               onUpdateEmailAccount={modals.handleUpdateEmailAccount}
               onDeleteEmailAccount={modals.handleDeleteEmailAccount}
               onTestEmailAccount={modals.handleTestEmailAccount}
-              onImportPlugin={modals.handleImportPlugin}
-              onConfirmPluginImport={modals.handleConfirmPluginImport}
               onTogglePlugin={modals.handleTogglePlugin}
               onDeletePlugin={modals.handleDeletePlugin}
               onPluginComponentAction={modals.handlePluginComponentAction}
-              onCreateMcpServer={modals.handleCreateMcpServer}
               onPatchMcpServer={modals.handlePatchMcpServer}
               onDeleteMcpServer={modals.handleDeleteMcpServer}
               onTestMcpServer={modals.handleTestMcpServer}
               onReconnectMcpServer={modals.handleReconnectMcpServer}
               onPatchPluginComponent={modals.handlePatchPluginComponent}
               onAuditPlugins={modals.handleAuditPlugins}
-              onPatchApprovalPolicy={modals.handlePatchApprovalPolicy}
               onRevokeAuthorization={modals.handleRevokeAuthorization}
               onResetPermissions={modals.handleResetPermissions}
               onChangeUsageRange={modals.handleChangeUsageRange}

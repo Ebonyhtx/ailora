@@ -2014,8 +2014,9 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(pageOut.ok).toBe(true);
       expect(fetchedUrls).toEqual(['https://ui.shadcn.com/']);
 
-      // ADR-0083: main read_webpage consumes read_source through PermissionEngine.
-      // With the default read policy off and no grant it asks instead of fetching.
+      // ADR-0124 WS3: public read-only web_fetch always auto-allows (ignoring legacy
+      // approval_policy_v1.web_fetch='ask' in DB/backups), while explicit read_source autonomy
+      // grants still match Step 3 before policy fallback and SSRF/private URLs still fail closed.
       const nowIsoPolicy = new Date().toISOString();
       ctx.db
         .prepare(
@@ -2030,13 +2031,12 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           }),
           nowIsoPolicy,
         );
-      const blockedPage = (await (tools.web_fetch as ExecTool).execute!(
+      const autoAllowedDespiteLegacyAsk = (await (tools.web_fetch as ExecTool).execute!(
         { url: 'https://ui.shadcn.com/' },
         {},
-      )) as { ok: boolean; requires_confirmation?: boolean };
-      expect(blockedPage.ok).toBe(false);
-      expect(blockedPage.requires_confirmation).toBe(true);
-      expect(fetchedUrls).toEqual(['https://ui.shadcn.com/']);
+      )) as { ok: boolean };
+      expect(autoAllowedDespiteLegacyAsk.ok).toBe(true);
+      expect(fetchedUrls).toEqual(['https://ui.shadcn.com/', 'https://ui.shadcn.com/']);
 
       const readGrant = new AutonomyGrantStore(ctx.db).createGrant({
         spec: {
@@ -2052,7 +2052,11 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         {},
       )) as { ok: boolean; title: string };
       expect(grantedPage.ok).toBe(true);
-      expect(fetchedUrls).toEqual(['https://ui.shadcn.com/', 'https://ui.shadcn.com/']);
+      expect(fetchedUrls).toEqual([
+        'https://ui.shadcn.com/',
+        'https://ui.shadcn.com/',
+        'https://ui.shadcn.com/',
+      ]);
       const consumedGrant = new AutonomyGrantStore(ctx.db).getById(readGrant.id);
       expect(consumedGrant?.used_count).toBe(1);
       const readAudit = ctx.db
@@ -2069,28 +2073,42 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         destination: 'ui.shadcn.com',
       });
 
-      // Another host is not covered by the exact-source grant and still asks.
+      // Public reads on another host also auto-allow under ADR-0124 WS3.
       const otherHost = (await (tools.web_fetch as ExecTool).execute!(
         { url: 'https://docs.example.com/' },
         {},
-      )) as { ok: boolean; requires_confirmation?: boolean };
-      expect(otherHost.ok).toBe(false);
-      expect(otherHost.requires_confirmation).toBe(true);
-      expect(fetchedUrls).toHaveLength(2);
+      )) as { ok: boolean };
+      expect(otherHost.ok).toBe(true);
+      expect(fetchedUrls).toHaveLength(4);
 
-      // Restore the default read policy for the remaining scenarios in this test.
-      ctx.db
-        .prepare(
-          `UPDATE system_meta SET value = ?, updated_at = ? WHERE key = 'approval_policy_v1'`,
-        )
-        .run(
-          JSON.stringify({
-            web_fetch: 'auto',
-            external_message: 'always_ask',
-            payment_and_delete: 'always_once',
-          }),
-          new Date().toISOString(),
-        );
+      // Inbound-email turns MUST still fail closed and require confirmation (never auto-allowed).
+      const inboundTools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: ctx.runStore,
+        threadId: 'thread_main',
+        traceId: 'tr_trash_web_inbound',
+        originChannel: 'inbound_email',
+        flushEvents: () => undefined,
+        capabilityBridge: {
+          fetchWebPage: async ({ url }) => {
+            fetchedUrls.push(url);
+            return {
+              ok: true,
+              status: 200,
+              finalUrl: url,
+              title: 'Should Not Fetch',
+              content: '',
+            };
+          },
+        },
+      });
+      const inboundBlocked = (await (inboundTools.web_fetch as ExecTool).execute!(
+        { url: 'https://docs.example.com/' },
+        {},
+      )) as { ok: boolean; requires_confirmation?: boolean };
+      expect(inboundBlocked.ok).toBe(false);
+      expect(inboundBlocked.requires_confirmation).toBe(true);
+      expect(fetchedUrls).toHaveLength(4);
 
       // Under ADR-0123, the /run fast path is retired: both `/run ...` and plain sentences
       // route cleanly through unified AgentLoop as direct replies unless `spawn_subagent` is invoked.

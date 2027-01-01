@@ -7,7 +7,6 @@ import { lazyWithRetry } from '../lib/lazy-surface.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';
 import type {
   ApiProtocol,
-  ApprovalPolicyState,
   AutonomyGrantView,
   BackupPreviewPayload,
   BackupRestoreResult,
@@ -32,7 +31,6 @@ import type {
   PluginAuditResult,
   PluginComponentType,
   PluginRecord,
-  PluginStagePreview,
   ProviderKind,
   ProvidersConfigV2,
   ReasoningEffort,
@@ -47,10 +45,7 @@ import type {
 import { AppearanceSection } from './settings/AppearanceSection.js';
 import { MemoryRhythmSection } from './settings/MemoryRhythmSection.js';
 import { SettingsShell } from './settings/SettingsShell.js';
-import type {
-  CreateDirectMcpInput,
-  PatchDirectMcpInput,
-} from './settings/plugins/McpServersCard.js';
+import type { PatchDirectMcpInput } from './settings/plugins/McpServersCard.js';
 import { Empty } from './ui/Empty.js';
 import { SurfaceFallback } from './ui/SurfaceFallback.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
@@ -110,7 +105,6 @@ export interface SettingsDialogProps {
   readonly plugins?: readonly PluginRecord[] | undefined;
   readonly mcpServers?: readonly McpServerRecord[] | undefined;
   readonly backupPreview?: BackupPreviewPayload | null | undefined;
-  readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
   readonly authorizations?: readonly AutonomyGrantView[] | undefined;
   readonly usageBreakdown?: UsageBreakdownPayload | null | undefined;
   readonly usageLoading?: boolean | undefined;
@@ -225,26 +219,6 @@ export interface SettingsDialogProps {
   readonly onDeleteEmailAccount?: ((id: string) => Promise<void>) | undefined;
   readonly onTestEmailAccount?:
     ((input: EmailTestConnectionPayload) => Promise<EmailTestConnectionResult>) | undefined;
-  readonly onImportPlugin?:
-    | ((input: {
-        readonly source: 'url' | 'upload' | 'directory';
-        readonly url?: string | undefined;
-        readonly sha256?: string | undefined;
-        readonly filename?: string | undefined;
-        readonly archive_base64?: string | undefined;
-        readonly directory_path?: string | undefined;
-      }) => Promise<PluginStagePreview>)
-    | undefined;
-  readonly onConfirmPluginImport?:
-    | ((
-        ticketId: string,
-        decision: 'confirm' | 'cancel',
-      ) => Promise<{
-        readonly ok: boolean;
-        readonly cancelled: boolean;
-        readonly plugin?: PluginRecord;
-      }>)
-    | undefined;
   readonly onTogglePlugin?: ((name: string, enabled: boolean) => Promise<void>) | undefined;
   readonly onDeletePlugin?: ((name: string) => Promise<void>) | undefined;
   readonly onPluginComponentAction?:
@@ -255,8 +229,6 @@ export interface SettingsDialogProps {
         action: 'approve' | 'revoke' | 'enable' | 'disable' | 'rollback' | 'restore',
       ) => Promise<void>)
     | undefined;
-  readonly onCreateMcpServer?:
-    ((input: CreateDirectMcpInput) => Promise<McpServerRecord>) | undefined;
   readonly onPatchMcpServer?:
     ((id: string, patch: PatchDirectMcpInput) => Promise<McpServerRecord>) | undefined;
   readonly onDeleteMcpServer?: ((id: string) => Promise<void>) | undefined;
@@ -273,8 +245,6 @@ export interface SettingsDialogProps {
       ) => Promise<void>)
     | undefined;
   readonly onAuditPlugins?: (() => Promise<PluginAuditResult>) | undefined;
-  readonly onPatchApprovalPolicy?:
-    ((patch: { web_fetch?: 'auto' | 'ask' | undefined }) => Promise<void>) | undefined;
   readonly onRevokeAuthorization?: ((id: string) => Promise<void>) | undefined;
   readonly onResetPermissions?: (() => Promise<void>) | undefined;
   readonly onChangeUsageRange?: ((range: UsageRange) => Promise<void>) | undefined;
@@ -375,12 +345,9 @@ export function SettingsDialog({
   onUpdateEmailAccount,
   onDeleteEmailAccount,
   onTestEmailAccount,
-  onImportPlugin,
-  onConfirmPluginImport,
   onTogglePlugin,
   onDeletePlugin,
   onPluginComponentAction,
-  onCreateMcpServer,
   onPatchMcpServer,
   onDeleteMcpServer,
   onTestMcpServer,
@@ -609,13 +576,10 @@ export function SettingsDialog({
           locale={locale}
           plugins={plugins}
           mcpServers={mcpServers}
-          onCreateMcpServer={onCreateMcpServer}
           onPatchMcpServer={onPatchMcpServer}
           onDeleteMcpServer={onDeleteMcpServer}
           onTestMcpServer={onTestMcpServer}
           onReconnectMcpServer={onReconnectMcpServer}
-          onImportPlugin={onImportPlugin}
-          onConfirmPluginImport={onConfirmPluginImport}
           onTogglePlugin={onTogglePlugin}
           onDeletePlugin={onDeletePlugin}
           onPluginComponentAction={onPluginComponentAction}

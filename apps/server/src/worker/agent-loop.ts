@@ -10,6 +10,7 @@ import {
   STAGNATION_PERIOD2_MIN_CYCLES,
   SUBAGENT_STEP_BUDGET_SEGMENT_DEFAULT,
   TOOL_OUTPUT_SPILL_DEFAULT_BYTES,
+  type BuiltinSubagentTemplate,
   type LlmStreamActivityEvent,
   type SubagentStagnationKind,
   type SubagentTemplate,
@@ -33,6 +34,7 @@ import {
   type ModelGateway,
   type ModelScenario,
   type ModelTier,
+  type TwoTierRouteLookupOptions,
 } from '../llm/index.js';
 import {
   DEFAULT_WORKER_CONTEXT_WINDOW,
@@ -76,6 +78,7 @@ export type AgentLoopStepDecision = void | {
 export interface AgentLoopInput {
   readonly role: 'main' | 'subagent';
   readonly template?: SubagentTemplate | undefined;
+  readonly subagentBaseTemplate?: BuiltinSubagentTemplate | undefined;
   readonly traceId: string;
   readonly threadId: string;
   readonly runId?: string | undefined;
@@ -459,9 +462,22 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
   const streaming = input.streaming ?? input.role === 'main';
   const inboundEmail = input.originChannel === 'inbound_email';
 
+  const twoTierOptions: TwoTierRouteLookupOptions | undefined =
+    input.role === 'subagent' &&
+    (input.template !== undefined || input.subagentBaseTemplate !== undefined)
+      ? {
+          ...(input.template !== undefined ? { subagentTemplate: input.template } : {}),
+          ...(input.subagentBaseTemplate !== undefined
+            ? { subagentBaseTemplate: input.subagentBaseTemplate }
+            : {}),
+        }
+      : undefined;
+
   const primaryMeta =
     typeof input.gateway.getPrimaryRouteMeta === 'function'
-      ? input.gateway.getPrimaryRouteMeta(scenario, tier)
+      ? twoTierOptions
+        ? input.gateway.getPrimaryRouteMeta(scenario, tier, twoTierOptions)
+        : input.gateway.getPrimaryRouteMeta(scenario, tier)
       : null;
   const contextWindow = Math.max(
     4_096,
@@ -646,11 +662,13 @@ export async function runUnifiedAgentLoop(input: AgentLoopInput): Promise<AgentL
     let stepResponseMessages: ModelMessage[] = [];
 
     try {
-      // ADR-0124 WS3 Stage 2 seam: forward `subagentTemplate: input.template` into
-      // `ModelGateway` once WS3's 2-tier gateway interface merges in Stage 2.
+      // ADR-0124 WS3: Forward `subagentTemplate` / `subagentBaseTemplate` into `ModelGateway`
+      // so 2-tier routing honors Main, unified subagent override, or per-template override
+      // with zero hidden `maxOutputTokens` cap and zero silent downgrade.
       const req = {
         tier,
         scenario,
+        ...(twoTierOptions ?? {}),
         plane: (input.role === 'main' ? 'interaction' : 'capabilities') as
           'interaction' | 'capabilities',
         layer: (input.role === 'main' ? 'main' : 'worker') as 'main' | 'worker',

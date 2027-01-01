@@ -283,11 +283,7 @@ export function useDeskNavigation({
       if (!options?.skipViewSwitch && workspaceView !== 'dialogue' && !splitDocked) {
         runCalmViewTransition(() => setWorkspaceView('dialogue'));
       }
-      const bareSeeds = [
-        copy.whisperEditPortrait.trim(),
-        copy.whisperCreateApp.trim(),
-        copy.watchStarterSeedGeneral.trim(),
-      ];
+      const bareSeeds = [copy.whisperCreateApp.trim(), copy.watchStarterSeedGeneral.trim()];
       const watchPrefix = copy.watchStarterSeedPrefix.trim();
       runComposerOp((handle) => handle.seedIdempotent(prefix, bareSeeds, watchPrefix));
     },
@@ -295,7 +291,6 @@ export function useDeskNavigation({
       copy.watchStarterSeedGeneral,
       copy.watchStarterSeedPrefix,
       copy.whisperCreateApp,
-      copy.whisperEditPortrait,
       runComposerOp,
       splitDocked,
       workspaceView,

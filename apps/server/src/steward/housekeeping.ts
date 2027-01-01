@@ -689,7 +689,9 @@ export function runNightlyHousekeeping(input: {
         }
       }
       const pausedAtMs = Date.parse(pausedAtIso);
-      if (Number.isFinite(pausedAtMs) && pausedAtMs <= pausedCutoffMs) {
+      const isAutoCheckpointPause =
+        pausedReason === 'step_checkpoint' || pausedReason === 'stagnation';
+      if (isAutoCheckpointPause && Number.isFinite(pausedAtMs) && pausedAtMs <= pausedCutoffMs) {
         expired.push({
           id: row.id,
           thread_id: row.thread_id,

@@ -142,17 +142,6 @@ describe('English (en-US) rendering (ADR-0068)', () => {
             updated_at: nowIso,
           },
         ]}
-        onCreateMcpServer={vi.fn(async () => ({
-          id: 'mcp_new',
-          name: 'New',
-          transport: 'streamable_http' as const,
-          endpoint_or_cmd: 'https://example.com/mcp',
-          manifest_sha256: 'd'.repeat(64),
-          allowlist: ['example.com'],
-          enabled: true,
-          created_at: nowIso,
-          updated_at: nowIso,
-        }))}
         onTestMcpServer={vi.fn(async () => ({
           ok: true,
           server_id: 'mcp_local_fs',

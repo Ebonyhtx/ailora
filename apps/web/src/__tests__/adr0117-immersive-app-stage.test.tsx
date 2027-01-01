@@ -550,7 +550,6 @@ describe('ADR-0117 — Sandbox bridge theme independence, Immersive App Stage & 
         onChangeTab={() => undefined}
         onClose={() => undefined}
         onDismissReminder={onDismissReminder}
-        onWhisperEditPortrait={() => undefined}
         onInspectRun={onInspectRun}
         onInspectRequest={onInspectRequest}
         onOpenIdentityDoc={() => undefined}

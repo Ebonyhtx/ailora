@@ -664,8 +664,15 @@ export const gates = {
       const readRes = await tools.read.execute({ path: 'essay.md' });
       const { loadApprovalPolicy } = await importServer('approval/policy.js');
       const legacyPolicy = loadApprovalPolicy(db);
+      // ADR-0124 WS3: permissionMode='ask' still blocks web_fetch fail-closed with zero call/step,
+      // while default public read-only web_fetch always auto-allows (ignoring legacy web_fetch='ask').
+      const { tools: askTools } = createBuiltinWorkerTools(spec, {
+        ...baseCtx,
+        sandboxAvailable: true,
+        permissionMode: 'ask',
+      });
       const eventsBeforeWeb = stepEvents;
-      const webBlocked = await tools.web_fetch.execute({
+      const webBlocked = await askTools.web_fetch.execute({
         url: 'https://example.com/',
         max_chars: 500,
       });
@@ -678,9 +685,6 @@ export const gates = {
         timeout_sec: 30,
       });
       const eventsAfterShell = stepEvents;
-      db.prepare(`UPDATE system_meta SET value = ? WHERE key = 'approval_policy_v1'`).run(
-        JSON.stringify({ web_fetch: 'auto' }),
-      );
       const webAllowed = await tools.web_fetch.execute({
         url: 'https://example.com/',
         max_chars: 500,
@@ -695,7 +699,9 @@ export const gates = {
         shell_unavailable: Boolean(shellRes.unavailable),
         shell_recorded_failure_step: eventsAfterShell !== eventsBeforeShell,
         legacy_policy_fields_ignored:
-          !('workspace_write' in legacyPolicy) && !('sandbox_exec' in legacyPolicy),
+          legacyPolicy.web_fetch === 'auto' &&
+          !('workspace_write' in legacyPolicy) &&
+          !('sandbox_exec' in legacyPolicy),
         web_blocked_requires_confirmation: Boolean(webBlocked.requires_confirmation),
         web_blocked_no_call_or_step:
           callsAfterWebBlocked === 0 && eventsAfterWebBlocked === eventsBeforeWeb,
@@ -1248,12 +1254,22 @@ export const gates = {
   },
 
   async proactive_approval_exemption() {
-    const { AttentionGate } = await importServer('steward/attention-gate.js');
+    const { AttentionGate, isPersonalityAutoApproveEnabled, loadUiPrefs } =
+      await importServer('steward/index.js');
     return withMemoryDb(async (db) => {
+      // ADR-0124 WS3: legacy false values for the 3 retired switches normalize to always-on (true).
       db.prepare(
         `INSERT INTO system_meta (key, value, updated_at) VALUES ('ui_prefs_v1', ?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-      ).run(JSON.stringify({ proactive_reminders_enabled: false }), '2026-12-18T10:00:00.000Z');
+      ).run(
+        JSON.stringify({
+          proactive_reminders_enabled: false,
+          heartbeat_enabled: false,
+          auto_approve_personality_edits: false,
+        }),
+        '2026-12-18T10:00:00.000Z',
+      );
+      const prefs = loadUiPrefs(db);
       const gate = new AttentionGate(db);
       const ordinary = gate.evaluateAndEnqueue({
         kind: 'digest',
@@ -1274,9 +1290,12 @@ export const gates = {
         nowIso: '2026-12-18T10:01:00.000Z',
       });
       return {
-        ordinary_archived:
-          ordinary.surface_target === 'archive' &&
-          ordinary.suppressed_reason === 'proactive_preferences',
+        legacy_retired_switches_normalized_on:
+          prefs.proactive_reminders_enabled === true &&
+          prefs.heartbeat_enabled === true &&
+          isPersonalityAutoApproveEnabled(db) === true,
+        ordinary_not_suppressed:
+          ordinary.surface_target === 'capsule' && ordinary.suppressed_reason === null,
         approval_capsule: approval.surface_target === 'capsule',
       };
     });

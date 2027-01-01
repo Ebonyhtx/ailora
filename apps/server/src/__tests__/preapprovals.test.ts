@@ -10,7 +10,7 @@ import {
   PreapprovalStore,
   buildApprovalAutonomyOffers,
 } from '../approval/index.js';
-import type { HostHttpConnector } from '../capabilities/index.js';
+import type { EmailConnector, HostHttpConnector } from '../capabilities/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import {
@@ -227,11 +227,27 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
       ).run(JSON.stringify({ web_fetch: 'ask' }), new Date().toISOString());
 
       const script: MockResponse[] = [
-        toolResponse('web_fetch', { url: 'https://example.com/article', max_chars: 500 }),
-        toolResponse('web_fetch', { url: 'https://example.com/article', max_chars: 500 }),
-        toolResponse('send_message', { to: 'main', kind: 'done', content: 'Article read.' }),
-        toolResponse('web_fetch', { url: 'https://example.com/article', max_chars: 500 }),
-        toolResponse('send_message', { to: 'main', kind: 'done', content: 'Article read again.' }),
+        toolResponse('send_email', {
+          to: ['alice@example.com'],
+          subject: 'Daily digest',
+          body_text: 'Article summary ready.',
+        }),
+        toolResponse('send_email', {
+          to: ['alice@example.com'],
+          subject: 'Daily digest',
+          body_text: 'Article summary ready.',
+        }),
+        toolResponse('send_message', { to: 'main', kind: 'done', content: 'Digest emailed.' }),
+        toolResponse('send_email', {
+          to: ['alice@example.com'],
+          subject: 'Daily digest',
+          body_text: 'Article summary ready.',
+        }),
+        toolResponse('send_message', {
+          to: 'main',
+          kind: 'done',
+          content: 'Digest emailed again.',
+        }),
       ];
       const mockModel = new MockLanguageModelV4({
         doGenerate: async () => script.shift() ?? textResponse('done'),
@@ -262,13 +278,13 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
       ).run(nowIso, nowIso);
       const scheduler = new RoutineScheduler(db, runStore);
       const routine = scheduler.registerRoutine({
-        title: 'Daily article read',
+        title: 'Daily digest email',
         cronExpr: '@daily',
         sopId: null,
         config: {
           kind: 'agent',
           permission_mode: 'auto',
-          intent: 'Read https://example.com/article and summarize',
+          intent: 'Send daily digest email to alice@example.com',
           target_thread_id: 'thread_main',
         },
       });
@@ -284,6 +300,32 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
         }),
       } as unknown as HostHttpConnector;
 
+      const fakeEmail = {
+        getAccount: () => ({
+          id: 'em_test_1',
+          address: 'ailora@example.com',
+          display_name: 'Ailora',
+        }),
+        assertOutboundContentSafe: () => undefined,
+        send: async (input: {
+          readonly to: readonly string[];
+          readonly cc?: readonly string[] | undefined;
+          readonly bcc?: readonly string[] | undefined;
+          readonly subject: string;
+          readonly body_text: string;
+        }) => ({
+          account_id: 'em_test_1',
+          from: 'ailora@example.com',
+          recipients: [...input.to, ...(input.cc ?? []), ...(input.bcc ?? [])],
+          to: input.to,
+          cc: input.cc ?? [],
+          bcc: input.bcc ?? [],
+          subject: input.subject,
+          body_bytes: Buffer.byteLength(input.body_text, 'utf8'),
+          message_id: 'msg_email_sent_1',
+        }),
+      } as unknown as EmailConnector;
+
       const registry = new WorkerRegistry();
       registry.register(new BuiltinGeneralWorkerAdapter());
       const deskBridge = createSqliteFallbackDeskBridge(db, dir, () => undefined);
@@ -292,13 +334,27 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
         approvalGate,
         preapprovalStore,
         httpConnector: fakeHttp,
+        emailConnector: fakeEmail,
         deskBridge,
         // Main-owned presentation exit: worker code never emits approval cards directly.
         onApprovalPresentation: (input) => deskBridge.emitApprovalCard(input),
         workerRegistry: registry,
       });
 
+      const configureEmailTemplateRun = (runId: string) => {
+        const row = db
+          .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+          .get(runId) as { value_json: string } | undefined;
+        const meta = row ? (JSON.parse(row.value_json) as Record<string, unknown>) : {};
+        meta['template'] = 'email';
+        meta['expected_recipients'] = ['alice@example.com'];
+        db.prepare(
+          "UPDATE run_context SET value_json = ? WHERE run_id = ? AND key = 'task_meta'",
+        ).run(JSON.stringify(meta), runId);
+      };
+
       const firstRun = scheduler.triggerRoutineNow(routine.id);
+      configureEmailTemplateRun(firstRun.id);
       await worker.drainQueuedRuns(1);
 
       const paused = runStore.requireRun(firstRun.id);
@@ -307,8 +363,8 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
         .prepare('SELECT * FROM approvals WHERE run_id = ? ORDER BY created_at DESC LIMIT 1')
         .get(firstRun.id) as { id: string; status: string; connector: string; use_case: string };
       expect(approvalRow.status).toBe('pending');
-      expect(approvalRow.connector).toBe('http');
-      expect(approvalRow.use_case).toBe('worker_web_fetch');
+      expect(approvalRow.connector).toBe('email');
+      expect(approvalRow.use_case).toBe('email_send');
       const cardRow = db
         .prepare(
           "SELECT content_json FROM messages WHERE run_id = ? AND role = 'card' ORDER BY created_at DESC LIMIT 1",
@@ -331,12 +387,12 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
       expect(card.allow_remember).toBeUndefined();
       expect(card.allow_scope_grant).toBeUndefined();
       expect(card.autonomy_offers?.length).toBeGreaterThanOrEqual(1);
-      expect(card.autonomy_offers?.every((offer) => offer.kind === 'read_source')).toBe(true);
+      expect(card.autonomy_offers?.every((offer) => offer.kind === 'email_recipient')).toBe(true);
       expect(
         card.autonomy_offers?.some((offer) => offer.grant.constraints.routine_id === routine.id),
       ).toBe(true);
 
-      // Simulate out-of-band decision + remembered routine-scoped read-source grant.
+      // Simulate out-of-band decision + remembered routine-scoped email-recipient grant.
       approvalGate.decideApproval(approvalRow.id, {
         decision: 'approve',
         scope: 'once',
@@ -344,8 +400,12 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
       });
       new AutonomyGrantStore(db).createGrant({
         spec: {
-          kind: 'read_source',
-          scope: { connector: 'http', destinations: ['example.com'] },
+          kind: 'email_recipient',
+          scope: {
+            connector: 'email',
+            account_id: 'em_test_1',
+            recipients: ['alice@example.com'],
+          },
           constraints: { routine_id: routine.id },
         },
         sourceKind: 'approval_remember',
@@ -371,11 +431,12 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
 
       // The next scheduled execution completes without interrupting for approval.
       const secondRun = scheduler.triggerRoutineNow(routine.id);
+      configureEmailTemplateRun(secondRun.id);
       await worker.drainQueuedRuns(1);
       expect(runStore.requireRun(secondRun.id).status).toBe('completed');
       const activePre = db
         .prepare(
-          "SELECT used_count FROM autonomy_grants WHERE kind = 'read_source' AND json_extract(constraints_json, '$.routine_id') = ?",
+          "SELECT used_count FROM autonomy_grants WHERE kind = 'email_recipient' AND json_extract(constraints_json, '$.routine_id') = ?",
         )
         .get(routine.id) as { used_count: number };
       // Grant matching runs before once-approval fallback (ADR-0083 ladder), so both the

@@ -1963,14 +1963,15 @@ describe('Ailora v9.0 Web App', () => {
       ),
     ).toHaveLength(0);
 
-    // Plugins page (seventh page): empty state and add entry, with no legacy MCP form left behind.
+    // Plugins page (seventh page, ADR-0124 WS2): unified installed list, chat-first empty state, zero manual MCP/import forms.
     fireEvent.click(within(dlg).getByRole('tab', { name: '插件' }));
     await waitFor(() => {
-      expect(
-        within(dlg).getByText('还没有额外插件。可以通过网址、压缩包或本地目录添加。'),
-      ).toBeTruthy();
-      expect(within(dlg).getByTestId('plugin-import-disclosure-trigger')).toBeTruthy();
+      expect(within(dlg).getByTestId('plugins-empty-state').textContent).toContain('在对话里');
     });
+    expect(within(dlg).queryByTestId('plugin-import-disclosure-trigger')).toBeNull();
+    expect(within(dlg).queryByTestId('mcp-advanced-disclosure-trigger')).toBeNull();
+    expect(within(dlg).queryByTestId('plugin-import-form')).toBeNull();
+    expect(within(dlg).queryByTestId('mcp-add-form')).toBeNull();
     expect(within(dlg).queryByText('外部工具 MCP')).toBeNull();
 
     // Devices, selective .zip scopes & Day-0 reset
@@ -6487,43 +6488,16 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
     components: [],
   };
 
-  it('renders the Plugins settings page with preview/install, audit, component approval and confirmed toggles', async () => {
+  it('renders the unified Plugins settings page without ailora-builtin or manual forms, supporting audit, detail approval, and confirmed toggles', async () => {
     const onNotify = vi.fn();
-    const onImportPlugin = vi.fn(async () => ({
-      ticket_id: 'ticket_1',
-      plugin_name: 'demo-plugin',
-      display_name: 'Demo 插件',
-      version: '1.0.0',
-      description: '示范插件',
-      source_type: 'url' as const,
-      source_ref: 'https://example.com/demo.zip',
-      archive_sha256: 'c'.repeat(64),
-      manifest_sha256: 'd'.repeat(64),
-      warnings: [],
-      components: [
-        {
-          component_type: 'mcp',
-          component_key: 'demo',
-          display_name: 'demo',
-          status: 'needs_approval',
-          egress_domains: ['mcp.example.com'],
-        },
-      ],
-      requires_confirmation: true as const,
-    }));
-    const onConfirmPluginImport = vi.fn(async () => ({
-      ok: true,
-      cancelled: false,
-      plugin: demoPlugin,
-    }));
     const onTogglePlugin = vi.fn(async () => undefined);
     const onDeletePlugin = vi.fn(async () => undefined);
     const onPluginComponentAction = vi.fn(async () => undefined);
     const onPatchPluginComponent = vi.fn(async () => undefined);
     const onAuditPlugins = vi.fn(async () => ({
       ok: true,
-      plugins: 2,
-      components: 3,
+      plugins: 1,
+      components: 1,
       quarantined: [],
       invalid: [],
       unavailable: [],
@@ -6533,8 +6507,6 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
       <PluginsSection
         locale="zh-CN"
         plugins={[demoPlugin, builtinPlugin]}
-        onImportPlugin={onImportPlugin}
-        onConfirmPluginImport={onConfirmPluginImport}
         onTogglePlugin={onTogglePlugin}
         onDeletePlugin={onDeletePlugin}
         onPluginComponentAction={onPluginComponentAction}
@@ -6544,32 +6516,26 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
       />,
     );
 
-    expect(screen.getByText('系统内置')).toBeTruthy();
-    expect(screen.getAllByText('Ailora 内置技能').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('Demo 插件')).toBeTruthy();
+    // ADR-0124 WS2: zero synthetic ailora-builtin clutter and zero manual import/MCP forms.
+    expect(screen.queryByText('系统内置')).toBeNull();
+    expect(screen.queryByText('Ailora 内置技能')).toBeNull();
+    expect(screen.queryByText('ailora-builtin')).toBeNull();
+    expect(screen.queryByTestId('plugin-import-disclosure-trigger')).toBeNull();
+    expect(screen.queryByTestId('plugin-import-form')).toBeNull();
+    expect(screen.queryByTestId('mcp-add-form')).toBeNull();
+
+    const list = screen.getByTestId('unified-plugins-list');
+    expect(within(list).getByTestId('plugin-item-demo-plugin')).toBeTruthy();
+    expect(within(list).getByText('Demo 插件')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '检查' }));
     await waitFor(() => {
-      expect(screen.getByRole('status').textContent).toContain('2 个插件、3 个组件');
+      expect(screen.getByRole('status').textContent).toContain('1 个插件、1 个组件');
     });
 
-    fireEvent.click(screen.getByTestId('plugin-import-disclosure-trigger'));
-    fireEvent.change(screen.getByLabelText('插件 sha256'), { target: { value: 'a'.repeat(64) } });
-    fireEvent.change(screen.getByLabelText('插件压缩包地址'), {
-      target: { value: 'https://example.com/demo.zip' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: '校验并预览' }));
+    // Open plugin detail to approve pending component with explicit second confirmation.
+    fireEvent.click(within(screen.getByTestId('plugin-item-demo-plugin')).getByText('Demo 插件'));
     await waitFor(() => {
-      expect(screen.getByTestId('plugin-import-preview')).toBeTruthy();
-    });
-    expect(onImportPlugin).toHaveBeenCalledWith({
-      source: 'url',
-      url: 'https://example.com/demo.zip',
-      sha256: 'a'.repeat(64),
-    });
-    fireEvent.click(screen.getByRole('button', { name: '确认安装' }));
-    await waitFor(() => {
-      expect(onConfirmPluginImport).toHaveBeenCalledWith('ticket_1', 'confirm');
       expect(screen.getByText('插件详情')).toBeTruthy();
     });
 
@@ -6626,10 +6592,6 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
       <PluginsSection
         locale="zh-CN"
         plugins={[plugin]}
-        onImportPlugin={async () => {
-          throw new Error('unused');
-        }}
-        onConfirmPluginImport={async () => ({ ok: true as const, cancelled: false as const })}
         onTogglePlugin={noop}
         onDeletePlugin={noop}
         onPluginComponentAction={noop}
@@ -6645,7 +6607,7 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
         onNotify={() => undefined}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: /Demo 插件/ }));
+    fireEvent.click(within(screen.getByTestId('plugin-item-demo-plugin')).getByText('Demo 插件'));
     await waitFor(() => {
       expect(screen.getByText('插件详情')).toBeTruthy();
     });
@@ -6930,7 +6892,9 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
       1,
     );
     expect(screen.getAllByText(/风险：高/).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText(/工具：read/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/站点：mcp\.example\.com/).length).toBeGreaterThanOrEqual(1);
+    // ADR-0124 WS2: never expose raw allowed_tools identifiers on user confirmation cards
+    expect(screen.queryByText(/工具：read/)).toBeNull();
     expect(screen.getAllByText(`${digest.slice(0, 16)}…`).length).toBeGreaterThanOrEqual(1);
     fireEvent.click(screen.getByRole('button', { name: '批准授权' }));
     await waitFor(() => {
@@ -7038,22 +7002,9 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
     });
   });
 
-  it('supports plugin rollback, runtime quarantine restore, and direct MCP live testing & tool overrides', async () => {
+  it('supports plugin rollback, runtime quarantine restore, and direct MCP live testing in unified PluginsSection without manual add forms', async () => {
     const onNotify = vi.fn();
     const onPluginComponentAction = vi.fn(async () => undefined);
-    const onCreateMcpServer = vi.fn(async (input) => ({
-      id: 'mcp_fs',
-      name: input.name,
-      transport: input.transport,
-      endpoint_or_cmd: input.endpoint_or_cmd,
-      args: input.args,
-      manifest_sha256: 'e'.repeat(64),
-      allowlist: [],
-      enabled: true,
-      runtime_status: { state: 'disconnected' as const },
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    }));
     const onPatchMcpServer = vi.fn(async (_id, patch) => ({
       id: 'mcp_existing',
       name: 'Docs MCP',
@@ -7133,7 +7084,6 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
             updated_at: new Date().toISOString(),
           },
         ]}
-        onCreateMcpServer={onCreateMcpServer}
         onPatchMcpServer={onPatchMcpServer}
         onTestMcpServer={onTestMcpServer}
         onPluginComponentAction={onPluginComponentAction}
@@ -7141,44 +7091,29 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
       />,
     );
 
-    // 1. Live MCP connection test shows discovered tools (L2 disclosure)
-    fireEvent.click(
-      within(screen.getByTestId('mcp-server-mcp_existing')).getByRole('button', {
-        name: '测试连接',
-      }),
-    );
+    // 1. Unified list surfaces packaged plugins and direct MCP servers with zero manual MCP/import forms
+    expect(screen.getByTestId('unified-plugins-list')).toBeTruthy();
+    expect(screen.getByText('Demo 插件')).toBeTruthy();
+    expect(screen.getByText('Docs MCP')).toBeTruthy();
+    expect(screen.getByText('Plugin Mail MCP')).toBeTruthy();
+    expect(screen.queryByTestId('mcp-advanced-disclosure-trigger')).toBeNull();
+    expect(screen.queryByTestId('mcp-add-form')).toBeNull();
+    expect(screen.queryByTestId('plugin-import-form')).toBeNull();
+
+    // 2. Opening Docs MCP detail supports live connection testing & discovered tool listing
+    fireEvent.click(screen.getByRole('button', { name: /Docs MCP/ }));
+    await waitFor(() => {
+      expect(screen.getByText('插件详情')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
     await waitFor(() => {
       expect(onTestMcpServer).toHaveBeenCalledWith('mcp_existing');
       expect(screen.getByTestId('mcp-tools-panel-mcp_existing')).toBeTruthy();
       expect(screen.getByText('search_docs')).toBeTruthy();
     });
-
-    // 2. Adding a local stdio MCP server requires explicit confirmation dialog -> confirmed: true
-    expect(screen.getByText('MCP 工具服务')).toBeTruthy();
-    expect(screen.getByText('技能与插件包')).toBeTruthy();
-    expect(screen.getByText('来自插件 · mail-pack')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('mcp-advanced-disclosure-trigger'));
-    fireEvent.change(screen.getByLabelText('服务名称'), { target: { value: 'Filesystem' } });
-    fireEvent.change(screen.getByLabelText('启动命令'), { target: { value: 'npx' } });
-    fireEvent.change(screen.getByLabelText('参数（可选）'), {
-      target: { value: '-y @modelcontextprotocol/server-filesystem .' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: '保存并启用' }));
+    fireEvent.click(screen.getByRole('button', { name: /返回/ }));
     await waitFor(() => {
-      expect(screen.getByText('允许运行本机 MCP 工具服务？')).toBeTruthy();
-    });
-    expect(onCreateMcpServer).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '确认添加' }));
-    await waitFor(() => {
-      expect(onCreateMcpServer).toHaveBeenCalledWith(
-        expect.objectContaining({
-          name: 'Filesystem',
-          transport: 'stdio',
-          endpoint_or_cmd: 'npx',
-          args: ['-y', '@modelcontextprotocol/server-filesystem', '.'],
-          confirmed: true,
-        }),
-      );
+      expect(screen.getByTestId('unified-plugins-list')).toBeTruthy();
     });
 
     // 3. Plugin detail still supports rollback and quarantine restore without dry-run theater
@@ -7310,13 +7245,14 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
       />,
     );
 
-    const confirmButtons = screen.getAllByRole('button', { name: '确认启用' });
-    expect(confirmButtons).toHaveLength(2);
-
     // 1. Pending direct_mcp confirms via PATCH { enabled: true, confirmed: true }.
-    fireEvent.click(confirmButtons[0]!);
+    fireEvent.click(screen.getByRole('button', { name: /Direct Notes/ }));
+    await waitFor(() => {
+      expect(screen.getByText('插件详情')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '批准' }));
     const dialog1 = await screen.findByRole('dialog');
-    fireEvent.click(within(dialog1).getByRole('button', { name: '确认启用' }));
+    fireEvent.click(within(dialog1).getByRole('button', { name: '确认批准' }));
     await waitFor(() => {
       expect(onPatchMcpServer).toHaveBeenCalledWith('mcp_direct_1', {
         enabled: true,
@@ -7324,10 +7260,19 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
       });
     });
 
+    fireEvent.click(screen.getByRole('button', { name: /返回/ }));
+    await waitFor(() => {
+      expect(screen.getByTestId('unified-plugins-list')).toBeTruthy();
+    });
+
     // 2. Pending plugin-packaged MCP confirms via plugin component approve (not PATCH confirmed).
-    fireEvent.click(confirmButtons[1]!);
+    fireEvent.click(screen.getByRole('button', { name: /Pack Events/ }));
+    await waitFor(() => {
+      expect(screen.getByText('插件详情')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '批准' }));
     const dialog2 = await screen.findByRole('dialog');
-    fireEvent.click(within(dialog2).getByRole('button', { name: '确认启用' }));
+    fireEvent.click(within(dialog2).getByRole('button', { name: '确认批准' }));
     await waitFor(() => {
       expect(onPluginComponentAction).toHaveBeenCalledWith(
         'demo-sse-pack',

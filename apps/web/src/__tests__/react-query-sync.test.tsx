@@ -1982,8 +1982,16 @@ describe('First-screen data waterfall optimization (BoardPreviewCard dedupe, Wav
     });
     expect(getCount('/api/devices')).toBe(0);
 
-    // Open Settings (设置) before Wave 2 fires -> immediately fetches devices
+    // Open Settings (设置) before Wave 2 fires -> default Appearance tab does NOT eagerly fetch devices (ADR-0124 WS6);
+    // switching to 设备与备份 lazily fetches devices immediately.
     fireEvent.click(viewA.getByRole('button', { name: '设置' }));
+    const settingsDlg = await waitFor(() => {
+      const el = document.querySelector('dialog.ailora-dialog-settings') as HTMLElement | null;
+      expect(el).toBeTruthy();
+      return el as HTMLElement;
+    });
+    expect(getCount('/api/devices')).toBe(0);
+    fireEvent.click(within(settingsDlg).getByRole('tab', { name: '设备与备份' }));
     await waitFor(() => {
       expect(getCount('/api/devices')).toBe(1);
     });

@@ -102,7 +102,7 @@ const cases = [
       r.limit_rejected === true,
   },
   {
-    name: '08 Worker read stats, sandbox-hidden/unavailable shell with zero failed step, verifier role retired, and web_fetch policy gating',
+    name: '08 Worker read stats, sandbox-hidden/unavailable shell with zero failed step, verifier role retired, and ADR-0124 public web_fetch auto-allow vs permission_mode=ask gating',
     gate: 'worker_read_stats_and_shell',
     check: (r) =>
       r.verifier_role_rejected === true &&
@@ -223,9 +223,12 @@ const cases = [
       r.stored_risk_tier === 'high',
   },
   {
-    name: '18 Proactive switch archives ordinary updates while approval candidates stay capsules',
+    name: '18 ADR-0124 retired proactive/heartbeat/personality switches normalize always-on while approval candidates stay capsules',
     gate: 'proactive_approval_exemption',
-    check: (r) => r.ordinary_archived === true && r.approval_capsule === true,
+    check: (r) =>
+      r.legacy_retired_switches_normalized_on === true &&
+      r.ordinary_not_suppressed === true &&
+      r.approval_capsule === true,
   },
   {
     name: '19 Four-lane decoupling: Lane 1 inbox priority/dedupe, Lane 2 interactive cap 6, Lane 3 priority=100 reminders & isolated Cron cap 2 (+ [NO_REPLY]), Lane 4 paused-run non-starvation',

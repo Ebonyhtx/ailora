@@ -667,7 +667,6 @@ describe('ADR-0124 WS6.4: Settings Dialog per-tab lazy API loading', () => {
             modelConfig={null}
             catalog={modals.bundledCatalog}
             personalVault={modals.personalVault}
-            approvalPolicy={modals.approvalPolicy}
             usageBreakdown={modals.usageBreakdown}
             usageLoading={modals.usageLoading}
             usageRange={modals.usageRange}
@@ -777,5 +776,18 @@ describe('ADR-0124 WS6.4: Settings Dialog per-tab lazy API loading', () => {
     expect(totalCalls()).toBe(4);
     expect(spies.previewBackup).not.toHaveBeenCalled();
     expect(spies.listPersonalVault).not.toHaveBeenCalled();
+
+    // 6. Closing and reopening Settings clears the per-session tab throttle so newly created grants/plugins show up fresh.
+    fireEvent.click(screen.getByRole('button', { name: /收合|关闭|Close/ }));
+    fireEvent.click(screen.getByTestId('open-settings'));
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: '插件' })).toBeTruthy();
+    });
+    expect(totalCalls()).toBe(4); // Reopening on Appearance still fires 0 extra requests!
+    fireEvent.click(screen.getByRole('tab', { name: '插件' }));
+    await waitFor(() => {
+      expect(spies.listPlugins).toHaveBeenCalledTimes(2);
+      expect(spies.listMcpServers).toHaveBeenCalledTimes(2);
+    });
   });
 });

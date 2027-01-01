@@ -60,6 +60,7 @@ import {
   type ApiProtocol,
   type ModelGateway,
   type ModelScenario,
+  type TwoTierRouteLookupOptions,
 } from '../llm/index.js';
 import type { WorkerApprovalRequest, WorkerDeskBridge } from '../worker/adapter.js';
 import {
@@ -1098,15 +1099,24 @@ function createVisionFallbackPortFromGateway(
 function resolveModelRuntimeMeta(
   gateway: ModelGateway,
   scenario: ModelScenario,
+  options?: TwoTierRouteLookupOptions,
 ): {
   readonly capabilities: ModelModalCapabilities;
   readonly apiProtocol: ApiProtocol;
   readonly contextWindow: number;
 } {
   if (typeof gateway.getPrimaryRouteMeta === 'function') {
-    const meta = gateway.getPrimaryRouteMeta(scenario, 'balanced');
+    const meta = options
+      ? gateway.getPrimaryRouteMeta(scenario, 'balanced', options)
+      : gateway.getPrimaryRouteMeta(scenario, 'balanced');
+    const capabilities =
+      typeof gateway.getModelModalCapabilities === 'function'
+        ? options
+          ? gateway.getModelModalCapabilities(scenario, 'balanced', options)
+          : gateway.getModelModalCapabilities(scenario, 'balanced')
+        : projectModelModalCapabilities(meta.inferred.capabilities);
     return {
-      capabilities: projectModelModalCapabilities(meta.inferred.capabilities),
+      capabilities,
       apiProtocol: meta.route
         ? resolveApiProtocol(meta.route.provider, meta.route.apiProtocol)
         : meta.inferred.protocol,
@@ -1835,7 +1845,10 @@ export class SubagentRuntime implements SubagentRuntimePort {
       });
 
       // 6. Launch async execution immediately (returns control to Main without blocking!)
-      const modelMeta = resolveModelRuntimeMeta(this.deps.gateway, 'creation');
+      const modelMeta = resolveModelRuntimeMeta(this.deps.gateway, 'creation', {
+        subagentTemplate: templateSpec.template,
+        subagentBaseTemplate: templateSpec.baseTemplate,
+      });
       const envBlock = buildSubagentDynamicEnvBlock({
         template: templateSpec.template,
         baseTemplate: templateSpec.baseTemplate,
@@ -2036,7 +2049,10 @@ export class SubagentRuntime implements SubagentRuntimePort {
       }
       const inboundEmail = params.originChannel === 'inbound_email';
       const sandboxAvailable = this.deps.sandboxAvailable ?? true;
-      const modelMeta = resolveModelRuntimeMeta(this.deps.gateway, 'creation');
+      const modelMeta = resolveModelRuntimeMeta(this.deps.gateway, 'creation', {
+        subagentTemplate: params.templateSpec.template,
+        subagentBaseTemplate: params.templateSpec.baseTemplate,
+      });
       const pendingVisualQueue: TemporaryVisualObservationInput[] = [];
 
       const { tools, workerState } = this.assembleSubagentToolsWithState({
@@ -2083,12 +2099,13 @@ export class SubagentRuntime implements SubagentRuntimePort {
           : 2.0;
 
       let terminalMessageSent: AgentMessageKind | null = null;
-      // ADR-0124 WS3 Stage 2 seam: `template: params.templateSpec.template` flows into
-      // `runUnifiedAgentLoop` (and through to `gateway` as `subagentTemplate`) once
-      // `@worker-settings-steward`'s 2-tier gateway interface merges in Stage 2.
+      // ADR-0124 WS3: Route subagent turns via real 2-tier model config (`subagentTemplate` +
+      // `subagentBaseTemplate` -> template override -> unified subagent override -> Main),
+      // honoring 100% of user-configured model & `reasoning_effort` with zero silent downgrade.
       const loopRes: AgentLoopResult = await runUnifiedAgentLoop({
         role: 'subagent',
         template: params.templateSpec.template,
+        subagentBaseTemplate: params.templateSpec.baseTemplate,
         traceId: params.run.trace_id,
         threadId: entry.threadId,
         runId: entry.runId,
@@ -3373,7 +3390,10 @@ export class SubagentRuntime implements SubagentRuntimePort {
         initialMessages.push({ role: 'user', content: resumeNote });
       }
     } else {
-      const modelMeta = resolveModelRuntimeMeta(this.deps.gateway, 'creation');
+      const modelMeta = resolveModelRuntimeMeta(this.deps.gateway, 'creation', {
+        subagentTemplate: templateSpec.template,
+        subagentBaseTemplate: templateSpec.baseTemplate,
+      });
       const envBlock = buildSubagentDynamicEnvBlock({
         template,
         baseTemplate: templateSpec.baseTemplate,

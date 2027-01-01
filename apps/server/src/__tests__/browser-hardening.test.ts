@@ -1929,21 +1929,23 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
         h.sessionManager.performAction({ session_id: extSession.id, action: 'snapshot' }),
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
 
-      // Clean unauthenticated cloud browsing respects web_fetch='ask' (blocks) vs web_fetch='auto' (allows).
+      // ADR-0124 WS3: clean unauthenticated public read-only browsing is auto-allowed by default
+      // (even if legacy DB contains web_fetch='ask'), while permissionMode='ask' STILL blocks fail-closed.
+      h.db
+        .prepare(
+          "INSERT OR REPLACE INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)",
+        )
+        .run(JSON.stringify({ web_fetch: 'ask' }), nowIso);
       await expect(
         h.sessionManager.openSession({
           runId: 'run_web_1',
           provider: 'server-headless',
           url: 'https://public.example.com/news',
           allowedDomains: ['public.example.com'],
+          permissionMode: 'ask',
         }),
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
 
-      h.db
-        .prepare(
-          "INSERT OR REPLACE INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)",
-        )
-        .run(JSON.stringify({ web_fetch: 'auto' }), nowIso);
       const cleanCloud = await h.sessionManager.openSession({
         runId: 'run_web_1',
         provider: 'server-headless',

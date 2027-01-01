@@ -15,7 +15,6 @@ import {
   THEME_PREF_STORAGE_KEY,
 } from '../lib/theme.js';
 import type {
-  ApprovalPolicyState,
   BackupPreviewPayload,
   BackupScope,
   BundledCatalogPayload,
@@ -125,7 +124,6 @@ export function useDeskModals({
   // Settings-scoped data
   const [latestInvite, setLatestInvite] = useState<PairingInvitePayload | null>(null);
   const [vaultCredentials, setVaultCredentials] = useState<VaultCredentialsPayload | null>(null);
-  const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicyState | null>(null);
   const [usageBreakdown, setUsageBreakdown] = useState<UsageBreakdownPayload | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageRange, setUsageRange] = useState<UsageRange>('30d');
@@ -230,6 +228,12 @@ export function useDeskModals({
     [],
   );
 
+  useEffect(() => {
+    if (!settingsOpen) {
+      settingsTabFetchedAtRef.current.clear();
+    }
+  }, [settingsOpen]);
+
   // --- Opening settings tabs (ADR-0124 per-tab lazy API loading) ---
   const SETTINGS_TAB_CACHE_TTL_MS = 60_000;
 
@@ -262,20 +266,16 @@ export function useDeskModals({
           // MemoryRhythmSection fetches its active-thread context breakdown & voice status when active.
           return;
         case 'security':
-          void ailoraApi
-            .getApprovalPolicy()
-            .then((p) => setApprovalPolicy(p))
-            .catch(() => undefined);
           void queryClient
             .fetchQuery({
               ...authorizationsQueryOptions(),
-              staleTime: SETTINGS_TAB_CACHE_TTL_MS,
+              staleTime: 0,
             })
             .catch(() => undefined);
           void queryClient
             .fetchQuery({
               ...browserSiteStatesQueryOptions(),
-              staleTime: SETTINGS_TAB_CACHE_TTL_MS,
+              staleTime: 0,
             })
             .catch(() => undefined);
           void ailoraApi
@@ -285,7 +285,7 @@ export function useDeskModals({
           void queryClient
             .fetchQuery({
               ...emailAccountsQueryOptions(),
-              staleTime: SETTINGS_TAB_CACHE_TTL_MS,
+              staleTime: 0,
             })
             .catch(() => undefined);
           return;
@@ -303,13 +303,13 @@ export function useDeskModals({
           void queryClient
             .fetchQuery({
               ...pluginsListQueryOptions(),
-              staleTime: SETTINGS_TAB_CACHE_TTL_MS,
+              staleTime: 0,
             })
             .catch(() => undefined);
           void queryClient
             .fetchQuery({
               ...mcpServersListQueryOptions(),
-              staleTime: SETTINGS_TAB_CACHE_TTL_MS,
+              staleTime: 0,
             })
             .catch(() => undefined);
           return;
@@ -360,7 +360,7 @@ export function useDeskModals({
 
   const handleOpenVoiceSettings = useCallback(() => {
     clearTransientNote();
-    handleOpenSettingsTab('models');
+    handleOpenSettingsTab('memory');
   }, [clearTransientNote, handleOpenSettingsTab]);
 
   // --- Search & Editorial Doc handlers ---
@@ -625,20 +625,6 @@ export function useDeskModals({
     ]);
   }, [queryClient]);
 
-  const handleImportPlugin = useCallback(
-    (input: Parameters<typeof ailoraApi.importPlugin>[0]) => ailoraApi.importPlugin(input),
-    [],
-  );
-
-  const handleConfirmPluginImport = useCallback(
-    async (ticketId: string, decision: 'confirm' | 'cancel') => {
-      const res = await ailoraApi.confirmPluginImport(ticketId, decision);
-      await refreshPluginsMcpAndAuth();
-      return res;
-    },
-    [refreshPluginsMcpAndAuth],
-  );
-
   const handleTogglePlugin = useCallback(
     async (name: string, enabled: boolean) => {
       const res = await ailoraApi.setPluginEnabled(name, enabled);
@@ -677,27 +663,6 @@ export function useDeskModals({
       await refreshPluginsMcpAndAuth();
     },
     [refreshPluginsMcpAndAuth],
-  );
-
-  const handleCreateMcpServer = useCallback(
-    async (input: Parameters<typeof ailoraApi.createMcpServer>[0]) => {
-      const created = await ailoraApi.createMcpServer(input);
-      const [mcpList, plList] = await Promise.all([
-        ailoraApi.listMcpServers().catch(() => null),
-        ailoraApi.listPlugins().catch(() => null),
-      ]);
-      if (mcpList) {
-        queryClient.setQueryData(queryKeys.plugins.mcpServers(), mcpList);
-      } else {
-        queryClient.setQueryData<{ items: McpServerRecord[] }>(
-          queryKeys.plugins.mcpServers(),
-          (prev) => ({ items: [created, ...(prev?.items ?? [])] }),
-        );
-      }
-      if (plList) queryClient.setQueryData(queryKeys.plugins.list(), plList);
-      return created;
-    },
-    [queryClient],
   );
 
   const handlePatchMcpServer = useCallback(
@@ -782,14 +747,6 @@ export function useDeskModals({
 
   const handleAuditPlugins = useCallback(() => ailoraApi.auditPlugins(), []);
 
-  const handlePatchApprovalPolicy = useCallback(
-    async (patch: { web_fetch?: 'auto' | 'ask' | undefined }) => {
-      const next = await ailoraApi.patchApprovalPolicy(patch);
-      setApprovalPolicy(next);
-    },
-    [],
-  );
-
   const handleRevokeAuthorization = useCallback(
     async (id: string) => {
       await ailoraApi.revokeAuthorization(id);
@@ -799,8 +756,7 @@ export function useDeskModals({
   );
 
   const handleResetPermissions = useCallback(async () => {
-    const reset = await ailoraApi.resetPermissions();
-    if (reset?.approval_policy) setApprovalPolicy(reset.approval_policy);
+    await ailoraApi.resetPermissions();
     await queryClient.fetchQuery({ ...authorizationsQueryOptions(), staleTime: 0 });
   }, [queryClient]);
 
@@ -922,7 +878,6 @@ export function useDeskModals({
 
     latestInvite,
     vaultCredentials,
-    approvalPolicy,
     usageBreakdown,
     usageLoading,
     usageRange,
@@ -973,19 +928,15 @@ export function useDeskModals({
     handleUpdateEmailAccount,
     handleDeleteEmailAccount,
     handleTestEmailAccount,
-    handleImportPlugin,
-    handleConfirmPluginImport,
     handleTogglePlugin,
     handleDeletePlugin,
     handlePluginComponentAction,
-    handleCreateMcpServer,
     handlePatchMcpServer,
     handleDeleteMcpServer,
     handleTestMcpServer,
     handleReconnectMcpServer,
     handlePatchPluginComponent,
     handleAuditPlugins,
-    handlePatchApprovalPolicy,
     handleRevokeAuthorization,
     handleResetPermissions,
     handleChangeUsageRange,

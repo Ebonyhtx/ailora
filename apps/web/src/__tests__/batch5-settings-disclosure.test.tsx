@@ -167,10 +167,6 @@ describe('Batch-5 Task 5B: TopCompanionBar aria-expanded & Settings L2 geek-zone
         locale="zh-CN"
         plugins={[plugin]}
         mcpServers={[failingServer]}
-        onCreateMcpServer={vi.fn(async () => failingServer)}
-        onImportPlugin={vi.fn(async () => {
-          throw new Error('unused');
-        })}
         onAuditPlugins={onAuditPlugins}
         onNotify={vi.fn()}
       />,
@@ -279,18 +275,7 @@ describe('Batch-5 Task 5B: TopCompanionBar aria-expanded & Settings L2 geek-zone
   it('renders localized English disclosure labels without CJK leaks and keeps 44px DTCG tap-target CSS', () => {
     const enCopy = getSettingsCopy('en-US');
     const pluginsView = render(
-      <PluginsSection
-        locale="en-US"
-        plugins={[]}
-        mcpServers={[]}
-        onCreateMcpServer={vi.fn(async () => {
-          throw new Error('unused');
-        })}
-        onImportPlugin={vi.fn(async () => {
-          throw new Error('unused');
-        })}
-        onNotify={vi.fn()}
-      />,
+      <PluginsSection locale="en-US" plugins={[]} mcpServers={[]} onNotify={vi.fn()} />,
     );
     expect(screen.getByTestId('plugins-empty-state').textContent).toContain(
       enCopy.settings.plugins.pluginsEmpty,

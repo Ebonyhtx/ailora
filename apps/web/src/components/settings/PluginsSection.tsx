@@ -8,45 +8,22 @@ import type {
   PluginComponentType,
   PluginRecord,
   PluginSourceType,
-  PluginStagePreview,
 } from '../../lib/types.js';
-import type { CreateDirectMcpInput, PatchDirectMcpInput } from './plugins/McpServersCard.js';
+import type { PatchDirectMcpInput } from './plugins/McpServersCard.js';
 import { PluginDetailView } from './plugins/PluginDetailView.js';
 import { PluginsListCard, type UnifiedPluginEntry } from './plugins/PluginsListCard.js';
 
-export type { CreateDirectMcpInput, PatchDirectMcpInput };
+export type { PatchDirectMcpInput };
 
 export interface PluginsSectionProps {
   readonly locale: LocaleCode;
   readonly plugins?: readonly PluginRecord[] | undefined;
   readonly mcpServers?: readonly McpServerRecord[] | undefined;
-  readonly onCreateMcpServer?:
-    ((input: CreateDirectMcpInput) => Promise<McpServerRecord>) | undefined;
   readonly onPatchMcpServer?:
     ((id: string, patch: PatchDirectMcpInput) => Promise<McpServerRecord>) | undefined;
   readonly onDeleteMcpServer?: ((id: string) => Promise<void>) | undefined;
   readonly onTestMcpServer?: ((id: string) => Promise<McpInspectPayload>) | undefined;
   readonly onReconnectMcpServer?: ((id: string) => Promise<McpInspectPayload>) | undefined;
-  readonly onImportPlugin?:
-    | ((input: {
-        readonly source: 'url' | 'upload' | 'directory';
-        readonly url?: string | undefined;
-        readonly sha256?: string | undefined;
-        readonly filename?: string | undefined;
-        readonly archive_base64?: string | undefined;
-        readonly directory_path?: string | undefined;
-      }) => Promise<PluginStagePreview>)
-    | undefined;
-  readonly onConfirmPluginImport?:
-    | ((
-        ticketId: string,
-        decision: 'confirm' | 'cancel',
-      ) => Promise<{
-        readonly ok: boolean;
-        readonly cancelled: boolean;
-        readonly plugin?: PluginRecord;
-      }>)
-    | undefined;
   readonly onTogglePlugin?: ((name: string, enabled: boolean) => Promise<void>) | undefined;
   readonly onDeletePlugin?: ((name: string) => Promise<void>) | undefined;
   readonly onPluginComponentAction?:
@@ -183,10 +160,12 @@ export function PluginsSection({
 
     for (const srv of mcpServers) {
       if (matchedMcpIds.has(srv.id)) continue;
+      const isDirectMcp =
+        !srv.source_type || srv.source_type === 'direct_mcp' || srv.source_type === 'legacy-mcp';
       entries.push({
         plugin: synthesizeDirectMcpPlugin(srv),
         mcpServers: [srv],
-        directMcpOnly: true,
+        directMcpOnly: isDirectMcp,
       });
     }
 
