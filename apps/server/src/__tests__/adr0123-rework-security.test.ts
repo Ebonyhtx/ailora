@@ -23,7 +23,10 @@ import {
   buildSpendCheckpointRequest,
 } from '../approval/index.js';
 import type { SandboxClientLike } from '../capabilities/index.js';
-import { createDurableMcpElicitationDecider } from '../capabilities/mcp-elicitation.js';
+import {
+  createDurableMcpElicitationDecider,
+  purgeOrphanedElicitationSecrets,
+} from '../capabilities/mcp-elicitation.js';
 import {
   SUBAGENT_WORKTREE_MARKER_FILE,
   ensureSharedWorkspaceLayout,
@@ -52,7 +55,11 @@ import { SealedVault, SecretRedactor } from '../vault/index.js';
 import type { WorkerExecutionContext, WorkerTaskSpec } from '../worker/adapter.js';
 import { createBuiltinWorkerTools } from '../worker/builtin-tools.js';
 import { cleanupSubagentGitWorktree, prepareSubagentGitWorktree } from '../worker/git-tool.js';
-import { DEFAULT_BLOCKED_SEARCH_GLOBS, searchWorkspace } from '../worker/search-engine.js';
+import {
+  DEFAULT_BLOCKED_SEARCH_GLOBS,
+  searchWorkspace,
+  searchWorkspaceTypeScript,
+} from '../worker/search-engine.js';
 import { createWorkerToolsContext } from '../worker/tools/context.js';
 import { createPublishTool } from '../worker/tools/delivery-tools.js';
 import { createMcpTools } from '../worker/tools/mcp-tools.js';
@@ -2378,6 +2385,543 @@ describe('ADR-0123 Secondary-Review Security & Orchestrator Rework', () => {
     expect(
       (
         h.db.prepare('SELECT status FROM approvals WHERE id = ?').get(redoApr.id) as {
+          status: string;
+        }
+      ).status,
+    ).toBe('expired');
+  });
+
+  // ---------------------------------------------------------------------------
+  // Final Wrap-Up: Major-A (purgeOrphanedElicitationSecrets preserves live
+  // main_approval_anchor secrets), Major-B (all control/resume entrypoints
+  // block main_approval_anchor), plus Minor search-engine --iglob/.scratch
+  // and controlRun(mode='redo') cleanup on failed runs.
+  // ---------------------------------------------------------------------------
+  it('Major-A: purgeOrphanedElicitationSecrets preserves live unconsumed main_approval_anchor secrets until expired or consumed', async () => {
+    const h = createHarness('ailora-final-majorA-');
+    const nowMs = Date.parse('2027-01-01T06:00:00.000Z');
+    const futureIso = new Date(nowMs + 10 * 60 * 1000).toISOString();
+    const decider = createDurableMcpElicitationDecider({
+      db: h.db,
+      vault: h.vault,
+      approvalGate: h.approvalGate,
+    });
+
+    const triggerAnchorElicitation = async (
+      fingerprint: string,
+      runId = 'main_thread_main',
+    ): Promise<string> => {
+      await expect(
+        decider({
+          serverId: 'elic-plugin:main-srv',
+          serverName: 'Main Elic Server',
+          pluginName: 'elic-plugin',
+          componentKey: 'main-srv',
+          toolName: 'connect_account',
+          message: 'Enter target account email',
+          mode: 'form',
+          requestedSchema: {
+            type: 'object',
+            properties: { email: { type: 'string', title: 'Email' } },
+            required: ['email'],
+          },
+          projection: {
+            mode: 'form',
+            message: 'Enter target account email',
+            requestedSchema: {
+              type: 'object',
+              properties: { email: { type: 'string', title: 'Email' } },
+              required: ['email'],
+            },
+          },
+          fingerprint,
+          retrySafe: true,
+          elicitationPolicy: 'approval_gated',
+          interrupt: {
+            awaiting: 'approval',
+            expires_at: futureIso,
+            approval_request: {
+              connector: 'mcp:elic-plugin:main-srv',
+              destination: 'elic-plugin:main-srv',
+              use_case: 'mcp_elicitation',
+              impact_summary: 'Provide account email',
+              risk_tier: 'high',
+              allowed_scopes: ['once'],
+            },
+          },
+          runId,
+          threadId: 'thread_main',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      const row = h.db
+        .prepare(
+          'SELECT approval_id FROM approval_elicitation_context WHERE elicitation_fingerprint = ?',
+        )
+        .get(fingerprint) as { approval_id: string };
+      return row.approval_id;
+    };
+
+    // 1. Approved, unconsumed, non-expired secret on `main_thread_main` (status='completed', worker_role='main_approval_anchor')
+    const liveApprovalId = await triggerAnchorElicitation('a'.repeat(64));
+    const anchorRow = h.db
+      .prepare('SELECT status, worker_role FROM runs WHERE id = ?')
+      .get('main_thread_main') as { status: string; worker_role: string };
+    expect(anchorRow).toEqual({ status: 'completed', worker_role: 'main_approval_anchor' });
+
+    const liveHandle = `cred://mcp-elicitation-${liveApprovalId}`;
+    h.vault.setSecret(liveHandle, JSON.stringify({ email: 'main-live@example.com' }));
+    h.db
+      .prepare("UPDATE approvals SET status = 'approved', expires_at = ? WHERE id = ?")
+      .run(futureIso, liveApprovalId);
+    h.db
+      .prepare(
+        'UPDATE approval_elicitation_context SET content_handle = ?, consumed_at = NULL WHERE approval_id = ?',
+      )
+      .run(liveHandle, liveApprovalId);
+
+    // Both DB sweep and listSecrets vault-inventory sweep must preserve the live secret!
+    expect(
+      purgeOrphanedElicitationSecrets({
+        db: h.db,
+        approvalGate: h.approvalGate,
+        deleteSecret: (handle) => h.vault.deleteSecret(handle),
+        listSecrets: () => h.vault.listHandles(),
+        nowMs: nowMs + 60_000,
+      }),
+    ).toBe(0);
+    expect(h.vault.getSecret(liveHandle)).toContain('main-live@example.com');
+    const liveCtxAfter = h.db
+      .prepare(
+        'SELECT consumed_at, content_handle FROM approval_elicitation_context WHERE approval_id = ?',
+      )
+      .get(liveApprovalId) as { consumed_at: string | null; content_handle: string | null };
+    expect(liveCtxAfter.consumed_at).toBeNull();
+    expect(liveCtxAfter.content_handle).toBe(liveHandle);
+
+    // 2. Once consumed, purge cleanly removes the secret and clears content_handle.
+    const consumedIso = new Date(nowMs + 120_000).toISOString();
+    h.db
+      .prepare('UPDATE approval_elicitation_context SET consumed_at = ? WHERE approval_id = ?')
+      .run(consumedIso, liveApprovalId);
+    expect(
+      purgeOrphanedElicitationSecrets({
+        db: h.db,
+        approvalGate: h.approvalGate,
+        deleteSecret: (handle) => h.vault.deleteSecret(handle),
+        listSecrets: () => h.vault.listHandles(),
+        nowMs: nowMs + 120_000,
+      }),
+    ).toBe(1);
+    expect(() => h.vault.getSecret(liveHandle)).toThrow();
+    const consumedCtxAfter = h.db
+      .prepare('SELECT content_handle FROM approval_elicitation_context WHERE approval_id = ?')
+      .get(liveApprovalId) as { content_handle: string | null };
+    expect(consumedCtxAfter.content_handle).toBeNull();
+
+    // 3. A second approved secret on `main_thread_main` is purged once expired.
+    const expiringApprovalId = await triggerAnchorElicitation('b'.repeat(64));
+    const expiringHandle = `cred://mcp-elicitation-${expiringApprovalId}`;
+    h.vault.setSecret(expiringHandle, JSON.stringify({ email: 'main-expiring@example.com' }));
+    h.db
+      .prepare("UPDATE approvals SET status = 'approved', expires_at = ? WHERE id = ?")
+      .run(futureIso, expiringApprovalId);
+    h.db
+      .prepare(
+        'UPDATE approval_elicitation_context SET content_handle = ?, consumed_at = NULL WHERE approval_id = ?',
+      )
+      .run(expiringHandle, expiringApprovalId);
+
+    expect(
+      purgeOrphanedElicitationSecrets({
+        db: h.db,
+        approvalGate: h.approvalGate,
+        deleteSecret: (handle) => h.vault.deleteSecret(handle),
+        listSecrets: () => h.vault.listHandles(),
+        nowMs: Date.parse(futureIso) + 1_000,
+      }),
+    ).toBe(1);
+    expect(() => h.vault.getSecret(expiringHandle)).toThrow();
+    const expiredCtxAfter = h.db
+      .prepare(
+        'SELECT consumed_at, content_handle FROM approval_elicitation_context WHERE approval_id = ?',
+      )
+      .get(expiringApprovalId) as { consumed_at: string | null; content_handle: string | null };
+    expect(expiredCtxAfter.consumed_at).toBeTruthy();
+    expect(expiredCtxAfter.content_handle).toBeNull();
+
+    // 4. Normal terminal subagent runs (worker_role = 'worker', status = 'completed') are STILL purged.
+    const normalRun = h.runStore.spawnRun({
+      schema_version: '1.0',
+      idempotency_key: 'majorA_normal_completed',
+      trace_id: 'tr_majorA_normal',
+      thread_id: 'thread_main',
+      session_key: 'ailora:subagent:thread_main:majorA_normal',
+      title: 'Completed worker',
+      intent: 'Done',
+      acceptance_criteria: [],
+      mode: 'react',
+      credential_scope: [],
+      constraints: { max_rounds: 4, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+      input_refs: [],
+      agent_role: 'worker',
+      template: 'worker',
+      lane: 'interactive',
+      context_mode: 'fresh',
+      isolation: 'shared',
+    }).run;
+    h.runStore.transitionRun(normalRun.id, 'running');
+    const normalApprovalId = await triggerAnchorElicitation('c'.repeat(64), normalRun.id);
+    const normalHandle = `cred://mcp-elicitation-${normalApprovalId}`;
+    h.vault.setSecret(normalHandle, JSON.stringify({ email: 'normal-done@example.com' }));
+    h.db
+      .prepare("UPDATE approvals SET status = 'approved', expires_at = ? WHERE id = ?")
+      .run(futureIso, normalApprovalId);
+    h.db
+      .prepare(
+        'UPDATE approval_elicitation_context SET content_handle = ?, consumed_at = NULL WHERE approval_id = ?',
+      )
+      .run(normalHandle, normalApprovalId);
+    h.runStore.transitionRun(normalRun.id, 'completed');
+
+    expect(
+      purgeOrphanedElicitationSecrets({
+        db: h.db,
+        approvalGate: h.approvalGate,
+        deleteSecret: (handle) => h.vault.deleteSecret(handle),
+        listSecrets: () => h.vault.listHandles(),
+        nowMs: nowMs + 60_000,
+      }),
+    ).toBe(1);
+    expect(() => h.vault.getSecret(normalHandle)).toThrow();
+  });
+
+  it('Major-B: all subagent control, resume, and HTTP run routes reject main_approval_anchor without reviving or clearing main approvals', async () => {
+    const h = createHarness('ailora-final-majorB-');
+    const nowIso = '2027-01-01T06:10:00.000Z';
+    const anchorId = 'main_thread_main';
+    h.db
+      .prepare(
+        `INSERT INTO runs (
+           id, thread_id, idempotency_key, trace_id, title, mode, status,
+           created_at, updated_at, completed_at, worker_role, agent_role, lane, subagent_name
+         ) VALUES (?, 'thread_main', 'main_approval_anchor:thread_main', 'tr_anchor_majorB',
+                   'Main thread approvals', 'react', 'completed', ?, ?, ?, 'main_approval_anchor',
+                   'worker', 'interactive', 'main-anchor-alias')`,
+      )
+      .run(anchorId, nowIso, nowIso, nowIso);
+
+    // Attach a pending main-thread approval and checkpoint on the anchor so we prove nothing clears them
+    const mainApr = h.approvalGate.createPendingApproval({
+      runId: anchorId,
+      cardMessageId: 'msg_majorB_main_apr',
+      connector: 'shell',
+      destination: 'local-shell',
+      useCase: 'main_shell',
+      impactSummary: 'Main thread shell approval must survive anchor probes',
+      riskTier: 'high',
+      scope: 'once',
+    });
+    const cpStore = new CheckpointStore(h.db);
+    const mainCp = cpStore.createPendingWithCard({
+      runId: anchorId,
+      threadId: 'thread_main',
+      cardMessageId: 'msg_majorB_main_cp',
+      request: buildSpendCheckpointRequest(
+        { amount: 5, currency: 'USD', target: 'api.example.com' },
+        { impactSummary: 'Main anchor checkpoint must survive anchor probes' },
+      ),
+    });
+
+    const gateway = createMockGateway({
+      db: h.db,
+      vault: h.vault,
+      doGenerate: async () => textResult('never called'),
+    });
+    const runtime = new SubagentRuntime({
+      db: h.db,
+      runStore: h.runStore,
+      gateway,
+      dataDir: h.dir,
+      workspaceRoot: h.layout.rootAbs,
+      approvalGate: h.approvalGate,
+      onEventsFlushed: () => h.wsHub.flushPendingEvents(),
+    });
+
+    // 1. SubagentRuntime.sendMessageFromMain (by id and by subagent_name)
+    const sendById = await runtime.sendMessageFromMain({
+      threadId: 'thread_main',
+      to: anchorId,
+      kind: 'instruction',
+      content: 'wake anchor',
+    });
+    expect(sendById).toMatchObject({ ok: false, error_code: 'ERR_NOT_FOUND' });
+    const sendByName = await runtime.sendMessageFromMain({
+      threadId: 'thread_main',
+      to: 'main-anchor-alias',
+      kind: 'instruction',
+      content: 'wake anchor by name',
+    });
+    expect(sendByName).toMatchObject({ ok: false, error_code: 'ERR_NOT_FOUND' });
+
+    // 2. SubagentRuntime.manageSubagents(resume/stop/pause/inspect) & controlRun
+    for (const action of ['resume', 'stop', 'pause', 'inspect'] as const) {
+      const res = await runtime.manageSubagents(
+        { action, run_id: anchorId, include_recent: false },
+        { threadId: 'thread_main' },
+      );
+      expect(res, `runtime.manageSubagents(${action})`).toMatchObject({
+        ok: false,
+        error_code: 'ERR_NOT_FOUND',
+      });
+    }
+    for (const action of ['cancel', 'pause', 'resume'] as const) {
+      const res = await runtime.controlRun({ runId: anchorId, action });
+      expect(res.ok, `runtime.controlRun(${action})`).toBe(false);
+    }
+
+    // 3. DB-fallback converged subagent tools (send_message & manage_subagents)
+    const fallbackTools = createConvergedSubagentTools({
+      db: h.db,
+      runStore: h.runStore,
+      threadId: 'thread_main',
+      traceId: 'tr_majorB_fb',
+      flushEvents: () => h.wsHub.flushPendingEvents(),
+    });
+    const fbSend = (await fallbackTools.send_message.execute!(
+      { to: anchorId, content: 'wake via fallback' },
+      EXEC_OPTS('tc_fb_send_anchor'),
+    )) as { ok: boolean; error_code?: string };
+    expect(fbSend).toMatchObject({ ok: false, error_code: 'ERR_NOT_FOUND' });
+    for (const action of ['resume', 'stop', 'pause', 'inspect'] as const) {
+      const fbManage = (await fallbackTools.manage_subagents.execute!(
+        { action, run_id: anchorId },
+        EXEC_OPTS(`tc_fb_manage_${action}`),
+      )) as { ok: boolean; error_code?: string };
+      expect(fbManage, `fallback manage_subagents(${action})`).toMatchObject({
+        ok: false,
+        error_code: 'ERR_NOT_FOUND',
+      });
+    }
+
+    // 4. RunStore.reopenSubagentRunForResume & RunStore.requestExplicitStop throw ERR_NOT_FOUND
+    expect(() => h.runStore.reopenSubagentRunForResume(anchorId)).toThrowError(
+      expect.objectContaining({ code: 'ERR_NOT_FOUND' }),
+    );
+    expect(() => h.runStore.requestExplicitStop(anchorId)).toThrowError(
+      expect.objectContaining({ code: 'ERR_NOT_FOUND' }),
+    );
+
+    // 5. HTTP GET /api/runs/:id & POST /api/runs/:id/{stop,pause,resume,steer} all return 404 ERR_NOT_FOUND
+    const app = new Hono<HonoEnv>();
+    app.onError((err, c) => {
+      if (err instanceof AiloraError) {
+        const status = err.code === 'ERR_NOT_FOUND' ? 404 : err.code === 'ERR_CONFLICT' ? 409 : 400;
+        return c.json({ error: { code: err.code, message: err.message } }, status);
+      }
+      return c.json({ error: { code: 'ERR_INTERNAL', message: String(err) } }, 500);
+    });
+    registerRunsRoutes(app, {
+      db: h.db,
+      runStore: h.runStore,
+      wsHub: h.wsHub,
+      approvalGate: h.approvalGate,
+      preapprovalStore: h.preapprovalStore,
+      workspaceDataDir: h.dir,
+      runControl: (req: Parameters<SubagentRuntime['controlRun']>[0]) => runtime.controlRun(req),
+    } as unknown as InteractionRouteDeps);
+
+    const getRes = await app.request(`/api/runs/${anchorId}`);
+    expect(getRes.status).toBe(404);
+    const stopRes = await app.request(`/api/runs/${anchorId}/stop`, { method: 'POST' });
+    expect(stopRes.status).toBe(404);
+    expect((await stopRes.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: 'ERR_NOT_FOUND' },
+    });
+    const pauseRes = await app.request(`/api/runs/${anchorId}/pause`, { method: 'POST' });
+    expect(pauseRes.status).toBe(404);
+    expect((await pauseRes.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: 'ERR_NOT_FOUND' },
+    });
+    const resumeRes = await app.request(`/api/runs/${anchorId}/resume`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'resume' }),
+    });
+    expect(resumeRes.status).toBe(404);
+    expect((await resumeRes.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: 'ERR_NOT_FOUND' },
+    });
+    const steerRes = await app.request(`/api/runs/${anchorId}/steer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ instruction: 'steer anchor' }),
+    });
+    expect(steerRes.status).toBe(404);
+    expect((await steerRes.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: 'ERR_NOT_FOUND' },
+    });
+
+    // Anchor row and its pending main-thread approval + checkpoint remain completely untouched!
+    expect(h.runStore.requireRun(anchorId).status).toBe('completed');
+    expect(
+      (
+        h.db.prepare('SELECT status FROM approvals WHERE id = ?').get(mainApr.id) as {
+          status: string;
+        }
+      ).status,
+    ).toBe('pending');
+    expect(
+      (
+        h.db
+          .prepare('SELECT status FROM human_checkpoints WHERE id = ?')
+          .get(mainCp.checkpoint.id) as { status: string }
+      ).status,
+    ).toBe('pending');
+  });
+
+  it('Minor wrap-up: search-engine blocks uppercase secrets & .scratch via --iglob, and controlRun(mode=redo) cleans up pending approvals/checkpoints on failed runs', async () => {
+    const h = createHarness('ailora-final-minors-');
+
+    // (1) Case-insensitive secret/DB blocking + `.scratch` skipping in both ripgrep and TS search
+    writeFileSync(join(h.layout.rootAbs, '.ENV'), 'CASE_BYPASS_SECRET_777=1\n', 'utf8');
+    mkdirSync(join(h.layout.rootAbs, 'VAULT'), { recursive: true });
+    writeFileSync(
+      join(h.layout.rootAbs, 'VAULT', 'CRED.TXT'),
+      'CASE_BYPASS_SECRET_777=2\n',
+      'utf8',
+    );
+    mkdirSync(join(h.layout.rootAbs, 'files'), { recursive: true });
+    writeFileSync(
+      join(h.layout.rootAbs, 'files', 'CERT.PEM'),
+      'CASE_BYPASS_SECRET_777=3\n',
+      'utf8',
+    );
+    mkdirSync(join(h.layout.rootAbs, '.scratch', 'sub'), { recursive: true });
+    writeFileSync(
+      join(h.layout.rootAbs, '.scratch', 'sub', 'spill.txt'),
+      'SCRATCH_ONLY_TOKEN_888\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(h.layout.rootAbs, 'files', 'visible.txt'),
+      'VISIBLE_SAFE_TOKEN_999\n',
+      'utf8',
+    );
+
+    const rgSecret = await searchWorkspace({
+      workspaceDir: h.layout.rootAbs,
+      query: 'CASE_BYPASS_SECRET_777',
+      literal: true,
+    });
+    expect(rgSecret.hits).toHaveLength(0);
+    const tsSecret = await searchWorkspaceTypeScript({
+      workspaceDir: h.layout.rootAbs,
+      query: 'CASE_BYPASS_SECRET_777',
+      literal: true,
+    });
+    expect(tsSecret.hits).toHaveLength(0);
+
+    const rgScratch = await searchWorkspace({
+      workspaceDir: h.layout.rootAbs,
+      query: 'SCRATCH_ONLY_TOKEN_888',
+      literal: true,
+    });
+    expect(rgScratch.hits).toHaveLength(0);
+    const tsScratch = await searchWorkspaceTypeScript({
+      workspaceDir: h.layout.rootAbs,
+      query: 'SCRATCH_ONLY_TOKEN_888',
+      literal: true,
+    });
+    expect(tsScratch.hits).toHaveLength(0);
+
+    const rgVisible = await searchWorkspace({
+      workspaceDir: h.layout.rootAbs,
+      query: 'VISIBLE_SAFE_TOKEN_999',
+      literal: true,
+    });
+    expect(rgVisible.hits).toHaveLength(1);
+    expect(rgVisible.hits[0]!.path).toBe('files/visible.txt');
+
+    // (2) controlRun(action='resume', mode='redo') on a `failed` run cleans up pending checkpoints AND approvals
+    const redoGateway = createMockGateway({
+      db: h.db,
+      vault: h.vault,
+      doGenerate: async () =>
+        toolCallResult('send_message', { to: 'main', kind: 'done', content: 'failed redone ok' }),
+    });
+    const redoRuntime = new SubagentRuntime({
+      db: h.db,
+      runStore: h.runStore,
+      gateway: redoGateway,
+      dataDir: h.dir,
+      workspaceRoot: h.layout.rootAbs,
+      approvalGate: h.approvalGate,
+      onEventsFlushed: () => h.wsHub.flushPendingEvents(),
+    });
+    const failedRun = h.runStore.spawnRun({
+      schema_version: '1.0',
+      idempotency_key: 'minor_failed_redo_source',
+      trace_id: 'tr_minor_failed_redo',
+      thread_id: 'thread_main',
+      session_key: 'ailora:subagent:thread_main:minor_failed_redo',
+      title: 'Failed redo source',
+      intent: 'Redo failed run',
+      acceptance_criteria: [],
+      mode: 'react',
+      credential_scope: [],
+      constraints: { max_rounds: 6, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+      input_refs: [],
+      agent_role: 'worker',
+      template: 'worker',
+      lane: 'interactive',
+      context_mode: 'fresh',
+      isolation: 'shared',
+      subagent_name: 'failed-redo-src',
+    }).run;
+    h.runStore.transitionRun(failedRun.id, 'running');
+    const cpStore = new CheckpointStore(h.db);
+    const failedCp = cpStore.createPendingWithCard({
+      runId: failedRun.id,
+      threadId: 'thread_main',
+      cardMessageId: 'msg_failed_redo_cp',
+      request: buildSpendCheckpointRequest(
+        { amount: 7, currency: 'USD', target: 'api.example.com' },
+        { impactSummary: 'Spend gate on failed run' },
+      ),
+    });
+    const failedApr = h.approvalGate.createPendingApproval({
+      runId: failedRun.id,
+      cardMessageId: 'msg_failed_redo_apr',
+      connector: 'http',
+      destination: 'https://api.example.com',
+      useCase: 'worker_http',
+      impactSummary: 'Approval on failed run',
+      riskTier: 'medium',
+      scope: 'once',
+    });
+    h.runStore.transitionRun(failedRun.id, 'failed', { reason: 'upstream_500' });
+
+    const redoRes = await redoRuntime.controlRun({
+      runId: failedRun.id,
+      action: 'resume',
+      mode: 'redo',
+    });
+    expect(redoRes.ok).toBe(true);
+    expect(redoRes.run_id).toBeTruthy();
+    expect(redoRes.run_id).not.toBe(failedRun.id);
+    await redoRuntime.waitForAllSubagents();
+
+    expect(cpStore.hasPendingForRun(failedRun.id)).toBe(false);
+    expect(
+      (
+        h.db
+          .prepare('SELECT status FROM human_checkpoints WHERE id = ?')
+          .get(failedCp.checkpoint.id) as { status: string }
+      ).status,
+    ).toBe('cancelled');
+    expect(
+      (
+        h.db.prepare('SELECT status FROM approvals WHERE id = ?').get(failedApr.id) as {
           status: string;
         }
       ).status,

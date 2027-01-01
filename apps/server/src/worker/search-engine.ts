@@ -9,7 +9,13 @@ const MAX_RG_STDOUT_BYTES = 16 * 1024 * 1024;
 const RG_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_HITS = 100;
 const DEFAULT_MAX_FILES = 1_000;
-const DEFAULT_SKIP_DIRS = new Set(['node_modules', '.git', '.snapshots', 'tool-outputs']);
+const DEFAULT_SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.snapshots',
+  '.scratch',
+  'tool-outputs',
+]);
 export const DEFAULT_BLOCKED_SEARCH_GLOBS: readonly string[] = [
   '!vault',
   '!vault/**',
@@ -326,13 +332,13 @@ function buildRipgrepArgs(options: NormalizedSearchOptions): string[] {
     args.push('--glob', pattern);
   }
   for (const dir of DEFAULT_SKIP_DIRS) {
-    args.push('--glob', `!**/${dir}/**`, '--glob', `!${dir}/**`);
+    args.push('--iglob', `!**/${dir}/**`, '--iglob', `!${dir}/**`);
   }
   for (const pattern of options.exclude) {
     args.push('--glob', `!${pattern}`);
   }
   for (const pattern of DEFAULT_BLOCKED_SEARCH_GLOBS) {
-    args.push('--glob', pattern);
+    args.push('--iglob', pattern);
   }
   args.push('-e', options.query);
   return args;
@@ -620,7 +626,9 @@ function walkSearchFiles(
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (truncated) break;
-      if (DEFAULT_SKIP_DIRS.has(entry.name) || isBlockedFsSegment(entry.name)) continue;
+      if (DEFAULT_SKIP_DIRS.has(entry.name.toLowerCase()) || isBlockedFsSegment(entry.name)) {
+        continue;
+      }
       const abs = join(absDir, entry.name);
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
       let st;

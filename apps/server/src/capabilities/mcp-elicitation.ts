@@ -467,7 +467,8 @@ export function purgeOrphanedElicitationSecrets(options: {
   const rows = db
     .prepare(
       `SELECT ec.approval_id, ec.content_handle, ec.consumed_at, a.status AS approval_status,
-              a.expires_at AS approval_expires_at, r.status AS run_status
+              a.expires_at AS approval_expires_at, r.status AS run_status,
+              r.worker_role AS run_worker_role
        FROM approval_elicitation_context ec
        LEFT JOIN approvals a ON a.id = ec.approval_id
        LEFT JOIN runs r ON r.id = a.run_id
@@ -480,6 +481,7 @@ export function purgeOrphanedElicitationSecrets(options: {
     approval_status: string | null;
     approval_expires_at: string | null;
     run_status: string | null;
+    run_worker_role: string | null;
   }>;
   const candidates = new Map<string, string>();
   approvalGate.transaction(() => {
@@ -487,7 +489,9 @@ export function purgeOrphanedElicitationSecrets(options: {
       const expired =
         row.approval_expires_at !== null && nowMs >= Date.parse(row.approval_expires_at);
       const terminalRun =
-        row.run_status !== null && ['completed', 'failed', 'cancelled'].includes(row.run_status);
+        row.run_status !== null &&
+        row.run_worker_role !== 'main_approval_anchor' &&
+        ['completed', 'failed', 'cancelled'].includes(row.run_status);
       const deadApproval =
         row.approval_status === null ||
         ['expired', 'denied', 'revoked'].includes(row.approval_status);
@@ -513,7 +517,8 @@ export function purgeOrphanedElicitationSecrets(options: {
     }
     const checkContext = db.prepare(
       `SELECT ec.consumed_at, ec.content_handle, a.status AS approval_status,
-              a.expires_at AS approval_expires_at, r.status AS run_status
+              a.expires_at AS approval_expires_at, r.status AS run_status,
+              r.worker_role AS run_worker_role
        FROM approval_elicitation_context ec
        LEFT JOIN approvals a ON a.id = ec.approval_id
        LEFT JOIN runs r ON r.id = a.run_id
@@ -530,12 +535,14 @@ export function purgeOrphanedElicitationSecrets(options: {
             approval_status: string | null;
             approval_expires_at: string | null;
             run_status: string | null;
+            run_worker_role: string | null;
           }
         | undefined;
       const expired =
         context?.approval_expires_at != null && nowMs >= Date.parse(context.approval_expires_at);
       const terminalRun =
         context?.run_status != null &&
+        context.run_worker_role !== 'main_approval_anchor' &&
         ['completed', 'failed', 'cancelled'].includes(context.run_status);
       const live =
         context !== undefined &&

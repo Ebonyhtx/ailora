@@ -23,7 +23,10 @@ import {
 } from '../config/context-masking.js';
 import { ensureSharedWorkspaceLayout } from '../config/shared-workspace.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
-import { loadTurnAgentContext } from '../interaction/agent-core.js';
+import {
+  loadTurnAgentContext,
+  sanitizePersistedToolCallProviderOptions,
+} from '../interaction/agent-core.js';
 import { MainTurnRouter, extractCompactTurnToolMessages } from '../interaction/main-turn-router.js';
 import { RealtimeWsHub } from '../interaction/ws-hub.js';
 import {
@@ -31,6 +34,7 @@ import {
   buildProviderOptionsForRoute,
   type ModelRouteCandidate,
 } from '../llm/index.js';
+import { projectPromptForReasoningReplay } from '../llm/reasoning-replay.js';
 import {
   MainAgentLoopFacade,
   RunStore,
@@ -2568,6 +2572,482 @@ describe('ADR-0123 secondary-review rework (Workstream 2: loop, media, prompts, 
       // Malformed tool_messages must be completely dropped -> only [user, assistant, user]
       expect(
         replayCtx.modelMessages.map((m) => m.role),
+        mc.label,
+      ).toEqual(['user', 'assistant', 'user']);
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // BLOCK-A + Minor-4: `tool_messages` must NEVER persist or replay unredacted
+  // `providerOptions.ailoraRawToolInput` or stale `openai.itemId`, while preserving
+  // safe `google.thoughtSignature` & `ailoraReasoningSource`, and strictly validating
+  // `tool-call.input` (plain object), `tool-result.output` presence, and `toolName` parity.
+  // ---------------------------------------------------------------------------
+  it('BLOCK-A + Minor-4: strips ailoraRawToolInput & openai.itemId on write and replay, preserves thoughtSignature, and validates tool-call/result parity', async () => {
+    const rawSecret = 'sk-secret-123456';
+    const legacySecret = 'sk-legacy-leak-987654';
+    const rawSource = {
+      protocol: 'google_genai' as const,
+      provider: 'google' as const,
+      modelId: 'gemini-2.5-pro',
+    };
+
+    // (1) Unit verification of sanitizePersistedToolCallProviderOptions & extractCompactTurnToolMessages
+    expect(
+      sanitizePersistedToolCallProviderOptions({
+        ailoraRawToolInput: { raw: `{"api_key":"${rawSecret}"}` },
+        openai: { itemId: 'fc_stale_1', reasoningEncryptedContent: 'enc_blob' },
+        google: { thoughtSignature: 'sig_ok', leakedExtra: rawSecret },
+        ailoraReasoningSource: rawSource,
+        otherProvider: { secret: rawSecret },
+      }),
+    ).toEqual({
+      google: { thoughtSignature: 'sig_ok' },
+      ailoraReasoningSource: rawSource,
+    });
+
+    const extracted = extractCompactTurnToolMessages([
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool-call',
+            toolCallId: 'tc_block_a_1',
+            toolName: 'read',
+            input: { path: 'files/demo.txt', api_key: rawSecret },
+            providerOptions: {
+              ailoraRawToolInput: { raw: `{"path":"files/demo.txt","api_key":"${rawSecret}"}` },
+              openai: { itemId: 'fc_stale_1' },
+              google: { thoughtSignature: 'sig_ok' },
+              ailoraReasoningSource: rawSource,
+            },
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'tc_block_a_1',
+            toolName: 'read',
+            output: { type: 'text', value: 'demo content' },
+          },
+        ],
+      },
+    ]);
+    const extractedJson = JSON.stringify(extracted);
+    expect(extractedJson).not.toContain(rawSecret);
+    expect(extractedJson).not.toContain('ailoraRawToolInput');
+    expect(extractedJson).not.toContain('fc_stale_1');
+    expect(extractedJson).toContain('sig_ok');
+
+    // (2) Full MainTurnRouter persistence -> loadTurnAgentContext -> openai_chat reasoning replay
+    const h = createHarness('ailora-blockA-raw-input-');
+    const gateway = new ModelGateway({
+      db: h.db,
+      vault: h.vault,
+      catalog: {
+        balanced: [
+          {
+            provider: 'openai',
+            apiProtocol: 'openai_chat',
+            modelId: 'gpt-4o',
+            credentialHandle: 'cred://test_llm',
+            inputCostPer1M: 0.5,
+            outputCostPer1M: 1.0,
+          },
+        ],
+      },
+    });
+    const steward = new MemorySteward(h.db, gateway);
+    const turnIso = '2027-01-01T05:00:00.000Z';
+
+    const fakeFacade = new MainAgentLoopFacade({
+      db: h.db,
+      runStore: h.runStore,
+      gateway,
+      dataDir: h.dir,
+      workspaceRoot: h.workspaceRoot,
+      approvalGate: h.approvalGate,
+    });
+    fakeFacade.executeMainTurn = async (input) => {
+      const stepMsgs: ModelMessage[] = [
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'tc_block_a_turn',
+              toolName: 'read',
+              input: { path: 'files/demo.txt', api_key: rawSecret },
+              providerOptions: {
+                ailoraRawToolInput: {
+                  raw: `{"path":"files/demo.txt","api_key":"${rawSecret}"}`,
+                },
+                openai: { itemId: 'fc_stale_turn' },
+                google: { thoughtSignature: 'sig_ok' },
+                ailoraReasoningSource: rawSource,
+              },
+            },
+          ],
+        },
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: 'tc_block_a_turn',
+              toolName: 'read',
+              output: { type: 'text', value: 'Read ok' },
+            },
+          ],
+        },
+      ];
+      await input.onStepComplete?.({
+        stepIndex: 1,
+        toolNames: ['read'],
+        text: '',
+        inputTokens: 50,
+        outputTokens: 10,
+        costUsd: 0.001,
+        inboxInjectedCount: 0,
+        visualObservationsInjected: 0,
+        softDelegationNudgeInjected: false,
+        stepResponseMessages: stepMsgs,
+        messages: [...input.initialMessages, ...stepMsgs],
+      });
+      input.onTextDelta?.('Finished reading demo file.');
+      return {
+        status: 'completed',
+        text: 'Finished reading demo file.',
+        messages: [
+          ...input.initialMessages,
+          ...stepMsgs,
+          { role: 'assistant', content: 'Finished reading demo file.' },
+        ],
+        stepsCompleted: 2,
+        totalInputTokens: 90,
+        totalOutputTokens: 20,
+        totalCacheReadTokens: 0,
+        totalCostUsd: 0.002,
+        provider: 'openai',
+        model: 'gpt-4o',
+        softDelegationNudgeCount: 0,
+        inboxInjectedCount: 0,
+        compactedCount: 0,
+      };
+    };
+
+    const router = new MainTurnRouter(h.db, h.runStore, steward, gateway, h.wsHub, undefined, {
+      dataDir: h.dir,
+      mainLoopFacade: fakeFacade,
+    });
+    h.db
+      .prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+         VALUES ('m_blockA_u1', 'thread_main', 'user', ?, ?)`,
+      )
+      .run(JSON.stringify({ text: 'Inspect demo file' }), '2027-01-01T04:59:59.000Z');
+    const inboxItem: ThreadInboxItem = {
+      id: 'inbox_blockA_1',
+      thread_id: 'thread_main',
+      kind: 'user_message',
+      sender_role: 'user',
+      sender_id: null,
+      source_run_id: null,
+      source_message_id: 'm_blockA_u1',
+      priority: 0,
+      payload: { text: 'Inspect demo file' },
+      status: 'processing',
+      dedupe_key: null,
+      client_message_id: null,
+      attempt_count: 1,
+      claimed_by: 'claimer_bA',
+      claimed_at: turnIso,
+      processed_at: null,
+      error: null,
+      created_at: turnIso,
+    };
+    await router.executeInboxTurn('thread_main', [inboxItem], {
+      threadId: 'thread_main',
+      claimerId: 'claimer_bA',
+      drainStepInbox: () => [],
+      signal: new AbortController().signal,
+    });
+
+    const storedRow = h.db
+      .prepare(
+        `SELECT content_json FROM messages
+         WHERE thread_id = 'thread_main' AND role = 'ailora'
+         ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get() as { content_json: string } | undefined;
+    expect(storedRow).toBeDefined();
+    expect(storedRow!.content_json).not.toContain(rawSecret);
+    expect(storedRow!.content_json).not.toContain('ailoraRawToolInput');
+    expect(storedRow!.content_json).not.toContain('fc_stale_turn');
+    expect(storedRow!.content_json).toContain('sig_ok');
+
+    const replayCtx = loadTurnAgentContext(
+      h.db,
+      steward,
+      h.dir,
+      'Follow-up turn',
+      'thread_main',
+      'Follow-up turn',
+      JSON.stringify(['read']),
+      undefined,
+      'm_blockA_u2',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      'openai_chat',
+    );
+    const projectedOpenAiChat = projectPromptForReasoningReplay(replayCtx.modelMessages, {
+      source: { protocol: 'openai_chat', provider: 'openai', modelId: 'gpt-4o' },
+    });
+    const projectedJson = JSON.stringify(projectedOpenAiChat);
+    expect(projectedJson).not.toContain(rawSecret);
+    expect(projectedJson).not.toContain('ailoraRawToolInput');
+    const replayedAssistantCall = projectedOpenAiChat.find(
+      (m) =>
+        m.role === 'assistant' &&
+        Array.isArray(m.content) &&
+        m.content.some((p) => (p as { type?: string }).type === 'tool-call'),
+    );
+    expect(replayedAssistantCall).toBeDefined();
+    const callPart = (replayedAssistantCall!.content as Array<Record<string, unknown>>)[0]!;
+    expect((callPart['input'] as Record<string, unknown>)['api_key']).toBe('[REDACTED]');
+    expect(
+      (callPart['providerOptions'] as Record<string, Record<string, unknown>> | undefined)?.[
+        'google'
+      ]?.['thoughtSignature'],
+    ).toBe('sig_ok');
+
+    // (3) Read-side defensive stripping for legacy DB rows that already contain ailoraRawToolInput
+    const legacyTid = 'thread_blockA_legacy';
+    h.db
+      .prepare(
+        `INSERT INTO threads (id, kind, title, created_at, updated_at) VALUES (?, 'branch', 'Legacy', ?, ?)`,
+      )
+      .run(legacyTid, turnIso, turnIso);
+    h.db
+      .prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+         VALUES ('m_leg_u1', ?, 'user', ?, ?)`,
+      )
+      .run(legacyTid, JSON.stringify({ text: 'Legacy call' }), '2027-01-01T05:01:00.000Z');
+    h.db
+      .prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+         VALUES ('m_leg_a1', ?, 'ailora', ?, ?)`,
+      )
+      .run(
+        legacyTid,
+        JSON.stringify({
+          text: 'Done.',
+          tool_trace: ['read'],
+          tool_messages: [
+            {
+              role: 'assistant',
+              content: [
+                {
+                  type: 'tool-call',
+                  toolCallId: 'tc_legacy_1',
+                  toolName: 'read',
+                  input: { path: 'files/demo.txt', api_key: '[REDACTED]' },
+                  providerOptions: {
+                    ailoraRawToolInput: {
+                      raw: `{"path":"files/demo.txt","api_key":"${legacySecret}"}`,
+                    },
+                    openai: { itemId: 'fc_legacy_stale' },
+                    google: { thoughtSignature: 'sig_legacy_ok' },
+                  },
+                },
+              ],
+            },
+            {
+              role: 'tool',
+              content: [
+                {
+                  type: 'tool-result',
+                  toolCallId: 'tc_legacy_1',
+                  toolName: 'read',
+                  output: { type: 'text', value: 'ok' },
+                },
+              ],
+            },
+          ],
+        }),
+        '2027-01-01T05:01:01.000Z',
+      );
+    const legacyCtx = loadTurnAgentContext(
+      h.db,
+      steward,
+      h.dir,
+      'Next',
+      legacyTid,
+      'Next',
+      JSON.stringify(['read']),
+      undefined,
+      'm_leg_u2',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      'openai_chat',
+    );
+    const legacyProjected = projectPromptForReasoningReplay(legacyCtx.modelMessages, {
+      source: { protocol: 'openai_chat', provider: 'openai', modelId: 'gpt-4o' },
+    });
+    const legacyProjectedJson = JSON.stringify(legacyProjected);
+    expect(legacyProjectedJson).not.toContain(legacySecret);
+    expect(legacyProjectedJson).not.toContain('ailoraRawToolInput');
+    expect(legacyProjectedJson).not.toContain('fc_legacy_stale');
+    expect(legacyProjectedJson).toContain('sig_legacy_ok');
+
+    // (4) Minor-4: reject non-object input, missing/null output, and mismatched toolName for same toolCallId
+    const minor4Cases: Array<{ label: string; toolMessages: unknown[] }> = [
+      {
+        label: 'null tool-call input',
+        toolMessages: [
+          {
+            role: 'assistant',
+            content: [{ type: 'tool-call', toolCallId: 'tc_m4_1', toolName: 'read', input: null }],
+          },
+          {
+            role: 'tool',
+            content: [
+              {
+                type: 'tool-result',
+                toolCallId: 'tc_m4_1',
+                toolName: 'read',
+                output: { type: 'text', value: 'ok' },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        label: 'array tool-call input',
+        toolMessages: [
+          {
+            role: 'assistant',
+            content: [{ type: 'tool-call', toolCallId: 'tc_m4_2', toolName: 'read', input: ['a'] }],
+          },
+          {
+            role: 'tool',
+            content: [
+              {
+                type: 'tool-result',
+                toolCallId: 'tc_m4_2',
+                toolName: 'read',
+                output: { type: 'text', value: 'ok' },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        label: 'missing tool-result output',
+        toolMessages: [
+          {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool-call',
+                toolCallId: 'tc_m4_3',
+                toolName: 'read',
+                input: { path: 'a.txt' },
+              },
+            ],
+          },
+          {
+            role: 'tool',
+            content: [{ type: 'tool-result', toolCallId: 'tc_m4_3', toolName: 'read' }],
+          },
+        ],
+      },
+      {
+        label: 'mismatched toolName between tool-call and tool-result',
+        toolMessages: [
+          {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool-call',
+                toolCallId: 'tc_m4_4',
+                toolName: 'read',
+                input: { path: 'a.txt' },
+              },
+            ],
+          },
+          {
+            role: 'tool',
+            content: [
+              {
+                type: 'tool-result',
+                toolCallId: 'tc_m4_4',
+                toolName: 'glob',
+                output: { type: 'text', value: 'ok' },
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    for (let idx = 0; idx < minor4Cases.length; idx += 1) {
+      const mc = minor4Cases[idx]!;
+      const tid = `thread_m4_case_${idx}`;
+      h.db
+        .prepare(
+          `INSERT INTO threads (id, kind, title, created_at, updated_at) VALUES (?, 'branch', ?, ?, ?)`,
+        )
+        .run(tid, mc.label, turnIso, turnIso);
+      h.db
+        .prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+           VALUES (?, ?, 'user', ?, ?)`,
+        )
+        .run(`u_m4_${idx}`, tid, JSON.stringify({ text: 'Run' }), '2027-01-01T05:02:00.000Z');
+      h.db
+        .prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+           VALUES (?, ?, 'ailora', ?, ?)`,
+        )
+        .run(
+          `a_m4_${idx}`,
+          tid,
+          JSON.stringify({ text: 'Done.', tool_trace: ['read'], tool_messages: mc.toolMessages }),
+          '2027-01-01T05:02:01.000Z',
+        );
+      const ctx = loadTurnAgentContext(
+        h.db,
+        steward,
+        h.dir,
+        'Next',
+        tid,
+        'Next',
+        JSON.stringify(['read', 'glob']),
+        undefined,
+        `u_m4_cur_${idx}`,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        'openai_chat',
+      );
+      expect(
+        ctx.modelMessages.map((m) => m.role),
         mc.label,
       ).toEqual(['user', 'assistant', 'user']);
     }

@@ -54,6 +54,72 @@ import {
 
 export type { ComposerContextRef, MessageAttachmentRef, MessageQuote } from '../steward/index.js';
 
+const SAFE_TOOL_CALL_REPLAY_PROTOCOLS = new Set([
+  'openai_responses',
+  'openai_chat',
+  'anthropic_messages',
+  'google_genai',
+]);
+const SAFE_TOOL_CALL_REPLAY_PROVIDERS = new Set([
+  'openai',
+  'anthropic',
+  'google',
+  'openai_compatible',
+]);
+
+/**
+ * Whitelist-sanitizes `providerOptions` on persisted or replayed `tool-call` parts.
+ * Explicitly strips `ailoraRawToolInput` (unredacted raw JSON tool arguments), stale `openai`
+ * item references (`itemId`, `reasoningEncryptedContent`), and any unwhitelisted keys while
+ * keeping ONLY verified replay signature/provenance fields (`google.thoughtSignature` and
+ * `ailoraReasoningSource`).
+ */
+export function sanitizePersistedToolCallProviderOptions(
+  raw: unknown,
+): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const safe: Record<string, unknown> = {};
+
+  const google = rec['google'];
+  if (google && typeof google === 'object' && !Array.isArray(google)) {
+    const sig = (google as Record<string, unknown>)['thoughtSignature'];
+    if (typeof sig === 'string' && sig.trim().length > 0 && sig.length <= 8_192) {
+      safe['google'] = { thoughtSignature: sig };
+    }
+  }
+
+  const src = rec['ailoraReasoningSource'];
+  if (src && typeof src === 'object' && !Array.isArray(src)) {
+    const srcRec = src as Record<string, unknown>;
+    const protocol = srcRec['protocol'];
+    const provider = srcRec['provider'];
+    const modelId = srcRec['modelId'];
+    const endpoint = srcRec['endpoint'];
+    if (
+      typeof protocol === 'string' &&
+      SAFE_TOOL_CALL_REPLAY_PROTOCOLS.has(protocol) &&
+      typeof provider === 'string' &&
+      SAFE_TOOL_CALL_REPLAY_PROVIDERS.has(provider) &&
+      typeof modelId === 'string' &&
+      modelId.trim().length > 0 &&
+      modelId.length <= 256
+    ) {
+      const safeSource: Record<string, string> = {
+        protocol,
+        provider,
+        modelId,
+      };
+      if (typeof endpoint === 'string' && endpoint.trim().length > 0 && endpoint.length <= 512) {
+        safeSource['endpoint'] = endpoint.trim().replace(/\/+$/, '');
+      }
+      safe['ailoraReasoningSource'] = safeSource;
+    }
+  }
+
+  return Object.keys(safe).length > 0 ? safe : undefined;
+}
+
 export interface InboundEmailTurnSource {
   readonly inbound_id: string;
   readonly account_address: string;
@@ -1502,54 +1568,96 @@ export function loadTurnAgentContext(
       ) {
         return [];
       }
-      const callIds = new Set<string>();
+      const callToolNameById = new Map<string, string>();
+      const sanitizedCalls: Array<Record<string, unknown>> = [];
       for (const part of aContent) {
+        if (!part || typeof part !== 'object' || Array.isArray(part)) return [];
+        const p = part as Record<string, unknown>;
+        const toolCallId = p['toolCallId'];
+        const toolName = p['toolName'];
+        const partInput = p['input'];
         if (
-          !part ||
-          typeof part !== 'object' ||
-          (part as { type?: unknown }).type !== 'tool-call' ||
-          typeof (part as { toolCallId?: unknown }).toolCallId !== 'string' ||
-          (part as { toolCallId: string }).toolCallId.trim().length === 0 ||
-          typeof (part as { toolName?: unknown }).toolName !== 'string' ||
-          (part as { input?: unknown }).input === undefined
+          p['type'] !== 'tool-call' ||
+          typeof toolCallId !== 'string' ||
+          toolCallId.trim().length === 0 ||
+          typeof toolName !== 'string' ||
+          toolName.trim().length === 0 ||
+          partInput === null ||
+          typeof partInput !== 'object' ||
+          Array.isArray(partInput)
         ) {
           return [];
         }
-        const toolName = (part as { toolName: string }).toolName;
         if (activeToolNameSet && activeToolNameSet.size > 0 && !activeToolNameSet.has(toolName)) {
           return [];
         }
-        callIds.add((part as { toolCallId: string }).toolCallId);
+        if (callToolNameById.has(toolCallId)) return [];
+        callToolNameById.set(toolCallId, toolName);
+        const safeProviderOptions = sanitizePersistedToolCallProviderOptions(p['providerOptions']);
+        sanitizedCalls.push({
+          type: 'tool-call',
+          toolCallId,
+          toolName,
+          input: partInput,
+          ...(safeProviderOptions ? { providerOptions: safeProviderOptions } : {}),
+        });
       }
-      const resultIds = new Set<string>();
+      const seenResultIds = new Set<string>();
+      const sanitizedResults: Array<Record<string, unknown>> = [];
       for (const part of tContent) {
+        if (!part || typeof part !== 'object' || Array.isArray(part)) return [];
+        const p = part as Record<string, unknown>;
+        const toolCallId = p['toolCallId'];
+        const toolName = p['toolName'];
+        const partOutput = p['output'];
         if (
-          !part ||
-          typeof part !== 'object' ||
-          (part as { type?: unknown }).type !== 'tool-result' ||
-          typeof (part as { toolCallId?: unknown }).toolCallId !== 'string' ||
-          (part as { toolCallId: string }).toolCallId.trim().length === 0 ||
-          typeof (part as { toolName?: unknown }).toolName !== 'string'
+          p['type'] !== 'tool-result' ||
+          typeof toolCallId !== 'string' ||
+          toolCallId.trim().length === 0 ||
+          typeof toolName !== 'string' ||
+          toolName.trim().length === 0 ||
+          partOutput === null ||
+          partOutput === undefined ||
+          typeof partOutput !== 'object' ||
+          Array.isArray(partOutput)
         ) {
           return [];
         }
-        const toolName = (part as { toolName: string }).toolName;
+        const outputType = (partOutput as Record<string, unknown>)['type'];
+        if (typeof outputType !== 'string' || outputType.trim().length === 0) {
+          return [];
+        }
+        if (
+          outputType === 'text' &&
+          typeof (partOutput as Record<string, unknown>)['value'] !== 'string'
+        ) {
+          return [];
+        }
         if (activeToolNameSet && activeToolNameSet.size > 0 && !activeToolNameSet.has(toolName)) {
           return [];
         }
-        resultIds.add((part as { toolCallId: string }).toolCallId);
+        if (seenResultIds.has(toolCallId)) return [];
+        const expectedToolName = callToolNameById.get(toolCallId);
+        if (!expectedToolName || expectedToolName !== toolName) return [];
+        seenResultIds.add(toolCallId);
+        sanitizedResults.push({
+          type: 'tool-result',
+          toolCallId,
+          toolName,
+          output: partOutput,
+        });
       }
       if (
-        callIds.size !== aContent.length ||
-        resultIds.size !== tContent.length ||
-        callIds.size !== resultIds.size
+        callToolNameById.size !== aContent.length ||
+        seenResultIds.size !== tContent.length ||
+        callToolNameById.size !== seenResultIds.size
       ) {
         return [];
       }
-      for (const id of callIds) {
-        if (!resultIds.has(id)) return [];
-      }
-      pairs.push(aMsg as ModelMessage, tMsg as ModelMessage);
+      pairs.push(
+        { role: 'assistant', content: sanitizedCalls } as unknown as ModelMessage,
+        { role: 'tool', content: sanitizedResults } as unknown as ModelMessage,
+      );
     }
     return pairs;
   };

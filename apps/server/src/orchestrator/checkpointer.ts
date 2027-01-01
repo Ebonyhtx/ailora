@@ -589,6 +589,9 @@ export class RunStore {
     const nowIso = options?.nowIso ?? new Date().toISOString();
     return withImmediateTxIfNeeded(this.db, () => {
       const current = this.requireRun(runId);
+      if (current.worker_role === 'main_approval_anchor') {
+        throw new AiloraError('ERR_NOT_FOUND', `Run "${runId}" not found`);
+      }
       if (current.agent_role === 'verifier' || current.agent_role === 'coordinator') {
         throw new AiloraError(
           'ERR_AUTH_FORBIDDEN',
@@ -1298,6 +1301,9 @@ export class RunStore {
 
   requestExplicitStop(runId: string, nowIso = new Date().toISOString()): RunRow {
     const current = this.requireRun(runId);
+    if (current.worker_role === 'main_approval_anchor') {
+      throw new AiloraError('ERR_NOT_FOUND', `Run "${runId}" not found`);
+    }
     if (TERMINAL_STATUSES.has(current.status)) {
       withImmediateTxIfNeeded(this.db, () => {
         cancelPendingCheckpointsForRun(this.db, runId, {

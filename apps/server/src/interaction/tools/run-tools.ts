@@ -36,12 +36,19 @@ import type { InteractionToolsContext } from './shared.js';
 function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): SubagentRuntimePort {
   const findTargetRun = (threadId: string, target: string): RunRow | undefined => {
     const byId = ctx.db
-      .prepare('SELECT * FROM runs WHERE id = ? AND thread_id = ?')
+      .prepare(
+        `SELECT * FROM runs
+         WHERE id = ? AND thread_id = ?
+           AND COALESCE(worker_role, '') <> 'main_approval_anchor'`,
+      )
       .get(target, threadId) as RunRow | undefined;
     if (byId) return byId;
     return ctx.db
       .prepare(
-        'SELECT * FROM runs WHERE subagent_name = ? AND thread_id = ? ORDER BY created_at DESC LIMIT 1',
+        `SELECT * FROM runs
+         WHERE subagent_name = ? AND thread_id = ?
+           AND COALESCE(worker_role, '') <> 'main_approval_anchor'
+         ORDER BY created_at DESC LIMIT 1`,
       )
       .get(target, threadId) as RunRow | undefined;
   };

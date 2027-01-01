@@ -392,6 +392,10 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
 
   app.post('/api/runs/:id/stop', async (c) => {
     const runId = c.req.param('id');
+    const targetRun = deps.runStore.requireRun(runId);
+    if (targetRun.worker_role === 'main_approval_anchor') {
+      throw new AiloraError('ERR_NOT_FOUND', `Run "${runId}" not found`);
+    }
     const treeRows = deps.db
       .prepare(
         `WITH RECURSIVE run_tree(id) AS (
@@ -446,6 +450,9 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
   app.post('/api/runs/:id/pause', async (c) => {
     const id = c.req.param('id');
     const run = deps.runStore.requireRun(id);
+    if (run.worker_role === 'main_approval_anchor') {
+      throw new AiloraError('ERR_NOT_FOUND', `Run "${id}" not found`);
+    }
     if (run.status === 'paused') {
       return c.json({ ok: true, run });
     }
@@ -473,6 +480,9 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
   app.post('/api/runs/:id/resume', async (c) => {
     const id = c.req.param('id');
     const run = deps.runStore.requireRun(id);
+    if (run.worker_role === 'main_approval_anchor') {
+      throw new AiloraError('ERR_NOT_FOUND', `Run "${id}" not found`);
+    }
     const body = await parseJsonRequest(
       c,
       z
@@ -582,6 +592,9 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
 
   app.post('/api/runs/:id/steer', async (c) => {
     const run = deps.runStore.requireRun(c.req.param('id'));
+    if (run.worker_role === 'main_approval_anchor') {
+      throw new AiloraError('ERR_NOT_FOUND', `Run "${run.id}" not found`);
+    }
     const body = await parseJsonRequest(
       c,
       z

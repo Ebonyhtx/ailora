@@ -49,6 +49,7 @@ import {
   buildUserContentParts,
   loadTurnAgentContext,
   parseInboundEmailTurnSource,
+  sanitizePersistedToolCallProviderOptions,
   type ComposerContextRef,
   type InboundEmailTurnSource,
   type MessageAttachmentRef,
@@ -499,15 +500,31 @@ export function extractCompactTurnToolMessages(
 
     out.push({
       role: 'assistant',
-      content: matchedCalls.map((tc) => ({
-        type: 'tool-call',
-        toolCallId: tc.toolCallId,
-        toolName: tc.toolName,
-        input: compactValue(tc.input ?? {}),
-        ...((tc as { providerOptions?: unknown }).providerOptions
-          ? { providerOptions: (tc as { providerOptions?: unknown }).providerOptions }
-          : {}),
-      })),
+      content: matchedCalls.map((tc) => {
+        let rawInputObj: Record<string, unknown> = {};
+        if (tc.input && typeof tc.input === 'object' && !Array.isArray(tc.input)) {
+          rawInputObj = tc.input as Record<string, unknown>;
+        } else if (typeof tc.input === 'string') {
+          try {
+            const parsed = JSON.parse(tc.input) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              rawInputObj = parsed as Record<string, unknown>;
+            }
+          } catch {
+            // Fall back to empty object for non-JSON string tool input.
+          }
+        }
+        const safeProviderOptions = sanitizePersistedToolCallProviderOptions(
+          (tc as { providerOptions?: unknown }).providerOptions,
+        );
+        return {
+          type: 'tool-call',
+          toolCallId: tc.toolCallId,
+          toolName: tc.toolName,
+          input: compactValue(rawInputObj),
+          ...(safeProviderOptions ? { providerOptions: safeProviderOptions } : {}),
+        };
+      }),
     });
     out.push({
       role: 'tool',

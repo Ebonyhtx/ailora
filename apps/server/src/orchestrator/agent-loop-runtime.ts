@@ -2738,6 +2738,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
       .prepare(
         `SELECT * FROM runs
          WHERE id = ? AND thread_id = ? AND agent_role <> 'verifier'
+           AND COALESCE(worker_role, '') <> 'main_approval_anchor'
          LIMIT 1`,
       )
       .get(clean, threadId) as RunRow | undefined;
@@ -2746,6 +2747,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
       .prepare(
         `SELECT * FROM runs
          WHERE subagent_name = ? AND thread_id = ? AND agent_role <> 'verifier'
+           AND COALESCE(worker_role, '') <> 'main_approval_anchor'
          ORDER BY created_at DESC LIMIT 1`,
       )
       .get(clean, threadId) as RunRow | undefined;
@@ -3248,7 +3250,9 @@ export class SubagentRuntime implements SubagentRuntimePort {
     readonly error?: string | undefined;
   }> {
     const existing = this.deps.runStore.getRunById(input.runId);
-    if (!existing) return { ok: false, error: 'Task no longer exists.' };
+    if (!existing || existing.worker_role === 'main_approval_anchor') {
+      return { ok: false, error: 'Task no longer exists.' };
+    }
 
     if (input.action === 'cancel') {
       await this.stopSubagentInternal(existing, input.reason ?? 'user_cancelled');
@@ -3356,7 +3360,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
       if (!spawned.ok || !spawned.run_id) {
         return { ok: false, error: spawned.error ?? 'Failed to redo subagent run.' };
       }
-      if (existing.status === 'interrupted') {
+      if (existing.status === 'interrupted' || existing.status === 'failed') {
         const redoNowIso = new Date().toISOString();
         withImmediateTxIfNeeded(this.deps.db, () => {
           const latestSource = this.deps.runStore.getRunById(existing.id);

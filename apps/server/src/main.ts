@@ -979,7 +979,9 @@ export function startAiloraServer(
 
   const runControl: RunControlFn = async (input) => {
     const existing = runStore.getRunById(input.runId);
-    if (!existing) return { ok: false, error: 'Task no longer exists.' };
+    if (!existing || existing.worker_role === 'main_approval_anchor') {
+      return { ok: false, error: 'Task no longer exists.' };
+    }
     if (subagentRuntimeRef && subagentRuntimeRef.ownsRun(existing)) {
       const subRes = await subagentRuntimeRef.controlRun(input);
       if (subRes.ok) {
