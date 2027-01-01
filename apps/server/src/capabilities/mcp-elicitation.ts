@@ -347,6 +347,26 @@ export function createDurableMcpElicitationDecider(options: {
       throw new AiloraError('ERR_VALIDATION', 'Elicitation approval request is missing');
     }
     const { created, elicitationPayload } = approvalGate.transaction(() => {
+      if (input.runId === `main_${threadId}`) {
+        const existingAnchor = db.prepare('SELECT 1 FROM runs WHERE id = ?').get(input.runId);
+        if (!existingAnchor) {
+          const nowIso = new Date().toISOString();
+          db.prepare(
+            `INSERT OR IGNORE INTO runs (
+               id, thread_id, idempotency_key, trace_id, title, mode, status,
+               created_at, updated_at, completed_at, worker_role, agent_role, lane
+             ) VALUES (?, ?, ?, ?, 'Main thread approvals', 'react', 'completed', ?, ?, ?, 'main_approval_anchor', 'worker', 'interactive')`,
+          ).run(
+            input.runId,
+            threadId,
+            `main_approval_anchor:${threadId}`,
+            `mcp_elicitation_${randomUUID()}`,
+            nowIso,
+            nowIso,
+            nowIso,
+          );
+        }
+      }
       const created = approvalGate.createPendingApproval({
         runId: input.runId,
         cardMessageId,

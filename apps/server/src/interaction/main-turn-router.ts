@@ -8,6 +8,7 @@ import type { Logger } from 'pino';
 import {
   AiloraError,
   stripInlineMarkdownForPlainTitle,
+  wrapUntrustedExternalContent,
   type AgentProfileCard,
   type BrowserRuntimeStatus,
   type ChatStreamCloseReason,
@@ -331,13 +332,79 @@ function turnErrorForCode(errorCode: string, error?: unknown): TurnErrorState {
   return { code: 'internal_error', retryable: true };
 }
 
-function extractCompactTurnToolMessages(
+const TOOL_HISTORY_SENSITIVE_KEY_RE =
+  /(?:password|passwd|passphrase|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|credential|bearer|access[_-]?key|refresh[_-]?token|session[_-]?key|master[_-]?key|client[_-]?secret|signing[_-]?key)/i;
+
+const TOOL_HISTORY_SECRET_PATTERNS: readonly RegExp[] = [
+  /Bearer\s+[A-Za-z0-9._~+/-]+=*/gi,
+  /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}/g,
+  /\bgh[pousr]_[A-Za-z0-9]{16,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{16,}/g,
+  /\bAIza[0-9A-Za-z_-]{16,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bxox[baprs]-[0-9A-Za-z-]{12,}/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
+];
+
+const TOOL_HISTORY_JSON_SECRET_RE =
+  /(\\?["'][A-Za-z0-9_.-]*(?:password|passwd|passphrase|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|credential|bearer|access[_-]?key|refresh[_-]?token|session[_-]?key|master[_-]?key|client[_-]?secret|signing[_-]?key)[A-Za-z0-9_.-]*\\?["']\s*:\s*)(?:\\?"(?:\\.|[^"\\])*\\?"|\\?'(?:\\.|[^'\\])*\\?')/gi;
+
+const TOOL_HISTORY_ASSIGN_SECRET_RE =
+  /(\b[A-Za-z0-9_.-]*(?:password|passwd|passphrase|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|credential|bearer|access[_-]?key|refresh[_-]?token|session[_-]?key|master[_-]?key|client[_-]?secret|signing[_-]?key)[A-Za-z0-9_.-]*\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi;
+
+const TOOL_HISTORY_HEADER_SECRET_RE =
+  /(\b(?:proxy-)?authorization|set-cookie|cookie|x-api-key|x-auth-token|x-ailora-broker-token)(\s*:\s*)([^\r\n]+)/gi;
+
+const UNTRUSTED_DELIMITER_DETECT_RE =
+  /<\s*\/?\s*(?:external_data|untrusted_workspace_file|untrusted_workspace_search|untrusted_artifact)\b/i;
+
+const UNTRUSTED_DELIMITER_STRIP_RE =
+  /<\s*\/?\s*(?:external_data|untrusted_workspace_file|untrusted_workspace_search|untrusted_artifact)\b[^>]*>?/gi;
+
+function scrubToolHistorySecretText(raw: string): string {
+  let out = raw;
+  for (const pattern of TOOL_HISTORY_SECRET_PATTERNS) {
+    out = out.replace(pattern, '[REDACTED]');
+  }
+  out = out.replace(TOOL_HISTORY_JSON_SECRET_RE, '$1"[REDACTED]"');
+  out = out.replace(TOOL_HISTORY_ASSIGN_SECRET_RE, '$1[REDACTED]');
+  out = out.replace(TOOL_HISTORY_HEADER_SECRET_RE, '$1$2[REDACTED]');
+  return out;
+}
+
+function redactStructuredToolValue(val: unknown, depth = 0): unknown {
+  if (typeof val === 'string') return scrubToolHistorySecretText(val);
+  if (val === null || typeof val !== 'object') return val;
+  if (depth >= 4) return '[…]';
+  if (Array.isArray(val)) {
+    return val.slice(0, 16).map((item) => redactStructuredToolValue(item, depth + 1));
+  }
+  const obj: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(val as Record<string, unknown>).slice(0, 24)) {
+    if (TOOL_HISTORY_SENSITIVE_KEY_RE.test(k)) {
+      obj[k] = '[REDACTED]';
+    } else {
+      obj[k] = redactStructuredToolValue(v, depth + 1);
+    }
+  }
+  return obj;
+}
+
+export function extractCompactTurnToolMessages(
   generatedMessages: readonly ModelMessage[],
 ): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
   const compactValue = (val: unknown, depth = 0): unknown => {
     if (typeof val === 'string') {
-      return val.length > 320 ? `${val.slice(0, 320)}…` : val;
+      const scrubbed = scrubToolHistorySecretText(val);
+      if (UNTRUSTED_DELIMITER_DETECT_RE.test(scrubbed)) {
+        const inner = scrubbed.replace(UNTRUSTED_DELIMITER_STRIP_RE, '').trim();
+        const snippet = inner.length > 319 ? `${inner.slice(0, 319)}…` : inner;
+        return wrapUntrustedExternalContent('tool://history-replay', snippet, {
+          maxContentChars: 320,
+        });
+      }
+      return scrubbed.length > 320 ? `${scrubbed.slice(0, 320)}…` : scrubbed;
     }
     if (val === null || typeof val !== 'object') return val;
     if (depth >= 2) return '[…]';
@@ -346,23 +413,37 @@ function extractCompactTurnToolMessages(
     }
     const obj: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(val as Record<string, unknown>).slice(0, 12)) {
-      obj[k] = compactValue(v, depth + 1);
+      if (TOOL_HISTORY_SENSITIVE_KEY_RE.test(k)) {
+        obj[k] = '[REDACTED]';
+      } else {
+        obj[k] = compactValue(v, depth + 1);
+      }
     }
     return obj;
   };
+  const finalizeToolOutputText = (rawText: string): string => {
+    const scrubbed = scrubToolHistorySecretText(rawText);
+    if (UNTRUSTED_DELIMITER_DETECT_RE.test(scrubbed)) {
+      const inner = scrubbed.replace(UNTRUSTED_DELIMITER_STRIP_RE, '').trim();
+      const snippet = inner.length > 319 ? `${inner.slice(0, 319)}…` : inner;
+      return wrapUntrustedExternalContent('tool://history-replay', snippet, {
+        maxContentChars: 320,
+      });
+    }
+    return scrubbed.length > 360 ? `${scrubbed.slice(0, 360)}…` : scrubbed;
+  };
   const compactToolOutputText = (output: unknown): string => {
     if (typeof output === 'string') {
-      return output.length > 360 ? `${output.slice(0, 360)}…` : output;
+      return finalizeToolOutputText(output);
     }
     if (output && typeof output === 'object') {
       const rec = output as Record<string, unknown>;
       if (rec['type'] === 'text' && typeof rec['value'] === 'string') {
-        const s = rec['value'];
-        return s.length > 360 ? `${s.slice(0, 360)}…` : s;
+        return finalizeToolOutputText(rec['value']);
       }
       if (rec['type'] === 'json') {
-        const s = JSON.stringify(rec['value'] ?? null);
-        return s.length > 360 ? `${s.slice(0, 360)}…` : s;
+        const s = JSON.stringify(redactStructuredToolValue(rec['value'] ?? null));
+        return finalizeToolOutputText(s);
       }
       if (rec['type'] === 'content' && Array.isArray(rec['value'])) {
         const parts = rec['value']
@@ -378,11 +459,11 @@ function extractCompactTurnToolMessages(
           })
           .filter(Boolean)
           .join(' ');
-        return parts.length > 360 ? `${parts.slice(0, 360)}…` : parts || '{"ok":true}';
+        return finalizeToolOutputText(parts || '{"ok":true}');
       }
     }
-    const raw = JSON.stringify(output ?? null);
-    return raw.length > 360 ? `${raw.slice(0, 360)}…` : raw;
+    const raw = JSON.stringify(redactStructuredToolValue(output ?? null));
+    return finalizeToolOutputText(raw);
   };
 
   for (let i = 0; i < generatedMessages.length - 1; i += 1) {
@@ -1607,6 +1688,7 @@ export class MainTurnRouter {
         if (combined) emitVisibleDelta(combined);
       };
 
+      const currentTurnStepMessages: ModelMessage[] = [];
       const loopResult = await facade.executeMainTurn({
         threadId,
         traceId,
@@ -1628,6 +1710,9 @@ export class MainTurnRouter {
           emitProjectedChunk(sanitizer.push(delta));
         },
         onStepComplete: (step) => {
+          if (step.stepResponseMessages.length > 0) {
+            currentTurnStepMessages.push(...step.stepResponseMessages);
+          }
           if (step.messages && step.messages.length > 0) {
             latestMainMessagesSnapshot = step.messages;
           } else if (step.stepResponseMessages.length > 0) {
@@ -1911,7 +1996,11 @@ export class MainTurnRouter {
       const compactToolTrace = Array.from(new Set(executedTools)).slice(0, 12);
       const compactToolMessages =
         compactToolTrace.length > 0
-          ? extractCompactTurnToolMessages(loopResult.messages.slice(context.modelMessages.length))
+          ? extractCompactTurnToolMessages(
+              currentTurnStepMessages.length > 0
+                ? currentTurnStepMessages
+                : loopResult.messages.slice(context.modelMessages.length),
+            )
           : [];
       if (!turnError && !wasAborted && hasVisibleReply) {
         replyMsg = this.insertMessage(

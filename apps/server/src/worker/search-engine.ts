@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import { hasBlockedFsSegment, isBlockedFsSegment } from '../config/workspace-fs.js';
 import { buildWorkerChildEnv } from './child-env.js';
 
 const MAX_TS_FILE_BYTES = 2 * 1024 * 1024;
@@ -9,6 +10,40 @@ const RG_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_HITS = 100;
 const DEFAULT_MAX_FILES = 1_000;
 const DEFAULT_SKIP_DIRS = new Set(['node_modules', '.git', '.snapshots', 'tool-outputs']);
+export const DEFAULT_BLOCKED_SEARCH_GLOBS: readonly string[] = [
+  '!vault',
+  '!vault/**',
+  '!**/vault',
+  '!**/vault/**',
+  '!.env',
+  '!**/.env',
+  '!.env.*',
+  '!**/.env.*',
+  '!*.enc',
+  '!**/*.enc',
+  '!*.key',
+  '!**/*.key',
+  '!*.pem',
+  '!**/*.pem',
+  '!*.p12',
+  '!**/*.p12',
+  '!*.pfx',
+  '!**/*.pfx',
+  '!*.db',
+  '!**/*.db',
+  '!*.db-wal',
+  '!**/*.db-wal',
+  '!*.db-shm',
+  '!**/*.db-shm',
+  '!*.sqlite',
+  '!**/*.sqlite',
+  '!*.sqlite3',
+  '!**/*.sqlite3',
+  '!*.sqlite-wal',
+  '!**/*.sqlite-wal',
+  '!*.sqlite-shm',
+  '!**/*.sqlite-shm',
+];
 
 export interface SearchWorkspaceInput {
   workspaceDir: string;
@@ -296,6 +331,9 @@ function buildRipgrepArgs(options: NormalizedSearchOptions): string[] {
   for (const pattern of options.exclude) {
     args.push('--glob', `!${pattern}`);
   }
+  for (const pattern of DEFAULT_BLOCKED_SEARCH_GLOBS) {
+    args.push('--glob', pattern);
+  }
   args.push('-e', options.query);
   return args;
 }
@@ -439,6 +477,7 @@ function parseRipgrepOutput(
     const pathObj = asRecord(data['path']);
     const rawPath = pathObj && typeof pathObj['text'] === 'string' ? pathObj['text'] : null;
     const path = rawPath ? normalizeRgPath(rawPath, options.rootAbs) : null;
+    if (path && hasBlockedFsSegment(path)) continue;
     if (path) seenPaths.add(path);
 
     if (type === 'summary') {
@@ -581,7 +620,7 @@ function walkSearchFiles(
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (truncated) break;
-      if (DEFAULT_SKIP_DIRS.has(entry.name)) continue;
+      if (DEFAULT_SKIP_DIRS.has(entry.name) || isBlockedFsSegment(entry.name)) continue;
       const abs = join(absDir, entry.name);
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
       let st;

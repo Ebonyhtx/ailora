@@ -5,7 +5,11 @@ import {
   isGitInternalPathSegment,
   stripInlineMarkdownForPlainTitle,
 } from '@ailora/protocol';
-import { isBlockedFsSegment, resolveSafeDataPath } from '../config/workspace-fs.js';
+import {
+  isBlockedFsPath,
+  isBlockedFsSegment,
+  resolveSafeDataPath,
+} from '../config/workspace-fs.js';
 const SKIP_WALK_DIRS = new Set(['node_modules', '.git', 'dist', 'vault', 'logs']);
 /** Keep verifier read-only tool previews small so context/cache tokens stay bounded. */
 export const VERIFIER_TOOL_OUTPUT_MAX_CHARS = 2_400;
@@ -443,6 +447,7 @@ export function walkSafeFiles(rootDir: string, startSubdir: string, limit = 400)
       if (results.length >= limit) break;
       if (SKIP_WALK_DIRS.has(ent.name) || isBlockedFsSegment(ent.name)) continue;
       const childRel = relDir ? `${relDir}/${ent.name}` : ent.name;
+      if (ent.isDirectory() && (ent.name === '.scratch' || isBlockedFsPath(childRel))) continue;
       const childAbs = join(absDir, ent.name);
       if (ent.isDirectory()) {
         visit(childAbs, childRel);

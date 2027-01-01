@@ -601,8 +601,10 @@ export class ModelGateway {
         } catch (rawErr) {
           if (
             rawErr instanceof AiloraError &&
-            rawErr.code === 'ERR_CONFLICT' &&
-            rawErr.details?.['reason'] === 'retry_budget_exceeded'
+            ((rawErr.code === 'ERR_CONFLICT' &&
+              rawErr.details?.['reason'] === 'retry_budget_exceeded') ||
+              (rawErr.code === 'ERR_LLM_INVALID' &&
+                rawErr.details?.['reason'] === 'reasoning_effort_unsupported'))
           ) {
             throw rawErr;
           }

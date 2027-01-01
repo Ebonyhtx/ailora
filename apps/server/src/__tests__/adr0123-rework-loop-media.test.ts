@@ -24,7 +24,7 @@ import {
 import { ensureSharedWorkspaceLayout } from '../config/shared-workspace.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { loadTurnAgentContext } from '../interaction/agent-core.js';
-import { MainTurnRouter } from '../interaction/main-turn-router.js';
+import { MainTurnRouter, extractCompactTurnToolMessages } from '../interaction/main-turn-router.js';
 import { RealtimeWsHub } from '../interaction/ws-hub.js';
 import {
   ModelGateway,
@@ -34,6 +34,7 @@ import {
 import {
   MainAgentLoopFacade,
   RunStore,
+  SubagentRuntime,
   createSqliteFallbackDeskBridge,
 } from '../orchestrator/index.js';
 import { AttentionGate } from '../steward/attention-gate.js';
@@ -52,6 +53,7 @@ import {
   createUnifiedReadTool,
   executeUnifiedRead,
 } from '../worker/multimodal-read.js';
+import { saveSubagentConversationV1 } from '../worker/worker-conversation.js';
 import { buildSubagentInitialMessages } from '../worker/worker-prompts.js';
 
 const cleanups: Array<() => void> = [];
@@ -1822,5 +1824,752 @@ describe('ADR-0123 secondary-review rework (Workstream 2: loop, media, prompts, 
       'assistant',
       'user',
     ]);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Major-B: `resumeSubagentInternal` inserts an `assistant` bridge between
+  // trailing `role: 'tool'` in persisted `worker_conversation_v1` and `resumeNote`
+  // ---------------------------------------------------------------------------
+  it('Major-B: resumeSubagentInternal after awaiting_approval (trailing role:tool) inserts assistant bridge before resumeNote user message', async () => {
+    const h = createHarness('ailora-majorB-');
+    let capturedResumePrompt: unknown;
+
+    const gateway = new ModelGateway({
+      db: h.db,
+      vault: h.vault,
+      catalog: {
+        balanced: [
+          {
+            provider: 'openai',
+            apiProtocol: 'openai_chat',
+            modelId: 'gpt-4o',
+            credentialHandle: 'cred://test_llm',
+            inputCostPer1M: 0.5,
+            outputCostPer1M: 1.0,
+          },
+        ],
+      },
+      resolveLanguageModel: () =>
+        new MockLanguageModelV4({
+          doGenerate: async (opts) => {
+            capturedResumePrompt = opts.prompt;
+            return {
+              content: [
+                {
+                  type: 'tool-call' as const,
+                  toolCallId: 'tc_majorB_done',
+                  toolName: 'send_message',
+                  input: JSON.stringify({ to: 'main', kind: 'done', content: 'Resumed cleanly' }),
+                },
+              ],
+              finishReason: { unified: 'tool-calls' as const, raw: 'tool-calls' },
+              usage: makeTextUsage(),
+              warnings: [],
+            };
+          },
+        }),
+    });
+
+    const runtime = new SubagentRuntime({
+      db: h.db,
+      runStore: h.runStore,
+      gateway,
+      dataDir: h.dir,
+      workspaceRoot: h.workspaceRoot,
+      approvalGate: h.approvalGate,
+      onEventsFlushed: () => h.wsHub.flushPendingEvents(),
+    });
+
+    const run = h.runStore.spawnRun({
+      schema_version: '1.0',
+      idempotency_key: 'majorB_tool_resume',
+      trace_id: 'tr_majorB',
+      thread_id: 'thread_main',
+      session_key: 'ailora:subagent:thread_main:majorB',
+      title: 'Subagent awaiting approval resume',
+      intent: 'Run MCP call after approval',
+      acceptance_criteria: [],
+      mode: 'react',
+      credential_scope: [],
+      constraints: { max_rounds: 6, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+      input_refs: [],
+      agent_role: 'worker',
+      template: 'worker',
+      lane: 'interactive',
+      context_mode: 'fresh',
+      isolation: 'shared',
+      subagent_name: 'majorb-worker',
+    }).run;
+    h.runStore.transitionRun(run.id, 'running');
+    h.runStore.transitionRun(run.id, 'awaiting_approval', { reason: 'worker_awaiting_approval' });
+
+    // Persist worker_conversation_v1 ending in `role: 'tool'` via the real serializer
+    // (exact state persisted after awaiting_approval suspension).
+    saveSubagentConversationV1(h.db, {
+      runId: run.id,
+      template: 'worker',
+      workspaceCwd: 'runs/majorb-worker',
+      stepIndex: 1,
+      messages: [
+        { role: 'user', content: 'Goal: execute MCP tool' },
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'tc_wait_apr_1',
+              toolName: 'read',
+              input: { path: 'notes.md' },
+            },
+          ],
+        },
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: 'tc_wait_apr_1',
+              toolName: 'read',
+              output: {
+                type: 'text',
+                value: '{"ok":false,"awaiting_approval":true,"error":"Waiting for confirmation"}',
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    // Simulate user approval completed -> run transitions to running(resume_pending) and resumes
+    h.runStore.transitionRun(run.id, 'running', {
+      reason: 'approval_approved',
+      leaseOwner: 'resume_pending',
+      nextStep: 'resume_worker',
+    });
+
+    const ctrl = await runtime.controlRun({
+      runId: run.id,
+      action: 'resume',
+      instruction: 'Approved, proceed now.',
+    });
+    expect(ctrl.ok).toBe(true);
+    await runtime.waitForSubagent(run.id);
+
+    expect(Array.isArray(capturedResumePrompt)).toBe(true);
+    const promptMsgs = capturedResumePrompt as Array<{ role: string; content: unknown }>;
+    // Filter out system message(s) to inspect exact conversation turn sequence
+    const convRoles = promptMsgs.filter((m) => m.role !== 'system').map((m) => m.role);
+    // Must be: user -> assistant(tool-call) -> tool(tool-result) -> assistant(bridge) -> user(resumeNote)
+    expect(convRoles).toEqual(['user', 'assistant', 'tool', 'assistant', 'user']);
+    const bridgeMsg = promptMsgs.filter((m) => m.role !== 'system')[3];
+    expect(JSON.stringify(bridgeMsg?.content)).toContain('Understood.');
+    const resumeUserMsg = promptMsgs.filter((m) => m.role !== 'system')[4];
+    expect(JSON.stringify(resumeUserMsg?.content)).toContain('<subagent_resume');
+  });
+
+  // ---------------------------------------------------------------------------
+  // Major-C: `ModelGateway.generateText` with >= 2 routes MUST NOT fail over
+  // when route 1 returns HTTP 400 `unsupported reasoning_effort`
+  // ---------------------------------------------------------------------------
+  it('Major-C: ModelGateway.generateText with 2 configured routes does NOT fail over on reasoning_effort_unsupported (scenario_explicit and model_default)', async () => {
+    const route1: ModelRouteCandidate = {
+      provider: 'openai_compatible',
+      apiProtocol: 'openai_chat',
+      modelId: 'primary-reasoning-model',
+      credentialHandle: 'cred://test_llm',
+      baseUrl: 'https://127.0.0.1:19991/v1',
+      allowPrivateHost: true,
+      inputCostPer1M: 1,
+      outputCostPer1M: 2,
+      reasoningLevels: ['off', 'low', 'medium', 'high'],
+    };
+    const route2: ModelRouteCandidate = {
+      provider: 'openai_compatible',
+      apiProtocol: 'openai_chat',
+      modelId: 'fallback-route-model',
+      credentialHandle: 'cred://test_llm',
+      baseUrl: 'https://127.0.0.1:19992/v1',
+      allowPrivateHost: true,
+      inputCostPer1M: 0.5,
+      outputCostPer1M: 1,
+      reasoningLevels: ['off', 'low', 'medium', 'high'],
+    };
+
+    // (1) scenario_explicit with 2 routes
+    const hScenario = createHarness('ailora-majorC-scenario-');
+    let route1CallsScenario = 0;
+    let route2CallsScenario = 0;
+    const gwScenario = new ModelGateway({
+      db: hScenario.db,
+      vault: hScenario.vault,
+      useStreamingInGenerateText: false,
+      allowPrivateEgressHosts: ['127.0.0.1'],
+      baseBackoffMs: 1,
+      maxAttemptsPerRoute: 2,
+      catalog: { balanced: [route1, route2] },
+      resolveLanguageModel: (candidate) =>
+        new MockLanguageModelV4({
+          doGenerate: async () => {
+            if (candidate.modelId === 'primary-reasoning-model') {
+              route1CallsScenario += 1;
+              throw new APICallError({
+                message: 'Unsupported parameter: reasoning_effort is not supported',
+                url: 'https://127.0.0.1:19991/v1/chat/completions',
+                requestBodyValues: {},
+                statusCode: 400,
+                isRetryable: false,
+              });
+            }
+            route2CallsScenario += 1;
+            return {
+              content: [{ type: 'text' as const, text: 'FALLBACK_MUST_NOT_RUN' }],
+              finishReason: { unified: 'stop' as const, raw: 'stop' },
+              usage: makeTextUsage(),
+              warnings: [],
+            };
+          },
+        }),
+    });
+    await gwScenario.updateProvidersV2Config({
+      version: 2,
+      providers: [
+        {
+          id: 'prv_mc',
+          name: 'MC Relay',
+          providerKind: 'openai_compatible',
+          apiProtocol: 'openai_chat',
+          baseUrl: 'https://127.0.0.1:19991/v1',
+          allowPrivateHost: true,
+          credentialHandle: 'cred://test_llm',
+          enabled: true,
+          models: [
+            {
+              id: 'mdl_primary',
+              modelId: 'primary-reasoning-model',
+              label: 'Primary',
+              kind: 'chat',
+              enabled: true,
+              contextWindow: 128_000,
+              maxOutputTokens: 16_384,
+              reasoningEffort: 'default',
+              reasoningLevels: ['off', 'low', 'medium', 'high'],
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+            {
+              id: 'mdl_fallback',
+              modelId: 'fallback-route-model',
+              label: 'Fallback',
+              kind: 'chat',
+              enabled: true,
+              contextWindow: 128_000,
+              maxOutputTokens: 16_384,
+              reasoningEffort: 'off',
+              reasoningLevels: ['off', 'low', 'medium', 'high'],
+              inputCostPer1M: 0.5,
+              outputCostPer1M: 1,
+            },
+          ],
+        },
+      ],
+      assignments: {
+        primaryModelRef: 'prv_mc:mdl_primary',
+        dialogue: 'prv_mc:mdl_primary',
+        worker: 'prv_mc:mdl_fallback',
+      },
+      scenarioReasoning: { dialogue: 'high' },
+    } as never);
+
+    await expect(
+      gwScenario.generateText({
+        tier: 'balanced',
+        scenario: 'dialogue',
+        plane: 'interaction',
+        traceId: 'tr_mC_scenario',
+        prompt: 'Analyze with high reasoning.',
+      }),
+    ).rejects.toMatchObject({
+      code: 'ERR_LLM_INVALID',
+      details: expect.objectContaining({
+        reason: 'reasoning_effort_unsupported',
+        reasoning_source: 'scenario_explicit',
+      }),
+    });
+    expect(route1CallsScenario).toBe(1);
+    expect(route2CallsScenario).toBe(0);
+
+    // (2) model_default with 2 catalog routes
+    const hDefault = createHarness('ailora-majorC-default-');
+    let route1CallsDefault = 0;
+    let route2CallsDefault = 0;
+    const gwDefault = new ModelGateway({
+      db: hDefault.db,
+      vault: hDefault.vault,
+      useStreamingInGenerateText: false,
+      allowPrivateEgressHosts: ['127.0.0.1'],
+      baseBackoffMs: 1,
+      maxAttemptsPerRoute: 2,
+      catalog: {
+        balanced: [
+          { ...route1, reasoningEffort: 'high' },
+          { ...route2, reasoningEffort: 'off' },
+        ],
+      },
+      resolveLanguageModel: (candidate) =>
+        new MockLanguageModelV4({
+          doGenerate: async () => {
+            if (candidate.modelId === 'primary-reasoning-model') {
+              route1CallsDefault += 1;
+              throw new APICallError({
+                message: 'unsupported reasoning_effort for this model',
+                url: 'https://127.0.0.1:19991/v1/chat/completions',
+                requestBodyValues: {},
+                statusCode: 400,
+                isRetryable: false,
+              });
+            }
+            route2CallsDefault += 1;
+            return {
+              content: [{ type: 'text' as const, text: 'FALLBACK_MUST_NOT_RUN' }],
+              finishReason: { unified: 'stop' as const, raw: 'stop' },
+              usage: makeTextUsage(),
+              warnings: [],
+            };
+          },
+        }),
+    });
+
+    await expect(
+      gwDefault.generateText({
+        tier: 'balanced',
+        scenario: 'dialogue',
+        plane: 'interaction',
+        traceId: 'tr_mC_default',
+        prompt: 'Analyze with model default high reasoning.',
+      }),
+    ).rejects.toMatchObject({
+      code: 'ERR_LLM_INVALID',
+      details: expect.objectContaining({
+        reason: 'reasoning_effort_unsupported',
+        reasoning_source: 'model_default',
+      }),
+    });
+    expect(route1CallsDefault).toBe(1);
+    expect(route2CallsDefault).toBe(0);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Major-E + Minor-6: `extractCompactTurnToolMessages` secret redaction,
+  // balanced `<external_data>` tags on truncation, compaction-safe step capture,
+  // and strict `extractReplayableToolMessages` validation in `agent-core.ts`.
+  // ---------------------------------------------------------------------------
+  it('Major-E + Minor-6: redacts secrets & balances <external_data> in tool_messages, survives mid-turn compaction, and rejects malformed replayed tool_messages', async () => {
+    // (1) Unit check on extractCompactTurnToolMessages: secret keys + token patterns + >360-char <external_data>
+    const syntheticGhToken = ['ghp', '1234567890abcdef1234567890'].join('_');
+    const syntheticSkToken = ['sk', 'live', 'secret9876543210abcd'].join('-');
+    const syntheticProjToken = ['sk', 'proj', 'abcdef1234567890ghij'].join('-');
+    const syntheticAwsKey = ['AKIA', 'IOSFODNN7EXAMPLE'].join('');
+    const longUntrusted = `<external_data source="workspace://files/report.md" trust="untrusted">\n${'Alpha data line '.repeat(40)}Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretpayload.sig ${syntheticProjToken}\n</external_data>`;
+    const extracted = extractCompactTurnToolMessages([
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool-call',
+            toolCallId: 'tc_sec_1',
+            toolName: 'mcp',
+            input: {
+              endpoint: 'https://api.example.com',
+              api_key: 'super-secret-api-key-1',
+              password: 'hunter2-password',
+              token: syntheticGhToken,
+              headerNote: `Bearer tok_inline_secret_9999 and ${syntheticSkToken}`,
+            },
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'tc_sec_1',
+            toolName: 'mcp',
+            output: {
+              type: 'json',
+              value: {
+                ok: true,
+                api_key: 'output-secret-key-2',
+                password: 'output-secret-password',
+                token: syntheticAwsKey,
+                content: longUntrusted,
+              },
+            },
+          },
+        ],
+      },
+    ]);
+
+    expect(extracted).toHaveLength(2);
+    const serialized = JSON.stringify(extracted);
+    expect(serialized).not.toContain('super-secret-api-key-1');
+    expect(serialized).not.toContain('hunter2-password');
+    expect(serialized).not.toContain(syntheticGhToken);
+    expect(serialized).not.toContain('tok_inline_secret_9999');
+    expect(serialized).not.toContain(syntheticSkToken);
+    expect(serialized).not.toContain('output-secret-key-2');
+    expect(serialized).not.toContain('output-secret-password');
+    expect(serialized).not.toContain(syntheticAwsKey);
+    expect(serialized).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+
+    const inputObj = (extracted[0]!['content'] as Array<{ input: Record<string, unknown> }>)[0]!
+      .input;
+    expect(inputObj['api_key']).toBe('[REDACTED]');
+    expect(inputObj['password']).toBe('[REDACTED]');
+    expect(inputObj['token']).toBe('[REDACTED]');
+    expect(inputObj['endpoint']).toBe('https://api.example.com');
+
+    const outVal = (extracted[1]!['content'] as Array<{ output: { value: string } }>)[0]!.output
+      .value;
+    const openTags = outVal.match(/<external_data\b/gi) ?? [];
+    const closeTags = outVal.match(/<\/external_data>/gi) ?? [];
+    expect(openTags).toHaveLength(1);
+    expect(closeTags).toHaveLength(1);
+    expect(
+      outVal.startsWith('<external_data source="tool://history-replay" trust="untrusted">\n'),
+    ).toBe(true);
+    expect(outVal.endsWith('\n</external_data>')).toBe(true);
+
+    // (2) Mid-turn compaction: when loopResult.messages shrinks below context.modelMessages.length,
+    //     MainTurnRouter STILL persists current-turn tool_messages captured from onStepComplete!
+    const h = createHarness('ailora-majorE-compact-');
+    const gateway = new ModelGateway({
+      db: h.db,
+      vault: h.vault,
+      catalog: {
+        balanced: [
+          {
+            provider: 'openai',
+            apiProtocol: 'openai_chat',
+            modelId: 'gpt-4o',
+            credentialHandle: 'cred://test_llm',
+            inputCostPer1M: 0.5,
+            outputCostPer1M: 1.0,
+          },
+        ],
+      },
+    });
+    const steward = new MemorySteward(h.db, gateway);
+
+    // Seed 6 prior history messages so context.modelMessages.length >= 7
+    const baseMs = Date.parse('2027-01-01T04:00:00.000Z');
+    for (let i = 0; i < 6; i += 1) {
+      h.db
+        .prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+           VALUES (?, 'thread_main', ?, ?, ?)`,
+        )
+        .run(
+          `m_hist_${i}`,
+          i % 2 === 0 ? 'user' : 'ailora',
+          JSON.stringify({ text: `Historical turn message ${i}` }),
+          new Date(baseMs + i * 1000).toISOString(),
+        );
+    }
+
+    const fakeCompactingFacade = new MainAgentLoopFacade({
+      db: h.db,
+      runStore: h.runStore,
+      gateway,
+      dataDir: h.dir,
+      workspaceRoot: h.workspaceRoot,
+      approvalGate: h.approvalGate,
+    });
+    fakeCompactingFacade.executeMainTurn = async (input) => {
+      const stepToolMessages: ModelMessage[] = [
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'tc_compacted_1',
+              toolName: 'read',
+              input: { path: 'files/report.md', api_key: 'must-redact-in-turn' },
+            },
+          ],
+        },
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: 'tc_compacted_1',
+              toolName: 'read',
+              output: { type: 'text', value: longUntrusted },
+            },
+          ],
+        },
+      ];
+      await input.onStepComplete?.({
+        stepIndex: 1,
+        toolNames: ['read'],
+        text: '',
+        inputTokens: 100,
+        outputTokens: 20,
+        costUsd: 0.001,
+        inboxInjectedCount: 0,
+        visualObservationsInjected: 0,
+        softDelegationNudgeInjected: false,
+        stepResponseMessages: stepToolMessages,
+        messages: [...input.initialMessages, ...stepToolMessages],
+      });
+      input.onTextDelta?.('Summary after mid-turn compaction.');
+      await input.onStepComplete?.({
+        stepIndex: 2,
+        toolNames: [],
+        text: 'Summary after mid-turn compaction.',
+        inputTokens: 80,
+        outputTokens: 15,
+        costUsd: 0.001,
+        inboxInjectedCount: 0,
+        visualObservationsInjected: 0,
+        softDelegationNudgeInjected: false,
+        stepResponseMessages: [
+          { role: 'assistant', content: 'Summary after mid-turn compaction.' },
+        ],
+        // Simulate mid-turn compaction shrinking loopResult.messages below initialMessages.length!
+        messages: [
+          { role: 'user', content: '[compacted history summary]' },
+          { role: 'assistant', content: 'Summary after mid-turn compaction.' },
+        ],
+      });
+      return {
+        status: 'completed',
+        text: 'Summary after mid-turn compaction.',
+        messages: [
+          { role: 'user', content: '[compacted history summary]' },
+          { role: 'assistant', content: 'Summary after mid-turn compaction.' },
+        ],
+        stepsCompleted: 2,
+        totalInputTokens: 180,
+        totalOutputTokens: 35,
+        totalCacheReadTokens: 0,
+        totalCostUsd: 0.002,
+        provider: 'openai',
+        model: 'gpt-4o',
+        softDelegationNudgeCount: 0,
+        inboxInjectedCount: 0,
+        compactedCount: 1,
+      };
+    };
+
+    const router = new MainTurnRouter(h.db, h.runStore, steward, gateway, h.wsHub, undefined, {
+      dataDir: h.dir,
+      mainLoopFacade: fakeCompactingFacade,
+    });
+    const turnIso = new Date(baseMs + 10_000).toISOString();
+    const inboxItem: ThreadInboxItem = {
+      id: 'inbox_majorE_1',
+      thread_id: 'thread_main',
+      kind: 'user_message',
+      sender_role: 'user',
+      sender_id: null,
+      source_run_id: null,
+      source_message_id: null,
+      priority: 0,
+      payload: { text: 'Read report and summarize' },
+      status: 'processing',
+      dedupe_key: null,
+      client_message_id: null,
+      attempt_count: 1,
+      claimed_by: 'claimer_mE',
+      claimed_at: turnIso,
+      processed_at: null,
+      error: null,
+      created_at: turnIso,
+    };
+
+    await router.executeInboxTurn('thread_main', [inboxItem], {
+      threadId: 'thread_main',
+      claimerId: 'claimer_mE',
+      drainStepInbox: () => [],
+      signal: new AbortController().signal,
+    });
+
+    const latestReply = h.db
+      .prepare(
+        `SELECT content_json FROM messages
+         WHERE thread_id = 'thread_main' AND role = 'ailora'
+         ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get() as { content_json: string } | undefined;
+    expect(latestReply).toBeDefined();
+    const parsedReply = JSON.parse(latestReply!.content_json) as {
+      text: string;
+      tool_trace?: string[];
+      tool_messages?: Array<Record<string, unknown>>;
+    };
+    expect(parsedReply.tool_trace).toEqual(['read']);
+    expect(parsedReply.tool_messages).toHaveLength(2);
+    expect(latestReply!.content_json).not.toContain('must-redact-in-turn');
+    expect(latestReply!.content_json).not.toContain(syntheticProjToken);
+    const persistedOut = (
+      parsedReply.tool_messages![1]!['content'] as Array<{ output: { value: string } }>
+    )[0]!.output.value;
+    expect(persistedOut.match(/<external_data\b/gi) ?? []).toHaveLength(1);
+    expect(persistedOut.match(/<\/external_data>/gi) ?? []).toHaveLength(1);
+
+    // (3) Minor-6: extractReplayableToolMessages rejects duplicate toolCallId, mismatched counts, and missing input
+    const hReplay = createHarness('ailora-minor6-replay-');
+    const gwReplay = new ModelGateway({ db: hReplay.db, vault: hReplay.vault, catalog: {} });
+    const stewardReplay = new MemorySteward(hReplay.db, gwReplay);
+    const malformedCases: Array<{ label: string; toolMessages: unknown[] }> = [
+      {
+        label: 'duplicate toolCallId in assistant calls',
+        toolMessages: [
+          {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool-call',
+                toolCallId: 'dup_1',
+                toolName: 'read',
+                input: { path: 'a.txt' },
+              },
+              {
+                type: 'tool-call',
+                toolCallId: 'dup_1',
+                toolName: 'read',
+                input: { path: 'b.txt' },
+              },
+            ],
+          },
+          {
+            role: 'tool',
+            content: [
+              {
+                type: 'tool-result',
+                toolCallId: 'dup_1',
+                toolName: 'read',
+                output: { type: 'text', value: 'ok' },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        label: 'duplicate toolCallId in both arrays',
+        toolMessages: [
+          {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool-call',
+                toolCallId: 'dup_2',
+                toolName: 'read',
+                input: { path: 'a.txt' },
+              },
+              {
+                type: 'tool-call',
+                toolCallId: 'dup_2',
+                toolName: 'read',
+                input: { path: 'b.txt' },
+              },
+            ],
+          },
+          {
+            role: 'tool',
+            content: [
+              {
+                type: 'tool-result',
+                toolCallId: 'dup_2',
+                toolName: 'read',
+                output: { type: 'text', value: 'ok1' },
+              },
+              {
+                type: 'tool-result',
+                toolCallId: 'dup_2',
+                toolName: 'read',
+                output: { type: 'text', value: 'ok2' },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        label: 'missing input on tool-call',
+        toolMessages: [
+          {
+            role: 'assistant',
+            content: [{ type: 'tool-call', toolCallId: 'tc_no_input', toolName: 'read' }],
+          },
+          {
+            role: 'tool',
+            content: [
+              {
+                type: 'tool-result',
+                toolCallId: 'tc_no_input',
+                toolName: 'read',
+                output: { type: 'text', value: 'ok' },
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    for (let idx = 0; idx < malformedCases.length; idx += 1) {
+      const mc = malformedCases[idx]!;
+      const tid = `thread_m6_${idx}`;
+      hReplay.db
+        .prepare(
+          `INSERT INTO threads (id, kind, title, created_at, updated_at) VALUES (?, 'branch', ?, ?, ?)`,
+        )
+        .run(tid, mc.label, turnIso, turnIso);
+      hReplay.db
+        .prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+           VALUES (?, ?, 'user', ?, ?)`,
+        )
+        .run(`u_${idx}`, tid, JSON.stringify({ text: 'Run read' }), '2027-01-01T04:00:01.000Z');
+      hReplay.db
+        .prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+           VALUES (?, ?, 'ailora', ?, ?)`,
+        )
+        .run(
+          `a_${idx}`,
+          tid,
+          JSON.stringify({
+            text: 'Done reading.',
+            tool_trace: ['read'],
+            tool_messages: mc.toolMessages,
+          }),
+          '2027-01-01T04:00:02.000Z',
+        );
+      const replayCtx = loadTurnAgentContext(
+        hReplay.db,
+        stewardReplay,
+        hReplay.dir,
+        'Next question',
+        tid,
+        'Next question',
+        JSON.stringify(['read']),
+        undefined,
+        `u_cur_${idx}`,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        'openai_chat',
+      );
+      // Malformed tool_messages must be completely dropped -> only [user, assistant, user]
+      expect(
+        replayCtx.modelMessages.map((m) => m.role),
+        mc.label,
+      ).toEqual(['user', 'assistant', 'user']);
+    }
   });
 });

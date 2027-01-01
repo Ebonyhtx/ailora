@@ -113,7 +113,16 @@ export function createFsTools(
     .replace(/\\/g, '/')
     .replace(/^\/+|\/+$/g, '');
   const isSubagentInSharedWorkspace =
-    normalizedWorkspaceSubdir.startsWith('workspace/') && normalizedWorkspaceSubdir !== 'workspace';
+    !isInboundEmailOrigin &&
+    normalizedWorkspaceSubdir.startsWith('workspace/') &&
+    normalizedWorkspaceSubdir !== 'workspace';
+  const ALLOWED_SHARED_READ_SUBDIRS = [
+    'workspace/files',
+    'workspace/projects',
+    'workspace/tools',
+    'workspace/goals',
+    'workspace/runs',
+  ] as const;
   const sharedToolsRootAbs = resolve(join(ctx.dataDir, 'workspace', 'tools'));
   const sharedAgentsRootAbs = resolve(join(ctx.dataDir, 'workspace', 'agents'));
   const isInboundEmailControlDir = (absPath: string): boolean => {
@@ -1292,20 +1301,20 @@ export function createFsTools(
           if (matches.length === 0 || targetsSharedDir) {
             const sharedPattern = normPattern.replace(/^workspace\//i, '') || '*';
             const sharedRx = globToRegExp(sharedPattern);
-            for (const rawRel of walkSafeFiles(ctx.dataDir, 'workspace', 300)) {
-              const rel = rawRel.replace(/^workspace\//, '');
-              if (
-                rel === 'plugins' ||
-                rel.startsWith('plugins/') ||
-                rel === 'plugin-data' ||
-                rel.startsWith('plugin-data/')
-              ) {
-                continue;
-              }
-              if (sharedRx.test(rel) || sharedRx.test(rel.split('/').at(-1) ?? rel)) {
-                if (!seenMatches.has(rel)) {
-                  seenMatches.add(rel);
-                  matches.push(rel);
+            const prefixMatch = /^(files|projects|tools|goals|runs)(?:\/|$)/i.exec(sharedPattern);
+            const targetSharedSubdirs = prefixMatch?.[1]
+              ? ([`workspace/${prefixMatch[1].toLowerCase()}`] as const)
+              : ALLOWED_SHARED_READ_SUBDIRS;
+            for (const sharedSubdir of targetSharedSubdirs) {
+              if (matches.length >= 300) break;
+              for (const rawRel of walkSafeFiles(ctx.dataDir, sharedSubdir, 300)) {
+                const rel = rawRel.replace(/^workspace\//, '');
+                if (sharedRx.test(rel) || sharedRx.test(rel.split('/').at(-1) ?? rel)) {
+                  if (!seenMatches.has(rel)) {
+                    seenMatches.add(rel);
+                    matches.push(rel);
+                    if (matches.length >= 300) break;
+                  }
                 }
               }
             }
@@ -1389,11 +1398,15 @@ export function createFsTools(
           );
           return { ...denial, hits: [] };
         }
+        const baseExclude =
+          normalizedWorkspaceSubdir === 'workspace'
+            ? [...(exclude ?? []), 'plugins/**', 'plugin-data/**', '.scratch/**']
+            : exclude;
         let res = await searchWorkspace({
           workspaceDir,
           query,
           ...(include ? { include } : {}),
-          ...(exclude ? { exclude } : {}),
+          ...(baseExclude ? { exclude: baseExclude } : {}),
           contextLines: context_lines,
           multiline,
           maxHits: max_hits,

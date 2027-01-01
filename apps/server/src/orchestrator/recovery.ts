@@ -23,8 +23,13 @@ import {
   withImmediateTxIfNeeded,
 } from '../db/index.js';
 import { recoverStaleProcessingItems } from '../db/thread-inbox-store.js';
-import { cancelPendingCheckpointsForRun, CheckpointStore } from '../approval/index.js';
-import type { RunRow, RunStore } from './checkpointer.js';
+import { cancelPendingCheckpointsForRun } from '../approval/index.js';
+import {
+  expirePendingApprovalsForRunInTx,
+  findPendingHumanGateForRun,
+  type RunRow,
+  type RunStore,
+} from './checkpointer.js';
 import { enqueueSteer } from './signal-bus.js';
 import { hasActiveSandboxJobsForRun } from '../worker/sandbox-jobs.js';
 
@@ -292,6 +297,25 @@ function enqueueResumeSteerIfNeeded(input: {
   });
 }
 
+function assertNoPendingHumanGateForResume(db: DatabaseSync, runId: string): void {
+  const pendingGate = findPendingHumanGateForRun(db, runId);
+  if (!pendingGate) return;
+  const reason =
+    pendingGate.kind === 'human_checkpoint'
+      ? 'pending_checkpoint'
+      : pendingGate.kind === 'approval'
+        ? 'pending_approval'
+        : 'pending_browser_takeover';
+  throw new AiloraError('ERR_CONFLICT', pendingGate.message, {
+    details: {
+      reason,
+      gate_kind: pendingGate.kind,
+      gate_ref_id: pendingGate.refId,
+      run_id: runId,
+    },
+  });
+}
+
 /**
  * Resumes an `interrupted` Run in place: preserves the existing state/artifacts/handoffs,
  * merges recovery metadata (`resumed_at`, optional `resume_instruction`), writes a resume
@@ -317,13 +341,7 @@ export function resumeInterruptedRun(input: {
         `Run "${run.id}" is ${run.status} and cannot be resumed from interruption`,
       );
     }
-    if (new CheckpointStore(input.db).hasPendingForRun(run.id)) {
-      throw new AiloraError(
-        'ERR_CONFLICT',
-        'Run is waiting for a human checkpoint decision; decide the checkpoint instead of resuming directly.',
-        { details: { reason: 'pending_checkpoint', run_id: run.id } },
-      );
-    }
+    assertNoPendingHumanGateForResume(input.db, run.id);
     const instruction = input.instruction?.trim();
     const recoveryState = buildRecoveryState(run.recovery_state_json, {
       resumed_at: nowIso,
@@ -393,6 +411,7 @@ export function resumePausedRun(input: {
         `Run "${run.id}" is ${run.status} and cannot be resumed from pause`,
       );
     }
+    assertNoPendingHumanGateForResume(input.db, run.id);
     const instruction = input.instruction?.trim();
     const recoveryState = buildRecoveryState(run.recovery_state_json, {
       resumed_at: nowIso,
@@ -696,6 +715,10 @@ export async function redoInterruptedRun(input: {
         reason: 'redo_requested',
         nowMs: Date.parse(nowIso),
       });
+      expirePendingApprovalsForRunInTx(input.db, source.id, {
+        reason: 'redo_requested',
+        nowIso,
+      });
       for (const childId of collectInterruptedDescendantIds(input.db, source.id)) {
         const child = input.store.getRunById(childId);
         if (!child || child.status !== 'interrupted') continue;
@@ -710,6 +733,10 @@ export async function redoInterruptedRun(input: {
         cancelPendingCheckpointsForRun(input.db, child.id, {
           reason: 'parent_redo_requested',
           nowMs: Date.parse(nowIso),
+        });
+        expirePendingApprovalsForRunInTx(input.db, child.id, {
+          reason: 'parent_redo_requested',
+          nowIso,
         });
       }
 

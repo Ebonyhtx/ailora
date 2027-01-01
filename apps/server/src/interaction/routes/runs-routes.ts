@@ -20,6 +20,7 @@ import {
   withImmediateTx,
 } from '../../db/index.js';
 import {
+  findPendingHumanGateForRun,
   parseRunRecoveryState,
   isProjectableRunStep,
   projectRunFootprint,
@@ -141,7 +142,7 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
 
   app.get('/api/runs/:id', (c) => {
     const run = deps.runStore.requireRun(c.req.param('id'));
-    if (run.agent_role === 'verifier') {
+    if (run.agent_role === 'verifier' || run.worker_role === 'main_approval_anchor') {
       throw new AiloraError('ERR_NOT_FOUND', `Run "${run.id}" not found`);
     }
     const dedupeRunSteps = (rows: unknown[], runId: string): unknown[] => {
@@ -491,11 +492,24 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
     ) {
       throw new AiloraError('ERR_CONFLICT', `Run "${id}" is ${run.status} and cannot be resumed`);
     }
-    if (run.status === 'interrupted' && new CheckpointStore(deps.db).hasPendingForRun(id)) {
-      throw new AiloraError(
-        'ERR_CONFLICT',
-        'This run is waiting for a human checkpoint decision; decide it through POST /api/checkpoints/:id/decide',
-      );
+    if (body.mode !== 'redo') {
+      const pendingGate = findPendingHumanGateForRun(deps.db, id);
+      if (pendingGate) {
+        const reason =
+          pendingGate.kind === 'human_checkpoint'
+            ? 'pending_checkpoint'
+            : pendingGate.kind === 'approval'
+              ? 'pending_approval'
+              : 'pending_browser_takeover';
+        throw new AiloraError('ERR_CONFLICT', pendingGate.message, {
+          details: {
+            reason,
+            gate_kind: pendingGate.kind,
+            gate_ref_id: pendingGate.refId,
+            run_id: id,
+          },
+        });
+      }
     }
     if (run.status === 'paused' && body.mode === 'redo') {
       throw new AiloraError(

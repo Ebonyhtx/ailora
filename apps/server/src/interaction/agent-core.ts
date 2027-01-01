@@ -1494,7 +1494,12 @@ export function loadTurnAgentContext(
       }
       const aContent = (aMsg as { content?: unknown }).content;
       const tContent = (tMsg as { content?: unknown }).content;
-      if (!Array.isArray(aContent) || !Array.isArray(tContent) || aContent.length === 0) {
+      if (
+        !Array.isArray(aContent) ||
+        !Array.isArray(tContent) ||
+        aContent.length === 0 ||
+        aContent.length !== tContent.length
+      ) {
         return [];
       }
       const callIds = new Set<string>();
@@ -1504,7 +1509,9 @@ export function loadTurnAgentContext(
           typeof part !== 'object' ||
           (part as { type?: unknown }).type !== 'tool-call' ||
           typeof (part as { toolCallId?: unknown }).toolCallId !== 'string' ||
-          typeof (part as { toolName?: unknown }).toolName !== 'string'
+          (part as { toolCallId: string }).toolCallId.trim().length === 0 ||
+          typeof (part as { toolName?: unknown }).toolName !== 'string' ||
+          (part as { input?: unknown }).input === undefined
         ) {
           return [];
         }
@@ -1521,6 +1528,7 @@ export function loadTurnAgentContext(
           typeof part !== 'object' ||
           (part as { type?: unknown }).type !== 'tool-result' ||
           typeof (part as { toolCallId?: unknown }).toolCallId !== 'string' ||
+          (part as { toolCallId: string }).toolCallId.trim().length === 0 ||
           typeof (part as { toolName?: unknown }).toolName !== 'string'
         ) {
           return [];
@@ -1531,7 +1539,13 @@ export function loadTurnAgentContext(
         }
         resultIds.add((part as { toolCallId: string }).toolCallId);
       }
-      if (callIds.size !== resultIds.size) return [];
+      if (
+        callIds.size !== aContent.length ||
+        resultIds.size !== tContent.length ||
+        callIds.size !== resultIds.size
+      ) {
+        return [];
+      }
       for (const id of callIds) {
         if (!resultIds.has(id)) return [];
       }

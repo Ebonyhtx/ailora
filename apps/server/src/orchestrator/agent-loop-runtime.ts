@@ -109,6 +109,7 @@ export interface McpToolDescriptor {
   readonly serverId?: string | undefined;
   readonly name: string;
   readonly description?: string | undefined;
+  readonly disabled?: boolean | undefined;
   readonly readOnlyHint?: boolean | undefined;
   readonly destructiveHint?: boolean | undefined;
   readonly inputSchema?: Record<string, unknown> | undefined;
@@ -196,6 +197,25 @@ function isLiveMcpComponentPinnedAndActive(resolvedSrv: {
     resolvedSrv.row.approved_digest === resolvedSrv.row.digest &&
     resolvedSrv.row.status === 'ready'
   );
+}
+
+function ensureMainApprovalAnchorRunInDb(
+  db: DatabaseSync,
+  threadId: string,
+  traceId: string,
+  nowIso = new Date().toISOString(),
+): string {
+  const mainRunId = `main_${threadId}`;
+  const existing = db.prepare('SELECT 1 FROM runs WHERE id = ?').get(mainRunId);
+  if (!existing) {
+    db.prepare(
+      `INSERT OR IGNORE INTO runs (
+         id, thread_id, idempotency_key, trace_id, title, mode, status,
+         created_at, updated_at, completed_at, worker_role, agent_role, lane
+       ) VALUES (?, ?, ?, ?, 'Main thread approvals', 'react', 'completed', ?, ?, ?, 'main_approval_anchor', 'worker', 'interactive')`,
+    ).run(mainRunId, threadId, `main_approval_anchor:${threadId}`, traceId, nowIso, nowIso, nowIso);
+  }
+  return mainRunId;
 }
 
 /**
@@ -308,6 +328,7 @@ export function createProductionMcpExecutor(deps: {
             serverId: resolvedSrv.entryId,
             name: t.name,
             description: t.description,
+            ...(t.disabled !== undefined ? { disabled: t.disabled } : {}),
             readOnlyHint: t.read_only_hint,
             destructiveHint: t.destructive_hint,
             inputSchema: t.input_schema,
@@ -351,6 +372,7 @@ export function createProductionMcpExecutor(deps: {
               serverId: resolvedSrv.entryId,
               name: t.name,
               description: t.description,
+              ...(t.disabled !== undefined ? { disabled: t.disabled } : {}),
               readOnlyHint: t.read_only_hint,
               destructiveHint: t.destructive_hint,
               inputSchema: t.input_schema,
@@ -397,11 +419,20 @@ export function createProductionMcpExecutor(deps: {
           },
         );
       }
+      const effectiveRunId = callInput.runId ?? `main_${callInput.threadId}`;
+      if (effectiveRunId === `main_${callInput.threadId}`) {
+        ensureMainApprovalAnchorRunInDb(
+          deps.db,
+          callInput.threadId,
+          `mcp_call_${randomUUID()}`,
+          new Date().toISOString(),
+        );
+      }
       const result = await deps.mcpManager.callTool({
         serverId: resolvedSrv.ref,
         toolName: callInput.tool,
         arguments: callInput.args,
-        runId: callInput.runId ?? `main_${callInput.threadId}`,
+        runId: effectiveRunId,
         threadId: callInput.threadId,
         ...(callInput.approvalId ? { approvalId: callInput.approvalId } : {}),
         ...(callInput.permissionMode ? { permissionMode: callInput.permissionMode } : {}),
@@ -690,6 +721,7 @@ function buildGuardedMcpTool(params: {
   readonly permissionMode?: 'auto' | 'ask' | undefined;
   readonly workerState?: WorkerToolsSessionState | undefined;
   readonly onApprovalRequired?: ((request: WorkerApprovalRequest) => void) | undefined;
+  readonly onBeforeMainCall?: (() => void) | undefined;
   readonly onMainApprovalRequired?:
     | ((request: WorkerApprovalRequest) => {
         readonly approvalId: string;
@@ -829,7 +861,9 @@ function buildGuardedMcpTool(params: {
             originChannel: params.originChannel,
           });
           const filtered = params.readOnlyOnly
-            ? tools.filter((t) => t.readOnlyHint === true && t.destructiveHint !== true)
+            ? tools.filter(
+                (t) => t.disabled !== true && t.readOnlyHint === true && t.destructiveHint !== true,
+              )
             : tools;
           return {
             ok: true,
@@ -913,6 +947,7 @@ function buildGuardedMcpTool(params: {
         });
         if (
           !descriptor ||
+          descriptor.disabled === true ||
           descriptor.readOnlyHint !== true ||
           descriptor.destructiveHint === true
         ) {
@@ -925,6 +960,18 @@ function buildGuardedMcpTool(params: {
         }
       }
       try {
+        if (params.role === 'main') {
+          if (params.onBeforeMainCall) {
+            params.onBeforeMainCall();
+          } else {
+            ensureMainApprovalAnchorRunInDb(
+              params.db,
+              params.threadId,
+              `mcp_call_${randomUUID()}`,
+              new Date().toISOString(),
+            );
+          }
+        }
         const callRes = await params.mcpExecutor.callTool({
           server: input.server,
           tool: input.tool,
@@ -3083,7 +3130,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
     if (persisted && persisted.messages.length > 0) {
       initialMessages = [...persisted.messages];
       const last = initialMessages[initialMessages.length - 1];
-      if (last && last.role === 'user') {
+      if (last && (last.role === 'user' || last.role === 'tool')) {
         initialMessages.push(
           { role: 'assistant', content: 'Understood.' },
           { role: 'user', content: resumeNote },
@@ -3310,11 +3357,33 @@ export class SubagentRuntime implements SubagentRuntimePort {
         return { ok: false, error: spawned.error ?? 'Failed to redo subagent run.' };
       }
       if (existing.status === 'interrupted') {
-        try {
-          this.deps.runStore.transitionRun(existing.id, 'cancelled', { reason: 'redone' });
-        } catch {
-          // Ignore if already terminal.
-        }
+        const redoNowIso = new Date().toISOString();
+        withImmediateTxIfNeeded(this.deps.db, () => {
+          const latestSource = this.deps.runStore.getRunById(existing.id);
+          if (latestSource && latestSource.status === 'interrupted') {
+            this.deps.runStore.transitionRun(existing.id, 'cancelled', {
+              reason: 'redone',
+              nowIso: redoNowIso,
+            });
+          }
+          const afterSource = this.deps.runStore.getRunById(existing.id);
+          if (
+            afterSource &&
+            (afterSource.status === 'cancelled' ||
+              afterSource.status === 'failed' ||
+              afterSource.status === 'completed' ||
+              afterSource.status === 'escalated')
+          ) {
+            new CheckpointStore(this.deps.db).cancelPendingForRun(existing.id, {
+              reason: 'redone',
+              nowMs: Date.parse(redoNowIso),
+            });
+            expirePendingApprovalsForRunInTx(this.deps.db, existing.id, {
+              reason: 'redone',
+              nowIso: redoNowIso,
+            });
+          }
+        });
       }
       return {
         ok: true,
@@ -3522,25 +3591,25 @@ export class SubagentRuntime implements SubagentRuntimePort {
     ]);
 
     const nowIso = new Date().toISOString();
-    const refreshed = this.deps.runStore.getRunById(target.id);
-    if (
-      refreshed &&
-      refreshed.status !== 'completed' &&
-      refreshed.status !== 'failed' &&
-      refreshed.status !== 'cancelled' &&
-      refreshed.status !== 'escalated'
-    ) {
-      this.deps.runStore.transitionRun(target.id, 'cancelled', { reason, nowIso });
-    }
-    const afterStop = this.deps.runStore.getRunById(target.id);
-    if (
-      afterStop &&
-      (afterStop.status === 'cancelled' ||
-        afterStop.status === 'failed' ||
-        afterStop.status === 'completed' ||
-        afterStop.status === 'escalated')
-    ) {
-      withImmediateTxIfNeeded(this.deps.db, () => {
+    const afterStop = withImmediateTxIfNeeded(this.deps.db, () => {
+      const refreshed = this.deps.runStore.getRunById(target.id);
+      if (
+        refreshed &&
+        refreshed.status !== 'completed' &&
+        refreshed.status !== 'failed' &&
+        refreshed.status !== 'cancelled' &&
+        refreshed.status !== 'escalated'
+      ) {
+        this.deps.runStore.transitionRun(target.id, 'cancelled', { reason, nowIso });
+      }
+      const latest = this.deps.runStore.getRunById(target.id);
+      if (
+        latest &&
+        (latest.status === 'cancelled' ||
+          latest.status === 'failed' ||
+          latest.status === 'completed' ||
+          latest.status === 'escalated')
+      ) {
         new CheckpointStore(this.deps.db).cancelPendingForRun(target.id, {
           reason,
           nowMs: Date.parse(nowIso),
@@ -3549,8 +3618,9 @@ export class SubagentRuntime implements SubagentRuntimePort {
           reason,
           nowIso,
         });
-      });
-    }
+      }
+      return latest;
+    });
 
     appendAuditLog(this.deps.db, {
       actor: 'system:orchestrator',
@@ -3660,27 +3730,7 @@ export class MainAgentLoopFacade {
   }
 
   private ensureMainApprovalAnchorRun(threadId: string, traceId: string, nowIso: string): string {
-    const mainRunId = `main_${threadId}`;
-    const existing = this.deps.db.prepare('SELECT 1 FROM runs WHERE id = ?').get(mainRunId);
-    if (!existing) {
-      this.deps.db
-        .prepare(
-          `INSERT OR IGNORE INTO runs (
-             id, thread_id, idempotency_key, trace_id, title, mode, status,
-             created_at, updated_at, completed_at, worker_role, agent_role, lane
-           ) VALUES (?, ?, ?, ?, 'Main thread approvals', 'react', 'completed', ?, ?, ?, 'main_approval_anchor', 'worker', 'interactive')`,
-        )
-        .run(
-          mainRunId,
-          threadId,
-          `main_approval_anchor:${threadId}`,
-          traceId,
-          nowIso,
-          nowIso,
-          nowIso,
-        );
-    }
-    return mainRunId;
+    return ensureMainApprovalAnchorRunInDb(this.deps.db, threadId, traceId, nowIso);
   }
 
   private persistMainApprovalCard(input: {
@@ -3965,6 +4015,13 @@ export class MainAgentLoopFacade {
             readOnlyOnly: false,
             originChannel: params.originChannel,
             permissionMode: params.permissionMode,
+            onBeforeMainCall: () => {
+              this.ensureMainApprovalAnchorRun(
+                params.threadId,
+                params.traceId,
+                new Date().toISOString(),
+              );
+            },
             onMainApprovalRequired: handleMainApproval,
           });
         } else if (factoryTools['mcp']) {

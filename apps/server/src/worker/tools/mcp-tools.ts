@@ -288,7 +288,19 @@ export function createMcpTools(
           server_name,
           tool_name,
         });
-        if (policyDenial) return policyDenial;
+        if (policyDenial) {
+          return {
+            ...policyDenial,
+            error: wrapUntrustedToolResult(
+              `mcp://${srv.id}/${tool_name}#error`,
+              String(
+                policyDenial['error'] ??
+                  (err instanceof Error ? err.message : 'MCP read-only verification failed'),
+              ),
+              { maxContentChars: 2000 },
+            ),
+          };
+        }
         return {
           ok: false,
           error: wrapUntrustedToolResult(
@@ -462,7 +474,13 @@ export function createMcpTools(
             });
             if (!resolved) continue;
             const res = await listSingleServer(resolved.ref);
-            servers.push({ server: name, server_ref: resolved.ref, ...res });
+            servers.push({
+              server: wrapUntrustedExternalContent(`mcp://${resolved.entryId}#server-name`, name, {
+                maxContentChars: 300,
+              }),
+              server_ref: resolved.ref,
+              ...res,
+            });
           }
           return {
             ok: true,
