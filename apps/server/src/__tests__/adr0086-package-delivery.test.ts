@@ -857,7 +857,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       TOOL_REGISTRY['spawn_subagent']?.description,
     );
 
-    expect(AILORA_HANDBOOK_VERSION).toBe('2.0.0');
+    expect(AILORA_HANDBOOK_VERSION).toBe('2.1.0');
     expect(AILORA_SELF_HANDBOOK).toContain(mainContract);
     expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain(mainContract);
     const docsHandbook = readFileSync(resolve(ROOT, 'docs/18-ailora-self-handbook.md'), 'utf8');

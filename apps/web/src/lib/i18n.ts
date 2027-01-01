@@ -431,8 +431,11 @@ export interface CopyBundle {
   readonly usageEmptyTitle: string;
   readonly usageNoTokenTitle: string;
   readonly surfaceLoadingLabel: string;
+  readonly surfaceLoadingSlowHint: string;
   readonly surfaceLoadFailed: string;
+  readonly surfaceLoadStaleFailed: string;
   readonly surfaceReloadBtn: string;
+  readonly surfaceRetryBtn: string;
   readonly protocolAnthropicMessages: string;
   readonly protocolOpenAiResponses: string;
   readonly protocolGoogleGemini: string;
@@ -990,8 +993,11 @@ const ZH: CopyBundle = {
   usageEmptyTitle: '这段时间还静悄悄的，没有用量记录。',
   usageNoTokenTitle: '这些调用没有记录 Token 明细。',
   surfaceLoadingLabel: '正在展开…',
+  surfaceLoadingSlowHint: '展开比平时慢了些，你可以重试或先关闭。',
   surfaceLoadFailed: '这部分暂时没能打开，请重新加载。',
+  surfaceLoadStaleFailed: '页面已更新或登录状态已过期，重新加载即可恢复。',
   surfaceReloadBtn: '重新加载',
+  surfaceRetryBtn: '重试',
   protocolAnthropicMessages: 'Anthropic Messages 接口',
   protocolOpenAiResponses: 'OpenAI Responses 接口',
   protocolGoogleGemini: 'Google Gemini 接口',
@@ -1620,8 +1626,11 @@ const EN: CopyBundle = {
   usageEmptyTitle: 'No activity recorded in this window yet.',
   usageNoTokenTitle: 'No token detail recorded for these calls.',
   surfaceLoadingLabel: 'Opening…',
+  surfaceLoadingSlowHint: 'Taking longer than usual. You can try again or close this.',
   surfaceLoadFailed: 'This part could not open. Please reload.',
+  surfaceLoadStaleFailed: 'The page was updated or your session expired. Reload to continue.',
   surfaceReloadBtn: 'Reload',
+  surfaceRetryBtn: 'Try again',
   protocolAnthropicMessages: 'Anthropic Messages',
   protocolOpenAiResponses: 'OpenAI Responses',
   protocolGoogleGemini: 'Google Gemini',

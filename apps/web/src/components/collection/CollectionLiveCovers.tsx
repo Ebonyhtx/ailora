@@ -36,23 +36,28 @@ export function CollectionBoardLiveCover({
   readonly priorityIndex: number;
   readonly locale?: LocaleCode;
 }) {
-  const { ref, allowed } = useViewportPreviewGate(priorityIndex);
+  const { ref, allowed, markSettled } = useViewportPreviewGate(priorityIndex);
   const [fetchedHtml, setFetchedHtml] = useState<string>('');
   const [fetchDone, setFetchDone] = useState(false);
   const entryId = board.entry_library_item_id ?? null;
 
   useEffect(() => {
-    if (!allowed || isBundle || initialHtml.trim() || !entryId) return;
+    if (!allowed) return;
+    if (isBundle || initialHtml.trim() || !entryId) {
+      markSettled();
+      return;
+    }
     let active = true;
     void loadCollectionPreviewHtml(entryId, board.updated_at).then((raw) => {
       if (!active) return;
       setFetchedHtml(raw.trim() ? raw : '');
       setFetchDone(true);
+      markSettled();
     });
     return () => {
       active = false;
     };
-  }, [allowed, board.updated_at, entryId, initialHtml, isBundle]);
+  }, [allowed, board.updated_at, entryId, initialHtml, isBundle, markSettled]);
 
   const html = initialHtml.trim() ? initialHtml : fetchedHtml;
   const srcDoc = useMemo(() => {
@@ -160,7 +165,7 @@ export function CollectionItemLiveCover({
   readonly priorityIndex: number;
   readonly onSnippetLoaded?: (snippet: string) => void;
 }) {
-  const { ref, allowed } = useViewportPreviewGate(priorityIndex);
+  const { ref, allowed, markSettled } = useViewportPreviewGate(priorityIndex);
   const [textContent, setTextContent] = useState<string>('');
   const [mediaReady, setMediaReady] = useState(false);
   const [mediaError, setMediaError] = useState(false);
@@ -172,9 +177,21 @@ export function CollectionItemLiveCover({
   const usesOfficePreview = kind === 'document';
   const previewVersion = `${item.content_hash ?? ''}:${item.bytes}:${item.title}`;
   const rawUrl = `/api/library/${encodeURIComponent(item.id)}/raw`;
+  const posterUrl = `/api/library/${encodeURIComponent(item.id)}/poster`;
 
   useEffect(() => {
-    if (!allowed || !isTextLike) return;
+    setMediaReady(false);
+    setMediaError(false);
+  }, [item.content_hash, item.id, kind]);
+
+  useEffect(() => {
+    if (!allowed) return;
+    if (!isTextLike) {
+      if (kind !== 'image' && kind !== 'video') {
+        markSettled();
+      }
+      return;
+    }
     let active = true;
     const loader = usesOfficePreview
       ? loadCollectionOfficePreviewText(item.id, previewVersion)
@@ -209,6 +226,7 @@ export function CollectionItemLiveCover({
         onSnippetLoadedRef.current?.('');
       }
       setTextDone(true);
+      markSettled();
     });
     return () => {
       active = false;
@@ -223,6 +241,7 @@ export function CollectionItemLiveCover({
     item.id,
     item.title,
     kind,
+    markSettled,
     previewVersion,
     usesOfficePreview,
   ]);
@@ -249,23 +268,46 @@ export function CollectionItemLiveCover({
             alt={item.title}
             loading="lazy"
             decoding="async"
-            onLoad={() => setMediaReady(true)}
-            onError={() => setMediaError(true)}
+            onLoad={() => {
+              setMediaReady(true);
+              markSettled();
+            }}
+            onError={() => {
+              setMediaError(true);
+              markSettled();
+            }}
             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
           />
-        ) : allowed && kind === 'video' && !mediaError ? (
-          <div className="relative h-full w-full bg-[var(--ailora-surface-subtle)] flex items-center justify-center">
-            <video
-              src={rawUrl}
-              preload="metadata"
-              muted
-              playsInline
-              onLoadedData={() => setMediaReady(true)}
-              onError={() => setMediaError(true)}
-              className="h-full w-full object-cover"
-            />
+        ) : allowed && kind === 'video' ? (
+          <div className="relative h-full w-full bg-[var(--ailora-surface-subtle)] flex items-center justify-center overflow-hidden">
+            {!mediaError ? (
+              <img
+                src={posterUrl}
+                alt={item.title}
+                loading="lazy"
+                decoding="async"
+                onLoad={() => {
+                  setMediaReady(true);
+                  markSettled();
+                }}
+                onError={() => {
+                  setMediaError(true);
+                  markSettled();
+                }}
+                className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+              />
+            ) : (
+              <img
+                src={pickEditorialCover(item.id)}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 h-full w-full ailora-ink-art ailora-cover-bleed"
+              />
+            )}
             <span
-              className="absolute inline-flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md shadow-lifted"
+              className="relative z-[2] inline-flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md shadow-lifted"
               style={{ background: 'rgba(38, 34, 29, 0.56)', color: '#faf7f0' }}
             >
               <Play size={16} aria-hidden="true" />

@@ -69,6 +69,11 @@ Open **Settings → 模型 → 本地语音输入**, choose **HuggingFace 官方
 
 ### Optional Cloud Browser & Cloudflare Access Tuning (`/etc/ailora/ailora.env`)
 - **Display & Proxy (ADR-0105/0107)**: `AILORA_BROWSER_DISPLAY_MODE` defaults to `auto` (launches headed native Chrome inside on-demand `xvfb` on Linux for stronger site compatibility; set `xvfb` or `headless` explicitly if needed). Set `AILORA_BROWSER_PROXY_URL=http://127.0.0.1:<port>` (plus optional `AILORA_BROWSER_TIMEZONE` and `AILORA_BROWSER_LOCALE`, e.g. `Asia/Tokyo` / `ja-JP`, ADR-0107) to route cloud browser egress through a dedicated clean residential/VPS exit proxy without touching Ailora's main API traffic. Set `AILORA_BROWSER_NO_SANDBOX=true` only inside restricted containers where userns AppArmor cannot be installed.
+- **Cloudflare Tunnel Transport Tuning (`ailora-cloudflared`, ADR-0124)**:
+  - Use the repo templates [`deploy/cloudflared.yml.example`](../deploy/cloudflared.yml.example) and [`deploy/ailora-cloudflared.service.example`](../deploy/ailora-cloudflared.service.example) (or Compose `--profile tunnel`).
+  - **Do NOT force `--protocol http2`**: keep `--protocol auto` so `cloudflared` negotiates QUIC over UDP `7844` first (eliminating TCP head-of-line stalls on WAN asset/chunk bursts) and falls back automatically to HTTP/2 if UDP is blocked. Only pin `--protocol http2` (or `CLOUDFLARED_PROTOCOL=http2`) when your network permanently blocks outbound UDP `7844`.
+  - Keep local origin pooling warm (`keepAliveTimeout: 90s`, `keepAliveConnections: 100`, `tcpKeepAlive: 30s`, `connectTimeout: 10s`, `http2Origin: false` so WebSocket upgrades on `/ws*` and `/browser-bridge` pass through cleanly).
+  - Verify active transport in logs: `sudo journalctl -u ailora-cloudflared -n 50 | grep -i protocol` (look for `protocol=quic`).
 - **Cloudflare Tunnel + Zero Trust Access Bypass (ADR-0102/0105)**: if you put Ailora behind a Cloudflare Access email-OTP policy on your own domain, add **Bypass** policies for the four machine-authenticated paths so webhooks, runners, and the Chrome extension connect cleanly (each path enforces its own cryptographic token/signature inside Ailora):
   - `POST /api/webhooks/email/*` (inbound email webhook signature)
   - `POST /api/runner/pairing/redeem` (256-bit hashed one-time pairing code)

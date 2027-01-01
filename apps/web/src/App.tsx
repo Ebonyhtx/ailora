@@ -1,8 +1,9 @@
-import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import type { PresenceState, ProgressState } from '@ailora/protocol';
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { createAiloraQueryClient } from './lib/query-client.js';
+import { lazyWithRetry, scheduleIdleSurfacePrefetch } from './lib/lazy-surface.js';
 import { runCalmViewTransition } from './lib/motion.js';
 import { AiloraMotionProvider } from './lib/motion-runtime.js';
 import { useVisualViewport } from './lib/use-visual-viewport.js';
@@ -29,55 +30,72 @@ import { SurfaceBoundary } from './components/ui/SurfaceBoundary.js';
 import { TopCompanionBar } from './components/TopCompanionBar.js';
 
 const loadDialogs = () => import('./components/Dialogs.js');
-const BrowserSessionDialog = lazy(() =>
+const loadCollectionWorkspace = () => import('./components/CollectionWorkspace.js');
+const loadWatchWorkspace = () => import('./components/WatchWorkspace.js');
+const loadSettingsDialog = () => import('./components/SettingsDialog.js');
+const loadModelsSection = () => import('./components/settings/ModelsSection.js');
+const loadUsageSection = () => import('./components/settings/UsageSection.js');
+
+const IDLE_PREFETCH_LOADERS: ReadonlyArray<() => Promise<unknown>> = [
+  loadSettingsDialog,
+  loadCollectionWorkspace,
+  loadDialogs,
+  loadWatchWorkspace,
+  loadModelsSection,
+  loadUsageSection,
+];
+
+const BrowserSessionDialog = lazyWithRetry(() =>
   import('./components/BrowserSessionDialog.js').then((module) => ({
     default: module.BrowserSessionDialog,
   })),
 );
-const CollectionWorkspace = lazy(() =>
-  import('./components/CollectionWorkspace.js').then((module) => ({
+const CollectionWorkspace = lazyWithRetry(() =>
+  loadCollectionWorkspace().then((module) => ({
     default: module.CollectionWorkspace,
   })),
 );
-const MailboxWorkspace = lazy(() =>
+const MailboxWorkspace = lazyWithRetry(() =>
   import('./components/MailboxWorkspace.js').then((module) => ({
     default: module.MailboxWorkspace,
   })),
 );
-const BrowserWorkspace = lazy(() =>
+const BrowserWorkspace = lazyWithRetry(() =>
   import('./components/BrowserWorkspace.js').then((module) => ({
     default: module.BrowserWorkspace,
   })),
 );
-const CommitmentDetailDialog = lazy(() =>
+const CommitmentDetailDialog = lazyWithRetry(() =>
   loadDialogs().then((module) => ({ default: module.CommitmentDetailDialog })),
 );
-const FootprintDetailDialog = lazy(() =>
+const FootprintDetailDialog = lazyWithRetry(() =>
   loadDialogs().then((module) => ({ default: module.FootprintDetailDialog })),
 );
-const RequestDetailDialog = lazy(() =>
+const RequestDetailDialog = lazyWithRetry(() =>
   loadDialogs().then((module) => ({ default: module.RequestDetailDialog })),
 );
-const SearchDialog = lazy(() => loadDialogs().then((module) => ({ default: module.SearchDialog })));
-const EditorialDocView = lazy(() =>
+const SearchDialog = lazyWithRetry(() =>
+  loadDialogs().then((module) => ({ default: module.SearchDialog })),
+);
+const EditorialDocView = lazyWithRetry(() =>
   import('./components/EditorialDocView.js').then((module) => ({
     default: module.EditorialDocView,
   })),
 );
-const OnboardingHero = lazy(() =>
+const OnboardingHero = lazyWithRetry(() =>
   import('./components/OnboardingHero.js').then((module) => ({
     default: module.OnboardingHero,
   })),
 );
-const WatchWorkspace = lazy(() =>
-  import('./components/WatchWorkspace.js').then((module) => ({
+const WatchWorkspace = lazyWithRetry(() =>
+  loadWatchWorkspace().then((module) => ({
     default: module.WatchWorkspace,
   })),
 );
-const SettingsDialog = lazy(() =>
-  import('./components/SettingsDialog.js').then((module) => ({ default: module.SettingsDialog })),
+const SettingsDialog = lazyWithRetry(() =>
+  loadSettingsDialog().then((module) => ({ default: module.SettingsDialog })),
 );
-const ReceiptDrawer = lazy(() =>
+const ReceiptDrawer = lazyWithRetry(() =>
   import('./components/ReceiptDrawer.js').then((module) => ({ default: module.ReceiptDrawer })),
 );
 
@@ -341,9 +359,22 @@ function AppShell() {
   ]);
 
   useEffect(() => {
-    if (!bootstrap.deskHydrated || !modals.settingsOpen) return;
+    if (!bootstrap.deskHydrated || !modals.settingsOpen || modals.settingsActiveTab !== 'devices') {
+      return;
+    }
     void bootstrap.ensureSecondarySlices(['devices', 'runnerDevices']);
-  }, [bootstrap.deskHydrated, bootstrap.ensureSecondarySlices, modals.settingsOpen]);
+  }, [
+    bootstrap.deskHydrated,
+    bootstrap.ensureSecondarySlices,
+    modals.settingsActiveTab,
+    modals.settingsOpen,
+  ]);
+
+  // Low-priority idle prefetch for high-frequency lazy surface chunks after first paint (ADR-0124).
+  useEffect(() => {
+    if (!isPaired || !bootstrap.deskHydrated) return;
+    return scheduleIdleSurfacePrefetch(IDLE_PREFETCH_LOADERS);
+  }, [bootstrap.deskHydrated, isPaired]);
 
   // Derived view models
   const turnError = threadMsgs.turnErrorByThread[threadMsgs.activeThreadId] ?? null;
@@ -509,8 +540,11 @@ function AppShell() {
       <div className="desk-stage">
         <SurfaceBoundary
           loadingLabel={copy.surfaceLoadingLabel}
+          slowHint={copy.surfaceLoadingSlowHint}
           errorLabel={copy.surfaceLoadFailed}
+          staleErrorLabel={copy.surfaceLoadStaleFailed}
           reloadLabel={copy.surfaceReloadBtn}
+          retryLabel={copy.surfaceRetryBtn}
         >
           <OnboardingHero
             locale={locale}
@@ -800,8 +834,11 @@ function AppShell() {
           {nav.workspaceView === 'watch' ? (
             <SurfaceBoundary
               loadingLabel={copy.surfaceLoadingLabel}
+              slowHint={copy.surfaceLoadingSlowHint}
               errorLabel={copy.surfaceLoadFailed}
+              staleErrorLabel={copy.surfaceLoadStaleFailed}
               reloadLabel={copy.surfaceReloadBtn}
+              retryLabel={copy.surfaceRetryBtn}
             >
               <WatchWorkspace
                 copy={copy}
@@ -833,8 +870,11 @@ function AppShell() {
           {nav.workspaceView === 'mailbox' ? (
             <SurfaceBoundary
               loadingLabel={copy.surfaceLoadingLabel}
+              slowHint={copy.surfaceLoadingSlowHint}
               errorLabel={copy.surfaceLoadFailed}
+              staleErrorLabel={copy.surfaceLoadStaleFailed}
               reloadLabel={copy.surfaceReloadBtn}
+              retryLabel={copy.surfaceRetryBtn}
             >
               <MailboxWorkspace
                 copy={copy}
@@ -865,8 +905,11 @@ function AppShell() {
           {nav.workspaceView === 'browser' ? (
             <SurfaceBoundary
               loadingLabel={copy.surfaceLoadingLabel}
+              slowHint={copy.surfaceLoadingSlowHint}
               errorLabel={copy.surfaceLoadFailed}
+              staleErrorLabel={copy.surfaceLoadStaleFailed}
               reloadLabel={copy.surfaceReloadBtn}
+              retryLabel={copy.surfaceRetryBtn}
             >
               <BrowserWorkspace
                 copy={copy}
@@ -897,8 +940,11 @@ function AppShell() {
           {nav.workspaceView === 'collection' ? (
             <SurfaceBoundary
               loadingLabel={copy.surfaceLoadingLabel}
+              slowHint={copy.surfaceLoadingSlowHint}
               errorLabel={copy.surfaceLoadFailed}
+              staleErrorLabel={copy.surfaceLoadStaleFailed}
               reloadLabel={copy.surfaceReloadBtn}
+              retryLabel={copy.surfaceRetryBtn}
             >
               <CollectionWorkspace
                 copy={copy}
@@ -951,8 +997,13 @@ function AppShell() {
         {modals.openDocKey !== null ? (
           <SurfaceBoundary
             loadingLabel={copy.surfaceLoadingLabel}
+            slowHint={copy.surfaceLoadingSlowHint}
             errorLabel={copy.surfaceLoadFailed}
+            staleErrorLabel={copy.surfaceLoadStaleFailed}
             reloadLabel={copy.surfaceReloadBtn}
+            retryLabel={copy.surfaceRetryBtn}
+            closeLabel={copy.closeLabel}
+            onClose={() => modals.setOpenDocKey(null)}
             overlay
           >
             <EditorialDocView
@@ -971,8 +1022,13 @@ function AppShell() {
         {modals.searchOpen ? (
           <SurfaceBoundary
             loadingLabel={copy.surfaceLoadingLabel}
+            slowHint={copy.surfaceLoadingSlowHint}
             errorLabel={copy.surfaceLoadFailed}
+            staleErrorLabel={copy.surfaceLoadStaleFailed}
             reloadLabel={copy.surfaceReloadBtn}
+            retryLabel={copy.surfaceRetryBtn}
+            closeLabel={copy.closeLabel}
+            onClose={() => modals.setSearchOpen(false)}
             overlay
           >
             <SearchDialog
@@ -1067,13 +1123,19 @@ function AppShell() {
         {modals.settingsOpen ? (
           <SurfaceBoundary
             loadingLabel={copy.surfaceLoadingLabel}
+            slowHint={copy.surfaceLoadingSlowHint}
             errorLabel={copy.surfaceLoadFailed}
+            staleErrorLabel={copy.surfaceLoadStaleFailed}
             reloadLabel={copy.surfaceReloadBtn}
+            retryLabel={copy.surfaceRetryBtn}
+            closeLabel={copy.closeLabel}
+            onClose={() => modals.setSettingsOpen(false)}
             overlay
           >
             <SettingsDialog
               open={modals.settingsOpen}
               initialTab={modals.settingsInitialTab}
+              onActiveTabChange={modals.handleSelectSettingsTab}
               copy={copy}
               themePref={prefs.themePref}
               locale={locale}
@@ -1177,8 +1239,13 @@ function AppShell() {
         {showReceiptEntry && modals.receiptMessageId ? (
           <SurfaceBoundary
             loadingLabel={copy.surfaceLoadingLabel}
+            slowHint={copy.surfaceLoadingSlowHint}
             errorLabel={copy.surfaceLoadFailed}
+            staleErrorLabel={copy.surfaceLoadStaleFailed}
             reloadLabel={copy.surfaceReloadBtn}
+            retryLabel={copy.surfaceRetryBtn}
+            closeLabel={copy.closeLabel}
+            onClose={() => modals.setReceiptMessageId(null)}
             overlay
           >
             <ReceiptDrawer
@@ -1196,8 +1263,13 @@ function AppShell() {
         {inspect.inspectRunOpen ? (
           <SurfaceBoundary
             loadingLabel={copy.surfaceLoadingLabel}
+            slowHint={copy.surfaceLoadingSlowHint}
             errorLabel={copy.surfaceLoadFailed}
+            staleErrorLabel={copy.surfaceLoadStaleFailed}
             reloadLabel={copy.surfaceReloadBtn}
+            retryLabel={copy.surfaceRetryBtn}
+            closeLabel={copy.closeLabel}
+            onClose={inspect.closeInspectRun}
             overlay
           >
             <FootprintDetailDialog
@@ -1243,8 +1315,13 @@ function AppShell() {
         {inspect.inspectRequestOpen ? (
           <SurfaceBoundary
             loadingLabel={copy.surfaceLoadingLabel}
+            slowHint={copy.surfaceLoadingSlowHint}
             errorLabel={copy.surfaceLoadFailed}
+            staleErrorLabel={copy.surfaceLoadStaleFailed}
             reloadLabel={copy.surfaceReloadBtn}
+            retryLabel={copy.surfaceRetryBtn}
+            closeLabel={copy.closeLabel}
+            onClose={inspect.closeInspectRequest}
             overlay
           >
             <RequestDetailDialog
@@ -1278,8 +1355,13 @@ function AppShell() {
         {inspect.inspectBrowserSession !== null ? (
           <SurfaceBoundary
             loadingLabel={copy.surfaceLoadingLabel}
+            slowHint={copy.surfaceLoadingSlowHint}
             errorLabel={copy.surfaceLoadFailed}
+            staleErrorLabel={copy.surfaceLoadStaleFailed}
             reloadLabel={copy.surfaceReloadBtn}
+            retryLabel={copy.surfaceRetryBtn}
+            closeLabel={copy.closeLabel}
+            onClose={inspect.closeInspectBrowserSession}
             overlay
           >
             <BrowserSessionDialog
@@ -1311,8 +1393,13 @@ function AppShell() {
         {inspect.inspectRoutineOpen ? (
           <SurfaceBoundary
             loadingLabel={copy.surfaceLoadingLabel}
+            slowHint={copy.surfaceLoadingSlowHint}
             errorLabel={copy.surfaceLoadFailed}
+            staleErrorLabel={copy.surfaceLoadStaleFailed}
             reloadLabel={copy.surfaceReloadBtn}
+            retryLabel={copy.surfaceRetryBtn}
+            closeLabel={copy.closeLabel}
+            onClose={inspect.closeInspectRoutine}
             overlay
           >
             <CommitmentDetailDialog

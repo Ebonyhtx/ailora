@@ -117,8 +117,10 @@ export function useDeskModals({
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('appearance');
+  const [settingsActiveTab, setSettingsActiveTab] = useState<SettingsTab>('appearance');
   const [openDocKey, setOpenDocKey] = useState<IdentityDocRecord['doc_key'] | null>(null);
   const [receiptMessageId, setReceiptMessageId] = useState<string | null>(null);
+  const settingsTabFetchedAtRef = useRef<Map<SettingsTab, number>>(new Map());
 
   // Settings-scoped data
   const [latestInvite, setLatestInvite] = useState<PairingInvitePayload | null>(null);
@@ -228,64 +230,128 @@ export function useDeskModals({
     [],
   );
 
-  // --- Opening settings tabs ---
+  // --- Opening settings tabs (ADR-0124 per-tab lazy API loading) ---
+  const SETTINGS_TAB_CACHE_TTL_MS = 60_000;
+
+  const loadSettingsTabData = useCallback(
+    (tab: SettingsTab, options?: { readonly force?: boolean | undefined }) => {
+      const now = Date.now();
+      const lastFetched = settingsTabFetchedAtRef.current.get(tab);
+      if (
+        !options?.force &&
+        lastFetched !== undefined &&
+        now - lastFetched < SETTINGS_TAB_CACHE_TTL_MS
+      ) {
+        return;
+      }
+      settingsTabFetchedAtRef.current.set(tab, now);
+
+      switch (tab) {
+        case 'appearance':
+          // Appearance relies exclusively on already-hydrated bootstrap state (0 extra requests).
+          return;
+        case 'models':
+          void ailoraApi
+            .getSettingsCatalog()
+            .then((c) => setBundledCatalog(c))
+            .catch(() => {
+              settingsTabFetchedAtRef.current.delete('models');
+            });
+          return;
+        case 'memory':
+          // MemoryRhythmSection fetches its active-thread context breakdown & voice status when active.
+          return;
+        case 'security':
+          void ailoraApi
+            .getApprovalPolicy()
+            .then((p) => setApprovalPolicy(p))
+            .catch(() => undefined);
+          void queryClient
+            .fetchQuery({
+              ...authorizationsQueryOptions(),
+              staleTime: SETTINGS_TAB_CACHE_TTL_MS,
+            })
+            .catch(() => undefined);
+          void queryClient
+            .fetchQuery({
+              ...browserSiteStatesQueryOptions(),
+              staleTime: SETTINGS_TAB_CACHE_TTL_MS,
+            })
+            .catch(() => undefined);
+          void ailoraApi
+            .listPersonalVault()
+            .then((pv) => setPersonalVault(pv))
+            .catch(() => undefined);
+          void queryClient
+            .fetchQuery({
+              ...emailAccountsQueryOptions(),
+              staleTime: SETTINGS_TAB_CACHE_TTL_MS,
+            })
+            .catch(() => undefined);
+          return;
+        case 'usage':
+          setUsageLoading(true);
+          void ailoraApi
+            .getUsageBreakdown(usageRange)
+            .then((u) => setUsageBreakdown(u))
+            .catch(() => {
+              settingsTabFetchedAtRef.current.delete('usage');
+            })
+            .finally(() => setUsageLoading(false));
+          return;
+        case 'plugins':
+          void queryClient
+            .fetchQuery({
+              ...pluginsListQueryOptions(),
+              staleTime: SETTINGS_TAB_CACHE_TTL_MS,
+            })
+            .catch(() => undefined);
+          void queryClient
+            .fetchQuery({
+              ...mcpServersListQueryOptions(),
+              staleTime: SETTINGS_TAB_CACHE_TTL_MS,
+            })
+            .catch(() => undefined);
+          return;
+        case 'devices':
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.devices.list(),
+            exact: true,
+            refetchType: 'active',
+          });
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.devices.runners(),
+            exact: true,
+            refetchType: 'active',
+          });
+          void ailoraApi
+            .previewBackup()
+            .then((bp) => setBackupPreview(bp))
+            .catch(() => {
+              settingsTabFetchedAtRef.current.delete('devices');
+            });
+          return;
+      }
+    },
+    [queryClient, usageRange],
+  );
+
   const handleOpenSettingsTab = useCallback(
     (tab: SettingsTab = 'appearance') => {
       setSettingsInitialTab(tab);
+      setSettingsActiveTab(tab);
       setSettingsOpen(true);
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.devices.list(),
-        exact: true,
-        refetchType: 'active',
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.devices.runners(),
-        exact: true,
-        refetchType: 'active',
-      });
-      void ailoraApi
-        .getVaultCredentials()
-        .then((v) => setVaultCredentials(v))
-        .catch(() => undefined);
-      void ailoraApi
-        .getApprovalPolicy()
-        .then((p) => setApprovalPolicy(p))
-        .catch(() => undefined);
-      void queryClient
-        .fetchQuery({ ...authorizationsQueryOptions(), staleTime: 0 })
-        .catch(() => undefined);
-      void queryClient
-        .fetchQuery({ ...browserSiteStatesQueryOptions(), staleTime: 0 })
-        .catch(() => undefined);
-      setUsageLoading(true);
-      void ailoraApi
-        .getUsageBreakdown(usageRange)
-        .then((u) => setUsageBreakdown(u))
-        .catch(() => undefined)
-        .finally(() => setUsageLoading(false));
-      void ailoraApi
-        .getSettingsCatalog()
-        .then((c) => setBundledCatalog(c))
-        .catch(() => undefined);
-      void ailoraApi
-        .listPersonalVault()
-        .then((pv) => setPersonalVault(pv))
-        .catch(() => undefined);
-      void queryClient
-        .fetchQuery({ ...emailAccountsQueryOptions(), staleTime: 0 })
-        .catch(() => undefined);
-      void queryClient
-        .fetchQuery({ ...pluginsListQueryOptions(), staleTime: 0 })
-        .catch(() => undefined);
-      void queryClient
-        .fetchQuery({ ...mcpServersListQueryOptions(), staleTime: 0 })
-        .catch(() => undefined);
-      void ailoraApi
-        .previewBackup()
-        .then((bp) => setBackupPreview(bp))
-        .catch(() => undefined);
+      loadSettingsTabData(tab);
     },
-    [queryClient, usageRange],
+    [loadSettingsTabData],
+  );
+
+  const handleSelectSettingsTab = useCallback(
+    (tab: SettingsTab) => {
+      setSettingsActiveTab(tab);
+      loadSettingsTabData(tab);
+    },
+    [loadSettingsTabData],
   );
 
   const handleOpenSettings = useCallback(() => {
@@ -771,6 +837,7 @@ export function useDeskModals({
   const handleRestoreBackup = useCallback(
     async (bundle: Record<string, unknown>) => {
       await ailoraApi.restoreBackup(bundle);
+      settingsTabFetchedAtRef.current.clear();
       await hydrateDeskData();
       await refreshPluginsMcpAndAuth();
     },
@@ -787,6 +854,7 @@ export function useDeskModals({
     }) => {
       const res = await ailoraApi.restoreBackupArchive(input);
       if (!input.dryRun) {
+        settingsTabFetchedAtRef.current.clear();
         await hydrateDeskData();
         const [bp] = await Promise.all([
           ailoraApi.previewBackup().catch(() => null),
@@ -824,6 +892,7 @@ export function useDeskModals({
       setLatestRunnerPairing(null);
       setUsageBreakdown(null);
       setUsageLoading(false);
+      settingsTabFetchedAtRef.current.clear();
       setSettingsOpen(false);
       await hydrateDeskData('thread_main');
     },
@@ -845,6 +914,7 @@ export function useDeskModals({
     settingsOpen,
     setSettingsOpen,
     settingsInitialTab,
+    settingsActiveTab,
     openDocKey,
     setOpenDocKey,
     receiptMessageId,
@@ -865,6 +935,7 @@ export function useDeskModals({
     latestRunnerPairing,
 
     handleOpenSettingsTab,
+    handleSelectSettingsTab,
     handleOpenSettings,
     handleOpenVoiceSettings,
     handleRunSearch,

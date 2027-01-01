@@ -28,10 +28,12 @@ import {
 import {
   buildRangedFileResponse,
   buildRawFileSecurityHeaders,
+  RAW_FILE_ISOLATION_CSP,
   resolveSafeDataPath,
   purgeUnreferencedLibraryPaths,
   resolveUploadExt,
 } from '../library-fs.js';
+import { extractOrLoadLibraryPoster, isVideoLibraryItem } from '../../config/library-poster.js';
 import { buildOfficeOrTextPreview, MAX_OFFICE_INPUT_BYTES } from '../office-preview.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
@@ -826,6 +828,84 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       item: publicLibraryItem(result.item),
       revision: result.revision ? publicLibraryRevision(result.revision) : null,
       revision_count: result.revision_count,
+    });
+  });
+
+  app.get('/api/library/:id/poster', async (c) => {
+    const id = parseLibraryItemId(c.req.param('id'));
+    const item = deps.db
+      .prepare(
+        'SELECT id, mime_type, storage_path, content_hash, presentation_surface FROM library_items WHERE id = ? AND deleted_at IS NULL',
+      )
+      .get(id) as
+      | {
+          id: string;
+          mime_type: string;
+          storage_path: string;
+          content_hash: string;
+          presentation_surface: string;
+        }
+      | undefined;
+    if (!item) throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+    if (
+      item.presentation_surface === 'app_bundle' ||
+      !isVideoLibraryItem(item.mime_type, item.storage_path)
+    ) {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'cache-control': 'private, max-age=3600',
+          'x-content-type-options': 'nosniff',
+        },
+      });
+    }
+
+    const poster = await extractOrLoadLibraryPoster({
+      dataDir: workspaceDataDir,
+      itemId: item.id,
+      contentHash: item.content_hash,
+      storagePath: item.storage_path,
+      mimeType: item.mime_type,
+    });
+    if (poster.kind !== 'ok') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'cache-control': 'private, max-age=300',
+          'x-content-type-options': 'nosniff',
+        },
+      });
+    }
+
+    const ifNoneMatch = c.req.header('if-none-match');
+    if (
+      ifNoneMatch &&
+      ifNoneMatch
+        .split(',')
+        .map((part) => part.trim())
+        .some((tag) => tag === poster.etag || tag === `W/${poster.etag}` || tag === '*')
+    ) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          etag: poster.etag,
+          'cache-control': 'private, max-age=86400, immutable',
+          'x-content-type-options': 'nosniff',
+        },
+      });
+    }
+
+    return new Response(new Uint8Array(poster.bytes), {
+      status: 200,
+      headers: {
+        'content-type': poster.mimeType,
+        'content-length': String(poster.bytes.byteLength),
+        etag: poster.etag,
+        'cache-control': 'private, max-age=86400, immutable',
+        'content-security-policy': RAW_FILE_ISOLATION_CSP,
+        'x-content-type-options': 'nosniff',
+        'x-frame-options': 'DENY',
+      },
     });
   });
 

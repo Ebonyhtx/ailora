@@ -27,6 +27,7 @@
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "check:foundation": "node scripts/check-foundation.mjs",
     "check:agents-docs": "node scripts/check-agents-docs.mjs --self-test && node scripts/check-agents-docs.mjs",
+    "check:self-handbook": "node scripts/check-self-handbook.mjs --self-test && node scripts/check-self-handbook.mjs",
     "check:i18n": "node scripts/check-i18n.mjs",
     "check:adr": "node scripts/check-adr-index.mjs",
     "generate:theme-css": "node scripts/generate-theme-css.mjs",

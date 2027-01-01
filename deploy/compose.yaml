@@ -252,7 +252,22 @@ services:
     image: cloudflare/cloudflared:latest
     profiles: ['tunnel']
     restart: unless-stopped
-    command: ['tunnel', '--no-autoupdate', 'run']
+    # Prefer auto/QUIC negotiation (UDP 7844) over forced `--protocol http2` to avoid
+    # TCP head-of-line blocking on WAN links (ADR-0124). Set CLOUDFLARED_PROTOCOL=http2
+    # only if outbound UDP 7844 is blocked; see deploy/cloudflared.yml.example for
+    # origin keepalive tuning on locally managed named tunnels.
+    command:
+      [
+        'tunnel',
+        '--no-autoupdate',
+        '--protocol',
+        '${CLOUDFLARED_PROTOCOL:-auto}',
+        '--grace-period',
+        '30s',
+        '--retries',
+        '5',
+        'run',
+      ]
     environment:
       - TUNNEL_TOKEN=${CLOUDFLARED_TOKEN}
     networks:

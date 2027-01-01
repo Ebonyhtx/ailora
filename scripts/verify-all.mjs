@@ -25,6 +25,7 @@ const CORE_CHECKS = [
   { name: 'boundaries', cmd: NODE, args: ['scripts/check-boundaries.mjs'] },
   { name: 'foundation', cmd: NODE, args: ['scripts/check-foundation.mjs'] },
   { name: 'agents-docs', cmd: NODE, args: ['scripts/check-agents-docs.mjs'] },
+  { name: 'self-handbook', cmd: NODE, args: ['scripts/check-self-handbook.mjs'] },
   { name: 'i18n', cmd: NODE, args: ['scripts/check-i18n.mjs'] },
   { name: 'ui-primitives', cmd: NODE, args: ['scripts/check-ui-primitives.mjs'] },
   { name: 'design-tokens', cmd: NODE, args: ['scripts/check-design-tokens.mjs'] },
@@ -42,6 +43,11 @@ const SELF_TESTS = [
     name: 'agents-docs:self-test',
     cmd: NODE,
     args: ['scripts/check-agents-docs.mjs', '--self-test'],
+  },
+  {
+    name: 'self-handbook:self-test',
+    cmd: NODE,
+    args: ['scripts/check-self-handbook.mjs', '--self-test'],
   },
   { name: 'i18n:self-test', cmd: NODE, args: ['scripts/check-i18n.mjs', '--self-test'] },
   {

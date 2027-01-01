@@ -1,8 +1,9 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 
 import type { ThemePreference } from '@ailora/design-tokens';
 import type { CopyBundle } from '../lib/i18n.js';
 import { getSettingsCopy } from '../lib/copy/settings-bundle.js';
+import { lazyWithRetry } from '../lib/lazy-surface.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';
 import type {
   ApiProtocol,
@@ -54,23 +55,26 @@ import { Empty } from './ui/Empty.js';
 import { SurfaceFallback } from './ui/SurfaceFallback.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 
-const DeviceDataSection = lazy(() =>
+export const prefetchModelsSection = () => import('./settings/ModelsSection.js');
+export const prefetchUsageSection = () => import('./settings/UsageSection.js');
+
+const DeviceDataSection = lazyWithRetry(() =>
   import('./settings/DeviceDataSection.js').then((module) => ({
     default: module.DeviceDataSection,
   })),
 );
-const ModelsSection = lazy(() =>
-  import('./settings/ModelsSection.js').then((module) => ({ default: module.ModelsSection })),
+const ModelsSection = lazyWithRetry(() =>
+  prefetchModelsSection().then((module) => ({ default: module.ModelsSection })),
 );
-const SecuritySection = lazy(() =>
+const SecuritySection = lazyWithRetry(() =>
   import('./settings/SecuritySection.js').then((module) => ({
     default: module.SecuritySection,
   })),
 );
-const UsageSection = lazy(() =>
-  import('./settings/UsageSection.js').then((module) => ({ default: module.UsageSection })),
+const UsageSection = lazyWithRetry(() =>
+  prefetchUsageSection().then((module) => ({ default: module.UsageSection })),
 );
-const PluginsSection = lazy(() =>
+const PluginsSection = lazyWithRetry(() =>
   import('./settings/PluginsSection.js').then((module) => ({ default: module.PluginsSection })),
 );
 import { filterSettingsTabs, type SettingsTabId } from './settings/search-index.js';
@@ -80,6 +84,7 @@ export type { SettingsTabId };
 export interface SettingsDialogProps {
   readonly open: boolean;
   readonly initialTab?: SettingsTabId | undefined;
+  readonly onActiveTabChange?: ((tab: SettingsTabId) => void) | undefined;
   readonly copy: CopyBundle;
   readonly themePref: ThemePreference;
   readonly locale: LocaleCode;
@@ -301,6 +306,7 @@ export interface SettingsDialogProps {
 export function SettingsDialog({
   open,
   initialTab,
+  onActiveTabChange,
   copy,
   themePref,
   locale,
@@ -436,6 +442,7 @@ export function SettingsDialog({
   const selectTab = (tab: SettingsTabId) => {
     setNotice(null);
     setActiveTab(tab);
+    onActiveTabChange?.(tab);
     setVisitedTabs((prev) => {
       if (prev.has(tab)) return prev;
       const next = new Set(prev);

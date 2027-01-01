@@ -1,0 +1,37 @@
+# Ailora Cloudflare Tunnel Configuration Template (ADR-0124 WS6)
+#
+# Copy to `/etc/cloudflared/config.yml` (systemd) or mount into the `cloudflared`
+# Compose service when using a locally managed named tunnel.
+#
+# Transport guidance:
+# - Prefer `protocol: auto` (negotiates QUIC over UDP 7844 first and falls back to
+#   HTTP/2 automatically) instead of forcing `http2`, which suffers from TCP
+#   head-of-line blocking on lossy WAN links and stalls lazy UI chunk loads.
+# - Only pin `protocol: http2` if your VPS firewall or ISP permanently blocks
+#   outbound UDP port 7844.
+
+tunnel: <REPLACE_WITH_TUNNEL_UUID>
+credentials-file: /etc/cloudflared/<REPLACE_WITH_TUNNEL_UUID>.json
+
+# Auto-negotiate QUIC (UDP 7844) with automatic fallback to HTTP/2 when UDP is blocked.
+protocol: auto
+edge-ip-version: auto
+grace-period: 30s
+retries: 5
+
+originRequest:
+  # Keep pooled loopback connections warm between cloudflared and ailora-core.
+  connectTimeout: 10s
+  tcpKeepAlive: 30s
+  keepAliveTimeout: 90s
+  keepAliveConnections: 100
+  noHappyEyeballs: false
+  # Keep local origin HTTP/1.1 for seamless WebSocket (/ws, /ws/voice, /ws/runner,
+  # /ws/browser/*, /browser-bridge) upgrades.
+  http2Origin: false
+  disableChunkedEncoding: false
+
+ingress:
+  - hostname: ailora.example.com
+    service: http://127.0.0.1:8080
+  - service: http_status:404

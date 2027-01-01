@@ -23,21 +23,17 @@ Use this playbook for interactive micro-apps, dashboards, calculators, trackers,
    - Design a responsive, full-bleed `100dvh` layout that uses the full viewport cleanly on desktop and mobile; only reference optional `--ailora-host-*` CSS variables if the user explicitly asks to match Ailora's host appearance.
    - Leave comfortable top-left and top-right corner breathing space (~52–56px) in full-bleed headers and toolbars so floating host micro-capsules never crowd top-corner app controls.
    - Preserve `:focus-visible` outlines and WCAG text contrast `>= 4.5:1`. Use inline SVG with `currentColor` for UI icons (no emoji icons). Keep real interactive controls with clear empty/loaded states.
-5. **Publish payload & icon craft**: publish via `finish` using `publish_boards`:
+5. **Publish payload & icon craft**: publish via `publish({ kind: "app", ... })`:
 
 ```json
 {
-  "summary": "One or two natural sentences for the user about what is ready.",
-  "publish_boards": [
-    {
-      "deliverable_key": "app",
-      "html_path": "apps/app/index.html",
-      "title": "App title",
-      "summary": "Short one-line card summary",
-      "app_mode": "interactive",
-      "app_icon": { "glyph": "timer", "tone": "celadon", "finish": "paper" }
-    }
-  ]
+  "kind": "app",
+  "deliverable_key": "app",
+  "html_path": "apps/app/index.html",
+  "title": "App title",
+  "summary": "Short one-line card summary",
+  "app_mode": "interactive",
+  "app_icon": { "glyph": "timer", "tone": "celadon", "finish": "paper" }
 }
 ```
 

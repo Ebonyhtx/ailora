@@ -3,6 +3,8 @@ const CACHE_VERSION = '__AILORA_PRECACHE_VERSION__';
 const PRECACHE_URLS = ['__AILORA_PRECACHE_URLS__'];
 const CACHE_PREFIX = 'ailora-shell-';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
+// Bounded timeout for WAN fetches so hung links never freeze boot or lazy surface loads (ADR-0124).
+const FETCH_TIMEOUT_MS = 14000;
 // Only Vite-emitted top-level hashed assets are immutable; static media folders use
 // stale-while-revalidate while unhashed entry documents revalidate on install and fetch.
 const IMMUTABLE_ASSET_RE = /^\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/i;
@@ -16,6 +18,52 @@ const SWR_ASSET_PREFIXES = [
 
 function isSwrAssetPath(pathname) {
   return SWR_ASSET_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
+function getContentType(response) {
+  if (!response || !response.headers || typeof response.headers.get !== 'function') {
+    return '';
+  }
+  return String(response.headers.get('content-type') || '').toLowerCase();
+}
+
+function isHtmlResponse(response) {
+  const ct = getContentType(response);
+  return ct.includes('text/html') || ct.includes('application/xhtml+xml');
+}
+
+function isCacheableBasicResponse(response) {
+  if (!response) return false;
+  if (response.type === 'opaqueredirect') return false;
+  return Boolean(response.ok && response.type === 'basic');
+}
+
+function isCacheableAssetResponse(response) {
+  if (!isCacheableBasicResponse(response)) return false;
+  if (isHtmlResponse(response)) return false;
+  return true;
+}
+
+function fetchWithTimeout(request, init, timeoutMs = FETCH_TIMEOUT_MS) {
+  if (typeof AbortController !== 'function' || typeof setTimeout !== 'function') {
+    return init !== undefined ? fetch(request, init) : fetch(request);
+  }
+  const controller = new AbortController();
+  const timerId = setTimeout(() => {
+    try {
+      controller.abort();
+    } catch {
+      // Ignore already-aborted controllers.
+    }
+  }, timeoutMs);
+  const fetchInit = init ? { ...init, signal: controller.signal } : { signal: controller.signal };
+  return Promise.resolve()
+    .then(() => fetch(request, fetchInit))
+    .finally(() => {
+      if (typeof clearTimeout === 'function') {
+        clearTimeout(timerId);
+      }
+    });
 }
 
 function createPrecacheRequest(url) {
@@ -57,12 +105,31 @@ self.addEventListener('activate', (event) => {
 async function cacheFirst(request) {
   const cache = await caches.open(CACHE_NAME);
   const cached = await cache.match(request);
-  if (cached) return cached;
-  const response = await fetch(request);
-  if (response.ok && response.type === 'basic') {
-    await cache.put(request, response.clone()).catch(() => undefined);
+  if (cached && isCacheableAssetResponse(cached)) {
+    return cached;
   }
-  return response;
+  if (cached && typeof cache.delete === 'function') {
+    await cache.delete(request).catch(() => undefined);
+  }
+  try {
+    const response = await fetchWithTimeout(request);
+    // Strictly refuse caching opaque redirects, non-2xx errors, or HTML auth-redirect pages
+    // (such as Cloudflare Access login redirects) for immutable JS/CSS/font bundles.
+    if (
+      !response ||
+      response.type === 'opaqueredirect' ||
+      !response.ok ||
+      isHtmlResponse(response)
+    ) {
+      return Response.error();
+    }
+    if (isCacheableAssetResponse(response)) {
+      await cache.put(request, response.clone()).catch(() => undefined);
+    }
+    return response;
+  } catch {
+    return Response.error();
+  }
 }
 
 function staleWhileRevalidate(request, event) {
@@ -77,15 +144,15 @@ function staleWhileRevalidate(request, event) {
     try {
       const cache = await caches.open(CACHE_NAME);
       const cached = await cache.match(request);
-      if (cached) {
+      if (cached && isCacheableAssetResponse(cached)) {
         void (async () => {
           try {
-            const response = await fetch(request, { cache: 'no-cache' });
-            if (response.ok && response.type === 'basic') {
+            const response = await fetchWithTimeout(request, { cache: 'no-cache' });
+            if (isCacheableAssetResponse(response)) {
               await cache.put(request, response.clone());
             }
           } catch {
-            // Silently ignore offline / background refresh failures.
+            // Silently ignore offline / timeout / background refresh failures.
           } finally {
             resolveRefresh();
           }
@@ -93,8 +160,11 @@ function staleWhileRevalidate(request, event) {
         return cached;
       }
       try {
-        const response = await fetch(request);
-        if (response.ok && response.type === 'basic') {
+        const response = await fetchWithTimeout(request);
+        if (!response || response.type === 'opaqueredirect' || isHtmlResponse(response)) {
+          return Response.error();
+        }
+        if (isCacheableAssetResponse(response)) {
           await cache.put(request, response.clone()).catch(() => {});
         }
         return response;
@@ -110,17 +180,32 @@ function staleWhileRevalidate(request, event) {
   })();
 }
 
-async function networkFirst(request, fallbackUrl) {
+async function networkFirst(request, fallbackUrl, options) {
+  const rejectHtmlAsset = Boolean(options && options.rejectHtmlAsset);
   const cache = await caches.open(CACHE_NAME);
   try {
-    const response = await fetch(request, { cache: 'no-cache' });
-    if (response.ok && response.type === 'basic') {
+    const response = await fetchWithTimeout(request, { cache: 'no-cache' });
+    if (
+      !response ||
+      response.type === 'opaqueredirect' ||
+      (rejectHtmlAsset && (!response.ok || isHtmlResponse(response)))
+    ) {
+      const cached = await cache.match(request);
+      if (cached && (!rejectHtmlAsset || isCacheableAssetResponse(cached))) {
+        return cached;
+      }
+      return Response.error();
+    }
+    const cacheable = rejectHtmlAsset
+      ? isCacheableAssetResponse(response)
+      : isCacheableBasicResponse(response);
+    if (cacheable) {
       await cache.put(request, response.clone()).catch(() => undefined);
     }
     return response;
   } catch {
     const cached = await cache.match(request);
-    if (cached) return cached;
+    if (cached && (!rejectHtmlAsset || isCacheableAssetResponse(cached))) return cached;
     if (fallbackUrl) {
       const fallback = await cache.match(fallbackUrl);
       if (fallback) return fallback;
@@ -161,7 +246,7 @@ self.addEventListener('fetch', (event) => {
     } else if (isSwrAssetPath(url.pathname)) {
       event.respondWith(staleWhileRevalidate(request, event));
     } else {
-      event.respondWith(networkFirst(request));
+      event.respondWith(networkFirst(request, undefined, { rejectHtmlAsset: true }));
     }
     return;
   }
