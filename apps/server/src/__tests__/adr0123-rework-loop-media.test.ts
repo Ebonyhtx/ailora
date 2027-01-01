@@ -1755,7 +1755,10 @@ describe('ADR-0123 secondary-review rework (Workstream 2: loop, media, prompts, 
 
     const roles = ctx.modelMessages.map((m) => m.role);
     expect(roles).toEqual(['user', 'assistant', 'user', 'assistant', 'user']);
-    expect(String(ctx.modelMessages[1]?.content)).toContain('[executed_tools: spawn_subagent]');
+    // Never inject synthetic bracket prefixes into assistant history text (models imitate them
+    // instead of invoking real tools), while strictly separating async wakeup turns.
+    expect(String(ctx.modelMessages[1]?.content)).not.toContain('[executed_tools:');
+    expect(String(ctx.modelMessages[1]?.content)).toContain('已派发 browser 子代理');
     expect(String(ctx.modelMessages[2]?.content)).toContain(
       '[internal_event: subagent_message received in main inbox]',
     );

@@ -1547,18 +1547,6 @@ export function loadTurnAgentContext(
         rawTurnSource === 'subagent_wakeup' || rawTurnSource === 'routine_event'
           ? rawTurnSource
           : undefined;
-      const rawToolTrace = parsedAssistantContent?.['tool_trace'];
-      const toolTrace = Array.isArray(rawToolTrace)
-        ? rawToolTrace
-            .filter(
-              (entry): entry is string => typeof entry === 'string' && entry.trim().length > 0,
-            )
-            .slice(0, 12)
-        : [];
-      const annotatedDisplayText =
-        toolTrace.length > 0
-          ? `[executed_tools: ${toolTrace.join(', ')}]\n${displayText}`
-          : displayText;
       historyTextLines.push(
         `Ailora: ${historyQuoteLine ? `${historyQuoteLine} ` : ''}${refSummary}${displayText}`,
       );
@@ -1571,13 +1559,11 @@ export function loadTurnAgentContext(
               ? '[internal_event: subagent_message received in main inbox]'
               : '[internal_event: routine_event received in main inbox]',
         });
-        modelMessages.push({ role: 'assistant', content: annotatedDisplayText });
+        modelMessages.push({ role: 'assistant', content: displayText });
       } else if (prev && prev.role === 'assistant' && typeof prev.content === 'string') {
-        prev.content = prev.content
-          ? `${prev.content}\n${annotatedDisplayText}`
-          : annotatedDisplayText;
+        prev.content = prev.content ? `${prev.content}\n${displayText}` : displayText;
       } else {
-        modelMessages.push({ role: 'assistant', content: annotatedDisplayText });
+        modelMessages.push({ role: 'assistant', content: displayText });
       }
     }
   }
