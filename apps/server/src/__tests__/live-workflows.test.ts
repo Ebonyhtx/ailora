@@ -1294,7 +1294,6 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
     vault.create('doc-tool-master-key');
     vault.setSecret('cred://openai', 'sk-test-doc-tool');
 
-    let providerOptsAttempted = 0;
     let streamStep = 0;
     const gateway = new ModelGateway({
       db,
@@ -1325,10 +1324,11 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       resolveLanguageModel: (route) =>
         new MockLanguageModelV4({
           doGenerate: async (opts) => {
-            if (route.modelId === 'reasoning-proxy' && opts.providerOptions !== undefined) {
-              providerOptsAttempted += 1;
+            const oaiOpts = (opts.providerOptions?.['openai'] ??
+              opts.providerOptions?.['openaiCompatible']) as Record<string, unknown> | undefined;
+            if (route.modelId === 'reasoning-proxy' && oaiOpts?.['promptCacheKey'] !== undefined) {
               throw new APICallError({
-                message: 'Unsupported reasoning_effort parameter',
+                message: 'Unsupported prompt_cache_key parameter',
                 url: 'https://api.example.com/v1/chat/completions',
                 requestBodyValues: {},
                 statusCode: 400,
@@ -1460,12 +1460,12 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(trivialRes.extractedClaims).toHaveLength(0);
       expect(llmCalledForTrivial).toBe(false);
 
-      // 4. Explicit provider-rejected reasoning field is stripped per call, never poisoning
-      // subsequent calls' user-authoritative reasoning configuration (ADR-0075).
+      // 4. Non-reasoning unfit fields (e.g. prompt_cache_key) retry once cleanly, while
+      // user-configured / model-default reasoning_effort NEVER silently downgrades on HTTP 400 (ADR-0123).
       await steward.flushPendingExtractions('thread_main');
       await new Promise((r) => setTimeout(r, 25));
-      expect(providerOptsAttempted).toBeGreaterThanOrEqual(1);
-      let freshOptsAttempted = 0;
+      let freshReasoningAttempts = 0;
+      let freshCacheKeyAttempts = 0;
       const freshGateway = new ModelGateway({
         db,
         vault,
@@ -1482,14 +1482,38 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
               outputCostPer1M: 0,
             },
           ],
+          balanced: [
+            {
+              provider: 'openai',
+              apiProtocol: 'openai_responses',
+              modelId: 'gpt-4o',
+              credentialHandle: 'cred://openai',
+              capabilities: { promptCaching: true },
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+          ],
         },
-        resolveLanguageModel: () =>
+        resolveLanguageModel: (route) =>
           new MockLanguageModelV4({
             doGenerate: async (opts) => {
-              if (opts.providerOptions !== undefined) {
-                freshOptsAttempted += 1;
+              if (route.modelId === 'reasoning-proxy-fresh') {
+                freshReasoningAttempts += 1;
                 throw new APICallError({
                   message: 'Unsupported reasoning_effort parameter',
+                  url: 'https://api.example.com/v1/chat/completions',
+                  requestBodyValues: {},
+                  statusCode: 400,
+                  responseHeaders: {},
+                  isRetryable: false,
+                });
+              }
+              const oaiOpts = (opts.providerOptions?.['openai'] ??
+                opts.providerOptions?.['openaiCompatible']) as Record<string, unknown> | undefined;
+              if (oaiOpts?.['promptCacheKey'] !== undefined) {
+                freshCacheKeyAttempts += 1;
+                throw new APICallError({
+                  message: 'Unsupported prompt_cache_key parameter',
                   url: 'https://api.example.com/v1/chat/completions',
                   requestBodyValues: {},
                   statusCode: 400,
@@ -1509,24 +1533,40 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
             },
           }),
       });
-      const fallbackRes1 = await freshGateway.generateText({
-        tier: 'fast_cheap',
-        scenario: 'steward',
-        plane: 'steward',
-        traceId: 'tr_400_1',
-        prompt: 'Test 400 fallback first call',
+      await expect(
+        freshGateway.generateText({
+          tier: 'fast_cheap',
+          scenario: 'steward',
+          plane: 'steward',
+          traceId: 'tr_400_reasoning',
+          prompt: 'Test 400 reasoning fidelity fail-closed',
+        }),
+      ).rejects.toMatchObject({
+        code: 'ERR_LLM_INVALID',
+        details: { reason: 'reasoning_effort_unsupported' },
       });
-      expect(freshOptsAttempted).toBe(1);
+      expect(freshReasoningAttempts).toBe(1);
+
+      const fallbackRes1 = await freshGateway.generateText({
+        tier: 'balanced',
+        scenario: 'dialogue',
+        plane: 'interaction',
+        traceId: 'tr_400_cache_1',
+        cacheKey: 'cache-key-1',
+        prompt: 'Test 400 non-reasoning unfit-field fallback first call',
+      });
+      expect(freshCacheKeyAttempts).toBe(1);
       expect(fallbackRes1.text).toBe('[]');
 
       const fallbackRes2 = await freshGateway.generateText({
-        tier: 'fast_cheap',
-        scenario: 'steward',
-        plane: 'steward',
-        traceId: 'tr_400_2',
-        prompt: 'Test cached self-healing second call',
+        tier: 'balanced',
+        scenario: 'dialogue',
+        plane: 'interaction',
+        traceId: 'tr_400_cache_2',
+        cacheKey: 'cache-key-2',
+        prompt: 'Test cached unfit-field persistence second call',
       });
-      expect(freshOptsAttempted).toBe(2);
+      expect(freshCacheKeyAttempts).toBe(1);
       expect(fallbackRes2.text).toBe('[]');
 
       // 5. MEMORY.md projects core claims in chronological ascending order for KV prefix stability
