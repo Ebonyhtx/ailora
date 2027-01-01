@@ -1623,7 +1623,7 @@ describe('ADR-0123 secondary-review rework (Workstream 2: loop, media, prompts, 
       approvalGate: new ApprovalGate(h.db),
       preapprovalStore: new PreapprovalStore(h.db),
       sandboxAvailable: false,
-      deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir),
+      deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => h.wsHub.flushPendingEvents()),
       abortSignal: new AbortController().signal,
       drainSteers: () => [],
     };
