@@ -1173,7 +1173,10 @@ describe('ADR-0123 Pillar 4: 4 built-in subagent templates + custom `<slug>.md` 
         EXEC_OPTS('tc_mcp_list'),
       )) as { ok: boolean; tools: McpToolDescriptor[] };
       expect(mcpListRes.ok).toBe(true);
-      expect(mcpListRes.tools.map((t) => t.name)).toEqual(['search_docs']);
+      expect(mcpListRes.tools).toHaveLength(1);
+      expect(mcpListRes.tools[0]!.name).toContain('search_docs');
+      expect(mcpListRes.tools[0]!.name).toContain('<external_data ');
+      expect(mcpListRes.tools[0]!.name).toContain('trust="untrusted"');
 
       const mcpReadOnlyCall = (await research8['mcp']!.execute!(
         { action: 'call', server: 'docs', tool: 'search_docs', args: {} },

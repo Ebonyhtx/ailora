@@ -1601,8 +1601,11 @@ export async function prepareSubagentGitWorktree(input: {
   }
 
   const branchName = input.branch?.trim() || `subagent/${allocated.dirName}`;
-  if (!isSafeGitBranchName(branchName)) {
-    throw new AiloraError('ERR_VALIDATION', `Invalid subagent worktree branch "${branchName}"`);
+  if (!branchName.startsWith('subagent/') || !isSafeGitBranchName(branchName)) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Invalid subagent worktree branch "${branchName}" (must start with "subagent/")`,
+    );
   }
   const baseRef = input.baseRef?.trim() || null;
   if (baseRef !== null && !isSafeGitRef(baseRef)) {
@@ -1647,10 +1650,15 @@ export async function prepareSubagentGitWorktree(input: {
 
 /**
  * Cleanly removes a subagent Git worktree created by `prepareSubagentGitWorktree`, prunes stale
- * worktree admin metadata, optionally deletes the subagent branch, and removes the active marker
- * so Steward housekeeping can later reclaim the run directory.
+ * worktree admin metadata, optionally deletes the `subagent/`-prefixed branch, and removes the
+ * active marker so Steward housekeeping can later reclaim the run directory.
+ *
+ * Security (BLOCK-3): Host-trusted `repoDir`/`worktreeAbs`/`branch` persisted in SQLite
+ * `run_context` are authoritative; sandbox-writable `.ailora-worktree.json` is NEVER trusted
+ * for worktree path, external repo paths, symlink targets, or non-`subagent/` branches.
  */
 export async function cleanupSubagentGitWorktree(input: {
+  readonly dataDir?: string | undefined;
   readonly repoDir?: string | undefined;
   readonly worktreeAbs?: string | undefined;
   readonly runDirAbs?: string | undefined;
@@ -1664,60 +1672,206 @@ export async function cleanupSubagentGitWorktree(input: {
   readonly removedMarker: boolean;
   readonly error?: string | undefined;
 }> {
+  const failCleanup = (error: string) => ({
+    ok: false,
+    removedWorktree: false,
+    deletedBranch: false,
+    removedMarker: false,
+    error,
+  });
+
   const runDirAbs = input.runDirAbs
     ? resolve(input.runDirAbs)
     : input.worktreeAbs
       ? dirname(resolve(input.worktreeAbs))
       : undefined;
+
+  let workspaceRootAbs: string;
+  let runsRootAbs: string;
+  if (input.dataDir) {
+    workspaceRootAbs = resolve(input.dataDir, 'workspace');
+    runsRootAbs = join(workspaceRootAbs, 'runs');
+  } else if (runDirAbs) {
+    const candidateRunsRoot = dirname(runDirAbs);
+    const candidateWorkspaceRoot = dirname(candidateRunsRoot);
+    if (
+      basename(candidateRunsRoot) !== 'runs' ||
+      basename(candidateWorkspaceRoot) !== 'workspace'
+    ) {
+      return failCleanup(
+        'Refusing worktree cleanup outside "<dataDir>/workspace/runs/" (supply dataDir or a valid workspace/runs path)',
+      );
+    }
+    runsRootAbs = candidateRunsRoot;
+    workspaceRootAbs = candidateWorkspaceRoot;
+  } else {
+    return failCleanup('dataDir or runDirAbs/worktreeAbs inside workspace/runs is required');
+  }
+
+  // Validate workspace root & runs root themselves via lstatSync + realpathSync
+  try {
+    const wsStat = lstatSync(workspaceRootAbs);
+    if (wsStat.isSymbolicLink() || !wsStat.isDirectory()) {
+      return failCleanup('Workspace root is not a real directory');
+    }
+    const runsStat = lstatSync(runsRootAbs);
+    if (runsStat.isSymbolicLink() || !runsStat.isDirectory()) {
+      return failCleanup('Workspace runs root is not a real directory');
+    }
+    assertNoSymlinkPathWithinRoot(workspaceRootAbs, runsRootAbs, 'ERR_AUTH_FORBIDDEN');
+  } catch (err) {
+    return failCleanup(
+      err instanceof Error ? err.message : 'Unable to verify workspace roots for worktree cleanup',
+    );
+  }
+
+  // NEVER trust `marker.worktree_path`: worktree path must come solely from caller or `<runDirAbs>/wt`.
+  const effectiveWorktreeAbs = input.worktreeAbs
+    ? resolve(input.worktreeAbs)
+    : runDirAbs
+      ? join(runDirAbs, 'wt')
+      : undefined;
+  if (!effectiveWorktreeAbs) {
+    return failCleanup('worktreeAbs or runDirAbs is required');
+  }
+
+  // Enforce strict containment of `effectiveWorktreeAbs` strictly inside `<dataDir>/workspace/runs/`.
+  try {
+    assertNoSymlinkPathWithinRoot(workspaceRootAbs, effectiveWorktreeAbs, 'ERR_AUTH_FORBIDDEN');
+    assertNoSymlinkPathWithinRoot(runsRootAbs, effectiveWorktreeAbs, 'ERR_AUTH_FORBIDDEN');
+  } catch (err) {
+    return failCleanup(
+      err instanceof Error ? err.message : 'Worktree path escapes workspace/runs boundary',
+    );
+  }
+  const relWorktreeFromRuns = relative(runsRootAbs, effectiveWorktreeAbs);
+  if (
+    !relWorktreeFromRuns ||
+    relWorktreeFromRuns === '.' ||
+    relWorktreeFromRuns === '..' ||
+    relWorktreeFromRuns.startsWith('../') ||
+    relWorktreeFromRuns.startsWith('..\\') ||
+    isAbsolute(relWorktreeFromRuns)
+  ) {
+    return failCleanup('Worktree path must be strictly inside workspace/runs/');
+  }
+
   const markerPath = runDirAbs ? join(runDirAbs, SUBAGENT_WORKTREE_MARKER_FILE) : undefined;
-  let marker: SubagentGitWorktreeMarker | null = null;
-  if (markerPath && existsSync(markerPath)) {
+  const hasTrustedRepoInput = typeof input.repoDir === 'string' && input.repoDir.trim().length > 0;
+
+  let untrustedMarker: SubagentGitWorktreeMarker | null = null;
+  if (!hasTrustedRepoInput && markerPath && existsSync(markerPath)) {
     try {
+      assertNoSymlinkPathWithinRoot(runsRootAbs, markerPath, 'ERR_AUTH_FORBIDDEN');
       const st = lstatSync(markerPath);
       if (!st.isSymbolicLink() && st.isFile()) {
-        marker = JSON.parse(readFileSync(markerPath, 'utf8')) as SubagentGitWorktreeMarker;
+        untrustedMarker = JSON.parse(readFileSync(markerPath, 'utf8')) as SubagentGitWorktreeMarker;
       }
     } catch {
-      marker = null;
+      untrustedMarker = null;
     }
   }
 
-  const effectiveRepoDir = input.repoDir
-    ? resolve(input.repoDir)
-    : marker?.repo_dir
-      ? resolve(marker.repo_dir)
+  const effectiveRepoDir = hasTrustedRepoInput
+    ? resolve(input.repoDir!)
+    : untrustedMarker?.repo_dir
+      ? resolve(untrustedMarker.repo_dir)
       : undefined;
-  const effectiveWorktreeAbs = input.worktreeAbs
-    ? resolve(input.worktreeAbs)
-    : marker?.worktree_path
-      ? resolve(marker.worktree_path)
-      : runDirAbs
-        ? join(runDirAbs, 'wt')
-        : undefined;
-  const effectiveBranch = input.branch ?? marker?.branch;
+  let effectiveBranch = hasTrustedRepoInput
+    ? input.branch?.trim() || undefined
+    : input.branch?.trim() || untrustedMarker?.branch?.trim() || undefined;
 
-  if (!effectiveRepoDir || !effectiveWorktreeAbs) {
-    return {
-      ok: false,
-      removedWorktree: false,
-      deletedBranch: false,
-      removedMarker: false,
-      error: 'repoDir and worktreeAbs (or runDirAbs with worktree marker) are required',
-    };
+  if (!effectiveRepoDir) {
+    return failCleanup('repoDir (from trusted run metadata) is required for worktree cleanup');
+  }
+
+  // Enforce strict containment of `effectiveRepoDir` inside `<dataDir>/workspace/` (no symlinks,
+  // no external host repos, and verified `git rev-parse --show-toplevel` realpath inside workspace).
+  let repoReal: string;
+  try {
+    assertNoSymlinkPathWithinRoot(workspaceRootAbs, effectiveRepoDir, 'ERR_AUTH_FORBIDDEN');
+    const repoStat = lstatSync(effectiveRepoDir);
+    if (repoStat.isSymbolicLink() || !repoStat.isDirectory()) {
+      return failCleanup('Worktree repository directory is not a real directory');
+    }
+    const workspaceReal = realpathSync(workspaceRootAbs);
+    const resolvedRepoReal = realpathSync(effectiveRepoDir);
+    assertNoSymlinkPathWithinRoot(workspaceReal, resolvedRepoReal, 'ERR_AUTH_FORBIDDEN');
+    const topLevel = await execGit(resolvedRepoReal, ['rev-parse', '--show-toplevel']);
+    if (!topLevel.ok || !topLevel.stdout.trim()) {
+      return failCleanup(
+        `Worktree repository path is not a valid Git repository: ${topLevel.error ?? topLevel.stderr}`,
+      );
+    }
+    repoReal = realpathSync(topLevel.stdout.trim());
+    assertNoSymlinkPathWithinRoot(workspaceReal, repoReal, 'ERR_AUTH_FORBIDDEN');
+  } catch (err) {
+    return failCleanup(
+      err instanceof Error ? err.message : 'Repository path escapes workspace boundary',
+    );
+  }
+
+  // When falling back to untrusted marker metadata (caller did not pass SQLite-trusted repoDir),
+  // cross-check against `git -C <repoReal> worktree list --porcelain` so a forged marker inside
+  // the sandbox can never target an unrelated repository or branch even inside workspace/.
+  if (!hasTrustedRepoInput) {
+    const wtList = await execGit(repoReal, ['worktree', 'list', '--porcelain']);
+    if (!wtList.ok) {
+      return failCleanup('Unable to verify worktree ownership against target repository');
+    }
+    const entries = parseWorktreePorcelain(wtList.stdout);
+    const targetWtReal = existsSync(effectiveWorktreeAbs)
+      ? realpathSync(effectiveWorktreeAbs)
+      : effectiveWorktreeAbs;
+    const matchedEntry = entries.find((entry) => {
+      const rawEntryPath = entry['path'];
+      if (typeof rawEntryPath !== 'string' || !rawEntryPath) return false;
+      try {
+        const entryPath = existsSync(rawEntryPath)
+          ? realpathSync(rawEntryPath)
+          : resolve(rawEntryPath);
+        return entryPath.toLowerCase() === targetWtReal.toLowerCase();
+      } catch {
+        return false;
+      }
+    });
+    if (!matchedEntry) {
+      return failCleanup(
+        'Refusing worktree cleanup: target worktree is not registered in the claimed repository',
+      );
+    }
+    const rawMatchedBranch = matchedEntry['branch'];
+    if (typeof rawMatchedBranch === 'string' && rawMatchedBranch) {
+      const registeredBranch = rawMatchedBranch.replace(/^refs\/heads\//, '');
+      if (effectiveBranch && effectiveBranch !== registeredBranch) {
+        return failCleanup(
+          'Refusing worktree cleanup: marker branch does not match registered git worktree branch',
+        );
+      }
+      effectiveBranch = registeredBranch;
+    }
   }
 
   let removedWorktree = false;
   let error: string | undefined;
   if (existsSync(effectiveWorktreeAbs)) {
+    const wtStat = lstatSync(effectiveWorktreeAbs);
+    if (wtStat.isSymbolicLink()) {
+      return failCleanup('Refusing to remove worktree path that is a symbolic link');
+    }
     const removeArgs = ['worktree', 'remove'];
     if (input.force) removeArgs.push('--force');
     removeArgs.push(effectiveWorktreeAbs);
-    const removed = await execGit(effectiveRepoDir, removeArgs);
+    const removed = await execGit(repoReal, removeArgs);
     if (removed.ok) {
       removedWorktree = true;
     } else if (input.force) {
-      rmSync(effectiveWorktreeAbs, { recursive: true, force: true });
-      removedWorktree = true;
+      // Re-verify strict workspace/runs containment & non-symlink immediately before rmSync
+      assertNoSymlinkPathWithinRoot(runsRootAbs, effectiveWorktreeAbs, 'ERR_AUTH_FORBIDDEN');
+      if (!lstatSync(effectiveWorktreeAbs).isSymbolicLink()) {
+        rmSync(effectiveWorktreeAbs, { recursive: true, force: true });
+        removedWorktree = true;
+      }
     } else {
       error = removed.error ?? removed.stderr;
     }
@@ -1725,28 +1879,30 @@ export async function cleanupSubagentGitWorktree(input: {
     removedWorktree = true;
   }
 
-  await execGit(effectiveRepoDir, ['worktree', 'prune']);
+  await execGit(repoReal, ['worktree', 'prune']);
 
+  // Strictly restrict branch deletion to `subagent/`-prefixed safe branches (NEVER main/master).
   let deletedBranch = false;
   if (
     removedWorktree &&
     input.deleteBranch === true &&
     effectiveBranch &&
+    effectiveBranch.startsWith('subagent/') &&
     isSafeGitBranchName(effectiveBranch)
   ) {
-    const br = await execGit(effectiveRepoDir, [
-      'branch',
-      input.force ? '-D' : '-d',
-      effectiveBranch,
-    ]);
+    const br = await execGit(repoReal, ['branch', input.force ? '-D' : '-d', effectiveBranch]);
     deletedBranch = br.ok;
   }
 
   let removedMarker = false;
   if (removedWorktree && markerPath && existsSync(markerPath)) {
     try {
-      rmSync(markerPath, { force: true });
-      removedMarker = true;
+      assertNoSymlinkPathWithinRoot(runsRootAbs, markerPath, 'ERR_AUTH_FORBIDDEN');
+      const mStat = lstatSync(markerPath);
+      if (!mStat.isSymbolicLink() && mStat.isFile()) {
+        rmSync(markerPath, { force: true });
+        removedMarker = true;
+      }
     } catch {
       removedMarker = false;
     }

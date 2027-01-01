@@ -13,7 +13,7 @@ import { hasBlockedFsSegment } from '../../config/workspace-fs.js';
 import { insertAgentMessage, listAgentMessagesByRun } from '../../db/agent-messages-store.js';
 import { appendAuditLog, withImmediateTx } from '../../db/index.js';
 import { assertSubagentLaneCapacity, resolveRunDispatch } from '../../orchestrator/agent-roles.js';
-import type { RunRow } from '../../orchestrator/checkpointer.js';
+import { findPendingHumanGateForRun, type RunRow } from '../../orchestrator/checkpointer.js';
 import {
   createMainSubagentToolSet,
   type ManageSubagentsOutcome,
@@ -291,12 +291,14 @@ function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): Subagent
       });
 
       let resumed = false;
+      const pendingGate = findPendingHumanGateForRun(ctx.db, target.id);
       if (
-        target.status === 'paused' ||
-        target.status === 'awaiting_user' ||
-        target.status === 'interrupted' ||
-        target.status === 'failed' ||
-        target.status === 'completed'
+        !pendingGate &&
+        (target.status === 'paused' ||
+          target.status === 'awaiting_user' ||
+          target.status === 'interrupted' ||
+          target.status === 'failed' ||
+          target.status === 'completed')
       ) {
         try {
           ctx.runStore.reopenSubagentRunForResume(target.id, {
@@ -338,6 +340,7 @@ function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): Subagent
             `SELECT id, subagent_name, template, lane, status, title, workspace_cwd, isolation, created_at, updated_at
              FROM runs
              WHERE thread_id = ?
+               AND COALESCE(worker_role, '') <> 'main_approval_anchor'
              ORDER BY created_at DESC LIMIT 30`,
           )
           .all(callCtx.threadId) as Array<Record<string, unknown>>;
@@ -422,6 +425,18 @@ function createDbFallbackSubagentRuntime(ctx: InteractionToolsContext): Subagent
       }
 
       if (input.action === 'resume') {
+        const pendingGate = findPendingHumanGateForRun(ctx.db, target.id);
+        if (pendingGate) {
+          return {
+            ok: false,
+            action: 'resume',
+            run_id: target.id,
+            subagent_name: target.subagent_name ?? target.id,
+            status: target.status,
+            error_code: 'ERR_CONFLICT',
+            error: pendingGate.message,
+          };
+        }
         const nowIso = new Date().toISOString();
         if (input.instruction?.trim()) {
           insertAgentMessage(ctx.db, {

@@ -17,7 +17,11 @@ import {
   type SubagentInspectSummary,
   type SubagentIsolation,
 } from '@ailora/protocol';
-import { cancelPendingCheckpointsForRun } from '../approval/index.js';
+import {
+  CheckpointStore,
+  cancelPendingCheckpointsForRun,
+  updateApprovalCardMessageInTx,
+} from '../approval/index.js';
 import { resolveRunDispatch } from './agent-roles.js';
 import { projectModelText } from '../llm/index.js';
 import {
@@ -28,6 +32,238 @@ import {
   withImmediateTx,
   withImmediateTxIfNeeded,
 } from '../db/index.js';
+
+export interface PendingHumanGateBlocker {
+  readonly kind: 'human_checkpoint' | 'approval' | 'browser_takeover';
+  readonly refId: string;
+  readonly detail: string;
+  readonly message: string;
+}
+
+/**
+ * Fail-closed check for any active out-of-band human gate bound to `runId`:
+ * - Pending `human_checkpoints` row (`spend` / `plan` / `direction` / `aesthetic` / `delivery` / `custom`)
+ * - Pending `approvals` row
+ * - Active `browser_sessions` row in `user_takeover`
+ */
+export function findPendingHumanGateForRun(
+  db: DatabaseSync,
+  runId: string,
+): PendingHumanGateBlocker | null {
+  const pendingCheckpoint = new CheckpointStore(db).latestPendingForRun(runId);
+  if (pendingCheckpoint) {
+    return {
+      kind: 'human_checkpoint',
+      refId: pendingCheckpoint.id,
+      detail: pendingCheckpoint.kind,
+      message: `Subagent run "${runId}" is waiting for a user decision on pending human checkpoint "${pendingCheckpoint.id}" (${pendingCheckpoint.kind}); user must decide it via POST /api/checkpoints/:id/decide before resuming.`,
+    };
+  }
+
+  const pendingApproval = db
+    .prepare(
+      `SELECT id, connector, use_case
+       FROM approvals
+       WHERE run_id = ? AND status = 'pending'
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    )
+    .get(runId) as { id: string; connector: string; use_case: string } | undefined;
+  if (pendingApproval) {
+    return {
+      kind: 'approval',
+      refId: pendingApproval.id,
+      detail: `${pendingApproval.connector}:${pendingApproval.use_case}`,
+      message: `Subagent run "${runId}" is waiting for user approval "${pendingApproval.id}" (${pendingApproval.connector}/${pendingApproval.use_case}); user must decide it via POST /api/approvals/:id/decide before resuming.`,
+    };
+  }
+
+  const pendingTakeover = db
+    .prepare(
+      `SELECT id, site, pause_reason
+       FROM browser_sessions
+       WHERE run_id = ? AND state = 'user_takeover'
+       ORDER BY updated_at DESC, rowid DESC LIMIT 1`,
+    )
+    .get(runId) as { id: string; site: string; pause_reason: string | null } | undefined;
+  if (pendingTakeover) {
+    return {
+      kind: 'browser_takeover',
+      refId: pendingTakeover.id,
+      detail: pendingTakeover.site || pendingTakeover.pause_reason || 'user_takeover',
+      message: `Subagent run "${runId}" is waiting for user browser takeover handback on session "${pendingTakeover.id}"; user must hand back control via POST /api/browser/sessions/:id/handback before resuming.`,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Atomically expires all `pending` approvals for a stopped/cancelled run, updates their
+ * approval card messages & `interaction_cards` rows, resolves linked `attention_queue` items,
+ * and appends audit + event log records so stale approvals can never revive a stopped run.
+ */
+export function expirePendingApprovalsForRunInTx(
+  db: DatabaseSync,
+  runId: string,
+  options?: { readonly reason?: string | undefined; readonly nowIso?: string | undefined },
+): number {
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const reason = options?.reason ?? 'run_stopped';
+  return withImmediateTxIfNeeded(db, () => {
+    const pendingRows = db
+      .prepare(
+        `SELECT id, card_message_id, checkpoint_id
+         FROM approvals
+         WHERE run_id = ? AND status = 'pending'
+         ORDER BY created_at ASC`,
+      )
+      .all(runId) as Array<{
+      id: string;
+      card_message_id: string;
+      checkpoint_id: string | null;
+    }>;
+
+    let expiredCount = 0;
+    for (const row of pendingRows) {
+      const updated = db
+        .prepare(
+          `UPDATE approvals
+           SET status = 'expired', decided_at = COALESCE(decided_at, ?)
+           WHERE id = ? AND status = 'pending'`,
+        )
+        .run(nowIso, row.id);
+      if (Number(updated.changes) !== 1) continue;
+      expiredCount += 1;
+
+      updateApprovalCardMessageInTx(
+        db,
+        row.card_message_id,
+        {
+          status: 'expired',
+          approval_status: 'expired',
+          decided_at: nowIso,
+        },
+        nowIso,
+      );
+
+      db.prepare(
+        `UPDATE interaction_cards
+         SET status = 'expired',
+             resolved_at = COALESCE(resolved_at, ?),
+             updated_at = ?
+         WHERE (approval_id = ? OR message_id = ?)
+           AND card_kind = 'approval'
+           AND status = 'pending'`,
+      ).run(nowIso, nowIso, row.id, row.card_message_id);
+
+      const attentionClauses: string[] = ['ref_id = ?', 'dedupe_key = ?'];
+      const attentionParams: string[] = [row.id, `heartbeat:approval:${row.id}`];
+      if (row.card_message_id) {
+        attentionClauses.push('ref_id = ?');
+        attentionParams.push(row.card_message_id);
+        const cardMsg = db
+          .prepare('SELECT content_json FROM messages WHERE id = ?')
+          .get(row.card_message_id) as { content_json: string } | undefined;
+        if (cardMsg?.content_json) {
+          try {
+            const parsed = JSON.parse(cardMsg.content_json) as Record<string, unknown>;
+            if (typeof parsed['attention_id'] === 'string' && parsed['attention_id'].length > 0) {
+              attentionClauses.push('id = ?');
+              attentionParams.push(parsed['attention_id']);
+            }
+          } catch {
+            // Ignore malformed card JSON.
+          }
+        }
+      }
+      if (row.checkpoint_id) {
+        attentionClauses.push("(kind = 'approval' AND ref_id = ?)");
+        attentionParams.push(row.checkpoint_id);
+      }
+
+      const resolvedAttention = db
+        .prepare(
+          `UPDATE attention_queue
+           SET resolved_at = ?, suppressed_reason = COALESCE(suppressed_reason, ?)
+           WHERE resolved_at IS NULL AND (${attentionClauses.join(' OR ')})`,
+        )
+        .run(nowIso, reason, ...attentionParams);
+      if (Number(resolvedAttention.changes) > 0) {
+        appendEventLog(db, {
+          eventType: 'capsule.updated',
+          entityType: 'attention',
+          entityId: row.id,
+          payload: {
+            resolved: Number(resolvedAttention.changes),
+            reason,
+            approval_id: row.id,
+          },
+          createdAt: nowIso,
+        });
+      }
+
+      appendAuditLog(db, {
+        actor: 'system:orchestrator',
+        plane: 'approval',
+        action: 'approval.expired',
+        targetRef: row.id,
+        metadata: { run_id: runId, reason },
+        timestamp: nowIso,
+      });
+
+      appendEventLog(db, {
+        eventType: 'card.updated',
+        entityType: 'message',
+        entityId: row.card_message_id,
+        payload: { state: 'resolved', approval_status: 'expired', approval_id: row.id },
+        createdAt: nowIso,
+      });
+
+      appendEventLog(db, {
+        eventType: 'capsule.updated',
+        entityType: 'approval',
+        entityId: row.id,
+        payload: { approval_id: row.id, status: 'expired' },
+        createdAt: nowIso,
+      });
+    }
+
+    // Resolve any remaining open approval-kind attention rows bound directly to this runId
+    // once no pending approvals or checkpoints remain for the run.
+    const remaining = db
+      .prepare(
+        `SELECT 1 AS hit FROM approvals WHERE run_id = ? AND status = 'pending'
+         UNION ALL
+         SELECT 1 AS hit FROM human_checkpoints WHERE run_id = ? AND status = 'pending'
+         LIMIT 1`,
+      )
+      .get(runId, runId) as { hit: number } | undefined;
+    if (!remaining) {
+      const runAttentionRes = db
+        .prepare(
+          `UPDATE attention_queue
+           SET resolved_at = ?, suppressed_reason = COALESCE(suppressed_reason, ?)
+           WHERE resolved_at IS NULL AND kind = 'approval' AND ref_id = ?`,
+        )
+        .run(nowIso, reason, runId);
+      if (Number(runAttentionRes.changes) > 0) {
+        appendEventLog(db, {
+          eventType: 'capsule.updated',
+          entityType: 'attention',
+          entityId: runId,
+          payload: {
+            resolved: Number(runAttentionRes.changes),
+            reason,
+            run_id: runId,
+          },
+          createdAt: nowIso,
+        });
+      }
+    }
+
+    return expiredCount;
+  });
+}
 
 export interface RunRow {
   readonly id: string;
@@ -371,6 +607,17 @@ export class RunStore {
           'ERR_CONFLICT',
           `Subagent run "${runId}" in status "${current.status}" cannot be resumed`,
         );
+      }
+      const pendingGate = findPendingHumanGateForRun(this.db, runId);
+      if (pendingGate) {
+        throw new AiloraError('ERR_CONFLICT', pendingGate.message, {
+          details: {
+            reason: `pending_${pendingGate.kind}`,
+            gate_kind: pendingGate.kind,
+            ref_id: pendingGate.refId,
+            run_id: runId,
+          },
+        });
       }
       this.db
         .prepare(
@@ -1052,6 +1299,16 @@ export class RunStore {
   requestExplicitStop(runId: string, nowIso = new Date().toISOString()): RunRow {
     const current = this.requireRun(runId);
     if (TERMINAL_STATUSES.has(current.status)) {
+      withImmediateTxIfNeeded(this.db, () => {
+        cancelPendingCheckpointsForRun(this.db, runId, {
+          reason: 'explicit_user_stop',
+          nowMs: Date.parse(nowIso),
+        });
+        expirePendingApprovalsForRunInTx(this.db, runId, {
+          reason: 'explicit_user_stop',
+          nowIso,
+        });
+      });
       return current;
     }
     return withImmediateTxIfNeeded(this.db, () => {
@@ -1062,6 +1319,10 @@ export class RunStore {
       cancelPendingCheckpointsForRun(this.db, runId, {
         reason: 'explicit_user_stop',
         nowMs: Date.parse(nowIso),
+      });
+      expirePendingApprovalsForRunInTx(this.db, runId, {
+        reason: 'explicit_user_stop',
+        nowIso,
       });
       return stopped;
     });

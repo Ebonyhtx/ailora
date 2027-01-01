@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { tool, type ToolSet } from 'ai';
 import {
   AiloraError,
@@ -9,6 +10,27 @@ import {
 import { PluginService } from '../../db/plugin-store.js';
 import type { WorkerApprovalRequest, WorkerMcpBridge } from '../adapter.js';
 import type { WorkerToolsContext } from './context.js';
+
+function isLiveMcpComponentPinnedAndActive(resolvedSrv: {
+  readonly plugin: { readonly enabled: number };
+  readonly row: {
+    readonly enabled: number;
+    readonly approval_state: string;
+    readonly approved_digest: string | null;
+    readonly digest: string;
+    readonly status: string;
+  };
+}): boolean {
+  return (
+    resolvedSrv.plugin.enabled === 1 &&
+    resolvedSrv.row.enabled === 1 &&
+    resolvedSrv.row.approval_state === 'approved' &&
+    typeof resolvedSrv.row.approved_digest === 'string' &&
+    resolvedSrv.row.approved_digest.length > 0 &&
+    resolvedSrv.row.approved_digest === resolvedSrv.row.digest &&
+    resolvedSrv.row.status === 'ready'
+  );
+}
 
 interface ExtendedWorkerMcpBridge extends WorkerMcpBridge {
   callTool(input: {
@@ -70,18 +92,24 @@ export function createMcpTools(
     spec.metadata?.['read_only'] === true ||
     spec.metadata?.['template'] === 'research';
   const mcpBridge = ctx.mcpManager as ExtendedWorkerMcpBridge | undefined;
+  const resolveMcpSnapshotRunId = (): string =>
+    spec.metadata?.['caller_role'] === 'main' || spec.runId.startsWith('main_')
+      ? `main_mcp_pin_${randomUUID()}`
+      : spec.runId;
 
   const listSingleServer = async (serverName: string) => {
     const pluginService = new PluginService(ctx.db, ctx.dataDir);
     const resolvedSrv = pluginService.lookupMcpComponent({
+      serverId: serverName,
       serverName,
     });
     if (!resolvedSrv) {
       return { ok: false, error: `Enabled MCP server "${serverName}" not found.` };
     }
     if (
+      !isLiveMcpComponentPinnedAndActive(resolvedSrv) ||
       !pluginService.isRunMcpComponentActive(
-        spec.runId,
+        resolveMcpSnapshotRunId(),
         resolvedSrv.ref,
         resolvedSrv.row.digest,
         `${resolvedSrv.row.updated_at}:${resolvedSrv.plugin.updated_at}`,
@@ -89,6 +117,8 @@ export function createMcpTools(
     ) {
       return {
         ok: false,
+        error_code: 'ERR_POLICY_DENIED',
+        reason_code: 'mcp_component_not_pinned',
         error: `MCP server "${serverName}" is not enabled and approved for this run. Start a new run after enabling or approving plugin components.`,
       };
     }
@@ -117,10 +147,7 @@ export function createMcpTools(
       );
       const filteredTools = readOnlyOnly
         ? listed.tools.filter(
-            (t) =>
-              t.disabled !== true &&
-              (t.read_only_hint === undefined || t.read_only_hint === true) &&
-              t.destructive_hint !== true,
+            (t) => t.disabled !== true && t.read_only_hint === true && t.destructive_hint !== true,
           )
         : listed.tools;
       return {
@@ -204,14 +231,16 @@ export function createMcpTools(
     const { server_name, tool_name, args, approval_id, idempotency_key, toolLabel } = input;
     const pluginService = new PluginService(ctx.db, ctx.dataDir);
     const resolvedSrv = pluginService.lookupMcpComponent({
+      serverId: server_name,
       serverName: server_name,
     });
     if (!resolvedSrv) {
       return { ok: false, error: `Enabled MCP server "${server_name}" not found.` };
     }
     if (
+      !isLiveMcpComponentPinnedAndActive(resolvedSrv) ||
       !pluginService.isRunMcpComponentActive(
-        spec.runId,
+        resolveMcpSnapshotRunId(),
         resolvedSrv.ref,
         resolvedSrv.row.digest,
         `${resolvedSrv.row.updated_at}:${resolvedSrv.plugin.updated_at}`,
@@ -219,6 +248,8 @@ export function createMcpTools(
     ) {
       return {
         ok: false,
+        error_code: 'ERR_POLICY_DENIED',
+        reason_code: 'mcp_component_not_pinned',
         error: `MCP server "${server_name}" is not enabled and approved for this run. Start a new run after enabling or approving plugin components.`,
       };
     }
@@ -228,6 +259,45 @@ export function createMcpTools(
     };
     if (!mcpBridge) {
       return { ok: false, error: 'MCP manager runtime is not attached in this worker.' };
+    }
+    if (readOnlyOnly && mcpBridge.listServerTools) {
+      try {
+        const listed = await mcpBridge.listServerTools(resolvedSrv.ref);
+        const match = listed.tools.find((t) => t.name === tool_name);
+        if (
+          !match ||
+          match.disabled === true ||
+          match.read_only_hint !== true ||
+          match.destructive_hint === true
+        ) {
+          return {
+            ok: false,
+            error_code: 'ERR_POLICY_DENIED',
+            reason_code: 'research_mcp_read_only_required',
+            error: `Research subagent strictly permits MCP tools declaring readOnlyHint=true and destructiveHint!=true; denied "${resolvedSrv.ref}/${tool_name}".`,
+          };
+        }
+      } catch (err) {
+        if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
+          const approvalRequest = err.details?.['approval_request'];
+          if (approvalRequest && typeof approvalRequest === 'object') {
+            return suspendForApproval(approvalRequest as WorkerApprovalRequest);
+          }
+        }
+        const policyDenial = policyDenialFromCaught(toolLabel, err, {
+          server_name,
+          tool_name,
+        });
+        if (policyDenial) return policyDenial;
+        return {
+          ok: false,
+          error: wrapUntrustedToolResult(
+            `mcp://${srv.id}/${tool_name}#error`,
+            err instanceof Error ? err.message : 'MCP read-only verification failed',
+            { maxContentChars: 2000 },
+          ),
+        };
+      }
     }
     const idemKey = toolIdemKey(toolLabel, idempotency_key, {
       server_name,
@@ -372,8 +442,10 @@ export function createMcpTools(
                FROM plugin_components c JOIN plugins p ON p.name = c.plugin_name
                WHERE c.component_type = 'mcp'
                  AND p.enabled = 1 AND c.enabled = 1
-                 AND c.approval_state = 'approved' AND c.approved_digest = c.digest
-                 AND c.status NOT IN ('quarantined','invalid','unsupported','unavailable','needs_approval')
+                 AND c.status = 'ready'
+                 AND c.approval_state = 'approved'
+                 AND c.approved_digest IS NOT NULL
+                 AND c.approved_digest = c.digest
                ORDER BY p.name ASC, c.component_key ASC`,
             )
             .all() as Array<{
@@ -389,8 +461,8 @@ export function createMcpTools(
               serverId: `${row.plugin_name}:${row.component_key}`,
             });
             if (!resolved) continue;
-            const res = await listSingleServer(name);
-            servers.push({ server: name, ...res });
+            const res = await listSingleServer(resolved.ref);
+            servers.push({ server: name, server_ref: resolved.ref, ...res });
           }
           return {
             ok: true,

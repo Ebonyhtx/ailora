@@ -275,7 +275,7 @@ export function createSqliteFallbackDeskBridge(
              ) VALUES (?, ?, ?, 'html_preview', 'text/html', ?, ?, ?, '["board"]', ?, ?, ?)`,
           ).run(
             libId,
-            input.runId ?? null,
+            resolvedSourceRunId ?? null,
             targetTitle,
             contentHash,
             storagePath,
@@ -293,7 +293,7 @@ export function createSqliteFallbackDeskBridge(
              ) VALUES (?, ?, ?, 'html_preview', 'text/html', ?, ?, ?, '["board"]', ?, ?, ?)`,
           ).run(
             libId,
-            input.runId ?? null,
+            resolvedSourceRunId ?? null,
             targetTitle,
             contentHash,
             storagePath,

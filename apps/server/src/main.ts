@@ -73,9 +73,11 @@ import {
   RoutineScheduler,
   RunStore,
   createCachedHostAgentDetector,
+  createProductionMcpExecutor,
   createSqliteFallbackDeskBridge,
   detectHostExternalAgents,
   enforceWatchdogFindings,
+  findPendingHumanGateForRun,
   hasAnyHostAgentVaultCredential,
   hostAgentVaultHandle,
   inspectActiveRunsReadOnly,
@@ -83,7 +85,6 @@ import {
   type AgentLoopRuntimeDeps,
   type HostAgentVaultCredentialsPort,
   type McpExecutorPort,
-  type McpToolDescriptor,
   type QuiesceRunSandboxJobsFn,
   type WorkspaceToolsFactoryPort,
   resumeInterruptedRun,
@@ -1059,6 +1060,15 @@ export function startAiloraServer(
       });
       return { ok: true, status: paused.status };
     }
+    if (input.mode !== 'redo') {
+      const pendingHumanGate = findPendingHumanGateForRun(db, existing.id);
+      if (pendingHumanGate) {
+        return {
+          ok: false,
+          error: pendingHumanGate.message,
+        };
+      }
+    }
     if (existing.status === 'running' || existing.status === 'queued') {
       return { ok: true, status: existing.status };
     }
@@ -1210,7 +1220,9 @@ export function startAiloraServer(
       deskBridge: workerDeskBridge,
       ...(factoryCtx.inboundEmail
         ? { originChannel: 'inbound_email', permissionMode: 'ask' as const }
-        : {}),
+        : factoryCtx.permissionMode
+          ? { permissionMode: factoryCtx.permissionMode }
+          : {}),
       ...(factoryCtx.expectedRecipients && factoryCtx.expectedRecipients.length > 0
         ? { expectedRecipients: [...factoryCtx.expectedRecipients] }
         : {}),
@@ -1244,101 +1256,11 @@ export function startAiloraServer(
     });
   };
 
-  const mcpExecutor: McpExecutorPort = {
-    hasEnabledServers: () => {
-      try {
-        const row = db
-          .prepare(
-            `SELECT COUNT(*) AS cnt
-             FROM plugin_components c
-             JOIN plugins p ON p.name = c.plugin_name
-             WHERE p.enabled = 1
-               AND c.component_type = 'mcp'
-               AND c.enabled = 1
-               AND c.approval_state = 'approved'
-               AND c.approved_digest IS NOT NULL
-               AND c.approved_digest = c.digest
-               AND c.status NOT IN ('invalid', 'unsupported', 'quarantined', 'unavailable', 'needs_approval')`,
-          )
-          .get() as { cnt: number } | undefined;
-        return Number(row?.cnt ?? 0) > 0;
-      } catch {
-        return false;
-      }
-    },
-    listTools: async (listInput) => {
-      const pService = new PluginService(db, config.dataDir);
-      const out: McpToolDescriptor[] = [];
-      if (listInput?.server) {
-        const resolvedSrv = pService.lookupMcpComponent({ serverName: listInput.server });
-        if (!resolvedSrv) return [];
-        const listed = await mcpManager.listServerTools(resolvedSrv.ref, {
-          ...(listInput.readOnlyOnly ? { readOnlyOnly: true } : {}),
-        });
-        for (const t of listed.tools) {
-          out.push({
-            server: listed.name,
-            name: t.name,
-            description: t.description,
-            readOnlyHint: t.read_only_hint,
-            destructiveHint: t.destructive_hint,
-            inputSchema: t.input_schema,
-          });
-        }
-        return out;
-      }
-      const rows = db
-        .prepare(
-          `SELECT c.plugin_name, c.component_key, c.display_name
-           FROM plugin_components c JOIN plugins p ON p.name = c.plugin_name
-           WHERE c.component_type = 'mcp'
-             AND p.enabled = 1 AND c.enabled = 1
-             AND c.approval_state = 'approved' AND c.approved_digest = c.digest
-             AND c.status NOT IN ('quarantined','invalid','unsupported','unavailable','needs_approval')
-           ORDER BY p.name ASC, c.component_key ASC`,
-        )
-        .all() as Array<{ plugin_name: string; component_key: string; display_name: string }>;
-      for (const row of rows) {
-        const ref = `${row.plugin_name}:${row.component_key}`;
-        try {
-          const listed = await mcpManager.listServerTools(ref, {
-            ...(listInput?.readOnlyOnly ? { readOnlyOnly: true } : {}),
-          });
-          for (const t of listed.tools) {
-            out.push({
-              server: row.display_name || listed.name,
-              name: t.name,
-              description: t.description,
-              readOnlyHint: t.read_only_hint,
-              destructiveHint: t.destructive_hint,
-              inputSchema: t.input_schema,
-            });
-          }
-        } catch {
-          // Skip unreachable MCP server cleanly during discovery listing.
-        }
-      }
-      return out;
-    },
-    callTool: async (callInput) => {
-      const pService = new PluginService(db, config.dataDir);
-      const resolvedSrv = pService.lookupMcpComponent({ serverName: callInput.server });
-      if (!resolvedSrv) {
-        return { ok: false, error: `Enabled MCP server "${callInput.server}" not found.` };
-      }
-      const result = await mcpManager.callTool({
-        serverId: resolvedSrv.ref,
-        toolName: callInput.tool,
-        arguments: callInput.args,
-        runId: callInput.runId ?? `main_${callInput.threadId}`,
-        threadId: callInput.threadId,
-        ...(callInput.approvalId ? { approvalId: callInput.approvalId } : {}),
-        ...(callInput.originChannel ? { originChannel: callInput.originChannel } : {}),
-        ...(callInput.readOnlyOnly ? { readOnlyOnly: true } : {}),
-      });
-      return { ok: true, result };
-    },
-  };
+  const mcpExecutor: McpExecutorPort = createProductionMcpExecutor({
+    db,
+    dataDir: config.dataDir,
+    mcpManager,
+  });
 
   const agentLoopRuntimeDeps: AgentLoopRuntimeDeps = {
     db,
@@ -1356,20 +1278,26 @@ export function startAiloraServer(
     },
     workspaceToolsFactory,
     mcpExecutor,
-    createWorktree: async ({ runId, workspaceRoot, branchSlug }) => {
+    createWorktree: async ({ runId, repoDir, workspaceRoot, branchSlug }) => {
       const handle = await prepareSubagentGitWorktree({
         dataDir: config.dataDir,
-        repoDir: workspaceRoot,
+        repoDir: repoDir ?? workspaceRoot,
         nameOrSlug: branchSlug,
         runId,
       });
       return {
         worktreeRelCwd: handle.worktreeRel.replace(/^workspace\//, ''),
+        repoDir: handle.repoDir,
+        worktreeAbs: handle.worktreeAbs,
+        branch: handle.branch,
       };
     },
-    cleanupWorktree: async ({ worktreeRelCwd }) => {
+    cleanupWorktree: async ({ worktreeRelCwd, repoDir, worktreeAbs, branch }) => {
       await cleanupSubagentGitWorktree({
-        worktreeAbs: join(sharedWorkspace.rootAbs, worktreeRelCwd),
+        dataDir: config.dataDir,
+        ...(repoDir ? { repoDir } : {}),
+        worktreeAbs: worktreeAbs ?? join(sharedWorkspace.rootAbs, worktreeRelCwd),
+        ...(branch ? { branch } : {}),
         deleteBranch: true,
         force: true,
       });

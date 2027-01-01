@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { tool, type ModelMessage, type ToolSet } from 'ai';
 import {
   AiloraError,
+  HumanCheckpointRequestSchema,
   McpToolInputSchema,
   SHARED_WORKSPACE_MEDIA_SCRATCH_REL,
   SHARED_WORKSPACE_TOOL_OUTPUTS_REL,
@@ -19,6 +20,8 @@ import {
   toolsForMainAgent,
   toolsForSubagentTemplate,
   validateSubagentWorkspaceCwd,
+  wrapUntrustedExternalContent,
+  wrapUntrustedToolResult,
   type AgentMessageDeliverable,
   type AgentMessageKind,
   type BuiltinSubagentTemplate,
@@ -44,6 +47,7 @@ import {
   insertAgentMessage,
   listAgentMessagesByRun,
 } from '../db/agent-messages-store.js';
+import { PluginService } from '../db/plugin-store.js';
 import { drainPendingForStep, enqueueInboxItem } from '../db/thread-inbox-store.js';
 import { appendAuditLog, appendEventLog, withImmediateTxIfNeeded } from '../db/index.js';
 import {
@@ -81,7 +85,12 @@ import {
   buildSubagentSystemPrompt,
 } from '../worker/worker-prompts.js';
 import { assertSubagentLaneCapacity, resolveRunDispatch } from './agent-roles.js';
-import type { RunRow, RunStore } from './checkpointer.js';
+import {
+  expirePendingApprovalsForRunInTx,
+  findPendingHumanGateForRun,
+  type RunRow,
+  type RunStore,
+} from './checkpointer.js';
 import { formatApprovalCardDestination } from './run-worker/sqlite-desk-bridge.js';
 import { RouterSignalBus, enqueueSteer } from './signal-bus.js';
 import {
@@ -96,6 +105,8 @@ import {
 
 export interface McpToolDescriptor {
   readonly server: string;
+  readonly serverRef?: string | undefined;
+  readonly serverId?: string | undefined;
   readonly name: string;
   readonly description?: string | undefined;
   readonly readOnlyHint?: boolean | undefined;
@@ -105,9 +116,18 @@ export interface McpToolDescriptor {
 
 export interface McpExecutorPort {
   readonly hasEnabledServers: () => boolean;
+  readonly resolveServerRef?:
+    | ((server: string) => {
+        readonly ref: string;
+        readonly entryId: string;
+        readonly displayName: string;
+      } | null)
+    | undefined;
   readonly listTools: (input?: {
     readonly server?: string | undefined;
     readonly readOnlyOnly?: boolean | undefined;
+    readonly runId?: string | undefined;
+    readonly originChannel?: string | undefined;
   }) => Promise<readonly McpToolDescriptor[]>;
   readonly callTool: (input: {
     readonly server: string;
@@ -117,9 +137,285 @@ export interface McpExecutorPort {
     readonly threadId: string;
     readonly approvalId?: string | undefined;
     readonly idempotencyKey?: string | undefined;
+    readonly permissionMode?: 'auto' | 'ask' | undefined;
     readonly readOnlyOnly?: boolean | undefined;
     readonly originChannel?: string | undefined;
   }) => Promise<unknown>;
+}
+
+export interface McpManagerPort {
+  listServerTools(
+    serverId: string,
+    options?: {
+      readonly forceRefresh?: boolean | undefined;
+      readonly readOnlyOnly?: boolean | undefined;
+    },
+  ): Promise<{
+    readonly server_id: string;
+    readonly name: string;
+    readonly tools: ReadonlyArray<{
+      readonly name: string;
+      readonly description?: string | undefined;
+      readonly risk_tier?: string | undefined;
+      readonly disabled?: boolean | undefined;
+      readonly read_only_hint?: boolean | undefined;
+      readonly destructive_hint?: boolean | undefined;
+      readonly input_schema?: Record<string, unknown> | undefined;
+    }>;
+  }>;
+  callTool(input: {
+    readonly serverId: string;
+    readonly toolName: string;
+    readonly arguments: Record<string, unknown>;
+    readonly runId: string;
+    readonly threadId?: string | undefined;
+    readonly approvalId?: string | undefined;
+    readonly routineId?: string | undefined;
+    readonly permissionMode?: 'auto' | 'ask' | undefined;
+    readonly originChannel?: string | undefined;
+    readonly readOnlyOnly?: boolean | undefined;
+  }): Promise<unknown>;
+}
+
+function isLiveMcpComponentPinnedAndActive(resolvedSrv: {
+  readonly plugin: { readonly enabled: number };
+  readonly row: {
+    readonly enabled: number;
+    readonly approval_state: string;
+    readonly approved_digest: string | null;
+    readonly digest: string;
+    readonly status: string;
+  };
+}): boolean {
+  return (
+    resolvedSrv.plugin.enabled === 1 &&
+    resolvedSrv.row.enabled === 1 &&
+    resolvedSrv.row.approval_state === 'approved' &&
+    typeof resolvedSrv.row.approved_digest === 'string' &&
+    resolvedSrv.row.approved_digest.length > 0 &&
+    resolvedSrv.row.approved_digest === resolvedSrv.row.digest &&
+    resolvedSrv.row.status === 'ready'
+  );
+}
+
+/**
+ * Canonical production `McpExecutorPort` backed by `PluginService` + `McpRuntimeManager`.
+ * Enforces pinned-digest verification (`approved_digest === digest`, `enabled === 1`,
+ * `status === 'ready'`, and `PluginService.isRunMcpComponentActive(...)`), canonical
+ * `plugin:key` / `entryId` / display-name resolution, strict `readOnlyOnly` filtering, and
+ * propagates `ERR_APPROVAL_REQUIRED` / `ERR_HUMAN_CHECKPOINT_REQUIRED` cleanly to the caller.
+ */
+export function createProductionMcpExecutor(deps: {
+  readonly db: DatabaseSync;
+  readonly dataDir: string;
+  readonly mcpManager: McpManagerPort;
+}): McpExecutorPort {
+  const verifyComponentActive = (
+    pService: PluginService,
+    resolvedSrv: NonNullable<ReturnType<PluginService['lookupMcpComponent']>>,
+    runId: string | undefined,
+  ): boolean => {
+    if (!isLiveMcpComponentPinnedAndActive(resolvedSrv)) {
+      return false;
+    }
+    const snapshotRunId =
+      runId && !runId.startsWith('main_') ? runId : `main_mcp_pin_${randomUUID()}`;
+    return pService.isRunMcpComponentActive(
+      snapshotRunId,
+      resolvedSrv.ref,
+      resolvedSrv.row.digest,
+      `${resolvedSrv.row.updated_at}:${resolvedSrv.plugin.updated_at}`,
+    );
+  };
+
+  return {
+    hasEnabledServers: () => {
+      try {
+        const row = deps.db
+          .prepare(
+            `SELECT COUNT(*) AS cnt
+             FROM plugin_components c
+             JOIN plugins p ON p.name = c.plugin_name
+             WHERE p.enabled = 1
+               AND c.component_type = 'mcp'
+               AND c.enabled = 1
+               AND c.status = 'ready'
+               AND c.approval_state = 'approved'
+               AND c.approved_digest IS NOT NULL
+               AND c.approved_digest = c.digest`,
+          )
+          .get() as { cnt: number } | undefined;
+        return Number(row?.cnt ?? 0) > 0;
+      } catch {
+        return false;
+      }
+    },
+    resolveServerRef: (server) => {
+      const pService = new PluginService(deps.db, deps.dataDir);
+      const resolvedSrv = pService.lookupMcpComponent({
+        serverId: server,
+        serverName: server,
+      });
+      if (!resolvedSrv) return null;
+      return {
+        ref: resolvedSrv.ref,
+        entryId: resolvedSrv.entryId,
+        displayName: String(
+          resolvedSrv.config['name'] ?? resolvedSrv.row.display_name ?? resolvedSrv.ref,
+        ),
+      };
+    },
+    listTools: async (listInput) => {
+      if (listInput?.originChannel === 'inbound_email') {
+        throw new AiloraError(
+          'ERR_POLICY_DENIED',
+          'Inbound email runs cannot initiate unconfirmed MCP tool discovery probes or spawn MCP processes.',
+          { details: { reason_code: 'inbound_email_mcp_forbidden' } },
+        );
+      }
+      const pService = new PluginService(deps.db, deps.dataDir);
+      const out: McpToolDescriptor[] = [];
+      if (listInput?.server) {
+        const resolvedSrv = pService.lookupMcpComponent({
+          serverId: listInput.server,
+          serverName: listInput.server,
+        });
+        if (!resolvedSrv || !verifyComponentActive(pService, resolvedSrv, listInput.runId)) {
+          throw new AiloraError(
+            'ERR_POLICY_DENIED',
+            `MCP server "${listInput.server}" is not enabled and approved with a pinned digest for this run.`,
+            {
+              details: {
+                reason_code: 'mcp_component_not_pinned',
+                ...(resolvedSrv ? { server_ref: resolvedSrv.ref } : {}),
+              },
+            },
+          );
+        }
+        const listed = await deps.mcpManager.listServerTools(resolvedSrv.ref, {
+          ...(listInput.readOnlyOnly ? { readOnlyOnly: true } : {}),
+        });
+        const tools = listInput.readOnlyOnly
+          ? listed.tools.filter(
+              (t) =>
+                t.disabled !== true && t.read_only_hint === true && t.destructive_hint !== true,
+            )
+          : listed.tools;
+        for (const t of tools) {
+          out.push({
+            server: listed.name,
+            serverRef: resolvedSrv.ref,
+            serverId: resolvedSrv.entryId,
+            name: t.name,
+            description: t.description,
+            readOnlyHint: t.read_only_hint,
+            destructiveHint: t.destructive_hint,
+            inputSchema: t.input_schema,
+          });
+        }
+        return out;
+      }
+      const rows = deps.db
+        .prepare(
+          `SELECT c.plugin_name, c.component_key, c.display_name
+           FROM plugin_components c JOIN plugins p ON p.name = c.plugin_name
+           WHERE c.component_type = 'mcp'
+             AND p.enabled = 1 AND c.enabled = 1
+             AND c.status = 'ready'
+             AND c.approval_state = 'approved'
+             AND c.approved_digest IS NOT NULL
+             AND c.approved_digest = c.digest
+           ORDER BY p.name ASC, c.component_key ASC`,
+        )
+        .all() as Array<{ plugin_name: string; component_key: string; display_name: string }>;
+      for (const row of rows) {
+        const ref = `${row.plugin_name}:${row.component_key}`;
+        const resolvedSrv = pService.lookupMcpComponent({ serverId: ref });
+        if (!resolvedSrv || !verifyComponentActive(pService, resolvedSrv, listInput?.runId)) {
+          continue;
+        }
+        try {
+          const listed = await deps.mcpManager.listServerTools(ref, {
+            ...(listInput?.readOnlyOnly ? { readOnlyOnly: true } : {}),
+          });
+          const tools = listInput?.readOnlyOnly
+            ? listed.tools.filter(
+                (t) =>
+                  t.disabled !== true && t.read_only_hint === true && t.destructive_hint !== true,
+              )
+            : listed.tools;
+          for (const t of tools) {
+            out.push({
+              server: row.display_name || listed.name,
+              serverRef: resolvedSrv.ref,
+              serverId: resolvedSrv.entryId,
+              name: t.name,
+              description: t.description,
+              readOnlyHint: t.read_only_hint,
+              destructiveHint: t.destructive_hint,
+              inputSchema: t.input_schema,
+            });
+          }
+        } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
+            throw err;
+          }
+          // Skip unreachable MCP server cleanly during discovery listing.
+        }
+      }
+      return out;
+    },
+    callTool: async (callInput) => {
+      if (callInput.originChannel === 'inbound_email') {
+        throw new AiloraError(
+          'ERR_POLICY_DENIED',
+          'MCP tools are disabled on inbound_email tainted turns.',
+          { details: { reason_code: 'inbound_email_mcp_forbidden' } },
+        );
+      }
+      const pService = new PluginService(deps.db, deps.dataDir);
+      const resolvedSrv = pService.lookupMcpComponent({
+        serverId: callInput.server,
+        serverName: callInput.server,
+      });
+      if (!resolvedSrv) {
+        return {
+          ok: false,
+          error_code: 'ERR_NOT_FOUND',
+          error: `Enabled MCP server "${callInput.server}" not found.`,
+        };
+      }
+      if (!verifyComponentActive(pService, resolvedSrv, callInput.runId)) {
+        throw new AiloraError(
+          'ERR_POLICY_DENIED',
+          `MCP server "${callInput.server}" is not enabled and approved with a pinned digest for this run.`,
+          {
+            details: {
+              reason_code: 'mcp_component_not_pinned',
+              server_ref: resolvedSrv.ref,
+            },
+          },
+        );
+      }
+      const result = await deps.mcpManager.callTool({
+        serverId: resolvedSrv.ref,
+        toolName: callInput.tool,
+        arguments: callInput.args,
+        runId: callInput.runId ?? `main_${callInput.threadId}`,
+        threadId: callInput.threadId,
+        ...(callInput.approvalId ? { approvalId: callInput.approvalId } : {}),
+        ...(callInput.permissionMode ? { permissionMode: callInput.permissionMode } : {}),
+        ...(callInput.originChannel ? { originChannel: callInput.originChannel } : {}),
+        ...(callInput.readOnlyOnly ? { readOnlyOnly: true } : {}),
+      });
+      return {
+        ok: true,
+        serverId: resolvedSrv.entryId,
+        serverRef: resolvedSrv.ref,
+        result,
+      };
+    },
+  };
 }
 
 export interface WorkspaceToolsFactoryContext {
@@ -132,6 +428,7 @@ export interface WorkspaceToolsFactoryContext {
   readonly readOnlyWorkspace: boolean;
   readonly sandboxAvailable: boolean;
   readonly inboundEmail: boolean;
+  readonly permissionMode?: 'auto' | 'ask' | undefined;
   readonly expectedRecipients?: readonly string[] | undefined;
   readonly expectedSites?: readonly string[] | undefined;
   /** Per-run browser session ownership tag for `browser` subagents. */
@@ -238,11 +535,23 @@ export interface AgentLoopRuntimeDeps {
     | ((input: {
         readonly runId: string;
         readonly workspaceRoot: string;
+        readonly repoDir?: string | undefined;
         readonly branchSlug: string;
-      }) => Promise<{ readonly worktreeRelCwd: string }>)
+      }) => Promise<{
+        readonly worktreeRelCwd: string;
+        readonly repoDir?: string | undefined;
+        readonly worktreeAbs?: string | undefined;
+        readonly branch?: string | undefined;
+      }>)
     | undefined;
   readonly cleanupWorktree?:
-    | ((input: { readonly runId: string; readonly worktreeRelCwd: string }) => Promise<void> | void)
+    | ((input: {
+        readonly runId: string;
+        readonly worktreeRelCwd: string;
+        readonly repoDir?: string | undefined;
+        readonly worktreeAbs?: string | undefined;
+        readonly branch?: string | undefined;
+      }) => Promise<void> | void)
     | undefined;
   readonly quiesceSandboxJobs?: ((runId: string) => Promise<void> | void) | undefined;
   readonly closeBrowserSessionsForRun?: ((runId: string) => Promise<void> | void) | undefined;
@@ -293,13 +602,210 @@ function buildDefaultSubagentName(requestedName: string | undefined, template: s
   return `${prefix}-${randomUUID().slice(0, 6)}`;
 }
 
+const SUBAGENT_GIT_WORKTREE_CONTEXT_KEY = 'subagent_git_worktree';
+
+interface PersistedSubagentGitWorktreeMeta {
+  readonly version: 1;
+  readonly run_id: string;
+  readonly repo_dir: string;
+  readonly worktree_path: string;
+  readonly worktree_rel_cwd: string;
+  readonly branch?: string | undefined;
+}
+
+function saveSubagentGitWorktreeMeta(
+  db: DatabaseSync,
+  meta: PersistedSubagentGitWorktreeMeta,
+  nowIso = new Date().toISOString(),
+): void {
+  db.prepare(
+    `INSERT INTO run_context (run_id, key, value_json, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+  ).run(meta.run_id, SUBAGENT_GIT_WORKTREE_CONTEXT_KEY, JSON.stringify(meta), nowIso);
+}
+
+function loadSubagentGitWorktreeMeta(
+  db: DatabaseSync,
+  runId: string,
+): PersistedSubagentGitWorktreeMeta | null {
+  try {
+    const row = db
+      .prepare('SELECT value_json FROM run_context WHERE run_id = ? AND key = ?')
+      .get(runId, SUBAGENT_GIT_WORKTREE_CONTEXT_KEY) as { value_json: string } | undefined;
+    if (!row?.value_json) return null;
+    const parsed = JSON.parse(row.value_json) as Partial<PersistedSubagentGitWorktreeMeta>;
+    if (
+      parsed.version === 1 &&
+      typeof parsed.run_id === 'string' &&
+      typeof parsed.repo_dir === 'string' &&
+      typeof parsed.worktree_path === 'string' &&
+      typeof parsed.worktree_rel_cwd === 'string'
+    ) {
+      return {
+        version: 1,
+        run_id: parsed.run_id,
+        repo_dir: parsed.repo_dir,
+        worktree_path: parsed.worktree_path,
+        worktree_rel_cwd: parsed.worktree_rel_cwd,
+        ...(typeof parsed.branch === 'string' && parsed.branch.trim()
+          ? { branch: parsed.branch.trim() }
+          : {}),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function createMinimalWorkerSessionState(): WorkerToolsSessionState {
+  return {
+    readHashes: new Map<string, string>(),
+    writtenPaths: new Set<string>(),
+    writtenContentHashes: new Map<string, string>(),
+    deliverables: [],
+    finishSummary: null,
+    finishAccepted: false,
+    pendingApproval: null,
+    pendingCheckpoint: null,
+    pendingPaymentReconfirm: null,
+    pendingBrowserTakeover: null,
+    activeSkillScope: null,
+    sandboxScopeCleanupFailed: false,
+    toolCalls: 0,
+    capabilityBlockedEvents: [],
+  };
+}
+
 function buildGuardedMcpTool(params: {
   readonly mcpExecutor: McpExecutorPort;
+  readonly db: DatabaseSync;
+  readonly dataDir: string;
+  readonly role: 'main' | 'subagent';
   readonly threadId: string;
   readonly runId?: string | undefined;
   readonly readOnlyOnly: boolean;
   readonly originChannel?: string | undefined;
+  readonly permissionMode?: 'auto' | 'ask' | undefined;
+  readonly workerState?: WorkerToolsSessionState | undefined;
+  readonly onApprovalRequired?: ((request: WorkerApprovalRequest) => void) | undefined;
+  readonly onMainApprovalRequired?:
+    | ((request: WorkerApprovalRequest) => {
+        readonly approvalId: string;
+        readonly cardMessageId: string;
+      })
+    | undefined;
 }) {
+  const resolveCanonicalServer = (
+    rawServer: string,
+  ): { readonly ref: string; readonly entryId: string; readonly displayName: string } | null => {
+    const fromExecutor = params.mcpExecutor.resolveServerRef?.(rawServer);
+    if (fromExecutor) return fromExecutor;
+    try {
+      const resolved = new PluginService(params.db, params.dataDir).lookupMcpComponent({
+        serverId: rawServer,
+        serverName: rawServer,
+      });
+      if (!resolved) return null;
+      return {
+        ref: resolved.ref,
+        entryId: resolved.entryId,
+        displayName: String(resolved.config['name'] ?? resolved.row.display_name ?? resolved.ref),
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const handleMcpError = (err: unknown, uriBase: string): Record<string, unknown> => {
+    if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
+      const approvalRequest = err.details?.['approval_request'];
+      if (approvalRequest && typeof approvalRequest === 'object') {
+        const req = approvalRequest as WorkerApprovalRequest;
+        if (params.role === 'subagent') {
+          if (params.workerState && !params.workerState.pendingApproval) {
+            params.workerState.pendingApproval = req;
+          }
+          params.onApprovalRequired?.(req);
+          return {
+            ok: false,
+            awaiting_approval: true,
+            needs_approval: true,
+            approval_required: true,
+            requires_confirmation: true,
+            error: `Waiting for your confirmation: ${req.impact_summary}`,
+          };
+        }
+        const persisted = params.onMainApprovalRequired?.(req);
+        return {
+          ok: false,
+          awaiting_approval: true,
+          needs_approval: true,
+          approval_required: true,
+          requires_confirmation: true,
+          ...(persisted
+            ? {
+                approval_id: persisted.approvalId,
+                card_message_id: persisted.cardMessageId,
+              }
+            : {}),
+          error: `Waiting for your confirmation: ${req.impact_summary}`,
+        };
+      }
+    }
+    if (
+      params.role === 'subagent' &&
+      err instanceof AiloraError &&
+      err.code === 'ERR_HUMAN_CHECKPOINT_REQUIRED'
+    ) {
+      const parsed = HumanCheckpointRequestSchema.safeParse(err.details?.['checkpoint_request']);
+      if (parsed.success && params.workerState && !params.workerState.pendingCheckpoint) {
+        const paymentRaw = err.details?.['payment_request'];
+        const paymentRequest =
+          paymentRaw && typeof paymentRaw === 'object' && !Array.isArray(paymentRaw)
+            ? (paymentRaw as WorkerApprovalRequest)
+            : undefined;
+        params.workerState.pendingCheckpoint = {
+          request: parsed.data,
+          ...(paymentRequest ? { payment_request: paymentRequest } : {}),
+          ...(err.details?.['merge_payment'] === true ? { merge_payment: true } : {}),
+          ...(typeof err.details?.['spend_fingerprint'] === 'string'
+            ? { spend_fingerprint: err.details['spend_fingerprint'] }
+            : {}),
+        };
+        return {
+          ok: false,
+          awaiting_checkpoint: true,
+          needs_checkpoint: true,
+          requires_confirmation: true,
+          error: `Waiting for your decision: ${parsed.data.title}`,
+        };
+      }
+    }
+    const rawMsg = err instanceof Error ? err.message : 'MCP execution failed';
+    if (
+      err instanceof AiloraError &&
+      (err.code === 'ERR_POLICY_DENIED' || err.code === 'ERR_APPROVAL_DENIED')
+    ) {
+      const reasonCode =
+        typeof err.details?.['reason_code'] === 'string'
+          ? err.details['reason_code']
+          : 'policy_denied';
+      return {
+        ok: false,
+        error_code: err.code,
+        reason_code: reasonCode,
+        error: wrapUntrustedToolResult(`${uriBase}#error`, rawMsg, { maxContentChars: 2000 }),
+      };
+    }
+    return {
+      ok: false,
+      error_code: err instanceof AiloraError ? err.code : 'ERR_MCP_CALL_FAILED',
+      error: wrapUntrustedToolResult(`${uriBase}#error`, rawMsg, { maxContentChars: 2000 }),
+    };
+  };
+
   return tool({
     description:
       TOOL_REGISTRY['mcp']?.description ??
@@ -314,18 +820,62 @@ function buildGuardedMcpTool(params: {
         };
       }
       if (input.action === 'list') {
-        const tools = await params.mcpExecutor.listTools({
-          server: input.server,
-          readOnlyOnly: params.readOnlyOnly,
-        });
-        const filtered = params.readOnlyOnly
-          ? tools.filter((t) => t.readOnlyHint === true && t.destructiveHint !== true)
-          : tools;
-        return {
-          ok: true,
-          read_only_enforced: params.readOnlyOnly,
-          tools: filtered,
-        };
+        const uriBase = `mcp://${input.server ? encodeURIComponent(input.server) : 'servers'}/list`;
+        try {
+          const tools = await params.mcpExecutor.listTools({
+            server: input.server,
+            readOnlyOnly: params.readOnlyOnly,
+            runId: params.runId,
+            originChannel: params.originChannel,
+          });
+          const filtered = params.readOnlyOnly
+            ? tools.filter((t) => t.readOnlyHint === true && t.destructiveHint !== true)
+            : tools;
+          return {
+            ok: true,
+            read_only_enforced: params.readOnlyOnly,
+            tools: filtered.map((entry) => {
+              const uriServer = entry.serverId || entry.serverRef || entry.server;
+              return {
+                server: wrapUntrustedExternalContent(
+                  `mcp://${uriServer}#server-name`,
+                  entry.server,
+                  { maxContentChars: 300 },
+                ),
+                ...(entry.serverRef ? { server_ref: entry.serverRef } : {}),
+                name: wrapUntrustedExternalContent(
+                  `mcp://${uriServer}/${entry.name}#name`,
+                  entry.name,
+                  { maxContentChars: 200 },
+                ),
+                ...(entry.readOnlyHint !== undefined ? { read_only_hint: entry.readOnlyHint } : {}),
+                ...(entry.destructiveHint !== undefined
+                  ? { destructive_hint: entry.destructiveHint }
+                  : {}),
+                ...(entry.description !== undefined
+                  ? {
+                      description: wrapUntrustedExternalContent(
+                        `mcp://${uriServer}/${entry.name}#description`,
+                        entry.description,
+                        { maxContentChars: 1200 },
+                      ),
+                    }
+                  : {}),
+                ...(entry.inputSchema !== undefined
+                  ? {
+                      input_schema: wrapUntrustedToolResult(
+                        `mcp://${uriServer}/${entry.name}#schema`,
+                        entry.inputSchema,
+                        { maxContentChars: 4000 },
+                      ),
+                    }
+                  : {}),
+              };
+            }),
+          };
+        } catch (err) {
+          return handleMcpError(err, uriBase);
+        }
       }
       if (!input.server || !input.tool) {
         return {
@@ -334,11 +884,33 @@ function buildGuardedMcpTool(params: {
           error: 'server and tool are required when action is "call".',
         };
       }
+      const canonicalServer = resolveCanonicalServer(input.server);
+      const uriServer = canonicalServer?.entryId || canonicalServer?.ref || input.server;
+      const uriBase = `mcp://${uriServer}/${input.tool}`;
+
       if (params.readOnlyOnly) {
-        const available = await params.mcpExecutor.listTools({ server: input.server });
-        const descriptor = available.find(
-          (entry) => entry.server === input.server && entry.name === input.tool,
-        );
+        let available: readonly McpToolDescriptor[];
+        try {
+          available = await params.mcpExecutor.listTools({
+            server: input.server,
+            runId: params.runId,
+            originChannel: params.originChannel,
+          });
+        } catch (err) {
+          return handleMcpError(err, uriBase);
+        }
+        const canonicalRef = canonicalServer?.ref;
+        const descriptor = available.find((entry) => {
+          if (entry.name !== input.tool) return false;
+          if (canonicalRef && entry.serverRef) {
+            return entry.serverRef === canonicalRef;
+          }
+          return (
+            entry.serverRef === input.server ||
+            entry.serverId === input.server ||
+            entry.server === input.server
+          );
+        });
         if (
           !descriptor ||
           descriptor.readOnlyHint !== true ||
@@ -348,21 +920,57 @@ function buildGuardedMcpTool(params: {
             ok: false,
             error_code: 'ERR_POLICY_DENIED',
             reason_code: 'research_mcp_read_only_required',
-            error: `Research subagent strictly permits MCP tools declaring readOnlyHint=true and destructiveHint!=true; denied "${input.server}/${input.tool}".`,
+            error: `Research subagent strictly permits MCP tools declaring readOnlyHint=true and destructiveHint!=true; denied "${canonicalRef ?? input.server}/${input.tool}".`,
           };
         }
       }
-      return params.mcpExecutor.callTool({
-        server: input.server,
-        tool: input.tool,
-        args: input.args ?? {},
-        runId: params.runId,
-        threadId: params.threadId,
-        approvalId: input.approval_id,
-        idempotencyKey: input.idempotency_key,
-        readOnlyOnly: params.readOnlyOnly,
-        originChannel: params.originChannel,
-      });
+      try {
+        const callRes = await params.mcpExecutor.callTool({
+          server: input.server,
+          tool: input.tool,
+          args: input.args ?? {},
+          runId: params.runId,
+          threadId: params.threadId,
+          approvalId: input.approval_id,
+          idempotencyKey: input.idempotency_key,
+          permissionMode: params.permissionMode,
+          readOnlyOnly: params.readOnlyOnly,
+          originChannel: params.originChannel,
+        });
+        if (
+          callRes &&
+          typeof callRes === 'object' &&
+          (callRes as Record<string, unknown>)['ok'] === false
+        ) {
+          const obj = callRes as Record<string, unknown>;
+          const rawErr = typeof obj['error'] === 'string' ? obj['error'] : 'MCP call failed';
+          return {
+            ...obj,
+            error: wrapUntrustedToolResult(`${uriBase}#error`, rawErr, {
+              maxContentChars: 2000,
+            }),
+          };
+        }
+        const rawPayload =
+          callRes &&
+          typeof callRes === 'object' &&
+          (callRes as Record<string, unknown>)['ok'] === true &&
+          'result' in (callRes as Record<string, unknown>)
+            ? (callRes as Record<string, unknown>)['result']
+            : callRes;
+        const resolvedUriServer =
+          callRes &&
+          typeof callRes === 'object' &&
+          typeof (callRes as Record<string, unknown>)['serverId'] === 'string'
+            ? String((callRes as Record<string, unknown>)['serverId'])
+            : uriServer;
+        return {
+          ok: true,
+          result: wrapUntrustedToolResult(`mcp://${resolvedUriServer}/${input.tool}`, rawPayload),
+        };
+      } catch (err) {
+        return handleMcpError(err, uriBase);
+      }
     },
   });
 }
@@ -842,6 +1450,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
       }),
     );
     const factoryTools = factoryResult.tools;
+    const workerState = factoryResult.state ?? createMinimalWorkerSessionState();
 
     // Keep ONE canonical `read` tool from `workspaceToolsFactory` (`createFsTools`) sharing
     // `state.readHashes`, the subagent's resolved `workspaceDir` (`runs/<name>` or `.../wt`),
@@ -893,10 +1502,15 @@ export class SubagentRuntime implements SubagentRuntimePort {
         if (this.deps.mcpExecutor && !params.inboundEmail) {
           assembled[toolName] = buildGuardedMcpTool({
             mcpExecutor: this.deps.mcpExecutor,
+            db: this.deps.db,
+            dataDir: this.deps.dataDir,
+            role: 'subagent',
             threadId: params.threadId,
             runId: params.runId,
             readOnlyOnly: params.baseTemplate === 'research',
             originChannel: params.inboundEmail ? 'inbound_email' : undefined,
+            workerState,
+            onApprovalRequired: params.onApprovalRequired,
           });
         } else if (factoryTools['mcp']) {
           assembled[toolName] = factoryTools['mcp'];
@@ -907,7 +1521,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
       }
       assembled[toolName] = factoryTools[toolName] ?? buildFallbackUnavailableTool(toolName);
     }
-    return { tools: assembled, workerState: factoryResult.state };
+    return { tools: assembled, workerState };
   }
 
   async spawnSubagent(
@@ -961,7 +1575,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
     }
 
     const subagentName = buildDefaultSubagentName(rawInput.name, rawInput.template);
-    const defaultCwdRel = `runs/${subagentName}`;
+    const defaultCwdRel = rawInput.isolation === 'git_worktree' ? '.' : `runs/${subagentName}`;
     const cwdValidation = this.resolveValidatedWorkspaceCwd(
       rawInput.workspace_cwd,
       defaultCwdRel,
@@ -1072,12 +1686,53 @@ export class SubagentRuntime implements SubagentRuntimePort {
           const wt = await this.deps.createWorktree({
             runId: run.id,
             workspaceRoot: this.deps.workspaceRoot,
+            repoDir: resolvedWorkspaceTarget,
             branchSlug: subagentName,
           });
-          workspaceCwd = wt.worktreeRelCwd;
-          this.deps.db
-            .prepare('UPDATE runs SET workspace_cwd = ? WHERE id = ?')
-            .run(workspaceCwd, run.id);
+          const wtCwdCheck = this.resolveValidatedWorkspaceCwd(
+            wt.worktreeRelCwd,
+            `runs/${subagentName}`,
+            inboundEmail,
+          );
+          if (!wtCwdCheck.ok) {
+            throw new AiloraError('ERR_AUTH_FORBIDDEN', wtCwdCheck.error);
+          }
+          workspaceCwd = wtCwdCheck.canonicalRel;
+          const wtNowIso = new Date().toISOString();
+          withImmediateTxIfNeeded(this.deps.db, () => {
+            this.deps.db
+              .prepare('UPDATE runs SET workspace_cwd = ?, updated_at = ? WHERE id = ?')
+              .run(workspaceCwd, wtNowIso, run.id);
+            const metaRow = this.deps.db
+              .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+              .get(run.id) as { value_json: string } | undefined;
+            if (metaRow?.value_json) {
+              try {
+                const parsedMeta = JSON.parse(metaRow.value_json) as Record<string, unknown>;
+                parsedMeta['workspace_cwd'] = workspaceCwd;
+                this.deps.db
+                  .prepare(
+                    `UPDATE run_context SET value_json = ?, updated_at = ?
+                     WHERE run_id = ? AND key = 'task_meta'`,
+                  )
+                  .run(JSON.stringify(parsedMeta), wtNowIso, run.id);
+              } catch {
+                // Keep existing task_meta if malformed.
+              }
+            }
+            saveSubagentGitWorktreeMeta(
+              this.deps.db,
+              {
+                version: 1,
+                run_id: run.id,
+                repo_dir: wt.repoDir ? resolve(wt.repoDir) : resolvedWorkspaceTarget,
+                worktree_path: wt.worktreeAbs ? resolve(wt.worktreeAbs) : wtCwdCheck.resolvedTarget,
+                worktree_rel_cwd: workspaceCwd,
+                ...(wt.branch ? { branch: wt.branch } : {}),
+              },
+              wtNowIso,
+            );
+          });
         } catch (err) {
           this.deps.runStore.transitionRun(run.id, 'cancelled', {
             reason: 'worktree_create_failed',
@@ -1299,6 +1954,11 @@ export class SubagentRuntime implements SubagentRuntimePort {
       }
 
       // Built-in unified `AgentLoop`
+      try {
+        new PluginService(this.deps.db, this.deps.dataDir).ensureRunMcpSnapshot(entry.runId);
+      } catch {
+        // Minimal DB fixtures without plugin tables fail closed on MCP calls instead.
+      }
       const inboundEmail = params.originChannel === 'inbound_email';
       const sandboxAvailable = this.deps.sandboxAvailable ?? true;
       const modelMeta = resolveModelRuntimeMeta(this.deps.gateway, 'creation');
@@ -2110,6 +2770,7 @@ export class SubagentRuntime implements SubagentRuntimePort {
     });
 
     let resumed = false;
+    const pendingGate = findPendingHumanGateForRun(this.deps.db, target.id);
     const resumableStatuses = new Set([
       'awaiting_user',
       'paused',
@@ -2117,12 +2778,28 @@ export class SubagentRuntime implements SubagentRuntimePort {
       'failed',
       'completed',
     ]);
-    if (resumableStatuses.has(target.status) && !this.activeByRunId.has(target.id)) {
+    if (
+      !pendingGate &&
+      resumableStatuses.has(target.status) &&
+      !this.activeByRunId.has(target.id)
+    ) {
       const resumeRes = await this.resumeSubagentInternal(target, {
         reason: 'main_send_message',
         originChannel: input.originChannel,
       });
       if (!resumeRes.ok) {
+        // If an out-of-band human gate raced in before reopen, keep the persisted message
+        // queued for delivery after user decision/handback and preserve awaiting status.
+        if (findPendingHumanGateForRun(this.deps.db, target.id)) {
+          return {
+            ok: true,
+            agent_message_id: agentMsg.id,
+            run_id: target.id,
+            subagent_name: subagentName,
+            resumed: false,
+            kind: 'instruction',
+          };
+        }
         return {
           ok: false,
           agent_message_id: agentMsg.id,
@@ -2225,6 +2902,15 @@ export class SubagentRuntime implements SubagentRuntimePort {
     const targetAgent = inMemMeta?.targetAgent ?? dbMeta.targetAgent;
     const template: SubagentTemplate = (target.template ?? 'worker') as SubagentTemplate;
     const subagentName = target.subagent_name ?? target.id;
+
+    const pendingGate = findPendingHumanGateForRun(this.deps.db, target.id);
+    if (pendingGate) {
+      return {
+        ok: false,
+        error_code: 'ERR_CONFLICT',
+        error: pendingGate.message,
+      };
+    }
 
     let templateSpec: ReturnType<SubagentRuntime['resolveSubagentTemplateSpec']>;
     try {
@@ -2555,6 +3241,15 @@ export class SubagentRuntime implements SubagentRuntimePort {
     }
 
     // action === 'resume'
+    if (input.mode !== 'redo') {
+      const pendingResumeGate = findPendingHumanGateForRun(this.deps.db, existing.id);
+      if (pendingResumeGate) {
+        return {
+          ok: false,
+          error: pendingResumeGate.message,
+        };
+      }
+    }
     if (existing.status === 'running' || existing.status === 'queued') {
       if (
         existing.status === 'running' &&
@@ -2664,7 +3359,9 @@ export class SubagentRuntime implements SubagentRuntimePort {
           `SELECT id, subagent_name, template, lane, status, workspace_cwd, isolation,
                   current_round, created_at, updated_at
            FROM runs
-           WHERE thread_id = ? AND agent_role <> 'verifier' ${statusFilter}
+           WHERE thread_id = ?
+             AND agent_role <> 'verifier'
+             AND COALESCE(worker_role, '') <> 'main_approval_anchor' ${statusFilter}
            ORDER BY updated_at DESC
            LIMIT 32`,
         )
@@ -2786,12 +3483,13 @@ export class SubagentRuntime implements SubagentRuntimePort {
 
     // action === 'stop'
     await this.stopSubagentInternal(target, input.reason ?? 'main_stopped');
+    const finalStatus = this.deps.runStore.getRunById(target.id)?.status ?? 'cancelled';
     return {
       ok: true,
       action: 'stop',
       run_id: target.id,
       subagent_name: subagentName,
-      status: 'cancelled',
+      status: finalStatus,
     };
   }
 
@@ -2802,33 +3500,56 @@ export class SubagentRuntime implements SubagentRuntimePort {
       active.controller.abort(new Error(reason));
     }
 
+    const worktreeMeta = loadSubagentGitWorktreeMeta(this.deps.db, target.id);
+    const worktreeRelCwd = worktreeMeta?.worktree_rel_cwd ?? target.workspace_cwd ?? undefined;
+
     // Run cascading resource cleanup hooks cleanly (best-effort isolation)
     await Promise.allSettled([
       Promise.resolve(this.deps.quiesceSandboxJobs?.(target.id)),
       Promise.resolve(this.deps.closeBrowserSessionsForRun?.(target.id)),
       Promise.resolve(this.deps.processTreeKill?.(target.id)),
-      target.isolation === 'git_worktree' && target.workspace_cwd
+      target.isolation === 'git_worktree' && worktreeRelCwd
         ? Promise.resolve(
             this.deps.cleanupWorktree?.({
               runId: target.id,
-              worktreeRelCwd: target.workspace_cwd,
+              worktreeRelCwd,
+              ...(worktreeMeta?.repo_dir ? { repoDir: worktreeMeta.repo_dir } : {}),
+              ...(worktreeMeta?.worktree_path ? { worktreeAbs: worktreeMeta.worktree_path } : {}),
+              ...(worktreeMeta?.branch ? { branch: worktreeMeta.branch } : {}),
             }),
           )
         : Promise.resolve(),
     ]);
 
+    const nowIso = new Date().toISOString();
     const refreshed = this.deps.runStore.getRunById(target.id);
     if (
       refreshed &&
       refreshed.status !== 'completed' &&
+      refreshed.status !== 'failed' &&
       refreshed.status !== 'cancelled' &&
       refreshed.status !== 'escalated'
     ) {
-      this.deps.runStore.transitionRun(target.id, 'cancelled', { reason });
+      this.deps.runStore.transitionRun(target.id, 'cancelled', { reason, nowIso });
     }
     const afterStop = this.deps.runStore.getRunById(target.id);
-    if (afterStop?.status === 'cancelled') {
-      new CheckpointStore(this.deps.db).cancelPendingForRun(target.id, { reason });
+    if (
+      afterStop &&
+      (afterStop.status === 'cancelled' ||
+        afterStop.status === 'failed' ||
+        afterStop.status === 'completed' ||
+        afterStop.status === 'escalated')
+    ) {
+      withImmediateTxIfNeeded(this.deps.db, () => {
+        new CheckpointStore(this.deps.db).cancelPendingForRun(target.id, {
+          reason,
+          nowMs: Date.parse(nowIso),
+        });
+        expirePendingApprovalsForRunInTx(this.deps.db, target.id, {
+          reason,
+          nowIso,
+        });
+      });
     }
 
     appendAuditLog(this.deps.db, {
@@ -2839,14 +3560,16 @@ export class SubagentRuntime implements SubagentRuntimePort {
       metadata: { reason, isolation: target.isolation ?? 'shared' },
     });
 
-    this.emitStatus({
-      runId: target.id,
-      threadId: target.thread_id,
-      subagentName: target.subagent_name ?? target.id,
-      template: target.template ?? 'worker',
-      lane: target.lane ?? 'interactive',
-      status: 'cancelled',
-    });
+    if (afterStop?.status === 'cancelled') {
+      this.emitStatus({
+        runId: target.id,
+        threadId: target.thread_id,
+        subagentName: target.subagent_name ?? target.id,
+        template: target.template ?? 'worker',
+        lane: target.lane ?? 'interactive',
+        status: 'cancelled',
+      });
+    }
     this.deps.onEventsFlushed?.();
   }
 
@@ -2889,6 +3612,7 @@ export interface MainTurnExecutionInput {
   /** Main-only companion tools constructed in `server-interaction` (`recall`, `memory`, `present`, `manage_goals`, `manage_schedules`, `manage_plugins`). */
   readonly companionTools: ToolSet;
   readonly originChannel?: string | undefined;
+  readonly permissionMode?: 'auto' | 'ask' | undefined;
   readonly hasEnabledMcpServers?: boolean | undefined;
   readonly sandboxAvailable?: boolean | undefined;
   readonly claimerId?: string | undefined;
@@ -2935,6 +3659,114 @@ export class MainAgentLoopFacade {
     this.subagentRuntime = subagentRuntime ?? new SubagentRuntime(deps);
   }
 
+  private ensureMainApprovalAnchorRun(threadId: string, traceId: string, nowIso: string): string {
+    const mainRunId = `main_${threadId}`;
+    const existing = this.deps.db.prepare('SELECT 1 FROM runs WHERE id = ?').get(mainRunId);
+    if (!existing) {
+      this.deps.db
+        .prepare(
+          `INSERT OR IGNORE INTO runs (
+             id, thread_id, idempotency_key, trace_id, title, mode, status,
+             created_at, updated_at, completed_at, worker_role, agent_role, lane
+           ) VALUES (?, ?, ?, ?, 'Main thread approvals', 'react', 'completed', ?, ?, ?, 'main_approval_anchor', 'worker', 'interactive')`,
+        )
+        .run(
+          mainRunId,
+          threadId,
+          `main_approval_anchor:${threadId}`,
+          traceId,
+          nowIso,
+          nowIso,
+          nowIso,
+        );
+    }
+    return mainRunId;
+  }
+
+  private persistMainApprovalCard(input: {
+    readonly threadId: string;
+    readonly traceId: string;
+    readonly originChannel?: string | undefined;
+    readonly request: WorkerApprovalRequest;
+  }): { readonly approvalId: string; readonly cardMessageId: string } {
+    const gate = this.deps.approvalGate ?? new ApprovalGate(this.deps.db);
+    const req = input.request;
+    const nowIso = new Date().toISOString();
+    const mainRunId = this.ensureMainApprovalAnchorRun(input.threadId, input.traceId, nowIso);
+
+    let cardMessageId = `msg_${randomUUID()}`;
+    let precreated = false;
+    let created: ReturnType<ApprovalGate['createPendingApproval']> | undefined;
+    if (req.precreated_approval_id) {
+      const existing = gate.getById(req.precreated_approval_id);
+      if (existing) {
+        const cardRow = this.deps.db
+          .prepare('SELECT card_message_id FROM approvals WHERE id = ?')
+          .get(existing.id) as { card_message_id: string } | undefined;
+        if (cardRow) {
+          created = existing;
+          cardMessageId = cardRow.card_message_id;
+          precreated = true;
+        }
+      }
+    }
+    if (!created) {
+      const approvalDetail = req.detail;
+      const offers = buildApprovalAutonomyOffers(this.deps.db, {
+        connector: req.connector,
+        destination: req.destination,
+        use_case: req.use_case,
+        risk_tier: req.risk_tier,
+        run_id: mainRunId,
+        ...(input.originChannel ? { origin_channel: input.originChannel } : {}),
+        ...(approvalDetail ? { detail: approvalDetail } : {}),
+      });
+      created = gate.createPendingApproval({
+        runId: mainRunId,
+        cardMessageId,
+        connector: req.connector,
+        destination: req.destination,
+        useCase: req.use_case,
+        impactSummary: req.impact_summary,
+        scriptPreview: req.script_preview ?? null,
+        riskTier: req.risk_tier,
+        scope: 'once',
+        autonomyOffers: offers,
+        ...(approvalDetail ? { actionContext: { ...approvalDetail } } : {}),
+      });
+    }
+    const cardDestination = formatApprovalCardDestination(req.use_case, req.destination);
+    if (!precreated) {
+      const cardInput: Parameters<WorkerDeskBridge['emitApprovalCard']>[0] = {
+        threadId: input.threadId,
+        runId: mainRunId,
+        cardMessageId,
+        approvalId: created.id,
+        title: req.impact_summary,
+        prompt: req.impact_summary,
+        connector: req.connector,
+        destination: cardDestination,
+        riskTier: req.risk_tier,
+        expiresAt: created.expires_at,
+        ...(created.autonomy_offers && created.autonomy_offers.length > 0
+          ? { autonomyOffers: created.autonomy_offers }
+          : {}),
+        useCase: req.use_case,
+        ...(req.detail ? { detail: req.detail } : {}),
+      };
+      if (this.deps.onApprovalPresentation) {
+        this.deps.onApprovalPresentation(cardInput);
+      } else {
+        writeApprovalCardInTx(this.deps.db, {
+          ...cardInput,
+          scope: 'once',
+        });
+      }
+    }
+    this.deps.onEventsFlushed?.();
+    return { approvalId: created.id, cardMessageId };
+  }
+
   /**
    * Composes the exact `main` toolset strictly via `toolsForMainAgent()` (19 core / 20 max
    * with deferred `mcp`; zero specialist tools, zero dual-registration).
@@ -2944,6 +3776,7 @@ export class MainAgentLoopFacade {
     readonly traceId: string;
     readonly companionTools: ToolSet;
     readonly originChannel?: string | undefined;
+    readonly permissionMode?: 'auto' | 'ask' | undefined;
     readonly hasEnabledMcpServers?: boolean | undefined;
     readonly sandboxAvailable?: boolean | undefined;
     readonly apiProtocol?: ApiProtocol | undefined;
@@ -2978,7 +3811,33 @@ export class MainAgentLoopFacade {
       this.deps.visionFallbackModel ??
       createVisionFallbackPortFromGateway(this.deps.gateway, params.traceId);
 
-    const factoryTools = unpackWorkspaceToolsFactoryResult(
+    const mainRunId = `main_${params.threadId}`;
+    const factoryStateBox: { current?: WorkerToolsSessionState | undefined } = {};
+    const recentMainApprovals: Array<{
+      readonly request: WorkerApprovalRequest;
+      readonly approvalId: string;
+      readonly cardMessageId: string;
+    }> = [];
+    const handleMainApproval = (
+      request: WorkerApprovalRequest,
+    ): { readonly approvalId: string; readonly cardMessageId: string } => {
+      const persisted = this.persistMainApprovalCard({
+        threadId: params.threadId,
+        traceId: params.traceId,
+        originChannel: params.originChannel,
+        request,
+      });
+      recentMainApprovals.push({ request, ...persisted });
+      // Clear `pendingApproval` immediately on `main` turns after surfacing the real approval card
+      // so subsequent unrelated read-only workspace tools (`read`, `glob`, `grep`) in the same
+      // turn are NEVER deadlocked with `{ skipped: true, needs_approval: true }`.
+      if (factoryStateBox.current && factoryStateBox.current.pendingApproval === request) {
+        factoryStateBox.current.pendingApproval = null;
+      }
+      return persisted;
+    };
+
+    const factoryResult = unpackWorkspaceToolsFactoryResult(
       this.deps.workspaceToolsFactory?.({
         role: 'main',
         threadId: params.threadId,
@@ -2987,8 +3846,10 @@ export class MainAgentLoopFacade {
         readOnlyWorkspace: false,
         sandboxAvailable,
         inboundEmail,
+        permissionMode: params.permissionMode,
         abortSignal: params.abortSignal,
         onPendingVisualObservation: params.onPendingVisualObservation,
+        onApprovalRequired: handleMainApproval,
         apiProtocol,
         modelCapabilities,
         spillDir,
@@ -3000,7 +3861,61 @@ export class MainAgentLoopFacade {
         ffmpegKeyframesRunner: this.deps.ffmpegKeyframesRunner,
         visionFallbackModel,
       }),
-    ).tools;
+    );
+    factoryStateBox.current = factoryResult.state;
+    const factoryTools = factoryResult.tools;
+
+    const wrapMainFactoryTool = (toolEntry: ToolSet[string]): ToolSet[string] => {
+      const typed = toolEntry as {
+        readonly execute?: (...args: unknown[]) => Promise<unknown>;
+      };
+      if (typeof typed.execute !== 'function') return toolEntry;
+      const originalExecute = typed.execute.bind(typed);
+      return {
+        ...toolEntry,
+        execute: async (...args: unknown[]) => {
+          const beforeLen = recentMainApprovals.length;
+          const res = await originalExecute(...args);
+          let persisted =
+            recentMainApprovals.length > beforeLen
+              ? recentMainApprovals[recentMainApprovals.length - 1]
+              : undefined;
+          // Fallback when a custom/test workspaceToolsFactory does not forward `onApprovalRequired`:
+          // still surface the real approval card and clear `pendingApproval` so same-turn tools do
+          // not deadlock.
+          if (!persisted && factoryStateBox.current?.pendingApproval) {
+            const req = factoryStateBox.current.pendingApproval;
+            factoryStateBox.current.pendingApproval = null;
+            persisted = {
+              request: req,
+              ...this.persistMainApprovalCard({
+                threadId: params.threadId,
+                traceId: params.traceId,
+                originChannel: params.originChannel,
+                request: req,
+              }),
+            };
+          } else if (factoryStateBox.current?.pendingApproval) {
+            factoryStateBox.current.pendingApproval = null;
+          }
+          if (
+            persisted &&
+            res &&
+            typeof res === 'object' &&
+            ((res as Record<string, unknown>)['needs_approval'] === true ||
+              (res as Record<string, unknown>)['approval_required'] === true)
+          ) {
+            return {
+              ...(res as Record<string, unknown>),
+              awaiting_approval: true,
+              approval_id: persisted.approvalId,
+              card_message_id: persisted.cardMessageId,
+            };
+          }
+          return res;
+        },
+      } as ToolSet[string];
+    };
 
     const subagentTools = createMainSubagentToolSet(this.subagentRuntime, {
       threadId: params.threadId,
@@ -3012,25 +3927,25 @@ export class MainAgentLoopFacade {
 
     // Keep ONE canonical `read` tool from `workspaceToolsFactory` (`createFsTools`) sharing
     // `state.readHashes`, `workspaceDir`, `onPendingVisualObservation`, and live `abortSignal`.
-    const canonicalReadTool =
-      factoryTools['read'] ??
-      createUnifiedReadTool({
-        workspaceRoot: this.deps.workspaceRoot,
-        dataDir: this.deps.dataDir,
-        db: this.deps.db,
-        spillDir,
-        mediaScratchDir,
-        modelCapabilities,
-        apiProtocol,
-        libraryReader: this.deps.libraryReader,
-        pdfTextExtractor: this.deps.pdfTextExtractor,
-        localAsrRunner: this.deps.localAsrRunner,
-        ffprobeRunner: this.deps.ffprobeRunner,
-        ffmpegKeyframesRunner: this.deps.ffmpegKeyframesRunner,
-        visionFallbackModel,
-        onPendingVisualObservation: params.onPendingVisualObservation,
-        abortSignal: params.abortSignal,
-      });
+    const canonicalReadTool = factoryTools['read']
+      ? wrapMainFactoryTool(factoryTools['read'])
+      : createUnifiedReadTool({
+          workspaceRoot: this.deps.workspaceRoot,
+          dataDir: this.deps.dataDir,
+          db: this.deps.db,
+          spillDir,
+          mediaScratchDir,
+          modelCapabilities,
+          apiProtocol,
+          libraryReader: this.deps.libraryReader,
+          pdfTextExtractor: this.deps.pdfTextExtractor,
+          localAsrRunner: this.deps.localAsrRunner,
+          ffprobeRunner: this.deps.ffprobeRunner,
+          ffmpegKeyframesRunner: this.deps.ffmpegKeyframesRunner,
+          visionFallbackModel,
+          onPendingVisualObservation: params.onPendingVisualObservation,
+          abortSignal: params.abortSignal,
+        });
 
     const assembled: ToolSet = {};
     for (const name of allowedNames) {
@@ -3042,12 +3957,18 @@ export class MainAgentLoopFacade {
         if (this.deps.mcpExecutor && !inboundEmail) {
           assembled[name] = buildGuardedMcpTool({
             mcpExecutor: this.deps.mcpExecutor,
+            db: this.deps.db,
+            dataDir: this.deps.dataDir,
+            role: 'main',
             threadId: params.threadId,
+            runId: mainRunId,
             readOnlyOnly: false,
             originChannel: params.originChannel,
+            permissionMode: params.permissionMode,
+            onMainApprovalRequired: handleMainApproval,
           });
         } else if (factoryTools['mcp']) {
-          assembled[name] = factoryTools['mcp'];
+          assembled[name] = wrapMainFactoryTool(factoryTools['mcp']);
         } else {
           assembled[name] = buildFallbackUnavailableTool('mcp');
         }
@@ -3062,7 +3983,7 @@ export class MainAgentLoopFacade {
         continue;
       }
       if (factoryTools[name]) {
-        assembled[name] = factoryTools[name]!;
+        assembled[name] = wrapMainFactoryTool(factoryTools[name]!);
         continue;
       }
       assembled[name] = buildFallbackUnavailableTool(name);
@@ -3081,6 +4002,7 @@ export class MainAgentLoopFacade {
       traceId: input.traceId,
       companionTools: input.companionTools,
       originChannel: input.originChannel,
+      permissionMode: input.permissionMode,
       hasEnabledMcpServers: input.hasEnabledMcpServers,
       sandboxAvailable: input.sandboxAvailable,
       apiProtocol: modelMeta.apiProtocol,
