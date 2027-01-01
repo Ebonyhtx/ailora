@@ -662,10 +662,9 @@ async function scenario(name, fn) {
         const listRes = await assembled.mcp.execute({ action: 'list', server: 'docs' });
         assert.equal(listRes.ok, true);
         assert.equal(listRes.read_only_enforced, true);
-        assert.deepEqual(
-          listRes.tools.map((t) => t.name),
-          ['search_docs'],
-        );
+        assert.equal(listRes.tools.length, 1);
+        assert.match(listRes.tools[0].name, /<external_data\b[^>]*trust="untrusted"/);
+        assert.match(listRes.tools[0].name, /\bsearch_docs\b/);
 
         const writeDenied = await assembled.mcp.execute({
           action: 'call',
