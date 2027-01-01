@@ -85,7 +85,9 @@ export function readRunsPayload(deps: InteractionRouteDeps) {
               (SELECT am.content FROM agent_messages am WHERE am.run_id = r.id AND am.kind = 'error' ORDER BY am.created_at DESC, am.rowid DESC LIMIT 1) AS latest_error_message,
               (SELECT COALESCE(NULLIF(trim(rs.detail_md), ''), rs.error_code) FROM run_steps rs WHERE rs.run_id = r.id AND rs.status = 'failed' ORDER BY rs.step_index DESC LIMIT 1) AS latest_failed_step_error
        FROM runs r
-       WHERE r.parent_run_id IS NULL AND r.agent_role <> 'verifier'
+       WHERE r.parent_run_id IS NULL
+         AND r.agent_role <> 'verifier'
+         AND COALESCE(r.worker_role, '') <> 'main_approval_anchor'
        ORDER BY r.created_at DESC
        LIMIT 100`,
     )

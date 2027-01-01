@@ -329,7 +329,13 @@ export function registerSystemRoutes(
         count: count('SELECT COUNT(*) AS cnt FROM library_items'),
       },
       { kind: 'apps', label: '应用', count: count('SELECT COUNT(*) AS cnt FROM boards') },
-      { kind: 'runs', label: '任务与计划', count: count('SELECT COUNT(*) AS cnt FROM runs') },
+      {
+        kind: 'runs',
+        label: '任务与计划',
+        count: count(
+          "SELECT COUNT(*) AS cnt FROM runs WHERE COALESCE(worker_role, '') <> 'main_approval_anchor'",
+        ),
+      },
       { kind: 'memory', label: '记忆与手稿', count: count('SELECT COUNT(*) AS cnt FROM claims') },
       {
         kind: 'pending',
