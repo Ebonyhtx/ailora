@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from '../App.js';
@@ -235,5 +237,34 @@ describe('OnboardingHero Day-0 model setup', () => {
       fetchSpy.mockRestore();
       window.sessionStorage.clear();
     }
+  });
+
+  it('bounds .onboarding-page inside .desk-stage so mobile pairing pages stay scrollable to the bottom CTA', () => {
+    const onboardingCss = readFileSync(
+      resolve(process.cwd(), 'src/styles/desk-onboarding.css'),
+      'utf8',
+    );
+    const pageRuleMatch = onboardingCss.match(/\.onboarding-page\s*\{([\s\S]*?)\}/);
+    const shellRuleMatch = onboardingCss.match(/\.onboarding-shell\s*\{([\s\S]*?)\}/);
+    expect(pageRuleMatch).toBeTruthy();
+    expect(shellRuleMatch).toBeTruthy();
+    const pageRule = pageRuleMatch![1]!;
+    const shellRule = shellRuleMatch![1]!;
+
+    // .desk-stage clips overflow at height: 100%; .onboarding-page must stay bounded
+    // rather than growing via min-height: 100%, or mobile browsers cannot scroll down.
+    expect(pageRule).toMatch(/(?:^|[;\s])height:\s*100%;/);
+    expect(pageRule).toContain('max-height: 100%');
+    expect(pageRule).not.toContain('min-height: 100%');
+    expect(pageRule).toContain('overflow-y: auto');
+    expect(pageRule).toContain('overflow-x: hidden');
+    expect(pageRule).toContain('overscroll-behavior: contain');
+
+    // Keeping vertical safe-area padding on .onboarding-shell guarantees bottom breathing
+    // room is included in scrollHeight across mobile Chromium and WebKit engines.
+    expect(shellRule).toContain('min-width: 0');
+    expect(shellRule).toContain('margin: auto 0');
+    expect(shellRule).toContain('env(safe-area-inset-top)');
+    expect(shellRule).toContain('env(safe-area-inset-bottom)');
   });
 });

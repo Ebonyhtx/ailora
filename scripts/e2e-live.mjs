@@ -981,7 +981,153 @@ async function main() {
         throw new Error(`Expected five-state progress idle on desk ready, got ${initialProgress}`);
       }
       await page.screenshot({ path: join(screenshotsDir, 'S01-02-desk-ready.png') });
-      return { composerVisible: true, progress: initialProgress, firstScreenHygiene };
+
+      // Mobile unpaired pairing page scrollability regression gate (full form + #fragment prefill).
+      const mobilePairCtx = await browser.newContext({
+        viewport: { width: 390, height: 740 },
+        hasTouch: true,
+        isMobile: true,
+        locale: 'zh-CN',
+        timezoneId: 'Asia/Shanghai',
+      });
+      let mobilePairingScroll;
+      try {
+        const mobilePairPage = await mobilePairCtx.newPage();
+        mobilePairPage.on('console', (msg) => {
+          if (msg.type() === 'error') consoleErrors.push(`[mobile-pair] ${msg.text()}`);
+        });
+        mobilePairPage.on('pageerror', (err) => {
+          pageErrors.push(`[mobile-pair] ${err.message}`);
+        });
+
+        await mobilePairPage.goto(baseHttpUrl, { waitUntil: 'domcontentloaded' });
+        const confirmBtn = mobilePairPage.getByRole('button', {
+          name: /确认接入|Confirm Pairing/,
+        });
+        await confirmBtn.waitFor({ state: 'attached', timeout: 10_000 });
+        await mobilePairPage.waitForTimeout(200);
+        await mobilePairPage.screenshot({
+          path: join(screenshotsDir, 'S01-03-mobile-pairing-top.png'),
+        });
+
+        const fullFormMetrics = await mobilePairPage.evaluate(() => {
+          const scroller = document.querySelector('.onboarding-page');
+          const btn = document.querySelector('.onboarding-primary-btn');
+          if (!scroller || !btn) {
+            return { ok: false, reason: 'missing_elements' };
+          }
+          const overflowY = window.getComputedStyle(scroller).overflowY;
+          const initialScrollHeight = scroller.scrollHeight;
+          const initialClientHeight = scroller.clientHeight;
+          const initialScrollWidth = scroller.scrollWidth;
+          const initialClientWidth = scroller.clientWidth;
+          scroller.scrollTop = scroller.scrollHeight;
+          const afterScrollTop = scroller.scrollTop;
+          const scrollerRect = scroller.getBoundingClientRect();
+          const btnRect = btn.getBoundingClientRect();
+          return {
+            ok: true,
+            overflowY,
+            initialScrollHeight,
+            initialClientHeight,
+            initialScrollWidth,
+            initialClientWidth,
+            afterScrollTop,
+            scrollerBottom: Math.round(scrollerRect.bottom),
+            btnTop: Math.round(btnRect.top),
+            btnBottom: Math.round(btnRect.bottom),
+            bottomClearance: Math.round(scrollerRect.bottom - btnRect.bottom),
+          };
+        });
+        await mobilePairPage.screenshot({
+          path: join(screenshotsDir, 'S01-04-mobile-pairing-bottom.png'),
+        });
+
+        if (
+          !fullFormMetrics.ok ||
+          !['auto', 'scroll'].includes(fullFormMetrics.overflowY) ||
+          fullFormMetrics.initialClientHeight > 740 ||
+          fullFormMetrics.initialScrollHeight <= fullFormMetrics.initialClientHeight ||
+          fullFormMetrics.afterScrollTop <= 0 ||
+          fullFormMetrics.initialScrollWidth > fullFormMetrics.initialClientWidth + 2 ||
+          fullFormMetrics.btnTop < 0 ||
+          fullFormMetrics.btnBottom > fullFormMetrics.scrollerBottom - 10
+        ) {
+          throw new Error(
+            `Mobile pairing page failed scrollability check: ${JSON.stringify(fullFormMetrics)}`,
+          );
+        }
+
+        // Also verify cold #fragment prefill scrollability under a compact soft-keyboard-like height.
+        const prefillPage = await mobilePairCtx.newPage();
+        prefillPage.on('console', (msg) => {
+          if (msg.type() === 'error') consoleErrors.push(`[mobile-pair-prefill] ${msg.text()}`);
+        });
+        prefillPage.on('pageerror', (err) => {
+          pageErrors.push(`[mobile-pair-prefill] ${err.message}`);
+        });
+        await prefillPage.setViewportSize({ width: 390, height: 480 });
+        await prefillPage.goto(`${baseHttpUrl}/#pair=inv_mobile_scroll&secret=sec_mobile_scroll`, {
+          waitUntil: 'domcontentloaded',
+        });
+        await prefillPage
+          .getByText(/已从链接读取配对编号与口令|Pairing details loaded from the link/)
+          .waitFor({ state: 'visible', timeout: 10_000 });
+        const prefillMetrics = await prefillPage.evaluate(() => {
+          const scroller = document.querySelector('.onboarding-page');
+          const btn = document.querySelector('.onboarding-primary-btn');
+          if (!scroller || !btn) {
+            return { ok: false, reason: 'missing_elements' };
+          }
+          const overflowY = window.getComputedStyle(scroller).overflowY;
+          scroller.scrollTop = scroller.scrollHeight;
+          const scrollerRect = scroller.getBoundingClientRect();
+          const btnRect = btn.getBoundingClientRect();
+          return {
+            ok: true,
+            overflowY,
+            scrollHeight: scroller.scrollHeight,
+            clientHeight: scroller.clientHeight,
+            scrollWidth: scroller.scrollWidth,
+            clientWidth: scroller.clientWidth,
+            scrollTop: scroller.scrollTop,
+            disabled: Boolean(btn.disabled),
+            btnTop: Math.round(btnRect.top),
+            btnBottom: Math.round(btnRect.bottom),
+            scrollerBottom: Math.round(scrollerRect.bottom),
+          };
+        });
+        await prefillPage.screenshot({
+          path: join(screenshotsDir, 'S01-05-mobile-pairing-prefill.png'),
+        });
+
+        if (
+          !prefillMetrics.ok ||
+          !['auto', 'scroll'].includes(prefillMetrics.overflowY) ||
+          prefillMetrics.disabled ||
+          prefillMetrics.clientHeight > 480 ||
+          prefillMetrics.scrollHeight <= prefillMetrics.clientHeight ||
+          prefillMetrics.scrollWidth > prefillMetrics.clientWidth + 2 ||
+          prefillMetrics.scrollTop <= 0 ||
+          prefillMetrics.btnTop < 0 ||
+          prefillMetrics.btnBottom > prefillMetrics.scrollerBottom - 10
+        ) {
+          throw new Error(
+            `Mobile prefilled pairing page failed compact-height scroll check: ${JSON.stringify(prefillMetrics)}`,
+          );
+        }
+
+        mobilePairingScroll = { fullFormMetrics, prefillMetrics };
+      } finally {
+        await mobilePairCtx.close().catch(() => {});
+      }
+
+      return {
+        composerVisible: true,
+        progress: initialProgress,
+        firstScreenHygiene,
+        mobilePairingScroll,
+      };
     });
 
     // S02: Multi-turn Chat + Rapid Send + Page Reload Persistence + DOM Overlap Check
