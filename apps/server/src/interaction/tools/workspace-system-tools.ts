@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, resolve, sep } from 'node:path';
+import { join } from 'node:path';
 import { tool, type ToolSet } from 'ai';
 import type { ContentBlock, DirectMcpProposal, InteractionQuestion } from '@ailora/protocol';
 import {
@@ -25,7 +25,7 @@ import {
   validateDirectMcpConfig,
   withImmediateTx,
 } from '../../db/index.js';
-import { resolveSafeDataPath } from '../library-fs.js';
+import { resolveSafePluginDirectoryPath } from '../library-fs.js';
 import { resolveAvatarAssetManifest } from '../self-handbook.js';
 import { cleanModelText } from '../tool-helpers.js';
 import {
@@ -335,7 +335,7 @@ export function createWorkspaceSystemTools(
             const actionUsageHint = (act?: string): string => {
               switch (act) {
                 case 'install_skill':
-                  return 'Pass skill_source: { kind: "directory", local_path } | { kind: "git", git_url, ref?, subpath? } | { kind: "https_skill", url, sha256? }. Works for .claude-plugin/plugin.json and agentskills.io directories.';
+                  return 'Pass skill_source: { kind: "directory", local_path } (workspace-relative like "files/my-skill" or "/workspace/...") | { kind: "git", git_url, ref?, subpath? } | { kind: "https_skill", url, sha256? }. Works for .claude-plugin/plugin.json and agentskills.io directories.';
                 case 'request_install':
                   return 'Pass source: { kind: "url", url: "https://...", sha256: "<64-hex>" } | { kind: "conversation", draft: { slug, name, description, instructions_md } }.';
                 case 'register_mcp':
@@ -600,29 +600,10 @@ export function createWorkspaceSystemTools(
                 const workspaceRoot = ctx.dataDir ?? join(tmpdir(), 'ailora-interaction-plugins');
                 let preview;
                 if (skill_source.kind === 'directory') {
-                  const rawDirPath = skill_source.local_path.trim();
-                  if (!rawDirPath || rawDirPath.includes('\0')) {
-                    return validationError('Invalid skill directory path.');
-                  }
-                  let relDirPath = rawDirPath;
-                  if (isAbsolute(rawDirPath)) {
-                    const rootResolved = resolve(workspaceRoot);
-                    const candidateResolved = resolve(rawDirPath);
-                    const rootCmp =
-                      process.platform === 'win32' ? rootResolved.toLowerCase() : rootResolved;
-                    const candCmp =
-                      process.platform === 'win32'
-                        ? candidateResolved.toLowerCase()
-                        : candidateResolved;
-                    if (candCmp !== rootCmp && !candCmp.startsWith(`${rootCmp}${sep}`)) {
-                      return denied(
-                        'Skill directory install must stay inside the workspace data directory.',
-                      );
-                    }
-                    relDirPath =
-                      candCmp === rootCmp ? '' : candidateResolved.slice(rootResolved.length + 1);
-                  }
-                  const safeDir = resolveSafeDataPath(workspaceRoot, relDirPath);
+                  const safeDir = resolveSafePluginDirectoryPath(
+                    workspaceRoot,
+                    skill_source.local_path,
+                  );
                   preview = svc.stageDirectory(safeDir.absPath, 'directory', {
                     preferredSkillName: skill_source.skill_name,
                     packageFormatHint: 'agentskills_dir_v1',
@@ -1196,7 +1177,10 @@ export function createWorkspaceSystemTools(
                   maxContentChars: 2000,
                 },
               );
-              if (error instanceof AiloraError && error.code === 'ERR_APPROVAL_DENIED') {
+              if (
+                error instanceof AiloraError &&
+                (error.code === 'ERR_APPROVAL_DENIED' || error.code === 'ERR_AUTH_FORBIDDEN')
+              ) {
                 return denied(message);
               }
               auditSummary('插件操作失败', false);

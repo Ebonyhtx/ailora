@@ -1,4 +1,3 @@
-import { isAbsolute, resolve, sep } from 'node:path';
 import { Hono } from 'hono';
 import {
   AiloraError,
@@ -15,7 +14,7 @@ import {
   decidePluginSetupCard,
   revokeAndCollectUpgradedPluginMcps,
 } from '../approval-lifecycle.js';
-import { resolveSafeDataPath } from '../library-fs.js';
+import { resolveSafePluginDirectoryPath } from '../library-fs.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 const MAX_UPLOAD_BASE64_CHARS = Math.ceil((50 * 1024 * 1024) / 3) * 4 + 64;
@@ -137,28 +136,10 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     if (!body.directory_path) {
       throw new AiloraError('ERR_VALIDATION', 'Directory import requires directory_path');
     }
-    if (body.directory_path.includes('\0')) {
-      throw new AiloraError('ERR_VALIDATION', 'Invalid directory path');
-    }
-    const rawDirPath = body.directory_path.trim();
-    let relDirPath = rawDirPath;
-    if (isAbsolute(rawDirPath)) {
-      const rootResolved = resolve(deps.workspaceDataDir);
-      const candidateResolved = resolve(rawDirPath);
-      const rootCmp = process.platform === 'win32' ? rootResolved.toLowerCase() : rootResolved;
-      const candCmp =
-        process.platform === 'win32' ? candidateResolved.toLowerCase() : candidateResolved;
-      if (candCmp !== rootCmp && !candCmp.startsWith(`${rootCmp}${sep}`)) {
-        throw new AiloraError(
-          'ERR_AUTH_FORBIDDEN',
-          'Plugin directory import must stay inside the workspace data directory',
-        );
-      }
-      relDirPath = candCmp === rootCmp ? '' : candidateResolved.slice(rootResolved.length + 1);
-    }
-    const safeDir = resolveSafeDataPath(deps.workspaceDataDir, relDirPath);
+    const safeDir = resolveSafePluginDirectoryPath(deps.workspaceDataDir, body.directory_path);
     const preview = service().stageDirectory(safeDir.absPath, 'directory', {
       packageFormatHint: body.package_format,
+      sourceRef: safeDir.relPosix,
     });
     appendAuditLog(deps.db, {
       actor,
@@ -167,7 +148,7 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       targetRef: preview.plugin_name,
       metadata: {
         source_type: 'directory',
-        source_ref: body.directory_path,
+        source_ref: safeDir.relPosix,
         ticket_id: preview.ticket_id,
       },
     });

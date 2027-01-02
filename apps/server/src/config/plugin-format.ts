@@ -10,6 +10,7 @@ import {
   realpathSync,
 } from 'node:fs';
 import { join, posix, resolve, sep } from 'node:path';
+import { isBlockedFsSegment } from './workspace-fs.js';
 import { readZipArchive } from './zip.js';
 import {
   AGENT_PLUGIN_MCP_SCHEMA_URL,
@@ -3327,6 +3328,12 @@ export function readPluginDirectoryToFiles(rootDir: string): Map<string, Buffer>
       }
       if (ent.name.includes('\0') || ent.name.includes('\\')) {
         throw new AiloraError('ERR_VALIDATION', `Unsafe plugin entry name "${ent.name}"`);
+      }
+      if (isBlockedFsSegment(ent.name)) {
+        throw new AiloraError(
+          'ERR_AUTH_FORBIDDEN',
+          `Protected secret or database entry blocked inside plugin directory: "${ent.name}"`,
+        );
       }
       const abs = join(absDir, ent.name);
       const rel = relDir ? `${relDir}/${ent.name}` : ent.name;

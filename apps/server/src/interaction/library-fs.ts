@@ -14,6 +14,7 @@ import {
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { AiloraError } from '@ailora/protocol';
+import { resolveSafePluginDirectoryPath } from '../config/shared-workspace.js';
 import {
   guessMimeType,
   isBlockedFsPath,
@@ -22,7 +23,14 @@ import {
   resolveUploadExt,
 } from '../config/workspace-fs.js';
 
-export { guessMimeType, isBlockedFsPath, isSensitiveFsPath, resolveSafeDataPath, resolveUploadExt };
+export {
+  guessMimeType,
+  isBlockedFsPath,
+  isSensitiveFsPath,
+  resolveSafeDataPath,
+  resolveSafePluginDirectoryPath,
+  resolveUploadExt,
+};
 
 export interface FsEntrySummary {
   readonly name: string;

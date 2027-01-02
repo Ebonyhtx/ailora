@@ -9,6 +9,7 @@ import {
   PluginSuggestedPermissionsSchema,
   formatApprovalDestinationLabel,
   safeJsonParse,
+  wrapUntrustedExternalContent,
   type ApprovalActionDetail,
 } from '@ailora/protocol';
 import {
@@ -1339,38 +1340,70 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
           afterDecisionInTx: (record, meta) => {
             resolveApprovalAttentionInTx(deps.db, record.id, meta.nowIso, record.status);
             if (
-              record.status !== 'approved' ||
-              !pendingElicitationHandle ||
-              !pendingElicitationContent
+              record.status === 'approved' &&
+              pendingElicitationHandle &&
+              pendingElicitationContent
             ) {
-              return;
+              const handle = pendingElicitationHandle;
+              const decisionNowIso = meta.nowIso;
+              onImmediateTxRollback(deps.db, () => {
+                try {
+                  deps.gateway.deleteEphemeralSecret(handle);
+                } catch {
+                  // best-effort rollback cleanup
+                }
+              });
+              deps.gateway.storeEphemeralSecret(handle, JSON.stringify(pendingElicitationContent));
+              deps.db
+                .prepare(
+                  'UPDATE approval_elicitation_context SET content_handle = ?, updated_at = ? WHERE approval_id = ?',
+                )
+                .run(handle, decisionNowIso, approvalId);
+              appendAuditLog(deps.db, {
+                actor: actorDeviceId,
+                plane: 'approval',
+                action: 'approval.elicitation_content_stored',
+                targetRef: approvalId,
+                metadata: {
+                  contentType: 'mcp_elicitation',
+                  value_logged: false,
+                },
+                timestamp: decisionNowIso,
+              });
             }
-            const handle = pendingElicitationHandle;
-            const decisionNowIso = meta.nowIso;
-            onImmediateTxRollback(deps.db, () => {
-              try {
-                deps.gateway.deleteEphemeralSecret(handle);
-              } catch {
-                // best-effort rollback cleanup
+            if (record.status === 'approved' && record.run_id && deps.inboxCoordinator) {
+              const linkedRun = deps.runStore.getRunById(record.run_id);
+              if (linkedRun?.worker_role === 'main_approval_anchor') {
+                const safeApprovalId = record.id.replace(/[^a-zA-Z0-9_:-]/g, '');
+                const isElicitation = record.use_case === 'mcp_elicitation';
+                const untrustedContext = wrapUntrustedExternalContent(
+                  `approval://${safeApprovalId}#context`,
+                  `connector=${record.connector}; use_case=${record.use_case}; summary=${record.impact_summary}`,
+                  { maxContentChars: 500 },
+                );
+                const directive = isElicitation
+                  ? 'The user approved and submitted the requested MCP elicitation input. Retry the interrupted MCP tool call directly without passing this elicitation approval_id as the tool approval_id (the one-time elicitation response is matched automatically), and report the result directly to the user.'
+                  : `The user approved your pending action (approval_id="${safeApprovalId}"). Resume immediately by executing the approved tool call with approval_id="${safeApprovalId}" and report the result directly to the user.`;
+                deps.inboxCoordinator.enqueue({
+                  threadId: linkedRun.thread_id,
+                  kind: 'routine_event',
+                  senderRole: 'system',
+                  senderId: 'approval_gate',
+                  sourceRunId: linkedRun.id,
+                  dedupeKey: `approval_decided:${safeApprovalId}`,
+                  priority: 50,
+                  nowIso: meta.nowIso,
+                  payload: {
+                    routine_kind: 'approval_decision',
+                    approval_id: safeApprovalId,
+                    decision: record.status,
+                    is_elicitation: isElicitation,
+                    title: '用户已批准待确认操作',
+                    detail: `${directive}\n${untrustedContext}`,
+                  },
+                });
               }
-            });
-            deps.gateway.storeEphemeralSecret(handle, JSON.stringify(pendingElicitationContent));
-            deps.db
-              .prepare(
-                'UPDATE approval_elicitation_context SET content_handle = ?, updated_at = ? WHERE approval_id = ?',
-              )
-              .run(handle, decisionNowIso, approvalId);
-            appendAuditLog(deps.db, {
-              actor: actorDeviceId,
-              plane: 'approval',
-              action: 'approval.elicitation_content_stored',
-              targetRef: approvalId,
-              metadata: {
-                contentType: 'mcp_elicitation',
-                value_logged: false,
-              },
-              timestamp: decisionNowIso,
-            });
+            }
           },
         },
       );

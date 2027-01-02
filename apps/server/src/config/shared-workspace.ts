@@ -332,12 +332,13 @@ export function resolveWorkspacePath(
     });
   }
 
-  let normalized = rawClean.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+  let normalized = rawClean.replace(/^(?:\.\/)+/, '').replace(/(?:\/+\.?)+$/, '');
   if (normalized === '.') normalized = '';
   if (options.acceptWorkspacePrefix !== false) {
-    if (normalized === SHARED_WORKSPACE_ROOT_DIR) {
+    const normalizedLower = normalized.toLowerCase();
+    if (normalizedLower === SHARED_WORKSPACE_ROOT_DIR) {
       normalized = '';
-    } else if (normalized.startsWith(`${SHARED_WORKSPACE_ROOT_DIR}/`)) {
+    } else if (normalizedLower.startsWith(`${SHARED_WORKSPACE_ROOT_DIR}/`)) {
       normalized = normalized.slice(SHARED_WORKSPACE_ROOT_DIR.length + 1);
     }
   }
@@ -380,6 +381,145 @@ export function resolveWorkspacePath(
         ? `${SHARED_WORKSPACE_ROOT_DIR}/${relFromWs}`
         : SHARED_WORKSPACE_ROOT_DIR,
   };
+}
+
+/**
+ * Resolves a concrete local skill/plugin directory strictly inside `dataDir` while aligning
+ * with ADR-0123's persistent shared workspace root (`<dataDir>/workspace/`):
+ * - Accepts workspace-relative paths (`files/my-skill`, `home/my-skill`, `workspace/files/my-skill`)
+ * - Accepts sandbox virtual mount paths (`/workspace/files/my-skill`)
+ * - Preserves compatibility with concrete legacy `<dataDir>/<subdir>` and host-absolute
+ *   subdirectories strictly inside `dataDir`
+ * - Always rejects root directories (`<dataDir>`, `<dataDir>/workspace`, `.`, `/workspace`),
+ *   traversal (`..`), Windows drive-relative paths (`C:foo`), symlinks, and protected subtrees
+ *   (`vault`, `workspace/plugins`, `workspace/plugin-data`, etc.)
+ */
+export function resolveSafePluginDirectoryPath(
+  dataDir: string,
+  rawDirPath: string,
+): { readonly absPath: string; readonly relPosix: string } {
+  const trimmed = rawDirPath.trim();
+  if (!trimmed || trimmed.includes('\0')) {
+    throw new AiloraError('ERR_VALIDATION', 'Invalid plugin/skill directory path');
+  }
+  const posixTrimmed = trimmed.replace(/\\/g, '/');
+
+  // Reject Windows drive-relative paths like `C:foo` or `D:files/bar`.
+  if (/^[A-Za-z]:(?![\\/])/.test(trimmed)) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      'Plugin/skill directory must stay inside the workspace data directory',
+      { details: { reason_code: 'workspace_path_outside' } },
+    );
+  }
+
+  const requireConcreteDataPath = (
+    relUnderDataDir: string,
+  ): { readonly absPath: string; readonly relPosix: string } => {
+    const safe = resolveSafeDataPath(dataDir, relUnderDataDir);
+    const cleanRel = safe.relPosix.replace(/^\/+/, '').replace(/(?:\/+\.?)+$/, '');
+    const cleanLower = cleanRel.toLowerCase();
+    if (!cleanRel || cleanLower === SHARED_WORKSPACE_ROOT_DIR) {
+      throw new AiloraError(
+        'ERR_AUTH_FORBIDDEN',
+        'A concrete plugin/skill subdirectory is required (root directories are forbidden)',
+        { details: { reason_code: 'workspace_path_outside' } },
+      );
+    }
+    if (cleanLower.startsWith(`${SHARED_WORKSPACE_ROOT_DIR}/`)) {
+      const subRel = cleanRel.slice(SHARED_WORKSPACE_ROOT_DIR.length + 1);
+      const ws = resolveWorkspacePath(dataDir, subRel, {
+        allowRoot: false,
+        acceptWorkspacePrefix: false,
+      });
+      return { absPath: ws.absPath, relPosix: ws.dataRelPath };
+    }
+    return { absPath: safe.absPath, relPosix: cleanRel };
+  };
+
+  // 1. Absolute host path OR POSIX sandbox virtual mount path (`/workspace/...`).
+  if (isAbsolute(trimmed) || posixTrimmed.startsWith('/')) {
+    const rootResolved = resolve(dataDir);
+    const candidateResolved = resolve(trimmed);
+    const rootCmp = process.platform === 'win32' ? rootResolved.toLowerCase() : rootResolved;
+    const candCmp =
+      process.platform === 'win32' ? candidateResolved.toLowerCase() : candidateResolved;
+    const rootPrefix = rootCmp.endsWith(sep) ? rootCmp : `${rootCmp}${sep}`;
+    const origPrefixLen = rootResolved.endsWith(sep)
+      ? rootResolved.length
+      : rootResolved.length + 1;
+    if (candCmp === rootCmp) {
+      throw new AiloraError(
+        'ERR_AUTH_FORBIDDEN',
+        'A concrete plugin/skill subdirectory is required (root directories are forbidden)',
+        { details: { reason_code: 'workspace_path_outside' } },
+      );
+    }
+    if (candCmp.startsWith(rootPrefix)) {
+      const rel = candidateResolved.slice(origPrefixLen);
+      return requireConcreteDataPath(rel);
+    }
+    const posixLower = posixTrimmed.toLowerCase();
+    if (posixLower === '/workspace' || posixLower.startsWith('/workspace/')) {
+      const subRel = posixTrimmed.slice('/workspace'.length).replace(/^\/+/, '');
+      const ws = resolveWorkspacePath(dataDir, subRel, {
+        allowRoot: false,
+        acceptWorkspacePrefix: false,
+      });
+      return { absPath: ws.absPath, relPosix: ws.dataRelPath };
+    }
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      'Plugin/skill directory must stay inside the workspace data directory',
+      { details: { reason_code: 'workspace_path_outside' } },
+    );
+  }
+
+  // 2. Relative path:
+  //    (a) Reject root markers (`.`, `workspace`, `Workspace`, `Workspace/.`) and route explicit
+  //        `workspace/...` (case-insensitively) strictly to `<dataDir>/workspace/...` so
+  //        `<dataDir>/workspace/workspace/...` can never shadow it on Windows/macOS.
+  const strippedRel = posixTrimmed.replace(/^(?:\.\/)+/, '').replace(/(?:\/+\.?)+$/, '');
+  const strippedLower = strippedRel.toLowerCase();
+  if (strippedRel === '' || strippedRel === '.' || strippedLower === SHARED_WORKSPACE_ROOT_DIR) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      'A concrete plugin/skill subdirectory is required (root directories are forbidden)',
+      { details: { reason_code: 'workspace_path_outside' } },
+    );
+  }
+  if (strippedLower.startsWith(`${SHARED_WORKSPACE_ROOT_DIR}/`)) {
+    const subRel = strippedRel.slice(SHARED_WORKSPACE_ROOT_DIR.length + 1);
+    const ws = resolveWorkspacePath(dataDir, subRel, {
+      allowRoot: false,
+      acceptWorkspacePrefix: false,
+    });
+    return { absPath: ws.absPath, relPosix: ws.dataRelPath };
+  }
+
+  //    (b) Workspace-relative path (e.g. `files/ws-calc`, `home/my-skill`): validate strictly under
+  //        `<dataDir>/workspace/` first so workspace subdirs like `home/` or `logs/` work cleanly
+  //        while `workspace/plugins`, `workspace/plugin-data`, `vault`, symlinks, and `..` fail closed.
+  const ws = resolveWorkspacePath(dataDir, strippedRel, {
+    allowRoot: false,
+    acceptWorkspacePrefix: false,
+  });
+  if (existsSync(ws.absPath)) {
+    return { absPath: ws.absPath, relPosix: ws.dataRelPath };
+  }
+
+  //    (c) Legacy compatibility fallback for concrete `<dataDir>/<subdir>` directories (e.g.
+  //        pre-ADR-0123 fixtures), strictly enforcing `<dataDir>` root denylist (blocking
+  //        `<dataDir>/home`, `<dataDir>/logs`, `<dataDir>/vault`, `<dataDir>/plugins`, etc.).
+  try {
+    const direct = requireConcreteDataPath(strippedRel);
+    if (existsSync(direct.absPath)) {
+      return direct;
+    }
+  } catch {
+    // Keep validated workspace target when legacy `<dataDir>/<rel>` is blocked at root.
+  }
+  return { absPath: ws.absPath, relPosix: ws.dataRelPath };
 }
 
 /**

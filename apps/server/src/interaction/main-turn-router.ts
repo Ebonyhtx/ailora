@@ -546,7 +546,7 @@ export function extractCompactTurnToolMessages(
   return out.length > 12 ? out.slice(-12) : out;
 }
 
-function formatInboxItemForPrompt(item: ThreadInboxItem): string {
+export function formatInboxItemForPrompt(item: ThreadInboxItem): string {
   const payload = item.payload;
   if (item.kind === 'subagent_message') {
     const name =
@@ -573,6 +573,18 @@ function formatInboxItemForPrompt(item: ThreadInboxItem): string {
         : typeof payload['summary'] === 'string'
           ? payload['summary']
           : JSON.stringify(payload);
+    if (routineKind === 'approval_decision') {
+      const approvalId =
+        typeof payload['approval_id'] === 'string'
+          ? payload['approval_id'].replace(/[^a-zA-Z0-9_:-]/g, '')
+          : '';
+      const decision =
+        typeof payload['decision'] === 'string'
+          ? payload['decision'].replace(/[^a-zA-Z0-9_-]/g, '')
+          : 'approved';
+      const safeDetail = detail.replace(/<\s*\/?\s*approval_decision\b/gi, '&lt;approval_decision');
+      return `<approval_decision approval_id="${approvalId}" status="${decision}">\n${safeDetail}\n</approval_decision>`;
+    }
     return `<routine_event kind="${routineKind}" priority="${item.priority}" title="${title.replace(/"/g, "'")}">\n${detail}\n</routine_event>`;
   }
   if (typeof payload['text'] === 'string') return payload['text'];

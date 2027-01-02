@@ -546,17 +546,28 @@ export function auditPlugins(
   nowIso = new Date().toISOString(),
 ): PluginAuditResult {
   ensureMigrated(ctx, nowIso);
-  const plugins = ctx.db.prepare('SELECT * FROM plugins').all() as unknown as PluginRow[];
-  const comps = ctx.db
+  const allPlugins = ctx.db.prepare('SELECT * FROM plugins').all() as unknown as PluginRow[];
+  const allPluginByName = new Map(allPlugins.map((p) => [p.name, p]));
+  const builtinPluginNames = new Set(
+    allPlugins.filter((p) => p.source_type === 'builtin').map((p) => p.name),
+  );
+  const plugins = allPlugins.filter((p) => p.source_type !== 'builtin');
+  const pluginByName = new Map(plugins.map((p) => [p.name, p]));
+  const allComps = ctx.db
     .prepare('SELECT * FROM plugin_components')
     .all() as unknown as ComponentRow[];
+  const comps = allComps.filter((c) => !builtinPluginNames.has(c.plugin_name));
   const quarantined: string[] = [];
   const invalid: string[] = [];
   const unavailable: string[] = [];
-  const pluginByName = new Map(plugins.map((p) => [p.name, p]));
   for (const row of comps) {
     const plugin = pluginByName.get(row.plugin_name);
-    if (!plugin) continue;
+    if (!plugin) {
+      if (!allPluginByName.has(row.plugin_name)) {
+        invalid.push(`${row.plugin_name}/${row.component_key}`);
+      }
+      continue;
+    }
     if (row.status === 'quarantined' || row.vetting_status === 'untrusted_quarantined') {
       quarantined.push(`${row.plugin_name}/${row.component_key}`);
       continue;
@@ -569,7 +580,7 @@ export function auditPlugins(
       unavailable.push(`${row.plugin_name}/${row.component_key}`);
       continue;
     }
-    if (row.component_type === 'skill' && plugin.source_type !== 'builtin') {
+    if (row.component_type === 'skill') {
       const config = parseJson<Record<string, unknown>>(row.config_json, {});
       const file = skillContentForComponent(ctx.dataDir, plugin, row, config);
       if (!file) {
@@ -672,7 +683,7 @@ export function auditPlugins(
           refreshPluginStatus(ctx.db, plugin.name, nowIso);
         });
       }
-    } else if (row.component_type === 'agent' && plugin.source_type !== 'builtin') {
+    } else if (row.component_type === 'agent') {
       const config = parseJson<Record<string, unknown>>(row.config_json, {});
       const expectedBodySha =
         typeof config['body_sha256'] === 'string' ? config['body_sha256'].trim() : '';
